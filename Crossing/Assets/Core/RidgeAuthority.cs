@@ -161,12 +161,12 @@ namespace Crossing
         // Called by the direct writer and by execution of queued legs.
         // A scout can start or stop scanning while its centre stays put.
         // Signal changes also have a roster version, including script edits.
-        private void FinishDependencies(int seat,Directive order,bool accepted,Unit? scanner,bool queued,bool localSight)
+        private void FinishDependencies(Directive order,bool accepted,ref OrderDecision decision)
         {
-            if(!accepted || queued) return;
-            if(order.Unit>0 && Find(order.Unit) is Unit changed) changed.ScanChanged();
-            if(scanner!=null || order.Action==Maneuver.Face) dependencies.Concealment++;
-            if(localSight || order.Action is Maneuver.Signal or Maneuver.Face or Maneuver.Pause or
+            if(!accepted || decision.Queued) return;
+            if(order.Unit>0 && OrderActor(order.Unit,ref decision) is Unit changed) changed.ScanChanged();
+            if(decision.Scanner!=null || order.Action==Maneuver.Face) dependencies.Concealment++;
+            if(decision.LocalSight || order.Action is Maneuver.Signal or Maneuver.Face or Maneuver.Pause or
                 Maneuver.Step or Maneuver.Train or Maneuver.CancelJob or Maneuver.Maintain or
                 Maneuver.RallyNode) return;
             // Unclassified orders, including deployment and scope changes,
@@ -328,16 +328,20 @@ namespace Crossing
             internal bool Deployed => (conditions&8)!=0;
 
             internal EyeState(Unit u,int x,int y,int key,ulong generation=0,EyeState previous=default)
+                : this(u,x,y,key,generation,previous,u.Heading,u.FaceX,u.FaceY,u.Health,u.FieldDeployed) { }
+
+            internal EyeState(Unit u,int x,int y,int key,ulong generation,in EyeState previous,
+                int heading,int faceX,int faceY,int health,bool deployed)
             {
                 Id=u.Id;
                 Seat=checked((byte)u.Seat);
                 Kind=u.Kind;
                 Life=u.Generation;
                 X=x; Y=y; SensorKey=key;
-                Heading=u.Heading;
-                FX=u.FaceX; FY=u.FaceY;
+                Heading=heading;
+                FX=faceX; FY=faceY;
                 conditions=(byte)((u.Kind==Hull.Scout && Stationary(u) ? 1 : 0) |
-                    (u.Emitting ? 2 : 0) | (u.Health>0 ? 4 : 0) | (u.FieldDeployed ? 8 : 0));
+                    (u.Emitting ? 2 : 0) | (health>0 ? 4 : 0) | (deployed ? 8 : 0));
                 Exposure=Life!=previous.Life || X!=previous.X || Y!=previous.Y || SensorKey!=previous.SensorKey
                     ? generation : previous.Exposure;
             }
@@ -513,8 +517,18 @@ namespace Crossing
                     }
                     else
                     {
-                        Left=Math.Min(Left,x); Right=Math.Max(Right,x);
-                        Top=Math.Min(Top,y); Bottom=Math.Max(Bottom,y);
+                        // A shorter eye can lie outside the box. Moving its
+                        // nearest corner by half the radius gap on each axis
+                        // costs at most that gap, even on a diagonal. The
+                        // nonnegative height bonus cannot decrease as radius
+                        // and peak increase. Apply the same bound to the old
+                        // box when this eye becomes the longest.
+                        int oldInset=Math.Max(0,radius-longest)/2;
+                        int inset=Math.Max(0,longest-radius)/2;
+                        Left=Math.Min(Left+oldInset,x+inset);
+                        Right=Math.Max(Right-oldInset,x-inset);
+                        Top=Math.Min(Top+oldInset,y+inset);
+                        Bottom=Math.Max(Bottom-oldInset,y-inset);
                         Limit=Math.Max(Limit,limit);
                         peak=Math.Max(peak,grade); longest=Math.Max(longest,radius);
                     }
@@ -1299,11 +1313,12 @@ namespace Crossing
                         // A witness from the prior cut can be well beyond
                         // the current search after a move or a range loss.
                         long limit=eye.Sensor.Range.Limit;
-                        if(RidgeSpan(eye.X,eye.Y,x,y)>limit*limit) continue;
+                        long distance=RidgeSpan(eye.X,eye.Y,x,y);
+                        if(distance>limit*limit) continue;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                         work.Queries.HintTests++;
 #endif
-                        if(!game.GroundSight(eye,x,y)) continue;
+                        if(!game.GroundSight(eye,x,y,distanceSquared:distance)) continue;
                         line.Remember(eye,x,y);
                     }
                     found|=1<<seat;
@@ -1367,8 +1382,13 @@ namespace Crossing
 #endif
                                 if((prior&(1<<seat))!=0 && witnessesForTarget[seat]==i+1) continue;
                                 int ox=xs[i],oy=ys[i];
-                                if(RidgeSpan(ox,oy,x,y)>bound) continue;
+                                long distance=RidgeSpan(ox,oy,x,y);
+                                if(distance>bound) continue;
                                 var eye=new SensorOrigin(ox,oy,game.Config.SensorAt(keys[i]));
+                                // A mixed group can reach farther than this
+                                // observer even with its full downhill bonus.
+                                long limit=eye.Sensor.Range.Limit;
+                                if(distance>limit*limit) continue;
                                 // GroupEyes admitted only live eyes in this cut.
                                 // FillOrigins clears geometry on map/rule changes.
                                 ref var line=ref Ray(cut.Rays,eye,x,y);
@@ -1377,7 +1397,7 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                                     work.Queries.Probes++;
 #endif
-                                    if(!game.GroundSight(eye,x,y)) continue;
+                                    if(!game.GroundSight(eye,x,y,distanceSquared:distance)) continue;
                                     line.Remember(eye,x,y);
                                 }
                                 witnessesForTarget[seat]=i+1;
@@ -1425,8 +1445,12 @@ namespace Crossing
 #endif
             internal bool ChangeEye(Duel game,int index,Unit u,in EyeState before,in EyeState eye)
             {
-                int old=Row(sensorY[index])*width+Column(sensorX[index]);
-                int cell=Row(eye.Y)*width+Column(eye.X);
+                // Both the grid and the ordered eye hold the last committed
+                // centre. An unchanged axis keeps its previous cell.
+                int priorX=Column(before.X),priorY=Row(before.Y);
+                int x=before.X==eye.X ? priorX : Column(eye.X);
+                int y=before.Y==eye.Y ? priorY : Row(eye.Y);
+                int old=priorY*width+priorX,cell=y*width+x;
                 if(old!=cell)
                 {
                     int prior=0,link=heads[old],word=index>>5;
@@ -1443,7 +1467,7 @@ namespace Crossing
                         entry.Next=spare;
                         spare=link;
                     }
-                    if(spare==0) Mark(index,Column(eye.X),Row(eye.Y),Column(eye.X),Row(eye.Y));
+                    if(spare==0) Mark(index,x,y,x,y);
                     else
                     {
                         int reuse=spare;
@@ -1835,10 +1859,10 @@ namespace Crossing
             // Full has compared light, observation rules, active seats, study
             // and network links. Membership fixes the owner and hull. A live
             // key then needs only the actor's eligibility and deployment.
-            private int DirtyKey(Duel game,Unit actor,in EyeState before)
+            private int DirtyKey(Duel game,Unit actor,in EyeState before,int health,int buildTicks,bool deployed)
             {
-                if(!ObserverEligible(actor)) return -1;
-                if(before.SensorKey>=0 && before.Deployed==actor.FieldDeployed)
+                if(!ObserverEligible(actor,health,buildTicks)) return -1;
+                if(before.SensorKey>=0 && before.Deployed==deployed)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     KeptProfiles++;
@@ -1846,6 +1870,48 @@ namespace Crossing
                     return before.SensorKey;
                 }
                 return game.InPlay(actor.Seat) ? game.FieldSensor(actor).Key : -1;
+            }
+
+            private void RefreshDirty(Duel game,ActorColumns hot,Span<EyeState> inputs)
+            {
+                var words=hot.KnowledgeWords;
+                if(!words.MoveNext()) return;
+                // These columns and dirty bits use physical rows. Borrow them
+                // for this synchronous pass only. One rank lookup locates the
+                // ordered eye, change journal and observer grid after a swap.
+                int count=hot.Count;
+                var dirty=hot.KnowledgeDirty;
+                var x=hot.X;
+                var y=hot.Y;
+                var heading=hot.Heading;
+                var faceX=hot.FaceX;
+                var faceY=hot.FaceY;
+                var health=hot.Health;
+                var build=hot.BuildTicks;
+                do
+                {
+                    int k=words.Current;
+                    uint bits=dirty[k];
+                    while(bits!=0)
+                    {
+                        int row=(k<<5)+RidgeBits.TakeBit(ref bits);
+                        if(row>=count) continue;
+                        int i=hot.Rank(row);
+                        var actor=hot.At(row);
+                        ref var before=ref inputs[i];
+                        int hp=health[row];
+                        bool deployed=actor.FieldDeployed;
+                        int key=DirtyKey(game,actor,before,hp,build[row],deployed);
+                        var after=new EyeState(actor,Round(x[row]),Round(y[row]),key,Generation,before,
+                            heading[row],faceX[row],faceY[row],hp,deployed);
+                        Work.Visits++;
+                        if(!before.Changed(after)) continue;
+                        Record(i,before,after);
+                        if(Grid.ChangeEye(game,i,actor,before,after)) BucketInsertions++;
+                        before=after;
+                        OriginRefreshes++;
+                    }
+                } while(words.MoveNext());
             }
 
             internal void Refresh(Duel game)
@@ -1881,30 +1947,7 @@ namespace Crossing
                     else Remap(game,count);
                 }
                 var inputs=origins.Span;
-                if(!full && !roster)
-                {
-                    var dirty=hot.KnowledgeDirty;
-                    foreach(int k in hot.KnowledgeWords)
-                    {
-                        uint bits=dirty[k];
-                        while(bits!=0)
-                        {
-                            int row=(k<<5)+RidgeBits.TakeBit(ref bits);
-                            if(row>=count) continue;
-                            int i=hot.Rank(row);
-                            var actor=game.units[i];
-                            ref var before=ref inputs[i];
-                            int key=DirtyKey(game,actor,before);
-                            var after=new EyeState(actor,actor.MapX,actor.MapY,key,Generation,before);
-                            Work.Visits++;
-                            if(!before.Changed(after)) continue;
-                            Record(i,before,after);
-                            if(Grid.ChangeEye(game,i,actor,before,after)) BucketInsertions++;
-                            before=after;
-                            OriginRefreshes++;
-                        }
-                    }
-                }
+                if(!full && !roster) RefreshDirty(game,hot,inputs);
                 if(Blockers.Any)
                 {
                     // A changed line ends within one observer range of the

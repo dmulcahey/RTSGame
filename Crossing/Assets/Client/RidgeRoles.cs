@@ -9,8 +9,8 @@ namespace Crossing
 {
     // RidgeCompany owns the animated chassis and faction paint. The removable
     // fittings ride the two rear strap clips behind the optical bench.
-    // Native kit LODGroups handle both the main camera and the river mirror.
-    internal sealed class RidgeRoles : IDisposable
+    // Both lenses use the authored groups, including the instanced trays.
+    internal sealed partial class RidgeRoles : IDisposable
     {
         private const int Limit = RidgeCapacity.Render.Walkers;
         private const int MovingLayer = 8;
@@ -35,7 +35,7 @@ namespace Crossing
         // A retained roster keeps its clock and outstanding unloads. Count
         // them only after Pose has advanced (or retired) the actual load.
         private int receipts;
-        internal bool HasReceipts => readable && next.Count==0 && receipts>0;
+        internal bool HasReceipts => readable && !Pending && receipts>0;
         private RidgeScaleSnapshot scale = RidgeScale.Default;
 
         // Original kit metres. Both transport and magazine apply chassis scale once.
@@ -81,17 +81,19 @@ namespace Crossing
                 defaultCapacity: 8, maxSize: Limit);
         }
 
-        public void Begin(DuelView? view,RidgeMotion.ReportGroups current)
+        // A lensless fitting is also the direct reference for socket and mesh checks.
+        public void Begin(DuelView? view,RidgeMotion.ReportGroups current,Camera? lens=null,Camera? mirror=null)
         {
             if(view!=null && current.Frame.Report!=null && !ReferenceEquals(view,current.Frame.Report))
                 throw new InvalidOperationException("Equipment and pose require the same report.");
             // A failed company submission may have skipped Draw. No part
             // of that sample can reach the lobby, a retry or a new gauge.
-            bool interrupted = next.Count!=0 || (report!=null && !readable);
+            bool interrupted = Pending || (report!=null && !readable);
             if (interrupted)
             {
                 Retire(prior);
                 Retire(next);
+                collectors?.Clear();
             }
             if (view != null && scale.PhysicalRevision != view.Layout.Scale.PhysicalRevision)
             {
@@ -99,16 +101,22 @@ namespace Crossing
                 foreach (var pool in pools.Values) pool.Dispose();
                 pools.Clear();
                 scale = view.Layout.Scale;
+                collectors=null;
             }
             // Equipment is independent of the lenses. Reuse only a completed
             // land roster at precisely the same pose and effect clock. A ferry
             // still needs fresh socket placement and per-lens ramp receivers.
             float nextTime=view!=null ? Shader.GetGlobalFloat(FieldTime) : 0;
-            CanRetain = view!=null && time==nextTime && view.IsPublished && ReferenceEquals(view,report) &&
+            bool batch = view!=null && lens!=null && CanInstance &&
+                root.localToWorldMatrix.Equals(Matrix4x4.identity);
+            CanRetain = batch==batchTrays && view!=null && time==nextTime && view.IsPublished && ReferenceEquals(view,report) &&
                 ReferenceEquals(view,current.Frame.Report) && current.Frame.Follows(frame) &&
                 current.Frame.Delta==0 && current.Frame.Seconds==frame.Seconds &&
                 retired==view.EffectsThrough && !current.HasFerry && view.Residents.Length==0 &&
-                !interrupted && live.Count==current.Company.Count;
+                !interrupted && live.Count+(collectors?.Count ?? 0)==current.Company.Count;
+            batchTrays=batch;
+            primary=lens;
+            reflection=mirror;
             readable = CanRetain;
             if (!CanRetain) receipts=0;
             groups = current;
@@ -117,6 +125,7 @@ namespace Crossing
             if (view != null && (retired != view.EffectsThrough || report==null ||
                 (frame.Report!=null ? !current.Frame.Follows(frame) : !RidgeSelection.SameSession(report,view))))
             {
+                collectors?.Clear();
                 foreach (var item in live.Values) item.Reset();
                 retired = view.EffectsThrough;
             }
@@ -140,15 +149,17 @@ namespace Crossing
 
             var key=new RidgeActorKey(report,unit);
             if(key.Faction!=faction) throw new InvalidOperationException("Walker faction disagrees with the presented seat.");
-            var fitting = Bind(key,unit.WorldScale);
+            // Resolve disclosure before consulting cargo or choosing a representation.
             bool reports=report.Reports(unit);
+            bool carried=unit.Kind==Hull.Worker && reports;
+            int amount=carried ? unit.Cargo : 0, rounds=carried ? unit.AmmoPack : 0;
+            if (batchTrays && unit.Kind==Hull.Worker && unit.WorldScale && amount==0 && rounds==0 &&
+                CanBatch(key))
+                return (collectors ??= new Collectors(this)).Add(key,position,heading,distance,weight,time);
+
+            var fitting = Bind(key,unit.WorldScale);
             if (unit.Kind == Hull.Worker)
-            {
-                // Keep cargo across stops and redirects for the owner and Full Watch.
-                int amount = reports ? unit.Cargo : 0;
-                bool rare = amount > 0 && unit.CargoKind == 1;
-                fitting.Load(amount, rare, reports ? unit.AmmoPack : 0);
-            }
+                fitting.Load(amount,amount>0 && unit.CargoKind==1,rounds);
             var deck = fitting.Pose(position, heading, distance, weight, time);
             if (unit.Kind==Hull.Worker && reports && fitting.Ready(time)) receipts++;
             bool clamped = unit.Kind==Hull.Scout && unit.WorldScale && groups!.Restrained(unit.Id);
@@ -171,8 +182,21 @@ namespace Crossing
             return deck;
         }
 
+        private bool CanBatch(in RidgeActorKey key)
+        {
+            if (!live.TryGetValue(key.Id,out var old)) return true;
+            // An unconsumed direct slot remains the owner through Load, the
+            // post-draw discharge, flight and final receipt. A stale released
+            // tuple alone never pins a Worker after an uncredited delivery.
+            if (old.Row>=prior.Count || prior[old.Row]!=old)
+                throw new ArgumentException("Duplicate walker in the presented roster.",nameof(key));
+            return !old.Key.Equals(key) || !old.Carrying;
+        }
+
         private Fitting Bind(in RidgeActorKey key,bool worldScale)
         {
+            if (collectors?.Pending(key.Id)==true)
+                throw new ArgumentException("Duplicate walker in the presented roster.",nameof(key));
             int row=next.Count;
             // The company may decline retention after our Begin.
             if (row==0) receipts=0;
@@ -211,7 +235,7 @@ namespace Crossing
         // Reuse the building picker so both follow the visible LOD and recoil.
         private readonly Dictionary<Mesh,RidgeIndustry.PickMesh> mountedMeshes=new();
         private Fitting? CurrentFitting(DuelView view,Contact unit) =>
-            readable && next.Count==0 && report!=null && RidgeSelection.CanReadPose(report,view,unit) &&
+            readable && !Pending && report!=null && RidgeSelection.CanReadPose(report,view,unit) &&
             live.TryGetValue(unit.Id,out var item) && item.Key.Equals(new RidgeActorKey(view,unit)) &&
             item.Deck.gameObject.activeInHierarchy ? item : null;
 
@@ -226,6 +250,9 @@ namespace Crossing
         // rooted at the fitting socket, while the chip is in chassis metres.
         internal Vector3? DamagePoint(DuelView view,Contact unit)
         {
+            if (unit.Kind==Hull.Worker && readable && !Pending && report!=null && collectors!=null &&
+                RidgeSelection.CanReadPose(report,view,unit) && root.gameObject.activeInHierarchy &&
+                collectors.DamagePoint(new RidgeActorKey(view,unit),unit) is { } point) return point;
             var item=CurrentFitting(view,unit);
             if(item==null) return null;
             Vector3 mark = RidgeCondition.DeckPoint(unit,item.Faction);
@@ -306,8 +333,17 @@ namespace Crossing
             order.Clear();
         }
 
-        public void Draw()
+        public void Draw(bool retained=false)
         {
+            if (retained && (!CanRetain || Pending || !readable))
+                throw new InvalidOperationException("Cannot retain incomplete equipment.");
+            if (collectors!=null)
+            {
+                readable=false;
+                collectors.Draw(retained,primary,reflection,root.gameObject.activeInHierarchy,frame);
+                readable=report!=null;
+            }
+            if (retained) return;
             // Only continuously observed IDs can keep a fitting. Retire all
             // other renderers and their shadows before either camera draws.
             if (live.Count!=next.Count) Retire(prior);
@@ -321,6 +357,8 @@ namespace Crossing
         {
             readable=false;
             receipts=0;
+            collectors=null;
+            primary=reflection=null;
             root.gameObject.SetActive(false);
             live.Clear();
             prior.Clear();
@@ -358,8 +396,9 @@ namespace Crossing
                 shelf.SetParent(parent,false);
             }
 
-            internal Transform Tray(Transform parent, Side side) => side==Side.FarShore
-                ? Mount(parent,ref fs,"CollectorFS") : Mount(parent,ref cu,"CollectorCU");
+            internal static string TrayKey(Side side) => side==Side.FarShore ? "CollectorFS" : "CollectorCU";
+            internal Transform Tray(Transform parent, Side side) =>
+                Mount(parent,ref (side==Side.FarShore ? ref fs : ref cu),TrayKey(side));
             internal Transform Ore(Transform parent, bool isRare) => isRare
                 ? Mount(parent,ref rare,"AssayRare") : Mount(parent,ref alloy,"AssayAlloy");
             internal Transform Reel(Transform parent) => Mount(parent,ref reel,"QuayReel");
@@ -428,7 +467,7 @@ namespace Crossing
                 Fit = fit;
                 Kind = kind;
                 Faction = faction;
-                cycle = RidgeCompany.Armoured(kind,faction) ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle;
+                cycle = Cycle(kind,faction);
                 socketArm = Socket(kind,faction) - Pivot;
                 Deck = new GameObject(kind == Hull.Worker ? "Load coupling" :
                     kind == Hull.Scout ? "Survey coupling" : "Weapon coupling")
@@ -666,6 +705,7 @@ namespace Crossing
             private Receipt transfer;
             private bool caught;
             private bool Unloading => transfer.Site!=0;
+            internal bool Carrying => displayed.amount!=0 || parcel!=null;
 
             // The same clock that places the bundle also closes the clamp.
             // A view cut, a lost fitting or a second load cancels this one.
@@ -760,26 +800,41 @@ namespace Crossing
             {
                 Reset();
                 Key=key;
-                seed=Mathf.Repeat((key.Id - 1) * .618034f, 1f);
+                seed=GaitSeed(key.Id);
             }
 
-            internal Vector4 Pose(Vector3 position, Quaternion heading, float travel,
-                                  float motion, float seconds)
+            internal static float GaitSeed(int id) => Mathf.Repeat((id - 1) * .618034f, 1f);
+            internal static float Cycle(Hull kind,Side faction) =>
+                RidgeCompany.Armoured(kind,faction) ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle;
+            internal static Vector3 TrayArm => RidgeWalkerFit.Clips - Pivot;
+
+            internal static Vector4 SocketPose(in RidgeWalkerFit fit,float cycle,float seed,Vector3 socketArm,
+                Vector3 position,Quaternion heading,float travel,float motion,float seconds,
+                out Vector3 point,out Quaternion rotation,out Quaternion tilt)
             {
                 // Like WalkerFactory.AprilMount, follow WalkerPose.hlsl's rigid
                 // deck. The instanced walkers also have a per-serial gait seed.
-                float phase = Mathf.Repeat(travel / Fit.Stride / cycle + seed, 1f) * (2 * Mathf.PI);
+                float phase = Mathf.Repeat(travel / fit.Stride / cycle + seed, 1f) * (2 * Mathf.PI);
                 float idle = Mathf.Sin(1.69f * seconds + 2 * Mathf.PI * seed);
                 float weight = Mathf.Clamp01(motion);
                 float bounce = Mathf.Lerp(.0017f * idle, .0033f * Mathf.Cos(2 * phase - .27f), weight);
                 float sway = .007f * Mathf.Sin(phase - .3f) * weight;
                 float pitch = Mathf.Lerp(.0028f * idle, .017f + .0047f * Mathf.Sin(2 * phase), weight);
-                var tilt = Quaternion.AngleAxis(pitch * Mathf.Rad2Deg, Vector3.right);
-                frame = heading;
-                pitchRotation = tilt;
+                tilt = Quaternion.AngleAxis(pitch * Mathf.Rad2Deg, Vector3.right);
                 var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * socketArm;
-                Deck.SetPositionAndRotation(position + heading * Vector3.Scale(socket,Fit.Body),
-                    heading * (Fit.Body.y==Fit.Body.z ? tilt : Fit.DeckTilt(pitch)));
+                point = position + heading * Vector3.Scale(socket,fit.Body);
+                rotation = heading * (fit.Body.y==fit.Body.z ? tilt : fit.DeckTilt(pitch));
+                // The chassis shader uses the master's pitch before scaling.
+                return new Vector4(1 - 2 * tilt.x * tilt.x, 2 * tilt.x * tilt.w, bounce, sway);
+            }
+
+            internal Vector4 Pose(Vector3 position, Quaternion heading, float travel,
+                                  float motion, float seconds)
+            {
+                frame = heading;
+                var deck=SocketPose(Fit,cycle,seed,socketArm,position,heading,travel,motion,seconds,
+                    out var point,out var rotation,out pitchRotation);
+                Deck.SetPositionAndRotation(point,rotation);
                 if (Kind==Hull.Worker) AdvanceHandoff(seconds);
                 // Only this pool activates or hides the deck. Activate after
                 // placing it, once per checkout, even on a key-only rebind.
@@ -788,9 +843,7 @@ namespace Crossing
                     Deck.gameObject.SetActive(true);
                     active=true;
                 }
-                // Reuse the socket's rotation about local X before scaling. The
-                // two YZ coefficients are cos(pitch) and sin(pitch).
-                return new Vector4(1 - 2 * tilt.x * tilt.x, 2 * tilt.x * tilt.w, bounce, sway);
+                return deck;
             }
 
             internal void Reset()

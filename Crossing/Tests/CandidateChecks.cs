@@ -1181,19 +1181,21 @@ namespace Crossing
                 x.Short=count-1;
                 try
                 {
-                    _=new TravelBlockers(this);
+                    using var invalid=new TravelBlockers(this);
                     throw new InvalidOperationException("Short blocker column accepted");
                 }
                 catch(ArgumentOutOfRangeException) { }
                 finally { x.Short=0; }
 
                 var before=units.Select(v=>(v.X,v.Y)).ToArray();
-                var warm=new TravelBlockers(this);
-                if(warm.X.Length!=count || warm.Y.Length!=count || warm.Health.Length!=count || warm.Speed.Length!=count)
-                    throw new InvalidOperationException("Borrow escaped the live prefix");
-                if(ConflictRows(actor,0,0,true,before,grid)!=null ||
-                    ConflictRows(actor,0,0,true,before,grid,blockers:in warm)!=null)
-                    throw new InvalidOperationException("A tangent blocked the warmup");
+                using(var warm=new TravelBlockers(this))
+                {
+                    if(warm.X.Length!=count || warm.Y.Length!=count || warm.Health.Length!=count || warm.Speed.Length!=count)
+                        throw new InvalidOperationException("Borrow escaped the live prefix");
+                    if(ConflictRows(actor,0,0,true,before,grid)!=null ||
+                        ConflictRows(actor,0,0,true,before,grid,blockers:in warm)!=null)
+                        throw new InvalidOperationException("A tangent blocked the warmup");
+                }
                 const int attempts=8;
                 int start=Reads();
                 long visits=grid.TrafficWork.Visits;
@@ -1204,19 +1206,6 @@ namespace Crossing
                 visits=grid.TrafficWork.Visits-visits;
                 start=Reads();
                 long allocated=GC.GetAllocatedBytesForCurrentThread();
-                var live=new TravelBlockers(this);
-                int opened=Reads()-start;
-                long visited=grid.TrafficWork.Visits;
-                for(int i=0;i<attempts;i++)
-                    if(ConflictRows(actor,0,0,true,before,grid,blockers:in live)!=null)
-                        throw new InvalidOperationException("Unexpected borrowed obstruction");
-                int borrowed=Reads()-start;
-                if(GC.GetAllocatedBytesForCurrentThread()!=allocated || opened!=4 ||
-                    visits!=attempts*count || visits!=grid.TrafficWork.Visits-visited ||
-                    scalar-borrowed+opened<4*(visits-attempts) || borrowed>opened+4*attempts)
-                    throw new InvalidOperationException($"Travel reads scalar={scalar} borrowed={borrowed} visits={visits}");
-                Console.WriteLine($"Travel span acquisitions scalar={scalar} borrowed={borrowed} opened={opened} visits={visits}");
-
                 void Check(in TravelBlockers view,Unit? expected,bool swept=true)
                 {
                     var origins=swept ? before.AsSpan() : default;
@@ -1234,40 +1223,59 @@ namespace Crossing
                     catch(InvalidOperationException e) when(e.Message=="Stale travel columns.") { }
                 }
 
-                int hp=first.Health;
-                first.X=last.X=gap-.25;
-                Check(in live,first);
-                first.Health=0;
-                Check(in live,last);
-                last.Speed=0;
-                Check(in live,null);
-                first.Health=hp;
-                first.X=0; first.Y=2*gap;
-                before[count-2]=(first.X,first.Y);
-                grid.Build(this,RidgePhase.Travel);
-                first.Y= -2*gap;
-                grid.Moved(this,count-2,first,0,2*gap);
-                Check(in live,first);
-                Check(in live,null,swept:false);
-                if(TravelBorrowed==0 || restored.TravelBorrowed!=0)
-                    throw new InvalidOperationException("Missing active or cold travel grid");
-                Reject(restored,actor,in live);
-                hot.Reserve(capacity+1);
-                Reject(this,actor,in live);
-                var grown=new TravelBlockers(this);
-                Check(in grown,first);
-                ulong generation=last.Generation;
-                units.Remove(last);
-                var next=RidgeAdd(1,Hull.Worker,(gap,gap));
-                if(units.Count!=count || next.Generation==generation)
-                    throw new InvalidOperationException("Missing same-count replacement");
-                Reject(this,actor,in grown);
-                var replaced=new TravelBlockers(this);
-                grid.Build(this,RidgePhase.Travel);
-                Check(in replaced,first);
-                EnterPhase(RidgePhase.Idle);
-                EnterPhase(RidgePhase.Travel);
-                Reject(this,actor,in replaced);
+                using(var live=new TravelBlockers(this))
+                {
+                    int opened=Reads()-start;
+                    long visited=grid.TrafficWork.Visits;
+                    for(int i=0;i<attempts;i++)
+                        if(ConflictRows(actor,0,0,true,before,grid,blockers:in live)!=null)
+                            throw new InvalidOperationException("Unexpected borrowed obstruction");
+                    int borrowed=Reads()-start;
+                    if(GC.GetAllocatedBytesForCurrentThread()!=allocated || opened!=4 ||
+                        visits!=attempts*count || visits!=grid.TrafficWork.Visits-visited ||
+                        scalar-borrowed+opened<4*(visits-attempts) || borrowed>opened+4*attempts)
+                        throw new InvalidOperationException($"Travel reads scalar={scalar} borrowed={borrowed} visits={visits}");
+                    Console.WriteLine($"Travel span acquisitions scalar={scalar} borrowed={borrowed} opened={opened} visits={visits}");
+
+                    int hp=first.Health;
+                    first.X=last.X=gap-.25;
+                    Check(in live,first);
+                    first.Health=0;
+                    Check(in live,last);
+                    last.Speed=0;
+                    Check(in live,null);
+                    first.Health=hp;
+                    first.X=0; first.Y=2*gap;
+                    before[count-2]=(first.X,first.Y);
+                    grid.Build(this,RidgePhase.Travel);
+                    first.Y= -2*gap;
+                    grid.Moved(this,count-2,first,0,2*gap);
+                    Check(in live,first);
+                    Check(in live,null,swept:false);
+                    if(TravelBorrowed==0 || restored.TravelBorrowed!=0)
+                        throw new InvalidOperationException("Missing active or cold travel grid");
+                    Reject(restored,actor,in live);
+                    hot.Reserve(capacity+1);
+                    Reject(this,actor,in live);
+                }
+                using(var grown=new TravelBlockers(this))
+                {
+                    Check(in grown,first);
+                    ulong generation=last.Generation;
+                    units.Remove(last);
+                    var next=RidgeAdd(1,Hull.Worker,(gap,gap));
+                    if(units.Count!=count || next.Generation==generation)
+                        throw new InvalidOperationException("Missing same-count replacement");
+                    Reject(this,actor,in grown);
+                }
+                using(var replaced=new TravelBlockers(this))
+                {
+                    grid.Build(this,RidgePhase.Travel);
+                    Check(in replaced,first);
+                    EnterPhase(RidgePhase.Idle);
+                    EnterPhase(RidgePhase.Travel);
+                    Reject(this,actor,in replaced);
+                }
                 EnterPhase(RidgePhase.Idle);
                 UseCandidateScans(blockers:true,shooters:true);
                 if(TravelBorrowed!=0) throw new InvalidOperationException("Replacement retained a travel counter");
@@ -1296,7 +1304,7 @@ namespace Crossing
                 var grid=new CandidateGrid();
                 grid.Build(this,RidgePhase.Travel);
                 grid.Moved(this,rank,other,before[rank].X,before[rank].Y);
-                var live=new TravelBlockers(this);
+                using var live=new TravelBlockers(this);
                 if(ConflictRows(mover,mover.X,mover.Y,true,default,grid,blockers:in live)!=null ||
                     ConflictRows(mover,mover.X,mover.Y,true,before,grid,blockers:in live)!=other ||
                     ConflictRows(mover,mover.X,mover.Y,true,before,null)!=other ||

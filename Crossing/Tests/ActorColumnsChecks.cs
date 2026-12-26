@@ -187,7 +187,7 @@ namespace Crossing
             }
         }
 
-        private void CheckRankLease(Unit[] retained)
+        private void CheckRankLease(Unit[] retained,Action checkEscorts)
         {
             var hot=units.Hot;
             var storage=new RankAllocator();
@@ -209,6 +209,7 @@ namespace Crossing
                 try { hot.Rank(order.Length); throw new Exception("Spare row visible."); }
                 catch(ArgumentOutOfRangeException) { }
             }
+            ActorKey liveKey;
             int Map(int[] expected)
             {
                 int slot=storage.Columns.FindIndex(c=>c.Span.Slice(0,expected.Length).SequenceEqual(expected));
@@ -240,6 +241,9 @@ namespace Crossing
                 int intent=storage.Masks.FindIndex(c=>hot.IntentRanks.Overlaps(c.Span));
                 if(intent<0 || intent==owner) throw new Exception("Missing independent leased intent ranks.");
                 var intentMask=storage.Masks[intent];
+                int escort=storage.Masks.FindIndex(c=>hot.EscortRanks.Overlaps(c.Span));
+                if(escort<0 || escort==owner || escort==intent) throw new Exception("Missing independent leased escort ranks.");
+                var escortMask=storage.Masks[escort];
                 int firstIntent=hot.NextIntent(0);
                 intentMask.Span[0]^=1;
                 if(hot.NextIntent(0)==firstIntent) throw new Exception("Stale intent rank went undetected.");
@@ -257,6 +261,12 @@ namespace Crossing
                 catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
                 if(storage.Store.Live!=live || !hot.IntentRanks.Overlaps(intentMask.Span))
                     throw new Exception("Short intent mask replaced the writer or leaked storage.");
+                storage.Masks.Clear();
+                storage.ShortMaskAt=escort;
+                try { hot.Reserve(size+1); throw new Exception("Accepted a short escort mask."); }
+                catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
+                if(storage.Store.Live!=live || !hot.EscortRanks.Overlaps(escortMask.Span))
+                    throw new Exception("Short escort mask replaced the writer or leaked storage.");
                 storage.ShortMaskAt=-1;
                 storage.Columns.Clear();
                 storage.ShortAt=Math.Max(forward,inverse);
@@ -285,8 +295,12 @@ namespace Crossing
                 for(int i=0;i<changed.Length;i++)
                     if(newOrder.Span[i]!=changed[i].Row || newRank.Span[changed[i].Row]!=i)
                         throw new Exception("Roster mutations bypassed leased maps.");
+                if(hot.Resolve(keys[1])!=retained[1]) throw new Exception("Lease invalidated a retained actor.");
+                checkEscorts();
+                liveKey=units[0].Key;
+                if(hot.Resolve(liveKey)!=units[0]) throw new Exception("No live key before lease retirement.");
             }
-            if(storage.Store.Live!=0 || hot.Resolve(keys[1])!=null)
+            if(storage.Store.Live!=0 || hot.Resolve(keys[1])!=null || hot.Resolve(liveKey)!=null)
                 throw new Exception("Retired actor maps or keys still live.");
         }
 
@@ -297,8 +311,19 @@ namespace Crossing
                 if(!value) throw new InvalidOperationException("Actor columns: "+message);
             }
             var hot=units.Hot;
+            // Deliberately staged links test only membership. The oracle
+            // reads the actual assignments in roster order after each change.
+            void VerifyEscorts()
+            {
+                var cursor=units.GetEnumerator();
+                foreach(var guard in units)
+                    if(guard.EscortId!=0)
+                        Check(cursor.MoveNextEscort() && cursor.Current==guard,"missing or reordered escort");
+                Check(!cursor.MoveNextEscort(),"stale escort rank");
+            }
             void Verify()
             {
+                VerifyEscorts();
                 Check(hot.Count==units.Count,"packed length");
                 var order=units.Select(a=>a.Id).ToArray();
                 Check(order.Distinct().Count()==hot.Count && order.All(id=>Find(id)!=null),"duplicate or missing rank");
@@ -330,6 +355,20 @@ namespace Crossing
             }
             int builders=Builders();
             Check(builders==units.Count(x=>x.State==Work.Build),"initial construction selection");
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+            // A quiet field must not fetch every actor just to find no guards.
+            // Count ordered reads on the writer, independent of the rank mask.
+            long QuietEscorts(bool scan)
+            {
+                CountDueWork(scan);
+                using var reads=new OrderReads(this);
+                EscortStep();
+                return reads.Rows;
+            }
+            Check(units.All(u=>u.EscortId==0),"expected no assigned guards");
+            long scanned=QuietEscorts(true),quiet=QuietEscorts(false);
+            Check(scanned==units.Count && quiet==0,$"empty escort pass read {quiet} rows versus {scanned} scanned");
+#endif
             var previous=tail.Key;
             var priorOrder=units.Skip(1).Select(a=>a.Id).ToArray();
             int row=tail.Row;
@@ -358,6 +397,11 @@ namespace Crossing
             Check(hot.PositionVersion==at+1 && hot.VitalVersion==condition+1,"no-op changes a revision");
             Check(mark==hot.ReportVersion && hot.ReportDirty[row>>5]==0,"no-op dirtied presentation");
             tail.TargetX++; tail.GatherLoad++; tail.EscortId=actor.Id;
+            VerifyEscorts();
+            Check(hot.NextEscort(0)==units.Count-1 && hot.NextEscort(units.Count)==units.Count,
+                "last active escort rank");
+            try { _=hot.EscortRanks[hot.EscortRanks.Length]; throw new Exception("Spare escort word exposed."); }
+            catch(IndexOutOfRangeException) { }
             Check(knowledge==hot.KnowledgeVersion,"unrelated orders dirtied observation");
             Check(hot.ReportDirty[row>>5]==(1u<<(row&31)),"private update skipped publication");
             hot.ClearReportDirty();
@@ -373,6 +417,9 @@ namespace Crossing
             var iter=units.GetEnumerator();
             Check(iter.MoveNext(),"empty roster");
             Check(units.Remove(actor) && units.MembershipVersion!=version && hot.Resolve(first)==null,"removed key survived");
+            VerifyEscorts();
+            try { iter.MoveNextEscort(); throw new Exception("stale escort iterator"); }
+            catch(InvalidOperationException) { }
             try { iter.MoveNext(); throw new Exception("stale iterator"); }
             catch(InvalidOperationException) { }
             try { hot.SetTargetX(actor,0); throw new Exception("stale column access"); }
@@ -408,12 +455,45 @@ namespace Crossing
             try { units.Add(replacement); throw new Exception("dead actor reattached"); }
             catch(InvalidOperationException) { }
             Verify();
+            // Cross a word boundary with active rows on either side of a
+            // removal, then rebuild the logical suffix after bulk retirement.
+            for(int i=0;i<units.Count;i++)
+                if(i%2==0) units[i].EscortId=actor.Id;
+            VerifyEscorts();
             var retained=units.Where((a,i)=>i%3!=0).ToArray();
             int atRank=0;
             units.RemoveAll(_=>atRank++%3==0);
             Check(units.SequenceEqual(retained),"bulk retirement reordered survivors");
             Verify();
-            CheckRankLease(retained);
+            CheckRankLease(retained,() =>
+            {
+                VerifyEscorts();
+                var firstGuard=units.First(u=>u.EscortId!=0);
+                units.Remove(firstGuard);
+                VerifyEscorts();
+                units.Add(firstGuard);
+                VerifyEscorts();
+                var lastGuard=units[units.Count-1];
+                lastGuard.EscortId=0;
+                VerifyEscorts();
+                lastGuard.EscortId=actor.Id;
+                units[0].Health=0;
+                units.RetireDead();
+                VerifyEscorts();
+                var other=units.First(u=>u!=lastGuard && u!=actor);
+                lastGuard.EscortId=other.Id;
+                var standby=lastGuard.Standby;
+                Check(units.Any(u=>u.EscortId==actor.Id),"expected at least one matched cancellation");
+                EscortLost(actor.Id);
+                Check(units.All(u=>u.EscortId==(u==lastGuard ? other.Id : 0)) && lastGuard.Standby==standby,
+                    "escort cancellation changed an unrelated guard or missed the target");
+                VerifyEscorts();
+                units.Clear();
+                VerifyEscorts();
+                units.Add(lastGuard);
+                Check(lastGuard.EscortId==other.Id,"lost escort on reattachment");
+                VerifyEscorts();
+            });
         }
     }
 

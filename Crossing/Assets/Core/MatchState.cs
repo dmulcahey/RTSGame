@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 
@@ -129,20 +131,54 @@ namespace Crossing
 
         internal byte[] SaveState()
         {
-            // No contiguous growth copies while measuring the checkpoint.
-            // Coalesce primitive writes before filling the archive pages.
             using var pages=new RecordedMatch.ArchiveBuffer(checkpoint:true);
-            using var buffer=new BufferedStream(pages);
-            WriteState(buffer);
-            buffer.Flush();
+            WriteState(pages);
             return pages.Own();
+        }
+
+        // Only MatchStream and DirectiveCodec write here. Keep their field
+        // order, but encode straight into one private page instead of a
+        // stream call per field. Never hand an unused tail to the sink.
+        private sealed class CheckpointWriter : BinaryWriter
+        {
+            private readonly byte[] page;
+            private int used;
+            internal CheckpointWriter(Stream sink,byte[] page)
+                : base(sink,System.Text.Encoding.UTF8,leaveOpen:true) => this.page=page;
+
+            internal void Drain()
+            {
+                if(used==0) return;
+                OutStream.Write(page,0,used);
+                used=0;
+            }
+
+            private Span<byte> Take(int size)
+            {
+                if(used>RecordedMatch.ArchiveBuffer.PageSize-size) Drain();
+                int start=used;
+                used+=size;
+                return page.AsSpan(start,size);
+            }
+
+            public override void Write(byte value) => Take(1)[0]=value;
+            public override void Write(int value) => BinaryPrimitives.WriteInt32LittleEndian(Take(sizeof(int)),value);
+            public override void Write(ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(Take(sizeof(ulong)),value);
+            public override void Write(double value) =>
+                BinaryPrimitives.WriteInt64LittleEndian(Take(sizeof(double)),BitConverter.DoubleToInt64Bits(value));
         }
 
         // The fingerprint covers the complete checkpoint, including Header.
         internal void WriteState(Stream destination)
         {
-            using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen:true);
-            Transfer(new MatchStream(writer), this, Scale);
+            var page=ArrayPool<byte>.Shared.Rent(RecordedMatch.ArchiveBuffer.PageSize);
+            try
+            {
+                using var writer=new CheckpointWriter(destination,page);
+                Transfer(new MatchStream(writer),this,Scale);
+                writer.Drain();
+            }
+            finally { ArrayPool<byte>.Shared.Return(page,clearArray:true); }
         }
 
         internal static void CheckStateSize(long bytes) =>

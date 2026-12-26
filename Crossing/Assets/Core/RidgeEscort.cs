@@ -46,17 +46,28 @@ namespace Crossing
         // A donor can leave the roster in the order phase, before a tick.
         private void EscortLost(int id)
         {
-            // Independent cancellations have no tie order. EscortStep still
-            // applies the remaining movement decisions in roster order.
-            int row=0;
-            while(units.Hot.NextEscort(ref row) is Unit u)
-                if(u.EscortId==id) EscortHold(u,Standby.NoWork);
+            var cursor=units.GetEnumerator();
+            while(NextEscort(ref cursor))
+            {
+                var guard=cursor.Current;
+                if(guard.EscortId==id) EscortHold(guard,Standby.NoWork);
+            }
+        }
+
+        private bool NextEscort(ref ActorRoster.Enumerator cursor)
+        {
+#if CROSSING_CHECKS
+            if(dueWork.Scan) return cursor.MoveNext();
+#endif
+            return cursor.MoveNextEscort();
         }
 
         private void EscortStep()
         {
-            foreach (var guard in units)
+            var cursor=units.GetEnumerator();
+            while(NextEscort(ref cursor))
             {
+                var guard=cursor.Current;
                 if (guard.EscortId == 0 || guard.Health <= 0) continue;
                 var target = Find(guard.EscortId);
                 if (!Escortable(target, guard.Seat))

@@ -651,8 +651,9 @@ def _workspace(project, job, receipt, pending=None):
     return consumer(Path(project or ROOT), job['resource'], receipt)
 
 
-def _same_project(project, job):
-    if 'project' in job and _project(project) != job['project']:
+def _same_project(project, job, source):
+    if ('project' in job and _project(project) != job['project']
+            or source is not None and _lifecycle().managed_source(project) != source):
         raise SystemExit('Isolation project replaced while queued')
 
 
@@ -670,6 +671,10 @@ def _slot(resource, wait, project, trial=None, experiment=None):
         raise ValueError('Invalid wait')
     preflight(resource)
     job = _request(resource, project, trial, experiment)
+    # Managed checks schedule independent scratch directories. Charge the
+    # only sealed tree, keeping the scratch identity for exclusion and retry.
+    source = (_lifecycle().managed_source(project)
+              if resource == 'managed' and project is not None and wait and not trial else None)
     receipt = dict(resource=resource, result=1, limit=job['limit'], workers=job['workers'],
                    queue_s=0, run_s=0, started_s=None, ended_s=None, per_min=None, pressure=None, reason='waiting')
     saved = {key: os.getenv(key) for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS')}
@@ -686,7 +691,7 @@ def _slot(resource, wait, project, trial=None, experiment=None):
             delay = .2
             while True:
                 try:
-                    stack.enter_context(_workspace(project, job, receipt, pending))
+                    stack.enter_context(_workspace(source.path if source else project, job, receipt, pending))
                     break
                 except _lifecycle().ReservationOverlap as overlap:
                     blocked = time.monotonic()
@@ -699,13 +704,13 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                     # Keep the latest claims for revalidation without resetting the deadline.
                     pending = overlap.with_traceback(None)
                 if needs_wait:
-                    _same_project(project, job)
+                    _same_project(project, job, source)
                     time.sleep(min(delay, _remaining(receipt, started, wait)))
                     delay = min(delay * 2, 4)
-                _same_project(project, job)
+                _same_project(project, job, source)
                 disk_wait = wait - _remaining(receipt, started, wait)
             if pending:
-                _same_project(project, job)
+                _same_project(project, job, source)
             lease = stack.enter_context(_open())
             # Successful attachment and descriptor setup remain outside both
             # clocks. Only the time blocked by storage consumes queue time.
@@ -733,7 +738,7 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                 receipt['reason'] = reason
                 contended = resource in INITIAL and not trial
                 time.sleep(min(.20, _remaining(receipt, started, wait)))
-            _same_project(project, job)
+            _same_project(project, job, source)
             # A successful sensor pass can itself be late. Unwind the lease
             # before publishing credentials or starting the command clock.
             if contended:

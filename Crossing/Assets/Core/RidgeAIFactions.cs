@@ -86,10 +86,25 @@ namespace Crossing
                     return false;
                 }
 
-                private bool KeepsDoors(RidgeSite lot)
+                internal bool KeepsDoors(RidgeOpponent memory,RidgeSite lot,out (int X,int Y)? blocked)
                 {
+                    blocked=null;
                     foreach (var u in ours)
                     {
+                        // A legal foundation can cover the movement clearance
+                        // of a pickup before its owner arrives. Keep both ends
+                        // of an observed return until that seat releases the job.
+                        if (lot.WorldScale && u.Kind==Hull.Worker && u.NodeId>=0 &&
+                            u.State is Work.Gather or Work.Return)
+                        {
+                            if (RidgeConvoy.Blocks(lot,u.Kind,u.TargetX,u.TargetY))
+                                blocked=(u.TargetX,u.TargetY);
+                            else if (u.State==Work.Return && memory.pickups.TryGetValue(u.Id,out var claim) &&
+                                RidgeConvoy.Blocks(lot,u.Kind,claim.Point.X,claim.Point.Y))
+                                blocked=claim.Point;
+                            if (blocked.HasValue) return false;
+                            continue;
+                        }
                         if (u.Queued==0 && !RidgeDesigns.Added(u.Kind) || !RidgeDesigns.Building(u.Kind)) continue;
                         var site=ReportedSite(view,u);
                         Hull? k=u.Queued>0 ? u.Next : LargestJob(u.Kind);
@@ -136,7 +151,7 @@ namespace Crossing
                     return false;
                 }
 
-                private Contact? Facility(Hull kind,int cx,int cy,Contact[] hands,Func<int,Directive,bool> apply)
+                private Contact? Facility(RidgeOpponent memory,Hull kind,int cx,int cy,Contact[] hands,Func<int,Directive,bool> apply)
                 {
                     var map=view.Layout;
                     Hull job=LargestJob(kind) ?? Hull.Worker;
@@ -166,7 +181,7 @@ namespace Crossing
                         foreach(var w in view.Wrecks)
                             if (lot.Contains(w.X,w.Y)) return;
                         int doors=Doors(lot,job);
-                        if (doors==0 || !KeepsDoors(lot)) return;
+                        if (doors==0 || !KeepsDoors(memory,lot,out _)) return;
                         long cost=Squared(x-cx)+Squared(y-cy)+(RidgeSite.ExitCount-doors)*Squared(step);
                         if (forward) cost+=FrontDistance(x,y);
                         if (!plan.Current(x,y)) cost+=Squared(step);

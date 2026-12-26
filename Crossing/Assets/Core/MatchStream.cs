@@ -3,6 +3,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 
 namespace Crossing
 {
@@ -128,6 +129,13 @@ namespace Crossing
             else Byte(value);
         }
 
+        private static class EnumCode<T> where T : struct, Enum
+        {
+            // Actor flags and modes use byte enums but occupy four bytes in
+            // the archive. Widen the underlying byte without boxing per row.
+            internal static readonly bool Byte=Enum.GetUnderlyingType(typeof(T))==typeof(byte);
+        }
+
         internal void Field<T>(ref T value) where T : struct, Enum
         {
             if (Reading)
@@ -137,6 +145,8 @@ namespace Crossing
                 Check(Convert.ToInt32(item) == code && Enum.IsDefined(typeof(T), item), "Unknown state in match data.");
                 value = item;
             }
+            else if(EnumCode<T>.Byte)
+                Number(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref value,1))[0]);
             else Number(Convert.ToInt32(value));
         }
 

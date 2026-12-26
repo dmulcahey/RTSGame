@@ -82,7 +82,7 @@ namespace Crossing
             private readonly MatchStream s;
             private readonly bool scaled;
             private readonly Duel game;
-            private readonly Dictionary<int, Unit> seen = new();
+            private readonly Dictionary<int, Unit> seen;
             private readonly Func<TrainingOrder, TrainingOrder> ticket;
 
             internal ActorTable(MatchStream stream, Duel game)
@@ -90,6 +90,9 @@ namespace Crossing
                 s = stream;
                 scaled = game.ScaledMatch;
                 this.game = game;
+                // Every live row defines one identity. Extra guest and donor
+                // definitions can grow the table. Never trust a file count.
+                seen=new Dictionary<int,Unit>(stream.Reading ? 0 : game.units.Count);
                 ticket = Ticket;
             }
 

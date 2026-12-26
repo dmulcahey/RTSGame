@@ -64,6 +64,69 @@ namespace Crossing
 
         private sealed partial class RidgeOpponent
         {
+            // Detached reports exercise the first two picks, before the
+            // adaptive search would normally start using its index. Count
+            // only actual searches and compare each against a fresh scan.
+            internal static void CheckGroupPicks(Duel game,DuelView view)
+            {
+                int seat=view.Seat,ally=Enumerable.Range(0,view.SeatCount).First(i=>i!=seat && view.Friendly(i));
+                int enemy=Enumerable.Range(0,view.SeatCount).First(view.Hostile);
+                int side=view.BankOf(seat)==0 ? 1 : -1;
+                int x=RidgeLayout.OriginX+side,id=0;
+                Contact At(int owner,int offset=0) => new Contact(view.Layout.Scale)
+                {
+                    Id=++id,Seat=owner,Kind=Hull.Patrol,Health=1,WorldScale=true,
+                    X=x+side*offset,Y=view.Layout.MainY,Reach=view.Config.Reach(Hull.Patrol)
+                };
+                int threshold=CandidateGrid.MinRoster;
+                var group=Enumerable.Range(0,FireSearch.TargetPasses+1).Select(_=>At(seat)).ToArray();
+                var friend=At(ally);
+                var fallback=At(enemy,2);
+                var closer=At(enemy,1);
+                var distant=Enumerable.Range(0,threshold).Select(_=>At(enemy,view.Config.Reach(Hull.Patrol))).ToArray();
+                var scratch=game.controllerScratch.Single;
+                int granted=view.SightMask;
+                if(!view.Controls(ally) || (granted&(1<<ally))==0)
+                    throw new Exception("Missing allied command and sight grants");
+
+                void Check(bool sight,int visible,int ready,Contact expected)
+                {
+                    // A control grant survives the loss of an allied spotter.
+                    // Withdraw its target from the report, then reveal it
+                    // again at the same tick, retaining the same scratch.
+                    view.SightMask=sight ? granted : granted&~(1<<ally);
+                    var rows=sight ? new[]{closer,fallback} : new[]{fallback};
+                    view.Units=group.Append(friend).Concat(rows).Concat(distant.Take(visible-rows.Length)).ToArray();
+                    scratch.Begin(game,new ControllerInput(view,false,visible+1));
+                    try
+                    {
+                        using var plan=new Decision(view,null,scratch);
+                        indexedAims=0;
+                        plan.Prepare();
+                        int indexed=visible>=threshold && ready>FireSearch.TargetPasses ? ready : 0;
+                        if(plan.PreparedPicks!=ready || indexedAims!=indexed)
+                            throw new Exception($"Expected {indexed} indexed group searches, got {indexedAims} from {plan.PreparedPicks}");
+                        for(int i=0;i<ready;i++)
+                        {
+                            using var scan=new Decision(view,(_,_)=>false);
+                            var unit=group[i];
+                            if(scan.Target(unit,false)!=expected || plan.SettledTarget(unit,false)!=expected)
+                                throw new Exception($"Wrong first target for {unit.Id} at {visible} contacts");
+                        }
+                    }
+                    finally { scratch.End(); }
+                }
+                Check(true,threshold-1,group.Length,closer);
+                Check(true,threshold,group.Length,closer);
+                Check(false,threshold,group.Length,fallback);
+                closer.X=fallback.X;
+                Check(true,threshold,group.Length,fallback); // Equal distance, lower ID.
+                closer.X-=side;
+                Check(true,threshold,group.Length,closer);   // One millimetre closer.
+                group[^1].Detail=new FieldDetail { Mode=FieldOp.Sweep };
+                Check(true,threshold,group.Length-1,closer);
+            }
+
             // Same tick and columns, changed authorization and geometry.
             // Compare against the original complete observer and mobile walks.
             internal static void CheckSurveyReuse(Duel game,DuelView view)
@@ -355,6 +418,8 @@ namespace Crossing
             }
             finally { batch.Inspect=null; }
         }
+
+        internal void CheckGroupPicks() => RidgeOpponent.CheckGroupPicks(this,View(0));
 
         // A guard can be reassigned to the offensive wave after the economy
         // settles. Its old home-only choice must never suppress the attack.
@@ -785,6 +850,13 @@ namespace Crossing
             var match=ActiveRoster(100,RidgeCapacity.Participants,2);
             var multi=match.Fork(match.StartTick,0);
             multi.CheckChangedRole();
+            var allies=MatchFixtures.Create(multi.SeatCount,teamSize:2,sight:true,control:true);
+            using(var grants=Scenario.Record(allies))
+            {
+                CommitRoster(allies);
+                grants.Capture().Verify();
+                allies.CheckGroupPicks();
+            }
             multi.CheckSurveyReuse();
             var dense=ActiveRoster(multi.SeatCount*Duel.SurveyThreshold,multi.SeatCount,2);
             dense.Fork(dense.StartTick,0).CheckObserverRetry();

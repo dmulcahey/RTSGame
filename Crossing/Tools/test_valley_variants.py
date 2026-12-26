@@ -22,13 +22,14 @@ KEYWORDS = {
     'ShadowCaster': {'_CASTING_PUNCTUAL_LIGHT_SHADOW'},
     'DepthOnly': set(),
     'DepthNormals': {'_GBUFFER_NORMALS_OCT', '_WRITE_RENDERING_LAYERS'},
+    'MotionVectors': set(),
     'ParcelSurvey': set(),
 }
 # DOTS.hlsl adds a global multi_compile axis to both stages for GPU
 # Resident Drawer. Plant indirect remains a separate local vertex axis.
 # These are source products before Unity strips unsupported combinations.
 BUDGET = {'Valley': (32, 5120), 'ShadowCaster': (16, 4), 'DepthOnly': (8, 4),
-          'DepthNormals': (8, 16), 'ParcelSurvey': (1, 1)}
+          'DepthNormals': (8, 16), 'MotionVectors': (8, 4), 'ParcelSurvey': (1, 1)}
 INDIRECT = 'CROSSING_PLANT_INDIRECT'
 DOTS = f'"Packages/{URP}/ShaderLibrary/DOTS.hlsl"'
 LAYERS = f'"Packages/{URP}/ShaderLibrary/RenderingLayers.hlsl"'
@@ -303,6 +304,59 @@ class PublicReflectionInputs(unittest.TestCase):
 
 
 class ValleyVariants(unittest.TestCase):
+    # ValleySurface is shared by indirect vegetation, pooled fittings and
+    # instanced rigid roles. Guard the last group's opt-in before a player
+    # build. Revisit with RidgeCollectors if another producer owns a prior
+    # pose. Only a requested URP velocity texture can prove actual vectors.
+    @staticmethod
+    def role_vectors(source):
+        code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+        body = code.partition('Name"MotionVectors"')[2].partition('ENDHLSL')[0]
+        if (not re.search(r'_RidgeRoleHistory\("[^"]*",Float\)=0(?![\d.])', code) or
+                'return_Surface==3&&' not in code or body.count('o.previousCS=') != 2):
+            raise ValueError('Review role motion defaults, coverage and history')
+        for term in (
+            'Tags{"LightMode"="MotionVectors"}ZWriteOnColorMaskRG',
+            '#pragmavertexRoleMotion#pragmafragmentRoleVelocity',
+            f'#include"Packages/{URP}/ShaderLibrary/MotionVectorsCommon.hlsl"',
+            '#ifdefined(UNITY_INSTANCING_ENABLED)&&!defined(UNITY_DOTS_INSTANCING_ENABLED)&&!defined(CROSSING_PLANT_INDIRECT)',
+            'UNITY_DEFINE_INSTANCED_PROP(float,_RidgeRoleHistory)',
+            'o.positionCS=float4(0,0,0,-1);#ifdefined(RIDGE_ROLE_INSTANCED)',
+            'UNITY_SETUP_INSTANCE_ID(v);floatstate=UNITY_ACCESS_INSTANCED_PROP(RoleHistory,_RidgeRoleHistory);',
+            'if(state!=1&&state!=-1)returno;',
+            'if(_Surface!=2||_FlushDeck<=.5||_RidgeEquipment<=.5)returno;',
+            'Varyingpose=DepthVertex(v);o.positionCS=pose.clip;o.world=pose.world;',
+            'o.currentCS=mul(_NonJitteredViewProjMatrix,float4(pose.world,1));',
+            'o.previousCS=o.currentCS;if(state==1&&_RidgeScar.w==0&&_RidgeLoss==0)',
+            'o.previousCS=mul(_PrevViewProjMatrix,mul(UNITY_PREV_MATRIX_M,float4(v.local,1)));',
+            'RidgeCutGround(i.world);RidgeAperture(i.world);',
+            'if(i.previousCS.w<=0)return0;',
+            'returnfloat4(CalcNdcMotionVectorFromCsPositions(i.currentCS,i.previousCS),0,0);',
+        ):
+            _, found, body = body.partition(term)
+            if not found:
+                raise ValueError(f'Review role motion input {term}')
+
+    def test_role_vectors(self):
+        material = (PROJECT / 'Assets/Valley/Resources/Valley/RidgeWorks.mat').read_text()
+        for term in ('m_EnableInstancingVariants: 1',
+                     '_Surface: 2', '_FlushDeck: 1', '_RidgeEquipment: 1'):
+            self.assertIn(term + '\n', material)
+        self.assertNotIn('motionvectors', material.partition('disabledShaderPasses:')[2].split('m_', 1)[0].lower())
+        source = SHADER.read_text()
+        self.role_vectors(source)
+        start, body = source.split('Name "MotionVectors"')
+        for old, new in (('"LightMode"="MotionVectors"', '"LightMode"="Other"'),
+                         ('!defined(CROSSING_PLANT_INDIRECT)', '1'),
+                         ('state != -1', 'state != 0'),
+                         ('_NonJitteredViewProjMatrix', 'UNITY_MATRIX_VP'),
+                         ('state == 1', 'true'), ('_RidgeLoss == 0', 'true'),
+                         ('UNITY_PREV_MATRIX_M', 'UNITY_MATRIX_M'),
+                         ('RidgeAperture(i.world);', ''), ('i.previousCS.w <= 0', 'false'),
+                         ('i.currentCS,i.previousCS', 'i.previousCS,i.currentCS')):
+            with self.subTest(omitted=old), self.assertRaisesRegex(ValueError, 'role motion'):
+                self.role_vectors(start + 'Name "MotionVectors"' + body.replace(old, new, 1))
+
     def test_source(self):
         packages = json.loads((PROJECT / 'Packages/manifest.json').read_text())
         self.assertEqual(packages['dependencies'][URP], '17.7.0', 'Review URP pragma includes and keyword groups')

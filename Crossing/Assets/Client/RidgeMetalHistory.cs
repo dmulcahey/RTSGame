@@ -16,13 +16,20 @@ namespace Crossing
         private sealed class State
         {
             internal bool Pending=true;
+            internal ulong Cut;
             internal RidgeMetalHistory? Reader;
         }
         private static readonly ConditionalWeakTable<Camera,State> Lenses=new();
+        // Draw producers run before the render callback consumes Pending.
+        // Reading this serial neither arms the reset nor claims its ownership.
+        internal static ulong CutSerial(Camera lens) =>
+            Lenses.TryGetValue(lens,out var state) ? state.Cut : 0;
+
         internal static void Cut(Camera lens)
         {
             if (!lens) return;
             var state=Lenses.GetValue(lens,static _ => new State());
+            state.Cut=checked(state.Cut+1);
             state.Pending=true;
             state.Reader?.Forget();
         }

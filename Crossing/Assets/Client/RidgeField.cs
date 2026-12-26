@@ -1150,7 +1150,7 @@ namespace Crossing
             scenery.Present(UnitTime);
             weather.Present(match,Lens,workload.Rain,EffectsDetail);
             rig.Reflect();
-            roles.Begin(match,motion.Groups);
+            roles.Begin(match,motion.Groups,Lens,rig.DeckMirror);
             if (match != null)
             {
                 Company.Begin(Lens,rig.DeckMirror,motion.Frame);
@@ -1174,7 +1174,7 @@ namespace Crossing
                     fleet.Riders(match,Company,roles);
                 }
                 Company.Draw();
-                if (!retained) roles.Draw();
+                roles.Draw(retained);
             }
             // Authorized exposures now sample this frame's mounted sockets.
             effects.Present(match,motion,speed,playbackPaused);

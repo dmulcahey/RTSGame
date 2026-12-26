@@ -123,7 +123,8 @@ WATCH_SHADERS = {
 LOD_DRIVER = 'Client/WatchLod.cs'
 LOD_ROLES = 'Client/RidgeRoles.cs'
 LOD_COMPANY = 'Client/RidgeCompany.cs'
-LOD_HOOKS = (LOD_DRIVER, LOD_ROLES, LOD_COMPANY)
+LOD_COLLECTORS = 'Client/RidgeCollectors.cs'
+LOD_HOOKS = (LOD_DRIVER, LOD_ROLES, LOD_COMPANY, LOD_COLLECTORS)
 
 
 def watch_paths(lod=False):
@@ -159,6 +160,28 @@ def watch_lod(files, assets):
     # Keep the added hooks out of normal clients and the Editor in the same copy.
     hook(assets/LOD_ROLES, '        private readonly Transform root;',
          '        internal Transform? LodEquipment(int id) => live.TryGetValue(id, out var part) ? part.Deck : null;')
+    trays = assets/LOD_COLLECTORS
+    hook(trays, '                private int Count;',
+         '''                private int observed=-1;
+                internal void Observe() => observed=Count;''')
+    hook(trays, '                    live=Count=0;', '                    observed=-1;')
+    hook(trays, '                    if (!mirror) row.Primary=visible && vectors ? tier : -1;',
+         '''                    if (WatchLod.Observes(row.Key.Id))
+                    {
+                        if (WatchLod.Tray(lens,row.Key.Id,Workers.TrayKey(row.Key.Faction),kit.Policy.thresholds,
+                            Array.ConvertAll(kit.Colour,item=>item.Mesh),row.Centre,kit.Fit.Body,kit.Size,tier,bounds,visible))
+                        {
+                            row.Primary=-1;
+                            continue;
+                        }
+                        batch.Observe();
+                    }''')
+    hook(trays, '                    Graphics.RenderMeshInstanced(draw,Mesh,0,poses,n);',
+         '''                    if (observed>=0)
+                    {
+                        WatchLod.TraySubmitted(draw,Mesh,poses,observed,n);
+                        observed=-1;
+                    }''')
     company = assets/LOD_COMPANY
     # The inspection replaces or removes one specific body's command.
     # Other actors retain the production GPU path and inspection budget.
@@ -232,7 +255,7 @@ def stage(p,embed=None,refresh=False,watch=False,lod=False):
             raise ValueError('Unregistered Watch overlay change')
         # Never include a probe in a regular client, even in the disposable copy.
         for dst in files:
-            if dst.suffix=='.cs' and dst.name not in ('RidgeRoles.cs','RidgeCompany.cs'):
+            if dst.suffix=='.cs' and dst.name not in ('RidgeRoles.cs','RidgeCompany.cs','RidgeCollectors.cs'):
                 files[dst]='#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+files[dst]+'\n#endif\n'
     receipt=p.parent/'AtlasInspection'
     receipt.mkdir(exist_ok=False)

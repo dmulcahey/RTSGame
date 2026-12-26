@@ -1021,6 +1021,8 @@ namespace Crossing
                 Kinds=new CandidateGrid.GroundRanks(game);
             }
 
+            public void Dispose() => Kinds.Release();
+
             internal bool Ready(Duel game,Unit? mover=null)
             {
                 if(roster==null) return false;
@@ -1120,8 +1122,14 @@ namespace Crossing
             bool eligible=marchIndex>=0 && passengers==0 && mask.Cells==null && grid!=null &&
                 grid.OnRoute(marchIndex,u.Kind,(sx,sy),x,y,in blockers.Kinds);
             bool supplement=false;
-            bool buffered=eligible && grid!.Neighborhood(marchIndex,mask.Preview,out first,out ranks,out supplement);
-            if(buffered && !supplement && first<0) return null;
+            ushort traffic=eligible ? grid!.Neighborhood(marchIndex,mask.Preview,in blockers.Kinds,out supplement) :
+                (ushort)0;
+            bool buffered=traffic!=0;
+            if(buffered)
+            {
+                grid!.DecodeNeighbors(marchIndex,traffic,out first,out ranks);
+                if(!supplement && first<0) return null;
+            }
             Span<uint> rows=default;
             if(grid!=null && (!buffered || supplement))
             {
@@ -1460,9 +1468,10 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
-            // Borrow only hull identity from the sealed cut. It follows
-            // roster rank even after a packed-row swap. No position, health,
-            // mobility, heading or observer decision is frozen here.
+            // Borrow the sealed route prefix once for the ordered writer.
+            // A rank follows roster order even after a packed-row swap.
+            // Proof state stays live through this read-only view. Publication
+            // and invalidation still go through the grid's owning column.
             internal readonly ref struct GroundRanks
             {
                 private readonly CandidateGrid? source;
@@ -1478,15 +1487,26 @@ namespace Crossing
                     if(grid.marchCount!=game.units.Count || grid.routeRoster!=game.units.MembershipVersion ||
                         grid.routeMap!=game.CurrentPassages || grid.routeMap!.Scale!=game.Scale)
                         throw new InvalidOperationException("Stale travel ranks.");
-                    source=grid;
+                    grid.RequireUnborrowed();
                     boxes=grid.routes.Span.Slice(0,grid.marchCount);
+                    source=grid;
+                    grid.borrowed=true;
+                }
+
+                internal void Release()
+                {
+                    if(source!=null) source.borrowed=false;
                 }
 
                 internal bool Matches(Duel game,CandidateGrid grid) =>
                     grid==source && grid==game.candidates && grid.routesSealed && grid.Passengers==0;
+
+                internal ref readonly TravelBox Read(CandidateGrid grid,int slot) =>
+                    ref (source==grid ? ref boxes[slot] : ref grid.routes[slot]);
+
                 internal bool Covers(CandidateGrid grid,int slot,Hull kind,(double X,double Y) from,double x,double y)
                 {
-                    ref readonly var box=ref (source==grid ? ref boxes[slot] : ref grid.routes[slot]);
+                    ref readonly var box=ref Read(grid,slot);
                     return box.Covers(kind,true,from.X,from.Y) && box.Contains(x,y);
                 }
 
@@ -1529,11 +1549,16 @@ namespace Crossing
             // A rejected proposal cannot become a persistent proof. Its
             // immutable rows can still supplement escaped actors during
             // this matched leg only, after all worker writes have joined.
-            internal ushort AcceptProof(int slot,in MarchProof proof)
+            internal ushort AcceptProof(int slot,in MarchProof proof,in GroundRanks ranks=default)
             {
-                ref var box=ref routes[slot];
-                box.Deferred=false;
-                box.Terrain=proof.Ground ? Clearance.Clear : Clearance.Check;
+                ref readonly var box=ref ranks.Read(this,slot);
+                var terrain=proof.Ground ? Clearance.Clear : Clearance.Check;
+                if(box.Deferred || box.Terrain!=terrain)
+                {
+                    ref var update=ref routes[slot];
+                    update.Deferred=false;
+                    update.Terrain=terrain;
+                }
                 if(proof.Traffic==0) return 0;
                 if(!EscapedNear(box))
                 {
@@ -1569,7 +1594,7 @@ namespace Crossing
             private int words,handlers;
             private bool joined;
             private ulong generation;
-            private ulong members,writes;
+            private ulong members,writes,routeGeneration;
             private long revision;
             private readonly PhaseColumn<(Stride Step,CandidateGrid.MarchProof Proof)> steps=new(ColumnUse.Movement);
             private readonly PhaseColumn<uint> scratch=new(ColumnUse.Movement,bits:true);
@@ -1643,6 +1668,7 @@ namespace Crossing
                 int lanes=game.CandidateKernel.Serial ? 1 : RidgePreparation.Lanes(blocks);
                 grid=game.candidates!;
                 map=game.CurrentPassages;
+                routeGeneration=grid.RouteGeneration;
                 steps.Reserve(game,legs.Count);
                 scratch.Reserve(game,checked(lanes*grid.Words));
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -1729,6 +1755,8 @@ namespace Crossing
                     Slots=batch.Slots.Slice(0,count);
                     if(!batch.joined) return;
                     owner=batch;
+                    if(batch.grid!=game.candidates || batch.grid!.RouteGeneration!=batch.routeGeneration)
+                        throw new InvalidOperationException("Expired travel cut.");
                     generation=batch.generation;
                     jobs=batch.legs.Rows;
                     if(jobs.Length!=batch.legs.Count) throw new InvalidOperationException("Incomplete march legs.");
@@ -1795,7 +1823,7 @@ namespace Crossing
             var march=candidates?.Ready(this,RidgePhase.Travel)==true &&
                 candidates.OnRoute(index,u.Kind,(sx,sy),x,y,in blockers.Kinds)
                 ? candidates : null;
-            ushort preview=prepared && march!=null ? march.AcceptProof(index,proof) : (ushort)0;
+            ushort preview=prepared && march!=null ? march.AcceptProof(index,proof,in blockers.Kinds) : (ushort)0;
             if (u.Retry <= Tick && searches > 0)
             {
                 bool sea=RidgeStats.Marine(u.Kind);
@@ -1869,14 +1897,13 @@ namespace Crossing
             if (stride.End && x == p.X && y == p.Y) { path.Pop(); }
         }
 
-        partial void CheckNorthMove(Unit actor);
+        partial void CheckNorthMove(Unit actor,ref bool notified);
         partial void VisitingTravel(int index);
 
         private void PublishNorthMove(int index,Unit actor,double x,double y,ulong before,bool changedScan)
         {
             if(changedScan) dependencies.Concealment++;
             dependencies.Moving?.Commit(this,index,actor,x,y,before,changedScan);
-            CheckNorthMove(actor);
         }
 
         private void RidgeTravel()
@@ -1939,7 +1966,7 @@ namespace Crossing
             int count=units.Count;
             if(count==0) return;
             var joined=new MarchBatch.Joined(this,plans);
-            var blockers=plans!=null && candidates?.Ready(this,RidgePhase.Travel)==true
+            using var blockers=plans!=null && candidates?.Ready(this,RidgePhase.Travel)==true
                 ? new TravelBlockers(this) : default;
             var slots=joined.Slots;
             int next=Tick%count;
@@ -1999,9 +2026,20 @@ namespace Crossing
                 if (u.State == Work.Move && !(u.Path?.Count > 0)) u.State = Work.Idle;
                 bool changedScan=u.Kind==Hull.Scout && stationaryScout!=Stationary(u);
                 if(changedScan || moved)
+                {
                     PublishNorthMove(index,u,x,y,beforeMove,changedScan);
+                    // Heading and landing do not move the centre. Only an
+                    // interleaved callback can invalidate the accepted pose.
+                    bool notified=false;
+                    CheckNorthMove(u,ref notified);
+                    if(notified)
+                    {
+                        blockers.Ready(this,u);
+                        mx=u.X; my=u.Y;
+                    }
+                }
                 if (moved && candidates?.Ready(this,RidgePhase.Travel)==true)
-                    candidates.Moved(this,index,u,x,y);
+                    candidates.Moved(this,index,u.Kind,x,y,mx,my,in blockers.Kinds);
             }
         }
     }

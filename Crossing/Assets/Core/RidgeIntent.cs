@@ -74,7 +74,7 @@ namespace Crossing
 
             // A commit's Unit field is a plan number. Authority and input
             // shapes for non-actor orders always belong to RidgeOrder.
-            var u = order.Unit > 0 ? Find(order.Unit) : null;
+            var u = order.Unit > 0 ? OrderActor(order.Unit,ref decision) : null;
             if ((flags & OrderFlags.Append) != 0)
             {
                 if (u == null || u.Seat != seat || u.Health <= 0) return decision.Refuse(RidgeReason.Unavailable);
@@ -154,7 +154,7 @@ namespace Crossing
                     // the remaining accepted legs across this internal retry.
                     // Stagger graph searches when a cut affects a formation.
                     if ((Tick + u.Id) % (Rate / 2) == 0 &&
-                        Execute(u.Seat, new Directive(Maneuver.March, u.Id, u.TargetX, u.TargetY, flags:u.Flags)))
+                        Execute(u, new Directive(Maneuver.March, u.Id, u.TargetX, u.TargetY, flags:u.Flags)))
                         u.Orders = pending;
                     continue;
                 }
@@ -172,7 +172,7 @@ namespace Crossing
                 }
                 var leg = new Directive(d.Action, d.Unit, d.X, d.Y, d.Heading,
                     d.Flags & ~OrderFlags.Append, d.X2, d.Y2);
-                if (!Execute(u.Seat, leg))
+                if (!Execute(u, leg))
                 {
                     if (leg.Action != Maneuver.March)
                     {

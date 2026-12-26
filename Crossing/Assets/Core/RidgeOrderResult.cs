@@ -149,6 +149,29 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Keep the same resolution points through delegation, dispatch and
+        // dependencies. A route or order callback can remove, rebind or
+        // replace the actor. Recheck the local generation at every use and
+        // fall back to the current ID lookup after any change. The normal
+        // handler still owns seat, health, availability and target checks.
+        private Unit? OrderActor(int id,ref OrderDecision decision)
+        {
+#if CROSSING_CHECKS
+            if(dueWork.Scan) return Find(id);
+#endif
+            if(id<=0) return null;
+            if(decision.Subject.Generation!=0 && units.Hot.Resolve(decision.Subject) is Unit actor && actor.Id==id)
+            {
+#if CROSSING_ROSTER_SHADOW
+                if(Find(id)!=actor) throw new System.InvalidOperationException("Stale command actor.");
+#endif
+                return actor;
+            }
+            var current=Find(id);
+            decision.Subject=current?.Key??default;
+            return current;
+        }
+
         // Local to one command, including commands issued at the same paused
         // tick. Never store this on a unit, in a checkpoint or in a retry cache.
         private struct OrderDecision
@@ -158,6 +181,7 @@ namespace Crossing
 #endif
             internal bool Queued, LocalSight, Delegated;
             internal Unit? Scanner;
+            internal ActorKey Subject;
             internal int Pending;
             internal Job Job;
             internal RidgeReason Reason;

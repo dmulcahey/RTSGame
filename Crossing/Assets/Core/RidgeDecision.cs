@@ -211,10 +211,27 @@ namespace Crossing
                     if(Seen.Length==0) return;
                     var picks=scratch.Picks.Span;
                     int bank=View.BankOf(View.Seat);
+                    bool Plans(Contact unit) => unit.Detail.Mode!=FieldOp.Sweep && !WaitForPatrol(unit);
+                    bool Defends(Contact unit) => Army.Length<Strength && HomeBank(bank,unit.X);
+
+                    // A group with enough confirmed searches already pays for
+                    // the tree. Use it from the first pick. A defender without
+                    // a local threat can skip targeting, so count attackers only.
+                    if(Army.Length>FireSearch.TargetPasses && search.CanIndex(View,Seen))
+                    {
+                        int requests=0;
+                        foreach(var unit in Army)
+                        {
+                            if(!unit.WorldScale || !Plans(unit) || Defends(unit)) continue;
+                            if(++requests<=FireSearch.TargetPasses) continue;
+                            search.Build(View,Seen);
+                            break;
+                        }
+                    }
                     foreach(var unit in Army)
                     {
-                        if(unit.Detail.Mode==FieldOp.Sweep || WaitForPatrol(unit)) continue;
-                        bool defend=Army.Length<Strength && HomeBank(bank,unit.X);
+                        if(!Plans(unit)) continue;
+                        bool defend=Defends(unit);
                         var foe=Target(unit,defend);
                         picks[prepared++]=new Pick(unit.Id,foe?.Id ?? 0,defend);
                     }

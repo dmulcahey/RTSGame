@@ -71,7 +71,12 @@ float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float 
     scatter = lerp(scatter,lerp(weed,sand,silt*silt),.91*tongue);
     // The surface shadow covers only part of a deep scattering column.
     // Keep diffuse daylight in the volume and direct shadow on the bed.
-    float bodyLight = lerp(sun, daylight*sky, .5*deep);
+    // Under the cloudy part of the sky, only the horizontal projection
+    // of the directional beam remains sharp. Return the rest to existing
+    // sky irradiance. Keep direct caustics, glint and solid casters intact.
+    float cloudReturn = _RidgeClimate.x * (1 - saturate(_ValleySun.y));
+    float skyFraction = lerp(.5*deep, 1, cloudReturn);
+    float bodyLight = lerp(sun, daylight*sky, skyFraction);
     scatter *= (.24*sky+.76*bodyLight) * (.72+.46*irradiance);
     float dapple = caustic * sun * smoothstep(.08,.58,depth) * exp(-.51*depth);
     return lerp(scatter, bed * (1 + 1.34*dapple), beam);

@@ -800,8 +800,8 @@ namespace Crossing
             // includes the turning radius and independently rounded centres.
             // Any displacement within the rectangle, including a redirect,
             // is safe. A departure requires a fresh ordered grid query.
-            private enum Clearance : byte { Unknown, Check, Clear }
-            private struct TravelBox
+            internal enum Clearance : byte { Unknown, Check, Clear }
+            internal struct TravelBox
             {
                 internal readonly int L,T;
                 private readonly ushort width,height;
@@ -820,7 +820,7 @@ namespace Crossing
                 }
                 internal bool Fresh
                 {
-                    get => (flags&NewList)!=0;
+                    readonly get => (flags&NewList)!=0;
                     set => flags=(byte)(value ? flags|NewList : flags&~NewList);
                 }
                 internal bool Deferred
@@ -887,6 +887,15 @@ namespace Crossing
             private RidgeMap? routeMap;
             private int marchCount,routePitch;
             private ulong routeRoster;
+            internal ulong RouteGeneration { get; private set; }
+            private bool borrowed;
+
+            // The serial travel writer can publish proof flags and movement
+            // deltas. Its borrowed prefix cannot be replaced until release.
+            private void RequireUnborrowed()
+            {
+                if(borrowed) throw new InvalidOperationException("Travel cut is in use.");
+            }
 
             private bool PrepareMarch(Duel game,int moving)
             {
@@ -897,6 +906,7 @@ namespace Crossing
                 bool same=routesSealed && marchCount==n && routeRoster==game.units.MembershipVersion &&
                     routeMap==game.CurrentPassages && routeMap!.Scale==game.Scale && routePitch==Pitch;
                 // A failed gather must leave no partially rebuilt index.
+                RouteGeneration=checked(RouteGeneration+1);
                 routesSealed=false;
                 if(moving<MinRoster)
                 {
@@ -924,6 +934,7 @@ namespace Crossing
 
             private void ReserveRoutes(Duel game,int n,bool same)
             {
+                RequireUnborrowed();
                 // A count change invalidates every proof. Grow geometrically
                 // as reinforcements arrive, without copying obsolete rows.
                 int capacity=routes.Length<n ? Math.Max(n,Math.Min(RidgeCapacity.Contacts,routes.Length*2)) : n;
@@ -1107,12 +1118,12 @@ namespace Crossing
 
             // Direct marches can build on the ordered writer. Pending wider
             // lists use exact queries until the next writer-side reservation.
-            internal bool Neighborhood(int slot,ushort preview,out int first,out ReadOnlySpan<int> remaining,
-                out bool supplement)
+            // Resolve the status before borrowing the neighbor span. A zero
+            // result always requests the live scan, including an escaped rank
+            // without a usable frozen list. Empty is a positive proof.
+            internal ushort Neighborhood(int slot,ushort preview,in GroundRanks ground,out bool supplement)
             {
-                first=-1;
-                remaining=default;
-                ref var box=ref routes[slot];
+                ref readonly var box=ref ground.Read(this,slot);
                 supplement=preview!=0 || EscapedNear(box);
                 if(supplement)
                 {
@@ -1126,7 +1137,7 @@ namespace Crossing
                     if(frozen==0 || frozen==Overflow || frozen==Pending)
                     {
                         supplement=false;
-                        return false;
+                        return 0;
                     }
                 }
                 else if(box.Traffic==0)
@@ -1146,21 +1157,14 @@ namespace Crossing
                     if(traffic==Overflow) ++TrafficWork.OverflowQueries;
                     else ++TrafficWork.PendingQueries;
 #endif
-                    return false;
-                }
-                if(traffic>=Single) first=traffic-Single;
-                else if(traffic!=Empty)
-                {
-                    var ranks=NeighborRow(slot);
-                    first=ranks[0];
-                    remaining=ranks.Slice(1,traffic-ListStart);
+                    return 0;
                 }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(supplement)
                 {
                     ++TrafficWork.EscapeFiltered;
                     if(preview!=0) ++TrafficWork.EscapePrepared;
-                    if(first>=0) ++TrafficWork.EscapePopulated;
+                    if(traffic!=Empty) ++TrafficWork.EscapePopulated;
                 }
                 else
                 {
@@ -1168,17 +1172,31 @@ namespace Crossing
                     if(!box.Fresh)
                     {
                         ++TrafficWork.Reused;
-                        if(first>=0) ++TrafficWork.ReusedPopulated;
+                        if(traffic!=Empty) ++TrafficWork.ReusedPopulated;
                     }
                 }
 #endif
-                return true;
+                return traffic;
+            }
+
+            internal void DecodeNeighbors(int slot,ushort traffic,out int first,out ReadOnlySpan<int> remaining)
+            {
+                first=-1;
+                remaining=default;
+                if(traffic>=Single) first=traffic-Single;
+                else if(traffic!=Empty)
+                {
+                    var ranks=NeighborRow(slot);
+                    first=ranks[0];
+                    remaining=ranks.Slice(1,traffic-ListStart);
+                }
             }
 
             partial void CountBuild(RidgePhase phase);
 
             internal void Build(Duel game,RidgePhase phase,int moving=0,MarchBatch? cut=null)
             {
+                RequireUnborrowed();
                 bool travel = phase == RidgePhase.Travel;
                 if(cut!=null)
                 {
@@ -1402,17 +1420,18 @@ namespace Crossing
 
             // Later movers test the entire relative segment. Keep the old
             // cells through the pass and add the swept rectangle immediately.
-            internal void Moved(Duel game,int index,Unit u,double x,double y)
+            internal void Moved(Duel game,int index,Hull kind,double x,double y,double mx,double my,
+                in GroundRanks ranks)
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 ++TrafficWork.Moved;
 #endif
-                if(routesSealed && routes[index].Contains(u.X,u.Y)) return;
+                if(routesSealed && ranks.Read(this,index).Contains(mx,my)) return;
                 ReopenOrigins();
-                int r=Pad(game.Scale,u.Kind);
-                int a=Column(Math.Min(x,u.X)-r), b=Column(Math.Max(x,u.X)+r);
-                int first=Row(Math.Min(y,u.Y)-r), last=Row(Math.Max(y,u.Y)+r);
-                if(routesSealed && !RidgeStats.Marine(u.Kind))
+                int r=Pad(game.Scale,kind);
+                int a=Column(Math.Min(x,mx)-r), b=Column(Math.Max(x,mx)+r);
+                int first=Row(Math.Min(y,my)-r), last=Row(Math.Max(y,my)+r);
+                if(routesSealed && !RidgeStats.Marine(kind))
                 {
                     // Invalidate even when the entire sweep fits in one
                     // existing cell. Padded boxes may have been disjoint.
@@ -1866,7 +1885,10 @@ namespace Crossing
             internal SensorOrigin(int x,int y,RidgeAdvance.Sensor sensor) { X=x; Y=y; Sensor=sensor; }
         }
 
-        private static bool ObserverEligible(Unit o) => o.Health>0 && o.BuildTicks==0;
+        // Health remains readable after retirement, construction may not.
+        private static bool ObserverEligible(Unit o) => ObserverEligible(o,o.Health);
+        private static bool ObserverEligible(Unit actor,int health,int? buildTicks=null) =>
+            health>0 && (buildTicks??actor.BuildTicks)==0;
 
         private ref struct ObserverScan
         {

@@ -141,6 +141,92 @@ namespace Crossing
             Verify();
         }
 
+        // Deliberate invalid controls. A command can call observers inside
+        // routing, so neither its ID nor a retained object proves membership.
+        internal void CheckOrderActor(int travel)
+        {
+            void Check(bool ok,string why)
+            {
+                if(!ok) throw new InvalidOperationException("Order actor: "+why);
+            }
+            var tail=units[units.Count-1];
+            var other=units[units.Count-2];
+            Directive March(Unit u) => new Directive(Maneuver.March,u.Id,
+                u.MapX+(u.Seat==0?-travel:travel),u.MapY,flags:Direct|Exact);
+            var march=March(tail);
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+            // Force ID resolution through the ordered roster to count the
+            // work removed, separately from the existing active-rank pass.
+            UseActorScan();
+            foreach(bool scan in new[]{true,false})
+            {
+                CountDueWork(scan);
+                tail.SetPath(null);
+                tail.TargetX=tail.MapX;
+                tail.TargetY=tail.MapY;
+                tail.State=Work.Idle;
+                tail.Flags=Direct;
+                var pending=tail.Orders=new Unit.PendingOrders(tail);
+                var first=new Directive(Maneuver.March,tail.Id,march.X,march.Y,flags:Direct|Exact|Append);
+                var next=new Directive(Maneuver.March,tail.Id,tail.MapX,tail.MapY,flags:Direct|Append);
+                pending.Enqueue(first);
+                pending.Enqueue(next);
+                var version=pending.Mark();
+                using var reads=new OrderReads(this);
+                AdvanceIntents();
+                Check(tail.State==Work.Move && tail.TargetX==march.X && tail.Flags==(Direct|Exact) &&
+                    tail.Orders==pending && pending.Count==1 && pending.Peek().Equals(next) &&
+                    pending.Version==version,"lost or reordered the next leg");
+                Console.WriteLine($"ORDER_ACTOR scan={scan} roster={units.Count} rows={reads.Rows}");
+                Check(scan ? reads.Rows>units.Count : reads.Rows==1,"repeated or skipped actor scan");
+                tail.Orders=null;
+            }
+#endif
+            var old=tail.Key;
+            var decision=new OrderDecision { Subject=old };
+            Check(OrderActor(other.Id,ref decision)==other,"wrong ID");
+            var foreign=new ActorRoster(SeatCount);
+            decision.Subject=new ActorKey(foreign.Hot,old.Slot,old.Generation);
+            Check(OrderActor(tail.Id,ref decision)==tail && decision.Subject.Owner==units.Hot,"foreign world");
+            foreign.Hot.Close();
+            int hp=tail.Health;
+            tail.Health=0;
+            Check(!Execute(tail,march),"accepted dead actor");
+            tail.Health=hp;
+            tail.BuildTicks=1;
+            Check(!Execute(tail,march),"accepted unfinished actor");
+            tail.BuildTicks=0;
+            units.Remove(units.First(u=>u.Kind==Hull.Worker));
+            Check(OrderActor(tail.Id,ref decision)==tail,"compacted actor");
+            // Interleave a second command and rebind the same object while
+            // its original command is still on the stack.
+            bool observed=false;
+            void Observe(int id,RidgeRouteSignal signal)
+            {
+                if(id!=tail.Id || observed) return;
+                observed=true;
+                Check(Execute(other,March(other)),"nested march");
+                units.Remove(tail);
+                Check(units.Hot.Resolve(old)==null,"removed generation");
+                units.Add(tail);
+            }
+            RouteObserved+=Observe;
+            try { Check(Execute(tail.Seat,march,ref decision),"outer march"); }
+            finally { RouteObserved-=Observe; }
+            Check(observed && decision.Subject.Generation!=old.Generation &&
+                units.Hot.Resolve(decision.Subject)==tail && units.Hot.Resolve(old)==null &&
+                other.State==Work.Move && tail.State==Work.Move,"nested or rebound command");
+            var detached=decision.Subject;
+            units.Remove(tail);
+            Check(OrderActor(tail.Id,ref decision)==null,"detached actor");
+            int enemy=1-tail.Seat;
+            var replacement=new Unit(tail.Id,enemy,Hull.Worker,tail.MapX,tail.MapY,sides[enemy]);
+            units.Add(replacement);
+            decision=new OrderDecision { Subject=detached };
+            Check(!Execute(tail.Seat,march,ref decision) && units.Hot.Resolve(decision.Subject)==replacement &&
+                replacement.State==Work.Idle,"stale entitlement to a reused slot");
+        }
+
         internal void RestoreIntentPassage()
         {
             using var edit = new Scenario.Edit(this);
@@ -160,6 +246,9 @@ namespace Crossing
                 CapacityStart(game);
                 game.StageActiveRoster();
                 game.CheckIntentRanks();
+                var commands=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+                CapacityStart(commands);
+                commands.CheckOrderActor(commands.StageActiveRoster());
             });
             QueuedIntent();
             MovementIntent();
@@ -314,6 +403,13 @@ namespace Crossing
             // indexed resume. Compare all authoritative state on each tick.
             Scenario.Isolated(() =>
             {
+                var reference=IntentMatch();
+                reference.CountDueWork(true);
+                Order(reference,0,Maneuver.Stance,actor.Id,(int)FirePolicy.Hold);
+                Require(reference.Apply(0,first) && reference.Apply(0,second) && reference.Apply(0,attack),
+                    "Direct actor lookup rejected opening orders");
+                reference.Step();
+                Require(reference.SaveState().SequenceEqual(d.SaveState()),"Live opening actor resolution diverged");
                 var indexed=Scenario.Fork(saved,d.Tick);
                 var scan=Scenario.Fork(saved,d.Tick);
                 scan.CountDueWork(true);

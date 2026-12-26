@@ -655,7 +655,17 @@ namespace Crossing
                     return partner;
                 }
 
-                internal Contact? Dispatch(Hull kind,(int X,int Y,int Resume,int Node) focus,
+                // Defensive towers are axis aligned. Move the nearer edge just
+                // past the closed worker wall in whole map millimetres.
+                internal static (int X,int Y) BesideStand(RidgeSite tower,(int X,int Y) stand)
+                {
+                    int outside=tower.Scale.Wall(Hull.Worker)+1;
+                    int x=stand.X+(tower.X<stand.X?-1:1)*(tower.HalfX+outside);
+                    int y=stand.Y+(tower.Y<stand.Y?-1:1)*(tower.HalfY+outside);
+                    return Math.Abs(x-tower.X)<=Math.Abs(y-tower.Y) ? (x,tower.Y) : (tower.X,y);
+                }
+
+                internal Contact? Dispatch(RidgeOpponent memory,Hull kind,(int X,int Y,int Resume,int Node) focus,
                     Contact[] workers, Func<int,Directive,bool> apply)
                 {
                     var hands=workers.Where(Eligible).OrderBy(c=>c.State==Work.Gather)
@@ -670,7 +680,7 @@ namespace Crossing
                     }
 
                     if (RidgeDesigns.Added(kind))
-                        return Facility(kind,focus.X,focus.Y,hands,apply);
+                        return Facility(memory,kind,focus.X,focus.Y,hands,apply);
 
                     var map=view.Layout;
                     int near=focus.Node>=0 ? Partner(focus.Node) : -1;
@@ -698,12 +708,18 @@ namespace Crossing
                     // Cheap fit, working lanes, visibility and exits rank a
                     // bounded neighborhood. Only finalists ask for a path.
                     var choices=new List<(double Score,int X,int Y)>();
-                    void Consider(int x,int y)
+                    List<(int X,int Y)>? nearby=null;
+                    void Consider(int x,int y,bool adjusted=false)
                     {
                         var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if (!map.Fits(site) || overrun(x,y)) return;
                         if (Occupied(site)) return;
-                        if (!KeepsDoors(site)) return;
+                        if (!KeepsDoors(memory,site,out var stand))
+                        {
+                            if (!adjusted && defence!=null && stand.HasValue)
+                                (nearby??=new()).Add(BesideStand(site,stand.Value));
+                            return;
+                        }
                         foreach (var wreck in view.Wrecks)
                             if (site.Contains(wreck.X,wreck.Y)) return;
                         int exits=0;
@@ -765,6 +781,15 @@ namespace Crossing
                         }
                         if (ring>=2 && choices.Count>=4) break;
                     }
+                    // The coarse grid can miss an entire usable front. Score
+                    // at most one alternate per obstructed site, after the
+                    // original samples, with the same checks and order limit.
+                    if (nearby!=null)
+                        foreach (var point in nearby)
+                        {
+                            if (choices.Exists(c=>c.X==point.X && c.Y==point.Y)) continue;
+                            Consider(point.X,point.Y,adjusted:true);
+                        }
                     // No location may be reused as a permission. The same
                     // player probe and order validator own every attempt.
                     foreach (var point in choices.OrderBy(p=>p.Score).Take(3))

@@ -346,8 +346,8 @@ namespace Crossing
         internal static byte[] Fingerprint(Duel game)
         {
             using var hash = SHA256.Create();
-            // Coalesce primitive writes and drain the last partial block before finalizing.
-            using (var stream = new BufferedStream(new StateDigest(hash))) game.WriteState(stream);
+            // WriteState drains its final partial page before returning.
+            using (var stream = new StateDigest(hash)) game.WriteState(stream);
             hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
             return hash.Hash!;
         }

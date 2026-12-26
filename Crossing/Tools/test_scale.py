@@ -493,6 +493,23 @@ class ScaleEdits(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'RidgeCandidates'):
                     limits.inspect(self.root, current)
         cells.write_text(bound)
+        # The tray roster and its two instanced columns have different
+        # bounds. Losing the last row in any one must fail before import.
+        trays = self.root / "Crossing/Assets/Client/RidgeCollectors.cs"
+        full = trays.read_text()
+        for token, short in (('if (i>=Limit)', 'if (i>=Limit-1)'),
+                             ('Array.Resize(ref Rows,Math.Min(Limit,', 'Array.Resize(ref Rows,Math.Min(Limit-1,'),
+                             ('poses=new CollectorTransform[RidgeCompany.PropertyRows(Limit)]',
+                              'poses=new CollectorTransform[RidgeCompany.PropertyRows(Limit)-1]'),
+                             ('history=new float[RidgeCompany.PropertyRows(Limit)]',
+                              'history=new float[RidgeCompany.PropertyRows(Limit)-1]')):
+            with self.subTest(reader=token):
+                self.assertEqual(full.count(token), 1)
+                trays.write_text(full.replace(token, short))
+                with self.assertRaisesRegex(ValueError, 'RidgeCollectors'):
+                    limits.inspect(self.root, current)
+        trays.write_text(full)
+        limits.inspect(self.root,current)
         roof = self.root / "Crossing/Assets/Valley/DeckShelter.cs"
         full = roof.read_text()
         for token in ('Columns*Capacity]', 'Columns,Capacity,TextureFormat.RGBAFloat'):

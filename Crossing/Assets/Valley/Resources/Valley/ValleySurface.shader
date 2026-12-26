@@ -8,6 +8,7 @@ Shader "Crossing/ValleySurface"
         [HideInInspector] _RareCargo("Rare ore", Float) = 0
         [HideInInspector] _RidgeScar("Skin area", Vector) = (0,0,0,0)
         [HideInInspector] _RidgeLoss("Missing health", Float) = 0
+        [PerRendererData] [HideInInspector] _RidgeRoleHistory("Rigid role history", Float) = 0
         _Stone("River rock", 2D) = "gray" {}
         _Asphalt("Asphalt", 2D) = "gray" {}
         _Plate("Deck", 2D) = "gray" {}
@@ -2289,6 +2290,77 @@ Shader "Crossing/ValleySurface"
                 FieldLayer land = FieldMaterial(i.world,i.edges,margin,FieldFringe(outside.x),float3(1,1,1),true);
                 color = float4(land.color,1);
                 relief = float4(SlopeOrigin+.8*land.slope,land.wet,land.dry);
+            }
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "MotionVectors"
+            Tags { "LightMode"="MotionVectors" }
+            ZWrite On ColorMask RG
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma multi_compile_instancing
+            #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DOTS.hlsl"
+            #pragma multi_compile_local_vertex _ CROSSING_PLANT_INDIRECT
+            #pragma target 4.5 CROSSING_PLANT_INDIRECT
+            #pragma vertex RoleMotion
+            #pragma fragment RoleVelocity
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/MotionVectorsCommon.hlsl"
+
+            // Only the primary rigid batch owns per-sighting history. Other
+            // renderers retain URP's camera reprojection, including pooled
+            // prefabs, wind-driven cards and indirect or resident draws.
+            #if defined(UNITY_INSTANCING_ENABLED) && !defined(UNITY_DOTS_INSTANCING_ENABLED) && !defined(CROSSING_PLANT_INDIRECT)
+                #define RIDGE_ROLE_INSTANCED
+                UNITY_INSTANCING_BUFFER_START(RoleHistory)
+                    UNITY_DEFINE_INSTANCED_PROP(float, _RidgeRoleHistory)
+                UNITY_INSTANCING_BUFFER_END(RoleHistory)
+            #endif
+
+            struct RoleSample
+            {
+                float4 positionCS : SV_POSITION;
+                float4 currentCS : TEXCOORD0;
+                float4 previousCS : TEXCOORD1;
+                float3 world : TEXCOORD2;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            RoleSample RoleMotion(Input v)
+            {
+                RoleSample o = (RoleSample)0;
+                o.positionCS = float4(0,0,0,-1);
+                #if defined(RIDGE_ROLE_INSTANCED)
+                    UNITY_SETUP_INSTANCE_ID(v);
+                    float state = UNITY_ACCESS_INSTANCED_PROP(RoleHistory, _RidgeRoleHistory);
+                    if (state != 1 && state != -1) return o;
+                    if (_Surface != 2 || _FlushDeck <= .5 || _RidgeEquipment <= .5) return o;
+                    UNITY_TRANSFER_INSTANCE_ID(v,o);
+                    UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                    Varying pose = DepthVertex(v);
+                    o.positionCS = pose.clip;
+                    o.world = pose.world;
+                    o.currentCS = mul(_NonJitteredViewProjMatrix,float4(pose.world,1));
+                    // A cut must suppress camera motion too. A damaged skin
+                    // requires a previous deformation before it can opt in.
+                    o.previousCS = o.currentCS;
+                    if (state == 1 && _RidgeScar.w == 0 && _RidgeLoss == 0)
+                        o.previousCS = mul(_PrevViewProjMatrix,mul(UNITY_PREV_MATRIX_M,float4(v.local,1)));
+                #endif
+                return o;
+            }
+
+            float4 RoleVelocity(RoleSample i) : SV_Target
+            {
+                UNITY_SETUP_INSTANCE_ID(i);
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                // Surface 2 is opaque equipment. Only surface 3 has spray alpha.
+                RidgeCutGround(i.world);
+                RidgeAperture(i.world);
+                if (i.previousCS.w <= 0) return 0;
+                return float4(CalcNdcMotionVectorFromCsPositions(i.currentCS,i.previousCS),0,0);
             }
             ENDHLSL
         }

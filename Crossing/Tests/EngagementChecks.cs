@@ -115,18 +115,32 @@ namespace Crossing
         {
             internal Action<int>? AfterWrite;
             partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
-            internal bool Retired => owner==null && map==null && rays.Count==0;
+            internal bool Retired => owner==null && map==null && !origins.Bound && rays.Count==0;
             internal void CheckRay(Duel game)
             {
                 if(rays.Count<=CandidateGrid.MinRoster) throw new Exception("Missing directed fire blocks.");
-                var (slot,_,ray)=rays.Rows.ToArray().First(r=>r.Shot.HasValue);
+                int at=Array.FindIndex(rays.Rows.ToArray(),r=>r.Shot.HasValue);
+                var (slot,rank,ray)=rays.Rows[at];
                 var line=ray!.Value;
                 var moved=new RidgeShotLine(line.X,line.Y,line.TX+1,line.TY);
-                if(Known(slot,game.Tick,game.CurrentPassages,line)!=
+                if(!CurrentProjection(game) || Known(at,slot,game.Tick,game.CurrentPassages,line)!=
                     game.CurrentPassages.FireLine(line.X,line.Y,line.TX,line.TY) ||
-                    Known(slot,game.Tick,game.CurrentPassages,moved)!=null ||
-                    Known(slot,game.Tick+1,game.CurrentPassages,line)!=null)
-                    throw new Exception("Invalid pursuit ray survived a move or tick change.");
+                    Known(at,slot+1,game.Tick,game.CurrentPassages,line)!=null ||
+                    Known(-1,slot,game.Tick,game.CurrentPassages,line)!=null ||
+                    Known(at,slot,game.Tick,game.CurrentPassages,moved)!=null ||
+                    Known(at,slot,game.Tick+1,game.CurrentPassages,line)!=null)
+                    throw new Exception("Invalid pursuit ray survived a slot, move or tick change.");
+                var terrain=game.CurrentPassages;
+                var changed=terrain.WithPassages(terrain.OpenMask^1);
+                if(changed==terrain || Known(at,slot,game.Tick,changed,line)!=null)
+                    throw new Exception("Pursuit reused a ray from a different map.");
+                var target=game.units[rank];
+                double original=target.X;
+                target.X+=1;
+                bool stale=CurrentProjection(game);
+                target.X=original;
+                if(stale || CurrentProjection(game))
+                    throw new Exception("Invalid pursuit ray survived same-tick movement and reversal.");
             }
         }
 
@@ -134,6 +148,7 @@ namespace Crossing
         {
             var legs=marchBatch??=new MarchBatch();
             var lines=focusLines??=new FocusLines();
+            bool carried=false;
             try
             {
                 if(directed)
@@ -141,6 +156,7 @@ namespace Crossing
                     lines.AfterWrite=after;
                     EnterPhase(RidgePhase.Pursuit);
                     RidgePursuit();
+                    carried=true;
                     if(inspect) lines.CheckRay(this);
                 }
                 else
@@ -164,17 +180,41 @@ namespace Crossing
             {
                 legs.AfterWrite=lines.AfterWrite=null;
                 EnterPhase(RidgePhase.Idle);
-                if(!legs.Retired || !directed && !lines.Retired)
-                    throw new Exception("A failed step retained work.");
+                // Only successful pursuit may lend its rows to the volley.
+                bool leaked=!carried && !lines.Retired;
                 lines.Release();
+                if(!legs.Retired || leaked)
+                    throw new Exception("Order preparation retained work after failure.");
             }
+        }
+
+        // Observe the real handoff before combat and its release before the
+        // next phase. The fixture never releases this lease itself.
+        internal void CheckVolleyLease()
+        {
+            FocusLines? borrowed=null;
+            bool retired=false;
+            void Inspect(RidgePhase phase)
+            {
+                if(phase==RidgePhase.Combat)
+                {
+                    borrowed=focusLines?.ForCombat(this);
+                    if(borrowed==null || borrowed.Orders.IsEmpty)
+                        throw new Exception("Combat did not receive populated pursuit rows.");
+                }
+                if(phase==RidgePhase.Features) retired=borrowed?.Retired==true;
+            }
+            PhaseChanged+=Inspect;
+            try { Step(); }
+            finally { PhaseChanged-=Inspect; }
+            if(!retired) throw new Exception("Combat retained its pursuit lease after the volley.");
         }
 
         private sealed class VolleyAllocator : IActorAllocator
         {
             internal readonly GridAllocator Storage=new();
             internal bool ShortPick,ShortImpactMask;
-            internal int IssuedPicks,IssuedLists;
+            internal int IssuedPicks,IssuedLists,IssuedIntegers;
             private bool impact;
             public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged
             {
@@ -183,6 +223,7 @@ namespace Crossing
             }
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
+                if(typeof(T)==typeof(int)) IssuedIntegers++;
                 if(typeof(T)==typeof(Engagements.Pick))
                 {
                     IssuedPicks++;
@@ -218,7 +259,10 @@ namespace Crossing
                     for(int i=0;i<=returning.Length;i++)
                     {
                         if(i!=0) units.Add(returning[i-1]);
+                        int columns=allocator.IssuedIntegers;
                         lines.Prepare(this);
+                        if(allocator.IssuedIntegers!=columns)
+                            throw new Exception("Pursuit rebuilt an inverse roster index.");
                         var orders=lines.Orders;
                         int at=0;
                         for(int slot=0;slot<units.Count;slot++)
@@ -688,7 +732,7 @@ namespace Crossing
                     throw new Exception("Firing re-resolved an unchanged focus.");
                 var other=units.First(u=>u.AttackId>0 && u!=gun);
                 int id=other.AttackId;
-                if(FocusTarget(id,units.Hot.Rank(target.Row))!=Find(id) || resolvedRanks!=1)
+                if(FocusTarget(id,units.Hot.Rank(target.Row),out bool reused)!=Find(id) || reused || resolvedRanks!=1)
                     throw new Exception("An old rank displaced the live focus ID.");
                 resolvedRanks=0;
                 var grid=candidates!;
@@ -818,6 +862,58 @@ namespace Crossing
                 Check(focus,"focus entered range");
             }
             finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
+        }
+
+        // Keep the whole staged volley cooling. Only cooldowns and changed
+        // firing cues may dirty actor reports during these combat cuts.
+        internal void CheckVolleyCues(bool direct)
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            int reach=Config.Reach(Hull.Patrol);
+            var gun=Find(StageRosterGun(0,0,automatic:true))!;
+            var prior=Find(StageRosterGun(1,reach/2))!;
+            var rival=Find(StageRosterGun(2,-reach))!;
+            foreach(var u in units)
+            {
+                u.Cooldown=6;
+                u.AttackId=u.FiringAt=-1;
+                if(u.Kind!=Hull.Patrol) u.Damage=0;
+            }
+            UseCandidateScans(direct,direct);
+            candidates!.Sensors=!direct;
+            gun.FiringAt=prior.Id;
+
+            void Cut(int expected)
+            {
+                var old=units.Select(u=>(u.FiringAt,u.Cooldown)).ToArray();
+                EnterPhase(RidgePhase.Combat);
+                ulong start=units.Hot.ReportVersion;
+                try { RidgeCombat(); }
+                finally { EnterPhase(RidgePhase.Idle); }
+                if(gun.FiringAt!=expected || units.Count!=old.Length)
+                    throw new Exception($"Volley cue expected {expected} got {gun.FiringAt}.");
+                int changes=0;
+                for(int i=0;i<old.Length;i++)
+                {
+                    if(units[i].Cooldown!=old[i].Cooldown) ++changes;
+                    if(units[i].FiringAt!=old[i].FiringAt) ++changes;
+                }
+                ulong writes=units.Hot.ReportVersion-start;
+                if(writes!=(ulong)changes)
+                    throw new Exception($"Redundant firing cue writes={writes} changes={changes} direct={direct}.");
+            }
+
+            Cut(prior.Id);
+            Cut(prior.Id);
+            rival.X=gun.X-reach/3;
+            Cut(rival.Id);
+            gun.Fire=FirePolicy.Hold;
+            Cut(-1);
+            gun.FiringAt=prior.Id;
+            gun.Damage=0;
+            Cut(-1);
+            Console.WriteLine($"PASS volley cues direct={direct} retained, challenged, held and disarmed");
         }
 
         internal void CheckPickReuse()
@@ -1100,7 +1196,7 @@ namespace Crossing
                     throw new InvalidOperationException("Missing indexed command control");
                 if(grid.Probes>=ordered) throw new InvalidOperationException("Queued-leg controls were indistinguishable");
                 grid.Probes=0;
-                if(!Execute(gun.Seat,order) || grid.Probes!=ordered)
+                if(!Execute(gun,order) || grid.Probes!=ordered)
                     throw new InvalidOperationException($"Queued leg borrowed command origins {grid.Probes}/{ordered}");
             }
             finally { grid.Probes=-1; EnterPhase(RidgePhase.Idle); }
@@ -1458,7 +1554,11 @@ namespace Crossing
                 var storage=new Duel.GridAllocator();
                 using(var lease=parallel.OwnActorColumns(storage))
                 {
-                    using(RidgePreparation.Control(1)) single.Step();
+                    using(RidgePreparation.Control(1))
+                    {
+                        if(directed) single.CheckVolleyLease();
+                        else single.Step();
+                    }
                     using(RidgePreparation.Control(Environment.ProcessorCount,reverse:true)) parallel.Step();
                     reference.Step();
                     var expected=reference.SaveState();
@@ -1532,6 +1632,8 @@ namespace Crossing
             Start().CheckDirectedReview();
             Start().CheckPursuitOrigins();
             Start().CheckReviewNetwork();
+            Start().CheckVolleyCues(true);
+            Start().CheckVolleyCues(false);
             Start().CheckPickReuse();
             Start().CheckAlternateRank();
             Start().CheckVolleyGrowth(Start());

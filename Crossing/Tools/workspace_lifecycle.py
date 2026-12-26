@@ -472,6 +472,30 @@ def _locations(project):
     return dest, dest != ws.ROOT and os.path.lexists(ws.ROOT/ws.SEAL)
 
 
+@dataclass(frozen=True)
+class ManagedSource:
+    path: Path
+    directory: tuple
+    seal: tuple
+
+
+def managed_source(project):
+    """Identify the sole source behind a private, unsealed compiler output."""
+    dest, separate = _locations(project)
+    if separate and dest is None:
+        try:
+            output = _private(Path(project), directory=True)
+            source = _private(ws.ROOT, directory=True)
+            if output.st_dev == source.st_dev == ws.ROOT.parent.stat().st_dev:
+                # _bind checks the seal digest under the gate. Across waits
+                # compare its file identity and the private directory itself.
+                seal = ws.input_path(ws.ROOT, ws.SEAL).lstat()
+                return ManagedSource(ws.ROOT, tuple(_signature(source)), tuple(_signature(seal)))
+        except (OSError, ValueError):
+            return None
+    return None
+
+
 def attach(project, workload, estimate_bytes=0):
     """Register queued and running consumers. Unmanaged projects never create a registry."""
     dest, separate = _locations(project)

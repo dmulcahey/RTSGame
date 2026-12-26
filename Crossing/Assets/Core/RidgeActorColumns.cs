@@ -866,7 +866,7 @@ namespace Crossing
             internal ReadOnlySpan<int> EscortId => data.EscortId.Span.Slice(0,count);
             internal void SetEscortId(Unit actor,int value)
             {
-                if(Write(actor,data.EscortId.Span,value)) Mark(data.Escort.Span,actor.Row,value!=0);
+                if(Write(actor,data.EscortId.Span,value)) Mark(data.Escort.Span,Rank(actor.Row),value!=0);
             }
             internal ReadOnlySpan<Work> State => data.State.Span.Slice(0,count);
             internal void FieldChanged(Unit actor,bool spans) => owner.FieldChanged(actor,spans);
@@ -920,13 +920,16 @@ namespace Crossing
             }
 
             internal Unit? NextBuilding(ref int row) => NextMarked(data.Building.Span,ref row);
-            internal Unit? NextEscort(ref int row) => NextMarked(data.Escort.Span,ref row);
             private Unit? NextMarked(ReadOnlySpan<uint> words,ref int row)
             {
                 row=NextIndex(words,row);
                 return row<count ? At(row++) : null;
             }
 
+            // Guard decisions share movement state. Follow logical ranks even
+            // when physical compaction has exchanged the first and last rows.
+            internal ReadOnlySpan<uint> EscortRanks => data.Escort.Span.Slice(0,CandidateWords(count));
+            internal int NextEscort(int rank) => NextIndex(EscortRanks,rank);
             internal int NextIntent(int rank) => NextIndex(IntentRanks,rank);
             private int NextIndex(ReadOnlySpan<uint> words,int row)
             {
@@ -985,13 +988,13 @@ namespace Crossing
                 return actor!=null && actor.Generation==key.Generation ? actor : null;
             }
 
-            // A physical swap does not move the intent bit. Shift it only
+            // Physical swaps leave ordered membership alone. Shift it only
             // when the corresponding logical rank closes a gap. Copy in
             // ascending order so a future source bit cannot be overwritten.
-            private static void ShiftIntent(Span<uint> words,int from,int to) =>
+            private static void ShiftRank(Span<uint> words,int from,int to) =>
                 Mark(words,to,(words[from>>5]&(1u<<(from&31)))!=0);
 
-            private void TrimIntents(Span<uint> words,int previous)
+            private void TrimRanks(Span<uint> words,int previous)
             {
                 int live=CandidateWords(count);
                 if((count&31)!=0) words[live-1]&=(1u<<(count&31))-1;
@@ -1001,6 +1004,7 @@ namespace Crossing
             internal void Remove(Unit actor)
             {
                 var intents=data.Intent.Span;
+                var escorts=data.Escort.Span;
                 var order=data.Order.Span.Slice(0,count);
                 var rank=data.Rank.Span.Slice(0,count);
                 int index=rank[Live(actor)];
@@ -1010,15 +1014,18 @@ namespace Crossing
                     int row=order[i+1];
                     order[i]=row;
                     rank[row]=i;
-                    ShiftIntent(intents,i+1,i);
+                    ShiftRank(intents,i+1,i);
+                    ShiftRank(escorts,i+1,i);
                 }
                 Mark(intents,count,false);
+                Mark(escorts,count,false);
             }
 
             internal int Compact(Predicate<Unit>? match)
             {
                 int original=count,kept=0;
                 var intents=data.Intent.Span;
+                var escorts=data.Escort.Span;
                 var order=data.Order.Span.Slice(0,original);
                 var rank=data.Rank.Span.Slice(0,original);
                 var health=match==null ? Health : default;
@@ -1035,11 +1042,16 @@ namespace Crossing
                     {
                         order[kept]=row;
                         rank[row]=kept;
-                        ShiftIntent(intents,i,kept);
+                        ShiftRank(intents,i,kept);
+                        ShiftRank(escorts,i,kept);
                     }
                     kept++;
                 }
-                if(kept!=original) TrimIntents(intents,original);
+                if(kept!=original)
+                {
+                    TrimRanks(intents,original);
+                    TrimRanks(escorts,original);
+                }
                 return original-kept;
             }
 
@@ -1048,7 +1060,8 @@ namespace Crossing
                 var order=data.Order.Span.Slice(0,count);
                 var rank=data.Rank.Span.Slice(0,count);
                 while(count>0) Release(packed[count-1]!,true,order,rank);
-                TrimIntents(data.Intent.Span,order.Length);
+                TrimRanks(data.Intent.Span,order.Length);
+                TrimRanks(data.Escort.Span,order.Length);
             }
 
             private void Release(Unit actor,bool retain,Span<int> order,Span<int> rank)
@@ -1079,7 +1092,6 @@ namespace Crossing
                 data.OwnerWrites.Span[last>>5]&=~(1u<<(last&31));
                 Knowledge[last>>5]&=~(1u<<(last&31));
                 Mark(data.Building.Span,last,false);
-                Mark(data.Escort.Span,last,false);
                 packed[last]=null;
             }
 
@@ -1099,6 +1111,7 @@ namespace Crossing
                 data.ServiceAt.Span[i]=seed.ServiceAt; data.GatherLoad.Span[i]=seed.GatherLoad; data.FaceX.Span[i]=seed.FaceX;
                 data.FaceY.Span[i]=seed.FaceY; data.EscortId.Span[i]=seed.EscortId; data.State.Span[i]=seed.State;
                 MarkBuilding(i,seed.State);
+                // Appends always enter at the last rank, including reattachment.
                 Mark(data.Escort.Span,i,seed.EscortId!=0);
             }
 
@@ -1138,7 +1151,6 @@ namespace Crossing
                 data.GatherLoad.Span[to]=data.GatherLoad.Span[from]; data.FaceX.Span[to]=data.FaceX.Span[from]; data.FaceY.Span[to]=data.FaceY.Span[from];
                 data.EscortId.Span[to]=data.EscortId.Span[from]; data.State.Span[to]=data.State.Span[from];
                 MarkBuilding(to,data.State.Span[to]);
-                Mark(data.Escort.Span,to,data.EscortId.Span[to]!=0);
             }
         }
     }

@@ -499,6 +499,21 @@ class ServerProcess {{
                     path.write_text(text)
         projections.check(self.project)
 
+    def test_short_publication_column(self):
+        # Pose capture must include the last active row even when no one
+        # consults the mutable actor. Keep the allocation itself intact.
+        path = self.project / "Assets/Core/RidgeRules.cs"
+        source = path.read_text()
+        token = "faceY=hot.FaceY;"
+        self.assertEqual(source.count(token), 1)
+        try:
+            path.write_text(source.replace(token, "faceY=hot.FaceY.Slice(0,hot.Count-1);"))
+            with self.assertRaisesRegex(ValueError, "RidgeRules"):
+                projections.check(self.project)
+        finally:
+            path.write_text(source)
+        projections.check(self.project)
+
     def test_cached_proof_detects_disconnected_readers(self):
         before, _ = projections.check(self.project)
         base = self.project / "Assets"
@@ -518,7 +533,11 @@ class ServerProcess {{
                 ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
                 ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
                 ("Core/RidgeRoster.cs", "2*words+word"),
+                ("Core/RidgeAuthority.cs", "int count=hot.Count;"),
+                ("Core/RidgeAuthority.cs", "var actor=hot.At(row);"),
                 ("Core/RidgeActorColumns.cs", "OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size)"),
+                ("Core/RidgeActorColumns.cs", "Escort=Create<uint>(old?.Escort ?? default,CandidateWords(size)"),
+                ("Core/RidgeActorColumns.cs", "data.Escort.Span.Slice(0,CandidateWords(count))"),
                 ("Core/RidgeActorColumns.cs", "Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size)"),
                 ("Core/RidgeActorColumns.cs", "data.Intent.Span.Slice(0,CandidateWords(count))"),
                 ("Core/RidgeActorColumns.cs", "Order=Create<int>(old?.Order ?? default,size,count)"),
@@ -534,6 +553,8 @@ class ServerProcess {{
                 ("Core/RidgeCandidates.cs", "CandidateWords(capacity)"),
                 ("Core/RidgeCandidates.cs", "checked((allocatedPages+requestedPages)*PageRanks)"),
                 ("Core/RidgeCandidates.cs", "checked(slots*NeighborSlots)"),
+                ("Core/RidgeRules.cs", "rows=hot.RosterRows"),
+                ("Core/RidgeRules.cs", "rank : rows[rank]"),
                 ("Core/RidgeCapacity.cs", "Participants * Sites"),
                 ("Link/ReportChanges.cs", "RidgeCapacity.Participants"),
                 ("Core/MatchPlan.cs", "RidgeCapacity.Command.Orders"),

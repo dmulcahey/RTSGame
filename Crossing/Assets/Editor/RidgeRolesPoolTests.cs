@@ -12,6 +12,339 @@ namespace Crossing.Editor
 {
     public sealed class RidgeRolesPoolTests
     {
+        // Staged camera controls intercept only the final Unity call, as
+        // RidgeCompanyTests does. A lensless direct fitting supplies the
+        // independent native group, socket, material and transform reference.
+        private sealed class TrayScene : IDisposable
+        {
+            internal readonly GameObject Owner=new("Instanced worker checks");
+            internal readonly Camera Lens,Mirror;
+            internal readonly RidgeRoles Roles;
+            internal readonly List<(RenderParams Draw,Mesh Mesh,RidgeRoles.CollectorTransform Pose,float History,int Width)> Commands=new();
+            private readonly RidgeMotion.ReportGroups groups=new();
+            private readonly int clock=Shader.PropertyToID("_FieldTime");
+            private readonly float saved;
+            private ulong sequence;
+            internal bool Abort;
+            internal int Tick;
+
+            internal TrayScene()
+            {
+                saved=Shader.GetGlobalFloat(clock);
+                Lens=View("Primary");
+                Mirror=View("River");
+                Roles=new RidgeRoles(Owner.transform) { InspectCollector=Capture };
+            }
+
+            private Camera View(string label)
+            {
+                var obj=new GameObject(label);
+                obj.SetActive(false);
+                obj.transform.SetParent(Owner.transform,false);
+                var lens=obj.AddComponent<Camera>();
+                lens.targetTexture=new RenderTexture(128,128,0);
+                lens.orthographic=true;
+                lens.orthographicSize=2;
+                lens.aspect=1;
+                lens.transform.position=new Vector3(0,1,-10);
+                lens.depthTextureMode=DepthTextureMode.MotionVectors;
+                return lens;
+            }
+
+            private void Capture(RenderParams draw,Mesh mesh,RidgeRoles.CollectorTransform[] rows,int n)
+            {
+                if (Abort) throw new InvalidOperationException("Interrupted collector submission");
+                Assert.IsTrue(n>0 && n<=rows.Length && rows.Length<=RidgeCapacity.Render.DrawBatch);
+                var history=draw.matProps?.GetFloatArray("_RidgeRoleHistory");
+                for (int i=0;i<n;i++) Commands.Add((draw,mesh,rows[i],history?[i] ?? 0,n));
+                if (history!=null)
+                    for (int i=n;i<history.Length;i++) Assert.AreEqual(0,history[i],"Stale motion tail");
+            }
+
+            internal void Begin(DuelView view)
+            {
+                Commands.Clear();
+                groups.Clear();
+                foreach(var item in view.Units) groups.Add(view,item,true);
+                float now=Tick/(float)Duel.Rate;
+                Shader.SetGlobalFloat(clock,now);
+                groups.Frame=new RidgePresentationFrame(view,++sequence,1,now,0);
+                Roles.CollectorDisplayFrame=(int)sequence;
+                Roles.Begin(view,groups,Lens,Mirror);
+            }
+
+            public void Dispose()
+            {
+                Shader.SetGlobalFloat(clock,saved);
+                Roles.Dispose();
+                Object.DestroyImmediate(Lens.targetTexture);
+                Object.DestroyImmediate(Mirror.targetTexture);
+                Object.DestroyImmediate(Owner);
+            }
+        }
+
+        [TestCase(Side.Custodians)]
+        [TestCase(Side.FarShore)]
+        public void CollectorUsesBothLensesAndTheDisplayedSocket(Side faction)
+        {
+            using var scene=new TrayScene();
+            var roles=scene.Roles;
+            var other=faction==Side.Custodians ? Side.FarShore : Side.Custodians;
+            var roster=RidgeRoster.Pair(faction,other,false);
+            DuelView Report(long seen,int seat=0) => DuelView.EditorAudience(roster,seat,new[] {
+                new Contact { Id=17,Kind=Hull.Worker,WorldScale=true,Health=1,Maximum=1,Sighting=seen } });
+            var view=Report(1);
+            var lens=scene.Lens;
+            var mirror=scene.Mirror;
+            var reference=new GameObject("Direct Worker");
+            try
+            {
+                using var native=new RidgeRoles(reference.transform);
+                var subject=view.Units[0];
+                var yaw=Quaternion.Euler(0,53,0);
+                Vector4 Pose(RidgeRoles owner,Vector3 position) => owner.Add(subject,faction,position,yaw,2.75f,.6f);
+                scene.Begin(view);
+                native.Begin(view,new RidgeMotion.ReportGroups());
+                var gait=Pose(native,Vector3.zero);
+                native.Draw();
+                var group=reference.GetComponentInChildren<LODGroup>();
+                var levels=group.GetLODs();
+                Vector3 scale=group.transform.lossyScale;
+                float extent=group.size*Mathf.Max(scale.x,Mathf.Max(scale.y,scale.z))*QualitySettings.lodBias;
+                float Size(float boundary,float factor) => .5f*extent/(boundary*factor);
+                lens.orthographicSize=Size(levels[0].screenRelativeTransitionHeight,1.1f);
+                mirror.orthographicSize=Size(levels[1].screenRelativeTransitionHeight,.9f);
+                Assert.IsTrue(gait.Equals(Pose(roles,Vector3.zero)));
+                Assert.IsFalse(roles.DamagePoint(view,subject).HasValue);
+                roles.Draw();
+                Assert.AreEqual(1,roles.CollectorCount);
+                Assert.IsNull(scene.Owner.GetComponentInChildren<LODGroup>(),"Allocated a per-actor tray");
+                Assert.AreEqual(native.DamagePoint(view,subject),roles.DamagePoint(view,subject));
+                void Check(int index,Camera camera,int tier,int history)
+                {
+                    var command=scene.Commands[index];
+                    var renderer=levels[tier].renderers[0];
+                    Assert.AreSame(camera,command.Draw.camera);
+                    Assert.AreSame(renderer.GetComponent<MeshFilter>().sharedMesh,command.Mesh);
+                    Assert.AreSame(renderer.sharedMaterial,command.Draw.material);
+                    Assert.AreEqual(renderer.gameObject.layer,command.Draw.layer);
+                    Assert.AreEqual(renderer.renderingLayerMask,command.Draw.renderingLayerMask);
+                    Assert.AreEqual(renderer.shadowCastingMode,command.Draw.shadowCastingMode);
+                    Assert.AreEqual(renderer.receiveShadows,command.Draw.receiveShadows);
+                    Assert.AreEqual(history,command.History);
+                    if (history!=1) Assert.IsTrue(command.Pose.objectToWorld.Equals(command.Pose.prevObjectToWorld));
+                }
+                Assert.AreEqual(2,scene.Commands.Count);
+                Check(0,lens,0,-1);
+                Check(1,mirror,levels.Length-1,0);
+                var world=scene.Commands[0].Pose.objectToWorld;
+                Assert.IsTrue(world==levels[0].renderers[0].localToWorldMatrix,
+                    $"Tray transform {world.ToString("G9")} differs from native {levels[0].renderers[0].localToWorldMatrix.ToString("G9")}");
+                Assert.IsTrue(world.Equals(scene.Commands[1].Pose.objectToWorld));
+                scene.Begin(view);
+                Assert.IsTrue(roles.CanRetain);
+                Pose(roles,Vector3.right*.1f);
+                roles.Draw();
+                Check(0,lens,0,1);
+                Assert.IsTrue(world.Equals(scene.Commands[0].Pose.prevObjectToWorld));
+                Assert.IsFalse(world.Equals(scene.Commands[0].Pose.objectToWorld));
+                lens.orthographicSize=Size(levels[0].screenRelativeTransitionHeight,.98f);
+                mirror.orthographicSize=Size(levels[1].screenRelativeTransitionHeight,1.02f);
+                scene.Begin(view);
+                Assert.IsTrue(roles.CanRetain);
+                roles.Draw(true);
+                Check(0,lens,1,-1);
+                Check(1,mirror,1,0);
+                mirror.enabled=false;
+                lens.transform.position+=Vector3.right*1000;
+                scene.Begin(view);
+                roles.Draw(true);
+                Assert.AreEqual(1,scene.Commands.Count);
+                Assert.AreEqual(UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly,scene.Commands[0].Draw.shadowCastingMode);
+                Assert.AreEqual(0,scene.Commands[0].History);
+                lens.transform.position-=Vector3.right*1000;
+                scene.Begin(view);
+                roles.Draw(true);
+                Check(0,lens,1,-1);
+                lens.cullingMask=0;
+                scene.Begin(view);
+                roles.Draw(true);
+                Assert.AreEqual(0,scene.Commands.Count);
+                lens.cullingMask=~0;
+                scene.Begin(view);
+                roles.Draw(true);
+                Check(0,lens,1,-1);
+                // An offset perspective eye must use the authored group
+                // centre and radial distance, not camera-axis body depth.
+                lens.orthographic=false;
+                lens.fieldOfView=90;
+                var centre=group.transform.TransformPoint(group.localReferencePoint);
+                float range=.5f*extent/(.98f*levels[0].screenRelativeTransitionHeight);
+                lens.transform.position=centre-new Vector3(.6f,0,.8f)*range;
+                scene.Begin(view);
+                Pose(roles,Vector3.zero);
+                roles.Draw();
+                Check(0,lens,1,-1);
+                scene.Begin(view);
+                roles.Draw(true);
+                Check(0,lens,1,1);
+                // The render-time reset is armed after the draw. A cut at the
+                // same view and an equal-size target swap must each break it.
+                RidgeMetalHistory.Cut(lens);
+                scene.Begin(view);
+                roles.Draw(true);
+                Check(0,lens,1,-1);
+                scene.Begin(view);
+                roles.Draw(true);
+                Check(0,lens,1,1);
+                var old=lens.targetTexture;
+                lens.targetTexture=new RenderTexture(old.descriptor);
+                Object.DestroyImmediate(old);
+                scene.Begin(view);
+                roles.Draw(true);
+                Check(0,lens,1,-1);
+                scene.Begin(view);
+                roles.Draw(true);
+                Check(0,lens,1,1);
+                var lost=Report(2);
+                scene.Begin(lost);
+                subject=lost.Units[0];
+                Pose(roles,Vector3.zero);
+                roles.Draw();
+                Check(0,lens,1,-1);
+                Assert.IsFalse(roles.DamagePoint(view,view.Units[0]).HasValue);
+                scene.Begin(Report(2,1));
+                Assert.IsFalse(roles.CanRetain);
+                Assert.IsFalse(roles.DamagePoint(lost,subject).HasValue);
+                roles.Begin(null,new RidgeMotion.ReportGroups());
+                Assert.AreEqual(0,roles.CollectorCount);
+            }
+            finally { Object.DestroyImmediate(reference); }
+        }
+
+        [TestCase(Side.Custodians)]
+        [TestCase(Side.FarShore)]
+        public void CollectorFollowsTheLastParcel(Side faction)
+        {
+            using var scene=new TrayScene();
+            scene.Mirror.enabled=false;
+            var roles=scene.Roles;
+            var roster=RidgeRoster.Pair(faction,faction==Side.Custodians ? Side.FarShore : Side.Custodians,false);
+            DuelView Report(int amount,int pack=0) => DuelView.EditorAudience(roster,0,new[] {
+                new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,WorldScale=true,Sighting=1,Cargo=amount,AmmoPack=pack } });
+            var loaded=Report(1);
+            var empty=Report(0);
+            var worker=empty.Units[0];
+            void Present(DuelView view)
+            {
+                scene.Begin(view);
+                roles.Add(view.Units[0],faction,Vector3.zero,Quaternion.identity,0,0);
+                Assert.IsFalse(roles.HasReceipts);
+                roles.Draw();
+                Assert.IsTrue(roles.DamagePoint(view,view.Units[0]).HasValue);
+                Assert.AreEqual(roles.CollectorCount,scene.Commands.Count);
+                int trays=Array.FindAll(scene.Owner.GetComponentsInChildren<LODGroup>(),
+                    item=>item.name.StartsWith("Collector",StringComparison.Ordinal)).Length;
+                Assert.AreEqual(1,trays+roles.CollectorCount,"Missing or double drawn collector");
+            }
+            Present(empty);
+            Assert.AreEqual(1,roles.CollectorCount);
+            var pack=Report(0,1);
+            Present(pack);
+            Assert.IsTrue(roles.SupplySocket(pack,pack.Units[0]).HasValue);
+            Present(empty);
+            Assert.AreEqual(1,roles.CollectorCount);
+            Present(loaded);
+            Present(empty);
+            Assert.AreEqual(0,roles.CollectorCount,"Lost the observed unloading edge");
+            Present(empty);
+            Assert.AreEqual(1,roles.CollectorCount,"Uncredited delivery pinned the old tray");
+            Present(loaded);
+            Present(empty);
+            Assert.IsTrue(roles.Handoff(empty,worker,Vector3.up,false,2,Quaternion.identity));
+            for (int i=0;i<2*Duel.Rate && !roles.HasReceipts;i++)
+            {
+                ++scene.Tick;
+                Present(empty);
+                Assert.AreEqual(0,roles.CollectorCount,"Discarded in-flight cargo");
+            }
+            Assert.IsTrue(roles.HasReceipts);
+            scene.Begin(empty);
+            Assert.IsTrue(roles.CanRetain);
+            roles.Draw(true);
+            Assert.AreEqual(2,roles.TakeReceipt(empty,worker)?.Site);
+            Assert.IsFalse(roles.TakeReceipt(empty,worker).HasValue);
+            scene.Tick+=Duel.Rate;
+            Present(empty);
+            Present(empty);
+            Assert.AreEqual(1,roles.CollectorCount,"Expired handoff pinned the old tray");
+            Assert.IsFalse(roles.TakeReceipt(empty,worker).HasValue);
+            var hidden=new Contact { Id=1,Kind=Hull.Worker,WorldScale=true,Health=1,Maximum=1,Sighting=1,AmmoPack=1,Cargo=1 };
+            var privateView=new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=new[]{hidden} }
+                .PairedView(faction,faction==Side.Custodians ? Side.FarShore : Side.Custodians);
+            privateView.SwitchPairedViewer(1);
+            Present(privateView);
+            Assert.AreEqual(1,roles.CollectorCount);
+            Assert.IsFalse(roles.SupplySocket(privateView,hidden).HasValue);
+            Assert.IsFalse(roles.Handoff(privateView,hidden,Vector3.up,false,2,Quaternion.identity));
+        }
+
+        [Test]
+        public void CollectorRejectsDuplicateAndOverflowRows()
+        {
+            using var scene=new TrayScene();
+            scene.Mirror.enabled=false;
+            var roles=scene.Roles;
+            var worker=new Contact { Id=1,Kind=Hull.Worker,WorldScale=true,Health=1,Maximum=1,Sighting=1 };
+            var view=new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=new[]{worker} }.PairedView();
+            void Add() => roles.Add(worker,view.Own,Vector3.zero,Quaternion.identity,0,0);
+            void Rider() => roles.Aboard(new RidgeActorKey(worker.Id,0,view.Own,Hull.Worker,1,2,1),
+                Vector3.zero,Quaternion.identity,0,0,true);
+            scene.Begin(view);
+            Add();
+            Assert.Throws<ArgumentException>(Add);
+            Assert.Throws<ArgumentException>(Rider);
+            scene.Begin(view);
+            Rider();
+            Assert.Throws<ArgumentException>(Add);
+            scene.Begin(view);
+            Add();
+            scene.Abort=true;
+            Assert.Throws<InvalidOperationException>(() => roles.Draw());
+            Assert.IsFalse(roles.DamagePoint(view,worker).HasValue);
+            scene.Abort=false;
+            scene.Begin(view);
+            Add();
+            roles.Draw();
+            Assert.AreEqual(1,scene.Commands.Count);
+            Assert.AreEqual(-1,scene.Commands[0].History);
+            scene.Begin(view);
+            // Staged overflow. The order uses sparse identities unrelated
+            // to the number of physical storage rows.
+            int limit=RidgeCapacity.Render.Walkers;
+            for(int i=0;i<limit;i++) { worker.Id=int.MaxValue-i; Add(); }
+            worker.Id=int.MaxValue-limit;
+            Assert.Throws<InvalidOperationException>(Add);
+            roles.Draw();
+            Assert.AreEqual(limit,scene.Commands.Count);
+            Assert.AreEqual(limit,roles.CollectorCount);
+            Assert.IsFalse(roles.DamagePoint(view,worker).HasValue);
+            worker.Id++;
+            Assert.IsTrue(roles.DamagePoint(view,worker).HasValue);
+            scene.Begin(view);
+            Add();
+            roles.Draw();
+            Assert.AreEqual(1,scene.Commands.Count);
+            Assert.AreEqual(1,roles.CollectorCount);
+            worker.Id++;
+            Assert.IsFalse(roles.DamagePoint(view,worker).HasValue);
+            scene.Begin(view);
+            Add();
+            roles.Begin(null,new RidgeMotion.ReportGroups());
+            Assert.AreEqual(0,roles.CollectorCount);
+            Assert.IsFalse(roles.DamagePoint(view,worker).HasValue);
+        }
+
         [Test]
         public void RetainingAWarmFittingDoesNotAllocate()
         {

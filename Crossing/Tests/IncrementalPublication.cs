@@ -14,6 +14,40 @@ namespace Crossing
         }
 
         internal long DiagnosticOrigins => sightings?[0]?.Readers?.OriginRows??0;
+        // Publication borrows live columns. Check both directions after a
+        // packed move and reject spare capacity in the map and pose reader.
+        internal void CheckPublicationColumns(DuelView full)
+        {
+            int count=units.Count;
+            var hot=units.Hot;
+            var inputs=new PresentationInputs(hot);
+            var cut=new Contact.PoseVersion();
+            if(inputs.Row(count-1)!=units[count-1].Row)
+                throw new InvalidOperationException("Last roster rank missed its packed row");
+            int index=hot.Rank(count-1);
+            var actor=units[index];
+            var basis=full.ReportedContact(actor.Id)!;
+            var last=inputs.Project(inputs.Row(index),basis,cut);
+            if(actor.Row!=count-1 || inputs.Row(index)!=count-1 ||
+                last.X!=actor.MapX || last.Y!=actor.MapY || last.FaceX!=actor.FaceX || last.FaceY!=actor.FaceY ||
+                last.Health!=actor.Health || last.Maximum!=actor.Maximum || last.Heading!=actor.Heading ||
+                last.FiringAt!=actor.FiringAt)
+                throw new InvalidOperationException("Short or displaced publication column");
+            try { inputs.Row(count); throw new Exception("Accepted an unused roster rank"); }
+            catch(IndexOutOfRangeException) { }
+            try { inputs.Project(count,basis,cut); throw new Exception("Read spare pose capacity"); }
+            catch(IndexOutOfRangeException) { }
+        }
+
+        // Deliberately staged. Leave the displaced worker clean while
+        // changing the rest, including the replacement under the same ID.
+        internal void StagePackedChanges(int quiet)
+        {
+            using var edit=new Scenario.Edit(this);
+            foreach(var actor in units)
+                if(actor.Id!=quiet) actor.Heading=actor.Heading==0 ? 1 : 0;
+        }
+
         internal void CheckPublicationRanges()
         {
             PrepareKnowledge();
@@ -491,6 +525,8 @@ namespace Crossing
             var start=publish(RidgeWatch.All);
             var first=start.View(RidgeWatch.All);
             long reads=0,reused=0,normalized=0,pageBytes=0,selected=0,sources=0;
+            long words=0,columns=0;
+            game.CheckPublicationColumns(first);
             var held=new (Duel.WorldGeneration World,byte[] Packet)[seats];
             for(int seat=0;seat<seats;seat++)
             {
@@ -502,6 +538,7 @@ namespace Crossing
                 var work=world.Workload;
                 Require(work.Lenses==1 && work.Reports==1 && work.Deferred==0,"unused private lens opened");
                 reads+=work.OwnerRows; reused+=work.OwnerReuses; normalized+=work.Normalizations;
+                words+=work.WordRows; columns+=work.ColumnRows;
                 pageBytes+=work.PageBytes; selected+=work.SelectionVisits; sources+=work.Sources;
             }
             var last=held[^1].World.View(RidgeWatch.All);
@@ -525,6 +562,8 @@ namespace Crossing
             Require(first.Units.Any(old=>last.ReportedContact(old.Id) is Contact row &&
                 (row.X!=old.X || row.Y!=old.Y) && row.SharesBody(old) && !row.SharesPresentation(old)),
                 "A recorded move rebuilt all stable public bodies or used an obsolete pose");
+            Require(words>0 && columns>0 && columns<=reused,
+                "An ordinary movement read every live actor or mapped every dirty bit");
             Require(moved>0 && reused>=moved && reads+reused==normalized,
                 "pose-only updates rebuilt every private owner input");
         }
@@ -967,6 +1006,8 @@ namespace Crossing
             int tail=game.StageShiftedRows(owner,first);
             game.StageProjection(tail,false,1);
             game.StageColdDetail(tail,7);
+            var storage=new Duel.GridAllocator();
+            using var lease=game.OwnActorColumns(storage);
             var read=game.LivePublisher();
             var before=read(observer);
             var exposed=before.View(observer);
@@ -996,7 +1037,10 @@ namespace Crossing
             // A nonempty private detail survives a pure pose change and
             // an in-place queue edit. Neither may pin it on a foreign row.
             game.StageProjection(tail,true,prior.Heading==0 ? 1 : 0);
-            var moved=read(observer).View(RidgeWatch.All).ReportedContact(tail)!;
+            var sparse=read(observer);
+            var moved=sparse.View(RidgeWatch.All).ReportedContact(tail)!;
+            Require(sparse.Workload.MappedRows==1 && sparse.Workload.InvertedRows==0 &&
+                sparse.Workload.ColumnRows==1,"A displaced worker missed sparse pose publication");
             game.StageProjection(tail,false,0);
             var queued=read(observer);
             var revised=queued.View(owner).ReportedContact(tail)!;
@@ -1005,6 +1049,20 @@ namespace Crossing
                 revised.Detail.Charge==7 && queued.View(observer).ReportedContact(tail)!.Detail.Charge==0 &&
                 SeatPacket(queued.View(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))),
                 "A private detail changed, escaped or was repinned during a pose or order edit");
+            game.CheckPublicationColumns(queued.View(RidgeWatch.All));
+            // The later pose write must not clear the private dirty bit.
+            var peer=whole.Units.First(c=>c.Seat==owner && c.Id!=tail && c.Kind==Hull.Worker);
+            game.StageColdDetail(peer.Id,peer.Detail.Charge+1);
+            game.StagePackedChanges(tail);
+            var dense=read(observer);
+            var packed=dense.View(RidgeWatch.All);
+            var delayed=SeatPacket(game.WatchReport(owner));
+            Require(dense.Workload.InvertedRows>1 && dense.Workload.MappedRows==1 &&
+                dense.Workload.ColumnRows>0 && packed.ReportedContact(tail)==revised &&
+                packed.ReportedContact(peer.Id)!.Detail.Charge==peer.Detail.Charge+1 &&
+                SeatPacket(dense.View(observer)).SequenceEqual(SeatPacket(game.WatchReport(observer))),
+                "A packed publication visited the clean worker or lost a changed row");
+            SameFullRows(packed,game.WatchReport(RidgeWatch.All));
             game.StageObservedTransfer(observer,tail);
             var changed=read(observer);
             var incoming=changed.View(observer).ReportedContact(tail)!;
@@ -1015,6 +1073,12 @@ namespace Crossing
                 SeatPacket(changed.View(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))) &&
                 SeatPacket(changed.View(observer)).SequenceEqual(SeatPacket(game.WatchReport(observer))),
                 "An inactive reader saw the successor or the successor inherited a private queue");
+            // First demand after both a grant transfer and retirement of
+            // the exact offset allocator backing the publication writer.
+            lease.Dispose();
+            Require(storage.Issued>0 && storage.Live==0 && SeatPacket(dense.View(owner)).SequenceEqual(delayed) &&
+                dense.View(owner).ReportedContact(tail)!.Orders.Single().Heading==0,
+                "Delayed publication kept a live column or followed a replacement");
             Console.WriteLine($"projection seats={seats} rankProbes={work.RankProbes} rematched={work.Rematched} "+
                 $"sources={work.Sources} stamped={work.ForeignRows} previousReads={work.PriorLookups}");
         }

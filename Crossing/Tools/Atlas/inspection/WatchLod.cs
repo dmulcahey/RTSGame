@@ -34,6 +34,7 @@ namespace Crossing
             }
         }
 
+        internal static float[] CollectorMatrix(Matrix4x4 m) => StopMatrix(m);
         private static string? lodSource;
         internal static string LodSource => lodSource ??= WatchDigest(Resources.Load<TextAsset>("RidgeLod").bytes);
     }
@@ -73,6 +74,68 @@ namespace Crossing
             public int maximumLODLevel = QualitySettings.maximumLODLevel;
             public Group[] groups = Array.Empty<Group>();
             public Body? body;
+            public Collector? collector,reflectedCollector;
+            public bool usesCollector;
+        }
+
+        // These are live instance commands. Do not count a Renderer
+        // callback for them or create a substitute GameObject in Watch.
+        [Serializable] internal sealed class Collector
+        {
+            public int actor,frame,tier,submitted,shadows,layer;
+            public bool visible,suppressed,mirror,orthographic;
+            public Vector3 eye;
+            public float focal,history;
+            public string group="",mesh="",path="";
+            public string[] materials=Array.Empty<string>();
+            public float[] world=Array.Empty<float>(),bounds=Array.Empty<float>();
+            public int draw=-1;
+        }
+
+        private static Collector? collector,reflected;
+        private static Group? trayGroup;
+        private static bool hideCollector;
+
+        internal static bool Tray(Camera lens,int id,string key,float[] cuts,Mesh[] levels,Vector3 centre,
+            Vector3 scale,float size,int tier,Bounds bounds,bool visible)
+        {
+            bool mirror=lens!=main;
+            bool hidden=!mirror && hideCollector;
+            var min=bounds.min;
+            var max=bounds.max;
+            var current=new Collector {
+                actor=id,frame=Time.frameCount,tier=tier,visible=visible,suppressed=hidden,mirror=mirror,
+                group=key,path=key+"/"+levels[tier].name,
+                eye=lens.transform.position,focal=.5f*Mathf.Abs(lens.projectionMatrix.m11),
+                orthographic=lens.orthographic,bounds=new[] {min.x,min.y,min.z,max.x,max.y,max.z}
+            };
+            if (mirror) reflected=current;
+            else
+            {
+                collector=current;
+                trayGroup=new Group {
+                    path=key,active=true,centre=centre,scale=scale,size=size,
+                    levels=levels.Select((m,i) => new Level { threshold=cuts[i],meshes=new[]{m.name},
+                        paths=new[]{key+"/"+m.name},available=new[]{!hidden || i!=tier} }).ToArray()
+                };
+            }
+            return hidden;
+        }
+
+        internal static void TraySubmitted(RenderParams draw,Mesh mesh,RidgeRoles.CollectorTransform[] poses,int slot,int count)
+        {
+            var current=draw.camera==main ? collector : reflected;
+            if (current==null || current.actor!=actor || current.frame!=Time.frameCount || slot<0 || slot>=count)
+                throw new InvalidOperationException("Stale tray command");
+            current.draw=Time.frameCount;
+            current.submitted++;
+            if (draw.shadowCastingMode!=ShadowCastingMode.Off) current.shadows++;
+            current.visible=draw.shadowCastingMode!=ShadowCastingMode.ShadowsOnly;
+            current.layer=draw.layer;
+            current.materials=new[]{draw.material.name};
+            current.mesh=mesh.name;
+            current.world=DuelDesk.CollectorMatrix(poses[slot].objectToWorld);
+            current.history=draw.matProps?.GetFloatArray("_RidgeRoleHistory")?[slot] ?? 0;
         }
 
         private static Camera? main;
@@ -87,6 +150,10 @@ namespace Crossing
             absent = label.StartsWith("lod-", StringComparison.Ordinal) &&
                 label.EndsWith("-hide-body", StringComparison.Ordinal);
             body = null;
+            collector=reflected=null;
+            trayGroup=null;
+            hideCollector=label.StartsWith("lod-",StringComparison.Ordinal) &&
+                label.EndsWith("-hide-collector",StringComparison.Ordinal);
         }
 
         internal static void Measure(Camera lens, int serial, Bounds bounds, float breadth, float pixels,
@@ -135,6 +202,14 @@ namespace Crossing
         internal static Snapshot Capture(Transform? root)
         {
             var result = new Snapshot { body = body };
+            if (collector!=null && collector.frame==Time.frameCount && trayGroup!=null)
+            {
+                if (root) throw new InvalidOperationException("Both a direct and an instanced tray");
+                result.usesCollector=true;
+                result.collector=collector;
+                result.groups=new[]{trayGroup};
+                if (reflected?.frame==Time.frameCount) result.reflectedCollector=reflected;
+            }
             if (!root) return result;
             string PathOf(Transform t) => AtlasDrawWitness.PathOf(t, root);
             string MeshName(Renderer r)

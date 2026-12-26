@@ -69,6 +69,54 @@ namespace Crossing
         [ThreadStatic] private static int landingVisits;
         partial void LandingVisit() => landingVisits++;
 
+        // Detached seat reports isolate job memory from physical occupancy.
+        // Use the real worker wall and the first free millimetre beside it.
+        internal static void CheckHarvestDoors(DuelView view,Contact incoming) =>
+            RidgeOpponent.CheckHarvestDoors(view,incoming);
+
+        private sealed partial class RidgeOpponent
+        {
+            internal static void CheckHarvestDoors(DuelView view,Contact incoming)
+            {
+                var memory=new RidgeOpponent();
+                var worker=incoming.Fork();
+                var map=view.Layout;
+                int bank=view.BankOf(view.Seat);
+                var shape=RidgeSiting.Site(map,0,view.Seat,Hull.Tower,0,0,bank:bank);
+                int distance=shape.HalfY+map.Scale.Wall(worker.Kind);
+                RidgeSite Lot(int extra)=>RidgeSiting.Site(map,0,view.Seat,Hull.Tower,
+                    incoming.TargetX,incoming.TargetY+distance+extra,bank:bank);
+                (int X,int Y)? blocked=null;
+                bool Allowed(RidgeSite lot)
+                {
+                    view.Units=new[]{worker};
+                    using var plan=new Decision(view,(_,_)=>false);
+                    memory.ObservePickups(plan.Team);
+                    var supply=new SupplyMap(plan,memory.exhausted,(_,_)=>false,memory.reconsider,null,default);
+                    return supply.KeepsDoors(memory,lot,out blocked);
+                }
+                var edge=Lot(0);
+                var clear=Lot(1);
+                bool Fits(RidgeSite site)=>RidgeConvoy.Fits(map.WithSites(map.Structures.Append(site).ToArray(),
+                    map.Supports),worker.Kind,incoming.TargetX,incoming.TargetY);
+                if(Fits(edge) || !Fits(clear) || Allowed(edge) || !blocked.HasValue ||
+                    blocked.Value!=(incoming.TargetX,incoming.TargetY) ||
+                    SupplyMap.BesideStand(edge,blocked.Value)!=(clear.X,clear.Y) || !Allowed(clear) || blocked.HasValue)
+                    throw new Exception("Construction ignored a reserved pickup or rejected the clear boundary");
+                worker.State=Work.Return;
+                (worker.TargetX,worker.TargetY)=map.ServicePoint(1-bank);
+                if(Allowed(edge)) throw new Exception("Loaded crew lost its remembered pickup");
+                worker.State=Work.Idle;
+                if(!Allowed(edge)) throw new Exception("Stopped job kept a stale pickup");
+                worker.State=Work.Return;
+                if(!Allowed(edge)) throw new Exception("Unobserved pickup inferred after a break");
+                (worker.TargetX,worker.TargetY)=(incoming.TargetX,incoming.TargetY);
+                if(Allowed(edge)) throw new Exception("Construction closed a receiving destination");
+                worker.Seat=1-view.Seat;
+                if(!Allowed(edge)) throw new Exception("Foreign destination reserved an owner pickup");
+            }
+        }
+
         internal void BeginSupplyChecks(bool scan)
         {
             UseCandidateScans(scan,false);
@@ -773,8 +821,37 @@ namespace Crossing
             CapacityReplay(retry,fork).VerifyBridgeCrews(1);
         }
 
+        // This staged opening exposes both crews' outer lanes before either
+        // tower commits. A legal footprint can still strand an arriving worker.
+        private static void HarvestSiting()
+        {
+            var history=ActiveRoster(256,RidgeCapacity.PairedSeats,Duel.Rate,maneuvers:true);
+            history.Verify();
+            var game=history.Fork(history.StartTick,0);
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                var view=game.View(seat);
+                var order=history.Inputs.Single(r=>r.Tick==history.StartTick && r.Seat==seat &&
+                    r.Origin==InputOrigin.Controller && r.Order.Action==Maneuver.PlaceTower && r.Accepted).Order;
+                var map=view.Layout;
+                var tower=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,order.Y,order.Heading,view.BankOf(seat));
+                var built=map.WithSites(map.Structures.Append(tower).ToArray(),map.Supports);
+                var crew=view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Gather).ToArray();
+                Require(crew.Any(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)) &&
+                    crew.All(u=>RidgeConvoy.Fits(built,u.Kind,u.TargetX,u.TargetY)),
+                    $"Tower would close a reserved pickup for seat {seat}");
+                // Here the coarse samples on this entire front conflict with
+                // the crew. A guard alone falls back across headquarters.
+                var home=view.Units.Single(u=>u.Seat==seat && u.Kind==Hull.Base);
+                Require(crew.Any(u=>Math.Sign(u.TargetY-home.Y)==Math.Sign(tower.Y-home.Y)),
+                    $"Abandoned the clear pickup front for seat {seat}");
+                Duel.CheckHarvestDoors(view,crew.First(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)));
+            }
+        }
+
         internal static void HarvestLaneChecks()
         {
+            HarvestSiting();
             ResourceGeometry();
             PaidBridgeRetry();
             PaidSite();

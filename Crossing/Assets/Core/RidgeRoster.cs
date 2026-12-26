@@ -77,6 +77,12 @@ namespace Crossing
                     index=roster.Hot.NextIntent(index+1);
                     return index<roster.Count;
                 }
+                internal bool MoveNextEscort()
+                {
+                    CheckMembership();
+                    index=roster.Hot.NextEscort(index+1);
+                    return index<roster.Count;
+                }
                 public void Reset() => throw new NotSupportedException();
                 public void Dispose() { }
             }

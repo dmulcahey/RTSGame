@@ -116,12 +116,18 @@ BINDINGS = {
                       'starts=batch.Start.Slice(0,count);','results=batch.steps.Span.Slice(0,jobs.Length);'),
     'Core/RidgeActorColumns.cs': ('OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size),CandidateWords(count),true);',
                                   'OwnerWrites=>data.OwnerWrites.Span.Slice(0,CandidateWords(count));',
+                                  'Escort=Create<uint>(old?.Escort ?? default,CandidateWords(size),CandidateWords(count),true);',
+                                  'EscortRanks=>data.Escort.Span.Slice(0,CandidateWords(count));',
                                   'Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size),CandidateWords(count),true);',
                                   'IntentRanks=>data.Intent.Span.Slice(0,CandidateWords(count));',
                                   'Order=Create<int>(old?.Order ?? default,size,count);',
                                   'prefix=identityPrefix;',
                                   'return prefix==count ? default : data.Order.Span.Slice(0,count);'),
     'Core/RidgeRoster.cs': ('int words=CandidateWords(Count),handlers=0;', 'masks[2*words+word]=land;'),
+    'Core/RidgeAuthority.cs': ('int count=hot.Count;var dirty=hot.KnowledgeDirty;',
+                               'var x=hot.X;var y=hot.Y;var heading=hot.Heading;var faceX=hot.FaceX;var faceY=hot.FaceY;',
+                               'var health=hot.Health;var build=hot.BuildTicks;',
+                               'if(row>=count) continue;int i=hot.Rank(row);var actor=hot.At(row);ref var before=ref inputs[i];'),
     'Core/RidgeCandidates.cs': ('ResetMasks(3*game.SeatCount);','int count=game.SeatCount*hulls*2;', 'opticsProfiles.Reserve(game,count);','FitsCandidateGrid(int count)=>(uint)count<=RidgeCapacity.Contacts;',
                                 'int capacity=routes.Length<n ? Math.Max(n,Math.Min(RidgeCapacity.Contacts,routes.Length*2)) : n;',
                                 'routes.Reserve(game,capacity,same ? n : 0);',
@@ -131,6 +137,9 @@ BINDINGS = {
     'Core/RidgeCombat.cs': ('shots.Begin(units.Count,BattleEvent.HistoryLimit(layout.WorldScale));',
                             'window=BattleEvent.SeatWindow(layout.WorldScale,Config,Participants);',
                             'BattleEvent.Retain(events,item,window,BattleEvent.HistoryLimit(layout.WorldScale));'),
+    'Core/RidgeRules.cs': ('rows=hot.RosterRows(out int prefix);', 'x=hot.X; y=hot.Y; faceX=hot.FaceX; faceY=hot.FaceY;',
+                           'heading=hot.Heading; health=hot.Health; maximum=hot.Maximum; firing=hot.FiringAt;',
+                           'Row(int rank) => (uint)rank<(uint)Prefix ? rank : rows[rank];'),
     'Core/RidgeWatchLedger.cs': ('view.SeatCount==RidgeCapacity.PairedSeats',),
     'Core/RidgeWatch.cs': ('LiveControl(Side west,RidgeMap map,int starts)=>new RidgeWatch(west,RidgeConfig.Standard,map,starts);',
                            'RulesDigest=>game.Config.Digest;', 'window=BattleEvent.ObserverWindow(layout.WorldScale,Config,Participants);',
@@ -212,6 +221,9 @@ BINDINGS = {
     'Client/RidgeFleetView.cs': ('idle.Count<RidgeCapacity.Render.Contacts)',),
     'Client/RidgeIndustry.cs': ('Capacity=RidgeCapacity.Render.SiteCapacity;',),
     'Client/RidgeRoles.cs': ('Limit=RidgeCapacity.Render.Walkers;',),
+    'Client/RidgeCollectors.cs': ('if(i>=Limit)throw','Array.Resize(ref Rows,Math.Min(Limit,',
+                                  'poses=new CollectorTransform[RidgeCompany.PropertyRows(Limit)];',
+                                  'history=new float[RidgeCompany.PropertyRows(Limit)];'),
     'Client/RidgeEffects.cs': ('Works=RidgeCapacity.Render.SiteCapacity;',),
     'Client/RidgeShroud.cs': ('Buildings=new(RidgeCapacity.Render.SiteLayerCapacity);',
                               'prior=new(RidgeCapacity.Render.SiteLayerCapacity),', 'next=new(RidgeCapacity.Render.SiteLayerCapacity);'),
@@ -232,7 +244,7 @@ BINDINGS = {
                                   'Effect.SetFloat("TraceSlots",capacity);'),
 }
 SOURCES = tuple(name if name.startswith('Crossing/') else 'Crossing/Assets/' + name for name in
-                (*BINDINGS, 'Core/RidgeBoard.cs', 'Core/RidgeRules.cs', 'Core/RidgeCapacity.cs'))
+                (*BINDINGS, 'Core/RidgeBoard.cs', 'Core/RidgeCapacity.cs'))
 
 
 def demand(condition, message):

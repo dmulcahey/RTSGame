@@ -80,7 +80,23 @@ def measure(row, catalogue, kit, group, digest, *, suppressed=False):
     for i, level in enumerate(levels):
         expected = [not (suppressed and m == kit and (i == tier or len(slices) > 1)) for m,_ in members]
         require(level['available'] == expected, f"{row['name']} {path} unexpectedly hidden or enabled LOD{i}")
+    collector = info['collector'] if info.get('usesCollector') else None
+    if collector is not None:
+        require(row['kind'] == 'Worker' and collector['actor'] == row['actor'] and
+                collector['frame'] == row['frame'] and collector['group'] == path and
+                collector['tier'] == tier and collector['visible'] is True and
+                collector['mirror'] is False and collector['orthographic'] is False and
+                collector['suppressed'] is suppressed and collector['path'] == selected[tier] and
+                collector['eye'] == row['eye'] and isclose(collector['focal'],focal,rel_tol=2e-6),
+                f"{row['name']} wrong collector, tier or lens")
+        expected = (0,0,'',-1) if suppressed else (1,1,bindings[tier][0][0],row['frame'])
+        require((collector['submitted'],collector['shadows'],collector['mesh'],collector['draw']) == expected and
+                (suppressed or (collector['layer'] == 8 and collector['materials'] == ['RidgeWorks'] and
+                 stops.numbers(collector['world'],16) and stops.numbers(collector['bounds'],6) and
+                 all(a <= b for a,b in zip(collector['bounds'],collector['bounds'][3:])))),
+                f"{row['name']} missing, repeated or stale collector command")
     return dict(path=path, centre=target['centre'], scale=target['scale'], size=target['size'],
+                collector=collector is not None,
                 selected=selected, bindings=bindings, bias=info['bias']), scale, size
 
 
@@ -123,8 +139,8 @@ def plan(seed, item, catalogue, kit, group, digest, guard):
                     camera='subject', pose=[*offset,scale/size,*item['pose'][4:]])
         shots.append(shot)
         labels.append(name)
-        if body:
-            hidden, restored = name+'-hide-body', name+'-restored'
+        if body or data['collector']:
+            hidden, restored = name+('-hide-body' if body else '-hide-collector'), name+'-restored'
             shots += [dict(shot,name=label,action='hold') for label in (hidden,restored)]
             labels.extend((hidden,restored))
             identical.append([name, restored])
@@ -136,6 +152,15 @@ def plan(seed, item, catalogue, kit, group, digest, guard):
     spec = dict(version=1, shots=shots, expected=labels, identical=identical)
     stops.prepare(spec,seed['sourceSha256'])
     return spec, walk, data
+
+
+def collector_row(row):
+    # Preserve the camera callback inventory. Only the indexed contribution
+    # reader consumes the separately witnessed command as a rigid mesh.
+    command = row['lod']['collector']
+    require(not row['parts'], f"{row['name']} both a direct and an instanced collector")
+    fields = ('group','path','mesh','tier','draw','materials','world','bounds')
+    return dict(row,parts=[] if command['suppressed'] else [{k:command[k] for k in fields}])
 
 
 def group_draw(row, data, kit, tier, suppressed):
@@ -207,7 +232,9 @@ def inspect(folder, request, records, summary, seed, expected, catalogue, kit, g
         name = f'lod-{leg}-{index}'
         main = rows[name]
         culled = not body and catalogue.select(kit,target) == catalogue.count(kit)
-        labels = [name] if culled else [name, name+('-hide-body' if body else '-absent'), name+'-restored']
+        batch = not body and data['collector']
+        hidden = '-hide-body' if body else '-hide-collector' if batch else '-absent'
+        labels = [name] if culled else [name, name+hidden, name+'-restored']
         for i,label in enumerate(labels):
             row = rows[label]
             stops.match(seed,row,stops.POSITION+stops.PRIVATE+stops.SUBJECT+stops.LIGHT+
@@ -222,7 +249,7 @@ def inspect(folder, request, records, summary, seed, expected, catalogue, kit, g
                                    result[-1]['tier'] if result else None)
             else:
                 actual = catalogue.select(kit,size)
-                group_draw(row,data,kit,None if culled else actual,i == 1)
+                group_draw(collector_row(row) if batch else row,data,kit,None if culled else actual,i == 1)
             if i == 0:
                 tier = actual
             else:
@@ -233,7 +260,12 @@ def inspect(folder, request, records, summary, seed, expected, catalogue, kit, g
         elif body:
             pixels, triangles = body_visibility(folder,main,rows[labels[1]],data,guard), None
         else:
-            proof = summary['coverage'][name]
+            if batch:
+                evidence = {name+suffix:collector_row(rows[label]) for suffix,label in
+                            zip(('', '-absent', '-restored'),labels,strict=True)}
+                proof = stops.visibility(folder,dict(name=name,isolate=data['selected'][tier],guard=guard),evidence)
+            else:
+                proof = summary['coverage'][name]
             meshes = [m for m,_,own in data['bindings'][tier] if own]
             require(proof['parts'] == len(meshes) and sorted(proof['sources']) == sorted(meshes)
                     and proof['onMesh'] > 0 and not proof['unverified'], f'{name} no isolated indexed contribution')
@@ -258,7 +290,9 @@ def inspect(folder, request, records, summary, seed, expected, catalogue, kit, g
     return dict(kit=kit, profile=profile['id'], source=digest, actor=seed['actor'], state=seed['authority'],
                 build=seed['build'], recording=seed['sourceSha256'], guard=guard, seed=seed['name'],
                 group=data.get('path'), levels=catalogue.count(kit), samples=result, transitions=changes,
-                evidence='instanced swept bounds' if body else 'indexed native faces', metadata=summary['metadata'],
+                evidence=('instanced swept bounds' if body else
+                          'indexed collector command' if data['collector'] else 'indexed native faces'),
+                metadata=summary['metadata'],
                 visual_verdict='unverified')
 
 

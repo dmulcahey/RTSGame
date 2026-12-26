@@ -215,13 +215,20 @@ namespace Crossing
                 {
                     if(!stream.Flag(row.Orders!=null)) { row.Orders=null; return; }
                     var orders=stream.Reading ? new PendingOrders(actor) : row.Orders!;
+                    TransferQueue(stream,actor,orders);
+                    row.Orders=orders;
+                }
+
+                // Only a present queue needs a validation closure. Capturing
+                // Transfer's parameters allocates even on its early return.
+                private static void TransferQueue(MatchStream stream,Unit actor,PendingOrders orders)
+                {
                     stream.Pending(orders.items,order=>
                     {
                         var d=stream.Order(order);
                         MatchStream.Check(DirectiveCodec.Queued(d,actor.Id),"Invalid pending actor order.");
                         return d;
                     },RidgeStats.Mobile(actor.Kind) ? DirectiveCodec.QueueLimit : 0);
-                    row.Orders=orders;
                 }
             }
 
@@ -620,7 +627,7 @@ namespace Crossing
                     Operation++;
                     sameOrigins=decision.Queued || decision.LocalSight;
                 }
-                FinishDependencies(seat,order,accepted,decision.Scanner,decision.Queued,decision.LocalSight);
+                FinishDependencies(order,accepted,ref decision);
                 if(accepted) PrepareKnowledge();
                 recording?.Order(Tick, seat, order, origin, accepted);
                 return accepted;
@@ -631,11 +638,11 @@ namespace Crossing
             }
         }
 
-        private bool Execute(int seat, Directive order)
+        private bool Execute(Unit actor, Directive order)
         {
-            var decision = new OrderDecision();
-            bool accepted=Execute(seat,order,ref decision);
-            FinishDependencies(seat,order,accepted,decision.Scanner,decision.Queued,decision.LocalSight);
+            var decision = new OrderDecision { Subject=actor.Key };
+            bool accepted=Execute(actor.Seat,order,ref decision);
+            FinishDependencies(order,accepted,ref decision);
             return accepted;
         }
 
@@ -648,7 +655,7 @@ namespace Crossing
             // commands. Never allow the delegate to spend another stockpile.
             int acting=seat;
             if(RidgeActions.Delegable(order.Action) && order.Unit>0 &&
-                Find(order.Unit) is Unit source && source.Seat!=seat)
+                OrderActor(order.Unit,ref decision) is Unit source && source.Seat!=seat)
             {
                 if(!BothReady || !Controls(seat,source.Seat) || !RidgeVisible(seat,source) ||
                     order.Action==Maneuver.Attack && (Find(order.X) is not Unit target ||
@@ -660,7 +667,7 @@ namespace Crossing
             bool accepted=RidgeIntent(acting,order,ref decision);
             if(accepted && !decision.Queued && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
             {
-                var u=Find(order.Unit);
+                var u=OrderActor(order.Unit,ref decision);
                 if(u!=null)
                 {
                     // A valid destination can lack a route. Preserve the new

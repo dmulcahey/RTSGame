@@ -151,7 +151,7 @@ namespace Crossing
                 keepRare[seat]=order.Y;
                 return true;
             }
-            Unit? u = Find(order.Unit);
+            Unit? u = OrderActor(order.Unit,ref decision);
             if(u==null && layout.WorldScale)
                 return RampOrder(seat,order) || decision.Refuse(RidgeReason.Unavailable);
             if (u == null || u.Seat != seat || u.Health <= 0 || u.BuildTicks > 0)
@@ -1309,6 +1309,32 @@ namespace Crossing
             return row;
         }
 
+        // Borrow the existing live ranges only on the publication writer.
+        // The stable membership and report version fence covers this read.
+        // No span, actor reference or allocator escapes into a frozen page.
+        private readonly ref struct PresentationInputs
+        {
+            private readonly ReadOnlySpan<int> rows,heading,health,maximum,faceX,faceY,firing;
+            private readonly ReadOnlySpan<double> x,y;
+            internal readonly int Prefix;
+
+            internal PresentationInputs(ActorColumns hot)
+            {
+                rows=hot.RosterRows(out int prefix);
+                Prefix=prefix;
+                x=hot.X; y=hot.Y; faceX=hot.FaceX; faceY=hot.FaceY;
+                heading=hot.Heading; health=hot.Health; maximum=hot.Maximum; firing=hot.FiringAt;
+            }
+
+            internal int Row(int rank) => (uint)rank<(uint)Prefix ? rank : rows[rank];
+
+            internal Contact Project(int row,Contact prior,Contact.PoseVersion cut)
+            {
+                var pose=new Contact.Motion { X=Round(x[row]),Y=Round(y[row]),FaceX=faceX[row],FaceY=faceY[row] };
+                return prior.WithPose(pose,heading[row],health[row],maximum[row],firing[row],cut);
+            }
+        }
+
         // A world is local to one publisher. Its immutable pages carry no
         // live Unit, Duel, archive, pooled storage or parent generation.
         // A consumer pins exactly the generation or authorized report it
@@ -1320,6 +1346,13 @@ namespace Crossing
             {
                 internal readonly ulong Attachment;
                 internal readonly Contact Source;
+                internal Actor(in Actor prior,Contact projection,ref PublicationWork work)
+                {
+                    Attachment=prior.Attachment;
+                    Source=projection;
+                    if(Source!=prior.Source) work.Sources++;
+                    work.OwnerReuses++;
+                }
                 internal Actor(Duel game,Unit actor,in Actor prior,bool owner,bool presentationOnly,SurveyCost? cost,
                     Contact.PoseVersion cut,ref Contact?[]? templates,ref PublicationWork work)
                 {
@@ -1332,9 +1365,7 @@ namespace Crossing
                         if(actor.Kind==Hull.Procession)
                             RidgeShelter.CheckBoardingReport(actor.Kind,actor.State,actor.Path?.Count>0);
 #endif
-                        Source=old.WithPresentation(game.PresentationRow(actor,cost),actor.FiringAt,cut);
-                        if(Source!=old) work.Sources++;
-                        work.OwnerReuses++;
+                        this=new Actor(prior,old.WithPresentation(game.PresentationRow(actor,cost),actor.FiringAt,cut),ref work);
                         return;
                     }
                     var template=owner ? templates?[actor.Seat] : null;
@@ -1379,6 +1410,9 @@ namespace Crossing
                 internal QueryWork Refresh,Projection;
                 internal long WorldVisits,KnowledgeVisits,DisclosureVisits,SelectionVisits,VisibilityTests,AssemblyChecks;
                 internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
+#if CROSSING_CHECKS
+                internal long WordRows,MappedRows,SurveyedWords,InvertedRows,ColumnRows;
+#endif
                 // OwnerRows counts captures. OwnerReuses bypasses capture
                 // entirely when only presentation or bookkeeping changed.
                 // SharedOwners and OwnerAllocations count the sealed
@@ -1507,18 +1541,69 @@ namespace Crossing
                 (!clock.Rules.Fog || RidgeTactics.Light(clock.Rules,clock.Tick)==
                     RidgeTactics.Light(clock.Rules,old.clock.Tick));
 
-            private static void MarkWrites(ActorColumns hot,int count,Span<Delta> deltas)
+            private void MarkWrites(ActorColumns hot,int count,int prefix,Span<Delta> deltas)
             {
+                const int bits=sizeof(uint)*8;
                 var words=hot.ReportDirty;
+                // Complete words before the first hole need no individual
+                // rank lookup. A partial identity word joins the remapped
+                // suffix unless the whole roster is still in order.
+                int direct=prefix==count ? words.Length : prefix/bits;
+                bool invert=false;
+                var ranges=hot.ReportWords;
+                if(direct<words.Length && ranges.Range(out int start,out int end) &&
+                    start<=direct && end==words.Length)
+                {
+                    // The cursor covers every suffix word. All suffix ranks
+                    // map back into that same suffix. On a dense update it
+                    // is cheaper to map the exceptions, including quiet rows
+                    // in otherwise dirty groups.
+                    int first=direct*bits,dirty=0;
+                    for(int i=direct;i<end;i++) dirty+=Rank(words[i]);
+#if CROSSING_CHECKS
+                    work.SurveyedWords+=end-direct;
+#endif
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
+                    hot.DirtyBytesVisited+=(end-direct)*sizeof(uint);
+#endif
+                    if(dirty>count-first-dirty)
+                    {
+                        invert=true;
+                        for(int p=first/Width;p<deltas.Length;p++)
+                        {
+                            int size=Math.Min(Width,count-p*Width);
+                            ulong live=ulong.MaxValue>>(Width-size);
+                            if(p==first/Width) live&=ulong.MaxValue<<(first%Width);
+                            deltas[p].Written=live;
+                        }
+#if CROSSING_CHECKS
+                        work.InvertedRows+=count-first;
+#endif
+                    }
+                }
                 foreach(int i in hot.ReportWords)
                 {
                     uint word=words[i];
+                    int origin=i*bits;
+                    if(i<direct)
+                    {
+                        if(count-origin<bits) word&=uint.MaxValue>>(bits-(count-origin));
+                        deltas[origin/Width].Written|=(ulong)word<<(origin%Width);
+#if CROSSING_CHECKS
+                        work.WordRows+=Rank(word);
+#endif
+                        continue;
+                    }
+                    if(invert) word=~word;
                     while(word!=0)
                     {
-                        int row=i*32+RidgeBits.TakeBit(ref word);
+                        int row=origin+RidgeBits.TakeBit(ref word);
                         if(row>=count) break;
                         int index=hot.Rank(row);
-                        deltas[index/Width].Written|=1UL<<(index%Width);
+                        deltas[index/Width].Written^=1UL<<(index%Width);
+#if CROSSING_CHECKS
+                        work.MappedRows++;
+#endif
                     }
                 }
             }
@@ -2143,7 +2228,12 @@ namespace Crossing
                 bool patch=CanPatch(previous,hot);
                 var ownerWrites=hot.OwnerWrites;
                 work.WorldDense=!patch;
-                if(patch && version!=previous!.version) MarkWrites(hot,count,deltas);
+                PresentationInputs inputs=default;
+                if(patch && version!=previous!.version)
+                {
+                    inputs=new PresentationInputs(hot);
+                    MarkWrites(hot,count,inputs.Prefix,deltas);
+                }
                 // Scouts depend on moving emitters, map cover, weather,
                 // grants and other observers. Depots depend on remote labs,
                 // grid runs and linked sites. Always reconsider them on an
@@ -2193,6 +2283,12 @@ namespace Crossing
                     ulong normalize=visible & (written|priorMask.Nested|(depend ? priorMask.Dependent : 0UL)|
                         ~priorMask.Visible|(priorMask.Owners^owners));
                     ulong pending=dropped|normalize|(priorMask.Aggregate&visible);
+                    // A surviving owner's pose cannot introduce a ticket,
+                    // crew, room, salvage or bridge without a general write.
+                    // Existing aggregates and external dependencies still
+                    // run their normal ordered construction and checks.
+                    ulong simple=delta.Written&owners&priorMask.Owners&
+                        ~(priorMask.Aggregate|priorMask.Nested|priorMask.Dependent);
                     var mask=new Review { Visible=visible, Owners=owners,
                         Dependent=priorMask.Dependent&visible&~normalize };
                     while(pending!=0)
@@ -2205,56 +2301,74 @@ namespace Crossing
                             continue;
                         }
                         int index=p*Width+k;
-                        var unit=game.units[index];
                         work.WorldVisits++;
-                        // Only active producers, bridges and salvagers
-                        // contribute to these ordered lookup tables.
-                        bool salvage=unit.State==Work.Salvage;
-                        bool assembly=unit.Training.Count!=0 && RidgeFabrication.Product(unit.Kind)!=default;
-                        bool bridge=unit.Span>=0 && unit.State==Work.Engineer && RidgeBridgePermit.Builder(unit.Kind);
-                        if(salvage || assembly || bridge)
-                        {
-                            work.AggregateVisits++;
-                            mask.Aggregate|=bit;
-                            if(salvage)
-                                (recovery[unit.Seat]??=new Dictionary<int,(int,bool)>())[unit.Id]=(unit.WreckId,unit.Capturing);
-                            if(assembly) (assemblies??=new List<int>()).Add(index);
-                            if(bridge) (builders??=new List<Unit>()).Add(unit);
-                        }
-                        if((normalize&bit)==0) continue;
-                        // Tickets, crew and rooms can change without an
-                        // actor write. Pending orders notify their owner.
-                        bool owner=(owners&bit)!=0;
-                        if(owner!=(full || (seats&(1<<unit.Seat))!=0))
-                            throw new InvalidOperationException("Invalid private owner mask.");
-                        if(unit.Training.Count!=0 || owner && (unit.Crew!=null || unit.Room!=null))
-                            mask.Nested|=bit;
-                        if(unit.Kind is Hull.Scout or Hull.Depot) mask.Dependent|=bit;
                         var occupant=old!=null && k<old.Length ? old[k] : default;
                         var prior=occupant;
-                        if(remap && unit.Generation!=occupant.Attachment)
+                        Actor actor;
+                        bool presentationOnly;
+                        int row=(simple&bit)!=0 ? inputs.Row(index) : -1;
+                        if(row>=0 && (ownerWrites[row>>5]&(1u<<(row&31)))==0 &&
+                            prior.Source.Kind!=Hull.Procession)
                         {
-                            prior=previous!.Survivor(unit.Generation,index,ref survivorCursor,ref work.RankProbes);
-                            if(prior.Attachment!=0) work.Rematched++;
+                            if(!full && (seats&(1<<prior.Source.Seat))==0)
+                                throw new InvalidOperationException("Invalid private owner mask.");
+                            presentationOnly=true;
+                            work.Normalizations++;
+#if CROSSING_CHECKS
+                            work.ColumnRows++;
+#endif
+                            actor=new Actor(prior,inputs.Project(row,prior.Source,cut),ref work);
                         }
-                        work.Normalizations++;
-                        var queries=unit.Kind is Hull.Depot or Hull.Scout
-                            ? (costs[unit.Seat+1]??=new SurveyCost()) : null;
-                        // A matching patch proves the same world, roster, rules
-                        // and light. Scouts and depots depend on external facts.
-                        // Never promote a foreign or previously absent row.
-                        bool presentationOnly=patch && owner && (priorMask.Owners&bit)!=0 &&
-                            ((mask.Nested|priorMask.Nested)&bit)==0 &&
-                            (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0;
-                        // Preserve full capture for depots and stationary
-                        // scouts. A moving scout may reuse its other private
-                        // inputs only if all externally derived values agree.
-                        if(presentationOnly && (mask.Dependent&bit)!=0)
-                            presentationOnly=unit.Kind==Hull.Scout && !Stationary(unit) &&
-                                prior.Source.Concealed==game.Concealed(unit) &&
-                                prior.Source.JammerId==game.KnownJammer(unit,queries) &&
-                                prior.Source.Reach==game.LiveReach(unit,queries);
-                        var actor=new Actor(game,unit,prior,owner,presentationOnly,queries,cut,ref templates,ref work);
+                        else
+                        {
+                            var unit=game.units[index];
+                            // Only active producers, bridges and salvagers
+                            // contribute to these ordered lookup tables.
+                            bool salvage=unit.State==Work.Salvage;
+                            bool assembly=unit.Training.Count!=0 && RidgeFabrication.Product(unit.Kind)!=default;
+                            bool bridge=unit.Span>=0 && unit.State==Work.Engineer && RidgeBridgePermit.Builder(unit.Kind);
+                            if(salvage || assembly || bridge)
+                            {
+                                work.AggregateVisits++;
+                                mask.Aggregate|=bit;
+                                if(salvage)
+                                    (recovery[unit.Seat]??=new Dictionary<int,(int,bool)>())[unit.Id]=(unit.WreckId,unit.Capturing);
+                                if(assembly) (assemblies??=new List<int>()).Add(index);
+                                if(bridge) (builders??=new List<Unit>()).Add(unit);
+                            }
+                            if((normalize&bit)==0) continue;
+                            // Tickets, crew and rooms can change without an
+                            // actor write. Pending orders notify their owner.
+                            bool owner=(owners&bit)!=0;
+                            if(owner!=(full || (seats&(1<<unit.Seat))!=0))
+                                throw new InvalidOperationException("Invalid private owner mask.");
+                            if(unit.Training.Count!=0 || owner && (unit.Crew!=null || unit.Room!=null))
+                                mask.Nested|=bit;
+                            if(unit.Kind is Hull.Scout or Hull.Depot) mask.Dependent|=bit;
+                            if(remap && unit.Generation!=occupant.Attachment)
+                            {
+                                prior=previous!.Survivor(unit.Generation,index,ref survivorCursor,ref work.RankProbes);
+                                if(prior.Attachment!=0) work.Rematched++;
+                            }
+                            work.Normalizations++;
+                            var queries=unit.Kind is Hull.Depot or Hull.Scout
+                                ? (costs[unit.Seat+1]??=new SurveyCost()) : null;
+                            // A matching patch proves the same world, roster, rules
+                            // and light. Scouts and depots depend on external facts.
+                            // Never promote a foreign or previously absent row.
+                            presentationOnly=patch && owner && (priorMask.Owners&bit)!=0 &&
+                                ((mask.Nested|priorMask.Nested)&bit)==0 &&
+                                (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0;
+                            // Preserve full capture for depots and stationary
+                            // scouts. A moving scout may reuse its other private
+                            // inputs only if all externally derived values agree.
+                            if(presentationOnly && (mask.Dependent&bit)!=0)
+                                presentationOnly=unit.Kind==Hull.Scout && !Stationary(unit) &&
+                                    prior.Source.Concealed==game.Concealed(unit) &&
+                                    prior.Source.JammerId==game.KnownJammer(unit,queries) &&
+                                    prior.Source.Reach==game.LiveReach(unit,queries);
+                            actor=new Actor(game,unit,prior,owner,presentationOnly,queries,cut,ref templates,ref work);
+                        }
                         if(sameSize && actor.Source==occupant.Source) continue;
                         // Deltas are positional. A shifted survivor still
                         // invalidates its destination, even on exact reuse.

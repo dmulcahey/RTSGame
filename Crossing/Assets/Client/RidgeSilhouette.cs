@@ -14,10 +14,15 @@ namespace Crossing
         internal static float Height(LODGroup group,Vector3 eye,float focal,bool orthographic)
         {
             var local=group.transform;
-            Vector3 scale=local.lossyScale;
+            return Height(group.size,local.lossyScale,local.TransformPoint(group.localReferencePoint),
+                eye,focal,orthographic);
+        }
+
+        internal static float Height(float size,Vector3 scale,Vector3 centre,Vector3 eye,float focal,bool orthographic)
+        {
             float extent=Mathf.Max(Mathf.Abs(scale.x),Mathf.Max(Mathf.Abs(scale.y),Mathf.Abs(scale.z)));
-            float distance=orthographic ? 1 : Vector3.Distance(local.TransformPoint(group.localReferencePoint),eye);
-            return group.size*extent*focal/Mathf.Max(.001f,distance);
+            float distance=orthographic ? 1 : Vector3.Distance(centre,eye);
+            return size*extent*focal/Mathf.Max(.001f,distance);
         }
     }
 

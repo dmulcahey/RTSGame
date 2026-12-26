@@ -72,6 +72,12 @@ def fixture(n, cull=False):
 
 class Views(unittest.TestCase):
     def test_complete_watch_readback(self):
+        self._readback(False)
+
+    def test_collector_indexed_readback(self):
+        self._readback(True)
+
+    def _readback(self, shared):
         # Reuse Watch's fabricated cursor, images, meshes and camera. Exercise
         # the real PNG/face reader and the additional LOD checks together.
         from test_watch_stops import StopTests
@@ -80,17 +86,33 @@ class Views(unittest.TestCase):
         self.addCleanup(capture.doCleanups)
         capture.synthetic()
         args = fixture(2)
-        seed, item = capture.rows[0], capture.spec['shots'][0]
+        seed, item = deepcopy(capture.rows[0]), deepcopy(capture.spec['shots'][0])
         seed['lod'] = args[4]['lod']
         call = args[6:]
+
+        def batch(row,tier,hidden):
+            level = row['lod']['groups'][0]['levels'][tier]
+            level['available'] = [not hidden]
+            source = capture.rows[0]['parts'][0]
+            command = dict(actor=row['actor'],frame=row['frame'],group=GROUP,path=level['paths'][0],
+                           eye=row['eye'],focal=.5*abs(row['projection'][5]),orthographic=False,mirror=False,
+                           visible=True,tier=tier,suppressed=hidden,submitted=int(not hidden),shadows=int(not hidden),
+                           layer=8,draw=-1 if hidden else row['frame'],mesh='' if hidden else level['meshes'][0],
+                           materials=['RidgeWorks'],world=source['world'],bounds=source['bounds'])
+            row.update(kind='Worker',parts=[],drawTargets=0,drawCallbacks=0)
+            row['lod'].update(collector=command,usesCollector=True)
+
+        if shared:
+            item['cursor']['actors'][item['actor']]['kind']='Worker'
+            batch(seed,call[0].select('A',.1),False)
         expected = views.plan(seed,item,*call)
         spec, walk, data = expected
         target = capture.out/'walk'
         target.mkdir()
         request = stops.canonical(spec)
-        sequence = stops.canonical(stops.prepare(spec,capture.source))
+        sequence = stops.canonical(stops.prepare(spec,capture.source,lod=shared))
         identity = json.loads((capture.out/'identity.json').read_bytes())
-        identity.update(request=stops.sha(request), sequence=stops.sha(sequence))
+        identity.update(request=stops.sha(request), sequence=stops.sha(sequence), lod=shared)
         files = {'request.json':request, 'sequence.json':sequence,
                  'case.json':(capture.out/'case.json').read_bytes(),
                  'unity.log':(capture.out/'unity.log').read_bytes(),
@@ -102,9 +124,11 @@ class Views(unittest.TestCase):
         for kit in call[0].keys('A'):
             (capture.out/(kit+'.asset')).write_bytes((capture.out/'hq_LOD1.asset').read_bytes())
         rows = []
-        for shot,(_,_,size) in zip(spec['shots'], walk, strict=True):
+        main = spec['shots'][::3] if shared else spec['shots']
+        for shot,(_,_,size) in zip(main, walk, strict=True):
             tier = call[0].select('A',size)
-            for src,suffix in zip(capture.rows,('','-absent','-restored')):
+            hidden = '-hide-collector' if shared else '-absent'
+            for src,suffix in zip(capture.rows,('',hidden,'-restored')):
                 name = shot['name'] + suffix
                 (target/(name+'.png')).write_bytes((capture.out/(src['name']+'.png')).read_bytes())
                 frame = len(rows)+1
@@ -113,7 +137,9 @@ class Views(unittest.TestCase):
                            lod=deepcopy(seed['lod']), distance=shot['pose'][3])
                 row['worldToCamera'][11] = -row['distance']
                 row['eye'] = {k:v*row['distance']/10 for k,v in seed['eye'].items()}
-                if row['parts']:
+                if shared:
+                    batch(row,tier,suffix==hidden)
+                elif row['parts']:
                     row['parts'][0].update(path=data['selected'][tier],group=GROUP,mesh=f'A_LOD{tier}',
                                            tier=tier,draw=frame)
                 else:
@@ -121,8 +147,27 @@ class Views(unittest.TestCase):
                 rows.append(row)
         (target/'frames.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
         (target/'summary.json').write_bytes(stops.canonical(stops.verify(target,capture.source)))
-        result = views.inspect(target,*views.read_capture(target),seed,expected,*call)
+        inputs = views.read_capture(target)
+        result = views.inspect(target,*inputs,seed,expected,*call)
         self.assertEqual([t['levels'] for t in result['transitions']],[[0,1],[1,0]])
+        if shared:
+            self.assertEqual(result['evidence'],'indexed collector command')
+            self.assertTrue(all(r['contribution'] > 0 and r['triangles'] > 0 for r in result['samples']))
+            # Swapping bounds can still project the same eight corners.
+            # Validate the command before using pixel coverage as evidence.
+            inverted = deepcopy(inputs)
+            for row in inverted[1]:
+                command = row['lod']['collector']
+                if not command['suppressed']:
+                    bounds = command['bounds']
+                    command['bounds'] = bounds[3:]+bounds[:3]
+            with self.assertRaisesRegex(ValueError,'collector command'):
+                views.inspect(target,*inverted,seed,expected,*call)
+            for i, field, value in ((0,'submitted',2),(1,'submitted',1),(2,'world',[1]*16)):
+                altered = deepcopy(inputs)
+                altered[1][i]['lod']['collector'][field] = value
+                with self.subTest(control=field,index=i), self.assertRaises(ValueError):
+                    views.inspect(target,*altered,seed,expected,*call)
         log = target/'unity.log'
         log.write_bytes(files['unity.log'] + b'Ridge readback sync\n')
         with self.assertRaisesRegex(ValueError, 'ambiguous Watch readback'):
@@ -287,12 +332,43 @@ class Views(unittest.TestCase):
                         geometry.indexed(dict(part,liveIndices=encoded(indices[:-3])))
                     self.assertIsNone(geometry.indexed(dict(part,livePositions='')))
 
+    def test_collector_uses_actual_submitted_slot(self):
+        # Deliberately staged command. A native callback count cannot prove
+        # an instanced tray, nor can a declared membership prove submission.
+        _, _, _, _, seed, old, catalogue, kit, group, digest, guard = fixture(3)
+        args = catalogue,kit,group,digest,guard
+        item = deepcopy(old[0]['shots'][0])
+        seed.update(kind='Worker',frame=12,parts=[])
+        tier = catalogue.select(kit,.1)
+        part = seed['lod']['groups'][0]['levels'][tier]
+        command = dict(actor=seed['actor'], frame=12, group=GROUP, path=part['paths'][0],
+                       eye=seed['eye'],focal=.5,orthographic=False,mirror=False,visible=True,
+                       tier=tier,suppressed=False,submitted=1,shadows=1,layer=8,draw=12,
+                       mesh=part['meshes'][0],materials=['RidgeWorks'],world=[1]*16,bounds=[1]*6)
+        seed['lod'].update(collector=command,usesCollector=True)
+        spec, _, data = views.plan(seed,item,*args)
+        self.assertIn('-hide-collector',spec['expected'][1])
+        self.assertNotIn('isolate',spec['shots'][0])
+        views.group_draw(views.collector_row(seed),data,kit,tier,False)
+        for key,value in dict(frame=11,actor=10,mirror=True,visible=False,submitted=0,shadows=2,
+                              mesh='B_LOD0',draw=11,layer=0,materials=['Wrong'],world=[True]*16,
+                              bounds=[1,0,0,-1,1,1]).items():
+            invalid = deepcopy(seed)
+            invalid['lod']['collector'][key]=value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                views.measure(invalid,*args[:-1])
+        command.update(submitted=0,shadows=0,draw=-1,suppressed=True,mesh='')
+        part['available']=[False]
+        views.measure(seed,*args[:-1],suppressed=True)
+        views.group_draw(views.collector_row(seed),data,kit,tier,True)
+        self.assertEqual(seed['parts'],[])
+
     def test_pinned_watch_overlay(self):
         here = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory(dir='/private/tmp') as scratch:
             project = Path(scratch)/'Crossing'
             (project/'Assets/Core').mkdir(parents=True)
-            for name in ('Client/RidgeCompany.cs','Client/RidgeRoles.cs',
+            for name in ('Client/RidgeCompany.cs','Client/RidgeRoles.cs','Client/RidgeCollectors.cs',
                          'Valley/Resources/Valley/ValleySurface.shader','Valley/Resources/Valley/RidgeGlass.shader',
                          'Walkers/Resources/WalkerSurface.hlsl'):
                 target = project/'Assets'/name
@@ -307,6 +383,10 @@ class Views(unittest.TestCase):
             self.assertIn('var profile = chassis.Policy;',code)
             self.assertIn('selected,chassis.Levels);',code)
             self.assertFalse(code.startswith('#if'))
+            trays = (project/'Assets/Client/RidgeCollectors.cs').read_text()
+            self.assertFalse(trays.startswith('#if'))
+            self.assertLess(trays.index('Graphics.RenderMeshInstanced('),trays.index('WatchLod.TraySubmitted('))
+            self.assertLess(trays.index('WatchLod.Tray('),trays.index('batch.Add('))
             sequence = (project/'Assets/Client/WatchSequence.cs').read_text()
             enqueue = sequence.index('captures.Capture(')
             self.assertLess(sequence.index('row.lod = WatchLod.Capture(root)'), enqueue)

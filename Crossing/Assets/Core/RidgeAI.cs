@@ -1549,7 +1549,7 @@ namespace Crossing
                         desired = logistics.Plan(workers, threatened, raid, canPowerTower, out var focus);
                         if (desired is Hull role && (focus.Resume != 0 || CanPay(role)))
                         {
-                            builder = logistics.Dispatch(role, focus, workers, apply);
+                            builder = logistics.Dispatch(this, role, focus, workers, apply);
                             if (builder != null)
                             {
                                 logistics.ReserveBuilder(builder);

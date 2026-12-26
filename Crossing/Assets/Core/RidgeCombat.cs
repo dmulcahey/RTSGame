@@ -139,22 +139,34 @@ namespace Crossing
         private bool GroundSight(Unit o,int x,int y,int cap=int.MaxValue) =>
             GroundSight(new SensorOrigin(o.MapX,o.MapY,FieldSensor(o)),x,y,cap);
 
-        private bool GroundSight(SensorOrigin o,int x,int y,int cap=int.MaxValue,RidgeMap? proposal=null)
+        private bool GroundSight(SensorOrigin o,int x,int y,int cap=int.MaxValue,RidgeMap? proposal=null) =>
+            GroundSight(o,x,y,RidgeSpan(o.X,o.Y,x,y),cap,proposal);
+
+        // A point search already compared these exact rounded endpoints.
+        // Only its squared distance is reusable. Apply the same live rule.
+        private bool GroundSight(SensorOrigin o,int x,int y,long distanceSquared,int cap=int.MaxValue,RidgeMap? proposal=null)
         {
             CountSensorProbe();
-            bool visible=GroundLine(layout,proposal??CurrentPassages,o,x,y,cap,out bool sampled);
+            bool visible=GroundLine(layout,proposal??CurrentPassages,o,x,y,cap,distanceSquared,out bool sampled);
             if(sampled) CountGradeProbe();
             return visible;
         }
 
         private static bool GroundLine(RidgeMap map,RidgeMap line,SensorOrigin o,
-            int x,int y,int cap,out bool sampled)
+            int x,int y,int cap,out bool sampled) =>
+            GroundLine(map,line,o,x,y,cap,RidgeSpan(o.X,o.Y,x,y),out sampled);
+
+        private static bool GroundLine(RidgeMap map,RidgeMap line,SensorOrigin o,
+            int x,int y,int cap,long distanceSquared,out bool sampled)
         {
             int ox=o.X,oy=o.Y;
+#if CROSSING_CHECKS
+            if(distanceSquared!=RidgeSpan(ox,oy,x,y))
+                throw new InvalidOperationException("Sight distance does not match its endpoints.");
+#endif
             sampled=false;
-            long distance=RidgeSpan(ox,oy,x,y);
-            if(distance>(long)cap*cap) return false;
-            return o.Sensor.Range.Contains(map,ox,oy,x,y,distance,out sampled) && line.FireLine(ox,oy,x,y);
+            if(distanceSquared>(long)cap*cap) return false;
+            return o.Sensor.Range.Contains(map,ox,oy,x,y,distanceSquared,out sampled) && line.FireLine(ox,oy,x,y);
         }
 
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>
@@ -405,7 +417,7 @@ namespace Crossing
         {
             private readonly PhaseList<(int Slot,int Target,RidgeShotLine? Shot)> rays=new(ColumnUse.Combat);
             internal ReadOnlySpan<(int Slot,int Target,RidgeShotLine? Shot)> Orders => rays.Rows;
-            private readonly PhaseColumn<int> offsets=new(ColumnUse.Combat);
+            private OriginLayout origins;
             private readonly PhaseColumn<byte> clear=new(ColumnUse.Combat);
             private RidgeMap? map;
             private ActorRoster? owner;
@@ -422,6 +434,7 @@ namespace Crossing
                 var roster=game.units;
                 owner=roster; members=roster.MembershipVersion;
                 operation=game.Operation; tick=game.Tick;
+                origins=new OriginLayout(game);
                 var hot=roster.Hot;
                 rays.Begin(game,roster.Count);
                 int local=0;
@@ -442,7 +455,6 @@ namespace Crossing
                     rays.Add((i,target==null ? -1 : hot.Rank(target.Row),ray));
                 }
                 if(local<CandidateGrid.MinRoster) return;
-                offsets.Reserve(game,roster.Count).Fill(-1);
                 clear.Reserve(game,rays.Count);
                 map=game.CurrentPassages;
                 int blocks=(rays.Count+CandidateGrid.MinRoster-1)/CandidateGrid.MinRoster;
@@ -456,28 +468,31 @@ namespace Crossing
             {
                 var input=rays.Rows;
                 var output=clear.Span;
-                var slots=offsets.Span;
                 int first=block*CandidateGrid.MinRoster,end=Math.Min(first+CandidateGrid.MinRoster,input.Length);
                 for(int i=first;i<end;i++)
                 {
-                    var (slot,_,ray)=input[i];
-                    if(ray is not RidgeShotLine shot) continue;
-                    slots[slot]=i;
+                    if(input[i].Shot is not RidgeShotLine shot) continue;
                     output[i]=(byte)(map!.FireLine(shot.X,shot.Y,shot.TX,shot.TY) ? 1 : 0);
                 }
                 PreparedBlock(block);
             }
             private void Discard() => clear.Span.Slice(0,rays.Count).Clear();
-            internal bool? Known(int slot,int at,RidgeMap terrain,in RidgeShotLine shot)
+            // Both consumers already visit the compact order. After travel,
+            // validate the actual oriented endpoints, even for a retained ID.
+            internal bool? Known(int index,int slot,int at,RidgeMap terrain,in RidgeShotLine shot)
             {
-                if(map!=terrain || tick!=at || (uint)slot>=(uint)offsets.Length) return null;
-                int index=offsets[slot];
+                if(map!=terrain || tick!=at) return null;
                 var input=rays.Rows;
                 if((uint)index>=(uint)input.Length || input[index].Slot!=slot ||
                     input[index].Shot is not RidgeShotLine prior) return null;
                 if(prior.X!=shot.X || prior.Y!=shot.Y || prior.TX!=shot.TX || prior.TY!=shot.TY) return null;
                 return clear[index]!=0;
             }
+            // No actor changes position during ordered pursuit. Before it
+            // begins, reject even a same-tick move or a replaced roster.
+            internal bool CurrentProjection(Duel game) => game.Phase==RidgePhase.Pursuit &&
+                game.Tick==tick && game.Operation==operation && origins.Current(game);
+
             // Only commands can install focus. Through travel, volley and
             // damage, cleared orders leave a safe superset in roster order.
             // This lease includes empty orders and batches too small for rays.
@@ -488,6 +503,7 @@ namespace Crossing
             internal void Release()
             {
                 owner=null;
+                origins=default;
                 map=null;
                 rays.Clear();
             }
@@ -511,15 +527,12 @@ namespace Crossing
 
         // The caller borrows a current ordered roster. A changed order
         // still resolves its own live target, never the old occupant.
-        private Unit? FocusTarget(int id,int rank)
+        private Unit? FocusTarget(int id,int rank,out bool reused)
         {
-            if((uint)rank<(uint)units.Count)
-            {
-                var target=units[rank];
-                if(target.Id==id) { CountFocusRank(true); return target; }
-            }
-            CountFocusRank(false);
-            return Find(id);
+            var target=(uint)rank<(uint)units.Count ? units[rank] : null;
+            reused=target!=null && target.Id==id;
+            CountFocusRank(reused);
+            return reused ? target : Find(id);
         }
 
         private void CommitPursuit(FocusLines? lines)
@@ -529,6 +542,7 @@ namespace Crossing
             // keeps original roster order and includes invalid targets.
             var orders=lines==null ? default : lines.Orders;
             int count=lines==null ? units.Count : orders.Length;
+            bool current=lines?.CurrentProjection(this)==true;
             for(int at=0;at<count;at++)
             {
                 int i=lines==null ? at : orders[at].Slot;
@@ -536,15 +550,17 @@ namespace Crossing
                 if(units.Hot.AttackId[row]<=0) continue;
                 var u=units.Hot.At(row);
                 int prior=lines==null ? -1 : orders[at].Target;
-                var target=FocusTarget(u.AttackId,prior);
+                var target=FocusTarget(u.AttackId,prior,out bool reused);
+                var projected=current && reused ? orders[at].Shot : null;
                 int x=u.TargetX,y=u.TargetY;
-                Pursue(u,target,i,ref focus,ref bookings);
+                Pursue(u,target,i,at,projected,ref focus,ref bookings);
                 // Later attackers see every previous stop and replacement.
                 if(bookings!=null && (x!=u.TargetX || y!=u.TargetY)) bookings.Book(this,i);
             }
         }
 
-        private void Pursue(Unit u,Unit? target,int slot,ref CandidateGrid? focus,ref CandidateGrid? bookings)
+        private void Pursue(Unit u,Unit? target,int slot,int order,RidgeShotLine? projected,
+            ref CandidateGrid? focus,ref CandidateGrid? bookings)
         {
             if (target == null || !FocusVisible(u.Seat,target,ref focus))
             {
@@ -555,10 +571,10 @@ namespace Crossing
             bool within;
             if(layout.WorldScale)
             {
-                var line=RidgeBody.IsPoint(u.Kind) && RidgeBody.IsPoint(target.Kind) ?
-                    new RidgeShotLine(u.MapX,u.MapY,target.MapX,target.MapY) : FiringLine(u,target);
+                var line=projected ?? (RidgeBody.IsPoint(u.Kind) && RidgeBody.IsPoint(target.Kind) ?
+                    new RidgeShotLine(u.MapX,u.MapY,target.MapX,target.MapY) : FiringLine(u,target));
                 within=reach>0 && line.Square<=SquaredReach(reach) &&
-                    (focusLines?.Known(slot,Tick,CurrentPassages,line) ??
+                    (focusLines?.Known(order,slot,Tick,CurrentPassages,line) ??
                         CurrentPassages.FireLine(line.X,line.Y,line.TX,line.TY));
             }
             else within=InFireRange(u,target);
@@ -983,9 +999,9 @@ namespace Crossing
 
             private readonly struct Request
             {
-                internal readonly int Slot,Reach,Search,Focus,Damage;
-                internal Request(int slot,int reach,int search,int focus,int damage)
-                { Slot=slot; Reach=reach; Search=search; Focus=focus; Damage=damage; }
+                internal readonly int Slot,Reach,Search,Focus,Order,Damage;
+                internal Request(int slot,int reach,int search,int focus,int order,int damage)
+                { Slot=slot; Reach=reach; Search=search; Focus=focus; Order=order; Damage=damage; }
             }
 
             private readonly PhaseColumn<Pose> poses=new(ColumnUse.Combat);
@@ -1083,22 +1099,23 @@ namespace Crossing
                     pose[i]=new Pose(actor,alternate);
                     GatheredPose();
                     int reach=game.LiveReach(actor);
-                    int focus=-1;
+                    int focus=-1,order=-1;
                     if(actor.AttackId>0)
                     {
                         // Cancellations and non-point guns may leave gaps.
                         while(at<orders.Length && orders[at].Slot<i) ++at;
                         int rank=at<orders.Length && orders[at].Slot==i ? orders[at].Target : -1;
-                        if(game.FocusTarget(actor.AttackId,rank) is not Unit target || target.Health<=0 ||
-                            !game.Hostile(actor.Seat,target.Seat)) { results[i]=default; continue; }
-                        focus=game.units.Hot.Rank(target.Row);
+                        if(game.FocusTarget(actor.AttackId,rank,out bool reused) is not Unit target ||
+                            target.Health<=0 || !game.Hostile(actor.Seat,target.Seat)) { results[i]=default; continue; }
+                        focus=reused ? rank : game.units.Hot.Rank(target.Row);
+                        if(reused) order=at;
                     }
                     else if(grid.Deferred(i,reach)) { results[i]=new Pick(-1); continue; }
                     // A rejected focus cannot itself bound its replacement.
                     // A different armed point still bounds the ranked search.
                     int search=focus<0 || alternate && actor.FiringAt!=actor.AttackId ?
                         Search(game,actor,i,reach,xs,ys,types) : reach;
-                    work.Add(new Request(i,reach,search,focus,actor.Cooldown>1 ? 0 :
+                    work.Add(new Request(i,reach,search,focus,order,actor.Cooldown>1 ? 0 :
                         game.VeteranBonus(actor,actor.Damage)));
                 }
 
@@ -1194,7 +1211,7 @@ namespace Crossing
             // disclosure and lethal credit stay on the ordered writer.
             private Pick Contribution(in Request job,ReadOnlySpan<Pose> pose,int target,in RidgeShotLine hit)
             {
-                bool clear=(job.Focus==target ? Directed?.Known(job.Slot,tick,terrain!,hit) : null) ??
+                bool clear=(job.Focus==target ? Directed?.Known(job.Order,job.Slot,tick,terrain!,hit) : null) ??
                     terrain!.FireLine(hit.X,hit.Y,hit.TX,hit.TY);
                 int raw=clear && job.Damage!=0 ? config.Shot(pose[job.Slot].Kind,grid.FiringKind(target),job.Damage) : 0;
                 return new Pick(target,hit,clear,raw,alternate:job.Focus>=0 && job.Focus!=target);
@@ -1253,6 +1270,17 @@ namespace Crossing
         partial void VisitingVolley(int slot,bool prepared);
         partial void ReviewingDamage(int slot);
 
+        private Unit? VolleyTarget(Unit u,int slot,MapSight eyes,Engagements? prepared)
+        {
+            if(u.Health<=0 || u.BuildTicks!=0 || u.Damage==0 || !InPlay(u.Seat)) return null;
+            if(u.Kind==Hull.Tower && !GridRuns(u)) return null;
+            if(u.Cooldown>0) u.Cooldown--;
+            if(!HasRound(u) || u.Kind==Hull.Eccentric && u.Detail.Charge>0) return null;
+            if(FireOnWorks(u) || FireOnFeature(u) || BreachVolley(u)) return null;
+            var target=u.Kind==Hull.Eccentric ? SweepAim(u,eyes) : RidgeAim(u,index:slot,eyes:eyes,prepared:prepared);
+            return target!=null && Hostile(u.Seat,target.Seat) ? target : null;
+        }
+
         private void ResolveVolley(Engagements? prepared)
         {
             int oldestWreck=0;
@@ -1280,17 +1308,11 @@ namespace Crossing
                 int slot=index==null ? i : active[i];
                 VisitingVolley(slot,prepared!=null);
                 var u=units[slot];
-                u.FiringAt = -1;
-                if (u.Health <= 0 || u.BuildTicks != 0 || u.Damage == 0 || !InPlay(u.Seat)) continue;
-                if (u.Kind==Hull.Tower && !GridRuns(u)) continue;
-                if (u.Cooldown > 0) u.Cooldown--;
-                if(!HasRound(u)) continue;
-                if(u.Kind==Hull.Eccentric && u.Detail.Charge>0) continue;
-                if(FireOnWorks(u) || FireOnFeature(u) || BreachVolley(u)) continue;
-                var target = u.Kind==Hull.Eccentric ? SweepAim(u,eyes) : RidgeAim(u,index:slot,eyes:eyes,prepared:prepared);
-                if (target == null || !Hostile(u.Seat,target.Seat)) continue;
-                u.FiringAt = target.Id;
-                if (u.Cooldown != 0) continue;
+                // The previous cue can bound a search, never decide it.
+                // Publish the live result once, including a lost target.
+                var target=VolleyTarget(u,slot,eyes,prepared);
+                u.FiringAt=target?.Id ?? -1;
+                if(target==null || u.Cooldown!=0) continue;
                 SpendRound(u);
                 RidgeShotLine line;
                 int raw;
@@ -1382,7 +1404,7 @@ namespace Crossing
                     else if(!InFireRange(u,aimed)) u.FiringAt=-1;
                 }
                 if (u.AttackId <= 0) continue;
-                var target=FocusTarget(u.AttackId,lines==null ? -1 : orders[i].Target);
+                var target=FocusTarget(u.AttackId,lines==null ? -1 : orders[i].Target,out _);
                 if (target == null || !FocusVisible(u.Seat,target,ref focus,review:true))
                     RidgeEndAttack(u);
                 else if (tuning)

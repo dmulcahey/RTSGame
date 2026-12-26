@@ -57,6 +57,29 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // The platform BinaryWriter remains the byte oracle. Only Transfer
+        // knows the field order, collection limits and reference identities.
+        internal void CheckpointOracle(Stream sink)
+        {
+            using var writer=new BinaryWriter(sink,System.Text.Encoding.UTF8,true);
+            Transfer(new MatchStream(writer),this,Scale);
+        }
+
+        internal static void CheckAbsentOrders()
+        {
+            var actor=new Unit(1,0,Hull.Worker,0,0,Side.Custodians);
+            var row=actor.ArchiveReport();
+            using var bytes=new MemoryStream(sizeof(byte));
+            using var writer=new BinaryWriter(bytes);
+            var io=new MatchStream(writer);
+            Unit.PendingOrders.Transfer(io,actor,ref row);
+            bytes.SetLength(0);
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            Unit.PendingOrders.Transfer(io,actor,ref row);
+            if(GC.GetAllocatedBytesForCurrentThread()!=start || bytes.Length!=1 || bytes.GetBuffer()[0]!=0)
+                throw new InvalidOperationException("An absent queue allocated a closure or changed its presence flag.");
+        }
+
         internal void StageDecisionSize(int count) => (opponents[0]??=new RidgeOpponent()).StageSize(count);
         private sealed partial class RidgeOpponent
         {
@@ -70,6 +93,64 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // The recording suite owns this bounded check. Revisit the fill
+        // bound if the codec gains primitives wider than its 64-bit fields.
+        private sealed class CheckpointSink : MatchOutput
+        {
+            private readonly byte[] reference;
+            private readonly bool fail;
+            internal int Calls;
+            internal CheckpointSink(byte[] reference,bool fail=false)
+            {
+                this.reference=reference;
+                this.fail=fail;
+            }
+            protected override void Append(byte[] buffer,int offset,int count,long nextLength)
+            {
+                const int page=RecordedMatch.ArchiveBuffer.PageSize;
+                Require(count>0 && count<=page && nextLength<=reference.Length &&
+                    (nextLength==reference.Length || count>page-sizeof(ulong)) &&
+                    buffer.AsSpan(offset,count).SequenceEqual(reference.AsSpan((int)Length,count)),
+                    "Checkpoint split into tiny writes, changed bytes or exposed page padding");
+                if(++Calls==2 && fail) throw new InvalidDataException("Injected checkpoint write failure.");
+            }
+        }
+
+        private static void CheckpointBlocks(Duel game,byte[] reference)
+        {
+            using var broken=new CheckpointSink(reference,fail:true);
+            RejectRecording(()=>game.WriteState(broken),"failure on second checkpoint page");
+            Require(broken.Calls==2,"Retried a failed page or flushed a partial checkpoint");
+            using var valid=new CheckpointSink(reference);
+            game.WriteState(valid);
+            Require(valid.Length==reference.Length && valid.Calls>=2,"Lost a checkpoint tail after failure");
+            Console.WriteLine($"PASS checkpoint bytes {valid.Length}, writes {valid.Calls}, rejected failed page and recovered");
+        }
+
+        private enum SignedCode : short { Negative=-1 }
+        private static void CheckEnumEncoding()
+        {
+            const int count=byte.MaxValue+1;
+            using var stream=new MemoryStream((count+1)*sizeof(int));
+            using var writer=new BinaryWriter(stream);
+            var io=new MatchStream(writer);
+            var code=Hull.Worker;
+            io.Field(ref code);
+            stream.SetLength(0);
+            long start=GC.GetAllocatedBytesForCurrentThread();
+            for(int i=0;i<count;i++)
+            {
+                code=(Hull)i;
+                io.Field(ref code);
+            }
+            Require(GC.GetAllocatedBytesForCurrentThread()==start,"Boxed a byte enum while writing a checkpoint");
+            var signed=SignedCode.Negative;
+            io.Field(ref signed);
+            for(int i=0;i<=count;i++)
+                Require(BinaryPrimitives.ReadInt32LittleEndian(stream.GetBuffer().AsSpan(i*sizeof(int)))==
+                    (i==count ? (int)signed : i),"Enum width, sign or byte order changed");
+        }
+
         private static void DecisionStorageChecks()
         {
             var game=StorageGame();
@@ -90,10 +171,11 @@ namespace Crossing
             var frozen=journal.Freeze();
             var expected=game.SaveState();
             using var oracle=new MemoryStream();
-            game.WriteState(oracle);
+            game.CheckpointOracle(oracle);
             Require(!ReferenceEquals(small,grown) && grown.Length>small.Length && small.All(b=>b==0) &&
                 expected.Length>RecordedMatch.ArchiveBuffer.PageSize && oracle.ToArray().SequenceEqual(expected),
                 "checkpoint did not grow across page boundaries");
+            CheckpointBlocks(game,expected);
             Add(many);
             Require(ReferenceEquals(journal.ControllerBlock(large),journal.ControllerBlock(large+1)),
                 "repeated decision retained another body");
@@ -133,6 +215,8 @@ namespace Crossing
 
         internal static void RecordingChecks()
         {
+            Duel.CheckAbsentOrders();
+            CheckEnumEncoding();
             ReplayRecovery();
             RecordingProvenance();
             ControllerHistory();

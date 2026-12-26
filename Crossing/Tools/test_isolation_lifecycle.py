@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -28,12 +29,17 @@ import workspace
 import workspace_lifecycle as lifecycle
 
 
+def scheduler_clock():
+    # Patching the shared time module also intercepts subprocess polling.
+    return patch.object(isolation, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=time.sleep))
+
+
 def blocked_provider(request):
     """Use the real spawned check path with private locks and a simulated disk."""
     import checks
     dest, lock, disk = request
     check = checks.Check('Tools/test_scale.py', [], 'managed', dest/'worker.log', dest/'Crossing', 10, 0)
-    with patch.object(isolation, 'LOCK', lock), patch.object(workspace, 'ROOT', dest), \
+    with scheduler_clock(), patch.object(isolation, 'LOCK', lock), patch.object(workspace, 'ROOT', dest), \
             patch.object(lifecycle.shutil, 'disk_usage', return_value=disk), \
             patch.object(isolation.time, 'sleep', side_effect=AssertionError('retried zero wait')), \
             patch.object(checks.runner, 'command', side_effect=AssertionError('started a refused provider')):
@@ -58,6 +64,7 @@ class SchedulerLifecycle(unittest.TestCase):
         for name in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS'):
             os.environ.pop(name, None)
         self.enterContext(patch.object(isolation, 'LOCK', self.root / 'lock'))
+        self.enterContext(scheduler_clock())
         self.enterContext(patch.object(isolation, 'hardware', return_value=test_workspace.Isolation.host))
         self.enterContext(patch.object(isolation, 'sample', return_value=test_workspace.Isolation.quiet))
         self.enterContext(patch.object(isolation, 'preflight'))
@@ -502,17 +509,29 @@ class SchedulerLifecycle(unittest.TestCase):
 
     def test_creator_wait_rechecks_the_budget_without_pinning_or_enrolling(self):
         dest, state, capture = self.creating_peer()
+        allocate = lifecycle._allocation
+        def scan(path):
+            if path == dest:
+                # Exercise the sleep subprocess.wait can take during du
+                # without racing real child exit or reentering publish.
+                job, = isolation._queue_snapshot()['jobs']
+                self.assertEqual((job['resource'], job['pid']), ('maintenance', os.getpid()))
+                self.assertEqual(job['project'], isolation._project(dest))
+                time.sleep(0)
+            return allocate(path)
         def publish(delay):
             self.outside()
             self.assertFalse(state()['consumers'])
             with lifecycle._lock(capture.path.parent/(state()['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB):
                 capture.publish()
             self.now += delay
-        with patch.object(isolation.time, 'sleep', side_effect=publish) as pause, \
+        with patch.object(lifecycle, '_allocation', side_effect=scan) as refresh, \
+                patch.object(isolation.time, 'sleep', side_effect=publish) as pause, \
                 isolation.slot('managed', wait=3, project=dest) as receipt:
             self.assertEqual(receipt['queue_s'], pause.call_args.args[0])
             self.assertEqual(len(state()['consumers']), 1)
         pause.assert_called_once()
+        refresh.assert_any_call(dest)
         self.assertEqual((state()['workloads'], self.report()['result']), (1, 0))
         self.outside()
 
@@ -692,6 +711,144 @@ class SchedulerLifecycle(unittest.TestCase):
         self.assertEqual((state()['consumers'], state()['workloads']), ({}, 0))
         self.assertIn(peer.key, lifecycle._load(lifecycle._record(peer.root, peer.dest))['consumers'])
         self.outside()
+
+    def test_managed_check_waits_on_held_source_but_schedules_private_output(self):
+        # The compiler runs in its own scratch directory. Preserve that
+        # scheduler key and the parent's reader across disk contention.
+        import checks
+        dest, state, _, disk = self.contention()
+        log = self.other/'check-001.log'
+        work = log.with_suffix('')
+        check = checks.Check('Tools/test_compile.py', [], 'managed', log, dest/'Crossing', 10, 3)
+        def available(delay):
+            self.outside()
+            self.assertEqual([c['workload'] for c in state()['consumers'].values()], ['checks'])
+            self.now += delay
+            disk.free += lifecycle.DEFAULTS['managed_bytes']
+        def run(*args, **kwargs):
+            job, = isolation._queue_snapshot()['jobs']
+            self.assertEqual(job['project'], isolation._project(work))
+            self.assertEqual(kwargs['env']['TMPDIR'], str(work))
+            self.assertEqual({c['workload']: c['bytes'] for c in state()['consumers'].values()},
+                             dict(checks=0, managed=lifecycle.DEFAULTS['managed_bytes']))
+            return SimpleNamespace(returncode=0)
+        with patch.object(workspace, 'ROOT', dest), isolation.producer('checks', check.project), \
+                patch.object(isolation.time, 'sleep', side_effect=available) as pause, \
+                patch.object(checks.runner, 'command', side_effect=run) as command:
+            row, = checks.execute(check)
+            self.assertEqual((row[1], row[3]['queue_s']), (0, pause.call_args.args[0]))
+        pause.assert_called_once()
+        command.assert_called_once()
+        self.assertEqual((state()['consumers'], state()['workloads']), ({}, 2))
+        self.outside()
+
+    def test_managed_output_does_not_extend_wait_to_untrusted_or_dual_projects(self):
+        dest, state, editor, disk = self.contention()
+        work = self.other/'work'
+        work.mkdir(mode=0o700)
+        with patch.object(workspace, 'ROOT', dest), \
+                patch.object(isolation.time, 'sleep', side_effect=AssertionError('unexpected wait')):
+            def refused(path, wait=3):
+                with self.assertRaisesRegex(ValueError, 'overlapping'), \
+                        isolation.slot('managed', wait=wait, project=path):
+                    self.fail('admitted')
+            refused(work, 0)
+            refused(editor.dest)  # separate managed source and output
+            with self.assertRaisesRegex(ValueError, 'overlapping') as direct:
+                lifecycle.attach(work, 'managed')
+            self.assertIs(type(direct.exception), ValueError)
+            original = state()
+            for retention in ('disposable', 'warm'):
+                lifecycle._save(editor.root, dict(original, retention=retention))
+                refused(work)
+            lifecycle._save(editor.root, original)
+            work.chmod(0o755)
+            refused(work)
+            work.chmod(0o700)
+            private = lifecycle._private
+            def another_device(path, **kwargs):
+                info = private(path, **kwargs)
+                return SimpleNamespace(st_dev=info.st_dev + 1) if path == work else info
+            with patch.object(lifecycle, '_private', side_effect=another_device):
+                refused(work)
+            disk.free = lifecycle.DEFAULTS['minimum_free_bytes'] + lifecycle.DEFAULTS['managed_bytes'] - 1
+            refused(work)
+        self.assertFalse(state()['consumers'])
+        self.outside()
+
+    def test_managed_output_cannot_change_ownership_during_a_retry(self):
+        dest, state, _, disk = self.contention()
+        work = self.other/'work'
+        work.mkdir(mode=0o700)
+        budget = lifecycle._budget
+        def available(delay):
+            self.now += delay
+            disk.free += lifecycle.DEFAULTS['managed_bytes']
+        def race(*args, **kwargs):
+            result = budget(*args, **kwargs)
+            (work/workspace.SEAL).write_text('{}')
+            return result
+        with patch.object(workspace, 'ROOT', dest), patch.object(lifecycle, '_budget', side_effect=race), \
+                patch.object(isolation.time, 'sleep', side_effect=available) as pause, \
+                patch.object(isolation, '_admit', side_effect=AssertionError('enrolled a changed output')), \
+                self.assertRaisesRegex(SystemExit, 'replaced'), \
+                isolation.slot('managed', wait=3, project=work):
+            self.fail('ownership changed')
+        pause.assert_called_once()
+        self.assertFalse(state()['consumers'])
+        self.outside()
+
+    def test_managed_output_keeps_original_source_through_final_admission(self):
+        # The independent output inode never changes in these races. Swap
+        # the source after _bind or while the scheduler is busy.
+        donor, _, _ = self.held_workspace('donor')
+        dest, state, _, disk = self.contention()
+        work = self.other/'work'
+        work.mkdir(mode=0o700)
+        seal = dest/workspace.SEAL
+        original = seal.read_bytes()
+        saved = self.root/'saved'
+        free = disk.free
+        budget, admit = lifecycle._budget, isolation._admit
+        for stage in ('attach', 'queue'):
+            for kind in ('directory', 'permissions', 'seal'):
+                with self.subTest(stage=stage, kind=kind), ExitStack() as cleanup:
+                    def change():
+                        if kind == 'directory':
+                            dest.rename(saved)
+                            cleanup.callback(saved.rename, dest)
+                            donor.rename(dest)
+                            cleanup.callback(dest.rename, donor)
+                        elif kind == 'permissions':
+                            dest.chmod(0o755)
+                            cleanup.callback(dest.chmod, 0o700)
+                        else:
+                            seal.write_bytes(original + b' ')
+                            cleanup.callback(seal.write_bytes, original)
+                    def race(*args, **kwargs):
+                        result = budget(*args, **kwargs)
+                        if stage == 'attach':
+                            change()
+                        return result
+                    def available(delay):
+                        self.now += delay
+                        if stage == 'attach':
+                            disk.free += lifecycle.DEFAULTS['managed_bytes']
+                        else:
+                            change()
+                    def schedule(*args):
+                        return 'busy' if stage == 'queue' and attempts.call_count == 1 else admit(*args)
+                    disk.free = free if stage == 'attach' else free + lifecycle.DEFAULTS['managed_bytes']
+                    with patch.object(workspace, 'ROOT', dest), patch.object(lifecycle, '_budget', side_effect=race), \
+                            patch.object(isolation.time, 'sleep', side_effect=available) as pause, \
+                            patch.object(isolation, '_admit', side_effect=schedule) as attempts, \
+                            patch.object(isolation, 'run', return_value=0) as command:
+                        with self.assertRaisesRegex(SystemExit, 'replaced'):
+                            isolation.main(['--resource', 'managed', '--project', str(work), '--wait', '3', 'fixture'])
+                        command.assert_not_called()
+                    pause.assert_called_once()
+                    self.assertFalse(state()['consumers'])
+                    self.outside()
 
     def test_disk_wait_and_scheduler_share_one_expiry(self):
         dest, state, _, disk = self.contention()

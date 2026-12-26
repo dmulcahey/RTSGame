@@ -500,9 +500,23 @@ namespace Crossing
             {
                 internal int Out,In,Tile,Component;
             }
+            // The same position indexes two different ranges. The outgoing
+            // range needs only its destination. The incoming range stores
+            // the source and its offset within that source's outgoing range.
+            // With at most one directed link per ordered pair, all three
+            // values fit the turn index width. Keep prices at full precision.
             private struct Arc
             {
-                internal ushort From,To,Reverse;
+                private const int Bits=sizeof(uint)*8/3;
+                internal const int Points=1<<Bits;
+                private const uint Mask=Points-1;
+                private uint packed;
+                internal Arc(int to)=>packed=(uint)to;
+                internal int To=>(int)(packed&Mask);
+                internal int From=>(int)((packed>>Bits)&Mask);
+                internal int Offset=>(int)(packed>>(2*Bits));
+                internal void Incoming(int from,int offset) =>
+                    packed=(packed&Mask)|((uint)from<<Bits)|((uint)offset<<(2*Bits));
             }
             private struct Sink
             {
@@ -512,9 +526,8 @@ namespace Crossing
             }
 
             // Match the existing per-table allowance for directed edge
-            // bits. The three ushort columns share a packed arc and store
-            // one double per legal edge. Never truncate the last range.
-            internal const int EdgeLimit=CornerRows.Limit*CornerRows.Limit/4/(3*sizeof(ushort)+sizeof(double));
+            // bits. One arc word and one forward price per legal edge.
+            internal const int EdgeLimit=CornerRows.Limit*CornerRows.Limit/4/(sizeof(uint)+sizeof(double));
             private readonly Duel.RouteColumn<Vertex> vertices=new();
             private readonly Duel.RouteColumn<Arc> arcs=new();
             private readonly Duel.RouteColumn<double> prices=new();
@@ -559,6 +572,8 @@ namespace Crossing
                     throw new InvalidOperationException("Unexpected portal graph binding.");
                 var points=directory.Points;
                 n=points.Length;
+                // A wider future directory must fall back before any cast.
+                if(n>Arc.Points) { full=true; return false; }
                 int capacity=Math.Min(EdgeLimit,(n-1)*(n-2));
                 var links=arcs.Reserve(game,capacity);
                 var weights=prices.Reserve(game,capacity);
@@ -590,7 +605,7 @@ namespace Crossing
                             full=true;
                             return false;
                         }
-                        links[edges]=new Arc { From=(ushort)i, To=(ushort)j };
+                        links[edges]=new Arc(j);
                         weights[edges++]=weight;
                         nodes[j].In++;
                         if(nodes[i].Tile!=nodes[j].Tile) work.Crossings++;
@@ -609,10 +624,11 @@ namespace Crossing
                     end+=count;
                 }
                 nodes[n].Out=nodes[n].In=edges;
-                for(int k=0;k<edges;k++)
+                for(int i=1;i<n;i++)
+                for(int k=nodes[i].Out;k<nodes[i+1].Out;k++)
                 {
                     int position=slots[links[k].To].Tile++;
-                    links[position].Reverse=(ushort)k;
+                    links[position].Incoming(i,k-nodes[i].Out);
                 }
                 work.Arcs=edges;
                 var fields=distances.Reserve(game,3*n);
@@ -653,8 +669,8 @@ namespace Crossing
                     else { work.Settled++; work.Visits+=end-first; }
                     for(int p=first;p<end;p++)
                     {
-                        int index=forward ? p : links[p].Reverse;
-                        int j=forward ? links[index].To : links[index].From;
+                        int j=forward ? links[p].To : links[p].From;
+                        int index=forward ? p : nodes[j].Out+links[p].Offset;
                         double cost=field[i]+weights[index];
                         if(cost>=field[j]) continue;
                         field[j]=cost;
@@ -691,7 +707,7 @@ namespace Crossing
                     work.Dependencies+=nodes[i+1].In-nodes[i].In;
                     for(int p=nodes[i].In;p<nodes[i+1].In;p++)
                     {
-                        int j=links[links[p].Reverse].From;
+                        int j=links[p].From;
                         if(next[j]==i) slots[count++].Heap=j;
                     }
                 }

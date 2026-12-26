@@ -97,7 +97,8 @@ namespace Crossing
                 // These are cost crossovers, never limits on the search.
                 // On small or short plans sorting costs more than walking
                 // the rows. A gun-to-point test is cheaper than a hull pair.
-                private const int TargetPasses=2, GunPasses=6;
+                internal const int TargetPasses=2;
+                private const int GunPasses=6;
                 internal Columns? Scratch;
                 private int scans;
                 private long gunWork;
@@ -108,13 +109,19 @@ namespace Crossing
                 // hundreds of exposure queries from the first few rows.
                 internal void Probed(int rows) => gunWork+=rows;
 
-                internal FireIndex? Prepare(DuelView view,Contact[] seen,bool targeting)
+                internal bool CanIndex(DuelView view,Contact[] seen) =>
+                    index==null && scans>=0 && seen.Length>=CandidateGrid.MinRoster && view.Layout.WorldScale;
+
+                internal void Build(DuelView view,Contact[] seen)
                 {
-                    if(index!=null || seen.Length<CandidateGrid.MinRoster || !view.Layout.WorldScale) return index;
-                    if(scans<0 || (targeting ? ++scans<=TargetPasses : gunWork<(long)GunPasses*seen.Length))
-                        return null;
                     if(Array.TrueForAll(seen,c=>c.WorldScale)) index=new FireIndex(view,seen,ref jammers,Scratch);
                     else scans=-1;
+                }
+
+                internal FireIndex? Prepare(DuelView view,Contact[] seen,bool targeting)
+                {
+                    if(CanIndex(view,seen) && (targeting ? ++scans>TargetPasses : gunWork>=(long)GunPasses*seen.Length))
+                        Build(view,seen);
                     return index;
                 }
 

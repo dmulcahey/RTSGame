@@ -13,7 +13,12 @@ namespace Crossing
         [ThreadStatic] private static int northOriginBuilds;
         [ThreadStatic] private static Action<Unit>? interleaved;
         partial void BuiltNorthOrigins() => ++northOriginBuilds;
-        partial void CheckNorthMove(Unit actor) => interleaved?.Invoke(actor);
+        partial void CheckNorthMove(Unit actor,ref bool notified)
+        {
+            if(interleaved==null) return;
+            notified=true;
+            interleaved(actor);
+        }
 
         // Independent of the indexed path, its prior contacts and its row masks.
         private Contact[] DirectNorth(int seat) => units.Where(u=>Hostile(seat,u.Seat) &&

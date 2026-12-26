@@ -15,8 +15,9 @@ namespace Crossing
             {
                 var actor=game.units[i];
                 int key=ObserverEligible(actor) && game.InPlay(actor.Seat) ? game.FieldSensor(actor).Key : -1;
-                return row.X==actor.MapX && row.Y==actor.MapY && row.SensorKey==key &&
-                    row.Life==actor.Generation && MatchesOrigin(actor,i) &&
+                var direct=new EyeState(actor,actor.MapX,actor.MapY,key);
+                return row.Id==actor.Id && row.Seat==actor.Seat && row.Kind==actor.Kind &&
+                    !row.Changed(direct) && row.Deployed==direct.Deployed && MatchesOrigin(actor,i) &&
                     sensorX[i]==row.X && sensorY[i]==row.Y && sensorKeys[i]==key;
             }
 
@@ -119,6 +120,7 @@ namespace Crossing
                         if(bound<0 && offset<=outer) rejected++;
                     }
                 }
+                CheckPointRange(game,toe,crest,range);
                 if((outer>range)!=(rejected>0))
                     throw new InvalidOperationException("Missed the level-ground rejection control.");
 
@@ -140,6 +142,64 @@ namespace Crossing
                     if(bound<(long)downhill*downhill)
                         throw new InvalidOperationException("A second eye shortened the first eye's downhill range.");
                 }
+            }
+
+            // Staged geometry. At the 3-4-5 diagonal a whole gap on
+            // both axes loses an exact tie. The old unweighted box instead
+            // keeps a target that only the distant longer eye could reach.
+            private static void CheckPointRange(Duel game,int toe,int crest,int length)
+            {
+                int step=length/10,shorter=5*step,longer=10*step;
+                int x=toe,y=RidgeLayout.SouthY;
+                foreach(bool reverse in new[]{false,true})
+                {
+                    EyeGroup group=default;
+                    void Short() => group.Add(x,y,shorter,0,shorter);
+                    if(reverse) Short();
+                    group.Add(x+shorter,y+shorter,longer,0,longer);
+                    if(!reverse) Short();
+                    bool Accept(int scale)
+                    {
+                        int tx=x-3*step*scale,ty=y-4*step*scale;
+                        int grade=int.MinValue;
+                        bool inside=group.ReachSquared(game,tx,ty,ref grade)>=0;
+                        // The centre of three unit cells is not edge-clamped.
+                        if(inside!=group.CoversCell(1,1,tx,ty,1,3,3))
+                            throw new InvalidOperationException("Survey cell lost its point bound.");
+                        return inside;
+                    }
+                    if(!Accept(1) || Accept(2))
+                        throw new InvalidOperationException("Unequal-range sight did not preserve the diagonal boundary.");
+                }
+
+                // Compare both ground paths with direct elevation and the
+                // actual passage walls. Exercise exactly-on and just-over
+                // the two radii, with and without a stricter cap.
+                var sensor=RidgeAdvance.Observe(game.Config,game.Tick,Side.Custodians,Hull.Patrol,0,false);
+                int radius=sensor.Radius,outer=sensor.Range.Limit;
+                var map=game.layout;
+                var line=game.CurrentPassages;
+                foreach(int row in new[]{y,RidgeLayout.MinY,map.ShelfTop,map.Top})
+                foreach(int origin in new[]{toe,crest})
+                foreach(int sign in new[]{-1,1})
+                foreach(int span in new[]{radius-1,radius,radius+1,outer,outer+1})
+                foreach(int cap in new[]{radius,int.MaxValue})
+                {
+                    int tx=origin+sign*span;
+                    var source=new SensorOrigin(origin,row,sensor);
+                    int actual=RidgeTactics.Elevated(game.Config,map,origin,row,tx,row,radius);
+                    bool expected=span<=cap && span<=actual && line.FireLine(origin,row,tx,row);
+                    long square=(long)span*span;
+                    bool simple=GroundLine(map,line,source,tx,row,cap,out bool first);
+                    bool reused=GroundLine(map,line,source,tx,row,cap,square,out bool second);
+                    if(simple!=expected || reused!=expected || first!=second ||
+                        second!=(span<=cap && span>radius && span<=outer))
+                        throw new InvalidOperationException("Cached distance changed live sight or terrain sampling.");
+                }
+                var observer=new SensorOrigin(crest,y,sensor);
+                try { GroundLine(map,line,observer,toe,y,int.MaxValue,(long)length*length+1,out _); }
+                catch(InvalidOperationException e) when(e.Message=="Sight distance does not match its endpoints.") { return; }
+                throw new InvalidOperationException("Accepted a stale squared distance.");
             }
 
             // Use the real window planner and physical roster. Poison both
@@ -353,6 +413,21 @@ namespace Crossing
             internal readonly GridAllocator Store=new();
             internal int Origins,Journal,Contacts,Masks;
             internal bool ShortMask,ShortRetirements;
+            internal int PositionReads;
+
+            private sealed class Positions<T> : IActorColumn<T> where T:unmanaged
+            {
+                private readonly SightAllocator owner;
+                private readonly IActorColumn<T> column;
+                internal Positions(SightAllocator owner,IActorColumn<T> column)
+                { this.owner=owner; this.column=column; }
+                public Span<T> Span
+                {
+                    get { System.Threading.Interlocked.Increment(ref owner.PositionReads); return column.Span; }
+                }
+                public void Dispose() => column.Dispose();
+            }
+
             public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged
             {
                 if(typeof(T)==typeof(int) && ShortRetirements)
@@ -373,7 +448,8 @@ namespace Crossing
                     if(ShortMask) { ShortMask=false; --length; }
                     return Store.Allocate<T>(length);
                 }
-                return Store.Allocate<T>(length,bits);
+                var column=Store.Allocate<T>(length,bits);
+                return typeof(T)==typeof(double) ? new Positions<T>(this,column) : column;
             }
         }
 
@@ -580,6 +656,60 @@ namespace Crossing
                 throw new InvalidOperationException("An unchanged centre hid a changed deployment.");
             Console.WriteLine("PASS dirty sensor retained a moving profile and rejected both stale centres and stale deployment.");
             CheckKnowledgeRows();
+        }
+
+        // Stage one dirty cut after real casualty compaction with the
+        // offset allocator. Reopening the physical X/Y columns for each
+        // actor gives the same disclosure but violates the borrow bound.
+        internal void CheckPackedEyes(SightAllocator allocator)
+        {
+            using var edit=new Scenario.Edit(this);
+            var mobile=units.Where(u=>RidgeStats.Mobile(u.Kind)).ToArray();
+            var index=dependencies.Knowledge!;
+            var old=index.Origins.ToArray();
+            var hot=units.Hot;
+            if(!mobile.Any(u=>u.Row==units.Count-1) || !mobile.Any(u=>hot.Rank(u.Row)!=u.Row))
+                throw new InvalidOperationException("Missing displaced eye or final packed row.");
+            foreach(var actor in mobile)
+            {
+                actor.X+=1.5; // A rounding tie within DensityMoves.
+                SetHull(actor,actor.Row,units.Count);
+                actor.Heading=TravelHeading(actor);
+            }
+            long refreshed=KnowledgeIndexWork.Origins;
+            PrepareKnowledge();
+            if(KnowledgeIndexWork.Origins-refreshed!=mobile.Length)
+                throw new InvalidOperationException("Displaced observer omitted after compaction.");
+            foreach(var actor in mobile)
+            {
+                int i=hot.Rank(actor.Row);
+                if(index.Grid.CurrentEye(this,i,old[i]) || !index.Grid.CurrentEye(this,i,index.Origins[i]))
+                    throw new InvalidOperationException($"Displaced observer mismatch at rank {i}.");
+            }
+            CheckKnowledgeRows();
+            // Restore each facing before observation. The writer still
+            // visits every dirty row, while seats have no changes to read.
+            foreach(var actor in mobile)
+            {
+                int face=actor.FaceX;
+                actor.FaceX=face==0 ? 1 : -face;
+                actor.FaceX=face;
+            }
+            int reads=allocator.PositionReads;
+            long visits=KnowledgeWork.Visits;
+            refreshed=KnowledgeIndexWork.Origins;
+            PrepareKnowledge();
+            int opened=allocator.PositionReads-reads;
+            if(opened!=2 || KnowledgeWork.Visits-visits!=mobile.Length || KnowledgeIndexWork.Origins!=refreshed)
+                throw new InvalidOperationException($"Packed observer positions opened {opened} times for {mobile.Length} actors.");
+            var retired=mobile.First(u=>u.Kind==Hull.Worker);
+            LoseEyes(hot.Rank(retired.Row));
+            if(ObserverEligible(retired)) throw new InvalidOperationException("Retired worker observed terrain.");
+            try { _=retired.BuildTicks; throw new Exception("Retired worker still had construction storage."); }
+            catch(InvalidOperationException e) when(e.Message=="Retired actor.") { }
+            PrepareKnowledge();
+            CheckKnowledgeRows();
+            Console.WriteLine($"PASS packed eyes refreshed {mobile.Length} actors, rechecked unchanged poses in {opened} position borrows and rejected a retired observer.");
         }
 
         internal void NudgeEye(int rank)
@@ -1423,6 +1553,7 @@ namespace Crossing
                 game.PrepareKnowledge();
                 game.CheckKnowledgeRows();
                 Console.WriteLine($"PASS sight remap localTests={local} forcedFullTests={full}");
+                game.CheckPackedEyes(allocator);
             }
             Require(allocator.Store.Live==0 && original.SequenceEqual(SeatPacket(held.View(1))),
                 "Native storage leak or deferred reader inherited a later rank.");
@@ -2020,6 +2151,7 @@ namespace Crossing
                 RidgeMap.Generate(68231),coast})
             foreach(int value in new[]{high.Min,high.Initial,high.Max,high.Initial})
                 CapacityGame(CapacityRules(("highSight",value)),false,survey).CheckGradeEnvelope();
+            Console.WriteLine("PASS unequal sight ranges, diagonal and grade ties, rejected stale distance");
             RemappedSightings();
             var live=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var plain=Duel.RidgeVolleyFixture(repair:true,scaled:true);

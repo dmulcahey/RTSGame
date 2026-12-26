@@ -477,6 +477,18 @@ namespace Crossing
             }
         }
 
+        // The attachment, rules and private inputs are unchanged. Builder
+        // clocks use general writes and network-dependent rows take the full
+        // path. Reuse the sealed shape and update its public columns only.
+        internal Contact WithPose(in Motion pose,int heading,int health,int maximum,int firing,PoseVersion cut)
+        {
+            var shape=picture.Body.Data;
+            shape.Heading=heading;
+            shape.Health=health;
+            shape.Maximum=maximum;
+            return WithPresentation(new Presentation { Shape=shape,Pose=pose },firing,cut);
+        }
+
         // The publisher proved that only public presentation can differ.
         // Preserve the sealed, unredacted private input and its inspection pins.
         // Redaction still runs independently on each authorized selection.
@@ -765,29 +777,42 @@ namespace Crossing
             // Only the actor's queue can supply the current identity.
             // A new append or clear ends it, including an equal-size edit.
             internal sealed class Sequence { }
-            private sealed class Segment
+            private readonly struct Window
             {
                 internal readonly Sequence Key;
                 internal readonly T[] Data;
                 internal readonly int Count;
-                internal Segment(Sequence key,T[] data,int count) { Key=key; Data=data; Count=count; }
+                internal Window(Sequence key,T[] data,int count) { Key=key; Data=data; Count=count; }
                 internal T At(int index) => Data.AsSpan(Data.Length-Count)[index];
             }
 
             private sealed class SegmentRows : ReportRows<T>
             {
-                internal readonly Segment Input;
-                internal SegmentRows(Segment input) : base(input.Count) => Input=input;
+                internal readonly Window Input;
+                internal SegmentRows(in Window input) : base(input.Count) => Input=input;
                 internal override T At(int index) => Input.At(index);
             }
 
             // A new clock, pose or private edit may replace the containing
             // contact while keeping this queue. The lock and publication
             // slot must therefore travel together, including across forks.
-            private sealed class Pin
+            // Store a lone value or window on that same pin. Neither needs
+            // a box or a second holder. Opening copies the value into the
+            // sealed rows, which retain no pin, lock or earlier publication.
+            private sealed class SinglePin : Pin
             {
-                internal volatile object Value;
-                internal Pin(object input) => Value=input;
+                internal readonly T Input;
+                internal SinglePin(T value) : base(null) => Input=value;
+            }
+            private sealed class Segment : Pin
+            {
+                internal readonly Window Input;
+                internal Segment(Sequence key,T[] data,int count) : base(null) => Input=new Window(key,data,count);
+            }
+            private class Pin
+            {
+                internal volatile object? Value;
+                internal Pin(T[]? input) => Value=input;
                 internal ReportRows<T> Open()
                 {
                     if(Value is ReportRows<T> ready) return ready;
@@ -795,7 +820,7 @@ namespace Crossing
                     {
                         if(Value is ReportRows<T> opened) return opened;
                         ReportRows<T> rows=Value is T[] values ? (ReportRows<T>)values :
-                            Value is Segment segment ? new SegmentRows(segment) : new Single((T)Value);
+                            this is Segment segment ? new SegmentRows(segment.Input) : new Single(((SinglePin)this).Input);
                         rows.Close(true);
 #if CROSSING_CHECKS
                         Materialized+=rows.Length;
@@ -809,10 +834,10 @@ namespace Crossing
             // Cold contacts share the Pin. Once read, each can point straight
             // to its sealed rows. Empty queues need no pin or private array.
             private volatile object? storage;
-            private object? Current => storage is Pin pin ? pin.Value : storage;
+            private object? Current => storage is Pin pin ? pin.Value??pin : storage;
             internal InspectionRows(T item)
             {
-                storage=new Pin(item);
+                storage=new SinglePin(item);
 #if CROSSING_CHECKS
                 Pinned++;
 #endif
@@ -826,14 +851,14 @@ namespace Crossing
             }
             internal InspectionRows(T[] owned,Sequence key)
             {
-                storage=new Pin(new Segment(key,owned,owned.Length));
+                storage=new Segment(key,owned,owned.Length);
 #if CROSSING_CHECKS
                 Pinned+=owned.Length;
 #endif
             }
-            private Segment? Range => Current switch
+            private Window Range => Current switch
             {
-                Segment segment=>segment, SegmentRows ready=>ready.Input, _=>null
+                Segment segment=>segment.Input, SegmentRows ready=>ready.Input, _=>default
             };
 
             internal bool TrySuffix(Sequence? key,int count,out InspectionRows<T> suffix)
@@ -841,13 +866,13 @@ namespace Crossing
                 suffix=default;
                 if(key==null || count<=1) return false;
                 var input=Range;
-                if(input==null || input.Key!=key || count>input.Count) return false;
+                if(input.Key!=key || count>input.Count) return false;
                 if(count==input.Count) { suffix=this; return true; }
                 // Compact once the consumed prefix would exceed the live
                 // tail. An old reader can retain at most one such prefix
                 // and never a chain of earlier pins.
                 if(input.Data.Length-count>count) return false;
-                suffix.storage=new Pin(new Segment(key,input.Data,count));
+                suffix.storage=new Segment(key,input.Data,count);
 #if CROSSING_CHECKS
                 SharedSuffix+=count;
 #endif
@@ -857,13 +882,13 @@ namespace Crossing
             internal int Length => Current switch
             {
                 null=>0, T[] values=>values.Length, ReportRows<T> rows=>rows.Length,
-                Segment segment=>segment.Count, _=>1
+                Segment segment=>segment.Input.Count, _=>1
             };
             internal T this[int index] => Current switch
             {
                 T[] values=>values[index], ReportRows<T> rows=>rows[index],
-                Segment segment=>segment.At(index),
-                T item when index==0=>item, _=>throw new ArgumentOutOfRangeException(nameof(index))
+                Segment segment=>segment.Input.At(index),
+                SinglePin item when index==0=>item.Input, _=>throw new ArgumentOutOfRangeException(nameof(index))
             };
             internal bool Shares(InspectionRows<T> other) => ReferenceEquals(Current,other.Current);
             internal void Close(bool owned) => (Current as ReportRows<T>)?.Close(owned);
@@ -878,7 +903,7 @@ namespace Crossing
             }
 #if CROSSING_CHECKS
             [ThreadStatic] internal static int Pinned,Materialized,SharedSuffix;
-            internal int RetainedLength => Range?.Data.Length??Length;
+            internal int RetainedLength => Range.Data?.Length??Length;
             internal bool Pending => storage is Pin pin && !(pin.Value is ReportRows<T>);
 #endif
         }
