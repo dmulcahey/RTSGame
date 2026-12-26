@@ -5,6 +5,7 @@ from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -439,7 +440,99 @@ def first_error(log):
                 return line.strip()[:320]
 
 
-def summarize(out, plan, order, results, started, blocker=None):
+def _wall(intervals):
+    """Union on one monotonic clock. Adjacent and nested ranges count once."""
+    total = 0.0
+    end = -math.inf
+    for left, right in sorted(intervals):
+        total += max(0.0, right - max(end, left))
+        end = max(end, right)
+    return total
+
+
+def lease_totals(rows):
+    """Sum work and estimate coverage of same-host scheduler receipts separately.
+
+    The scheduler gives a duration rather than a queue start. Place that
+    interval immediately before the command. A refused or incomplete receipt
+    can still supply durations, but cannot establish missing wall coverage.
+    """
+    def valid(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+    queue, run = [], []
+    jobs = unplaced = 0
+    queued = ran = 0.0
+    for row in rows:
+        jobs += 1
+        wait, work = row.get("queue_s"), row.get("run_s")
+        start, end = row.get("started_s"), row.get("ended_s")
+        if valid(wait):
+            queued += wait
+        if valid(work):
+            ran += work
+        placed_queue = valid(wait) and valid(start)
+        placed_run = (valid(work) and valid(start) and valid(end) and end >= start
+                      and abs(end - start - work) <= .001)
+        if placed_queue:
+            queue.append((start - wait, start))
+        if placed_run:
+            run.append((start, end))
+        if not (placed_queue and placed_run):
+            unplaced += 1
+    waiting, running, occupied = _wall(queue), _wall(run), _wall(queue + run)
+    return dict(jobs=jobs, unplaced=unplaced, queue_s=round(queued, 4), run_s=round(ran, 4),
+                queue_wall_s=round(waiting, 4), run_wall_s=round(running, 4),
+                overlap_s=round(max(0.0, waiting + running - occupied), 4), occupied_s=round(occupied, 4))
+
+
+def nested_leases(path):
+    """Only self-scheduled providers own child leases outside the selector clock."""
+    with path.open(errors="replace") as log:
+        for line in log:
+            if line.startswith("MERIDIAN_JOB "):
+                try:
+                    row = json.loads(line.removeprefix("MERIDIAN_JOB "))
+                except ValueError:
+                    row = None
+                yield row if isinstance(row, dict) else {}
+
+
+def observed_work(phases, results, prepare, dispatched, ended):
+    """The main-entry to dispatch-end interval contains publication handoffs.
+
+    Keep selector sums comparable. Include inventory and frozen-runtime
+    admission once, even when admission blocks all later work. Neither
+    historical reuse nor elapsed time outside known leases is a fresh job.
+    """
+    start = phases["started_s"]
+    elapsed = ended - start
+    jobs, missing = [], []
+    for stage in ("inventory", "admission"):
+        rows = phases[stage]
+        if rows is not None:
+            jobs.extend(row for row in rows if row)
+            if len(rows) != 1 or not rows[0]:
+                missing.append(stage)
+    for key, row in results.items():
+        if "origin" in row:
+            continue
+        if "nested" in row:
+            jobs.extend(row["nested"])
+            if not row["nested"]:
+                missing.append(key)
+        elif "queue_s" in row or "run_s" in row:
+            jobs.append(row)
+        else:
+            missing.append(key)
+    totals = lease_totals(jobs)
+    return dict(**phases, ended_s=ended, elapsed_s=round(elapsed, 4),
+                handoff_s=round(dispatched - start - prepare, 4) if prepare is not None else None,
+                outside_leases_s=round(max(0, elapsed - totals["occupied_s"]), 4),
+                leases=totals, unobserved=missing)
+
+
+def summarize(out, plan, order, results, started, blocker=None, *, phases=None):
     """Totals count admitted work, never concurrent wall time or guessed nested waits."""
     failed = {}
     timed = []
@@ -452,12 +545,13 @@ def summarize(out, plan, order, results, started, blocker=None):
         if "queue_s" in row and "run_s" in row:
             timed.append(row)
     missing = [k for k in order if k not in results]
+    ended = time.monotonic()
     report = dict(complete=blocker is None and not missing, blocker=blocker, missing=missing,
                   passed=sum(r["status"] == 0 for r in results.values()), requested=len(order),
                   failed=sum(map(len, failed.values())), causes=failed, review="pending",
                   queue_s=round(sum(r["queue_s"] for r in timed), 4),
                   run_s=round(sum(r["run_s"] for r in timed), 4), timed=len(timed),
-                  dispatch_s=round(time.monotonic() - started, 4),
+                  dispatch_s=round(ended - started, 4),
                   executed=sum("origin" not in r for r in results.values()),
                   reused=sum(r.get("decision") == "reused" for r in results.values()),
                   reprocessed=sum(r.get("decision") == "reprocessed" for r in results.values()),
@@ -465,6 +559,8 @@ def summarize(out, plan, order, results, started, blocker=None):
                   plan=scenario.digest(out / "plan.json"),
                   firstFailure=next((k for k in order if k in results and results[k]["status"]), None),
                   results=scenario.digest(out / "results.json") if (out / "results.json").is_file() else None)
+    if phases is not None:
+        report["timing"] = observed_work(phases, results, report["prepare_s"], started, ended)
     if (out / "suites/receipt.json").is_file():
         report["suiteReceipt"] = scenario.digest(out / "suites/receipt.json")
     if "affected" in plan:
@@ -507,6 +603,8 @@ def dispatch(opts, plan):
     if "scorecard" in selected and opts.worker is None:
         order.insert(order.index("scorecard"), "diagnostic-build")
     started = time.monotonic()
+    phases = dict(started_s=getattr(opts, "entered", started),
+                  inventory=getattr(opts, "inventory_leases", None), admission=None)
     results = dict(plan.get("reuse", {}).get("matches", {}))
     try:
         for key, row in results.items():
@@ -515,7 +613,11 @@ def dispatch(opts, plan):
             atomic(out / "results.json", {k: results[k] for k in order if k in results})
         pending = [k for k in selected if k not in results]
         if pending:
-            execute_plan(opts, dict(plan, selected=pending), out, order, [k for k in keys if k in pending], results)
+            suites = [k for k in keys if k in pending]
+            with scenario.preparation_receipts() as receipts:
+                if suites:
+                    phases["admission"] = receipts
+                execute_plan(opts, dict(plan, selected=pending), out, order, suites, results)
         if opts.reuse and affected.reuse(opts.reuse, plan) != plan["reuse"]:
             raise ValueError("Reuse evidence changed during checks")
         if plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
@@ -530,9 +632,9 @@ def dispatch(opts, plan):
                 traceback.print_exception(exc, file=stream)
         except OSError:
             pass  # A failed log write must not replace the original failure.
-        summarize(out, plan, order, results, started, blocker(exc))
+        summarize(out, plan, order, results, started, blocker(exc), phases=phases)
         raise
-    return summarize(out, plan, order, results, started)
+    return summarize(out, plan, order, results, started, phases=phases)
 
 
 def submit_job(item):
@@ -599,7 +701,9 @@ def execute_plan(opts, plan, out, order, keys, results):
             if type(code) is not int or evidence.is_symlink() or not evidence.is_file():
                 raise ValueError(f"Invalid status or missing evidence for {key}")
             row = dict(status=code, evidence=str(evidence), log=scenario.digest(evidence))
-            row.update({k: timing[k] for k in ("queue_s", "run_s") if k in timing})
+            row.update({k: timing[k] for k in ("queue_s", "run_s", "started_s", "ended_s") if k in timing})
+            if key in ("diagnostic-build", "scenario-examples"):
+                row["nested"] = list(nested_leases(evidence))
             if code:
                 row["cause"] = error or first_error(evidence) or f"{key} exited with status {code}"
             results[key] = row
@@ -705,12 +809,14 @@ def retained_inventory(opts, source, prior, local, build, assembly):
 
 
 def main(argv):
+    entered = time.monotonic()
     os.umask(0o077)
     if argv[:1] == ["_unit"]:
         return unit_checks([Path(p) for p in argv[1:]])
     if argv == ["_skill_shell"]:
         return skill_shell()
     opts = options(argv)
+    opts.entered = entered
     with isolation.producer("checks", PROJECT) as owner:
         owner["result"] = _dispatch(opts)
         return owner["result"]
@@ -751,7 +857,8 @@ def _dispatch(opts):
             isolation.require_counter_access("native")
         # MSBuild imports environment properties even when every sealed
         # file is unchanged. Validate with the same SDK path as a fresh run.
-        with scenario.prepare(wait=opts.wait) as (dll, build):
+        with scenario.preparation_receipts() as receipts, scenario.prepare(wait=opts.wait) as (dll, build):
+            opts.inventory_leases = receipts
             assembly = scenario.digest(dll)
             previous = retained_inventory(opts, source, prior, local, build, assembly) if opts.reuse and local else None
             if previous is not None:

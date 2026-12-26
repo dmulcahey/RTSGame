@@ -660,6 +660,91 @@ namespace Crossing
             if(reused) ++reusedRanks; else ++resolvedRanks;
         }
 
+        // Stage a clear shot across several cells. The third seat sees
+        // the target alone, the fourth sees neither. Poison both selections
+        // before each impact and compare with the independent ordered scan.
+        internal void CheckImpactSight()
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            // Use the known clear bank from the roster combat fixture.
+            int step=Config.Reach(Hull.Patrol)/3;
+            var gun=Find(StageRosterGun(0,0))!;
+            var victim=Find(StageRosterGun(1,-2*step))!;
+            var witness=Find(StageRosterGun(2,-FieldSight(gun)-step))!;
+            var grid=candidates=new CandidateGrid(Scale.Gap(gun.Kind,gun.Kind));
+            int selected=0,sources=0;
+            grid.ReadSightRows=actor=>
+            {
+                if(actor==victim) ++selected;
+                else if(actor==gun)
+                {
+                    // Overlapping search windows can disguise an alias.
+                    // Read the source scratch itself after its first fill.
+                    var scan=new CandidateRows(grid.Selection(),units.Count);
+                    int rank=units.Hot.Rank(gun.Row);
+                    int slot;
+                    do { slot=scan.Next(); } while(slot>=0 && slot!=rank);
+                    if(slot!=rank) throw new Exception("Impact source did not fill its independent rows.");
+                    ++sources;
+                }
+                else throw new Exception("Unexpected observer endpoint.");
+            };
+            void Check(bool hint,bool masked)
+            {
+                grid.ForgetHints();
+                if(hint) grid.Suggest(victim.Id,units.Hot.Rank(gun.Row));
+                var rows=new uint[grid.Words];
+                grid.Selection().Clear();
+                var line=FiringLine(gun,victim);
+                if(!line.Within(CurrentPassages,LiveReach(gun))) throw new Exception("Missing clear impact.");
+                int visible=0,disclosed=0;
+                for(int i=0;i<SeatCount;i++)
+                {
+                    if(!RidgeVisible(i,victim)) continue;
+                    visible|=1<<i;
+                    if(RidgeVisible(i,gun)) disclosed|=1<<i;
+                }
+                int both=(1<<gun.Seat)|(1<<victim.Seat);
+                if(visible!=(masked ? both|(1<<witness.Seat) : both) || disclosed!=both)
+                    throw new Exception($"Missing partial impact control targets={visible} sources={disclosed}.");
+                selected=sources=0;
+                var hit=RidgeShot(gun,victim,gun.Damage,false,new MapSight(grid,rows),line);
+                if(hit.Targets!=visible || hit.Sources!=disclosed)
+                    throw new Exception($"Stale impact sight hint={hint} masked={masked} " +
+                        $"targets={hit.Targets}/{visible} sources={hit.Sources}/{disclosed}.");
+                if(selected!=1 || sources!=1)
+                    throw new Exception($"Impact broad searches hint={hint} target={selected} source={sources}.");
+                var start=(int[])shotSerial.Clone();
+                hit.Publish(this);
+                for(int i=0;i<SeatCount;i++)
+                {
+                    var events=EventsSince(i,start[i]).Events;
+                    bool knows=(disclosed&(1<<i))!=0;
+                    if(events.Length!=((visible>>i)&1)) throw new Exception("Impact audience changed.");
+                    if(events.Length==0) continue;
+                    var fact=events[0];
+                    if(fact.Target!=victim.Id || fact.Source!=(knows ? gun.Id : -1) ||
+                        !knows && (fact.X!=victim.MapX || fact.Y!=victim.MapY || fact.TX!=fact.X || fact.TY!=fact.Y))
+                        throw new Exception("Impact leaked a withheld shooter.");
+                }
+            }
+            try
+            {
+                EnterPhase(RidgePhase.Combat);
+                grid.Build(this,Phase);
+                grid.VolleyOrigins(this);
+                Check(false,true);
+                Check(true,true);
+                witness.Health=0;
+                grid.Build(this,Phase);
+                grid.VolleyOrigins(this);
+                Check(false,false);
+                Console.WriteLine("PASS staged impact sight, one search per endpoint, hint, withheld source, hidden seat and observer loss");
+            }
+            finally { grid.ReadSightRows=null; EnterPhase(RidgePhase.Idle); }
+        }
+
         // A depot can change a different observer's sight without moving it.
         // Prime the live volley eyes before destroying one of a linked pair.
         internal void CheckReviewNetwork()
@@ -1092,6 +1177,9 @@ namespace Crossing
         private sealed partial class CandidateGrid
         {
             internal void ClearObserverMasks() => BeginOwnerMasks(owner);
+            internal Action<Unit>? ReadSightRows;
+            partial void OpenedSightRows(Unit target) => ReadSightRows?.Invoke(target);
+            internal void ForgetHints() => hints.Span.Clear();
 
             private List<int>? insertedPoints;
             partial void PointCell(int slot) => insertedPoints?.Add(slot);
@@ -2185,6 +2273,7 @@ namespace Crossing
             Require(columns.Live==0,"Rebuilt combat cells retained attached storage.");
             Start().CheckEngagementPreparation();
             Start().CheckDirectedReview();
+            Start().CheckImpactSight();
             Start().CheckPursuitOrigins();
             Start().CheckReviewNetwork();
             Start().CheckFiringColumns();

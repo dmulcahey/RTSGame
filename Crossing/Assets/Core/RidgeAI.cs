@@ -1639,8 +1639,6 @@ namespace Crossing
                 IEnumerable<int> LocalSeams(Contact crew,int ore) => extra
                     .OrderBy(id=>RidgeLayout.IsRare(view.Layout.Site(id).Type) && ore==0)
                     .ThenBy(id=>Distance(crew,view.Layout.Site(id).X,view.Layout.Site(id).Y));
-                IEnumerable<Wreck> Salvage(Contact crew) => view.Wrecks.Where(w=>w.Amount>0)
-                    .OrderBy(w=>Distance(crew,w.X,w.Y));
                 foreach (var worker in workers.OrderByDescending(c => Distance(c, expansion.X, expansion.Y)))
                 {
                     int oreHands=alloyHands;
@@ -1713,7 +1711,7 @@ namespace Crossing
                     if (worker.Cargo == 0 && worker.State == Work.Idle && view.Wrecks.Length > 0)
                     {
                         bool recovered = false;
-                        foreach (var wreck in Salvage(worker))
+                        foreach (var wreck in plan.Salvage(worker))
                         {
                             long distance = Distance(worker, wreck.X, wreck.Y);
                             if (distance > Squared(RidgeAdvance.Sight(view,worker.Kind)) ||

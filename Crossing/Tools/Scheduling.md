@@ -68,6 +68,22 @@ If dispatch stops before completion, read `blocker` and `missing` in the private
 
 Each outer reservation prints one `MERIDIAN_JOB` JSON record on stderr. Keep it with the run log. `queue_s` is admission time, `run_s` is execution time, and `per_min` counts that workload's recent successful completions. The record also identifies the limit, thread budget, pressure observation and result. A queue expiry reports the last blocking reason. The process-group timeout starts after admission. Retry a failed stage in its own fresh output directory. A cancelled or dead owner releases capacity. Never delete a live lock or another job's files.
 
+### Account for the whole run
+
+Run lightweight independent checks during other work. Share one frozen build across compatible suites. Schedule large recording sweeps and the full suite in separate windows when they would compete for native slots. Keep Editor imports clear of memory-intensive preparation. Preserve measurement isolation and full milestone coverage. Reuse evidence only with matched source, dependencies, toolchain, configuration, workload, audience and verification method.
+
+Read `timing.elapsed_s` in `summary.json` for time from dispatcher entry through dispatch completion. It includes preparation, handoffs and dispatch. Shell startup, final reporting and cleanup are outside that interval. `timing.inventory` and `timing.admission` distinguish managed discovery and the frozen runtime check. `timing.leases` includes these reservations and any recorded child jobs for self-scheduled providers. Top-level `queue_s` and `run_s` still sum timed selectors alone. Reused results add no new execution. Check `unobserved` and `unplaced` for missing evidence.
+
+For a longer run, keep each stage's complete stderr. Include preflight, checks, host builds, history verification, Editor and packaging as applicable. Supply one unique name per log from the same machine and boot. Include the separate diagnostic build and scenario example logs when they own reservations. This example reads private evidence without running jobs or installing a profile.
+
+```sh
+benchmark/run-comparison.sh --calibrate --timeline preflight="$run/preflight.log" checks="$run/check.log" host="$run/host.log"
+```
+
+Use `span_s` for the interval from the earliest inferred queue entry to the last observed completion. `queue_wall_s` and `run_wall_s` each count concurrent time once. Subtract `overlap_s` from their sum for `occupied_s`. Queue placement immediately before execution is an estimate. `unobserved_s` can include useful work. Retain a separate start-to-finish clock for setup, retries and cleanup. Check failures and missing stages before comparing results. An empty log, malformed receipt or repeated interval fails the report.
+
+When present, `blocked_s` in a raw reservation attributes deliberate pauses to the last observed refusal. Other admission costs include locks and sensor reads. On macOS the first eligible functional waiter can wake early when a same-class slot opens. It rechecks pressure, capacity and queue order under the original deadline.
+
 ## Compare a complete runner
 
 [Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import pickle
+import select
 import signal
 import subprocess
 import sys
@@ -478,6 +479,70 @@ class SchedulerLifecycle(unittest.TestCase):
         line, = (s for s in self.log.getvalue().splitlines() if s.startswith('MERIDIAN_JOB '))
         return json.loads(line.removeprefix('MERIDIAN_JOB '))
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin slot release notification')
+    def test_full_class_rechecks_pressure_after_a_peer_releases(self):
+        # A real lease deletion should wake the first eligible waiter. The
+        # notification grants no capacity of its own. Recheck the live gate.
+        root = isolation._directory()
+        self.now = 100.
+        with ExitStack() as peers:
+            for i in range(isolation.INITIAL['native']):
+                path = self.root / f'peer-{i}'
+                path.mkdir()
+                job = isolation._request('native', path, None, None)
+                with isolation._registry() as state:
+                    pin = peers.enter_context(tempfile.NamedTemporaryFile(dir=root, prefix='lease-', delete=False))
+                    fcntl.flock(pin, fcntl.LOCK_EX)
+                    job.update(active=True, lease=Path(pin.name).name)
+                    state['jobs'].append(job)
+            queue = select.kqueue()
+            peers.callback(queue.close)
+            def notify(events, count, timeout):
+                queue.control(events, 0, 0)
+                with isolation._registry(nonblocking=True) as state:
+                    state['sensor']['memory_free_pct'] = 10
+                    Path(pin.name).unlink()
+                result = queue.control(None, count, timeout)
+                self.assertTrue(result and result[0].fflags & select.KQ_NOTE_DELETE)
+                self.now += .01
+                return result
+            def recover(delay):
+                self.now += delay
+                with isolation._registry(nonblocking=True) as state:
+                    self.assertEqual(state['sensor']['memory_free_pct'], 10)
+                    state['sensor']['memory_free_pct'] = 70
+            watcher = SimpleNamespace(control=notify, close=queue.close)
+            with patch.object(select, 'kqueue', return_value=watcher) as opened, \
+                    patch.object(isolation.time, 'monotonic', side_effect=lambda: self.now), \
+                    patch.object(isolation.time, 'sleep', side_effect=recover) as pause, \
+                    isolation.slot('native', wait=3, project=self.project) as lease:
+                opened.assert_called_once()
+                pause.assert_called_once()
+                self.assertEqual(lease['limit'], isolation.INITIAL['native'])
+                self.assertEqual(sum(job['active'] for job in isolation._queue_snapshot()['jobs']), lease['limit'])
+        self.assertEqual(self.report()['blocked_s'], {'class limit': .01, 'memory pressure': .2})
+        self.assertNotIn(str(self.root), self.log.getvalue())
+        self.outside()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin slot release notification')
+    def test_notification_failure_preserves_the_remaining_wait(self):
+        # An unavailable watcher must neither spin nor restart the timeout.
+        self.now = 1.
+        def denied():
+            self.now += .05
+            raise OSError('notification unavailable')
+        def advance(delay):
+            self.now += delay
+        row = {'reason': 'class limit'}
+        with patch.object(select, 'kqueue', side_effect=denied) as opened, \
+                patch.object(isolation.time, 'monotonic', side_effect=lambda: self.now), \
+                patch.object(isolation.time, 'sleep', side_effect=advance) as pause:
+            isolation._pause(row, .2, ['lease-peer'])
+        opened.assert_called_once()
+        pause.assert_called_once()
+        self.assertAlmostEqual(pause.call_args.args[0], .15)
+        self.assertAlmostEqual(row['blocked_s']['class limit'], .2)
+
     def creating_peer(self, existing=None, *, restricted=False):
         # A live Editor and a disposable capture share the source's volume.
         # The managed request fits exactly after the capture relinquishes its
@@ -862,6 +927,7 @@ class SchedulerLifecycle(unittest.TestCase):
             self.fail('busy')
         admit.assert_called()
         self.assertEqual((self.report()['queue_s'], self.report()['run_s'], state()['consumers']), (2, 0, {}))
+        self.assertEqual(self.report()['blocked_s'], {lifecycle.ReservationOverlap.reason: .2, 'busy': 1.8})
         self.outside()
 
     def test_busy_then_available_must_still_fit_combined_deadline(self):

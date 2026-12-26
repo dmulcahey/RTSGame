@@ -647,9 +647,11 @@ namespace Crossing
             // One current observer can prove sight. Try the target cell
             // first. A miss always runs the full ordered query, including
             // larger bodies, concealed scouts and non-roster sensors.
-            internal bool LocalSight(Duel game,int seat,Unit target,int index,Span<uint> rows)
+            internal bool LocalSight(Duel game,int seat,Unit target,int index,Span<uint> rows,bool supplied=false)
             {
-                bool completed=false;
+                // Only a single endpoint query supplies rows. A hint hit
+                // alone never prepares the bounds for the next viewer.
+                bool completed=supplied;
                 if(index>=0) Partition(game,index,rows,ref completed);
                 if(RidgeBody.IsPoint(target.Kind))
                 {
@@ -676,9 +678,14 @@ namespace Crossing
                         break;
                     }
                 }
-                if(!completed) EvaluateSensor(game.SensorBounds(target),rows);
+                if(!completed)
+                {
+                    EvaluateSensor(game.SensorBounds(target),rows);
+                    OpenedSightRows(target);
+                }
                 return false;
             }
+            partial void OpenedSightRows(Unit target);
 
             // Only an empty hostile broad phase is reusable. The padded grid
             // already covers every opposing body's rounded, rotated reach.
@@ -988,12 +995,14 @@ namespace Crossing
                 requestedPages=0;
             }
 
+            private static int NeighborOffset(int page,int slot) =>
+                checked(((page-1)*PageRanks+(slot&31))*NeighborSlots);
+
             private Span<int> NeighborRow(int slot)
             {
                 int page=pages[slot>>5];
                 if(page<=0) return default;
-                int offset=checked(((page-1)*PageRanks+(slot&31))*NeighborSlots);
-                return neighbors.Span.Slice(offset,NeighborSlots);
+                return neighbors.Span.Slice(NeighborOffset(page,slot),NeighborSlots);
             }
 
             // Old and new padded extents invalidate both departed neighbors
@@ -1162,14 +1171,27 @@ namespace Crossing
             }
 #endif
 
+            private static bool Complete(ushort traffic) =>
+                traffic!=0 && traffic!=Overflow && traffic!=Pending;
+
             // Direct marches can build on the ordered writer. Pending wider
             // lists use exact queries until the next writer-side reservation.
             // Resolve the status before borrowing the neighbor span. A zero
             // result always requests the live scan, including an escaped rank
             // without a usable frozen list. Empty is a positive proof.
-            internal ushort Neighborhood(int slot,ushort preview,in GroundRanks ground,out bool supplement,bool near=false)
+            internal ushort Neighborhood(int slot,ushort preview,in GroundRanks ground,out bool supplement,
+                bool near=false,bool masked=false)
             {
                 ref readonly var box=ref ground.Read(this,slot);
+                if(masked)
+                {
+                    // Selection is still borrowed by this mover. Never gather
+                    // into it. Merge a complete list with live escapes, even
+                    // when the tangent will need a different cell window.
+                    ushort saved=preview!=0 ? preview : box.Traffic;
+                    supplement=Complete(saved);
+                    return supplement ? saved : (ushort)0;
+                }
                 supplement=preview!=0 || near || EscapedNear(box);
                 if(supplement)
                 {
@@ -1180,7 +1202,7 @@ namespace Crossing
                     // list from the cut can narrow the live grid to those
                     // that departed, even when it cannot be published.
                     ushort frozen=preview!=0 ? preview : box.Traffic;
-                    if(frozen==0 || frozen==Overflow || frozen==Pending)
+                    if(!Complete(frozen))
                     {
                         supplement=false;
                         return 0;
@@ -1216,19 +1238,6 @@ namespace Crossing
                 else UseNeighborhood(box.Fresh,traffic!=Empty);
 #endif
                 return traffic;
-            }
-
-            internal void DecodeNeighbors(int slot,ushort traffic,out int first,out ReadOnlySpan<int> remaining)
-            {
-                first=-1;
-                remaining=default;
-                if(traffic>=Single) first=traffic-Single;
-                else if(traffic!=Empty)
-                {
-                    var ranks=NeighborRow(slot);
-                    first=ranks[0];
-                    remaining=ranks.Slice(1,traffic-ListStart);
-                }
             }
 
             // Only a complete, unchanged travel cut can omit the index.

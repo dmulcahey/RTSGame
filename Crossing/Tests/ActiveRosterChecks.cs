@@ -179,6 +179,45 @@ namespace Crossing
         // One direct leg per clear lane, then alternating queued waypoints.
         // Size for unobstructed motion. The real AI can replace these orders
         // and real traffic can delay them. Never silently truncate the queue.
+        // Authority evidence only. Neither the owner nor a controller can
+        // choose an order using these private cross-seat observations.
+        internal sealed class RenewalLosses : IDisposable
+        {
+            private readonly Duel game;
+            private readonly HashSet<int> original=new(),fallen=new();
+            internal RenewalLosses(Duel game)
+            {
+                this.game=game;
+                foreach(var u in game.units)
+                    if(RidgeStats.Mobile(u.Kind)) original.Add(u.Id);
+                game.PhaseChanged+=BeforeRemoval;
+            }
+            private void BeforeRemoval(RidgePhase phase)
+            {
+                if(phase!=RidgePhase.Casualties) return;
+                foreach(var u in game.units)
+                    if(u.Health<=0 && original.Contains(u.Id)) fallen.Add(u.Id);
+            }
+            internal object Read()
+            {
+                int field=0,housed=0,otherField=0;
+                foreach(var u in game.units)
+                    if(RidgeStats.Mobile(u.Kind))
+                    {
+                        if(original.Contains(u.Id)) field++;
+                        else otherField++;
+                    }
+                foreach(var room in game.quarters)
+                    foreach(var guest in room.Guests)
+                        if(original.Contains(guest.Crew.Id)) housed++;
+                int deaths=fallen.Count;
+                return new {field,housed,deaths,otherExits=original.Count-field-housed-deaths,otherField};
+            }
+            public void Dispose() => game.PhaseChanged-=BeforeRemoval;
+        }
+
+        internal const int WorkerLaneMm=200;
+
         internal static int WatchReturns(int distance,int speed,int ticks)
         {
             if(distance<=0 || speed<=0) throw new ArgumentException("Invalid worker lane.");
@@ -200,7 +239,7 @@ namespace Crossing
             int missing=active;
             // The dense mixed ranks and 200 mm first stride come from the
             // 50k placement control. Resolve actual clearances at this scale.
-            const int stride=200;
+            const int stride=WorkerLaneMm;
             Hull[] ranks={Hull.Patrol,Hull.Patrol,Hull.Scout,Hull.Worker,
                 Hull.Worker,Hull.Worker,Hull.Worker,Hull.Scout,Hull.Worker,
                 Hull.Scout,Hull.Heavy,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker,Hull.Worker};
@@ -412,11 +451,16 @@ namespace Crossing
     {
         // The integrated profile owns the qualification ladder. A smaller
         // installed profile must refuse at admission, before allocating lanes.
-        private static Duel RosterOpening(int active,int participants,bool computers)
+        private static void CheckRosterSeats(int participants)
         {
-            const int seed=ScenarioRules.DefaultSeed;
             if(participants!=RidgeCapacity.PairedSeats && participants!=RidgeCapacity.Participants)
                 throw new ArgumentOutOfRangeException(nameof(participants));
+        }
+
+        private static Duel RosterOpening(int active,int participants,bool computers,bool bankTeams=true)
+        {
+            const int seed=ScenarioRules.DefaultSeed;
+            CheckRosterSeats(participants);
             var standard=RidgeConfig.Standard;
             int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
             if(active/participants<RidgeCapacity.OpeningMobiles(standard)+(computers ? 1 : 0) ||
@@ -428,7 +472,7 @@ namespace Crossing
             if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map))
                 throw new InvalidOperationException("No playable integrated survey.");
             var people=MatchFixtures.People(participants,computers);
-            if(!computers)
+            if(!computers && bankTeams)
                 foreach(var p in people)
                     people[p.Id]=new RidgeParticipant(p.Id,p.Bank,p.Faction,p.Controller,p.Bank);
             var roster=new RidgeRoster(people);
@@ -512,6 +556,301 @@ namespace Crossing
             if(crossfire) CheckCrossfire(match);
             if(shuttle || maneuvers) CheckWorkerShuttle(match,founders);
             return match;
+        }
+
+        // Private mixed control. The game owns every step and action. Explicit
+        // human seats also ask the normal scenario planners to play every turn.
+        // An accepted planner assignment withdraws the worker permanently.
+        // Reserve the same finite player window as the independent
+        // movement control. Use the mixed formation's existing short lanes.
+        private const int RenewalWindow=RidgeWatchWorkload.MovementLegTicks*RidgeWatchWorkload.MovementLegs;
+        private static int RenewalLegTicks(Duel game)
+        {
+            int stride=RidgeWatchWorkload.MovementStrideMm(game);
+            if(Duel.WorkerLaneMm%stride!=0)
+                throw new InvalidDataException("A worker leg must finish in whole strides.");
+            return Duel.WorkerLaneMm/stride;
+        }
+        private static int RenewalOpeningTicks(Duel game,int ticks)
+        {
+            int leg=RenewalLegTicks(game);
+            int initial=ticks-RenewalWindow;
+            if(initial<2*leg || initial%(2*leg)!=0 || RenewalWindow%(2*leg)!=0)
+                throw new ArgumentException($"Renewals need at least {RenewalWindow+2*leg} steps in complete {2*leg}-step trips.");
+            Duel.WatchReturns(Duel.WorkerLaneMm,game.Config.Speed(Hull.Worker,game.Participants[0].Faction),initial);
+            return initial;
+        }
+
+        private sealed class Renewals
+        {
+            private sealed class Lane
+            {
+                internal readonly int Seat,Home,Y,Far;
+                internal bool Away,Issued;
+                internal Lane(Contact c) { Seat=c.Seat; Home=c.X; Y=c.Y; Far=c.TargetX; }
+            }
+            private readonly Dictionary<int,Lane> lanes=new();
+            private readonly int duration;
+            private readonly HashSet<int> workers=new(),assigned=new();
+            internal int WorkerLanes => workers.Count;
+            internal int Assigned => assigned.Count;
+            internal readonly int Leg,Opening;
+            internal int Trip => 2*Leg;
+            internal readonly List<(int Tick,int Started,int Completed)> Rounds=new();
+            internal int Issued,Refused,Reassigned;
+            internal Renewals(Duel game,int active,int ticks)
+            {
+                Leg=RenewalLegTicks(game);
+                Opening=RenewalOpeningTicks(game,ticks);
+                duration=ticks;
+                game.CheckWatchOpening(active,RidgeController.Human);
+                int distance=Duel.WorkerLaneMm;
+                for(int seat=0;seat<game.SeatCount;seat++)
+                {
+                    var p=game.Participants[seat];
+                    if(p.Team!=seat || p.Control!=0 || p.Sight!=0 || p.Neutral!=0)
+                        throw new InvalidDataException("Expected independent seats without grants.");
+                    foreach(var c in game.View(seat).Contacts)
+                    {
+                        if(c.Seat!=seat || c.Kind!=Hull.Worker || c.State!=Work.Move) continue;
+                        if(Math.Abs(c.X-c.TargetX)!=distance || c.Y!=c.TargetY ||
+                            c.Orders.Length!=Opening/Leg-1)
+                            throw new InvalidDataException($"Worker lane {c.Id} has the wrong distance or queue.");
+                        for(int i=0;i<c.Orders.Length;i++)
+                            if(!c.Orders[i].Equals(new Directive(Maneuver.March,c.Id,i%2==0 ? c.X : c.TargetX,
+                                c.Y,flags:OrderFlags.Direct|OrderFlags.Append)))
+                                throw new InvalidDataException($"Unexpected worker waypoint {c.Id} at {i}.");
+                        lanes.Add(c.Id,new Lane(c));
+                        workers.Add(c.Id);
+                    }
+                }
+                if(WorkerLanes==0) throw new InvalidDataException("No mixed worker lanes to renew.");
+            }
+
+            internal void Planner(in MatchInput input)
+            {
+                if(input.Origin!=InputOrigin.Controller || !input.Accepted || !workers.Contains(input.Order.Unit)) return;
+                assigned.Add(input.Order.Unit);
+                if(!lanes.TryGetValue(input.Order.Unit,out var lane)) return;
+                if(lane.Seat!=input.Seat) throw new InvalidDataException("Wrong planner assigned a worker.");
+                lanes.Remove(input.Order.Unit);
+                Reassigned++;
+            }
+
+            // Read the owner's own worker only. Seeing both endpoints is
+            // required for another job. Do not retry a refusal or a slowdown.
+            internal void Sample(Duel game,int elapsed,Func<int,Directive,bool> issue)
+            {
+                if(elapsed<Opening-Leg || elapsed%Leg!=0) return;
+                bool atHome=elapsed%Trip==0;
+                int started=0,completed=0;
+                for(int seat=0;seat<game.SeatCount;seat++)
+                {
+                    if(!game.InPlay(seat)) continue;
+                    var view=game.View(seat);
+                    foreach(var c in view.Contacts)
+                    {
+                        if(c.Seat!=seat || !lanes.TryGetValue(c.Id,out var lane)) continue;
+                        if(c.Kind!=Hull.Worker || c.Seat!=lane.Seat || c.Health<=0)
+                            throw new InvalidDataException($"Worker identity differs for {c.Id}.");
+                        bool arrived=atHome ? lane.Away && c.X==lane.Home && c.State==Work.Idle &&
+                            c.Orders.Length==0 && c.NodeId<0 && c.WorkTicks==0 && c.ResupplyId<=0 && c.Cargo==0 :
+                            c.X==lane.Far;
+                        if(!arrived || c.Y!=lane.Y)
+                        {
+                            lanes.Remove(c.Id);
+                            continue;
+                        }
+                        if(!atHome) { lane.Away=true; continue; }
+                        lane.Away=false;
+                        if(lane.Issued) completed++;
+                        if(duration-elapsed<Trip) continue;
+                        bool Send(int x,OrderFlags flag)
+                        {
+                            Issued++;
+                            return issue(seat,new Directive(Maneuver.March,c.Id,x,lane.Y,flags:flag));
+                        }
+                        if(!Send(lane.Far,OrderFlags.Direct) ||
+                            !Send(lane.Home,OrderFlags.Direct|OrderFlags.Append))
+                        {
+                            Refused++;
+                            lanes.Remove(c.Id);
+                            continue;
+                        }
+                        lane.Issued=true;
+                        started++;
+                    }
+                }
+                if(atHome) Rounds.Add((game.Tick,started,completed));
+            }
+        }
+
+        private static RecordedMatch RunRenewal(Duel game,int active,int steps)
+        {
+            var jobs=new Renewals(game,active,steps);
+            int[] planners=Enumerable.Range(0,game.SeatCount).ToArray();
+            using var journal=Scenario.Record(game,watch:true);
+            long optional=2L*jobs.WorkerLanes*((steps-jobs.Opening)/jobs.Trip);
+            if(optional>journal.RemainingEntries)
+                Console.Error.WriteLine($"All-survivor plan could request {optional} player commands. " +
+                    $"Only {journal.RemainingEntries} journal entries remain before controller inputs and marks.");
+            game.StartWatchActivity();
+            for(int i=0;i<steps;i++)
+            {
+                int before=game.Tick,start=journal.InputCount;
+                game.ThinkSelectedControllers(planners);
+                for(int n=start;n<journal.InputCount;n++) jobs.Planner(journal.Input(n));
+                bool Send(int seat,Directive order)
+                {
+                    int remaining=order.Flags.HasFlag(OrderFlags.Append) ? 1 : 2;
+                    if(journal.RemainingEntries<remaining ||
+                        journal.RemainingBytes<remaining*(RecordedMatch.InputBytes+DirectiveCodec.Size))
+                        throw new InvalidDataException($"No journal room for the worker job at tick {before}.");
+                    return game.Apply(seat,order);
+                }
+                jobs.Sample(game,i,Send);
+                game.Step();
+                if(game.Tick!=before+1 || game.Winner!=RidgeOutcome.Playing || journal.Error!=null)
+                    throw new InvalidDataException($"Incomplete mixed recording at {game.Tick}. {journal.Error}");
+            }
+            return journal.Capture();
+        }
+
+        internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference)
+        {
+            var game=RosterOpening(active,seats,computers:false,bankTeams:false);
+            CommitRoster(game);
+            game.StageWatchRoster(active,false,RenewalOpeningTicks(game,steps),maneuvers:true);
+            var history=RunRenewal(game,active,steps);
+            bytes=history.Encode();
+            reference=RenewalReference(bytes,active,game);
+            return history;
+        }
+
+        internal static void FreshRenewal(byte[] bytes,int active)
+        {
+            var original=RecordedMatch.Read(bytes);
+            var live=original.Fork(original.StartTick,0);
+            var fresh=RunRenewal(live,active,original.EndTick-original.StartTick);
+            if(!fresh.Encode().AsSpan().SequenceEqual(bytes))
+                throw new InvalidDataException("Regenerated renewal commands, AI decisions or outcomes differ.");
+        }
+
+        // Validate recorded input order against the observed authorized cut.
+        // MatchCursor performs all command work, including march preparation.
+        internal static object RenewalReference(byte[] bytes,int active,Duel? live=null)
+        {
+            var history=RecordedMatch.Read(bytes);
+            int ticks=history.EndTick-history.StartTick;
+            var cursor=history.Open(history.StartTick,0);
+            var game=cursor.Game;
+            int seats=game.SeatCount;
+            CheckRosterSeats(seats);
+            if(!history.StagedAtStart || !history.WorldScale || history.StartTick!=1 ||
+                history.Marks[0].Applied!=0 || game.Participants.Paired || !game.CanWatch || !game.BothReady ||
+                game.Config.Capacity!=RidgeWatchWorkload.MobileAt(active,seats,0))
+                throw new InvalidDataException("Expected a staged mixed opening at the first tick.");
+            var jobs=new Renewals(game,active,ticks);
+            var opening=game.WatchReport(RidgeWatch.All);
+            var founders=opening.Units.Where(c=>c.Kind==Hull.Worker && c.State==Work.Gather).Select(c=>c.Id).ToHashSet();
+            if(opening.Layout.Coast is { } coast)
+            {
+                var homes=opening.Units.Where(c=>c.Kind==Hull.Base).ToDictionary(c=>c.Seat);
+                foreach(var actor in opening.Units)
+                    if(RidgeStats.Mobile(actor.Kind)) CheckLandAccess(coast,actor.X,actor.Y,homes[actor.Seat]);
+            }
+            var owners=Enumerable.Range(0,seats).ToArray();
+            int[] Credits() => owners.Select(s=>game.View(s).Delivered).ToArray();
+            int[] baseline=Credits();
+            int decisions=0,controllers=0,refused=0,players=0,firstPlayer=0;
+            using var deaths=new Duel.RenewalLosses(game);
+            var perStep=new int[ticks];
+            long prior=0;
+            game.StartWatchActivity();
+            for(int elapsed=0;elapsed<=ticks;elapsed++)
+            {
+                int tick=history.StartTick+elapsed;
+                int first=history.Position(tick,beforeOrders:true),limit=history.Position(tick);
+                cursor.Advance(tick,first);
+                if(!ReferenceEquals(cursor.Game,game) || game.Winner!=RidgeOutcome.Playing)
+                    throw new InvalidDataException($"Renewal play interrupted at tick {tick}.");
+                if(elapsed==jobs.Trip) CheckManeuverWork(history,opening,game.WatchReport(RidgeWatch.All),founders);
+                if(elapsed>0)
+                {
+                    long paid=game.WatchActivity.ActorTicks;
+                    perStep[elapsed-1]=checked((int)(paid-prior));
+                    prior=paid;
+                }
+                bool planning=elapsed<ticks && game.Config.AIDue(tick);
+                int next=first,decided=0;
+                while(next<limit && history.Input(next).Origin!=InputOrigin.Player)
+                {
+                    var input=history.Input(next++);
+                    if(!planning || !game.InPlay(input.Seat))
+                        throw new InvalidDataException($"Unexpected planner at tick {tick}.");
+                    if(input.Origin==InputOrigin.Decision)
+                    {
+                        while(decided<seats && !game.InPlay(decided)) decided++;
+                        if(input.Seat!=decided++) throw new InvalidDataException("Unexpected AI decision order.");
+                        decisions++;
+                    }
+                    else if(input.Origin==InputOrigin.Controller)
+                    {
+                        jobs.Planner(input);
+                        controllers++;
+                        if(!input.Accepted) refused++;
+                    }
+                    else throw new InvalidDataException($"Unexpected renewal input {input.Origin}.");
+                }
+                if(planning)
+                    for(;decided<seats;decided++) if(game.InPlay(decided))
+                        throw new InvalidDataException($"Missing AI decision for seat {decided} at {tick}.");
+                if(next>first) cursor.Advance(tick,next);
+                bool Recorded(int seat,Directive order)
+                {
+                    if(next>=limit) throw new InvalidDataException($"Missing player order for {order.Unit}.");
+                    var attempt=history.Input(next++);
+                    if(attempt.Origin!=InputOrigin.Player || attempt.Seat!=seat ||
+                        !attempt.Order.Equals(order) || attempt.Tick!=tick)
+                        throw new InvalidDataException($"Unexpected owner or command at tick {tick}, operation {next}.");
+                    if(players==0) firstPlayer=tick;
+                    players++;
+                    return attempt.Accepted;
+                }
+                jobs.Sample(game,elapsed,Recorded);
+                if(next!=limit) throw new InvalidDataException($"Unexpected extra renewal input at tick {tick}.");
+            }
+            var a=game.WatchActivity;
+            var rounds=jobs.Rounds;
+            if(cursor.Applied!=history.InputCount || cursor.Applied!=decisions+controllers+players ||
+                a.Steps!=ticks || a.Combat==0 || a.Economy==0 || game.WatchDamage==0 ||
+                players!=jobs.Issued || rounds.Count(x=>x.Completed>0)<2 || a.Minimum!=perStep.Min() ||
+                a.Maximum!=perStep.Max() || a.ActorTicks!=perStep.Sum(x=>(long)x))
+                throw new InvalidDataException("Missing mixed work or two completed renewal rounds.");
+            var full=game.WatchReport(RidgeWatch.All);
+            string fullHash=RidgeWatchWorkload.ObservationHash(full);
+            string[] Packets(Duel source) => owners.Select(seat=>ScenarioFiles.Hash(SeatPacket(source.View(seat)))).ToArray();
+            string[] hashes=Packets(game);
+            if(live!=null && (!a.Same(live.WatchActivity) || !live.SaveState().SequenceEqual(game.SaveState()) ||
+                RidgeWatchWorkload.ObservationHash(live.WatchReport(RidgeWatch.All))!=fullHash ||
+                !hashes.SequenceEqual(Packets(live))))
+                throw new InvalidDataException("Renewal replay changed activation, authority or audience.");
+            return new {
+                version=1,kind="renewal",active,seats,rate=Duel.Rate,staged=true,controller="Human",planners=owners,
+                startTick=history.StartTick,endTick=history.EndTick,applied=history.InputCount,decisions,controllers,
+                refusedControllers=refused,players,refusedPlayers=jobs.Refused,workerLanes=jobs.WorkerLanes,
+                assignedByAI=jobs.Assigned,withdrawnFromTracker=jobs.Reassigned,legTicks=jobs.Leg,openingTicks=jobs.Opening,
+                playerWindow=RenewalWindow,firstPlayerTick=firstPlayer,playerQuietSteps=firstPlayer-history.StartTick,
+                cohort=deaths.Read(),perStep,
+                rounds=rounds.Select(x=>new {tick=x.Tick,started=x.Started,completedEligible=x.Completed}),
+                activity=new {movement=a.Movement,combat=a.Combat,economy=a.Economy,directed=a.Directed,
+                    sensing=a.Sensing,actors=a.Actors,minimum=a.Minimum,maximum=a.Maximum,steps=a.Steps,actorTicks=a.ActorTicks},
+                mobile=full.Units.Count(u=>RidgeStats.Mobile(u.Kind)),damage=game.WatchDamage,
+                delivered=Credits().Zip(baseline,(end,start)=>end-start),seed=history.Seed,
+                board=game.BoardCode,rules=game.Config.Digest,sourceSha256=ScenarioFiles.Hash(bytes).ToLowerInvariant(),
+                canonicalHash=history.WorkloadHash(),openingFingerprint=RecordedMatch.Hex(history.Marks[0].Hash),
+                finalFingerprint=history.FinalFingerprint,fullHash,seatsHash=hashes
+            };
         }
 
         // Restore before any orders and use the same worker, publication
@@ -1105,6 +1444,72 @@ namespace Crossing
             throw new InvalidOperationException("Recorded commands passed as current AI decisions.");
         }
 
+        // Exercise both an AI cut with player renewals and an intervening one.
+        // The rejected commands below exist only in detached archive copies.
+        private static void CheckRenewalRoster(int active,int seats)
+        {
+            const int ticks=2*RenewalWindow;
+            var history=RenewalRoster(active,seats,ticks,out var bytes,out _);
+            FreshRenewal(bytes,active);
+            RejectRecording(()=>RidgeWatchWorkload.Read(bytes,active,seats,ticks),"renewals as computer-only play");
+            var opening=history.Fork(history.StartTick,0);
+            int leg=RenewalLegTicks(opening);
+            int least=RenewalWindow+2*leg;
+            int last=RenewalWindow+leg*(DirectiveCodec.QueueLimit+1);
+            Require(RenewalOpeningTicks(opening,least)==least-RenewalWindow &&
+                RenewalOpeningTicks(opening,last)==last-RenewalWindow,"Incorrect opening queue bounds.");
+            foreach(int length in new[]{least-2*leg,least-1,last+1,last+2*leg})
+            {
+                try { RenewalOpeningTicks(opening,length); }
+                catch(ArgumentException) { continue; }
+                throw new InvalidOperationException($"Invalid worker renewal duration {length} admitted.");
+            }
+            var first=history.Inputs.First(i=>i.Origin==InputOrigin.Player);
+            var worker=first.Order.Unit;
+            int offset=Array.FindIndex(history.Inputs,i=>i.Origin==InputOrigin.Player &&
+                i.Tick>first.Tick && opening.Config.AIDue(i.Tick));
+            Require(offset>0 && history.Inputs.Take(offset).Any(i=>i.Tick==history.Input(offset).Tick &&
+                i.Origin==InputOrigin.Decision),"Expected a fresh decision before a coincident renewal.");
+            var issued=history.Input(offset);
+            void Reject(int seat,Directive order,InputOrigin origin=InputOrigin.Player)
+            {
+                var altered=RecordedMatch.Read(bytes);
+                altered.Inputs[offset]=new MatchInput(issued.Tick,seat,order,origin,true);
+                try { RenewalReference(altered.Encode(),active); }
+                catch(InvalidDataException e) when(e.Message.Contains("Unexpected owner or command") ||
+                    e.Message.Contains("Unexpected extra renewal input")) { return; }
+                throw new InvalidOperationException("Accepted a renewal outside the verified worker lane.");
+            }
+            Reject((issued.Seat+1)%seats,issued.Order);
+            // Relabel an accepted outward command as a same-tick planner
+            // takeover. Its following player return must no longer be admitted.
+            Reject(issued.Seat,issued.Order,InputOrigin.Controller);
+            var home=history.Input(offset+1).Order;
+            Reject(issued.Seat,new Directive(Maneuver.March,issued.Order.Unit,home.X,home.Y,flags:OrderFlags.Direct));
+
+            // The untouched controller sequence must agree up to the first
+            // player order. Check actual displacement, not the accepted flag.
+            var standard=ScenarioCommand.Branch(history,history.StartTick,0,ticks,"all");
+            var prefix=history.Position(first.Tick,beforeOrders:true);
+            var cut=history.Fork(first.Tick,prefix);
+            var other=standard.Fork(first.Tick,standard.Position(first.Tick,beforeOrders:true));
+            Require(cut.SaveState().SequenceEqual(other.SaveState()) &&
+                standard.Inputs.All(r=>r.Origin is InputOrigin.Decision or InputOrigin.Controller),
+                "Mixed control differed before any renewal.");
+            var reader=history.Open(first.Tick,prefix);
+            Contact Recipient(int tick)
+            {
+                reader.Advance(tick,history.Position(tick,beforeOrders:true));
+                return reader.Game.View(first.Seat).Units.Single(u=>u.Id==worker);
+            }
+            var from=Recipient(first.Tick);
+            var away=Recipient(first.Tick+leg);
+            var back=Recipient(first.Tick+2*leg);
+            Require(from.State==Work.Idle && from.X!=away.X && away.X==first.Order.X &&
+                away.Y==from.Y && back.X==from.X && back.Y==from.Y && back.State==Work.Idle,
+                "The first controlled worker did not complete its own round trip.");
+        }
+
         internal static void ActiveRosterChecks()
         {
             const int active=100,ticks=2;
@@ -1173,6 +1578,7 @@ namespace Crossing
                     $"{baseline.Minimum}, actor ticks {spread.ActorTicks} vs {baseline.ActorTicks}.");
                 // A half-column keeps the multi-decision control small.
                 // Allow time for pickup, transport and another harvest.
+                CheckRenewalRoster(columnSize/2,participants);
                 var renewed=ActiveRoster(columnSize/2,participants,3*RidgeConfig.Standard.GatherTicks,maneuvers:true);
                 CheckRenewals(RecordedMatch.Read(renewed.Encode()));
                 var bytes=ActiveRoster(active,participants,ticks).Encode();

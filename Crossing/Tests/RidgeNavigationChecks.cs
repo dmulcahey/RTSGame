@@ -258,6 +258,24 @@ namespace Crossing
                 Require(path!=null && path.SequenceEqual(expected),"Equal-cost corner changed predecessor");
             }
 
+            // Keep result ownership explicit. A straight request needs no
+            // stack at the actor, while preview callers own independent
+            // stacks. Neither a detour nor denial can take that shortcut.
+            Battlefield.Leg Plan((int,int,int,int)[] boxes,int goal) =>
+                Battlefield.Resolve(x-130,0,goal,0,null,map,boxes,null,0,0,null,null,null,null,null,null);
+            var direct=Plan(Array.Empty<(int,int,int,int)>(),x+130);
+            Require(direct.Direct==(x+130,0) && direct.Path==null,"Direct leg allocated a turn stack");
+            var one=direct.AsStack()!;
+            var two=direct.AsStack()!;
+            Require(one.Pop()==(x+130,0) && two.Count==1 && two.Peek()==(x+130,0),
+                "A detached caller shared the direct result");
+            var blocked=Plan(tie,x+130);
+            Require(blocked.Direct==null && blocked.Path!=null && blocked.Path.SequenceEqual(expected),
+                "A detour bypassed the canonical forward resolver");
+            var refused=Plan(tie,x+5);
+            Require(refused.Direct==null && refused.Path==null && refused.AsStack()==null,
+                "An obstructed destination became a direct leg");
+
             // Beyond the precision envelope, distinct positive edges can
             // round to zero. Preserve even the original first arrival there.
             var tiny=new[] { (-8,-3,-1,7), (12,-11,31,7) };

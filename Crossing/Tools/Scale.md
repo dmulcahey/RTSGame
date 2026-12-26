@@ -134,13 +134,13 @@ Tools/scenario.sh verify "$cases/eight.rcm" --fresh-ai 1
 
 This checks the exact version 3 reference beside the recording. It restores the opening before the first decision and runs the live Watch worker for the full recorded interval. Expect `verification` to be `fresh-ai` only after the journal, activity, damage, Full observation and every private packet match. The check costs a replay and a fresh run at the supplied size. Keep a small control separate from large trials. Its result applies only to that input.
 
-Even a refused order can change the attempted input count while leaving the final state unchanged. Compare the reported actual and expected ticks, inputs and winners. Preserve both original files. Investigate differences before explicitly recording a new pair under a fresh name. Batch verification pins both files for `--fresh-ai 1` and `--movement-roster`.
+Even a refused order can change the attempted input count while leaving the final state unchanged. Compare the reported actual and expected ticks, inputs and winners. Preserve both original files. Investigate differences before explicitly recording a new pair under a fresh name. Batch verification pins both files for `--fresh-ai 1`, `--movement-roster` and `--renewal-roster`.
 
 Read `activity` alongside the tick interval and command counts. Each of the four action categories counts distinct opening mobile actors across the interval, even if an actor later dies. Replacement actors do not inherit the old lifetime.
 
 * `movement` counts actors that changed position during travel. `moved` separately counts survivors displaced from their opening coordinates.
 * `combat` counts shooters. `economy` counts actors dispatched for economic work, including travel or waiting on a task. It does not measure output.
-* `directed` counts actors receiving accepted AI directives. `decisions` counts controller decisions separately.
+* `directed` counts distinct opening actors receiving accepted AI or player orders. `decisions` counts controller decisions separately.
 * `actors` counts the union of those four overlapping categories. `minimum` and `maximum` bound the distinct actors doing that work per tick. Divide `actorTicks` by `steps` for the mean.
 * `sensing` counts surviving opening observers at the final committed sight update. Sight alone adds nothing to `actors`. For full play, verify sustained activity alongside actual progress of 30 simulation ticks per second at 1×. A roster, short burst or reduced update rate cannot establish this.
 
@@ -168,6 +168,32 @@ AI can replace these orders and traffic can interrupt them. Require the generato
 For a staged mix of movement and gathering, run `Tools/scenario.sh record --active-roster 512 --participants 8 --ticks 61 --maneuvers 1 --output "$cases/mixed.rcm"`. Keep the command with the private recording. The sidecar describes the resulting workload and omits the setup recipe. Use just one of `--maneuvers`, `--shuttle` and `--crossfire`. The mixed setup changes the distribution of roles and starting positions. Its replay must show a queued worker return, a founding worker travelling to gather on every seat and an AI-directed non-worker moving. Check the activity minimum across ticks. Travel alone cannot prove delivery or sustained work by the entire roster.
 
 To exercise automatic targeting after a directed attack, run `Tools/scenario.sh record --active-roster 512 --participants 8 --ticks 3 --crossfire 1 --output "$cases/crossfire.rcm"` in the same directory. The staged patrols face damaged Heavies. The generator requires at least two ticks and checks that surviving units acquire new targets. Use the same [Watch workload path](Watch.md#live-cycles) with the new recording. The generator checks the packed callback. Confirm actual Burst combat work separately in the player. Ordinary directed orders can bypass automatic selection even when they deal damage.
+
+### Check mixed worker renewals
+
+Use this staged scenario to exercise owner commands alongside fresh AI decisions, combat and gathering. Retain the separate autonomous mixed and all-worker movement checks. This control has no live Watch admission. Its counts cannot qualify sustained activity or 1× performance.
+
+Run from `Crossing` in a verified copy. Choose an unused filename in an existing private directory. Keep the recording and its adjacent reference together.
+
+```sh
+Tools/scenario.sh record --output "$cases/renewal-eight.rcm" --renewal-roster 512 --participants 8 --ticks 360
+Tools/scenario.sh verify "$cases/renewal-eight.rcm" --renewal-roster 512
+Tools/scenario.sh verify "$cases/renewal-eight.rcm" --renewal-roster 512 --fresh-ai 1
+```
+
+Repeat with two seats and a new filename. Use the same total on record and verify. Plain `verify` checks archive playback. The second command checks the original owner orders, opening, activity and audience hashes against the version 1 `renewal` reference. The third also regenerates the entire recording from the verified opening. A changed attempt can break this check even if the resulting position agrees.
+
+Each independent human seat selects a fresh planner. At a shared tick, planners finish first. An accepted assignment removes that worker from renewal. The owner checks its own workers at both endpoints and gives another outbound and queued return order only to an idle worker home with an empty queue and no economic task. A refusal or missed endpoint ends that worker’s scheduled trips. Delays, combat and AI assignments can reduce the eligible group.
+
+With standard rules a 200 mm leg takes four ticks. A 360-step recording starts with 280 steps of queued travel and reserves the final 80 for ten possible owner-issued round trips. Every staged lane worker starts with 69 queued turns. Active AI, combat and gathering continue before player orders begin. Choose whole round trips with at least one opening trip and at most 255 queued turns. The standard interval admits 88 through 1,104 steps in multiples of eight and rejects 89. The roster must support two completed renewal rounds, founding harvest travel on every seat, non-worker combatant travel and damage. Placement, workload and recording limits still apply.
+
+Read the reference alongside the archive.
+
+* `playerQuietSteps` counts steps before the first owner command. `perStep[0]` covers tick 2. Divide `activity.actorTicks` by `activity.steps` and report that mean with `activity.minimum`. Counts cover distinct opening lifetimes. Deaths, shelter and new field actors appear separately under `cohort`.
+* `players` and `controllers` count attempts, including `refusedPlayers` and `refusedControllers`. `decisions` counts planner records. `assignedByAI` counts distinct opening lane workers assigned by AI. `withdrawnFromTracker` counts those still tracked when assigned.
+* Each round lists the tick, accepted outbound and return pairs in `started`, and `completedEligible` for prior pairs still eligible at the post-planner sample. The same worker can finish several pairs. Check `delivered` by seat for actual credits, including zeros.
+
+Verify harvesting independently. In the same archive follow one owner’s worker from cargo collection through a matching increase in `view.Delivered`, then check renewed work at the same node. The [scenario steps](../Tests/SCENARIO-STEPS.md#reads-and-comparisons) expose `Cargo`, `NodeId`, `State` and `WorkTicks`. Credits alone cannot establish a return to harvesting. Economic dispatch includes waiting. The reference cannot distinguish a safety hold from a route failure or an exhausted queue.
 
 ## What is outside the catalogue
 

@@ -29,6 +29,10 @@ namespace Crossing
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1 | --maneuvers 1]
                   record --output FILE --movement-roster TOTAL --participants N
+                  record --output FILE --renewal-roster TOTAL --participants N --ticks N
+                  verify MATCH --renewal-roster TOTAL [--fresh-ai 1]
+--renewal-roster is a private staged scenario with fresh planners for all human seats, followed by owner
+orders for the final 80 steps on completed worker lanes. Verification replays the archive. --fresh-ai 1 also regenerates decisions.
 --movement-roster stages two or eight human seats for two worker round trips. Keep FILE.json beside FILE.
 Repeat --movement-roster TOTAL on verify to check every stride, queued turn, player command and reference.
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
@@ -149,7 +153,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         string destination = Output(a);
                         int movement=a.Number("movement-roster",-1);
                         int active=a.Number("active-roster",-1);
-                        if(movement>=0 || active>=0)
+                        int renewal=a.Number("renewal-roster",-1);
+                        if(movement>=0 || active>=0 || renewal>=0)
                         {
                             int participants=a.Number("participants",-1);
                             string reference=destination+".json";
@@ -158,7 +163,14 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             RecordedMatch match;
                             byte[] bytes;
                             object evidence;
-                            if(movement>=0)
+                            if(renewal>=0)
+                            {
+                                if(movement>=0 || active>=0) throw new ArgumentException("Choose one roster control.");
+                                int duration=a.Number("ticks",-1,1_000_000);
+                                a.End();
+                                match=DuelChecks.RenewalRoster(renewal,participants,duration,out bytes,out evidence);
+                            }
+                            else if(movement>=0)
                             {
                                 if(active>=0) throw new ArgumentException("Choose one roster control.");
                                 a.End();
@@ -235,6 +247,27 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         }
                         var bytes = Read(file);
                         int movement=command=="verify" ? a.Number("movement-roster",-1) : -1;
+                        int renewal=command=="verify" ? a.Number("renewal-roster",-1) : -1;
+                        if(renewal>=0)
+                        {
+                            string? mode=a.Flag("fresh-ai");
+                            a.End();
+                            if(movement>=0 || mode!=null && mode!="1") throw new ArgumentException("Choose one control. Use --fresh-ai 1 to regenerate.");
+                            byte[] reference=Read(file+".json",Limit);
+                            using var document=System.Text.Json.JsonDocument.Parse(reference);
+                            var row=document.RootElement;
+                            if(row.GetProperty("version").GetInt32()!=1 || row.GetProperty("kind").GetString()!="renewal" ||
+                                row.GetProperty("active").GetInt32()!=renewal ||
+                                row.GetProperty("sourceSha256").GetString()!=Hash(bytes).ToLowerInvariant())
+                                throw new InvalidDataException("Expected this mixed renewal reference.");
+                            string actual=Json(DuelChecks.RenewalReference(bytes,renewal));
+                            if(!reference.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(actual)))
+                                throw new InvalidDataException("Renewal recording and reference differ.");
+                            if(mode!=null) DuelChecks.FreshRenewal(bytes,renewal);
+                            Console.Write(Json(new {verification=mode==null ? "renewal" : "renewal-fresh-ai",
+                                sourceSha256=Hash(bytes).ToLowerInvariant(),referenceSha256=Hash(reference).ToLowerInvariant()}));
+                            break;
+                        }
                         if(command=="verify" && a.Flag("fresh-ai") is string fresh)
                         {
                             a.End();

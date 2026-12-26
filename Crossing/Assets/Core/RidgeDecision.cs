@@ -72,6 +72,7 @@ namespace Crossing
                 internal int Alloy, Rare;
                 private Func<int,Directive,bool>? submit;
                 private bool? raid,tower;
+                private Wreck[]? salvage;
                 private int prepared,cursor;
 #if CROSSING_CHECKS
                 internal int PreparedPicks => prepared;
@@ -284,6 +285,19 @@ namespace Crossing
                 internal bool Boarding(int host) => Boarders(host)>0;
 
                 internal bool Harvesting(int node) => harvesting?.Contains(node)==true;
+
+                // Empty wrecks still occupy ground. Filter only recovery offers,
+                // once for this report. Keep each crew's distance order and the
+                // original report order for ties and refused claims.
+                internal IEnumerable<Wreck> Salvage(Contact worker)
+                {
+                    var sites=salvage??=View.Wrecks.FindAll(w=>w.Amount>0);
+                    if(sites.Length==0) return sites;
+                    return Nearest(sites,worker);
+
+                    static IEnumerable<Wreck> Nearest(Wreck[] rows,Contact crew) =>
+                        rows.OrderBy(w=>Distance(crew,w.X,w.Y));
+                }
 
                 private enum Shelter : byte { Unknown, Closed, Open }
 

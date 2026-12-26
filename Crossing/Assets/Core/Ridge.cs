@@ -71,9 +71,16 @@ namespace Crossing
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
             if(!Navigation.Marches.Install(this,u.Id,x,y,out bool success))
             {
-                var route = FieldRoute(u, x, y);
-                if (route == null) return RouteResult(u,RidgeRouteSignal.Failed,false);
-                u.SetPath(route);
+                // Only an ordinary world-scale land leg can go straight
+                // into the actor's inline goal. Keep lane composition and
+                // chassis alignment on their existing planning paths.
+                var map=PassagePlan(u,u.X,u.Y);
+                var leg=map.WorldScale && !RidgeConvoy.Large(u.Kind) && SingleLeg(map,CrossingDirection(u.X,x))
+                    ? map.TurnLeg(u.Kind,u.X,u.Y,x,y,null,this)
+                    : new Battlefield.Leg(FieldRoute(u,x,y,map));
+                if(leg.Direct is { } point) u.SetPreparedPath(stackalloc (int,int)[1] { point });
+                else if(leg.Path!=null) u.SetPath(leg.Path);
+                else return RouteResult(u,RidgeRouteSignal.Failed,false);
             }
             else if(!success) return RouteResult(u,RidgeRouteSignal.Failed,false);
             u.TargetX = x;
@@ -891,6 +898,8 @@ namespace Crossing
             RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(this,map,u.Kind,u.X,u.Y,x,y,heading:TravelHeading(u)) :
                 FieldRoute(u.X, u.Y, x, y, map, u.Kind,this);
 
+        private static bool SingleLeg(RidgeMap map,int direction) => direction==0 || map.FreeSpans;
+
         // Price the same directional lanes from an intended pickup or a
         // producer door without moving the actor or replacing its orders.
         internal static Stack<(int X, int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map,
@@ -899,7 +908,7 @@ namespace Crossing
             const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
             const int laneEnd = bank - 3000;
             int dir = CrossingDirection(sx,x);
-            if (dir == 0 || map.FreeSpans || map.Wilds && RidgeConvoy.Clear(map,kind,sx,sy,x,y))
+            if (SingleLeg(map,dir) || map.Wilds && RidgeConvoy.Clear(map,kind,sx,sy,x,y))
                 return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
             if (map.OpenMask == 0) return null;
             int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
@@ -1115,7 +1124,6 @@ namespace Crossing
             bool live=covered || grid!=null && blockers.Ready(this,u) && ground;
             int passengers=grid?.Passengers ?? 0;
             int first=-1;
-            ReadOnlySpan<int> ranks=default;
             double sx=0,sy=0;
             bool eligible=covered;
             if(!covered)
@@ -1123,20 +1131,17 @@ namespace Crossing
                 bool origin=sweep || marchIndex>=0 || mask.Reach>0;
                 sx=live ? blockers.X[u.Row] : origin ? u.X : x;
                 sy=live ? blockers.Y[u.Row] : origin ? u.Y : y;
-                // A gather borrows the same scratch. Once a direct mask
-                // exists, stay on it through this mover's side attempts.
-                eligible=marchIndex>=0 && passengers==0 && mask.Cells==null && grid!=null &&
+                // A tangent can leave the route without leaving the same
+                // grid cells. Check both endpoints before using its list.
+                eligible=marchIndex>=0 && passengers==0 && grid!=null &&
                     grid.OnRoute(marchIndex,u.Kind,(sx,sy),x,y,in blockers.Kinds);
             }
-            bool supplement=false;
-            ushort traffic=eligible ? grid!.Neighborhood(marchIndex,mask.Preview,in blockers.Kinds,out supplement,mask.Near) :
+            bool supplement=false,masked=mask.Cells!=null;
+            ushort traffic=eligible ? grid!.Neighborhood(marchIndex,mask.Preview,in blockers.Kinds,out supplement,mask.Near,masked) :
                 (ushort)0;
             bool buffered=traffic!=0;
-            if(buffered)
-            {
-                grid!.DecodeNeighbors(marchIndex,traffic,out first,out ranks);
-                if(!supplement && first<0) return null;
-            }
+            var ranks=buffered ? blockers.Kinds.DecodeNeighbors(grid!,marchIndex,traffic,out first) : default;
+            if(buffered && !supplement && first<0) return null;
             if(covered)
             {
                 sx=blockers.X[u.Row]; sy=blockers.Y[u.Row];
@@ -1148,7 +1153,7 @@ namespace Crossing
                 bool reused=grid.Obstructions(rows,this,u.Kind,(sx,sy),x,y,sweep,ref mask);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(reused) ++grid.TrafficWork.MaskHits;
-                else if(!eligible) ++grid.TrafficWork.DirectQueries;
+                else if(!eligible || masked) ++grid.TrafficWork.DirectQueries;
 #endif
             }
             double clip=rows.IsEmpty || mask.Cells==null || mask.Last ? 0 : 2*(mask.Reach+1);
@@ -1487,10 +1492,12 @@ namespace Crossing
             {
                 private readonly CandidateGrid? source;
                 private readonly ReadOnlySpan<TravelBox> boxes;
+                private readonly ReadOnlySpan<int> pages,neighbors;
 
                 internal GroundRanks(Duel game)
                 {
                     source=null;
+                    pages=neighbors=default;
                     boxes=default;
                     var grid=game.candidates;
                     if(grid==null || !grid.routesSealed || grid.Passengers!=0 ||
@@ -1500,6 +1507,15 @@ namespace Crossing
                         throw new InvalidOperationException("Stale travel ranks.");
                     grid.RequireUnborrowed();
                     boxes=grid.routes.Span.Slice(0,grid.marchCount);
+                    // Attachment and reservation finish before the join.
+                    // ReserveRoutes refuses an active borrow. A pending
+                    // page cannot become usable until the next reservation.
+                    // Live rank writes remain visible here.
+                    if(grid.allocatedPages!=0)
+                    {
+                        pages=grid.pages.Span.Slice(0,CandidateWords(grid.marchCount));
+                        neighbors=grid.neighbors.Span.Slice(0,checked(grid.allocatedPages*PageRanks*NeighborSlots));
+                    }
                     source=grid;
                     grid.borrowed=true;
                 }
@@ -1516,6 +1532,27 @@ namespace Crossing
 
                 internal ref readonly TravelBox Read(CandidateGrid grid,int slot) =>
                     ref (source==grid ? ref boxes[slot] : ref grid.routes[slot]);
+
+                internal ReadOnlySpan<int> DecodeNeighbors(CandidateGrid grid,int slot,ushort traffic,out int first)
+                {
+                    first=-1;
+                    if(traffic>=Single) first=traffic-Single;
+                    else if(traffic!=Empty)
+                    {
+                        var ranks=Listed(grid,slot);
+                        first=ranks[0];
+                        return ranks.Slice(1,traffic-ListStart);
+                    }
+                    return default;
+                }
+
+                internal ReadOnlySpan<int> Listed(CandidateGrid grid,int slot)
+                {
+                    if(source!=grid) return grid.NeighborRow(slot);
+                    if((uint)slot>=(uint)boxes.Length) throw new ArgumentOutOfRangeException(nameof(slot));
+                    int page=pages[slot>>5];
+                    return neighbors.Slice(NeighborOffset(page,slot),NeighborSlots);
+                }
 
                 internal bool Covers(CandidateGrid grid,int slot,Hull kind,(double X,double Y) from,double x,double y)
                 {

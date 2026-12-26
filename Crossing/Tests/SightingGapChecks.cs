@@ -270,6 +270,7 @@ namespace Crossing
             internal void CheckPointClears(Duel game)
             {
                 BuildKnowledge(game);
+                CheckCellProjection();
                 CheckFootprintCorner(game);
                 CheckMovingFootprints(game);
                 var pass=points=new PointWorkspace();
@@ -347,6 +348,43 @@ namespace Crossing
                 Console.WriteLine($"PASS point header and witness resets cleared={PointClearBytes} prior={PointFullClearBytes}");
             }
 
+            // Keep the scalar grid as the oracle. Stage a cold zero,
+            // every lower edge, the last interior coordinate, the first
+            // rejected coordinate and both clamps in both traversal orders.
+            private void CheckCellProjection()
+            {
+                CellProjection cursor=default;
+                void Check(int x,int y)
+                {
+                    if(cursor.Column(this,x)!=Column(x) || cursor.Row(this,y)!=Row(y))
+                        throw new InvalidOperationException($"Stale sight cell at {x},{y}.");
+                }
+                Check(0,0);
+                for(int direction=1;direction>=-1;direction-=2)
+                {
+                    int length=Math.Max(width,height);
+                    for(int i=0;i<length;i++)
+                    {
+                        int lane=direction>0 ? i : length-1-i;
+                        int x=left+Math.Min(width-1,lane)*Pitch;
+                        int y=top+Math.Min(height-1,lane)*Pitch;
+                        Check(x,y);
+                        long used=cursor.Reused;
+                        Check(x+Pitch-1,y+Pitch-1);
+                        if(cursor.Reused-used!=2)
+                            throw new InvalidOperationException("Repeated a known interior sight projection.");
+                        Check(x+Pitch,y);
+                        Check(x,y+Pitch);
+                        Check(x-1,y-1);
+                        Check(x+Pitch,y+Pitch);
+                    }
+                }
+                long edge=cursor.Reused;
+                for(int i=0;i<2;i++) Check(left-1,top-1);
+                if(cursor.Reused!=edge)
+                    throw new InvalidOperationException("Reused an out-of-map sight projection.");
+            }
+
             // Stage centres on the real grid. Compare all visited cells,
             // including empty ones, with two independent endpoint squares.
             // Merely checking disclosure would miss filling a gap.
@@ -394,7 +432,8 @@ namespace Crossing
                 var missing=new[]{new SightChange(rank,default,far)};
                 var rows=KnowledgeRows(game,0,missing,0);
                 if(Same(home,far,true)) throw new InvalidOperationException("Accepted missing departure.");
-                Affected(rows,knowledgeCells.Span,x-reach,y-reach,far.X+reach,y+reach);
+                RegionProjection probe=default;
+                Affected(rows,knowledgeCells.Span,ref probe,x-reach,y-reach,far.X+reach,y+reach);
                 if(Same(home,far,true)) throw new InvalidOperationException("Accepted a bridged gap.");
                 Check(home,far,false);
                 int bytes=System.Runtime.InteropServices.MemoryMarshal.AsBytes(missing.AsSpan()).Length;
@@ -417,13 +456,14 @@ namespace Crossing
                     if(cut!=0) knowledgeVisit=int.MaxValue;
                     var rows=KnowledgeRows(game,null,ReadOnlySpan<SightChange>.Empty,0);
                     var cells=knowledgeCells.Span;
-                    Affected(rows,cells,x-Pitch,y-Pitch,x,y-Pitch);
-                    Affected(rows,cells,x-Pitch,y-Pitch,x-Pitch,y);
+                    RegionProjection probe=default;
+                    Affected(rows,cells,ref probe,x-Pitch,y-Pitch,x,y-Pitch);
+                    Affected(rows,cells,ref probe,x-Pitch,y-Pitch,x-Pitch,y);
                     if(ContainsRank(rows,rank)) throw new Exception("Corner included before the square");
-                    Affected(rows,cells,x-Pitch,y-Pitch,x,y);
+                    Affected(rows,cells,ref probe,x-Pitch,y-Pitch,x,y);
                     if(!ContainsRank(rows,rank)) throw new Exception("Overlapping sight spans skipped a live corner");
                     long before=Contained;
-                    Affected(rows,cells,x-Pitch,y-Pitch,x,y);
+                    Affected(rows,cells,ref probe,x-Pitch,y-Pitch,x,y);
                     if(Contained!=before+1) throw new Exception("Repeated square was scanned twice");
                 }
 
@@ -979,6 +1019,7 @@ namespace Crossing
             var before=KnowledgeWork;
             var start=KnowledgeRegions;
             long area=index.Grid.FootprintArea,probes=index.Grid.FootprintProbes,contained=index.Grid.Contained;
+            long centres=index.Grid.ReusedCentres,edges=index.Grid.ReusedEdges;
             long deferred=index.Grid.DeferredEyes,joined=index.Grid.JoinedFootprints;
             long direct=DirectSightMarks;
             long profiles=index.KeptProfiles,retained=index.Grid.KeptOrigins;
@@ -999,6 +1040,8 @@ namespace Crossing
             Console.WriteLine($"Survey work {label} warm={warm} profiles={index.KeptProfiles-profiles} origins={index.Grid.KeptOrigins-retained} headerBytes={opened}/{available}");
             if(DirectSightMarks!=direct)
                 throw new InvalidOperationException($"Repeated a direct target mark under its own footprint {label}.");
+            if(index.Grid.ReusedCentres<=centres || index.Grid.ReusedEdges<=edges)
+                throw new InvalidOperationException($"Inactive cell reuse on the moving survey {label}.");
             if(index.Grid.JoinedFootprints-joined!=active)
                 throw new InvalidOperationException($"Repeated aligned observer footprints {label}.");
             if(index.KeptProfiles-profiles!=active || index.Grid.KeptOrigins-retained!=active)

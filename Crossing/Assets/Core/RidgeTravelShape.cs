@@ -141,12 +141,16 @@ namespace Crossing
         }
 
         internal Stack<(int X,int Y)>? TurnRoute(Hull kind,double x,double y,int tx,int ty,
-            List<(int L,int T,int R,int B)>? traffic,Duel? game=null)
+            List<(int L,int T,int R,int B)>? traffic,Duel? game=null) =>
+            TurnLeg(kind,x,y,tx,ty,traffic,game).AsStack();
+
+        internal Battlefield.Leg TurnLeg(Hull kind,double x,double y,int tx,int ty,
+            List<(int L,int T,int R,int B)>? traffic,Duel? game)
         {
             int r=Scale.Wall(kind);
             var layer=ConvoyWalls(kind);
-            return Battlefield.Route(x,y,tx,ty,traffic,this,layer.Boxes,halfX:r,halfY:r,index:layer.Index,game:game,
-                land:layer);
+            return Battlefield.Resolve(x,y,tx,ty,traffic,this,layer.Boxes,sea:null,halfX:r,halfY:r,
+                piers:null,index:layer.Index,game:game,batch:null,prime:null,land:layer);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks

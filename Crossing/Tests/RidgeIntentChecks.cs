@@ -318,6 +318,99 @@ namespace Crossing
                 replacement.State==Work.Idle,"stale entitlement to a reused slot");
         }
 
+        [ThreadStatic] private static int cleanWorkerReleases;
+
+        // Deliberately stage one stale field at a time at the last rank.
+        // Check the live release against the original unconditional writer,
+        // including fields that never touch the publication version.
+        internal void CheckTaskRelease(int travel)
+        {
+            var actor=units[units.Count-1];
+            int seat=actor.Seat;
+            void Check(bool ok,string field)
+            {
+                if(!ok) throw new InvalidOperationException("Task release: "+field);
+            }
+            Check(actor.Kind==Hull.Worker,"worker required");
+            var marks=new (string Name,Action<Unit> Change)[]
+            {
+                ("state",u=>u.State=Work.Move), ("hold",u=>u.RouteHeld=true),
+                ("return",u=>u.Returning=true), ("capture",u=>u.Capturing=true),
+                ("aim",u=>u.AimWorks=true), ("signal",u=>u.SetJamming(units,true)),
+                ("drop",u=>u.DropOnly=true), ("kind",u=>u.PlannedKind=Hull.Worker),
+                ("site terms",u=>u.SiteTerms=Config), ("repair terms",u=>u.RepairTerms=Config),
+                ("escrow",u=>u.Escrow=Config.Load(false)), ("rare",u=>u.RareEscrow=Config.Load(true)),
+                ("heading",u=>u.PlannedHeading=1), ("planned x",u=>u.PlannedX=1),
+                ("planned y",u=>u.PlannedY=1), ("delivery x",u=>u.DeliveryX=1),
+                ("delivery y",u=>u.DeliveryY=1), ("wreck",u=>u.WreckId=1),
+                ("resupply",u=>u.ResupplyId=1), ("construction",u=>u.ConstructionTicks=1),
+                ("pad",u=>u.Pad=0), ("foundation",u=>u.Foundation=0),
+                ("site",u=>u.AimSite=0), ("repair",u=>u.RepairId=0),
+                ("node",u=>u.NodeId=0), ("lane",u=>u.Slot=0), ("receiver",u=>u.Receiver=0),
+                ("attack",u=>u.AttackId=0), ("work",u=>u.WorkTicks=1),
+                ("quote",u=>u.GatherLoad=1), ("service",u=>u.ServiceAt=1)
+            };
+            var hot=units.Hot;
+            CountDueWork(true);
+            ReleaseTask(actor);
+            actor.Cargo=Config.Load(false);
+            foreach(var item in marks)
+            {
+                ulong expected=0;
+                foreach(bool scan in new[]{true,false})
+                {
+                    CountDueWork(scan);
+                    item.Change(actor);
+                    int alloy=stock[seat]+actor.Escrow,ore=rare[seat]+actor.RareEscrow;
+                    int hits=cleanWorkerReleases;
+                    ulong version=hot.ReportVersion;
+                    ReleaseTask(actor);
+                    ulong writes=hot.ReportVersion-version;
+                    if(scan) expected=writes;
+                    Check(hits==cleanWorkerReleases && writes==expected &&
+                        stock[seat]==alloy && rare[seat]==ore && actor.Cargo==Config.Load(false),item.Name);
+                    // The ordinary writer must leave an eligible clean actor.
+                    // A forgotten reset makes the next release miss this check.
+                    CountDueWork(false);
+                    ReleaseTask(actor);
+                    Check(cleanWorkerReleases==hits+1 && hot.ReportVersion==version+writes &&
+                        stock[seat]==alloy && rare[seat]==ore,"repeat "+item.Name);
+                }
+            }
+
+            // External ownership and linked work must still cancel even
+            // when all scalar task fields are at their defaults.
+            works[seat].Builder=actor.Id;
+            actor.FieldMode=FieldOp.Service;
+            actor.Span=0;
+            actor.SpanBank=0;
+            int clean=cleanWorkerReleases;
+            ReleaseTask(actor);
+            Check(cleanWorkerReleases==clean+1 && actor.Span==-1 && actor.SpanBank==-1 &&
+                actor.FieldMode==FieldOp.None && works[seat].Builder==0,"external owner");
+
+            // The route callback runs after eligibility and before release.
+            // Install a fresh claim and credit inside the callback.
+            var pending=actor.Orders=new Unit.PendingOrders(actor);
+            pending.Enqueue(new Directive(Maneuver.March,actor.Id,
+                actor.MapX+(seat==0?-travel:travel),actor.MapY,flags:Direct|Append));
+            int before=stock[seat],observed=0;
+            void Observe(int id,RidgeRouteSignal signal)
+            {
+                if(id!=actor.Id) return;
+                observed++;
+                actor.Escrow=Config.Load(false);
+                actor.Receiver=actor.Id;
+            }
+            RouteObserved+=Observe;
+            try { AdvanceIntents(); }
+            finally { RouteObserved-=Observe; }
+            Check(observed==1 && cleanWorkerReleases==clean+1 && actor.Escrow==0 &&
+                stock[seat]==before+Config.Load(false) && actor.Receiver==-1 &&
+                actor.State==Work.Move && actor.Orders==null && pending.Count==0,"observer");
+            Console.WriteLine($"TASK_RELEASE single={marks.Length} clean={marks.Length*2+1} observer={observed}");
+        }
+
         internal void RestoreIntentPassage()
         {
             using var edit = new Scenario.Edit(this);
@@ -342,6 +435,9 @@ namespace Crossing
                 int travel=commands.StageActiveRoster();
                 commands.CheckIntentHandoff();
                 commands.CheckOrderActor(travel);
+                var release=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+                CapacityStart(release);
+                release.CheckTaskRelease(release.StageActiveRoster());
             });
             QueuedIntent();
             MovementIntent();

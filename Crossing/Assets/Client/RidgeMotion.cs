@@ -275,6 +275,7 @@ namespace Crossing
         internal bool WithoutWorkers;
         internal Action? AfterOrientSchedule,AfterSchedule;
         internal int SubmittedStrokes { get; private set; }
+        internal int TravelDirections { get; private set; }
         internal int LeadOriented => first.Oriented;
         internal int TailOriented => second.Oriented;
 #endif
@@ -1007,9 +1008,30 @@ namespace Crossing
             pose.Heading=Mathf.SmoothDampAngle(pose.Heading,pose.Facing,ref pose.TurnRate,
                 .085f,RidgeDesigns.Landmark(pose.Kind) ? 64f : 390f,dt);
 
+        // Adjacent walkers in a formation can share the exact midpoint
+        // rotation. Keep only the last pair of heading bits on the frame
+        // stack. Displacement and signed distance still belong to each pose.
+        private readonly struct TravelAxis
+        {
+            private readonly bool known;
+            private readonly int from,to;
+            internal readonly Vector3 Forward;
+
+            internal TravelAxis(int from,int to,Vector3 forward)
+            {
+                known=true;
+                this.from=from;
+                this.to=to;
+                Forward=forward;
+            }
+
+            internal bool Matches(int previous,int current) =>
+                known && from==previous && to==current;
+        }
+
         // Drive ground and deck feet with one integrator. Only movement
         // relative to the current surface contributes to signed travel.
-        private void AnimateWalker(bool workers,int row,ref Pose pose,int id,bool worldScale,Vector3 delta,
+        private void AnimateWalker(ref TravelAxis axis,bool workers,int row,ref Pose pose,int id,bool worldScale,Vector3 delta,
             float previous,bool moving,float dt,float lintelStride,RidgeScaleSnapshot scale,in RidgeWalkerFit ground)
         {
             if (moving)
@@ -1017,9 +1039,17 @@ namespace Crossing
                 // WalkerPose and Lintel both plant along local +Z. Back
                 // through the first part of a reversal, then advance as
                 // the hull turns. A stop never resets the stride.
-                float yaw = Mathf.LerpAngle(previous,pose.Heading,.5f);
-                Vector3 forward = Quaternion.Euler(0,yaw,0) * Vector3.forward;
-                pose.Travel += Vector3.Dot(delta,forward);
+                int from=BitConverter.SingleToInt32Bits(previous);
+                int to=BitConverter.SingleToInt32Bits(pose.Heading);
+                if(!axis.Matches(from,to))
+                {
+                    float yaw=Mathf.LerpAngle(previous,pose.Heading,.5f);
+                    axis=new TravelAxis(from,to,Quaternion.Euler(0,yaw,0)*Vector3.forward);
+#if UNITY_EDITOR
+                    TravelDirections++;
+#endif
+                }
+                pose.Travel += Vector3.Dot(delta,axis.Forward);
             }
             if (pose.Kind != Hull.Lead)
             {
@@ -1073,7 +1103,7 @@ namespace Crossing
             ScheduledStrokes=BurstStrokes=0;
 #endif
 #if UNITY_EDITOR
-            SubmittedStrokes=first.Oriented=second.Oriented=0;
+            TravelDirections=SubmittedStrokes=first.Oriented=second.Oriented=0;
 #endif
             try { return AdvanceFrame(view,valley,frameDelta,lintelStride,sampleTick); }
             catch
@@ -1111,6 +1141,7 @@ namespace Crossing
             float dt = NewSession ? 0 : Mathf.Clamp((clock - prior) / Rate,0,.1f);
             if (dt <= 0) return Seal(view,0);
             bool workers=UseWorkers();
+            var axis=default(TravelAxis);
             foreach (var (unit,rank) in movingActors)
             {
                 int row=order[rank];
@@ -1179,7 +1210,7 @@ namespace Crossing
                         delta.y = 0;
                     }
                 }
-                AnimateWalker(workers,row,ref pose,track.Key.Id,worldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale,ground);
+                AnimateWalker(ref axis,workers,row,ref pose,track.Key.Id,worldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale,ground);
                 pose.Position = p;
             }
             for(int i=fieldCount;i<count;i++)
@@ -1193,7 +1224,7 @@ namespace Crossing
                 float previous=pose.Heading;
                 pose.Facing=0;
                 Turn(ref pose,dt);
-                AnimateWalker(workers,row,ref pose,track.Key.Id,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale,default);
+                AnimateWalker(ref axis,workers,row,ref pose,track.Key.Id,true,delta,previous,delta.sqrMagnitude>1e-12f,dt,lintelStride,view.Layout.Scale,default);
                 pose.Position=p;
             }
             FinishStrokes(dt);

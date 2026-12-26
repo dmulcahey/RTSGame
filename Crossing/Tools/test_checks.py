@@ -76,6 +76,38 @@ class Dispatch(unittest.TestCase):
             with patch.object(checks, "main", side_effect=signal), self.assertRaises(type(signal)):
                 checks.cli([])
 
+    def test_lease_work_and_coverage_are_different(self):
+        # The selector clock missed a long frozen-runtime admission. Keep
+        # a tiny overlap, reuse and absent-clock control in the dispatcher.
+        def lease(start, wait, run):
+            return dict(started_s=start, ended_s=start+run, queue_s=wait, run_s=run)
+        phases = dict(started_s=0, inventory=[lease(1, 1, 2)], admission=[lease(10, 7, 1)])
+        rows = {"one": lease(12, 1, 4), "two": lease(13, 2, 4),
+                "prior": dict(lease(1, 1, 100), origin={"path": "saved"})}
+        work = checks.observed_work(phases, rows, 3, 4, 20)
+        self.assertEqual(work["leases"], dict(jobs=4, unplaced=0, queue_s=11, run_s=11,
+                         queue_wall_s=10, run_wall_s=8, overlap_s=1, occupied_s=17))
+        self.assertEqual((work["elapsed_s"], work["handoff_s"], work["outside_leases_s"]), (20, 1, 3))
+        self.assertEqual(work["unobserved"], [])
+        # Withholding the admission receipt must surface a gap, not a
+        # complete selector-only total. The overall elapsed time remains.
+        lost = checks.observed_work(dict(phases, admission=[]), rows, 3, 4, 20)
+        self.assertEqual(lost["unobserved"], ["admission"])
+        self.assertEqual((lost["elapsed_s"], lost["leases"]["queue_s"]), (20, 4))
+        refused = checks.lease_totals([dict(queue_s=8, run_s=0, started_s=None, ended_s=None)])
+        self.assertEqual((refused["unplaced"], refused["queue_s"], refused["occupied_s"]), (1, 8, 0))
+
+    def test_outer_checks_count_nested_work_without_a_selector_lease(self):
+        log = self.root / "check.log"
+        lease = dict(started_s=3, ended_s=5, queue_s=2, run_s=2)
+        log.write_text("noise\nMERIDIAN_JOB " + json.dumps(lease) + "\nMERIDIAN_JOB truncated\n")
+        nested = list(checks.nested_leases(log))
+        work = checks.observed_work(dict(started_s=0, inventory=None, admission=None),
+                                    {"diagnostic-build": dict(nested=nested), "missing": {}}, 0, 0, 8)
+        self.assertEqual(work["unobserved"], ["missing"])
+        totals = work["leases"]
+        self.assertEqual((totals["jobs"], totals["queue_s"], totals["unplaced"]), (2, 2, 1))
+
     def test_read_the_live_selectors(self):
         self.assertEqual(self.choose("targeted", "A"), ["A"])
         self.assertEqual(self.choose("targeted", "cap:network"), ["A", "B"])
@@ -422,9 +454,11 @@ while not (Path(root) / other).is_file():
         @contextmanager
         def slot(resource, wait):
             active.append((resource, wait))
+            lease = dict(resource=resource, queue_s=72.4302, started_s=100)
             try:
-                yield {}
+                yield lease
             finally:
+                lease.update(ended_s=100.3857, run_s=.3857)
                 active.pop()
         policy = dict(key="A", host=False, execution="managed", recording="Managed", capabilities=["network"])
         payload = dict(entries=1, suites=[policy])
@@ -474,6 +508,9 @@ while not (Path(root) / other).is_file():
                 summary = checks.runner.read(out / "summary.json")
                 self.assertEqual(summary["missing"], selected)
                 self.assertEqual((summary["requested"], summary["executed"]), (len(order), 0))
+                self.assertEqual(summary["queue_s"], 0)
+                leases = summary["timing"]["leases"]
+                self.assertEqual((leases["jobs"], leases["queue_s"], leases["run_s"]), (1, 72.4302, .3857))
                 self.assertIn(reason.get(mode, "ready"), summary["blocker"])
                 self.assertFalse((out / "suites/receipt.json").exists())
 

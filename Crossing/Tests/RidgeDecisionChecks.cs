@@ -113,6 +113,56 @@ namespace Crossing
         internal static void CheckWatch(DuelView view,Contact site,Contact[] enemies) =>
             RidgeOpponent.CheckWatch(view,site,enemies);
 
+        private sealed class SalvageRows : ReportRows<Wreck>
+        {
+            private readonly Wreck[] sites;
+            internal int Reads;
+            internal SalvageRows(Wreck[] sites) : base(sites.Length) => this.sites=sites;
+            internal override Wreck At(int i) { Reads++; return sites[i]; }
+        }
+
+        // Staged owner reports at one tick. A complete ordered list includes
+        // the next offer if the nearest claim is refused. Count source reads
+        // so an empty result cannot silently trigger a scan for every crew.
+        internal static void CheckSalvageReport(DuelView view)
+        {
+            var a=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Worker);
+            var b=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Worker && (c.X,c.Y)!=(a.X,a.Y));
+            Wreck Site(int id,Contact at,int amount) => new Wreck { Id=id,X=at.X,Y=at.Y,Amount=amount };
+            void Check(Wreck[] sites,int[] first,int[] second)
+            {
+                var rows=new SalvageRows(sites);
+                view.Wrecks=rows;
+                using var plan=new RidgeOpponent.Decision(view,(_,_)=>false);
+                if(rows.Reads!=0 || !plan.Salvage(a).Select(w=>w.Id).SequenceEqual(first) ||
+                    !plan.Salvage(b).Select(w=>w.Id).SequenceEqual(second) ||
+                    !plan.Salvage(a).Select(w=>w.Id).SequenceEqual(first) || rows.Reads!=sites.Length)
+                    throw new Exception($"Salvage order or report reuse changed for seat {view.Seat}, reads {rows.Reads}/{sites.Length}");
+            }
+            Check(new[]{Site(1,a,0),Site(4,b,1),Site(3,a,1),Site(2,a,1)},new[]{3,2,4},new[]{4,3,2});
+            Check(new[]{Site(3,a,0),Site(2,a,0)},Array.Empty<int>(),Array.Empty<int>());
+            Check(new[]{Site(1,a,1)},new[]{1},new[]{1});
+
+            // A detached report can force a refusal even when a wreck is
+            // in reach. Keep a third choice to catch work after acceptance.
+            var home=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Base);
+            var idle=a.Fork();
+            idle.State=Work.Idle;
+            idle.Cargo=0;
+            view.Units=new[]{home,idle};
+            view.Wrecks=new[]{Site(1,a,0),Site(4,a,1),Site(3,a,1),Site(2,a,1)};
+            var offered=new System.Collections.Generic.List<int>();
+            TrialOpponent()(view,(seat,order)=>
+            {
+                if(order.Action!=Maneuver.Recover) return false;
+                if(seat!=view.Seat || order.Unit!=idle.Id) throw new Exception("Wrong salvage crew");
+                offered.Add(order.X);
+                return offered.Count==2;
+            });
+            if(!offered.SequenceEqual(new[]{4,3}))
+                throw new Exception($"Wrong salvage retry on seat {view.Seat}: {string.Join(",",offered)}");
+        }
+
         // Deliberately reverse the ID and report order for both workers and
         // equally distant shelters. Reject the first input even with open beds.
         internal static void CheckShelterReport(DuelView view)
@@ -1127,6 +1177,7 @@ namespace Crossing
                 int rival=Own(d,other,Hull.Base).Id;
                 FireSearchChecks(cfg,seat);
                 d.CheckPickupSlots(d.View(seat));
+                Duel.CheckSalvageReport(d.View(seat));
                 var report=d.View(seat);
                 Duel.CheckAlertReport(report);
                 var packet=SeatPacket(report);

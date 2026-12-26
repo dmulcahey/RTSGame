@@ -1,6 +1,7 @@
 """Prepare one Checks build and run bounded, independent scenario commands."""
 import argparse
 from contextlib import contextmanager
+from contextvars import ContextVar
 import fcntl
 import hashlib
 import json
@@ -66,6 +67,20 @@ def siblings(assembly):
     return hashes(paths)
 
 
+_preparation_receipts = ContextVar("preparation_receipts", default=None)
+
+
+@contextmanager
+def preparation_receipts():
+    """Observe only this caller's managed reservations, including failed admission."""
+    rows = []
+    token = _preparation_receipts.set(rows)
+    try:
+        yield rows
+    finally:
+        _preparation_receipts.reset(token)
+
+
 @contextmanager
 def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
     """Keep compilation and catalogue admission inside one managed reservation."""
@@ -74,7 +89,10 @@ def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
     obj.mkdir(exist_ok=True)
     stamp = obj / "scenario-build.json"
     managed.toolchain.scratch(obj)
-    with isolation.slot("managed", wait), (obj / "scenario-build.lock").open("a+") as lock:
+    with isolation.slot("managed", wait) as lease, (obj / "scenario-build.lock").open("a+") as lock:
+        if (rows := _preparation_receipts.get()) is not None:
+            # The scheduler fills the final clocks on context exit.
+            rows.append(lease)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if stamp.resolve() != stamp:
             raise ValueError("Expected a local Checks build stamp")
@@ -187,7 +205,7 @@ def paths(args, prepare_file=None):
                                  if (directory / name).exists())
         else:
             files.append(file)
-            if args[0] == "verify" and ("--movement-roster" in args or "--fresh-ai" in args):
+            if args[0] == "verify" and {"--movement-roster", "--renewal-roster", "--fresh-ai"}.intersection(args):
                 reference = Path(str(file) + ".json")
                 files.append(reference)
                 if prepare_file:

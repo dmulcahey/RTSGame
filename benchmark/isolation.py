@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import secrets
+import select
 import signal
 import stat
 import statistics
@@ -59,6 +60,7 @@ BLOCKERS = MEASUREMENT_ONLY | {"The Crossing", "CrossingServer", "Meridian", "Un
 INITIAL = dict(light=4, managed=4, native=3, editor=2, player=2, blender=2, gpu=1)
 MAXIMUM = dict(light=24, managed=8, native=16, editor=4, player=8, blender=6, gpu=4)
 EXCLUSIVE = ('measure', 'calibration')
+CLASS_LIMIT = 'class limit'
 WORKERS = dict(editor=3, player=1, blender=2, gpu=2)
 MIN_GAIN = 1.05
 MAX_SCATTER = .25
@@ -530,7 +532,7 @@ def _admit(state, job, lease, receipt):
         if reason:
             return reason
         if sum(item['resource'] == resource for item in active) >= limit:
-            return 'class limit'
+            return CLASS_LIMIT
         if not _fit(active, prior, job['cost'], hardware(), reduction):
             return 'aggregate CPU, memory or GPU budget'
     # Keep measurement exclusion backed by a real descriptor even if a
@@ -665,6 +667,43 @@ def _remaining(receipt, started, wait):
     return left
 
 
+def _pause(receipt, delay, peers=()):
+    """Charge only deliberate waiting to the last observed refusal."""
+    start = time.monotonic()
+    reason = receipt['reason']
+    try:
+        if peers and sys.platform == 'darwin':
+            # Only the first eligible waiter sees a full class. Watch the
+            # active leases, never our own queue writes. Deletion is a hint
+            # to retry all admission checks, including pressure and FIFO.
+            try:
+                with ExitStack() as stack:
+                    queue = select.kqueue()
+                    stack.callback(queue.close)
+                    root = _directory()
+                    events = []
+                    for name in peers:
+                        try:
+                            fd = os.open(root/name, os.O_EVTONLY | os.O_NOFOLLOW)
+                        except FileNotFoundError:
+                            return  # Released before registration.
+                        stack.callback(os.close, fd)
+                        events.append(select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                                      flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_DELETE))
+                    result = queue.control(events, 1, max(0, start + delay - time.monotonic()))
+                    if not result or (not result[0].flags & select.KQ_EV_ERROR
+                                      and result[0].fflags & select.KQ_NOTE_DELETE):
+                        return
+            except OSError:
+                pass
+            # Unavailable notifications and dead owners retain the timeout.
+            delay = max(0, start + delay - time.monotonic())
+        time.sleep(delay)
+    finally:
+        totals = receipt.setdefault('blocked_s', {})
+        totals[reason] = totals.get(reason, 0) + (time.monotonic() - start)
+
+
 @contextmanager
 def _slot(resource, wait, project, trial=None, experiment=None):
     if not math.isfinite(wait) or wait < 0:
@@ -705,7 +744,7 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                     pending = overlap.with_traceback(None)
                 if needs_wait:
                     _same_project(project, job, source)
-                    time.sleep(min(delay, _remaining(receipt, started, wait)))
+                    _pause(receipt, min(delay, _remaining(receipt, started, wait)))
                     delay = min(delay * 2, 4)
                 _same_project(project, job, source)
                 disk_wait = wait - _remaining(receipt, started, wait)
@@ -737,7 +776,11 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                     break
                 receipt['reason'] = reason
                 contended = resource in INITIAL and not trial
-                time.sleep(min(.20, _remaining(receipt, started, wait)))
+                peers = ()
+                if contended and reason == CLASS_LIMIT:
+                    peers = [item['lease'] for item in state['jobs']
+                             if item['active'] and item['resource'] == resource]
+                _pause(receipt, min(.20, _remaining(receipt, started, wait)), peers)
             _same_project(project, job, source)
             # A successful sensor pass can itself be late. Unwind the lease
             # before publishing credentials or starting the command clock.
@@ -784,6 +827,8 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                 finally:
                     pin.close()
             if started is not None:
+                if 'blocked_s' in receipt:
+                    receipt['blocked_s'] = {k: round(v, 4) for k, v in receipt['blocked_s'].items()}
                 print('MERIDIAN_JOB ' + json.dumps(receipt, separators=(',', ':')), file=sys.stderr)
 
 

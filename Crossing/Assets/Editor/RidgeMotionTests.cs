@@ -197,6 +197,9 @@ namespace Crossing.Editor
                 var delta=after.Position-before.Position;
                 if(after.Incline.w!=0) delta=Quaternion.Inverse(after.Incline)*delta;
                 delta.y=0;
+                float yaw=Mathf.LerpAngle(before.Heading,after.Heading,.5f);
+                float travel=before.Travel+Vector3.Dot(delta,Quaternion.Euler(0,yaw,0)*Vector3.forward);
+                Check(Difference(travel,after.Travel)=="","Travel axis changed signed distance for "+id);
                 var rig=RidgeCompany.Armoured(after.Kind,after.Faction) ? RidgeMotion.Rig.Heavy : RidgeMotion.Rig.Light;
                 RidgeMotion.Plant(ref before.ContactPlane,ref before.Flight,ref before.Transfers,delta,
                     before.Heading,after.Heading,scheduled.Frame.Delta,id,rig,0,after.Kind,after.Faction,true,Map.Scale);
@@ -258,6 +261,37 @@ namespace Crossing.Editor
                 scheduled.TailOriented==dense-prefix,"Retry failed to orient both partitions.");
             Debug.Log($"MOTION submitted={scheduled.SubmittedStrokes} lead={scheduled.LeadOriented} "+
                 $"tail={scheduled.TailOriented} scheduled={scheduled.ScheduledStrokes} Burst={scheduled.BurstStrokes}");
+
+            // Staged straight lanes share a heading pair but have different
+            // displacements. A reversal changes only the new heading first.
+            // Recompute the uncached baseline independently for every pose.
+            DuelView Lane(int tick,int offset) => Report(tick,Actor(offset),
+                Actor(1000+2*offset,id:2),Actor(2000+3*offset,id:3));
+            Compare(Lane(Tick,0));
+            void CheckLane(int tick,int offset)
+            {
+                var priorLane=new[] { direct[1],direct[2],direct[3] };
+                var report=Lane(tick,offset);
+                Compare(report);
+                Check(scheduled.TravelDirections==1 && direct.TravelDirections==1 &&
+                    fallback.TravelDirections==1,"A straight lane recomputed or retained its travel axis.");
+                foreach(var unit in report.Contacts)
+                {
+                    var before=priorLane[unit.Id-1];
+                    ref readonly var after=ref scheduled[unit.Id];
+                    var delta=after.Position-before.Position;
+                    if(after.Incline.w!=0) delta=Quaternion.Inverse(after.Incline)*delta;
+                    delta.y=0;
+                    float yaw=Mathf.LerpAngle(before.Heading,after.Heading,.5f);
+                    float travel=before.Travel+Vector3.Dot(delta,Quaternion.Euler(0,yaw,0)*Vector3.forward);
+                    Check(Difference(travel,after.Travel)=="","Lane changed signed travel for "+unit.Id);
+                }
+                Compare(report);
+                Check(scheduled.TravelDirections==0,"A held frame sampled a direction.");
+            }
+            CheckLane(Tick+1,100);
+            CheckLane(Tick+2,200);
+            CheckLane(Tick+3,-100);
 
             // A moving worker faces travel. At rest the visible firing
             // contact outranks the attack order. A lost target supplies no turn.

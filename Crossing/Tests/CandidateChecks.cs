@@ -74,6 +74,60 @@ namespace Crossing
                 }
                 catch(InvalidOperationException e) when(e.Message=="Unsealed travel cells.") { }
             }
+            // Stage a full spill in the last active row of a partial page.
+            // The first live blocker is also the last listed rank.
+            internal void CheckNeighborLease(Duel game,TravelMeter meter,int last)
+            {
+                var actor=game.units[last];
+                for(int i=0;i<NeighborSlots;i++)
+                {
+                    var peer=game.units[i];
+                    peer.X=actor.X; peer.Y=actor.Y;
+                    peer.SetPath(null);
+                    peer.Health=i==NeighborSlots-1 ? actor.Health : 0;
+                }
+                var blocker=game.units[NeighborSlots-1];
+                for(int i=0;i<2;i++)
+                {
+                    Build(game,RidgePhase.Travel,game.units.Count);
+                    if(game.ConflictRows(actor,actor.X,actor.Y,true,default,this,last)!=blocker ||
+                        game.ConflictRows(actor,actor.X,actor.Y,true,default,null)!=blocker)
+                        throw new InvalidOperationException("Missing last listed rank");
+                }
+                if(routes[last].Traffic!=ListStart+NeighborSlots-1)
+                    throw new InvalidOperationException("Missing complete neighbor spill");
+                var offsets=meter.Find<int>(pages.Span);
+                var rows=meter.Find<int>(neighbors.Span);
+                void Short(TravelMeter.Block<int> block,int count)
+                {
+                    block.Short=count-1;
+                    try
+                    {
+                        using var invalid=new TravelBlockers(game);
+                        throw new InvalidOperationException("Short neighbor storage accepted");
+                    }
+                    catch(ArgumentOutOfRangeException) { }
+                    finally { block.Short=0; }
+                    if(borrowed) throw new InvalidOperationException("Rejected neighbor borrow leaked");
+                }
+                Short(offsets,CandidateWords(marchCount));
+                Short(rows,allocatedPages*PageRanks*NeighborSlots);
+                int before=offsets.Reads+rows.Reads;
+                using var live=new TravelBlockers(game);
+                if(live.Kinds.Listed(this,last)[NeighborSlots-1]!=NeighborSlots-1)
+                    throw new InvalidOperationException("Borrow lost the last listed rank");
+                try
+                {
+                    _=live.Kinds.Listed(this,last+1);
+                    throw new InvalidOperationException("Borrow exposed spare neighbor storage");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                for(int i=0;i<2;i++)
+                    if(game.ConflictRows(actor,actor.X,actor.Y,true,default,this,last,in live)!=blocker)
+                        throw new InvalidOperationException("Listed contact changed during borrow");
+                if(offsets.Reads+rows.Reads!=before+2)
+                    throw new InvalidOperationException("Reopened leased neighbor storage");
+            }
             internal bool Unpublished(int index) => routes[index].Traffic==0;
             internal bool Alone(int index) => routesSealed && routes[index].Traffic==Empty && !EscapedNear(routes[index]);
             internal bool Proven(int index) => marchCount!=0 && routes[index].Terrain==Clearance.Clear && Alone(index);
@@ -1170,6 +1224,7 @@ namespace Crossing
                 Capture(false,true);
                 Capture(true);
                 Hit(idle,true);
+                grid.CheckNeighborLease(this,meter,last);
                 Console.WriteLine($"Travel cells finalRank={last} direct=1 early=1 local=1 rollback=1");
             }
             finally { EnterPhase(RidgePhase.Idle); }
@@ -1782,6 +1837,22 @@ namespace Crossing
             grid.Moved(this,n-1,high,prior[n-1].X,prior[n-1].Y);
             var earlier=new CandidateGrid.SweepMask(step);
             Check(ref earlier,fixedRank);
+            // One covered tangent reaches the listed blocker. At exact
+            // tangency the later crossing wins. Both reuse the same mask
+            // without a new gather or a scan of every unchanged rank.
+            void Covered(ref CandidateGrid.SweepMask mask,double endpoint,Unit expected)
+            {
+                if(ConflictRows(a,endpoint,y,true,prior,grid,ref mask,0)!=expected ||
+                    ConflictRows(a,endpoint,y,true,prior,null)!=expected)
+                    throw new InvalidOperationException($"Masked sweep lost contact {expected.Id}");
+            }
+            var old=TravelNeighborhoods;
+            Covered(ref earlier,x+step-.25,fixedRank);
+            Covered(ref earlier,x+step-1,high);
+            var now=TravelNeighborhoods;
+            if(now.MaskHits!=old.MaskHits+2 || now.Visits-old.Visits!=3 ||
+                now.Built!=old.Built || now.EscapeQueries!=old.EscapeQueries)
+                throw new InvalidOperationException("Covered tangent rescanned the full mask");
             fixedRank.Health=0;
             var later=new CandidateGrid.SweepMask(step);
             Check(ref later,high);
@@ -1791,7 +1862,7 @@ namespace Crossing
             var same=new CandidateGrid.SweepMask(step);
             Check(ref same,low);
             Check(ref same,side,true);
-            if(TravelNeighborhoods.MaskHits!=1 || TravelNeighborhoods.EscapeFiltered!=3 ||
+            if(TravelNeighborhoods.MaskHits!=3 || TravelNeighborhoods.EscapeFiltered!=3 ||
                 TravelNeighborhoods.EscapePopulated!=3 || TravelNeighborhoods.EscapePrepared!=0 ||
                 TravelNeighborhoods.EscapeQueries!=3 || TravelNeighborhoods.Escaped!=2)
                 throw new InvalidOperationException("Missing filtered escape or full tangent mask");
@@ -1962,6 +2033,20 @@ namespace Crossing
                     throw new InvalidOperationException($"Buffered first blocker diverged at rank {slot}");
             }
 
+            // An incomplete spill is never a proof, even when the same
+            // cells are already open for a second covered probe.
+            void Spill(Unit expected)
+            {
+                var mask=new CandidateGrid.SweepMask(step);
+                var old=TravelNeighborhoods;
+                if(ConflictRows(a,x,y,true,default,grid,ref mask,0)!=expected ||
+                    ConflictRows(a,x,y,true,default,grid,ref mask,0)!=expected ||
+                    ConflictRows(a,x,y,true,default,null)!=expected ||
+                    TravelNeighborhoods.MaskHits!=old.MaskHits+1 ||
+                    TravelNeighborhoods.Fallback!=old.Fallback+1)
+                    throw new InvalidOperationException("A masked sweep trusted an incomplete spill");
+            }
+
             Build(); Check(0,b); Check(remote,d);
             if(TravelNeighborhoods.Built!=2 || TravelNeighborhoods.Reused!=0 || grid.Slots!=0)
                 throw new InvalidOperationException("Cold singleton traffic allocated spill storage");
@@ -2074,6 +2159,7 @@ namespace Crossing
             if(TravelNeighborhoods.PendingQueries!=1 || TravelNeighborhoods.Fallback!=1 ||
                 TravelNeighborhoods.Overflow!=0 || grid.Slots!=0)
                 throw new InvalidOperationException("Cold multi-neighbor request skipped exact fallback");
+            Spill(units[local]);
             Build(); Check(0,units[local]);
             if(TravelNeighborhoods.Fallback!=0 || TravelNeighborhoods.Used!=1 ||
                 TravelNeighborhoods.Visits!=local || grid.Slots==0)
@@ -2098,6 +2184,7 @@ namespace Crossing
             if(TravelNeighborhoods.Overflow!=1 || TravelNeighborhoods.Fallback!=1 ||
                 TravelNeighborhoods.OverflowQueries!=1 || TravelNeighborhoods.Visits<=local)
                 throw new InvalidOperationException("The spill bound clipped a real blocker");
+            Spill(beyond);
             Build(); Check(0,beyond);
             if(TravelNeighborhoods.Built!=0 || TravelNeighborhoods.Fallback!=1)
                 throw new InvalidOperationException("An unchanged overflow repeatedly gathered a partial list");

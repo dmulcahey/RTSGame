@@ -193,20 +193,51 @@ namespace Crossing
         private bool RidgeVisible(int seat,Unit u,MapSight observers=default) =>
             u.Health>0 && (CanSeeThrough(seat,u.Seat) || Detect(seat,u,observers));
 
-        private bool Disclosed(int seat,Unit actor,MapSight eyes,int reportIndex=-1,bool confirmMiss=false)
+        private bool Disclosed(int seat,Unit actor,MapSight eyes,int reportIndex=-1,bool confirmMiss=false) =>
+            new DisclosureQuery(this,actor,eyes).Visible(seat,reportIndex,confirmMiss);
+
+        // A query belongs to one actor and its own scratch for one ordered
+        // read. Its broad rows contain all nearby observers. Never share
+        // grants, detection, concealment or a visibility decision.
+        private ref struct DisclosureQuery
         {
-            if(eyes.Grid==null || CanSeeThrough(seat,actor.Seat) || actor.Health<=0 || !InPlay(seat))
-                return RidgeVisible(seat,actor);
-            if(Phase==RidgePhase.Combat) eyes.Grid.VolleyOrigins(this);
-            bool visible=eyes.Grid.LocalSight(this,seat,actor,reportIndex,eyes.Rows) ||
-                Detect(seat,actor,eyes.Bounded(SensorBounds(actor)));
-            if(!visible && confirmMiss) visible=RidgeVisible(seat,actor);
+            private readonly Duel game;
+            private readonly Unit actor;
+            private MapSight eyes;
+            private bool bounded;
+
+            internal DisclosureQuery(Duel game,Unit actor,MapSight eyes)
+            {
+                this.game=game;
+                this.actor=actor;
+                this.eyes=eyes;
+                bounded=false;
+            }
+
+            internal bool Visible(int seat,int reportIndex=-1,bool confirmMiss=false)
+            {
+                var grid=eyes.Grid;
+                if(grid==null || game.CanSeeThrough(seat,actor.Seat) || actor.Health<=0 || !game.InPlay(seat))
+                    return game.RidgeVisible(seat,actor);
+                if(game.Phase==RidgePhase.Combat) grid.VolleyOrigins(game);
+                bool visible=grid.LocalSight(game,seat,actor,reportIndex,eyes.Rows,bounded);
+                if(!visible)
+                {
+                    if(!bounded)
+                    {
+                        eyes=eyes.Bounded(game.SensorBounds(actor));
+                        bounded=true;
+                    }
+                    visible=game.Detect(seat,actor,eyes);
+                }
+                if(!visible && confirmMiss) visible=game.RidgeVisible(seat,actor);
 #if CROSSING_SPATIAL_SHADOW
-            using var comparison=SightReference.Begin();
-            if(visible!=RidgeVisible(seat,actor))
-                throw new InvalidOperationException($"Disclosure mismatch for {actor.Id} at {Tick} during {Phase}.");
+                using var comparison=SightReference.Begin();
+                if(visible!=game.RidgeVisible(seat,actor))
+                    throw new InvalidOperationException($"Disclosure mismatch for {actor.Id} at {game.Tick} during {game.Phase}.");
 #endif
-            return visible;
+                return visible;
+            }
         }
 
         // The sensor remains at its own origin. Seeing from a wall instead
@@ -1517,12 +1548,18 @@ namespace Crossing
         // cannot reveal a redacted shooter or alter a past position.
         private Impact RidgeShot(Unit source,Unit target,int damage,bool lethal,MapSight eyes,in RidgeShotLine line)
         {
+            // Aim has finished using the serial selection. Borrow it only
+            // for this source. The target keeps ResolveVolley's separate
+            // stack rows. No writer or later hit can inherit either query.
+            var from=eyes.Grid is { } grid ? new MapSight(grid,grid.Selection()) : default;
+            var struck=new DisclosureQuery(this,target,eyes);
+            var shooter=new DisclosureQuery(this,source,from);
             int targets=0,sources=0;
             for(int seat=0;seat<SeatCount;seat++)
             {
-                if(!InPlay(seat) || !Disclosed(seat,target,eyes)) continue;
+                if(!InPlay(seat) || !struck.Visible(seat)) continue;
                 targets|=1<<seat;
-                if(Disclosed(seat,source,eyes)) sources|=1<<seat;
+                if(shooter.Visible(seat)) sources|=1<<seat;
             }
             // A nearest-face impact can encode a hidden attacker's bearing.
             bool neutral=layout.WorldScale || RidgeDesigns.Added(target.Kind);

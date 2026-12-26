@@ -107,6 +107,40 @@ class Calibration(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             return cal.main([*self.args, *args])
 
+    # The handoff from inventory to dispatch once hid a 72 s managed wait.
+    # Keep the real queue clock and overlap conventions in sync with isolation.
+    def test_timeline_accounts_for_preparation_and_overlap(self):
+        def job(resource, start, stop, wait):
+            return 'MERIDIAN_JOB ' + json.dumps(dict(resource=resource, result=0,
+                started_s=start, ended_s=stop, queue_s=wait, run_s=round(stop - start, 4))) + '\n'
+
+        first = self.base / 'prepare.log'
+        second = self.base / 'dispatch.log'
+        first.write_text('prepare\n' + job('managed', 73, 74, 72))
+        second.write_text(job('native', 75, 78, 5) + job('editor', 81, 82, 1))
+        args = ['--timeline', 'prepare=' + str(first), 'dispatch=' + str(second)]
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cal.main(args), 0)
+        result = json.loads(out.getvalue())
+        items = result['observed']
+        self.assertEqual((items['jobs'], items['queue_s'], items['run_s']), (3, 78, 5))
+        self.assertEqual((items['queue_wall_s'], items['overlap_s'], items['occupied_s']), (75, 1, 79))
+        self.assertEqual((result['span_s'], result['unobserved_s']), (81, 2))
+        with self.assertRaisesRegex(ValueError, 'Repeated'):
+            cal.main(args + ['copy=' + str(first)])
+        for bad in ('', 'MERIDIAN_JOB {}', 'MERIDIAN_JOB {', job('light', 5, 4, 0),
+                    job('', 5, 6, 0), job('light', 1, 2, 5)):
+            second.write_text(bad)
+            with self.assertRaises(ValueError):
+                cal.main(args)
+        second.write_text('MERIDIAN_JOB ' + json.dumps(dict(resource='managed', result=1,
+                            started_s=None, ended_s=None, queue_s=7, run_s=0)))
+        failed = cal.timeline(['blocked=' + str(second)])
+        self.assertEqual((failed['observed']['unplaced'], failed['observed']['queue_s'], failed['failed']),
+                         (1, 7, 1))
+        self.assertIsNone(failed['span_s'])
+        queue.install_profile.assert_not_called()
+
     def test_launch_fake_cli_and_no_implicit_install(self):
         self.assertEqual(self.cli('--out', str(self.out), '--resource', 'light', '--levels', '1,2',
                                   '--jobs', '2', '--repeats', '1', '--timeout', '123'), 0)

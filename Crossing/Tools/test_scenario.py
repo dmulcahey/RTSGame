@@ -66,7 +66,9 @@ class Batches(unittest.TestCase):
     def test_staged_verification_pins_adjacent_references_without_changing_plain_replay(self):
         copies = {}
         frozen = self.root / "inputs"
-        for name, flags in (("ai", ["--fresh-ai", "1"]), ("workers", ["--movement-roster", "100"])):
+        checks = (("ai", ["--fresh-ai", "1"]), ("workers", ["--movement-roster", "100"]),
+                  ("renew", ["--renewal-roster", "256"]), ("fresh", ["--renewal-roster", "256", "--fresh-ai", "1"]))
+        for name, flags in checks:
             source = self.root / name / "eight.rcm"
             source.parent.mkdir()
             source.write_bytes(name.encode())
@@ -86,7 +88,7 @@ class Batches(unittest.TestCase):
             self.assertNotEqual(row["inputs"], scenario.case_inputs(row["args"]))
             self.assertEqual(plain["inputs"], scenario.case_inputs(plain["args"]))
             self.assertEqual(Path(str(archive)+".json").read_bytes(), name.encode())
-        self.assertEqual(len(copies), 4)
+        self.assertEqual(len(copies), 2 * len(checks))
 
     def test_plan_cannot_replace_the_requested_command(self):
         plan = self.root / "plan.json"

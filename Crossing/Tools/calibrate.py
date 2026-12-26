@@ -10,6 +10,9 @@ Time a complete runner without changing any limits with
 Supported runners: scenario, check, watch and atlas. Use absolute paths.
 Compare the runner's own evidence separately. An exit code cannot prove parity.
 
+Summarize retained same-boot logs without running any jobs or changing limits with
+  --timeline preflight=preflight.log dispatch=checks.log host=host.log
+
 The trusted adapter provides command(resource, index, output) returning an
 independent project Path, absolute executable argv and environment overrides.
 Prepare immutable inputs per job. index cycles through the peak number of
@@ -487,13 +490,64 @@ def exercise(out, exercise, wait=0, timeout=3600):
     return code
 
 
+def timeline(logs):
+    """Account for one same-boot run. A queue overlapping execution is not extra wall time."""
+    from checks import lease_totals
+
+    stages, seen, stamps, jobs = {}, set(), set(), []
+    for entry in logs:
+        name, sep, filename = entry.partition('=')
+        require(sep and name and filename and name not in stages, 'Use a unique STAGE=LOG for each input')
+        rows = []
+        digest = hashlib.sha256()
+        with Path(filename).open('rb') as stream:
+            for line in stream:
+                digest.update(line)
+                if not line.startswith(b'MERIDIAN_JOB '):
+                    continue
+                job = json.loads(line[len(b'MERIDIAN_JOB '):])
+                require(isinstance(job, dict) and type(job.get('result')) is int and
+                        isinstance(job.get('resource'), str) and job['resource'] and
+                        'started_s' in job and 'ended_s' in job and
+                        all(finite(job.get(k)) and job[k] >= 0 for k in ('queue_s', 'run_s')),
+                        f'Incomplete scheduler record in {name}')
+                a, b = job['started_s'], job['ended_s']
+                if a is None and b is None:
+                    require(job['result'] != 0 and job['run_s'] == 0, f'Missing job interval in {name}')
+                else:
+                    require(finite(a) and finite(b) and b >= a >= job['queue_s'] and
+                            round(b - a, 4) == job['run_s'], f'Invalid job interval in {name}')
+                    key = job['resource'], a, b
+                    require(key not in stamps, f'Repeated scheduler interval in {name}')
+                    stamps.add(key)
+                rows.append(job)
+        require(rows, f'No scheduler records in {name}')
+        sha = digest.hexdigest()
+        require(sha not in seen, f'Repeated log in {name}')
+        seen.add(sha)
+        stages[name] = dict(lease_totals(rows), sha256=sha)
+        jobs.extend(rows)
+
+    totals = lease_totals(jobs)
+    placed = [job for job in jobs if job['started_s'] is not None]
+    span = gap = None
+    if placed:
+        span = max(job['ended_s'] for job in placed) - min(job['started_s'] - job['queue_s'] for job in placed)
+        span = round(span, 4)
+        gap = round(max(0, span - totals['occupied_s']), 4)
+    return dict(stages=stages, observed=totals, span_s=span, unobserved_s=gap,
+                failed=sum(job['result'] != 0 for job in jobs),
+                scope='Supplied same-boot reservations only. Gaps can include other work. Check outcomes separately.')
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                      argument_default=argparse.SUPPRESS)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--adapter', type=Path)
     source.add_argument('--exercise', nargs=argparse.REMAINDER, metavar='RUNNER')
-    mode = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--timeline', nargs='+', metavar='STAGE=LOG')
+    mode = parser.add_mutually_exclusive_group()
     for verb in ('out', 'review', 'promote'):
         mode.add_argument('--' + verb, type=Path, metavar='DIR')
     parser.add_argument('--resource', choices=sorted(isolation.MAXIMUM))
@@ -503,6 +557,13 @@ def main(argv):
     for name in ('wait', 'timeout'):
         parser.add_argument('--' + name, type=float)
     options = vars(parser.parse_args(argv))
+    if 'timeline' in options:
+        if len(options) != 1:
+            parser.error('Use --timeline alone with scheduler logs')
+        print(json.dumps(timeline(options['timeline']), allow_nan=False))
+        return 0
+    if not {'out', 'review', 'promote'}.intersection(options):
+        parser.error('Specify --out, --review or --promote')
     if 'exercise' in options:
         if 'out' not in options or set(options) - {'exercise', 'out', 'wait', 'timeout'}:
             parser.error('Use --out, optional --wait and --timeout, then --exercise RUNNER ...')

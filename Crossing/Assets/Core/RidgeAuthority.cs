@@ -1470,6 +1470,55 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal long KeptOrigins;
 #endif
+            // A projection belongs to one ordered scan of this grid. Keep
+            // only the nominal half-open cell, even on a clamped edge. An
+            // outlying coordinate must still use the grid's own projection.
+            internal struct CellProjection
+            {
+                private long left,right,top,bottom;
+                private int column,row;
+#if CROSSING_CHECKS
+                internal long Reused;
+#endif
+                internal int Column(CandidateGrid grid,int x)
+                {
+                    if(x>=left && x<right)
+                    {
+#if CROSSING_CHECKS
+                        Reused++;
+#endif
+                        return column;
+                    }
+                    int c=grid.Column(x);
+                    left=grid.left+(long)c*grid.Pitch;
+                    right=left+grid.Pitch;
+                    return column=c;
+                }
+
+                internal int Row(CandidateGrid grid,int y)
+                {
+                    if(y>=top && y<bottom)
+                    {
+#if CROSSING_CHECKS
+                        Reused++;
+#endif
+                        return row;
+                    }
+                    int r=grid.Row(y);
+                    top=grid.top+(long)r*grid.Pitch;
+                    bottom=top+grid.Pitch;
+                    return row=r;
+                }
+            }
+
+            private struct RegionProjection
+            {
+                internal CellProjection First,Last;
+            }
+#if CROSSING_CHECKS
+            internal long ReusedCentres,ReusedEdges;
+#endif
+
             // Only cell links can grow during dirty repair. Borrow the two
             // live centre columns once, after the first actual change.
             internal readonly ref struct EyePositions
@@ -1488,13 +1537,14 @@ namespace Crossing
                 }
             }
 
-            internal bool ChangeEye(Duel game,int index,Unit u,in EyeState before,in EyeState eye,in EyePositions positions)
+            internal bool ChangeEye(Duel game,int index,Unit u,in EyeState before,in EyeState eye,
+                in EyePositions positions,ref CellProjection centre)
             {
                 // Both the grid and the ordered eye hold the last committed
                 // centre. An unchanged axis keeps its previous cell.
-                int priorX=Column(before.X),priorY=Row(before.Y);
-                int x=before.X==eye.X ? priorX : Column(eye.X);
-                int y=before.Y==eye.Y ? priorY : Row(eye.Y);
+                int priorX=centre.Column(this,before.X),priorY=centre.Row(this,before.Y);
+                int x=before.X==eye.X ? priorX : centre.Column(this,eye.X);
+                int y=before.Y==eye.Y ? priorY : centre.Row(this,eye.Y);
                 int old=priorY*width+priorX,cell=y*width+x;
                 if(old!=cell)
                 {
@@ -1549,10 +1599,12 @@ namespace Crossing
                 return rows;
             }
 
-            private void Affected(Span<uint> rows,Span<Footprint> cells,in SightEnd eye,int reach) =>
-                Affected(rows,cells,eye.X-reach,eye.Y-reach,eye.X+reach,eye.Y+reach);
+            private void Affected(Span<uint> rows,Span<Footprint> cells,ref RegionProjection probe,
+                in SightEnd eye,int reach) =>
+                Affected(rows,cells,ref probe,eye.X-reach,eye.Y-reach,eye.X+reach,eye.Y+reach);
 
-            private void Affected(Span<uint> rows,Span<Footprint> cells,in SightEnd a,in SightEnd b,int reach)
+            private void Affected(Span<uint> rows,Span<Footprint> cells,ref RegionProjection probe,
+                in SightEnd a,in SightEnd b,int reach)
             {
                 // Equal ranges on the same axis have a rectangular union
                 // exactly when their projections overlap. Never bridge a gap
@@ -1562,18 +1614,19 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     JoinedFootprints++;
 #endif
-                    Affected(rows,cells,Math.Min(a.X,b.X)-reach,Math.Min(a.Y,b.Y)-reach,
+                    Affected(rows,cells,ref probe,Math.Min(a.X,b.X)-reach,Math.Min(a.Y,b.Y)-reach,
                         Math.Max(a.X,b.X)+reach,Math.Max(a.Y,b.Y)+reach);
                     return;
                 }
-                Affected(rows,cells,a,reach);
-                Affected(rows,cells,b,reach);
+                Affected(rows,cells,ref probe,a,reach);
+                Affected(rows,cells,ref probe,b,reach);
             }
 
-            private void Affected(Span<uint> rows,Span<Footprint> cells,int left,int top,int right,int bottom)
+            private void Affected(Span<uint> rows,Span<Footprint> cells,ref RegionProjection probe,
+                int left,int top,int right,int bottom)
             {
-                int first=Row(top),last=Row(bottom);
-                int a=Column(left),b=Column(right);
+                int first=probe.First.Row(this,top),last=probe.Last.Row(this,bottom);
+                int a=probe.First.Column(this,left),b=probe.Last.Column(this,right);
                 ref var origin=ref cells[first*width+a];
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 FootprintArea+=(long)(last-first+1)*(b-a+1);
@@ -1624,7 +1677,8 @@ namespace Crossing
                     knowledgeVisit=0;
                 }
                 knowledgeVisit++;
-                if(walls.Any) Affected(rows,cells,walls.L,walls.T,walls.R,walls.B);
+                RegionProjection probe=default;
+                if(walls.Any) Affected(rows,cells,ref probe,walls.L,walls.T,walls.R,walls.B);
                 var profiles=new SightProfiles(game.Config);
                 bool fog=game.Config.Fog;
                 foreach(ref readonly var change in changes)
@@ -1649,20 +1703,23 @@ namespace Crossing
                     if(through)
                     {
                         if(a.SensorKey>=0 && a.SensorKey==b.SensorKey)
-                            Affected(rows,cells,a,b,profiles.At(a.SensorKey).Range.Limit+rim);
+                            Affected(rows,cells,ref probe,a,b,profiles.At(a.SensorKey).Range.Limit+rim);
                         else
                         {
-                            if(a.SensorKey>=0) Affected(rows,cells,a,profiles.At(a.SensorKey).Range.Limit+rim);
-                            if(b.SensorKey>=0) Affected(rows,cells,b,profiles.At(b.SensorKey).Range.Limit+rim);
+                            if(a.SensorKey>=0) Affected(rows,cells,ref probe,a,profiles.At(a.SensorKey).Range.Limit+rim);
+                            if(b.SensorKey>=0) Affected(rows,cells,ref probe,b,profiles.At(b.SensorKey).Range.Limit+rim);
                         }
                     }
                     // A jammer can hide a scout through a second observer.
                     // Bound both legs, then apply the real line and scan.
                     if(!change.WasEmitting && !change.Emitting) continue;
                     int reach=game.Config.JamRadius+Math.Max(game.Config.ScanRadius,game.Config.CloseDetect);
-                    if(change.WasEmitting) Affected(rows,cells,a,reach);
-                    if(change.Emitting) Affected(rows,cells,b,reach);
+                    if(change.WasEmitting) Affected(rows,cells,ref probe,a,reach);
+                    if(change.Emitting) Affected(rows,cells,ref probe,b,reach);
                 }
+#if CROSSING_CHECKS
+                ReusedEdges+=probe.First.Reused+probe.Last.Reused;
+#endif
                 return rows;
             }
         }
@@ -1963,6 +2020,7 @@ namespace Crossing
                 if(!words.MoveNext()) return default;
                 Span<SightChange> changes=default;
                 CandidateGrid.EyePositions positions=default;
+                CandidateGrid.CellProjection centre=default;
                 int written=0;
                 // These columns and dirty bits use physical rows. Borrow them
                 // for this synchronous pass only. One rank lookup locates the
@@ -2000,11 +2058,14 @@ namespace Crossing
                             positions=new CandidateGrid.EyePositions(Grid);
                         }
                         changes[written++]=Record(i,before,after);
-                        if(Grid.ChangeEye(game,i,actor,before,after,positions)) BucketInsertions++;
+                        if(Grid.ChangeEye(game,i,actor,before,after,positions,ref centre)) BucketInsertions++;
                         before=after;
                         OriginRefreshes++;
                     }
                 } while(words.MoveNext());
+#if CROSSING_CHECKS
+                Grid.ReusedCentres+=centre.Reused;
+#endif
                 return changes.Slice(0,written);
             }
 

@@ -951,17 +951,42 @@ namespace Crossing
             return table;
         }
 
+        // Only the straight, fully checked leg can be installed as one
+        // inline point. A failed route has neither a point nor a turn stack.
+        internal readonly struct Leg
+        {
+            internal readonly (int X,int Y)? Direct;
+            internal readonly Stack<(int X,int Y)>? Path;
+            internal Leg(int x,int y) { Direct=(x,y); Path=null; }
+            internal Leg(Stack<(int X,int Y)>? path) { Direct=null; Path=path; }
+
+            internal Stack<(int X,int Y)>? AsStack()
+            {
+                if(Direct is not { } point) return Path;
+                var result=new Stack<(int,int)>(1);
+                result.Push(point);
+                return result;
+            }
+        }
+
         internal static Stack<(int X, int Y)>? Route(double x, double y, int tx, int ty,
             List<(int L, int T, int R, int B)>? parked, RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry, RidgeCoast? sea = null,
             int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null,Duel? game=null,
-            Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null,RidgeMap.ClearanceLayer? land=null)
+            Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null,RidgeMap.ClearanceLayer? land=null) =>
+            Resolve(x,y,tx,ty,parked,survey,geometry,sea,halfX,halfY,piers,index,game,batch,prime,land).AsStack();
+
+        internal static Leg Resolve(double x,double y,int tx,int ty,
+            List<(int L,int T,int R,int B)>? parked,RidgeMap? survey,
+            (int L,int T,int R,int B)[] geometry,RidgeCoast? sea,
+            int halfX,int halfY,RidgeSite[]? piers,WallIndex? index,Duel? game,
+            Duel.RouteBatch.Lane? batch,CornerRows? prime,RidgeMap.ClearanceLayer? land)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
             bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
                 oriented!=null ? !oriented.Contains(px,py) : survey!.Blocked(px,py);
-            if (Forbidden(tx,ty)) return null;
+            if (Forbidden(tx,ty)) return default;
             var portals=oriented?.LandPortals(geometry,halfX,halfY,land);
             var walls = geometry;
             if (parked != null && parked.Count > 0)
@@ -971,11 +996,14 @@ namespace Crossing
                 parked.CopyTo(combined, walls.Length);
                 walls = combined;
             }
-            // A batch copies every completed path into its private output
-            // range before the next search. Detached callers own their result.
-            var route = batch?.Working ?? new Stack<(int, int)>();
-            route.Clear();
-            route.Push((tx, ty));
+            // The batch already owns a working stack. Defer any new
+            // stack until the exact resolver needs intermediate turns.
+            var route=batch?.Working;
+            if(route!=null)
+            {
+                route.Clear();
+                route.Push((tx,ty));
+            }
             bool Free(double ax,double ay,double bx,double by)
             {
                 if (!Clear(walls,ax,ay,bx,by,survey:oriented,halfX:halfX,halfY:halfY,index:index)) return false;
@@ -990,10 +1018,10 @@ namespace Crossing
                 bool separated=portals!=null && portals.Disconnected(oriented!,x,y,tx,ty);
                 if(separated)
                 {
-                    if(batch==null) return null;
+                    if(batch==null) return default;
                     batch.Separated();
                 }
-                else if(Free(x,y,tx,ty)) return route;
+                else if(Free(x,y,tx,ty)) return route==null ? new Leg(tx,ty) : new Leg(route);
                 // Even a disconnected group owes the installer a goal test.
                 // It distinguishes an invalid point from a valid but sealed
                 // destination and keeps the last open layer's answer warm.
@@ -1003,10 +1031,15 @@ namespace Crossing
                     batch?.Clearance(true,prior.HasValue);
                     bool clear=prior ?? Free(tx,ty,tx,ty);
                     if(batch!=null) batch.GoalClear=clear;
-                    if(!clear || separated) return null;
+                    if(!clear || separated) return default;
                 }
             }
 
+            if(route==null)
+            {
+                route=new Stack<(int,int)>();
+                route.Push((tx,ty));
+            }
             // Only static tests between known map corners are cacheable.
             // Dynamic boxes follow the static walls, with the same indexes
             // and clipping rules as the ordinary combined scan.
@@ -1020,7 +1053,7 @@ namespace Crossing
             if(frozen==null && shared!=null && shared.Copy(x,y,route))
             {
                 RouteCopied();
-                return route.Count==0 ? null : route;
+                return route.Count==0 ? default : new Leg(route);
             }
             bool traffic=false;
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
@@ -1131,7 +1164,7 @@ namespace Crossing
                     points=target;
                 }
             }
-            if(prime!=null) return null;
+            if(prime!=null) return default;
             extent=Math.Max(extent,Math.Max(Math.Abs(x),Math.Abs(y)));
             extent=Math.Max(extent,Math.Max(Math.Abs((double)tx),Math.Abs((double)ty)));
             bool estimate=4*extent*points.Length<=PrecisionLimit;
@@ -1446,7 +1479,7 @@ namespace Crossing
                     }
                     for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push((nodes[i].X,nodes[i].Y));
                     if(frozen==null) shared?.Remember(startX,startY,route);
-                    return route;
+                    return new Leg(route);
                 }
                 // A failed narrowed search never owns a denial. Restore
                 // the complete ordered graph before returning no path.
@@ -1455,7 +1488,7 @@ namespace Crossing
                 bound=double.PositiveInfinity;
             }
             if(frozen==null) shared?.Remember(startX,startY,null);
-            return null;
+            return default;
         }
     }
 }

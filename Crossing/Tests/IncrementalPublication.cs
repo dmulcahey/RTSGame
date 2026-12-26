@@ -103,6 +103,22 @@ namespace Crossing
             for(int i=0;i<credits;i++) CrewCredit(actor);
         }
 
+        // Staged visibility control. Make the weapon sight-limited so
+        // changing the fitting must change the owner's reported reach.
+        internal void StageScoutReach(int id,bool fit)
+        {
+            using var edit=new Scenario.Edit(this);
+            var scout=Find(id)!;
+            if(fit) CompleteStudy(scout.Seat,RidgeAdvance.Optics);
+            else
+            {
+                // A fitting can only follow a completed doctrine.
+                CompleteStudy(scout.Seat,1);
+                scout.Range=RidgeAdvance.Observe(Config,Tick,sides[scout.Seat],scout.Kind,
+                    RidgeAdvance.Optics,false).Radius;
+            }
+        }
+
         internal void StageLink(int lab,bool complete)
         {
             using var edit=new Scenario.Edit(this);
@@ -441,6 +457,8 @@ namespace Crossing
             OrderedPageWrites();
             PublicationLeases();
             RecordedPoseChanges();
+            RecordedScoutPublication();
+            ScoutDependencies();
             FullPageReaders();
             RecordedOwnerDetails();
             RecordedInspections();
@@ -688,6 +706,117 @@ namespace Crossing
             source.Retire();
             Require(valid.ChangesFrom(basis).Affected==0 && valid[0]==basis[0] && valid[1]==basis[1],
                 "Valid tail mask or retained basis changed after rejection");
+        }
+
+        // Keep a paid march live across Full and private requests. The
+        // independent report and replay oracles include the same-tick stop.
+        private static void RecordedScoutPublication()
+        {
+            const int owner=0,ally=1;
+            var game=MatchFixtures.Create(RidgeCapacity.Participants,teamSize:2,sight:true);
+            using var record=Scenario.Record(game,watch:true);
+            CommitRoster(game);
+            int home=Own(game,owner,Hull.Base).Id;
+            Order(game,owner,Maneuver.Train,home,(int)Hull.Scout);
+            Advance(game,game.Config.Duration(Hull.Scout));
+            int scout=Own(game,owner,Hull.Scout).Id;
+            var target=game.View(owner).Layout.Approach(0,owner);
+            Scenario.Order(game,owner,new Directive(Maneuver.March,scout,target.X,target.Y,flags:OrderFlags.Direct));
+            var publish=game.LivePublisher();
+            var first=publish(RidgeWatch.All);
+            var start=first.View(RidgeWatch.All).ReportedContact(scout)!;
+            Require(first.Workload.WorldDense && first.Workload.ScoutColumns==0 && start.State==Work.Move,
+                "Missing cold scout march");
+            long columns=0;
+            var held=new (Duel.WorldGeneration World,byte[] Packet)[game.SeatCount];
+            for(int seat=0;seat<held.Length;seat++)
+            {
+                game.Step();
+                var world=publish(seat==ally ? ally : RidgeWatch.All);
+                var live=world.View(RidgeWatch.All);
+                var direct=game.WatchReport(RidgeWatch.All);
+                SameFullRows(live,direct);
+                Require(RidgeWatchWorkload.ObservationHash(live)==RidgeWatchWorkload.ObservationHash(direct),
+                    "March changed the published tick, pose or events");
+                columns+=world.Workload.ScoutColumns;
+                held[seat]=(world,SeatPacket(game.WatchReport(seat)));
+            }
+            var last=held[^1].World.View(RidgeWatch.All).ReportedContact(scout)!;
+            int before=record.InputCount;
+            var moving=SeatPacket(game.WatchReport(owner));
+            Order(game,owner,Maneuver.Stop,scout);
+            var halt=publish(owner);
+            var stopped=SeatPacket(game.WatchReport(owner));
+            Require(columns>0 && (start.X!=last.X || start.Y!=last.Y) && last.State==Work.Move &&
+                halt.Workload.ScoutColumns==0 && halt.View(owner).ReportedContact(scout)!.State==Work.Idle &&
+                stopped.SequenceEqual(SeatPacket(halt.View(owner))) && !moving.SequenceEqual(stopped),
+                "Scout movement was rebuilt or a stop retained the moving owner");
+            Parallel.For(0,held.Length,i=>
+            {
+                var view=held[i].World.View(i);
+                Require(PrivateRows(view) && SeatPacket(view).SequenceEqual(held[i].Packet),
+                    "A held scout observation inherited another cut or audience");
+            });
+            var bytes=record.Capture().Encode();
+            var replay=RecordedMatch.Decode(bytes,game.Scale,game.Config);
+            replay.Verify();
+            Require(!replay.Staged && replay.FinalFingerprint==ScenarioFiles.Hash(game.SaveState()),
+                "Paid scout march failed to replay");
+            var watch=new RidgeWatch(replay);
+            foreach(int cursor in new[]{before,record.InputCount,before})
+            {
+                watch.Seek(game.Tick,cursor);
+                Require(SeatPacket(watch.Observe(owner)).SequenceEqual(cursor==before ? moving : stopped) &&
+                    watch.Observe(ally).ReportedContact(scout) is {HasOwnerFacts:false},
+                    "Rewind lost the march, lost the stop or disclosed private scout facts");
+            }
+            Console.WriteLine($"scout march columns={columns} held={held.Length} recording={ScenarioFiles.Hash(bytes)}");
+        }
+
+        // Deliberately isolate private inputs that can invalidate a
+        // presentation-only write or a quiet row without a new tick.
+        private static void ScoutDependencies()
+        {
+            const int owner=1,rival=0;
+            var game=MatchFixtures.Create(RidgeCapacity.PairedSeats);
+            Scenario.Audience(game);
+            CommitRoster(game);
+            int id=game.StageObservedTransfer(owner);
+            int jammer=game.StageObservedTransfer(rival);
+            game.StageScoutReach(id,false);
+            var target=game.View(owner).Layout.Approach(0,rival);
+            Order(game,owner,Maneuver.March,id,target.X,target.Y);
+            var publish=game.LivePublisher();
+            Contact Check(Duel.WorldGeneration world)
+            {
+                SameFullRows(world.View(RidgeWatch.All),game.WatchReport(RidgeWatch.All));
+                for(int i=0;i<game.SeatCount;i++)
+                    Require(PrivateRows(world.View(i)) &&
+                        SeatPacket(world.View(i)).SequenceEqual(SeatPacket(game.WatchReport(i))),
+                        "Scout dependency changed private knowledge or disclosure");
+                return world.View(owner).ReportedContact(id)!;
+            }
+            var first=Check(publish(owner));
+            Order(game,rival,Maneuver.Signal,jammer,1);
+            game.StagePublicationFacing(id);
+            var posed=publish(RidgeWatch.All);
+            var moving=Check(posed);
+            Require(posed.Workload.ScoutColumns==1 && moving.State==Work.Move && moving.SharesPrivate(first) &&
+                !moving.Concealed && moving.JammerId==0,"Moving scout inherited stationary knowledge");
+            game.StageScoutReach(id,true);
+            game.StagePublicationFacing(id);
+            var refitted=publish(owner);
+            var fitted=Check(refitted);
+            Require(refitted.Workload.ScoutColumns==0 && fitted.Reach>moving.Reach,
+                "A pose write concealed a changed fitting");
+            Order(game,owner,Maneuver.Stop,id);
+            var halted=Check(publish(owner));
+            Order(game,rival,Maneuver.Signal,jammer,0);
+            var quiet=Check(publish(owner));
+            Require(halted.JammerId==jammer && quiet.JammerId==0 && halted.State==Work.Idle &&
+                posed.View(owner).ReportedContact(id)==moving && moving.JammerId==0 && moving.Reach==first.Reach,
+                "A retained or quiet scout missed a change to private interference");
+            Console.WriteLine($"scout staged moving={moving.Reach} fitted={fitted.Reach} stopped={halted.JammerId} cleared={quiet.JammerId}");
         }
 
         // Drive ordinary march commands through the Watch publication path.

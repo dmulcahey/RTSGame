@@ -441,6 +441,29 @@ namespace Crossing
             if(u.Detail.Deployed) u.ScanChanged();
             if (u.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout) u.Detail=default;
             LeaveEngineering(u);
+            // A completed march commonly hands an already idle worker to
+            // its next leg. Check the live values here, after route observers
+            // and specialist releases. An idle state alone says nothing
+            // about outstanding claims, refunds or the external works owner.
+            if(
+#if CROSSING_CHECKS
+                !dueWork.Scan &&
+#endif
+                u.Kind==Hull.Worker && u.State==Work.Idle &&
+                !u.RouteHeld && !u.Returning && !u.Capturing && !u.AimWorks && !u.Emitting &&
+                !u.DropOnly && u.PlannedKind==default && u.SiteTerms==null && u.RepairTerms==null &&
+                u.Escrow==0 && u.RareEscrow==0 && u.PlannedHeading==0 && u.PlannedX==0 &&
+                u.PlannedY==0 && u.DeliveryX==0 && u.DeliveryY==0 && u.WreckId==0 &&
+                u.ResupplyId==0 && u.ConstructionTicks==0 && u.Pad==-1 && u.Foundation==-1 &&
+                u.AimSite==-1 && u.RepairId==-1 && u.NodeId==-1 && u.Slot==-1 &&
+                u.Receiver==-1 && u.AttackId==-1 && u.WorkTicks==0 && u.GatherLoad==0 && u.ServiceAt==0)
+            {
+#if CROSSING_CHECKS
+                ++cleanWorkerReleases;
+#endif
+                LeaveWorks(u);
+                return;
+            }
             u.SiteTerms=null;
             u.PlannedHeading=u.PlannedX=u.PlannedY=u.DeliveryX=u.DeliveryY=0;
             u.PlannedKind=default;
@@ -1420,7 +1443,7 @@ namespace Crossing
                 internal long WorldVisits,KnowledgeVisits,DisclosureVisits,SelectionVisits,VisibilityTests,AssemblyChecks;
                 internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
 #if CROSSING_CHECKS
-                internal long WordRows,MappedRows,SurveyedWords,InvertedRows,ColumnRows;
+                internal long WordRows,MappedRows,SurveyedWords,InvertedRows,ColumnRows,ScoutColumns;
                 internal long ActorWrites,AttachmentWrites,KnownRows,ReusedBodies,ShiftedOwners;
 #endif
                 // OwnerRows counts captures. OwnerReuses bypasses capture
@@ -2283,6 +2306,10 @@ namespace Crossing
                     System.Threading.Volatile.Read(ref previous!.lenses[0]) is Perspective priorFull &&
                     System.Threading.Volatile.Read(ref priorFull.Opened)?.Selection.FromFullPages==true;
                 ulong[]? moves=null;
+                // The prior Watch cut pinned every seat's fitting. A
+                // network cut has no such directory and takes the usual
+                // dependency checks even when the seat stayed subscribed.
+                var fitted=patch && primary.HasValue ? previous!.facts?.Fit : null;
                 var priorReview=patch ? previous!.review : null;
                 review=priorReview??new Review[pages.Length];
                 List<Unit>? builders=null;
@@ -2341,7 +2368,7 @@ namespace Crossing
                     // Existing aggregates and external dependencies still
                     // run their normal ordered construction and checks.
                     ulong simple=delta.Written&owners&priorMask.Owners&
-                        ~(priorMask.Aggregate|priorMask.Nested|priorMask.Dependent);
+                        ~(priorMask.Aggregate|priorMask.Nested|(fitted==null ? priorMask.Dependent : 0UL));
                     ulong moved=0;
                     var mask=new Review { Visible=visible, Owners=owners,
                         Dependent=priorMask.Dependent&visible&~normalize };
@@ -2362,15 +2389,26 @@ namespace Crossing
                         Actor actor;
                         bool presentationOnly;
                         int row=(simple&bit)!=0 ? inputs.Row(index) : -1;
+                        // A non-idle scout cannot hide or hear a jammer,
+                        // even when its route just ended. State, deployment
+                        // and range require an owner write. The same fit,
+                        // rules and light preserve its sight-limited reach.
                         if(row>=0 && (ownerWrites[row>>5]&(1u<<(row&31)))==0 &&
-                            prior.Source.Kind!=Hull.Procession)
+                            prior.Source.Kind!=Hull.Procession &&
+                            ((priorMask.Dependent&bit)==0 ||
+                                prior.Source.Kind==Hull.Scout && !Stationary(prior.Source.State,onRoute:false) &&
+                                fitted![prior.Source.Seat]==game.study[prior.Source.Seat].Fit))
                         {
                             if(!full && (seats&(1<<prior.Source.Seat))==0)
                                 throw new InvalidOperationException("Invalid private owner mask.");
+                            // The exception is local to this projection. A
+                            // later stop or fitting change must be reviewed.
+                            mask.Dependent|=priorMask.Dependent&bit;
                             presentationOnly=true;
                             work.Normalizations++;
 #if CROSSING_CHECKS
                             work.ColumnRows++;
+                            if((priorMask.Dependent&bit)!=0) work.ScoutColumns++;
 #endif
                             actor=new Actor(prior,inputs.Project(row,prior.Source,cut),ref work);
                         }
