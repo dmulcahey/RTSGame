@@ -1,5 +1,4 @@
 #nullable enable
-using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -83,7 +82,7 @@ namespace Crossing
                 if (!CanAppend(u, order)) return false;
                 if (!FinishedIntent(u) || u.Orders?.Count > 0)
                 {
-                    (u.Orders ??= new Queue<Directive>()).Enqueue(order);
+                    (u.Orders ??= new Unit.PendingOrders(u)).Enqueue(order);
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                     if(watchActivity!=null) decision.WatchTarget=u.Key;
 #endif
@@ -132,10 +131,20 @@ namespace Crossing
             u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
         }
 
+        private bool NextIntent(ref ActorRoster.Enumerator cursor)
+        {
+#if CROSSING_CHECKS
+            if(dueWork.Scan) return cursor.MoveNext();
+#endif
+            return cursor.MoveNextIntent();
+        }
+
         private void AdvanceIntents()
         {
-            foreach (var u in units)
+            var cursor=units.GetEnumerator();
+            while(NextIntent(ref cursor))
             {
+                var u=cursor.Current;
                 var pending = u.Orders;
                 if (u.RouteHeld && u.State == Work.Blocked && RidgeStats.Mobile(u.Kind))
                 {

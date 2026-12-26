@@ -288,6 +288,17 @@ namespace Crossing
                     Array.Clear(seen);
                     Fill(n-1,false);
                     Read();
+
+                    // Only the first request clears an active bit. Test a
+                    // duplicate and a stale branch at both header depths.
+                    var before=TrafficWork;
+                    Clip(rows.Span,n-1);
+                    Clip(rows.Span,n-1);
+                    Fill(n-1,false);
+                    Targets(rows.Span,0,0,0);
+                    Clip(rows.Span,n-1);
+                    if(TrafficWork.Clipped-before.Clipped!=1 || TrafficWork.ClipRequests-before.ClipRequests!=3)
+                        throw new InvalidOperationException($"Clipped an inactive candidate of {n}");
                 }
             }
 
@@ -993,6 +1004,8 @@ namespace Crossing
             physicalSpans=priorMap;
             CheckTravelRounding();
             CheckLaneBounds(x,y,step);
+            CheckFrozenClips(step);
+            CheckEscapedRanks(step);
             CheckSweepMasks(y,step);
             CheckHeldTravel(x,y,step);
             CheckBufferedTravel(x,y,step);
@@ -1333,6 +1346,119 @@ namespace Crossing
             Probe(0,0,lo,RidgeMap.LowestY,hi,RidgeLayout.MaxY,false,skip:true);
         }
 
+        // A frozen list spans the whole route, beyond the current step's
+        // cell query. Seed a stale leaf for the far rank. Only the nearby
+        // escape is an active candidate bit when both misses are clipped.
+        private void CheckFrozenClips(int step)
+        {
+            units.Clear();
+            quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            const Hull kind=Hull.Worker;
+            const int word=8*sizeof(uint);
+            int gap=Scale.Gap(kind,kind);
+            int edge=RidgeLayout.OriginX-layout.Margin+grid.Pitch;
+            int x=edge-gap-step,y=layout.Top+grid.Pitch/2;
+            var mover=RidgeAdd(0,kind,(x,y));
+            var near=RidgeAdd(1,kind,(x,y+2*gap));
+            while(units.Count<CandidateGrid.MinRoster+1) RidgeAdd(1,kind,(x+3*grid.Pitch,y));
+            var far=units[word];
+            far.X=edge+gap+step;
+            mover.SetPath(new()); mover.Path!.Push((far.MapX,y));
+            int n=units.Count;
+            grid.Build(this,RidgePhase.Travel,n);
+            var prior=units.Select(v=>(v.X,v.Y)).ToArray();
+            if(ConflictRows(mover,x+step,y,true,prior,grid,0)!=null || TravelNeighborhoods.Visits!=1)
+                throw new InvalidOperationException("Expected one distant frozen rank");
+            grid.Build(this,RidgePhase.Travel,n);
+            ++near.Y;
+            grid.Moved(this,1,near,prior[1].X,prior[1].Y);
+            var rows=grid.Selection();
+            grid.Obstructions(rows,this,far,far.X,far.Y,false);
+            int header=CandidateHeader(CandidateWords(n),out _);
+            if((rows[header+1]&1u)==0) throw new InvalidOperationException("Missing stale leaf control");
+            var mask=new CandidateGrid.SweepMask(step);
+            if(ConflictRows(mover,x+step,y,true,prior,grid,ref mask,0)!=null ||
+                ConflictRows(mover,x+step,y,true,prior,null)!=null ||
+                TravelNeighborhoods.EscapeFiltered!=1 || TravelNeighborhoods.Visits!=2 ||
+                TravelNeighborhoods.ClipRequests!=2 || TravelNeighborhoods.Clipped!=1)
+                throw new InvalidOperationException("Counted a frozen rank outside the active sweep cells");
+            Console.WriteLine($"Travel clip requests={TravelNeighborhoods.ClipRequests} cleared={TravelNeighborhoods.Clipped}");
+        }
+
+        // Staged sweeps only. The frozen blocker lies between two later
+        // crossings in roster order, independent of cell insertion order.
+        // A second probe leaves the route inside the same query cells.
+        private void CheckEscapedRanks(int step)
+        {
+            units.Clear();
+            quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            const Hull kind=Hull.Worker;
+            int gap=Scale.Gap(kind,kind),x=RidgeLayout.OriginX-layout.Margin+grid.Pitch/2;
+            int y=layout.Top+grid.Pitch+grid.Pitch/2,n=CandidateGrid.MinRoster+1;
+            var a=RidgeAdd(0,kind,(x,y));
+            a.SetPath(new()); a.Path!.Push((x+step,y));
+            var side=RidgeAdd(1,kind,(x,y+gap+step-1));
+            while(units.Count<n) RidgeAdd(1,kind,(x+3*grid.Pitch,y));
+            const int word=8*sizeof(uint);
+            var low=units[word-1]; var fixedRank=units[word]; var high=units[n-1];
+            low.X=x; low.Y=y+2*gap;
+            fixedRank.X=x+gap+step-1;
+            high.X=x; high.Y=y+grid.Pitch;
+            var prior=units.Select(v=>(v.X,v.Y)).ToArray();
+            int health=low.Health;
+            void Check(ref CandidateGrid.SweepMask mask,Unit expected,bool tangent=false)
+            {
+                int tx=tangent ? x : x+step,ty=tangent ? y+step : y;
+                if(ConflictRows(a,tx,ty,true,prior,grid,ref mask,0)!=expected ||
+                    ConflictRows(a,tx,ty,true,prior,null)!=expected)
+                    throw new InvalidOperationException($"Escaped rank lost the first blocker {expected.Id}");
+            }
+            var cold=new CandidateGrid.SweepMask(step);
+            grid.Build(this,RidgePhase.Travel,n);
+            Check(ref cold,fixedRank);
+            grid.Build(this,RidgePhase.Travel,n);
+            high.Y=y-grid.Pitch;
+            grid.Moved(this,n-1,high,prior[n-1].X,prior[n-1].Y);
+            var earlier=new CandidateGrid.SweepMask(step);
+            Check(ref earlier,fixedRank);
+            fixedRank.Health=0;
+            var later=new CandidateGrid.SweepMask(step);
+            Check(ref later,high);
+            fixedRank.Health=health;
+            low.Y=y-2*gap;
+            grid.Moved(this,word-1,low,prior[word-1].X,prior[word-1].Y);
+            var same=new CandidateGrid.SweepMask(step);
+            Check(ref same,low);
+            Check(ref same,side,true);
+            if(TravelNeighborhoods.MaskHits!=1 || TravelNeighborhoods.EscapeFiltered!=3 ||
+                TravelNeighborhoods.EscapePopulated!=3 || TravelNeighborhoods.EscapePrepared!=0 ||
+                TravelNeighborhoods.EscapeQueries!=3 || TravelNeighborhoods.Escaped!=2)
+                throw new InvalidOperationException("Missing filtered escape or full tangent mask");
+
+            // The listed rank now escapes too. Its exact tangent clears.
+            // Read it once, between a dead escape and the live crossing.
+            low.Health=0;
+            fixedRank.X++;
+            grid.Moved(this,word,fixedRank,prior[word].X,prior[word].Y);
+            long start=GC.GetAllocatedBytesForCurrentThread(),visits=TravelNeighborhoods.Visits;
+            for(int i=0;i<n;i++)
+            {
+                var mask=new CandidateGrid.SweepMask(step);
+                Check(ref mask,high);
+            }
+            if(GC.GetAllocatedBytesForCurrentThread()!=start || TravelNeighborhoods.Visits-visits!=3*n)
+                throw new InvalidOperationException("Escape merge allocated or duplicated a rank");
+            Console.WriteLine($"Travel escaped probes={TravelNeighborhoods.EscapeQueries} " +
+                $"filtered={TravelNeighborhoods.EscapeFiltered} mergedVisits={TravelNeighborhoods.Visits-visits}");
+            grid.Build(this,RidgePhase.Travel,n);
+            if(!grid.Unpublished(0) || grid.Unescaped.Length!=CandidateWords(n))
+                throw new InvalidOperationException("New cut kept an escaped list or omitted a rank word");
+            foreach(uint bits in grid.Unescaped)
+                if(bits!=uint.MaxValue) throw new InvalidOperationException("Escape mask outlived the cut");
+        }
+
         // Focused staged geometry. The second tangent can hit a row missed
         // by the first. Force a new search on a changed cell or a deliberately
         // oversized step, even when the other bound still matches.
@@ -1566,9 +1692,11 @@ namespace Crossing
                     }
                     b.Y=y-2*gap;
                     grid.Moved(this,1,b,origins[1].X,origins[1].Y);
-                    grid.AcceptProof(0,proof);
+                    var preview=grid.AcceptProof(0,proof);
+                    var mask=new CandidateGrid.SweepMask(step,preview);
                     if(!grid.Unpublished(0) || TravelNeighborhoods.Escaped!=1 || TravelNeighborhoods.Rejected!=1 ||
-                        ConflictRows(a,stride.X,stride.Y,true,origins,grid,0)!=b ||
+                        ConflictRows(a,stride.X,stride.Y,true,origins,grid,ref mask,0)!=b ||
+                        TravelNeighborhoods.EscapePrepared!=1 || TravelNeighborhoods.EscapeFiltered!=1 ||
                         ConflictRows(a,stride.X,stride.Y,true,origins,null)!=b ||
                         ConflictRows(a,stride.X,stride.Y,false,default,grid,0)!=null ||
                         TravelNeighborhoods.EscapeQueries!=2 || TravelNeighborhoods.DirectQueries!=0)

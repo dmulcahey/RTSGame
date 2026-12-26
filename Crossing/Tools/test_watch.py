@@ -49,7 +49,8 @@ def walker_snapshot(frames, session, busy=0):
     """One family, one lens, three levels. Counters include every prior cycle."""
     return dict(Mode="production", Errors=0, Pending=0, Session=session if frames else 0, Sequence=frames,
                 RepeatedFallbacks=0, MainRendered=0, MirrorRendered=0,
-                Families=[dict(Id=key, Primary=n, Mirror=0, Rows=4*n, Levels=3 if n else 0) for key, n in
+                Families=[dict(Id=key, Primary=n, Mirror=0, Rows=4*n, Levels=3 if n else 0,
+                               RedrawPrimary=0, RedrawMirror=0, RedrawRows=0) for key, n in
                           (("WorkerCU", frames), ("WorkerFS", 0), ("WalkerCU", 0), ("WalkerFS", 0),
                            ("PatrolCU", 0), ("HeavyCU", 0), ("HeavyFS", 0))],
                 Frames=frames, Enrolled=4*frames, Commands=6*frames, Dispatches=3*frames, Fallbacks=busy, Busy=busy,
@@ -65,10 +66,12 @@ def walker_snapshot(frames, session, busy=0):
                 PatchCompletedPages=0, PatchObservedTicks=0, PlanTicks=frames, CopyTicks=frames,
                 AcquireTicks=frames, SetDataTicks=frames, PatchTicks=0,
                 RetainedPoses=0, RetainedSelections=0, RetainedInputRows=0, RetainedInputFrames=0,
+                RedrawFrames=0, RedrawRows=0,
                 RepeatedFrames=0, RepeatedSelections=0, RepeatedEnrolled=0, RepeatedInterpolated=0,
                 RepeatedInversesReused=0, RepeatedPoseBytes=0, RepeatedSweepBytes=0, RepeatedStablePublishes=0,
                 RepeatedDirtyRows=0, RepeatedDenseExtraBytes=0, RepeatedDenseTrimmedBytes=0,
-                Waits=0, TailMarkers=frames, LateInvalidations=0, PositionMismatches=0, VerifiedPositions=0)
+                Waits=0, PageMarkers=frames, TailMarkers=frames, LateInvalidations=0, Witnesses=0,
+                PositionMismatches=0, VerifiedPositions=0)
 
 
 class HeldInputTests(unittest.TestCase):
@@ -78,7 +81,7 @@ class HeldInputTests(unittest.TestCase):
         from watch_graphics import residency
         start = dict(walker_snapshot(1, 1), Enrolled=2)
         held = dict(start, Frames=2, Sequence=2, Enrolled=4, NativeRows=16, NativeSelections=8,
-                    Readbacks=2, TailMarkers=2, BytesRead=8, StablePublishes=3,
+                    Readbacks=2, PageMarkers=2, TailMarkers=2, BytesRead=8, StablePublishes=3,
                     RepeatedFrames=1, RepeatedSelections=4, RepeatedEnrolled=2, RepeatedInversesReused=2,
                     RepeatedStablePublishes=2, RetainedPoses=4, RetainedSelections=4,
                     RetainedInputRows=4, RetainedInputFrames=1)
@@ -95,7 +98,8 @@ class HeldInputTests(unittest.TestCase):
             residency(dict(busy,RetainedInputRows=8,RetainedInputFrames=2),held)
         with self.assertRaises(ValueError):
             residency(dict(held, Mode="omit", VerifiedPositions=8))
-        for key in ("RetainedPoses","RetainedSelections","RetainedInputRows","RetainedInputFrames"):
+        for key in ("RetainedPoses","RetainedSelections","RetainedInputRows","RetainedInputFrames",
+                    "RedrawFrames","RedrawRows"):
             with self.subTest(missing=key), self.assertRaises(ValueError):
                 residency({k:v for k,v in rebuilt.items() if k!=key})
         self.assertEqual(residency(held,start)["RetainedInputRows"], 4)
@@ -244,6 +248,34 @@ class ReplayTests(unittest.TestCase):
             return watch.field_receipt(log, opening, single, resolution)
         proof = check()["group"]
         self.assertEqual((proof["movementMs"], proof["offscreenMs"], proof["orders"][1]["previewMs"]), (16, 19, 1))
+        # Each link restarts at one. Batches can share clocks and a fast
+        # socket can publish before the desk lays out its pending previews.
+        # Preview order follows HUD slots, not necessarily request order.
+        second = crew["orders"][1]
+        check(orders=[dict(first, receivedAt=100, previewAt=102), dict(second, receivedAt=100)])
+        check(orders=[first, dict(second, inputAt=101, previewAt=102, receivedAt=108)], ackAt=109)
+        # Motion of the first member can precede a later member's decision.
+        check(firstSequence=1, orders=[first, dict(second, acceptedTick=19, receivedAt=121)], ackAt=130)
+        check(firstSequence=1, orders=[first, dict(second, receivedAt=112)], ackAt=119)
+        check(firstSequence=1, orders=[first, dict(second, receivedAt=109)], ackAt=117)
+        # Corrupted clocks can otherwise produce plausible positive intervals.
+        # Check the producer ordering before attributing the delay to the HUD.
+        for bad in (dict(orders=[dict(first, inputAt=101), second]),
+                    dict(orders=[first, dict(second, acceptedTick=17)]),
+                    dict(orders=[dict(first, receivedAt=108), second]),
+                    # All members inherit one queue delay from DrainFieldPointer.
+                    dict(orders=[first, dict(second, pointerQueueMs=99)]),
+                    dict(orders=[dict(o, pointerQueueMs=True) for o in crew["orders"]]),
+                    dict(orders=[first, dict(second, inputAt=102, previewAt=102)]),
+                    dict(orders=[dict(first, previewAt=108), second], ackAt=107),
+                    dict(orders=[dict(first, previewAt=110), second]),
+                    dict(firstSequence=1, orders=[first, dict(second, receivedAt=112)], ackAt=117),
+                    dict(ackAt=111), dict(ackAt=120), dict(firstSequence=True),
+                    dict(crew=2.0), dict(resumedTick=21.5), dict(selectedBefore=True)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(**bad)
+        with self.assertRaises(ValueError):
+            check(individual=dict(ctrl, ackAt=120))
         # A 1440x900 Watch target can extend past the 640x480 batch window.
         # Reject projection or hit testing against the window, even for a
         # press whose coordinates also happen to fit inside that window.
@@ -1200,7 +1232,8 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(invalid["status"], "unverified")
             self.assertNotIn("delta", invalid)
         for key in ("Frames", "Busy", "Fallbacks", "Dispatches", "Commands", "Enrolled", "BytesUploaded",
-                    "NativeDirtyRows", "RetainedInputFrames", "RepeatedFallbacks"):
+                    "NativeDirtyRows", "RetainedInputFrames", "RepeatedFallbacks", "RedrawFrames", "RedrawRows",
+                    "PageMarkers", "TailMarkers", "LateInvalidations", "Readbacks", "Fences", "BytesRead"):
             self.assertEqual(valid["delta"][key], after[key]-before[key])
         for change in (before, dict(after, Session=2), dict(after, Sequence=108), dict(after, Busy=10),
                        dict(after, MainRendered=-1), dict(after, RepeatedFallbacks=2),

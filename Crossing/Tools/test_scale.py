@@ -109,18 +109,22 @@ class RosterStorage(unittest.TestCase):
                 rest = re.sub(r'\.Slice\(\s*0\s*,\s*seats\s*\)', '', rest)
             return not re.search(r'\b' + name + r'\b', rest)
 
-        def fixed_surface(prefix):
-            # ApproachSurface owns one ray per direction before either loop.
-            # Keep the constant in the method's declaring scope. Another
-            # reference before the allocation could shadow that field.
-            field = re.search(
-                r'\bprivate\s+const\s+int\s+SurfaceSpokes\s*=\s*([0-9]+)\s*;'
-                r'[^{}#]*\bprivate\s+void\s+ApproachSurface\s*\([^{};]*\)\s*\{([^{}#]*)\Z', prefix)
-            return (field and 0 < int(field[1]) <= 16 and
-                    len(re.findall(r'\bSurfaceSpokes\b', prefix)) == 1 and
-                    not re.search(r'\b(?:for|foreach|while|do|stackalloc)\b', field[2]))
+        # Resolve the count at the namespace root. An unqualified type
+        # name can bind to a member, parameter or alias at the use site.
+        surface_size = 'global::Crossing.RidgeSurfaceSearch.Spokes'
 
-        def unsafe(source, owner=battlefield):
+        def fixed_surface(source, start, caller):
+            if caller != 'RidgeFiring.cs':
+                return False
+            # A namesake in another namespace must not certify this bound.
+            owners = re.findall(r'\b(?:class|struct|interface|enum|record)\s+@?RidgeSurfaceSearch\b', source)
+            field = re.search(r'\binternal\s+ref\s+struct\s+RidgeSurfaceSearch\s*\{\s*'
+                              r'internal\s+const\s+int\s+Spokes\s*=\s*([0-9]+)\s*;', source)
+            block = re.search(r'\bprivate\s+void\s+ApproachSurface\s*\([^{};]*\)\s*\{([^{}#]*)\Z', source[:start])
+            return (len(owners) == 1 and field and 0 < int(field[1]) <= 16 and block and
+                    not re.search(r'\b(?:for|foreach|while|do|stackalloc)\b', block[1]))
+
+        def unsafe(source, owner=battlefield, *, caller='RidgeFiring.cs'):
             if 'stackalloc' not in source:
                 return
             source = code(source)
@@ -130,7 +134,7 @@ class RosterStorage(unittest.TestCase):
                 # bytes. A literal substitution must also pass this guard.
                 unnamed = re.sub(r'\b(int|double)\s+@?\w+', r'\1', match[1])
                 if ''.join(unnamed.split()) == '(int,int,double,double)':
-                    if count != 'SurfaceSpokes' or not fixed_surface(source[:match.start()]):
+                    if count != surface_size or not fixed_surface(source, match.start(), caller):
                         yield match.group()
                     continue
                 if count.isdecimal() or (kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count))):
@@ -166,7 +170,7 @@ class RosterStorage(unittest.TestCase):
                 yield match.group()
 
         for sample in ('int[2*Width]', '(long,int,int)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
-                       'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
+                       'int[seats]', 'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))
         for kind in ('byte', 'bool'):
@@ -180,20 +184,34 @@ class RosterStorage(unittest.TestCase):
                            '/* '+decl+' */', '{ '+decl+' }', decl+name+' /* edit */ = other;',
                            decl+'('+name+', other) = replacement;'):
                 self.assertTrue(list(unsafe(prefix + allocation)))
-        field = 'private const int SurfaceSpokes=16;'
+        field = 'internal ref struct RidgeSurfaceSearch { internal const int Spokes=16; }'
         method = 'private void ApproachSurface() { '
-        ray = 'stackalloc (int,int,double,double)[SurfaceSpokes]'
-        named = 'stackalloc (int X,int Y,double DX,double DY)[SurfaceSpokes]'
+        ray = f'stackalloc (int,int,double,double)[{surface_size}]'
+        named = f'stackalloc (int X,int Y,double DX,double DY)[{surface_size}]'
         for valid in (ray, named, ray.replace(' ', ''), ray.replace(' ', '/* rays */')):
             self.assertEqual([], list(unsafe(field + method + valid)), valid)
+        # Exercise the real allocation, including both ways to redirect
+        # its original unqualified count to a roster-sized expression.
+        actual = (core/'RidgeFiring.cs').read_text()
+        self.assertEqual(1, code(actual).count(surface_size))
+        decoy = 'namespace Auxiliary { ' + field + ' }\n'
+        oversized = actual.replace('Spokes=16;', 'Spokes=17000;')
+        self.assertTrue(list(unsafe(oversized.replace('namespace Crossing', decoy + 'namespace Crossing'))))
+        unqualified = actual.replace(surface_size, 'RidgeSurfaceSearch.Spokes')
+        shadow = ('private sealed class Bounds { internal int Spokes; } '
+                  'private Bounds RidgeSurfaceSearch => new Bounds { Spokes=units.Count }; ')
+        for changed in ('using @RidgeSurfaceSearch=Other;\n' + unqualified,
+                        unqualified.replace('private void ApproachSurface', shadow + 'private void ApproachSurface')):
+            self.assertTrue(list(unsafe(changed)))
+        self.assertTrue(list(unsafe(field + method + ray, caller='Other.cs')))
         for bad in (field.replace('16', '17') + method + ray, field.replace('16', '0') + method + ray,
                     field.replace('16', 'units.Count') + method + ray, '/*' + field + '*/' + method + ray,
-                    field + method + 'int SurfaceSpokes=units.Count;' + ray, field + method + 'while(more){' + ray,
-                    field + method + ray + ';' + ray, field + method + ray.replace('SurfaceSpokes', '17'),
-                    field + method + ray.replace('SurfaceSpokes', 'units.Count'),
+                    field + method + 'while(more){' + ray, field + method + ray.replace('global::Crossing.', ''),
+                    field + method + ray + ';' + ray, field + method + ray.replace(surface_size, '17'),
+                    field + method + ray.replace(surface_size, 'units.Count'),
                     field + method + 'stackalloc(int,int,double,double)[units.Count]',
                     field + method + 'stackalloc/* rays */(int,int,double,double)[units.Count]',
-                    field + method + named.replace('SurfaceSpokes', '17'),
+                    field + method + named.replace(surface_size, '17'),
                     field + method + ray.replace('double', 'long')):
             self.assertTrue(list(unsafe(bad)), bad)
         starts = 'stackalloc int[Battlefield.SharedDestination.Recent]'
@@ -207,7 +225,7 @@ class RosterStorage(unittest.TestCase):
         for directory in ('Core', 'Client', 'Link'):
             for path in (scale.ROOT / 'Crossing/Assets' / directory).rglob('*.cs'):
                 with self.subTest(source=path):
-                    self.assertEqual([], list(unsafe(path.read_text())), str(path))
+                    self.assertEqual([], list(unsafe(path.read_text(), caller=path.name)), str(path))
 
 
 class ScaleEdits(unittest.TestCase):

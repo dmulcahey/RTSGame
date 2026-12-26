@@ -102,11 +102,19 @@ def _atomic(path, data):
             tmp.unlink(missing_ok=True)
 
 
-def _lock(path, mode):
+def _lock(path, mode, *, downgrade=False):
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = _private(path)
-        fcntl.flock(fd, mode)
+        try:
+            fcntl.flock(fd, mode)
+            if downgrade:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            if path.suffix != '.pin':
+                raise
+            access = 'reader' if mode & fcntl.LOCK_SH else 'exclusive'
+            raise BlockingIOError(exc.errno, f'Workspace pin busy ({access} access requested)') from exc
         require(os.path.samestat(info, os.fstat(fd)) and os.path.samestat(info, path.lstat()),
                 'Replaced lifecycle lock')
         return os.fdopen(fd, 'r+')
@@ -770,7 +778,11 @@ def _refresh(root, dest, item):
     # the actual project. A still-open crash guard protects the entire cohort.
     with _gate(root):
         require(item == _load(_record(root, dest)), 'Reservation changed')
-        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Check for inherited pins first. Only a held allocation scan can
+        # share with new readers. Convert under the gate so retirement cannot
+        # enter during conversion. Any reader changes the snapshot checked below.
+        scan = item['retention'] == 'held' and item['status'] == 'completed' and not item['consumers']
+        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB, downgrade=scan)
     with pin, _maintenance(dest):
         _bind(dest, item)
         if item['consumers']:

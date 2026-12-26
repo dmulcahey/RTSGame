@@ -217,11 +217,21 @@ namespace Crossing.Editor
                 var lens=owner.AddComponent<Camera>();
                 using var company=new RidgeCompany((draw,mesh,n)=>{});
                 var field=PickField(lens,motion,valley,company);
-                var first=Report(Tick,Actor(),Actor(40000,id:3));
+                var worker=Actor();
+                worker.TargetX=worker.X;
+                worker.TargetY=worker.Y;
+                var first=Report(Tick,worker,Actor(40000,id:3));
                 var next=Report(Tick+1,Actor(id:2),Actor(7000));
                 var gone=Report(Tick+1,Actor(id:2));
                 motion.Advance(first,valley,0,0,true);
                 var pose=motion[1];
+                // A pending marker may precede a submitted pose. Motion may not.
+                var intent=new RidgeIntent();
+                var march=new Directive(Maneuver.March,worker.Id,worker.X,worker.Y);
+                intent.Submit(Report(Tick-1,Actor(-1)),1,march,Tick-1,pose.Position-Vector3.right);
+                intent.PaintedSummary(Tick-1);
+                intent.Decide(1,march,new RidgeOrderResult(Tick-1,0,worker.Id,RidgeOrderStage.Accepted),Tick);
+                Check(intent[0].PreviewAt==Tick-1 && intent[0].AcceptedAt==Tick,"Missing legal March feedback.");
                 lens.transform.position=pose.Position-Vector3.forward*10;
                 Vector2 pixel=lens.WorldToScreenPoint(pose.Position+Vector3.up*pose.Height);
                 int Pick(DuelView current) => RidgeSelection.Pick(field,current,pixel);
@@ -257,11 +267,22 @@ namespace Crossing.Editor
                 Check(!field.SubmitInput(lens,1,double.NaN),"An absent clock authorized a pick.");
                 field.PrepareInput(1);
                 Check(Pick(first)==-1,"A prepared pose was picked before submission.");
+                Check(!new DuelDesk.MarchFrame(field,first).TryPose(worker,out _),
+                    "A prepared pose supplied motion feedback.");
                 field.InputPass.Observe(LogType.Error);
                 OutputPass(field,1);
                 field.InputPass.Observe(LogType.Warning);
                 Check(field.SubmitInput(lens,1,1) && !field.SubmitInput(lens,1,2),"Duplicate camera submission.");
                 Check(motion.Visible(3) && !field.PresentedPose(first,first.Units[1]),"Culled actor supplied a color hit.");
+                var frame=new DuelDesk.MarchFrame(field,first);
+                Check(!frame.TryPose(first.Units[1],out _) && RidgeSelection.Pixel(field,first,1).z<0,
+                    "A culled actor supplied motion feedback or a highlight.");
+                Check(frame.TryPose(worker,out var position) && position.Equals(pose.Position) &&
+                    RidgeSelection.Pixel(field,first,0).z>0,"Presented pose lost motion feedback or a highlight.");
+                intent.Movement(0,first,worker,position,true,Tick+1);
+                Check(intent[0].MovementAt==Tick+1,"Presented motion was not acknowledged.");
+                Check(!new DuelDesk.MarchFrame(field,next).TryPose(next.Units[1],out _),
+                    "A replacement report borrowed the previous motion sample.");
                 Check(Pick(first)==1 && Pick(next)==1,"An incoming reinforcement stole the rendered hit.");
                 var input=new RidgeInputAcquisition { Submitted=field.Submitted };
                 input.Capture(1,1,pixel,lens.targetDisplay,1,RidgeInputAcquisition.Button.Right,
@@ -291,6 +312,8 @@ namespace Crossing.Editor
                 var eye=lens.transform.position;
                 lens.transform.position+=Vector3.right*.01f;
                 Check(Pick(next)==-1,"An unsubmitted lens projected the old pose.");
+                Check(!new DuelDesk.MarchFrame(field,first).TryPose(worker,out _),
+                    "An unsubmitted lens supplied motion feedback.");
                 lens.transform.position=eye;
                 var spanRay=lens.ScreenPointToRay(lens.pixelRect.center);
                 Check(RidgeSelection.InClip(lens,spanRay,1) && !RidgeSelection.InClip(lens,spanRay,lens.farClipPlane) &&

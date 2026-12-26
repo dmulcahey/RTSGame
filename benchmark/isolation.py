@@ -114,7 +114,10 @@ def _save(path, value):
 def _gate(mode):
     root = _directory()
     with _open(root/'gate') as gate:
-        fcntl.flock(gate, mode)
+        try:
+            fcntl.flock(gate, mode)
+        except BlockingIOError as exc:
+            raise BlockingIOError(exc.errno, 'Scheduler queue gate busy') from exc
         yield root
 
 
@@ -241,7 +244,10 @@ def maintenance(project=None):
     # uses a shared descriptor too, so reserve a live row in the same queue.
     # Both protections survive the loss of a launcher until its last guard exits.
     with _open() as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise BlockingIOError(exc.errno, 'Exclusive measurement lock busy') from exc
         pin = None
         try:
             with _registry(nonblocking=True) as state:

@@ -93,11 +93,13 @@ namespace Crossing
 
         public void Dispose()
         {
+            // Only the instanced slices belong to this rig. Retire them
+            // with the same Edit Mode and player lifetime as their owner.
             foreach (var (seat,slide,foil) in parts.Values)
             {
-                Object.Destroy(seat);
-                Object.Destroy(slide);
-                if (foil!=null) Object.Destroy(foil);
+                RidgeRoles.DestroyOwned(seat);
+                RidgeRoles.DestroyOwned(slide);
+                if (foil!=null) RidgeRoles.DestroyOwned(foil);
             }
             parts.Clear();
         }

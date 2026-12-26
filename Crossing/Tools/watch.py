@@ -422,7 +422,10 @@ def field_receipt(log, opening, single, resolution, pressure_sha=None):
         motion, orders = trial["motion"], trial["orders"]
         require((trial["width"], trial["height"]) == resolution,
                 "Field camera size differs from the requested Watch target")
-        require(trial["crew"] == group["crew"] and re.fullmatch("[a-f0-9]{32}", trial["id"]) and
+        require(stops.integers(trial, ("crew", "inputTick", "endTick")) and
+                (not index or stops.integers(trial, ("selectedBefore", "resumedTick"))) and
+                field_stamps(trial, "firstSequence") and
+                trial["crew"] == group["crew"] and re.fullmatch("[a-f0-9]{32}", trial["id"]) and
                 re.fullmatch("[0-9A-F]{64}", trial["fingerprint"]) and trial["frequency"] == frequency and
                 0 < trial["openingTick"] <= trial["inputTick"] < motion["tick"] <= trial["endTick"] and
                 len(orders) == size == len({o["unit"] for o in orders}) and 1 <= trial["firstSequence"] <= size,
@@ -430,8 +433,7 @@ def field_receipt(log, opening, single, resolution, pressure_sha=None):
         require(stops.integers(trial, ("openingTick", "inputTick", "cutTick", "visibleTraces", "traceTick",
                                        "clickTraces", "clickTraceTick", "responseTraces", "responseTraceTick")) and
                 field_stamps(trial, "frequency", "queuedAt", "capturedAt", "drainAt", "ackAt", "observedAt", "motionAt") and
-                0 < trial["queuedAt"] <= trial["capturedAt"] <= trial["drainAt"] and
-                max(o["receivedAt"] for o in orders) <= trial["ackAt"], "Missing or unordered gesture or HUD receipt")
+                trial["queuedAt"] <= trial["capturedAt"] <= trial["drainAt"], "Missing or unordered gesture or HUD receipt")
         gesture = field_gesture(trial, index != 0)
         if index < 2:
             require(trial["opening"] == opening and trial["openingTick"] == 1 and trial["pressureSha256"] == "" and
@@ -456,12 +458,31 @@ def field_receipt(log, opening, single, resolution, pressure_sha=None):
                     field_stamps(order, "inputAt", "previewAt", "receivedAt") and
                     order["sequence"] == seq and order["unit"] > 0 and
                     trial["inputTick"] <= order["acceptedTick"] <= trial["endTick"] and
+                    type(order["pointerQueueMs"]) in (int, float) and
                     isfinite(order["pointerQueueMs"]) and order["pointerQueueMs"] > 0 and
+                    order["pointerQueueMs"] == orders[0]["pointerQueueMs"] and
                     0 < trial["drainAt"] <= order["inputAt"] <= order["previewAt"] <= motion["beginAt"] and
                     order["inputAt"] <= order["receivedAt"], "Unordered, missing or invalid March sample")
+            # SendFormation can share a timestamp. DuelHost.Commands decides
+            # in sequence and DuelOrders.Publish appends receipts in that order.
+            if seq > 1:
+                require(all(orders[seq - 2][k] <= order[k] for k in ("inputAt", "acceptedTick", "receivedAt")),
+                        "March send, decision tick or receipt regressed within the gesture")
             for name, stamp in (("previewMs", "previewAt"), ("acceptanceMs", "receivedAt")):
                 order[name] = (order[stamp] - order["inputAt"]) * 1000 / frequency
         first = orders[trial["firstSequence"] - 1]
+        # FieldTrial lays out every preview after dispatch and before polling.
+        # The socket can already have received a decision at that point.
+        require(orders[-1]["receivedAt"] <= trial["ackAt"] and
+                all(orders[-1]["inputAt"] <= o["previewAt"] <= min(trial["ackAt"], trial["observedAt"])
+                    for o in orders), "Unordered field preview, HUD receipt or moved report")
+        # RidgePanel draws the moving pose before OrderLine. A receipt after
+        # that poll must wait through readback for the next layout. When the
+        # last sequence moved, all decisions were drained and the loop ends.
+        require((trial["ackAt"] <= trial["observedAt"] or trial["motionAt"] <= trial["ackAt"]) and
+                (orders[-1]["receivedAt"] <= trial["observedAt"] or motion["readAt"] <= trial["ackAt"]) and
+                (trial["firstSequence"] < size or trial["ackAt"] <= motion["readAt"]),
+                "HUD receipt outside a possible field layout")
         require(first["acceptedTick"] < motion["tick"] and first["receivedAt"] <= trial["observedAt"] <= motion["beginAt"] and
                 motion["lensAt"] <= trial["motionAt"] <= motion["readAt"], "Stale motion frame")
         trial["movementMs"] = (trial["motionAt"] - first["inputAt"]) * 1000 / frequency
@@ -704,11 +725,12 @@ def walker_periods(folder, result, snapshots):
             delta = {k: after[k] - before[k] for k in extra}
             require(min(delta.values()) >= 0 and delta["RepeatedFallbacks"] <= period["Fallbacks"],
                     "Inconsistent supplementary walker counters")
-            for k in ("Frames", "Fallbacks", "Busy", "Dispatches", "Commands", "Enrolled"):
+            for k in ("Frames", "Fallbacks", "Busy", "Dispatches", "Commands", "Enrolled", "RedrawFrames", "RedrawRows"):
                 delta[k] = period[k]
             for k in ("RepeatedFrames", "RetainedInputFrames", "RetainedInputRows", "RetainedPoses",
                       "RetainedSelections", "NativeDirtyRows", "BytesUploaded", "BytesCopied", "PatchRows",
-                      "SharedInputBytes", "NativeMirrors", "ReleasedMirrors"):
+                      "SharedInputBytes", "NativeMirrors", "ReleasedMirrors", "PageMarkers", "TailMarkers",
+                      "LateInvalidations", "Readbacks", "Fences", "BytesRead"):
                 delta[k] = period["residency"][k]
             period["delta"] = delta
     except ValueError as problem:

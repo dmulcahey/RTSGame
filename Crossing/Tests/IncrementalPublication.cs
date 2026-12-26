@@ -118,11 +118,35 @@ namespace Crossing
             Find(id)!.FieldCharge=amount;
         }
 
+        // Deliberately exercise a full codec queue at a fixed simulation
+        // tick. The recorded controls below cover ordinary accepted orders.
+        internal void StageOrderWindow(int id,Action<Directive[],Func<Directive>> inspect)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=Find(id)!;
+            var queue=new Unit.PendingOrders(actor);
+            var expected=Enumerable.Range(0,DirectiveCodec.QueueLimit).Select(i=>
+                new Directive(Maneuver.March,id,actor.MapX,actor.MapY,i,OrderFlags.Append)).ToArray();
+            foreach(var leg in expected) queue.Enqueue(leg);
+            actor.Orders=queue;
+            inspect(expected,queue.Dequeue);
+            ulong version=units.Hot.ReportVersion;
+            try { queue.Dequeue(); throw new Exception("Consumed an exhausted order queue"); }
+            catch(InvalidOperationException) { }
+            if(queue.Version!=null || units.Hot.ReportVersion!=version)
+                throw new InvalidOperationException("An empty dequeue kept a pin or dirtied the actor");
+            actor.Orders=null;
+            version=units.Hot.ReportVersion;
+            queue.Enqueue(expected[0]);
+            queue.Clear();
+            if(units.Hot.ReportVersion!=version) throw new InvalidOperationException("A detached queue wrote its former owner");
+        }
+
         internal void ReplaceHeldOrders(int id,Func<WorldGeneration> publish)
         {
             using var edit=new Scenario.Edit(this);
             var actor=Find(id)!;
-            var queue=actor.Orders=new System.Collections.Generic.Queue<Directive>();
+            var queue=actor.Orders=new Unit.PendingOrders(actor);
             Directive Leg(int heading) =>
                 new Directive(Maneuver.March,id,actor.MapX,actor.MapY,heading,OrderFlags.Append);
             queue.Enqueue(Leg(0));
@@ -136,7 +160,7 @@ namespace Crossing
                 throw new InvalidOperationException("A retained queue bypassed publication or changed history");
 
             // Deliberately mutate only the flags of the tail in a retained
-            // two-leg queue. No setter or dirty marker can reveal this edit.
+            // two-leg queue. No property assignment accompanies this edit.
             queue.Enqueue(Leg(0));
             var pair=publish().View(actor.Seat).ReportedContact(id)!;
             queue.Clear();
@@ -213,7 +237,7 @@ namespace Crossing
             if(pose) actor.Heading=heading;
             else
             {
-                var orders=actor.Orders ??= new System.Collections.Generic.Queue<Directive>();
+                var orders=actor.Orders ??= new Unit.PendingOrders(actor);
                 orders.Clear();
                 orders.Enqueue(new Directive(Maneuver.March,id,actor.MapX,actor.MapY,heading,OrderFlags.Append));
             }
@@ -566,9 +590,9 @@ namespace Crossing
             var pending=once.View(owner);
             var repeat=publish(1<<owner);
             var wait=repeat.View(owner);
-            // Only the queued worker can bypass recapture. The paid ticket
+            // The unchanged order queue needs no visit. The paid ticket
             // remains mutable, even when the producer clock has not advanced.
-            Require(repeat.Workload.OwnerReuses==1 && repeat.Workload.OwnerRows==1 &&
+            Require(repeat.Workload.OwnerReuses==0 && repeat.Workload.OwnerRows==1 &&
                 pending.ReportedContact(id)==wait.ReportedContact(id),
                 "Unchanged route rebuilt private owner inputs or skipped the producer");
             Require(Contact.InspectionRows<Directive>.Pinned==pinnedOrders+1 &&
@@ -1299,6 +1323,91 @@ namespace Crossing
             throw new InvalidOperationException("A published report accepted a write");
         }
 
+        private static void OrderWindows()
+        {
+            const int owner=0,other=1;
+            var game=MatchFixtures.Create(RidgeCapacity.PairedSeats);
+            Scenario.Audience(game);
+            CommitRoster(game);
+            int id=game.View(owner).Units.First(c=>c.Seat==owner && c.Kind==Hull.Worker).Id;
+            var publish=game.LivePublisher();
+            game.StageOrderWindow(id,(orders,take)=>
+            {
+                int pins=Contact.InspectionRows<Directive>.Pinned,shared=Contact.InspectionRows<Directive>.SharedSuffix;
+                var readers=new Contact[orders.Length];
+                var start=publish(RidgeWatch.All);
+                var direct=SeatPacket(game.WatchReport(owner));
+                var prior=start.View(RidgeWatch.All).ReportedContact(id)!;
+                var quiet=publish(RidgeWatch.All);
+                Require(quiet.Workload.Normalizations==0 && quiet.View(RidgeWatch.All).ReportedContact(id)==prior,
+                    "An unchanged queued actor still required normalization");
+                for(int i=0;i<orders.Length;i++)
+                {
+                    var cut=i==0 ? start : publish(RidgeWatch.All);
+                    var row=readers[i]=cut.View(RidgeWatch.All).ReportedContact(id)!;
+                    var input=row.OrderInputs;
+                    int count=orders.Length-i;
+                    Require(input.Pending && input.Length==count && input.RetainedLength-count<=count &&
+                        input[0].Same(orders[i]) && input[count-1].Same(orders[^1]),"Oversized or stale order suffix");
+                    // Exercise both an already opened basis and a still
+                    // unopened basis, without changing a caller's cursor.
+                    if(i==0 || i==orders.Length/2)
+                        Require(row.Orders.SequenceEqual(orders.Skip(i)) &&
+                            SeatPacket(cut.View(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))),
+                            "A materialized queue changed its remaining sequence");
+                    Require(take().Same(orders[i]),"Queue head differs from the published order");
+                }
+                pins=Contact.InspectionRows<Directive>.Pinned-pins;
+                shared=Contact.InspectionRows<Directive>.SharedSuffix-shared;
+                var empty=publish(RidgeWatch.All).View(owner).ReportedContact(id)!;
+                Require(pins<=orders.Length*2 && pins+shared==orders.Length*(orders.Length+1)/2 &&
+                    empty.OrderInputs.Length==0 && empty.OrderInputs.RetainedLength==0 &&
+                    SeatPacket(start.View(owner)).SequenceEqual(direct),
+                    "Exhausted queue retained an order or recopied a live suffix");
+                Parallel.For(0,readers.Length,i=>
+                {
+                    var current=readers[i];
+                    Require(current.Orders.SequenceEqual(orders.Skip(i)) &&
+                        current.OrderInputs.RetainedLength-current.Orders.Length<=current.Orders.Length,
+                        "Delayed order window changed after a dequeue");
+                });
+                var second=readers[1].Orders;
+                RequireReadOnly(()=>second[0]=default);
+                try { _=second[-1]; throw new Exception("Consumed prefix accessible through an order window"); }
+                catch(IndexOutOfRangeException) { }
+                Console.WriteLine($"order windows={readers.Length} copied={pins} shared={shared}");
+            });
+
+            // An abandoned transport cut cannot lose the sole invalidation.
+            // Re-requesting the owner must rebuild from current authority.
+            var network=game.NetworkPublisher();
+            game.StageOrderWindow(id,(orders,take)=>
+            {
+                var first=network(1<<owner);
+                take();
+                try
+                {
+                    game.CheckedCut(()=>network(1<<owner),(_,__)=>throw new InvalidOperationException("lost order window"));
+                    throw new Exception("Injected queue publication failure was ignored");
+                }
+                catch(InvalidOperationException e) when(e.Message=="lost order window") { }
+                var retry=network(1<<owner);
+                var denied=network(1<<other);
+                try { denied.View(owner); throw new Exception("Revoked owner opened an order window"); }
+                catch(InvalidOperationException) { }
+                Require(denied.View(other).ReportedContact(id)?.HasOwnerFacts!=true,"Order window crossed a grant");
+                take();
+                var returnToOwner=network(1<<owner);
+                for(int i=2;i<orders.Length;i++) take();
+                Require(retry.Number==first.Number+1 &&
+                    first.View(owner).ReportedContact(id)!.Orders.SequenceEqual(orders) &&
+                    retry.View(owner).ReportedContact(id)!.Orders.SequenceEqual(orders.Skip(1)) &&
+                    returnToOwner.View(owner).ReportedContact(id)!.Orders.SequenceEqual(orders.Skip(2)) &&
+                    network(1<<owner).View(owner).ReportedContact(id)!.Orders.Length==0,
+                    "Retry, owner re-admission or exhausted order window lost a private leg");
+            });
+        }
+
         internal static void IncrementalPublication()
         {
             QueueIdentity<Directive>(values=>new Contact { Orders=values });
@@ -1306,6 +1415,7 @@ namespace Crossing
             DetailIdentity();
             SelectionHomes();
             SelectionRanges();
+            OrderWindows();
             const int seats=RidgeCapacity.Participants,owner=3,recipient=5;
             var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
             Scenario.Audience(game);

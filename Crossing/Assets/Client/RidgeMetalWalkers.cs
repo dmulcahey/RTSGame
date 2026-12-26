@@ -60,6 +60,8 @@ namespace Crossing
         // and its live pose slots before returning in place of the draw.
         internal Action<RenderParams,Mesh,GraphicsBuffer,GraphicsBuffer,GraphicsBuffer,int,int>? InspectMetal;
         internal Action<bool> HoldMetalInspection() => metal!.HoldInspection();
+        internal bool InspectMetalTail;
+        internal void FinishMetalTail() => metal!.FinishTail();
         internal int MetalDepth => metal!.Depth;
 #endif
 
@@ -72,6 +74,7 @@ namespace Crossing
             public string Id;
             public int Levels;
             public long Primary, Mirror, Rows;
+            public long RedrawPrimary, RedrawMirror, RedrawRows;
 
             internal static FamilyUsage[] Empty()
             {
@@ -87,6 +90,7 @@ namespace Crossing
             public string Mode, MainCamera, MirrorCamera;
             public FamilyUsage[] Families;
             public long RetainedPoses, RetainedSelections, RetainedInputFrames, RetainedInputRows, ColorBatches;
+            public long RedrawFrames, RedrawRows;
             public ulong Session, Sequence;
             public long Frames, Fallbacks, Enrolled, Dispatches, Commands, Verified, Mismatches, Omissions;
             public long Direct, Mirror, ShadowOnly, MirrorShadowOnly, Motion, MainRendered, MirrorRendered;
@@ -176,6 +180,7 @@ namespace Crossing
 #if UNITY_EDITOR
             internal int Depth => owner.Depth;
             internal Action<bool> HoldInspection() => owner.HoldReadback();
+            internal void FinishTail() { owner.FinishMarkers(); owner.InspectionFrame++; }
 #endif
 
             private struct Family
@@ -238,7 +243,10 @@ namespace Crossing
                 if (company.repeatedReport) data.RepeatedSelections += company.projection.Count;
 #endif
                 if (selected==0) { Clear(); return; }
-                Active = owner.TryBegin(company.frame);
+#if UNITY_EDITOR
+                if (company.InspectMetalTail) owner.InspectionFrame=company.InspectionFrame;
+#endif
+                Active = owner.TryBegin(company.frame,AllSelected && Production(company) && SameInputs(company));
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (!Active) Refused(company);
 #endif
@@ -248,7 +256,30 @@ namespace Crossing
             {
                 Active = false;
                 owner.End();
+#if UNITY_EDITOR
+                if (owner.InspectionFrame.HasValue) owner.InspectTail();
+#endif
             }
+
+            private static bool Production(RidgeCompany company)
+            {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if (MetalMode!="production") return false;
+#if UNITY_EDITOR
+                if (company.InspectMetal!=null && !company.InspectMetalTail) return false;
+#else
+                if (company.WalkerPasses!=null) return false;
+#endif
+#endif
+                return true;
+            }
+
+            // TryRetain froze identity, interpolation and displayed poses.
+            // SameInputs also checks both frusta and settled prior levels.
+            // A vector draw still needs a fresh motion sample on a held tick.
+            private bool SameInputs(RidgeCompany company) =>
+                company.repeatedReport && company.frame.Sequence==lastSubmitted+1 &&
+                retainedSelection && company.projection.SameInputs && lastWithoutMotion && !company.main.Vectors;
 
             internal bool Submit(RidgeCompany company)
             {
@@ -256,11 +287,9 @@ namespace Crossing
                 int count = projection.Count;
                 var sample = company.frame;
                 bool adjacent = company.repeatedReport && sample.Sequence == lastSubmitted + 1;
-                // TryRetain froze identity, interpolation and displayed poses.
-                // Both lens jobs and the detail reduction still ran. A vector
-                // draw must record a fresh motion sample, even on a held tick.
-                bool reuse = adjacent && retainedSelection && projection.SameInputs &&
-                    lastWithoutMotion && !company.main.Vectors;
+                bool reuse = SameInputs(company);
+                bool redraw = owner.Redraw;
+                if (redraw && (!reuse || !AllSelected || !Production(company))) return Refused(company);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 // The deliberate bad compute input must be applied every time.
                 if (MetalMode=="omit") reuse=false;
@@ -317,9 +346,10 @@ namespace Crossing
                 int commands = checked(2 * levels * (company.reflecting ? 2 : 1));
                 // Acquire all four buffers before dispatch. A refusal here is
                 // still atomic. No CPU fallback can duplicate a partial draw.
-                GraphicsBuffer poseBuffer, inputBuffer;
-                if (!arguments.TryOutput(commands,sample,out var args) ||
-                    !visible.TryOutput(MetalVisibleRows(count,commands),sample,out var indices) ||
+                GraphicsBuffer poseBuffer, inputBuffer, args, indices;
+                int slots=MetalVisibleRows(count,commands);
+                if (!(redraw ? arguments.TryReadOutput(commands,sample,out args) : arguments.TryOutput(commands,sample,out args)) ||
+                    !(redraw ? visible.TryReadOutput(slots,sample,out indices) : visible.TryOutput(slots,sample,out indices)) ||
                     !(reuse ? poses.TryRetain(count,sample,out poseBuffer) :
                         poses.TryUpload(packed,count,sample,out poseBuffer)))
                     return Refused(company);
@@ -356,7 +386,11 @@ namespace Crossing
                 void Draw(View view,bool reflection,Side side,Family family,Chassis body,Material paint)
                 {
                     int n = body.Policy.Count;
-                    compute.Dispatch(projection,body,side,reflection,inputBuffer,poseBuffer,indices,args,count,first);
+                    // Redraw only the exact generated bins. Both projection
+                    // jobs ran, and the current lens, shadow and material
+                    // state still apply to every indirect command below.
+                    if (!redraw)
+                        compute.Dispatch(projection,body,side,reflection,inputBuffer,poseBuffer,indices,args,count,first);
                     var material = paints.For(paint);
                     for (int bin = 0; bin < 2*n; bin++)
                     {
@@ -389,8 +423,9 @@ namespace Crossing
                 }
                 Lens(company.main,false);
                 if (company.reflecting) Lens(company.river,true);
+                if (Production(company)) owner.Drawn(sample);
 #if UNITY_EDITOR
-                if (company.InspectMetal != null) owner.CompleteInspection();
+                if (company.InspectMetal != null && !company.InspectMetalTail) owner.CompleteInspection();
 #endif
                 lastSubmitted = sample.Sequence;
                 lastWithoutMotion = !company.main.Vectors;
@@ -400,6 +435,11 @@ namespace Crossing
                 {
                     data.RetainedInputFrames++;
                     data.RetainedInputRows+=count;
+                }
+                if (redraw)
+                {
+                    data.RedrawFrames++;
+                    data.RedrawRows+=count;
                 }
                 data.Frames++;
                 data.Enrolled += selected;
@@ -412,6 +452,12 @@ namespace Crossing
                     usage.Rows+=family.Count;
                     usage.Primary++;
                     if(company.reflecting) usage.Mirror++;
+                    if (redraw)
+                    {
+                        usage.RedrawPrimary++;
+                        usage.RedrawRows+=family.Count;
+                        if (company.reflecting) usage.RedrawMirror++;
+                    }
                 }
                 data.Sequence = company.frame.Sequence;
                 data.Session = sample.Session;

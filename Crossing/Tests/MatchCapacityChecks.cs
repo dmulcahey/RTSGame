@@ -17,7 +17,9 @@ namespace Crossing
                 {
                     var order = new Directive(Maneuver.March, actor.Id, RidgeLayout.OriginX, 0,
                         flags: OrderFlags.Append);
-                    actor.Orders = new Queue<Directive>(Enumerable.Repeat(order, count));
+                    var orders=new Unit.PendingOrders(actor);
+                    for(int i=0;i<count;i++) orders.Enqueue(order);
+                    actor.Orders=orders;
                 }
         }
     }

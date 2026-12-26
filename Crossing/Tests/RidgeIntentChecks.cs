@@ -8,6 +8,139 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Deliberate staging. Compare the live rank stream to actor fields
+        // after each ownership, queue and layout change, including the tail.
+        internal void CheckIntentRanks()
+        {
+            var hot=units.Hot;
+            void Check(bool ok,string why)
+            {
+                if(!ok) throw new InvalidOperationException("Intent ranks: "+why);
+            }
+            void Verify()
+            {
+                var cursor=units.GetEnumerator();
+                foreach(var actor in units)
+                {
+                    if(!RidgeStats.Mobile(actor.Kind)) continue;
+                    if(actor.RouteHeld ? actor.State!=Work.Blocked :
+                        actor.State!=Work.Idle || actor.Flags==OrderFlags.None && !(actor.Orders?.Count>0))
+                        continue;
+                    Check(cursor.MoveNextIntent() && cursor.Current==actor,"missed or reordered actor");
+                }
+                Check(!cursor.MoveNextIntent(),"stale actor");
+            }
+            var workers=units.Where(u=>u.Kind==Hull.Worker).ToArray();
+            int last=units.Count-1;
+            var tail=workers[^1];
+            const int width=sizeof(uint)*8;
+            Check(tail==units[last] && last>width && units.Count%width!=0 &&
+                hot.IntentRanks.Length==last/width+1,"partial last page required");
+            Verify();
+            tail.Flags=Direct;
+            Check(hot.NextIntent(0)==last && hot.NextIntent(last+1)==units.Count,"last active rank");
+            try { _=hot.IntentRanks[hot.IntentRanks.Length]; throw new Exception("Spare intent rank visible."); }
+            catch(IndexOutOfRangeException) { }
+            hot.Reserve(2*units.Count+1);
+            Verify();
+            tail.State=Work.Build;
+            Verify();
+            tail.RouteHeld=true;
+            Verify();
+            tail.State=Work.Blocked;
+            Verify();
+            tail.RouteHeld=false;
+            Verify();
+            tail.State=Work.Idle;
+            Verify();
+            tail.Flags=OrderFlags.None;
+            var queue=tail.Orders=new Unit.PendingOrders(tail);
+            var queued=new Directive(Maneuver.Attack,tail.Id,int.MaxValue,flags:Append);
+            Verify();
+            queue.Enqueue(queued);
+            Verify();
+            queue.Dequeue();
+            Verify();
+            queue.Enqueue(queued);
+            queue.Clear();
+            Verify();
+            tail.Orders=null;
+            queue.Enqueue(queued);
+            Verify();
+            tail.Orders=queue;
+            Verify();
+            queue.Clear();
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+            long Rows(bool scan)
+            {
+                CountDueWork(scan);
+                using var counts=new OrderReads(this);
+                AdvanceIntents();
+                return counts.Rows;
+            }
+            foreach(bool scan in new[]{true,false})
+            {
+                long empty=Rows(scan);
+                workers[0].Flags=tail.Flags=Direct;
+                long sparse=Rows(scan);
+                Check(workers[0].Flags==OrderFlags.None && tail.Flags==OrderFlags.None,"flags not cleared");
+                foreach(var actor in workers) actor.Flags=Direct;
+                long dense=Rows(scan);
+                Check(empty==(scan ? units.Count : 0) && sparse==(scan ? units.Count : 2) &&
+                    dense==(scan ? units.Count : workers.Length),"inactive or duplicated pass");
+                Console.WriteLine($"INTENT scan={scan} roster={units.Count} empty={empty} sparse={sparse} dense={dense}");
+            }
+#endif
+            // A rejected ID leg publishes a result synchronously. During
+            // that callback wake an earlier rank and a later rank within
+            // this word, and cancel an already pending later actor.
+            void Queue(Unit u) => (u.Orders??=new Unit.PendingOrders(u)).Enqueue(
+                new Directive(Maneuver.Attack,u.Id,int.MaxValue,flags:Append));
+            foreach(bool scan in new[]{true,false})
+            {
+                CountDueWork(scan);
+                var events=new System.Collections.Generic.List<int>();
+                void Changed(RidgeOrderResult result)
+                {
+                    if(result.Reason!=RidgeReason.QueueEnded) return;
+                    events.Add(result.Unit);
+                    if(result.Unit!=workers[1].Id) return;
+                    Queue(workers[0]);
+                    Queue(workers[2]);
+                    workers[3].Orders=null;
+                }
+                Queue(workers[1]);
+                Queue(workers[3]);
+                Queue(tail);
+                OrderChanged+=Changed;
+                try
+                {
+                    AdvanceIntents();
+                    Check(events.SequenceEqual(new[]{workers[1].Id,workers[2].Id,tail.Id}),"same-tick queue order");
+                    AdvanceIntents();
+                    Check(events.Count==4 && events[3]==workers[0].Id,"earlier rank was lost or revisited");
+                }
+                finally { OrderChanged-=Changed; }
+                Verify();
+            }
+            foreach(var u in workers.Where((u,i)=>i%3==0)) u.Flags=Direct;
+            tail.Flags=Direct;
+            var old=workers[1].Key;
+            units.Remove(workers[1]);
+            Verify();
+            Queue(workers[1]);
+            units.Add(workers[1]);
+            Check(hot.Resolve(old)==null,"rebound old generation");
+            Verify();
+            units.RemoveAll(u=>u.Id%5==0);
+            Verify();
+            foreach(var u in units.Where(u=>u.Id%4==0)) u.Health=0;
+            units.RetireDead();
+            Verify();
+            units.Clear();
+            Verify();
+        }
+
         internal void RestoreIntentPassage()
         {
             using var edit = new Scenario.Edit(this);
@@ -21,6 +154,13 @@ namespace Crossing
         internal static void IntentChecks()
         {
             OpeningIntent();
+            Scenario.Isolated(() =>
+            {
+                var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+                CapacityStart(game);
+                game.StageActiveRoster();
+                game.CheckIntentRanks();
+            });
             QueuedIntent();
             MovementIntent();
             WorkIntent();
@@ -101,6 +241,7 @@ namespace Crossing
 
                 var history = RecordedMatch.Read(capture.Capture().Encode());
                 history.Verify();
+                int heldTick=d.Tick;
                 var stopped = Scenario.Fork(history, d.Tick);
                 var replaced = Scenario.Fork(history, d.Tick);
                 Require(stopped.SaveState().SequenceEqual(d.SaveState()), "Held itinerary failed restoration");
@@ -114,6 +255,14 @@ namespace Crossing
                     branch.RestoreIntentPassage();
                     Advance(branch, Rate * 3);
                 }
+                Scenario.Isolated(() =>
+                {
+                    var scan=Scenario.Fork(history,heldTick);
+                    scan.CountDueWork(true);
+                    scan.RestoreIntentPassage();
+                    Advance(scan,Rate*3);
+                    Require(scan.SaveState().SequenceEqual(d.SaveState()), "Restored retry tick diverged from full scan");
+                });
                 var active = Actor(d, 0, id);
                 Require(!active.RouteHeld && active.TargetX == x && active.TargetY == y && active.X > held.X &&
                     active.Orders.SequenceEqual(new[] { last }) && active.Cargo == 7,
@@ -161,6 +310,23 @@ namespace Crossing
             Require(restored.Orders.SequenceEqual(new[] { second, attack }) && restored.Flags == Direct &&
                 restored.TargetX == first.X && copy.SaveState().SequenceEqual(d.SaveState()),
                 "Player save lost original actor, point, target or active policy");
+            // Same verified player checkpoint, ordered reference versus
+            // indexed resume. Compare all authoritative state on each tick.
+            Scenario.Isolated(() =>
+            {
+                var indexed=Scenario.Fork(saved,d.Tick);
+                var scan=Scenario.Fork(saved,d.Tick);
+                scan.CountDueWork(true);
+                for(int i=0;i<Rate;i++)
+                {
+                    indexed.Step();
+                    scan.Step();
+                    Require(indexed.SaveState().SequenceEqual(scan.SaveState()), "Opening intent scan diverged");
+                }
+                Order(scan,0,Maneuver.Stop,actor.Id);
+                Order(indexed,0,Maneuver.Stop,actor.Id);
+                Require(indexed.SaveState().SequenceEqual(scan.SaveState()), "Cancellation diverged from scan");
+            });
             Order(copy, 0, Maneuver.Stop, actor.Id);
             Require(Actor(copy, 0, actor.Id).Orders.Length == 0 && Actor(d, 0, actor.Id).Orders.Length == 2,
                 "Player branch wrote through to the original queue");
@@ -212,6 +378,14 @@ namespace Crossing
             var fork = Scenario.Fork(match, pausedTick, paused);
             Require(fork.Paused && checkpoint.SequenceEqual(fork.SaveState()) &&
                 match.Fork(d.Tick).SaveState().SequenceEqual(d.SaveState()), "Queued replay or checkpoint drift");
+            Scenario.Isolated(() =>
+            {
+                var scan=Scenario.Fork(match,pausedTick,paused);
+                scan.CountDueWork(true);
+                Order(scan,0,Maneuver.Pause,0);
+                Advance(scan,d.Tick-pausedTick);
+                Require(scan.SaveState().SequenceEqual(d.SaveState()), "Queued activation changed under full scan");
+            });
             fork.StrikeSite(target);
             fork.SpanFixture(1, Hull.Worker, 0, 4400);
             Order(fork, 0, Maneuver.Pause, 0);

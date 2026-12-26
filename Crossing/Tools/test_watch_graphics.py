@@ -55,6 +55,16 @@ class GraphicsReceipt(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "shutdown"):
                 check_shutdown(ok + message)
 
+    def test_editor_resource_error_invalidates_a_passing_run(self):
+        # The batch Editor reports this during fixture teardown without
+        # failing the assertions or the process. Recheck on Unity upgrades.
+        done = "JOIN PASS picker\nJOIN COMPLETE\nExiting batchmode successfully now!\n"
+        check_shutdown("UnityEngine.Object:DestroyImmediate (UnityEngine.Object)\n" + done)
+        error = "Destroy may not be called from edit mode! Use DestroyImmediate instead.\n"
+        for text in (error + done, "LOD2 barrel: " + error + done, done + error):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "Edit Mode"):
+                check_shutdown(text)
+
     def test_gpu_proof_requires_completed_distinct_readers(self):
         from test_watch import walker_snapshot
         data = dict(walker_snapshot(2, 1), Mode="verify", Dispatches=12, Commands=20, Witnesses=4,

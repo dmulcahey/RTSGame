@@ -497,27 +497,46 @@ def walker_families(row, previous, delta):
     required = {"WorkerCU", "WorkerFS", "WalkerCU", "WalkerFS", "PatrolCU", "HeavyCU", "HeavyFS"}
     saved = row.get("Families")
     require(isinstance(saved, list) and len(saved) == len(required), "Incomplete walker family receipt")
-    result, totals = {}, [0, 0, 0, 0]
+    result, redraws, unpaired = {}, [], []
+    dispatches = commands = 0
     for entry in saved:
         key = entry.get("Id") if isinstance(entry, dict) else None
         require(isinstance(key, str) and key in required and key not in result,
                 "Unrecognized or duplicate walker family")
-        fields = ("Primary", "Mirror", "Rows", "Levels")
+        fields = ("Primary", "Mirror", "Rows", "RedrawPrimary", "RedrawMirror", "RedrawRows", "Levels")
         require(all(type(entry.get(k)) is int and 0 <= entry[k] < 2**63 for k in fields),
                 "Invalid walker family counters")
         prior = previous.get(key, {})
         levels = entry["Levels"]
-        a, b, n = (entry[k] - prior.get(k, 0) for k in fields[:3])
-        require(0 <= b <= a <= delta["Frames"] and a <= n and bool(n) == bool(a) and
-                (1 <= levels <= 16 if entry["Primary"] else levels == 0) and
+        a, b, n, ra, rb, rn = (entry[k] - prior.get(k, 0) for k in fields[:-1])
+        require((1 <= levels <= 16 if entry["Primary"] else levels == 0) and
                 prior.get("Levels", 0) in (0, levels), "Contradictory walker family work")
         result[key] = entry
-        totals[0] += n
-        totals[1] += a
-        totals[2] += 3*(a+b)
-        totals[3] += 2*levels*(a+b)
-    require(totals[0] == delta["Enrolled"] and totals[1] >= delta["Frames"] and
-            totals[2:] == [delta["Dispatches"], delta["Commands"]], "Contradictory walker family totals")
+        # Every snapshot drains the ring. A redraw repeats one complete
+        # generation within this interval, including the same river lens.
+        redraws.append((ra, rb, rn))
+        unpaired.append((a-2*ra, b-2*rb, n-2*rn))
+        dispatches += 3*(a-ra+b-rb)
+        commands += 2*levels*(a-ra+b-rb)
+
+    def check_group(group, frames, enrolled):
+        # All active families either share a river pass or share its absence.
+        # Each submission requires at least one actor in each active family.
+        primary_only = reflected = submissions = rows = 0
+        for primary, mirror, count in group:
+            require(0 <= mirror <= primary <= count and bool(primary) == bool(count),
+                    "Contradictory walker family work")
+            primary_only = max(primary_only, primary - mirror)
+            reflected = max(reflected, mirror)
+            submissions += primary
+            rows += count
+        require(primary_only + reflected <= frames <= submissions and rows == enrolled,
+                "Contradictory walker family totals")
+
+    check_group(redraws, delta["RedrawFrames"], delta["RedrawRows"])
+    check_group(unpaired, delta["Frames"] - 2*delta["RedrawFrames"], delta["Enrolled"] - 2*delta["RedrawRows"])
+    require(dispatches == delta["Dispatches"] and commands == delta["Commands"],
+            "Contradictory walker family totals")
     return result
 
 
@@ -526,7 +545,7 @@ def live_walkers(folder, result, snapshots, pacing):
     """MetalDiagnostics accumulates across matches. Only a cycle's own work proves activation."""
     import watch_graphics
     sealed = ("Dispatches", "Commands", "Fallbacks")
-    counters = (*sealed, "Busy", "Frames", "Enrolled")
+    counters = (*sealed, "Busy", "Frames", "Enrolled", "RedrawFrames", "RedrawRows")
     markers = ("Session", "Sequence")
     fields = (*counters, *markers)
     previous = dict.fromkeys(fields, 0)
@@ -571,7 +590,8 @@ def live_walkers(folder, result, snapshots, pacing):
         # empty. Contacts alone cannot identify which actors were eligible.
         require(frames or not sample["actorPolls"], f"Missing measured walker activation in cycle {i}")
         families = walker_families(row, prior_families, delta)
-        active = {key: {k: item[k] - prior_families[key][k] for k in ("Primary", "Mirror", "Rows")}
+        active = {key: {k: item[k] - prior_families[key][k] for k in
+                        ("Primary", "Mirror", "Rows", "RedrawPrimary", "RedrawMirror", "RedrawRows")}
                   for key, item in families.items() if item["Primary"] > prior_families[key]["Primary"]}
         prior_families = families
         storage = watch_graphics.residency(row, previous_storage)
@@ -621,7 +641,7 @@ def live(path):
         counter = {"direct":"DirtyRanges", "merge":"MergedRanges", "scatter":"PatchObserved"}[strategy]
         executed["walkerUpload"] = sum(m["residency"][counter] for m in measured)
     configuration["unknown"] = [k for k in config["unknown"] if k != "walkerDispatch"]
-    if not any(row["Frames"] for row in measured):
+    if not any(row["Dispatches"] for row in measured):
         configuration["unknown"].append("walkerDispatch")
     identity = dict(kind="live", profile=profile, harness=result["harness"], machine=lines[:1]+lines[2:],
         case={k:v for k,v in case.items() if k not in ("output", "workload", "timeout")},

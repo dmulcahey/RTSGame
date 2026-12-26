@@ -38,7 +38,9 @@ namespace Crossing
             // Blocked advances can queue or try passing. Mask hits save
             // actual queries. Clipped counts cleared bits, not visits saved.
             public int Blocked,Passing,Passed,MaskHits,MaskChanges;
-            public long Gathered,Visits,Sweeps,Clipped;
+            // Subsets of EscapeQueries, not additional grid queries.
+            public int EscapeFiltered,EscapePrepared,EscapePopulated;
+            public long Gathered,Visits,Sweeps,ClipRequests,Clipped;
             public int Built => Prepared+Ordered;
             public int Unused => Built-Published-Rejected;
             public int Fallback => OverflowQueries+PendingQueries+EscapeQueries;
@@ -399,18 +401,35 @@ namespace Crossing
                 if(seat.HasValue && !game.Player(seat.Value))
                     throw new ArgumentOutOfRangeException(nameof(seat));
                 Enroll(game);
+                if(CurrentSensors(game,seat))
+                {
+                    // Keep both ordered building observations and every
+                    // viewer query. Only the identical origin walk is elided.
+                    if(seat.HasValue) BeginSensorRows(seat.Value);
+                    revision=-1;
+                    sensorRevision=preparedRevision=game.Revision;
+                    originStamp=new SensorStamp(game);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    ReusedSensors++;
+#endif
+                    return;
+                }
+                preparedRevision=-1;
                 if(!seat.HasValue && CoversOrigins(game))
                 {
                     revision=-1;
                     FillOrigins(game,null,false);
-                    return;
                 }
-                Reset(game);
-                if(seat.HasValue) BeginSensorRows(seat.Value);
-                else BeginOwnerMasks(game);
-                FillOrigins(game,seat,true);
-                if(!seat.HasValue) FinishOwnerMasks(game);
-                SealRanges();
+                else
+                {
+                    Reset(game);
+                    if(seat.HasValue) BeginSensorRows(seat.Value);
+                    else BeginOwnerMasks(game);
+                    FillOrigins(game,seat,true);
+                    if(!seat.HasValue) FinishOwnerMasks(game);
+                    SealRanges();
+                }
+                RememberSensors(game);
             }
 
             // Only the origin columns survive a redirect. Concealment,
@@ -1053,19 +1072,29 @@ namespace Crossing
 
             // Direct marches can build on the ordered writer. Pending wider
             // lists use exact queries until the next writer-side reservation.
-            internal bool Neighborhood(int slot,out int first,out ReadOnlySpan<int> remaining)
+            internal bool Neighborhood(int slot,ushort preview,out int first,out ReadOnlySpan<int> remaining,
+                out bool supplement)
             {
                 first=-1;
                 remaining=default;
                 ref var box=ref routes[slot];
-                if(EscapedNear(box))
+                supplement=preview!=0 || EscapedNear(box);
+                if(supplement)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     ++TrafficWork.EscapeQueries;
 #endif
-                    return false;
+                    // Every unchanged trajectory is still covered. A full
+                    // list from the cut can narrow the live grid to those
+                    // that departed, even when it cannot be published.
+                    ushort frozen=preview!=0 ? preview : box.Traffic;
+                    if(frozen==0 || frozen==Overflow || frozen==Pending)
+                    {
+                        supplement=false;
+                        return false;
+                    }
                 }
-                if(box.Traffic==0)
+                else if(box.Traffic==0)
                 {
                     ushort result=GatherNeighbors(Selection(),slot,out int visited);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -1075,7 +1104,7 @@ namespace Crossing
 #endif
                     PublishNeighbors(slot,result);
                 }
-                ushort traffic=box.Traffic;
+                ushort traffic=preview!=0 ? preview : box.Traffic;
                 if(traffic==Overflow || traffic==Pending)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -1092,11 +1121,20 @@ namespace Crossing
                     remaining=ranks.Slice(1,traffic-ListStart);
                 }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                ++TrafficWork.Used;
-                if(!box.Fresh)
+                if(supplement)
                 {
-                    ++TrafficWork.Reused;
-                    if(first>=0) ++TrafficWork.ReusedPopulated;
+                    ++TrafficWork.EscapeFiltered;
+                    if(preview!=0) ++TrafficWork.EscapePrepared;
+                    if(first>=0) ++TrafficWork.EscapePopulated;
+                }
+                else
+                {
+                    ++TrafficWork.Used;
+                    if(!box.Fresh)
+                    {
+                        ++TrafficWork.Reused;
+                        if(first>=0) ++TrafficWork.ReusedPopulated;
+                    }
                 }
 #endif
                 return true;
@@ -1137,7 +1175,11 @@ namespace Crossing
                 PreparedGuns=FiringParts=0;
                 // Travel excludes the other medium. Combat and observation
                 // resolve independent participant grants from the same rows.
-                if(travel) ResetMasks(2);
+                if(travel)
+                {
+                    ResetMasks(marchCount==0 ? 2 : 3);
+                    if(marchCount!=0) EscapeMask.Fill(uint.MaxValue);
+                }
                 else BeginOwnerMasks(game);
                 var classifications=targets.Span;
                 var points=pointTargets.Span;
@@ -1253,6 +1295,12 @@ namespace Crossing
             internal ReadOnlySpan<uint> OtherMedium(bool sea) =>
                 excluded.Span.Slice(sea ? Words-summary : 0,Words-summary);
 
+            // Reuse the owner mask column after pursuit. In the third row
+            // a cleared bit admits an escaped ground rank, regardless of
+            // seat or sight. This row lives only for this ordered pass.
+            private Span<uint> EscapeMask => excluded.Span.Slice(2*(Words-summary),Words-summary);
+            internal ReadOnlySpan<uint> Unescaped => EscapeMask;
+
             private const int MaxCells=16;
             private void Mark(int index,int a,int first,int b,int last)
             {
@@ -1318,6 +1366,7 @@ namespace Crossing
                 {
                     // Invalidate even when the entire sweep fits in one
                     // existing cell. Padded boxes may have been disjoint.
+                    EscapeMask[index>>5]&=~(1u<<(index&31));
                     Touch(a,first,b,last);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     ++TrafficWork.Escaped;
@@ -1353,10 +1402,12 @@ namespace Crossing
             internal ref struct SweepMask
             {
                 internal readonly double Reach;
+                internal readonly ushort Preview;
                 internal bool Last;
                 internal (int L,int T,int R,int B)? Cells;
-                internal SweepMask(double step)
+                internal SweepMask(double step,ushort preview=0)
                 {
+                    Preview=preview;
                     Last=false;
                     Reach=step+1; // cover rounding on a tangent at full speed
                     Cells=null;
@@ -1395,10 +1446,17 @@ namespace Crossing
             // may still ask the next probe to inspect a now empty word.
             internal void Clip(Span<uint> rows,int i)
             {
-                rows[summary+(i>>5)]&=~(1u<<(i&31));
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                ++TrafficWork.Clipped;
+                // A frozen rank may lie outside this step's selection.
+                // The grid clears only the top level between queries.
+                // Require the full active path before charging a removal.
+                ++TrafficWork.ClipRequests;
+                int word=i>>5,group=word>>5;
+                if((roots==0 || (rows[group>>5]&(1u<<(group&31)))!=0) &&
+                    (rows[roots+group]&(1u<<(word&31)))!=0 &&
+                    (rows[summary+word]&(1u<<(i&31)))!=0) ++TrafficWork.Clipped;
 #endif
+                rows[summary+(i>>5)]&=~(1u<<(i&31));
             }
 
             // Each waiting body already covers its own pad. Adding the

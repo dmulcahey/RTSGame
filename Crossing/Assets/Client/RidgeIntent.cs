@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Unity.Mathematics;
 using UnityEngine;
 using static Crossing.FieldHud;
 using Clock=System.Diagnostics.Stopwatch;
@@ -29,17 +30,66 @@ namespace Crossing
         private readonly Sample[] slots=new Sample[Limit];
         private readonly Dictionary<int,int> units=new Dictionary<int,int>(Limit);
         private readonly int[] free=new int[Limit];
+        // Slot order determines both overlapping preview colors and free-list
+        // reuse after expiry. Index occupied slots in that order. Each summary
+        // bit covers one nonempty 64-slot word, including the partial tail.
+        private readonly ulong[] words=new ulong[(Limit+63)>>6];
+        private readonly ulong[] pages=new ulong[(Limit+4095)>>12];
         private int cursor,available,latest;
         internal int Count=>units.Count;
         internal int Pending { get; private set; }
         internal int Adjusted { get; private set; }
         internal ref readonly Sample this[int i]=>ref slots[i];
 
+        // Main thread only. Refresh may remove the current slot. No additions
+        // or other removals until enumeration ends. A packed prefix needs no
+        // bit operations, even when Refresh expires the entire prefix.
+        internal ActiveSlots Active=>new ActiveSlots(this);
+        internal struct ActiveSlots
+        {
+            private readonly RidgeIntent owner;
+            private readonly bool packed;
+            private int left,page,word,current;
+            private ulong occupied,bits;
+            internal ActiveSlots(RidgeIntent owner)
+            {
+                this.owner=owner;
+                left=owner.Count;
+                packed=left==Limit || owner.available==0;
+                page=word=current=-1;
+                occupied=bits=0;
+            }
+            public ActiveSlots GetEnumerator()=>this;
+            public int Current=>current;
+            public bool MoveNext()
+            {
+                if(left==0) return false;
+                left--;
+                if(packed) { current++; return true; }
+                if(bits==0)
+                {
+                    while(occupied==0) occupied=owner.pages[++page];
+                    word=(page<<6)+math.tzcnt(occupied);
+                    occupied&=occupied-1;
+                    bits=owner.words[word];
+                }
+                current=(word<<6)+math.tzcnt(bits);
+                bits&=bits-1;
+                return true;
+            }
+        }
+
         internal void Clear()
         {
-            if(Count!=0) Array.Clear(slots,0,Limit);
-            units.Clear();
-            Pending=Adjusted=cursor=available=0;
+            if(Count==Limit)
+            {
+                Array.Clear(slots,0,Limit);
+                Array.Clear(words,0,words.Length);
+                Array.Clear(pages,0,pages.Length);
+                units.Clear();
+            }
+            else foreach(int i in Active) Remove(slots[i].Start.Id);
+            Pending=Adjusted=cursor=available=latest=0;
         }
 
         internal void Remove(int id)
@@ -48,6 +98,9 @@ namespace Crossing
             if(slots[i].Stage==Phase.Pending) Pending--;
             if(slots[i].Stage==Phase.Adjusted) Adjusted--;
             slots[i]=default;
+            int word=i>>6;
+            words[word]&=~(1UL<<i);
+            if(words[word]==0) pages[word>>6]&=~(1UL<<word);
             units.Remove(id);
             free[available++]=i;
         }
@@ -70,6 +123,9 @@ namespace Crossing
             if(available!=0) i=free[--available];
             else { i=cursor; cursor=(cursor+1)%Limit; }
             units.Add(u.Id,i);
+            int word=i>>6;
+            words[word]|=1UL<<i;
+            pages[word>>6]|=1UL<<word;
             latest=i;
             slots[i]=new Sample { Issuer=v.Seat,Sequence=sequence,Start=u,Origin=origin,InputAt=inputAt,
                 PointerQueueMs=pointerQueueMs,
@@ -104,10 +160,9 @@ namespace Crossing
         {
             if(Count==0) return;
             if(v.PublicAudience || v.Winner>=0) { Clear(); return; }
-            for(int i=0;i<Limit;i++)
+            foreach(int i in Active)
             {
                 ref var s=ref slots[i];
-                if(s.Sequence==0) continue;
                 var start=s.Start;
                 if(v.Seat!=s.Issuer || !v.Controls(start.Seat) || v.Tick<s.InputTick ||
                     now-(s.DecisionAt==0 ? s.InputAt : s.DecisionAt)>=s.Keep ||
@@ -135,7 +190,7 @@ namespace Crossing
 
         internal void PaintedSummary(long now)
         {
-            for(int i=0;i<Limit;i++) Painted(i,now);
+            foreach(int i in Active) Painted(i,now);
         }
 
         internal void Movement(int i,DuelView v,Contact u,Vector3 pose,bool visible,long now)
@@ -196,17 +251,36 @@ namespace Crossing
                 marchIntent.Decide(receipt.Sequence,receipt.Order,receipt.Result,receipt.ReceivedAt);
         }
 
+        // Validate the submitted lens once per layout, then require a color
+        // pose for each response. Member's report fallback is for previews.
+        internal readonly ref struct MarchFrame
+        {
+            private readonly RidgeField field;
+            private readonly DuelView? submitted;
+            internal MarchFrame(RidgeField field,DuelView view)
+            {
+                this.field=field;
+                submitted=ReferenceEquals(field.InputReport(view),view) ? view : null;
+            }
+            internal bool TryPose(Contact unit,out Vector3 position)
+            {
+                position=default;
+                return submitted!=null && field.TryPose(submitted,unit,out position);
+            }
+        }
+
         // Native HUD repaint after the cards register their hit areas. No
         // camera history, new controls, simulation writes or speculative route.
         private void DrawMarchIntent(DuelView v)
         {
             if(marchIntent.Count==0 || v.Paused || v.PublicAudience || watch!=null || ridge==null) return;
             var lens=ridge.Lens;
+            var frame=new MarchFrame(ridge,v);
             long now=Clock.GetTimestamp();
-            for(int i=0;i<RidgeIntent.Limit;i++)
+            foreach(int i in marchIntent.Active)
             {
                 ref readonly var s=ref marchIntent[i];
-                if(s.Sequence==0 || s.Stage==RidgeIntent.Phase.Queued || v.Seat!=s.Issuer || !v.Controls(s.Start.Seat)) continue;
+                if(s.Stage==RidgeIntent.Phase.Queued || v.Seat!=s.Issuer || !v.Controls(s.Start.Seat)) continue;
                 if(s.Stage!=RidgeIntent.Phase.Accepted && v.Layout.Contains(s.X,s.Y) &&
                     ui.Project(lens,ridge.Ground(s.X,s.Y),out var p) && !ui.Hit(p*Scale,false))
                 {
@@ -219,8 +293,7 @@ namespace Crossing
                 }
                 if(s.AcceptedAt==0 || s.MovementAt!=0 || s.Start.State==Work.Move ||
                     RidgeSelection.Find(v,s.Start.Id) is not Contact u || !s.Start.SameSighting(u)) continue;
-                if(u.X==s.Start.X && u.Y==s.Start.Y) continue;
-                var pose=ridge.Member(v,u);
+                if(u.X==s.Start.X && u.Y==s.Start.Y || !frame.TryPose(u,out var pose)) continue;
                 var pixel=lens.WorldToScreenPoint(pose+Vector3.up*RidgeField.Height(v,u));
                 bool visible=pixel.z>=lens.nearClipPlane && pixel.z<=lens.farClipPlane &&
                     lens.pixelRect.Contains(pixel) && !ridge.CameraPath.Covered(v,u.Id) &&

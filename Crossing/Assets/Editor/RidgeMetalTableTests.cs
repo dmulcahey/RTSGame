@@ -417,6 +417,71 @@ namespace Crossing.Editor
                 "A failed patch survived a cut or contaminated a replacement.");
         }
 
+        // Only readback devices have independently counted overlapping tails.
+        // Hold one observer on each side of the actual GPU completion marks.
+        private static void BusyRedraw(bool olderFirst)
+        {
+            if (RidgePlantSubmission.DeviceCompletion!=RidgePlantSubmission.Completion.Readback) return;
+            using var owner=new RidgeMetalFrame { InspectionFrame=0 };
+            var table=new RidgeMetalTable<uint>(owner);
+            var output=new RidgeMetalTable<uint>(owner);
+            using var rows=new NativeArray<uint>(new uint[]{1,2,3},Allocator.Temp);
+            var watch=new RidgeWatch(Side.Custodians,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
+            var report=watch.Observe(RidgeWatch.All);
+            ulong sequence=0;
+            RidgePresentationFrame Next()
+            {
+                owner.InspectionFrame++;
+                return new RidgePresentationFrame(report,++sequence,1,0,0);
+            }
+            var readers=new Action<bool>?[owner.Depth+1];
+            void Complete(int i)
+            {
+                readers[i]?.Invoke(false);
+                readers[i]=null;
+            }
+            GraphicsBuffer input=null!,commands=null!;
+            try
+            {
+                for (int i=0;i<owner.Depth;i++)
+                {
+                    var sample=Next();
+                    Check(owner.TryBegin(sample,true) && !owner.Redraw,"Read-only page chosen before saturation.");
+                    Check(table.TryUpload(rows,rows.Length,sample,out input) &&
+                        output.TryOutput(rows.Length,sample,out commands),"Could not fill the output ring.");
+                    owner.BorrowMaterials();
+                    readers[i]=owner.HoldReadback();
+                    owner.Drawn(sample);
+                    owner.End();
+                    owner.InspectTail();
+                }
+                var next=Next();
+                Check(owner.TryBegin(next,true) && owner.Redraw,"An adjacent held output was not readable.");
+                Check(!table.TryUpload(rows,rows.Length,next,out _) && !output.TryOutput(rows.Length,next,out _),
+                    "A new writer claimed a read-only page.");
+                Check(table.TryRetain(rows.Length,next,out var same) && input==same &&
+                    output.TryReadOutput(rows.Length,next,out var prior) && commands==prior,
+                    "The retained input/output pair was not the last submitted generation.");
+                readers[owner.Depth]=owner.HoldReadback();
+                owner.Drawn(next);
+                owner.End();
+                owner.InspectTail();
+                Complete(olderFirst ? owner.Depth-1 : owner.Depth);
+                Check(!owner.TryBegin(Next(),true) && input.IsValid() && commands.IsValid() &&
+                    owner.TailMarkers==owner.Depth+1 && owner.Waits==0,
+                    "One completion unlocked another camera reader or extended a redraw chain.");
+            }
+            finally
+            {
+                for (int i=0;i<readers.Length;i++) Complete(i);
+            }
+            owner.FinishMarkers();
+            owner.Clear();
+            Check(!input.IsValid() && !commands.IsValid() && owner.Pending==0 &&
+                owner.NativeMirrors==owner.ReleasedMirrors && owner.Errors==0,
+                "Overlapping tails leaked storage or released an input twice.");
+        }
+
         private static void LastReader()
         {
             var owner=new RidgeMetalFrame();
@@ -605,6 +670,8 @@ namespace Crossing.Editor
             var compute=new RidgeWalkerCompute();
             StagedInputs<RidgeMetalPose>(compute);
             StagedInputs<RidgeWalkerCompute.Input>(compute);
+            BusyRedraw(true);
+            BusyRedraw(false);
             LastReader();
             RecoverLastCamera();
             FailedLastFrame();

@@ -377,6 +377,47 @@ class Comparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexplained walker fallback"):
             pairs.load(self.live_case(0, walkers=[warm, dict(walker(109, 35), Fallbacks=1)]))
 
+    def test_production_completion_receipts_survive_live_and_saved_checks(self):
+        import watch
+        from test_watch import walker_snapshot
+        before = walker_snapshot(50, 2, busy=10)
+        after = walker_snapshot(109, 35, busy=11)
+        # One tail invalidated and resealed. Other markers can be issued
+        # after the end-of-frame callback. Only 40 of 60 came from tails.
+        delayed = dict(after, TailMarkers=90, LateInvalidations=1, PageMarkers=110, Readbacks=110, BytesRead=440)
+        path = self.live_case(0, walkers=[before, delayed])
+        folder = path.parent
+        summary = json.loads(path.read_bytes())
+        args = SimpleNamespace(**json.loads((folder/"case.json").read_bytes()))
+        keys = ("PageMarkers", "TailMarkers", "LateInvalidations", "Readbacks", "Fences", "BytesRead")
+        delta = summary["cycles"][0]["walkers"]["delta"]
+        self.assertEqual(tuple(delta[k] for k in keys), (60, 40, 1, 60, 0, 240))
+        self.assertEqual(pairs.load(path).identity["walkers"], ["active"])
+        fence = [dict(row, Fences=row["PageMarkers"], Readbacks=0, BytesRead=0) for row in (before, after)]
+        self.assertEqual(pairs.load(self.live_case(1, walkers=fence)).identity["walkers"], ["active"])
+
+        # A false cumulative offset can vanish on subtraction, and a
+        # plausible cumulative count can still overstate this interval.
+        bad = [(dict(before, PageMarkers=51), dict(after, PageMarkers=110)),
+               (dict(before, BytesRead=204), dict(after, BytesRead=440)),
+               (dict(before, TailMarkers=30), after),
+               (before, dict(after, LateInvalidations=1)),
+               (before, dict(delayed, TailMarkers=50)),
+               (before, dict(after, Witnesses=1)),
+               (before, dict(after, PageMarkers=49)),
+               (before, dict(after, BytesRead=200)),
+               (before, dict(after, TailMarkers=110)),
+               (before, dict(after, LateInvalidations=110))]
+        for key in keys:
+            bad.append(tuple({k:v for k,v in row.items() if k!=key} for row in (before, after)))
+        for index, pair in enumerate(bad):
+            for i, row in enumerate(pair):
+                (folder/f"walkers-{i}.json").write_text(json.dumps(row))
+            with self.subTest(live=index), self.assertRaisesRegex(ValueError, "walker (completion|marker)|residency"):
+                watch.live_result(folder, args, summary["playerSha256"])
+            with self.subTest(saved=index), self.assertRaisesRegex(ValueError, "walker (completion|marker)|residency"):
+                pairs.load(path)
+
     def test_walkers_reject_unbound_inconsistent_and_stale_receipts_even_after_a_valid_cycle(self):
         from test_watch import walker_snapshot as walker
         first, second, last = walker(2, 1), walker(4, 2), walker(6, 3)
@@ -423,13 +464,53 @@ class Comparisons(unittest.TestCase):
                 family.update(Primary=2, Mirror=2, Rows=2, Levels=4 if family["Id"] == "WalkerCU" else 3)
         expanded.update(Dispatches=12+3*12, Commands=24+2*4*(3+3+4))
         result = check(expanded)[-1]
-        self.assertEqual(result["families"]["WalkerCU"], dict(Primary=2, Mirror=2, Rows=2))
+        self.assertEqual(result["families"]["WalkerCU"], dict(Primary=2, Mirror=2, Rows=2,
+                         RedrawPrimary=0, RedrawMirror=0, RedrawRows=0))
         for bad in (dict(expanded, Commands=expanded["Commands"]-2),
                     dict(expanded, Dispatches=expanded["Dispatches"]-3),
                     dict(expanded, Families=expanded["Families"][:-1]),
                     dict(expanded, Families=[expanded["Families"][0], *expanded["Families"][:-1]]),
                     dict(expanded, Families=[dict(expanded["Families"][0], Mirror=3), *expanded["Families"][1:]])):
             with self.assertRaisesRegex(ValueError, "walker family"):
+                check(bad)
+
+        # One generation, both lenses and one held read of those exact bins.
+        # Preserve two submissions without claiming another compute pass.
+        held = dict(walker(6, 3), RedrawFrames=1, RedrawRows=4, RetainedInputFrames=1,
+                    RetainedInputRows=4, RetainedSelections=4, RetainedPoses=4,
+                    RepeatedFrames=1, RepeatedSelections=4, RepeatedEnrolled=4,
+                    RepeatedStablePublishes=2, RepeatedInversesReused=4, StablePublishes=7,
+                    SharedPublishes=2, SharedInputBytes=4*(288+64), NativeDirtyRows=20,
+                    DensePublishes=5, DirtyRanges=5, BytesCopied=1280, BytesUploaded=1280,
+                    SweepCalls=5, SweepBytes=1280)
+        family = held["Families"][0]
+        family.update(Mirror=2, RedrawPrimary=1, RedrawMirror=1, RedrawRows=4)
+        cycle = check(held)[-1]
+        self.assertEqual((cycle["Frames"], cycle["RedrawFrames"], cycle["RedrawRows"],
+                          cycle["Dispatches"], cycle["Commands"], cycle["Busy"]), (2, 1, 4, 6, 12, 0))
+        self.assertEqual(cycle["families"]["WorkerCU"], dict(Primary=2, Mirror=2, Rows=8,
+                         RedrawPrimary=1, RedrawMirror=1, RedrawRows=4))
+        # A prior drained cycle cannot provide missing partners. Keep the
+        # generated command totals valid while changing the second read.
+        lost_lens = dict(held, Families=[dict(family, Mirror=1, RedrawMirror=0), *held["Families"][1:]])
+        lost_row = dict(held, RedrawRows=3, RetainedInputRows=3, RetainedSelections=3, RetainedPoses=3,
+                        RepeatedEnrolled=3, RepeatedSelections=3, RepeatedInversesReused=3,
+                        SharedInputBytes=3*(288+64),
+                        Families=[dict(family, RedrawRows=3), *held["Families"][1:]])
+        split_lens = dict(held, Dispatches=21, Commands=42, Families=[
+            dict(family, Rows=20, RedrawRows=2),
+            dict(held["Families"][1], Levels=3, Primary=2, Rows=4, RedrawPrimary=1, RedrawRows=2),
+            *held["Families"][2:]])
+        for bad in (lost_lens, lost_row, split_lens):
+            with self.assertRaisesRegex(ValueError, "walker family"):
+                check(bad)
+        for bad in (dict(held, RedrawFrames=0), dict(held, RedrawRows=3), dict(held, Commands=48),
+                    dict(held, Dispatches=24), dict(held, Fences=1), dict(held, SharedPublishes=1),
+                    dict(held, SharedInputBytes=4*288), dict(held, RetainedInputFrames=0, RetainedInputRows=0),
+                    *[dict(held, Families=[bad_family,*held["Families"][1:]]) for bad_family in (
+                        dict(family, RedrawMirror=0), dict(family, RedrawPrimary=0), dict(family, RedrawRows=3),
+                        {k:v for k,v in family.items() if k != "RedrawMirror"})]):
+            with self.assertRaises(ValueError):
                 check(bad)
 
         # No contacts means no walker opportunity. A previous active cycle

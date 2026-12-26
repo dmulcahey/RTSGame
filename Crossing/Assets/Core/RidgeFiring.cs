@@ -260,6 +260,73 @@ namespace Crossing
         }
     }
 
+    // Ordered geometry only. Each caller supplies its own view of the
+    // target and decides clearance, visibility and destination claims.
+    internal ref struct RidgeSurfaceSearch
+    {
+        internal const int Spokes=16;
+        private readonly Span<(int X,int Y,double DX,double DY)> rays;
+        private readonly RidgeBody body;
+        private readonly (int X,int Y) near;
+        private readonly double bearing;
+        private readonly int outer,inset,pitch,extent;
+        internal int Ring { get; private set; }
+        internal int Slot { get; private set; }
+        internal bool Projected { get; private set; }
+
+        internal RidgeSurfaceSearch(int sx,int sy,RidgeBody target,int reach,int edge,int room,int probe,
+            Span<(int X,int Y,double DX,double DY)> rays)
+        {
+            if(rays.Length!=Spokes) throw new ArgumentException("Incomplete approach directions.",nameof(rays));
+            this.rays=rays;
+            body=target;
+            near=target.Nearest(sx,sy);
+            bearing=Math.Atan2(sy-near.Y,sx-near.X);
+            outer=reach+edge;
+            inset=Math.Min(500,Math.Max(0,(outer-room)/2));
+            pitch=Math.Max(2200,reach/4);
+            extent=probe+outer;
+            Ring=outer;
+            Slot=-1;
+            Projected=false;
+        }
+
+        // A point's nearest surface is its centre for every bearing.
+        // Neither an aiming radius nor an extra bearing probe is needed.
+        internal static RidgeSurfaceSearch Points(Hull gun,int sx,int sy,int tx,int ty,int reach,
+            RidgeScaleSnapshot scale,Span<(int X,int Y,double DX,double DY)> rays)
+        {
+            if(!RidgeBody.IsPoint(gun)) throw new ArgumentException("Expected a point weapon.",nameof(gun));
+            return new RidgeSurfaceSearch(sx,sy,RidgeBody.Point(tx,ty),reach,0,scale.Wall(gun),0,rays);
+        }
+
+        internal bool Next(out int x,out int y)
+        {
+            if(++Slot==Spokes)
+            {
+                Slot=0;
+                Ring-=inset>0 && Ring==outer ? inset : pitch;
+            }
+            if(Ring<=0) { x=y=0; return false; }
+            // A first-slot success computes only one direction. Reaching
+            // an inner ring proves every outer direction was initialized.
+            ref var ray=ref rays[Slot];
+            if(Ring==outer)
+            {
+                int step=(Slot&1)==0 ? Slot/2 : -(Slot+1)/2;
+                double angle=bearing+step*Math.PI/(Spokes/2);
+                double dx=Math.Cos(angle),dy=Math.Sin(angle);
+                var p=Slot==0 ? near : body.Nearest(body.X+(int)Math.Round(extent*dx),body.Y+(int)Math.Round(extent*dy));
+                ray=(p.X,p.Y,dx,dy);
+                Projected=true;
+            }
+            else Projected=false;
+            x=ray.X+(int)Math.Round(Ring*ray.DX);
+            y=ray.Y+(int)Math.Round(Ring*ray.DY);
+            return true;
+        }
+    }
+
     public sealed partial class Duel
     {
         private RidgeBody CombatBody(Unit u) =>
@@ -278,9 +345,6 @@ namespace Crossing
             return origin.To(target).Within(known,reach);
         }
 
-        // One ordered demand owns the rays. A retry, another attacker or
-        // a changed target starts cold. Neither claims nor cover are cached.
-        private const int SurfaceSpokes=16;
         partial void ProjectedSurface(Unit gun);
         partial void SampledSurface(Unit gun,int ring,int x,int y);
 
@@ -293,53 +357,32 @@ namespace Crossing
             var rows=scratch.Items;
             var known=TravelFor(u.Seat);
             var body=CombatBody(target);
-            int sx=u.MapX,sy=u.MapY;
-            var near=body.Nearest(sx,sy);
-            double bearing=Math.Atan2(sy-near.Y,sx-near.X);
             bool ship=RidgeStats.Marine(u.Kind);
             int room=ship ? known.Marine.HullRadius : Scale.Wall(u.Kind);
             int edge=ship ? Scale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
-            int outer=reach+edge;
-            int inset=Math.Min(500,Math.Max(0,(outer-room)/2));
-            int pitch=Math.Max(2200,reach/4);
             int clearance=Gap(u,target);
-            int extent=RidgeBody.BearingProbe(target.Kind,Scale)+outer;
-            Span<(int X,int Y,double DX,double DY)> rays=stackalloc (int,int,double,double)[SurfaceSpokes];
-            for(int ring=outer;ring>0;ring-=inset>0 && ring==outer ? inset : pitch)
+            Span<(int X,int Y,double DX,double DY)> rays=stackalloc (int,int,double,double)[global::Crossing.RidgeSurfaceSearch.Spokes];
+            var search=new RidgeSurfaceSearch(u.MapX,u.MapY,body,reach,edge,room,
+                RidgeBody.BearingProbe(target.Kind,Scale),rays);
+            while(search.Next(out int x,out int y))
             {
-                // The last navigable position can be exactly tangent.
-                // Reaching a later ring implies the complete outer ring
-                // was visited. A first-slot success computes just one ray.
-                for(int slot=0;slot<rays.Length;slot++)
+                if(search.Projected) ProjectedSurface(u);
+                SampledSurface(u,search.Ring,x,y);
+                if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&
+                    RidgeSpan(body.X,body.Y,x,y)<=(long)clearance*clearance) continue;
+                if(bookings!=null)
                 {
-                    ref var ray=ref rays[slot];
-                    if(ring==outer)
-                    {
-                        int step=(slot&1)==0 ? slot/2 : -(slot+1)/2;
-                        double angle=bearing+step*Math.PI/(SurfaceSpokes/2);
-                        double dx=Math.Cos(angle),dy=Math.Sin(angle);
-                        var p=slot==0 ? near : body.Nearest(body.X+Round(extent*dx),body.Y+Round(extent*dy));
-                        ray=(p.X,p.Y,dx,dy);
-                        ProjectedSurface(u);
-                    }
-                    int x=ray.X+Round(ring*ray.DX),y=ray.Y+Round(ring*ray.DY);
-                    SampledSurface(u,ring,x,y);
-                    if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&
-                        RidgeSpan(body.X,body.Y,x,y)<=(long)clearance*clearance) continue;
-                    if(bookings!=null)
-                    {
-                        bookings.Obstructions(rows,this,u,x,y,false);
-                        bool taken=Assigned(u,x,y,rows:rows);
+                    bookings.Obstructions(rows,this,u,x,y,false);
+                    bool taken=Assigned(u,x,y,rows:rows);
 #if CROSSING_SPATIAL_SHADOW
-                        if(taken!=Assigned(u,x,y))
-                            throw new InvalidOperationException($"Pursuit assignment mismatch for {u.Id} at {Tick}.");
+                    if(taken!=Assigned(u,x,y))
+                        throw new InvalidOperationException($"Pursuit assignment mismatch for {u.Id} at {Tick}.");
 #endif
-                        if(taken) continue;
-                    }
-                    if(ship ? !RidgeFleet.Navigable(known,x,y,u.Seat) : !RidgeConvoy.Fits(known,u.Kind,x,y)) continue;
-                    if(!CoversFrom(u,body,x,y,reach,known) || bookings==null && Assigned(u,x,y)) continue;
-                    if(RidgeRoute(u,x,y)) return;
+                    if(taken) continue;
                 }
+                if(ship ? !RidgeFleet.Navigable(known,x,y,u.Seat) : !RidgeConvoy.Fits(known,u.Kind,x,y)) continue;
+                if(!CoversFrom(u,body,x,y,reach,known) || bookings==null && Assigned(u,x,y)) continue;
+                if(RidgeRoute(u,x,y)) return;
             }
         }
     }

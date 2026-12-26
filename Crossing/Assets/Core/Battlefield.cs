@@ -289,6 +289,7 @@ namespace Crossing
         static partial void ForwardScans(int scans);
         static partial void ForwardCut(int before,int after,bool integrated);
         static partial void ForwardProof(int rows);
+        static partial void RemappedTurn(int before,int after);
         static partial void RouteCopied();
         static partial void RestoredCorners();
         static partial void RouteGuided(bool built);
@@ -463,6 +464,10 @@ namespace Crossing
         // rectangular tangent uses the same forward-graph corner convention.
         internal const int CornerPad=8;
         internal const int SmallGraph=32;
+        // A start-specific late cut need not help the next group member.
+        // Keep collecting legal suffixes at the width used for forecasting.
+        internal static bool ShareSuffix(int rows,int removedLate,int remaining) =>
+            remaining>1 && rows+removedLate>SmallGraph;
         private const double Discount=255.0/256;
         private const long PrecisionLimit=1L<<38;
         internal static double Length(double dx,double dy) => Math.Sqrt(dx*dx+dy*dy);
@@ -589,27 +594,44 @@ namespace Crossing
             }
         }
 
-        // Only the start has been expanded. Every Via is still -1, so
-        // stable compaction preserves both insertion order and predecessor
-        // rank. No successor is followed to resolve a forward tie.
-        private static int Compact(Span<Corner> nodes,double x,double y,double ceiling,ref int next)
+        // The goal, the selected turn and all settled predecessors survive.
+        // Keep insertion order for both queue and equal-cost predecessor ties.
+        // Only a later cut needs a map from old indices to surviving ranks.
+        private static int Compact(Span<Corner> nodes,double x,double y,double ceiling,ref int next,Span<ushort> rank)
         {
             int count=1;
             for(int i=1;i<nodes.Length;i++)
             {
                 ref readonly var node=ref nodes[i];
-                if(i!=next)
+                if(i==next) next=count;
+                else if(node.Settled==0)
                 {
                     if(node.Remaining>=ceiling) continue;
-                    // A legal first hop already has its exact cost. Even a
-                    // blocked one has the same straight-line lower bound.
-                    double leg=double.IsPositiveInfinity(node.Cost) ? Length(node.X-x,node.Y-y) : node.Cost;
+                    // A detour cost is an upper bound, never a lower bound.
+                    // Only a direct arrival has the exact straight-line leg.
+                    double leg=node.Via<0 && !double.IsPositiveInfinity(node.Cost) ?
+                        node.Cost : Length(node.X-x,node.Y-y);
                     if(node.Remaining+leg*Discount>=ceiling) continue;
                 }
-                else next=count;
+                if(!rank.IsEmpty)
+                {
+                    ForwardProof(1);
+                    rank[i]=(ushort)count;
+                }
                 if(count!=i) nodes[count]=node;
                 count++;
             }
+            if(!rank.IsEmpty && count<nodes.Length)
+                for(int i=0;i<count;i++)
+                {
+                    ForwardProof(1);
+                    // A predecessor is always a settled turn. The goal
+                    // ends the search and is never itself a predecessor.
+                    int old=nodes[i].Via;
+                    if(old<0) continue;
+                    nodes[i].Via=rank[old];
+                    RemappedTurn(old,nodes[i].Via);
+                }
             return count;
         }
 
@@ -888,7 +910,7 @@ namespace Crossing
                 // the observed average cost can pay for all N squared rows.
                 // A miss on the estimate only changes work, never eligibility.
                 long projected=batch==null || batch.Samples==0 ? 0 :
-                    batch.Forward*batch.Remaining/batch.Samples;
+                    batch.ForecastRows*batch.Remaining/batch.Samples;
                 if(batch!=null && batch.Shared!=null && prepared!=0 && batch.Shared==cache.Network)
                     region=batch.Shared.Read(batch.Owner,batch.Terminal,tx,ty,points);
                 if(!region.Distance.IsEmpty)
@@ -1025,12 +1047,20 @@ namespace Crossing
                 }
                 RoutePass(limited,count);
                 if(!limited && count>SmallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) break;
+                // A prior member can join at any bend after a legal
+                // forward relaxation. Allow one narrowing per pass.
+                bool narrow=fixedGoal && !retry && count>SmallGraph && (integrated || !prices.IsEmpty);
                 int from=-1, source=-1, scans=0;
+                int covered=0,removed=0;
                 x=startX; y=startY;
                 double cost=0;
                 while(from!=0)
                 {
                     scans+=count;
+                    // A late join is specific to this start. Forecast
+                    // later starts at the original frontier width until
+                    // they demonstrate a connection of their own.
+                    covered+=removed;
                     int next=-1;
                     double best=bound;
                     for(int i=0;i<count;i++)
@@ -1050,7 +1080,7 @@ namespace Crossing
                         {
                             node.Cost=total;
                             node.Via=from;
-                            if(from<0 && (uint)node.Row<(uint)prices.Length)
+                            if(narrow && (uint)node.Row<(uint)prices.Length)
                             {
                                 ForwardProof(1);
                                 witness=Math.Min(witness,total+prices[node.Row]);
@@ -1060,21 +1090,31 @@ namespace Crossing
                         if(priority<best) { next=i; best=priority; }
                     }
                     if(next<0) break;
-                    if(from<0 && fixedGoal && !retry && next>0 && count>SmallGraph)
+                    if(narrow && next>0)
                     {
                         // A reachable first hop plus a complete single-goal
                         // field witnesses a legal path. Undo the discount on
                         // its priority (including the undiscounted first hop)
                         // or use an earlier member's verified suffix. The
                         // final margin covers reversed rounding within the
-                        // estimate's precision envelope. At most Limit edges
-                        // at a small multiple of one ulp fit well inside
-                        // 1/256 of the path length.
+                        // estimate's precision envelope. The prefix and
+                        // suffix each have at most Limit edges. Even their
+                        // combined error fits within 1/256 of the length.
                         double ceiling=(integrated ? best/Discount : witness)/Discount;
+                        // Only the first expansion can use a full field.
+                        // A later proof always uses the partial suffix column,
+                        // so no successor data is live in the matching owner.
+                        if(integrated) narrow=false;
                         if(ceiling>0 && ceiling<bound)
                         {
-                            int kept=Compact(nodes.Slice(0,count),startX,startY,ceiling,ref next);
+                            narrow=false;
+                            Span<ushort> rank=default;
+                            if(from>=0)
+                                rank=frozen!=null ? batch!.Successors.Span.Slice(0,count) :
+                                    cache!.Successors.Reserve(game,count);
+                            int kept=Compact(nodes.Slice(0,count),startX,startY,ceiling,ref next,rank);
                             ForwardCut(count,kept,integrated);
+                            if(from>=0) removed=count-kept;
                             compacted=kept<count;
                             count=kept;
                         }
@@ -1087,11 +1127,11 @@ namespace Crossing
                     source=nodes[from].Row;
                 }
                 ForwardScans(scans);
-                batch?.Charge(scans);
+                batch?.Charge(scans,covered);
                 if(shared!=null && guide.IsEmpty) shared.Scans+=scans;
                 if(from==0)
                 {
-                    if(collect && count>SmallGraph && batch!.Remaining>1)
+                    if(collect && ShareSuffix(count,removed,batch!.Remaining))
                     {
                         if(prices.IsEmpty)
                         {

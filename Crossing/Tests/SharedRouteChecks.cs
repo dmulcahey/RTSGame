@@ -925,6 +925,11 @@ namespace Crossing
         }
         [ThreadStatic] internal static long ForwardRows,FieldCuts,SuffixCuts,CutRows,RemovedRows,ProofRows;
         static partial void ForwardProof(int rows)=>ProofRows+=rows;
+        [ThreadStatic] internal static int RemappedTurns;
+        static partial void RemappedTurn(int before,int after)
+        {
+            if(before!=after) RemappedTurns++;
+        }
         static partial void ForwardCut(int before,int after,bool integrated)
         {
             if(integrated) FieldCuts++; else SuffixCuts++;
@@ -970,6 +975,7 @@ namespace Crossing
         internal static void ColdRoutes()
         {
             recent=null;
+            RemappedTurns=0;
             FieldCuts=SuffixCuts=CutRows=RemovedRows=ProofRows=0;
             RouteCopies=RouteBuilds=RouteUses=0;
             SectorBuilds=SectorUses=PortalCount=0;
@@ -1073,7 +1079,7 @@ internal static class SharedRouteChecks
                 if(!eligible) Require(!lane.Goal.HasSuffixes && Battlefield.ProofRows==0 && Battlefield.CutRows==0,
                     "Small graph paid for an unused proof");
             }
-            return lane.Forward>0 && lane.Field.Integrated==eligible &&
+            return lane.Work.Scans>0 && lane.Field.Integrated==eligible &&
                 Battlefield.SectorBuilds==(eligible ? 1 : 0) && (lane.Goal.Scans>0)==eligible;
         }
         bool small=Lane(boxes-1,false),large=Lane(boxes,true);
@@ -1779,7 +1785,7 @@ internal static class SharedRouteChecks
             // or a new group below the price of the full reverse pass.
             lane.Remaining=offset==0 ? 2 : 1;
             lane.Samples=project ? 1 : 0;
-            lane.Forward=project ? n*n : 0;
+            lane.ForecastRows=project ? n*n : 0;
             return Battlefield.Route(start,y+offset,goal,y,null,board,layer.Boxes,halfX:layer.HalfX,
                 halfY:layer.HalfY,index:layer.Index,game:game,batch:lane,land:layer);
         }
@@ -1824,14 +1830,22 @@ internal static class SharedRouteChecks
         var worker=board.ConvoyWalls(Hull.Worker);
         var thimble=board.ConvoyWalls(Hull.Thimble);
         Require(worker.HalfX!=thimble.HalfX,"Missing distinct march clearance profiles");
+        // A late proof can cross the small-graph boundary for this member
+        // alone. Earlier cuts and the last member have no such credit.
+        const int small=Battlefield.SmallGraph;
+        Require(Battlefield.ShareSuffix(small,1,2) && !Battlefield.ShareSuffix(small,0,2) &&
+            !Battlefield.ShareSuffix(small,1,1),"Late cut discarded a shareable route suffix");
         void Group(RidgeMap.ClearanceLayer layer,int goal,bool sealedGoal=false)
         {
             Path? Search(int offset,Duel.RouteBatch.Lane? batch)=>Battlefield.Route(start,y+offset,goal,y,null,board,
                 layer.Boxes,halfX:layer.HalfX,halfY:layer.HalfY,index:layer.Index,batch:batch,land:layer);
             Battlefield.ColdRoutes();
+            long cold=Battlefield.ForwardRows;
             var first=Search(0,null);
             Battlefield.ColdRoutes();
             var second=Search(1,null);
+            cold=Battlefield.ForwardRows-cold;
+            long prior=lane.Work.Scans;
             Battlefield.ColdRoutes();
             var graph=Battlefield.MarchGraph(game,board,layer,goal,y,writer)
                 ?? throw new InvalidOperationException("Missing shared march graph");
@@ -1840,7 +1854,7 @@ internal static class SharedRouteChecks
             lane.Goal.Reset(goal,y,default);
             lane.Field.Reset();
             lane.Remaining=2;
-            lane.Forward=lane.Samples=0;
+            lane.ForecastRows=lane.Samples=0;
             Require(!lane.Goal.HasSuffixes && !lane.Goal.Guided,"Stale forward certificate on a new group");
             var a=Search(0,lane);
             if(sealedGoal)
@@ -1852,7 +1866,30 @@ internal static class SharedRouteChecks
                 !lane.Goal.Guided && Battlefield.SuffixCuts==0,"First member did not publish a legal suffix");
             lane.Remaining--;
             lane.Samples++;
+            // Deliberately retain only the last proved bend. It is hidden
+            // from the next start but visible from its first settled turn.
+            bool behind=layer==worker && goal==target;
+            if(behind)
+            {
+                Require(a!.Count>2,"Missing two-bend control");
+                var last=a.Reverse().Skip(1).First();
+                var prices=lane.Distance.Span.Slice(0,graph.Prepared);
+                foreach(var point in graph.Corners.Span.Slice(1,graph.Prepared-1))
+                    if((uint)point.Row<(uint)prices.Length && (point.X,point.Y)!=last)
+                        prices[point.Row]=double.PositiveInfinity;
+            }
             var b=Search(1,lane);
+            if(behind)
+            {
+                long measured=lane.Work.Scans-prior;
+                Console.WriteLine($"Later suffix changed {Battlefield.RemappedTurns} predecessor ranks, "+
+                    $"removed {Battlefield.RemovedRows} rows, visited {measured}, projected {lane.ForecastRows}/{cold}");
+                Require(Battlefield.RemappedTurns>0 && Battlefield.SuffixCuts==1 &&
+                    Battlefield.RemovedRows>0,"Did not compact after the first bend");
+                Require(measured<cold && lane.ForecastRows==cold && lane.Goal.Scans==measured,
+                    "Later suffix changed demand prediction or inflated observed scans");
+            }
+            else Require(lane.ForecastRows==lane.Work.Scans-prior,"First-hop proof inflated demand");
             Require(second!=null && b!=null && second.SequenceEqual(b) && Battlefield.SuffixCuts==1 &&
                 Battlefield.RemovedRows>0 && !lane.Goal.Guided,"Second member lost its exact forward proof");
         }

@@ -58,11 +58,24 @@ namespace Crossing
                 }
                 public Unit Current => roster[index];
                 object IEnumerator.Current => Current;
-                public bool MoveNext()
+                private void CheckMembership()
                 {
                     if(version!=roster.MembershipVersion)
                         throw new InvalidOperationException("Actor membership changed during enumeration.");
+                }
+                public bool MoveNext()
+                {
+                    CheckMembership();
                     return ++index<roster.Count;
+                }
+
+                // An earlier activation may wake or cancel a later rank in
+                // the same word. Read the live suffix on every advance.
+                internal bool MoveNextIntent()
+                {
+                    CheckMembership();
+                    index=roster.Hot.NextIntent(index+1);
+                    return index<roster.Count;
                 }
                 public void Reset() => throw new NotSupportedException();
                 public void Dispose() { }

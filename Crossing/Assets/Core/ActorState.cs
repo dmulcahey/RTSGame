@@ -146,16 +146,7 @@ namespace Crossing
                     MatchStream.Check(DirectiveCodec.Bearing(row.Heading) && DirectiveCodec.Bearing(cold.PlannedHeading) &&
                         DirectiveCodec.Point(0,u.SpanFarY) && DirectiveCodec.KnownFlags(flags), "Invalid actor orientation or flags.");
                     if (s.Reading) cold.Flags = flags;
-                    if (s.Flag(cold.Orders != null))
-                    {
-                        if (s.Reading) cold.Orders = new Queue<Directive>();
-                        s.Queue(cold.Orders!, order => {
-                            var d = s.Order(order);
-                            MatchStream.Check(DirectiveCodec.Queued(d, u.Id), "Invalid pending actor order.");
-                            return d;
-                        }, RidgeStats.Mobile(u.Kind) ? DirectiveCodec.QueueLimit : 0);
-                    }
-                    else if (s.Reading) cold.Orders = null;
+                    Unit.PendingOrders.Transfer(s,u,ref cold);
                 }
                 s.Field(ref u.Service); s.Field(ref cold.Veteran);
                 Detail(ref cold.Detail);

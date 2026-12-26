@@ -988,7 +988,7 @@ namespace Crossing
 
         // No reader needs to open Orders just to verify its immutable pin.
         // Compare the full leg, including flags and both secondary coordinates.
-        private static bool SameOrders(Queue<Directive> queue,Contact.InspectionRows<Directive> prior)
+        private static bool SameOrders(Unit.PendingOrders queue,Contact.InspectionRows<Directive> prior)
         {
             if(prior.Length!=queue.Count) return false;
             int i=0;
@@ -997,14 +997,15 @@ namespace Crossing
             return true;
         }
 
-        private static Contact.InspectionRows<Directive> ReportOrders(Queue<Directive>? queue,
+        private static Contact.InspectionRows<Directive> ReportOrders(Unit.PendingOrders? queue,
             Contact.InspectionRows<Directive> prior,bool publication)
         {
             if(queue==null || queue.Count==0) return default;
+            if(publication && prior.TrySuffix(queue.Version,queue.Count,out var suffix)) return suffix;
             if(SameOrders(queue,prior)) return prior;
             if(publication && queue.Count==1) return new Contact.InspectionRows<Directive>(queue.Peek());
             var values=queue.ToArray();
-            return publication ? new Contact.InspectionRows<Directive>(values) :
+            return publication ? new Contact.InspectionRows<Directive>(values,queue.Mark()) :
                 new Contact.InspectionRows<Directive>((ReportRows<Directive>)values);
         }
 
@@ -2217,13 +2218,13 @@ namespace Crossing
                             if(bridge) (builders??=new List<Unit>()).Add(unit);
                         }
                         if((normalize&bit)==0) continue;
-                        // These references can change in place independently
-                        // of setters, including a same-length queue edit.
+                        // Tickets, crew and rooms can change without an
+                        // actor write. Pending orders notify their owner.
                         bool owner=(owners&bit)!=0;
                         if(owner!=(full || (seats&(1<<unit.Seat))!=0))
                             throw new InvalidOperationException("Invalid private owner mask.");
-                        if(unit.Training.Count!=0 || owner && (unit.Orders!=null || unit.Crew!=null ||
-                            unit.Room!=null)) mask.Nested|=bit;
+                        if(unit.Training.Count!=0 || owner && (unit.Crew!=null || unit.Room!=null))
+                            mask.Nested|=bit;
                         if(unit.Kind is Hull.Scout or Hull.Depot) mask.Dependent|=bit;
                         var occupant=old!=null && k<old.Length ? old[k] : default;
                         var prior=occupant;
@@ -2237,17 +2238,18 @@ namespace Crossing
                             ? (costs[unit.Seat+1]??=new SurveyCost()) : null;
                         // A matching patch proves the same world, roster, rules
                         // and light. Scouts and depots depend on external facts.
-                        // Open queues, rooms and veteran records can change in
-                        // place. Never promote a foreign or previously absent row.
+                        // Never promote a foreign or previously absent row.
                         bool presentationOnly=patch && owner && (priorMask.Owners&bit)!=0 &&
-                            (mask.Dependent&bit)==0 && (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0;
-                        // A route can be edited in place. Keep checking it on
-                        // every cut, but only rebuild the rest of the owner
-                        // inputs if a leg changed or another dependency is live.
-                        if(presentationOnly && ((mask.Nested|priorMask.Nested)&bit)!=0)
-                            presentationOnly=unit.Orders is { } orders && unit.Room==null && unit.Crew==null &&
-                                unit.Training.Count==0 && prior.Attachment==unit.Generation &&
-                                SameOrders(orders,prior.Source.OrderInputs);
+                            ((mask.Nested|priorMask.Nested)&bit)==0 &&
+                            (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0;
+                        // Preserve full capture for depots and stationary
+                        // scouts. A moving scout may reuse its other private
+                        // inputs only if all externally derived values agree.
+                        if(presentationOnly && (mask.Dependent&bit)!=0)
+                            presentationOnly=unit.Kind==Hull.Scout && !Stationary(unit) &&
+                                prior.Source.Concealed==game.Concealed(unit) &&
+                                prior.Source.JammerId==game.KnownJammer(unit,queries) &&
+                                prior.Source.Reach==game.LiveReach(unit,queries);
                         var actor=new Actor(game,unit,prior,owner,presentationOnly,queries,ref templates,ref work);
                         if(sameSize && actor.Source==occupant.Source) continue;
                         // Deltas are positional. A shifted survivor still

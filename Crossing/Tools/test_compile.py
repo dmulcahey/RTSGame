@@ -413,6 +413,8 @@ class ServerProcess {{
                 ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
                 ("Core/RidgeRoster.cs", "2*words+word"),
                 ("Core/RidgeActorColumns.cs", "OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size)"),
+                ("Core/RidgeActorColumns.cs", "Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size)"),
+                ("Core/RidgeActorColumns.cs", "data.Intent.Span.Slice(0,CandidateWords(count))"),
                 ("Core/RidgeCandidates.cs", "opticsProfiles.Reserve(game,count)"),
                 ("Core/RidgeCandidates.cs", "CandidateWords(capacity)"),
                 ("Core/RidgeCandidates.cs", "checked((allocatedPages+requestedPages)*PageRanks)"),

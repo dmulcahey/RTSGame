@@ -2,12 +2,81 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // A write/read round trip could hide a changed FIFO grammar. Check
+        // presence, length and each fixed-size directive independently.
+        internal static void CheckActorOrderCodec()
+        {
+            var source=new Unit(1,0,Hull.Scout,0,0,Side.FarShore);
+            var target=new Unit(1,0,Hull.Scout,0,0,Side.FarShore);
+            Directive Leg(int index) => new Directive(Maneuver.March,source.Id,RidgeLayout.OriginX,0,
+                index,OrderFlags.Append|OrderFlags.Cautious);
+            byte[] Expected(Directive[]? legs)
+            {
+                using var bytes=new MemoryStream();
+                using var writer=new BinaryWriter(bytes);
+                writer.Write(legs!=null);
+                if(legs!=null)
+                {
+                    writer.Write(legs.Length);
+                    foreach(var leg in legs) DirectiveCodec.Write(writer,leg);
+                }
+                return bytes.ToArray();
+            }
+            void Decode(byte[] bytes)
+            {
+                var row=target.ArchiveReport();
+                using var input=new BinaryReader(new MemoryStream(bytes));
+                Unit.PendingOrders.Transfer(new MatchStream(input),target,ref row);
+                if(input.BaseStream.Position!=bytes.Length) throw new InvalidDataException("Unread actor orders.");
+                target.RestoreReport(row);
+            }
+            void Check(Directive[]? legs)
+            {
+                var orders=legs==null ? null : new Unit.PendingOrders(source);
+                if(legs!=null) foreach(var leg in legs) orders!.Enqueue(leg);
+                source.Orders=orders;
+                var row=source.ArchiveReport();
+                using var bytes=new MemoryStream();
+                using(var output=new BinaryWriter(bytes)) Unit.PendingOrders.Transfer(new MatchStream(output),source,ref row);
+                var expected=Expected(legs);
+                if(!expected.SequenceEqual(bytes.ToArray())) throw new InvalidOperationException("Changed actor order bytes.");
+                Decode(expected);
+                if(legs==null ? target.Orders!=null : target.Orders==null || !target.Orders.OwnedBy(target) ||
+                    !target.Orders.ToArray().SequenceEqual(legs))
+                    throw new InvalidOperationException("Lost actor order ownership or sequence.");
+            }
+            Check(null);
+            Check(Array.Empty<Directive>());
+            Check(new[]{Leg(0)});
+            Check(Enumerable.Range(0,DirectiveCodec.QueueLimit).Select(Leg).ToArray());
+            var held=target.Orders!;
+            var copy=held.ToArray();
+            copy[0]=default;
+            if(!held.Peek().Same(Leg(0))) throw new InvalidOperationException("Actor orders leaked mutable storage.");
+            foreach(var bytes in new[]{Expected(Enumerable.Repeat(Leg(0),DirectiveCodec.QueueLimit+1).ToArray()),
+                Expected(new[]{Leg(0),new Directive(Maneuver.March,target.Id+1,RidgeLayout.OriginX,0,flags:OrderFlags.Append)})})
+            {
+                try { Decode(bytes); throw new InvalidOperationException("Accepted invalid actor orders."); }
+                catch(InvalidDataException) { }
+            }
+            try { target.Orders=source.Orders; throw new Exception("Foreign pending orders accepted."); }
+            catch(InvalidOperationException e) when(e.Message=="Foreign actor orders.") { }
+            try { target.RestoreReport(source.ArchiveReport()); throw new Exception("Foreign archive orders accepted."); }
+            catch(InvalidOperationException e) when(e.Message=="Foreign actor orders.") { }
+            if(target.Orders!=held || held.Count!=DirectiveCodec.QueueLimit || !held.Peek().Same(Leg(0)))
+                throw new InvalidOperationException("A rejected replacement changed pending orders.");
+        }
+    }
+
     // Reflection belongs to this drift test only. A new field (even in nested
     // collections), enum member, array rank or value type requires an explicit
     // decision about restoration, derived data and simulation compatibility.
@@ -102,6 +171,28 @@ namespace Crossing
             return stack;
         }
 
+        // The logical queue still crosses the archive in FIFO order.
+        // Neither its reconstructed owner nor the publication token does.
+        private static Type CheckedOrders(Type unit,Type queue,PropertyInfo? orders)
+        {
+            const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+            var stored=typeof(Queue<Directive>);
+            var owner=queue.GetField("actor",fields);
+            var items=queue.GetField("items",fields);
+            var key=queue.GetField("sequence",fields);
+            if(queue.DeclaringType!=unit || queue.Name!="PendingOrders" || !queue.IsSealed ||
+                orders==null || !orders.CanRead || !orders.CanWrite || orders.PropertyType!=queue ||
+                queue.GetFields(fields).Length!=3 ||
+                owner==null || !owner.IsPrivate || !owner.IsInitOnly || owner.FieldType!=unit ||
+                items==null || !items.IsPrivate || !items.IsInitOnly || items.FieldType!=stored ||
+                key==null || !key.IsPrivate || key.FieldType!=typeof(Contact.InspectionRows<Directive>.Sequence) ||
+                key.FieldType.GetFields(fields).Length!=0 ||
+                queue.GetMethods(fields|BindingFlags.Static).Any(m=>m.ReturnType==stored ||
+                    m.ReturnType==typeof(Span<Directive>) || m.ReturnType==typeof(Directive[]) && m.Name!="ToArray"))
+                throw new InvalidOperationException("Review actor order ownership and persistence.");
+            return stored;
+        }
+
         internal static void Check() =>
             Console.WriteLine($"PASS match schema {Verify()} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
 
@@ -152,7 +243,7 @@ namespace Crossing
                     var storage=hot.GetNestedType("Storage",BindingFlags.NonPublic)!;
                     // Membership, dirty words and both directions of the packed
                     // permutation are rebuilt from the archived roster order.
-                    var words=new[]{"Knowledge","Report","OwnerWrites","Building","Escort"};
+                    var words=new[]{"Knowledge","Report","OwnerWrites","Building","Escort","Intent"};
                     var maps=new[]{"Order","Rank"};
                     var column=hot.GetNestedType("Column`1",BindingFlags.NonPublic)!;
                     foreach(var name in words)
@@ -199,6 +290,7 @@ namespace Crossing
                                 var property=type.GetProperty(part.Name,local);
                                 var logical=part.FieldType;
                                 if(part.Name=="Path") logical=CheckedRoute(type,logical,property);
+                                else if(part.Name=="Orders") logical=CheckedOrders(type,logical,property);
                                 else if(property==null || property.PropertyType!=logical || !property.CanWrite)
                                     throw new InvalidOperationException("Cold actor property mismatch: "+part.Name);
                                 if(Derived(type,part.Name)) continue;
@@ -264,6 +356,7 @@ namespace Crossing
                 }
             }
             Duel.CheckActorPathCodec();
+            Duel.CheckActorOrderCodec();
             Visit(typeof(Duel));
             Visit(typeof(Directive));
             string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));

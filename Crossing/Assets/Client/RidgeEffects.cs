@@ -360,7 +360,9 @@ namespace Crossing
                 next = lo;
             }
 
-            internal bool Read(out BattleEvent action)
+            internal bool Read(out BattleEvent action) => Read(out action, out _);
+
+            internal bool Read(out BattleEvent action, out int row)
             {
                 while (next < View.Events.Length)
                 {
@@ -368,9 +370,14 @@ namespace Crossing
                     if (action.Serial > View.EventSerial || action.Tick > View.Tick) break;
                     if (action.Serial <= Serial) continue;
                     Serial = action.Serial;
-                    if (action.Tick >= 0 && View.Tick - action.Tick <= window && action.Target > 0) return true;
+                    if (action.Tick >= 0 && View.Tick - action.Tick <= window && action.Target > 0)
+                    {
+                        row = next - 1;
+                        return true;
+                    }
                 }
                 next = View.Events.Length;
+                row = -1;
                 action = default;
                 return false;
             }
@@ -478,7 +485,7 @@ namespace Crossing
             // Each seat receives its own increasing serial stream. Consume even
             // stale and muted events once so a repeated history cannot replay them.
             var receipt = cursor.Unread(view, window);
-            while (receipt.Read(out var action))
+            while (receipt.Read(out var action, out int row))
             {
                 if (action.Repaired != 0)
                 {
@@ -486,7 +493,7 @@ namespace Crossing
                         action.Source > 0 && action.Source != action.Target)
                         PaidRepair(view, action);
                 }
-                else if (action.Damage > 0) Emit(view, action, now);
+                else if (action.Damage > 0) Emit(view, row, now);
             }
             lastContacts.Clear();
             HoldBursts();
@@ -785,13 +792,58 @@ namespace Crossing
             return actor != null && actor.InSighting(shot) ? actor : null;
         }
 
-        private void Emit(DuelView view, BattleEvent shot, float now)
+        // Short-lived proof of what this publication disclosed. Emit and the
+        // listener use the same contacts. A redacted launch can still have a
+        // lawful impact. Never retain a report or actor in a playing slot.
+        internal readonly struct ListenerEvent
+        {
+            private readonly DuelView? report;
+            internal readonly BattleEvent Shot;
+            internal readonly Contact? Source, Target;
+            internal readonly int Feature, Viewer;
+
+            private ListenerEvent(DuelView view, in BattleEvent shot, Contact? source, Contact? target, int feature)
+            {
+                report = view;
+                Viewer = view.PublicAudience ? RidgeWatch.All : view.Seat;
+                Shot = shot;
+                Source = source;
+                Target = target;
+                Feature = feature;
+            }
+
+            // The event cursor owns the authorized tick/serial window. Resolve
+            // each endpoint only once, including a same-tick loss of sight.
+            internal static ListenerEvent Hit(DuelView view, DuelView? previous, int row)
+            {
+                if ((uint)row >= (uint)view.Events.Length) return default;
+                var shot = view.Events[row];
+                if (shot.Damage <= 0 || shot.Repaired != 0 || shot.Target <= 0) return default;
+                var victim = RidgeSelection.ImpactTarget(view, previous, shot);
+                if (victim == null && !shot.Lethal) return default;
+                return new ListenerEvent(view, shot, Shooter(view, shot), victim, -1);
+            }
+
+            internal static ListenerEvent Site(DuelView view, int id) =>
+                (uint)id < (uint)view.Features.Length && view.Features[id].Seen
+                    ? new ListenerEvent(view, default, null, null, id) : default;
+
+            internal bool Allows(DuelView view, bool launch = false) =>
+                ReferenceEquals(report, view) && Viewer == (view.PublicAudience ? RidgeWatch.All : view.Seat) &&
+                (!launch || Source != null);
+
+            internal int Kind(bool launch) => launch ? 0 : Shot.Lethal ? 2 : 1;
+        }
+
+        private void Emit(DuelView view, int row, float now)
         {
             // A packet can combine a hit with loss of sight. Consume the
             // serial, but never start a new cue towards a vanished survivor.
             // Only an authorized lethal report can outlive the struck body.
-            var victim = RidgeSelection.ImpactTarget(view, previous, shot);
-            if (victim == null && !shot.Lethal) return;
+            var disclosed = ListenerEvent.Hit(view, previous, row);
+            if (!disclosed.Allows(view)) return;
+            var shot = disclosed.Shot;
+            var victim = disclosed.Target;
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
             Vector3 target = At(view,victim,shot.TX,shot.TY);
             Vector3 hit = target + Vector3.up * height;
@@ -800,7 +852,7 @@ namespace Crossing
             bool specialist = victim != null && RidgeDesigns.Added(victim.Kind);
             // Authorized, nonlethal hits release foil at the physical lip.
             // A redacted source never supplies a bearing or a launch cue.
-            var actor = Shooter(view, shot);
+            var actor = disclosed.Source;
             var torn=actor!=null && !shot.Lethal && victim!=null && victim.Kind==Hull.Patrol &&
                 victim.X==shot.TX && victim.Y==shot.TY &&
                 Finish(view,victim)==FinishKind.Basalt ? field.PatrolLeaf(victim) : null;
@@ -846,7 +898,7 @@ namespace Crossing
                 if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
                 {
                     Discharge(view, actor, origin, port.Value, hit, now, shot);
-                    Sound(0, port.Value, view, shot, actor);
+                    Sound(view, disclosed, port.Value, launch: true);
                 }
             }
             else if (marine)
@@ -879,8 +931,7 @@ namespace Crossing
                 }
             }
             // The fracture report stays centred on the lost land actor.
-            Sound(shot.Lethal ? 2 : 1, shot.Lethal && !marine ? target + Vector3.up * height : hit,
-                view, shot, shot.Lethal ? null : victim);
+            Sound(view, disclosed, shot.Lethal && !marine ? target + Vector3.up * height : hit);
         }
 
         private void Burst(ParticleSystem system, Vector3 point, Vector3 direction, in Response response)
@@ -1087,13 +1138,18 @@ namespace Crossing
                 return cut;
             }
 
-            internal int Reserve(int kind, Vector3 point, DuelView view, Contact? actor, int feature = -1)
+            // A hidden cue must not probe a slot, count as nearby/full, or
+            // affect the next legal cue. Null makes that distinct from a drop.
+            internal int? Reserve(DuelView view, in ListenerEvent cue, Vector3 point, bool launch = false)
             {
+                if (!cue.Allows(view, launch)) return null;
+                int kind = cue.Kind(launch);
                 int start = kind * VoicesPerClass;
                 int slot = VoiceSlot(kind, point, active[start].Point, active[start + 1].Point);
                 if (slot >= 0)
                 {
-                    active[slot] = new Entry { Point = point, Feature = feature,
+                    var actor = launch ? cue.Source : cue.Shot.Lethal ? null : cue.Target;
+                    active[slot] = new Entry { Point = point, Feature = cue.Feature,
                         Actor = actor == null ? null : new RidgeActorKey(view, actor) };
                     Count++;
                 }
@@ -1201,13 +1257,12 @@ namespace Crossing
             }
         }
 
-        private void Sound(int kind, Vector3 point, DuelView view, in BattleEvent shot, Contact? actor, int feature = -1)
+        private void Sound(DuelView view, in ListenerEvent cue, Vector3 point, bool launch = false)
         {
-            if (!audible) return;
-            int slot = playing.Reserve(kind, point, view, actor, feature);
+            if (!audible || playing.Reserve(view, cue, point, launch) is not int slot) return;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            watchAudio?.Decision(slot, slot < 0 ? null : voices[slot], view.PublicAudience ? RidgeWatch.All : view.Seat,
-                feature < 0 ? shot : null, kind);
+            watchAudio?.Decision(slot, slot < 0 ? null : voices[slot], cue.Viewer,
+                cue.Feature < 0 ? cue.Shot : null, cue.Kind(launch));
 #endif
             if (slot < 0) return;
             if (playing.Count == 1) UpdateLens(field.Lens);

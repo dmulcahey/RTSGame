@@ -165,9 +165,14 @@ namespace Crossing.Editor
             var holds=new Queue<Action<bool>>();
             var args=new Args[1];
             var expected=main;
-            bool pin=false;
+            bool pin=false,checkBuffers=false;
+            GraphicsBuffer? priorPoses=null,priorVisible=null,priorArgs=null;
             company.InspectMetal=(draw,mesh,poses,visible,commands,bin,count)=>
             {
+                if (checkBuffers)
+                    Check(priorPoses==poses && priorVisible==visible && priorArgs==commands,
+                        "A busy redraw switched generations between lenses.");
+                priorPoses=poses; priorVisible=visible; priorArgs=commands;
                 if (pin && bin==0) holds.Enqueue(company.HoldMetalInspection());
                 commands.GetData(args,0,bin,1);
                 if (draw.shadowCastingMode==ShadowCastingMode.ShadowsOnly || args[0].instanceCount==0) return;
@@ -233,6 +238,63 @@ namespace Crossing.Editor
                 Present();
                 Check(company.Metal.RetainedInputFrames==full.RetainedInputFrames,
                     "A busy frame bridged the retained submission sequence.");
+
+                // Give the same inspection a real end-of-frame marker. Hold
+                // every output, then compare the live indirect buffers and
+                // commands while both lenses consume the prior generation.
+                while (holds.Count!=0) holds.Dequeue()(false);
+                company.InspectMetalTail=true;
+                bool readback=RidgePlantSubmission.DeviceCompletion==RidgePlantSubmission.Completion.Readback;
+                void Fill()
+                {
+                    pin=true;
+                    for (int i=0;i<company.MetalDepth;i++) Present();
+                    pin=false;
+                    Check(holds.Count==company.MetalDepth,"The redraw control did not fill the output ring.");
+                }
+                void Drain()
+                {
+                    while (holds.Count!=0) holds.Dequeue()(false);
+                    company.FinishMetalTail();
+                }
+                Fill();
+                var generated=company.Metal;
+                checkBuffers=true;
+                Present(fallback:!readback);
+                checkBuffers=false;
+                var redrawn=company.Metal;
+                if (readback)
+                {
+                    var usage=Array.Find(redrawn.Families,item=>item.RedrawPrimary>0);
+                    Check(redrawn.Frames==generated.Frames+1 && redrawn.Busy==generated.Busy &&
+                        redrawn.RedrawFrames==1 && redrawn.RedrawRows==1 && redrawn.Waits==0 &&
+                        redrawn.Dispatches==generated.Dispatches && redrawn.Commands==generated.Commands &&
+                        redrawn.BytesUploaded==generated.BytesUploaded && redrawn.BytesCopied==generated.BytesCopied &&
+                        redrawn.TailMarkers==generated.TailMarkers+1 && redrawn.SharedPublishes==generated.SharedPublishes+2 &&
+                        usage.RedrawPrimary==1 && usage.RedrawMirror==1 && usage.RedrawRows==1,
+                        "A held busy redraw recomputed, transferred, or missed a camera reader.");
+                }
+                else Check(redrawn.Busy==generated.Busy+1 && redrawn.RedrawFrames==0,
+                    "An unproved completion mechanism shared a busy page.");
+                Debug.Log($"Walker busy control DeviceCompletion={RidgePlantSubmission.DeviceCompletion} " +
+                    $"path={(readback ? "read-only" : "fallback")} RedrawFrames={redrawn.RedrawFrames} " +
+                    $"RedrawRows={redrawn.RedrawRows}");
+                Present(fallback:true);
+                Check(company.Metal.Busy==redrawn.Busy+1,"A second redraw stacked another outstanding tail.");
+                Drain();
+                Fill();
+                main.transform.position=right;
+                mirror.transform.position=left;
+                expected=mirror;
+                Present(fallback:true);
+                Check(company.Metal.RedrawFrames==redrawn.RedrawFrames,"A changed camera borrowed stale arguments.");
+                Drain();
+                Fill();
+                main.depthTextureMode=DepthTextureMode.MotionVectors;
+                Present(fallback:true);
+                Check(company.Metal.RedrawFrames==redrawn.RedrawFrames,"A motion pass borrowed a held page.");
+                Drain();
+                Check(company.Metal.Pending==0 && company.Metal.Errors==0,"A redraw left an outstanding camera reader.");
             }
             finally
             {

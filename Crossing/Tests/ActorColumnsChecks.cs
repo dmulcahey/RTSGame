@@ -237,12 +237,26 @@ namespace Crossing
                 int owner=storage.Masks.FindIndex(c=>hot.OwnerWrites.Overlaps(c.Span));
                 if(owner<0) throw new Exception("Private changes bypassed leased storage.");
                 var mask=storage.Masks[owner];
+                int intent=storage.Masks.FindIndex(c=>hot.IntentRanks.Overlaps(c.Span));
+                if(intent<0 || intent==owner) throw new Exception("Missing independent leased intent ranks.");
+                var intentMask=storage.Masks[intent];
+                int firstIntent=hot.NextIntent(0);
+                intentMask.Span[0]^=1;
+                if(hot.NextIntent(0)==firstIntent) throw new Exception("Stale intent rank went undetected.");
+                hot.IntentChanged(retained[0]);
+                if(hot.NextIntent(0)!=firstIntent) throw new Exception("Intent repair failed.");
                 storage.Masks.Clear();
                 storage.ShortMaskAt=owner;
                 try { hot.Reserve(size+1); throw new Exception("Accepted a short owner mask."); }
                 catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
                 if(storage.Store.Live!=live || !hot.OwnerWrites.Overlaps(mask.Span))
                     throw new Exception("Short owner mask replaced the writer or leaked storage.");
+                storage.Masks.Clear();
+                storage.ShortMaskAt=intent;
+                try { hot.Reserve(size+1); throw new Exception("Accepted a short intent mask."); }
+                catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
+                if(storage.Store.Live!=live || !hot.IntentRanks.Overlaps(intentMask.Span))
+                    throw new Exception("Short intent mask replaced the writer or leaked storage.");
                 storage.ShortMaskAt=-1;
                 storage.Columns.Clear();
                 storage.ShortAt=Math.Max(forward,inverse);

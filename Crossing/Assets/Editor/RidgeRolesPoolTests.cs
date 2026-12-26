@@ -1,6 +1,7 @@
 #if UNITY_INCLUDE_TESTS
 #nullable enable
 using System;
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools.Constraints;
@@ -206,6 +207,28 @@ namespace Crossing.Editor
         public void FirstDeploymentAddsThePatrolScreensToPicking()
         {
             var owner = new GameObject("Guard picking");
+            var sources = new List<Mesh>();
+            var slices = new List<Mesh>();
+            void Capture(string key,int parts)
+            {
+                var source = RidgeKit.RequirePrefab(key).GetComponent<LODGroup>().GetLODs();
+                var group = Array.Find(owner.GetComponentsInChildren<LODGroup>(true), item => item.name==key);
+                var bound = group.GetLODs();
+                Assert.AreEqual(RidgeLod.Count(key),bound.Length);
+                for (int level=0;level<bound.Length;level++)
+                {
+                    var original = source[level].renderers[0].GetComponent<MeshFilter>().sharedMesh;
+                    sources.Add(original);
+                    Assert.AreEqual(parts,bound[level].renderers.Length);
+                    foreach (var part in bound[level].renderers)
+                    {
+                        var mesh = part.GetComponent<MeshFilter>().sharedMesh;
+                        if (mesh==null) throw new InvalidOperationException("Missing rig slice for "+key);
+                        Assert.IsTrue(mesh!=original && !slices.Contains(mesh));
+                        slices.Add(mesh);
+                    }
+                }
+            }
             try
             {
                 using var roles = new RidgeRoles(owner.transform);
@@ -234,8 +257,24 @@ namespace Crossing.Editor
                 Assert.IsFalse(Present(false).Project(camera,3).HasValue);
                 Assert.AreSame(planted,Present(true));
                 Assert.IsTrue(planted.Project(camera,4).HasValue);
+                Capture("CombatPatrolCU",2); // Seat and sliding barrel.
+
+                // The scout uses the same rig pool with an extra moving foil.
+                var scout = new Contact { Id=2,Seat=1,Kind=Hull.Scout,Health=1,Maximum=1,WorldScale=true };
+                var next = new DuelView { Layout=report.Layout,Units=new[]{scout} }.PairedView();
+                roles.Begin(next,groups);
+                roles.Add(scout,next.FactionOf(scout.Seat),Vector3.zero,Quaternion.identity,0,0);
+                roles.Draw();
+                Capture("ScoutFanFS",3);
+                roles.Begin(null,groups);
+                Assert.IsTrue(slices.TrueForAll(mesh => mesh!=null),"Pooling destroyed a reusable slice");
             }
-            finally { Object.DestroyImmediate(owner); }
+            finally { RidgeRoles.DestroyOwned(owner); }
+            Assert.IsTrue(sources.TrueForAll(mesh => mesh!=null),"Released an imported mesh");
+            // Edit Mode must retire every slice immediately. In Play Mode
+            // Destroy defers removal until the end of the frame.
+            Assert.IsTrue(slices.TrueForAll(mesh => (mesh!=null)==Application.isPlaying),
+                "Wrong lifetime for a generated rig slice");
         }
 
         [TestCase(Side.Custodians)]

@@ -273,6 +273,19 @@ class Fixture(unittest.TestCase):
         self.enterContext(mock.patch.object(toolchain, 'resolve',
                                             return_value=dict(versions=dict(editor='6', revision='abc'))))
 
+    def test_warm_rejects_a_verified_log_with_failed_cleanup(self):
+        # A matching hash and successful exit do not prove clean shutdown.
+        self.prepare_warm()
+        ok = self.log.read_text()
+        for error, reason in (("LOD0 seat: Destroy may not be called from edit mode!", "Edit Mode"),
+                              ("Leak Detected: native array", "shutdown")):
+            with self.subTest(error=error):
+                self.log.write_text(error + "\n" + ok)
+                self.receipt.write_text(json.dumps(dict(self.proof, log=ws.sha(self.log))))
+                with self.assertRaisesRegex(ValueError, reason):
+                    ws.main(self.cmd)
+                self.assertFalse(self.target.exists())
+
     def test_warm_transfers_only_verified_artifacts(self):
         self.prepare_warm()
         before = ws.files(self.donor, staged=self.proof['staged'])

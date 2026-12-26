@@ -298,6 +298,85 @@ class SchedulerLifecycle(unittest.TestCase):
         self.assertEqual((state()['consumers'], state()['last_result']), ({}, 7))
         self.outside()
 
+    def test_held_allocation_scan_allows_watch_but_cannot_publish_a_stale_total(self):
+        # Pause a real recovery at its disk scan. A producer can start and
+        # finish before publication, so an empty consumer list is insufficient.
+        dest, seal, state = self.held_workspace()
+        root = lifecycle.home()
+        with patch.object(workspace, 'ROOT', dest):
+            lifecycle.release(lifecycle.attach(dest, 'editor'), 0)
+            before = state()
+            self.assertTrue(before['refresh'])
+            def scan(path):
+                if path == dest:
+                    with patch.object(workspace, 'ROOT', self.other), \
+                            self.assertRaises(BlockingIOError), \
+                            patch.object(lifecycle, '_maintenance', side_effect=AssertionError('missed pin')):
+                        lifecycle.retire(dest, seal['owner'])
+                    with isolation.output_producer('watch', self.other/'dry'):
+                        consumer, = state()['consumers'].values()
+                        self.assertEqual(consumer['workload'], 'watch')
+                    return before['allocated'] + 4096
+                return 1024
+            with patch.object(lifecycle, '_allocation', side_effect=scan):
+                self.assertEqual(lifecycle.recover(), dict(retired=[], protected=[]))
+            after = state()
+            self.assertEqual((after['last_workload'], after['workloads'], after['consumers']), ('watch', 2, {}))
+            self.assertEqual((after['allocated'], after['refresh'], after['retry']), (before['allocated'], True, 0))
+            total = lifecycle.policy(root)['soft_bytes'] + 1
+            with patch.object(lifecycle, '_allocation', side_effect=[total, 1024]):
+                lifecycle.recover()
+            self.assertEqual((state()['allocated'], state()['refresh']), (total, False))
+            budget = lifecycle._budget(root, dest, 0)
+            self.assertEqual((budget['scratch_bytes'], budget['logs_bytes']), (total, 1024))
+            self.assertTrue(budget['pressure'])
+        self.outside()
+
+    def test_held_scan_preserves_a_new_disk_reservation(self):
+        dest, _, state = self.held_workspace()
+        root = lifecycle.home()
+        with patch.object(workspace, 'ROOT', dest), ExitStack() as claims:
+            lifecycle.release(lifecycle.attach(dest, 'managed'), 0)
+            previous = state()['allocated']
+            def scan(path):
+                if path == dest:
+                    claims.enter_context(lifecycle.consumer(dest, 'editor'))
+                return 0
+            with patch.object(lifecycle, '_allocation', side_effect=scan):
+                lifecycle.recover()
+            budget = lifecycle._budget(root, dest, 0)
+            self.assertEqual(budget['reserved_bytes'], lifecycle.policy(root)['editor_bytes'])
+            self.assertEqual(budget['scratch_bytes'], previous + budget['reserved_bytes'])
+            self.assertTrue(state()['refresh'])
+        self.outside()
+
+    def test_held_scan_respects_inherited_pins_and_exclusive_recovery(self):
+        dest, _, state = self.held_workspace()
+        root = lifecycle.home()
+        with patch.object(workspace, 'ROOT', dest):
+            lifecycle.release(lifecycle.attach(dest, 'managed'), 0)
+            item = state()
+            path = root/(item['id'] + '.pin')
+            with lifecycle._lock(path, fcntl.LOCK_SH), \
+                    self.assertRaisesRegex(BlockingIOError, 'Workspace pin'):
+                lifecycle._refresh(root, dest, item)
+            with lifecycle._lock(path, fcntl.LOCK_EX), \
+                    self.assertRaisesRegex(BlockingIOError, 'Workspace pin'):
+                with isolation.output_producer('watch', self.other/'dry'):
+                    self.fail('entered an exclusive operation')
+            self.assertEqual(state(), item)
+            abandoned = lifecycle.attach(dest, 'managed')
+            abandoned.pin.close()
+            def inspect(*args):
+                with self.assertRaisesRegex(BlockingIOError, 'Workspace pin'), \
+                        isolation.output_producer('watch', self.other/'dry'):
+                    self.fail('entered stale-consumer recovery')
+            with patch.object(lifecycle, '_quiescent', side_effect=inspect) as inspected:
+                lifecycle._refresh(root, dest, state())
+            inspected.assert_called_once()
+            self.assertEqual(state()['last_result'], 'interrupted')
+        self.outside()
+
     def test_watch_keeps_source_through_post_capture_analysis_failure(self):
         import watch
         output, seal, output_state = self.held_workspace('output')
@@ -648,11 +727,11 @@ class SchedulerLifecycle(unittest.TestCase):
 
     def test_gate_and_external_measurement_are_nonblocking(self):
         with isolation._gate(fcntl.LOCK_EX):
-            with self.assertRaises(BlockingIOError), isolation.maintenance():
+            with self.assertRaisesRegex(BlockingIOError, 'queue gate'), isolation.maintenance():
                 self.fail('ignored the queue gate')
         with isolation._open() as old:
             fcntl.flock(old, fcntl.LOCK_EX)
-            with self.assertRaises(BlockingIOError), isolation.maintenance():
+            with self.assertRaisesRegex(BlockingIOError, 'measurement lock'), isolation.maintenance():
                 self.fail('ignored the external measurement')
         self.outside()
 

@@ -493,6 +493,7 @@ def pointer_state(donor, receipt, player):
 def warm(dest, owner, donor, donor_owner, receipt):
     """Populate a new project atomically without changing either source seal."""
     import toolchain
+    from unity_log import check_shutdown
     require(dest != donor and dest not in donor.parents and donor not in dest.parents
             and donor.resolve() == donor, 'Use separate, direct workspaces')
     receipt = input_path(receipt.parent.resolve(), receipt.name)
@@ -539,6 +540,7 @@ def warm(dest, owner, donor, donor_owner, receipt):
                 and '-executeMethod\nCrossing.Editor.Package.BuildDiagnostics\n' in text
                 and '-force-metal\n' in text
                 and 'Exiting batchmode successfully now!' in text, 'Unverified diagnostics log')
+        check_shutdown(text)
         library = donor/'Crossing/Library'
         resolution = input_path(library, 'PackageManager/projectResolution.json')
         proof[resolution] = sha(resolution)

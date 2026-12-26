@@ -987,6 +987,54 @@ namespace Crossing
                 throw new InvalidOperationException("Changed ordered approach position.");
         }
 
+        // Reuse dirty storage for a point, rotated hulls and several
+        // bearings. The independent scalar trace recomputes every direction.
+        internal void CheckSharedSurface()
+        {
+            var rays=new (int,int,double,double)[SurfaceCheck.Spokes];
+            var reported=new (int,int,double,double)[SurfaceCheck.Spokes];
+            int reach=Config.Reach(Hull.Patrol);
+            int x=RidgeLayout.OriginX,y=layout.MainY;
+            foreach(var kind in new[]{Hull.Heavy,Hull.Tower,Hull.Cutter,Hull.Dock})
+            {
+                var body=RidgeBody.From(kind,x,y,371,3,-2,sides[0],Scale);
+                int sx=x+reach*2,sy=y-reach;
+                var near=body.Nearest(sx,sy);
+                double bearing=Math.Atan2(sy-near.Y,sx-near.X);
+                int probe=RidgeBody.BearingProbe(kind,Scale),extent=probe+reach;
+                var ordered=new RidgeSurfaceSearch(sx,sy,body,reach,0,Scale.Wall(Hull.Patrol),probe,rays);
+                bool point=kind==Hull.Heavy;
+                var known=point ? RidgeSurfaceSearch.Points(Hull.Patrol,sx,sy,x,y,reach,Scale,reported) : default;
+                foreach(int ring in SurfaceCheck.Rings)
+                for(int slot=0;slot<SurfaceCheck.Spokes;slot++)
+                {
+                    int step=slot%2==0 ? slot/2 : -(slot+1)/2;
+                    double angle=bearing+step*Math.PI/(SurfaceCheck.Spokes/2);
+                    double dx=Math.Cos(angle),dy=Math.Sin(angle);
+                    var p=slot==0 ? near : body.Nearest(x+Round(extent*dx),y+Round(extent*dy));
+                    if(!ordered.Next(out int tx,out int ty) || ordered.Ring!=ring || ordered.Slot!=slot ||
+                        ordered.Projected!=(ring==reach) || tx!=p.X+Round(ring*dx) || ty!=p.Y+Round(ring*dy))
+                        throw new InvalidOperationException($"Surface projection changed {kind} ring {ring} slot {slot}.");
+                    if(point && (!known.Next(out int ax,out int ay) || ax!=tx || ay!=ty))
+                        throw new InvalidOperationException("Reported approach diverged from host geometry.");
+                }
+                if(ordered.Next(out _,out _) || point && known.Next(out _,out _))
+                    throw new InvalidOperationException("Extra approach point.");
+            }
+            try
+            {
+                RidgeSurfaceSearch.Points(Hull.Patrol,x,y,x,y,reach,Scale,rays.AsSpan(1));
+                throw new InvalidOperationException("Short approach span accepted.");
+            }
+            catch(ArgumentException e) when(e.ParamName=="rays") { }
+            try
+            {
+                RidgeSurfaceSearch.Points(Hull.Cutter,x,y,x,y,reach,Scale,rays);
+                throw new InvalidOperationException("Keel treated as a point.");
+            }
+            catch(ArgumentException e) when(e.ParamName=="gun") { }
+        }
+
         internal void CheckSurfaceSearch(bool scan)
         {
             using var edit=new Scenario.Edit(this);
@@ -1241,6 +1289,7 @@ namespace Crossing
             Start().CheckBookingChanges();
             var direct=Start();
             var indexed=Start();
+            direct.CheckSharedSurface();
             direct.CheckSurfaceSearch(true);
             indexed.CheckSurfaceSearch(false);
             Require(direct.SaveState().SequenceEqual(indexed.SaveState()),"Indexed approach changed ordered state.");

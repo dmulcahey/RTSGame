@@ -2,6 +2,7 @@
 using System;
 using System.Threading;
 using UnityEngine;
+using ListenerEvent = Crossing.RidgeEffects.ListenerEvent;
 
 namespace Crossing.Editor
 {
@@ -45,27 +46,34 @@ namespace Crossing.Editor
             var active = new RidgeEffects.VoiceSet(classes * pair, _ => { });
             var source = new Contact { Id = 1, Health = 1 };
             var target = new Contact { Id = 2, Health = 1, Seat = 1 };
-            var view = new DuelView { Units = new[] { source, target } }.PairedView();
+            var shots = new BattleEvent[volley + 3];
+            for (int i = 0; i < shots.Length; i++)
+                shots[i] = new BattleEvent { Tick = 1, Serial = i + 1, Source = source.Id, Target = target.Id,
+                    Damage = 1, Lethal = i >= volley };
+            var view = new DuelView { Tick = 1, EventSerial = shots.Length, Events = shots,
+                Units = new[] { source, target } }.PairedView();
+            ListenerEvent Event(int row) => ListenerEvent.Hit(view, null, row);
             for (int n = 0; n < volley; n++)
             {
                 var point = Vector3.right * (10 * (n % 3));
+                var cue = Event(n);
                 for (int kind = 0; kind < 2; kind++)
                 {
-                    int slot = active.Reserve(kind, point, view, kind == 0 ? source : target);
+                    var slot = active.Reserve(view, cue, point, launch: kind == 0);
                     int expected = n < pair ? (kind + 1) * pair - n - 1 :
                         n % 3 == 2 ? RidgeEffects.FullVoices : RidgeEffects.NearbyVoice;
                     Check(slot == expected, "A repeated impact stole an active voice.");
                 }
             }
             Check(active.Count == 2 * pair, "Dense impacts consumed the loss reserve.");
-            int loss = active.Reserve(2, Vector3.zero, view, null);
-            Check(loss == classes * pair - 1 && active.Reserve(2, Vector3.right * 10, view, null) == loss - 1 &&
+            int loss = active.Reserve(view, Event(volley), Vector3.zero) ?? -1;
+            Check(loss == classes * pair - 1 && active.Reserve(view, Event(volley + 1), Vector3.right * 10) == loss - 1 &&
                   active.Count == classes * pair, "Loss pair unavailable.");
             active.Release(loss);
-            Check(active.Count == classes * pair - 1 && active.Reserve(2, Vector3.zero, view, null) == loss,
+            Check(active.Count == classes * pair - 1 && active.Reserve(view, Event(volley + 2), Vector3.zero) == loss,
                 "The completed source stayed reserved.");
             active.Clear();
-            Check(active.Count == 0 && active[loss] == null && active.Reserve(0, Vector3.zero, view, source) == pair - 1,
+            Check(active.Count == 0 && active[loss] == null && active.Reserve(view, Event(0), Vector3.zero, launch: true) == pair - 1,
                 "A listener cut left an occupied slot.");
         }
 
@@ -82,7 +90,9 @@ namespace Crossing.Editor
             var reacquired = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 1, Sighting = 2 };
             var transferred = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 0, Sighting = 1 };
             DuelView Report(bool seen, params Contact[] units) =>
-                new DuelView { Tick = tick, Map = Arena.Ridge, Layout = RidgeMap.Reference, Units = units,
+                new DuelView { Tick = tick, EventSerial = 2, Map = Arena.Ridge, Layout = RidgeMap.Reference, Units = units,
+                    Events = new[] { new BattleEvent { Tick = tick, Serial = 1, Source = gun.Id, Target = body.Id, Damage = 1 },
+                        new BattleEvent { Tick = tick, Serial = 2, Source = gun.Id, Target = body.Id, Damage = 1, Lethal = true } },
                     Features = new[] { new RidgeFeature { Seen = seen } } }.PairedView();
             // Afloat contacts need no land surface. Observe real presentation tracks.
             var motion = new RidgeMotion();
@@ -93,10 +103,12 @@ namespace Crossing.Editor
             var hidden = Report(false, body);
             Observe(visible);
             Check(!active.ChangeSession(motion.Frame.Session), "New listener was already active.");
-            int launch = active.Reserve(0, Vector3.zero, visible, gun);
-            int impact = active.Reserve(1, Vector3.zero, visible, body);
-            int site = active.Reserve(1, Vector3.right * 10, visible, null, 0);
-            int loss = active.Reserve(2, Vector3.zero, visible, null);
+            ListenerEvent Hit(DuelView view, bool lethal = false) => ListenerEvent.Hit(view, null, lethal ? 1 : 0);
+            int launch = active.Reserve(visible, Hit(visible), Vector3.zero, launch: true) ?? -1;
+            int impact = active.Reserve(visible, Hit(visible), Vector3.zero) ?? -1;
+            int site = active.Reserve(visible, ListenerEvent.Site(visible, 0), Vector3.right * 10) ?? -1;
+            int loss = active.Reserve(visible, Hit(visible, true), Vector3.zero) ?? -1;
+            Check(Math.Min(Math.Min(launch, impact), Math.Min(site, loss)) >= 0, "Visible cue rejected.");
             bool Heard(int slot, DuelView view) => active.Disclosed(slot, view, motion);
             Check(Heard(launch, visible) && Heard(impact, visible) && Heard(site, visible),
                 "A disclosed emitter disappeared.");
@@ -108,7 +120,7 @@ namespace Crossing.Editor
             var moved = Report(true, moving, body);
             Observe(moved);
             Check(active.Refresh(launch, true, moved, motion) && active[launch] == Vector3.zero &&
-                active.Reserve(0, Vector3.zero, moved, moving) == RidgeEffects.NearbyVoice && stopped.Count == 0,
+                active.Reserve(moved, Hit(moved), Vector3.zero, launch: true) == RidgeEffects.NearbyVoice && stopped.Count == 0,
                 "An event followed a moving actor or lost its original position.");
             foreach (var actor in new[] { reacquired, transferred })
             {
@@ -123,8 +135,8 @@ namespace Crossing.Editor
                   stopped.Count == 2 && stopped[0] == launch && stopped[1] == site && active.Count == 2,
                 "Delayed launch or revoked active site survived, or lawful impact and loss were stopped.");
             Observe(visible);
-            Check(active.Reserve(0, Vector3.zero, visible, gun) == launch &&
-                  active.Reserve(1, Vector3.right * 10, visible, null, 0) == site,
+            Check(active.Reserve(visible, Hit(visible), Vector3.zero, launch: true) == launch &&
+                  active.Reserve(visible, ListenerEvent.Site(visible, 0), Vector3.right * 10) == site,
                 "A retired emitter blocked source reuse.");
 
             // The same IDs, report and tick cannot revive cues across a match swap.
@@ -133,13 +145,99 @@ namespace Crossing.Editor
             Check(!Heard(loss, visible) && active.ChangeSession(motion.Frame.Session), "Match swap retained a voice.");
             active.Clear();
             Check(stopped.Count == 6 && active.Count == 0, "Match cut did not stop every active slot.");
-            active.Reserve(0, Vector3.zero, visible, gun);
+            active.Reserve(visible, Hit(visible), Vector3.zero, launch: true);
             var other = Report(true, gun, body);
             other.SwitchPairedViewer(1);
             Observe(other);
             Check(active.ChangeSession(motion.Frame.Session), "Viewer cut retained old cues.");
             active.Clear();
             Check(stopped.Count == 7 && stopped[6] == launch, "Viewer cut did not stop the last source.");
+
+            // Staged grant-only cuts. Hold the seat, actors, event and tick
+            // fixed so neither a lost contact nor a viewer switch can mask a leak.
+            foreach (bool sight in new[] { false, true })
+            {
+                Observe(visible);
+                active.ChangeSession(motion.Frame.Session);
+                var cue = Hit(visible);
+                int slot = active.Reserve(visible, cue, Vector3.zero, launch: true) ?? -1;
+                Check(slot >= 0 && Heard(slot, visible), "Granted voice did not start.");
+                var restricted = visible.WithEvents(visible.Events);
+                if (sight) restricted.SightMask = 0;
+                else restricted.ControlMask = 0;
+                int prior = stopped.Count;
+                Observe(restricted);
+                Check(!Heard(slot, restricted) && active.ChangeSession(motion.Frame.Session),
+                    "Permission change kept the old audio session.");
+                active.Clear();
+                Check(stopped.Count == prior + 1 && stopped[prior] == slot && active.Count == 0 &&
+                    active.Reserve(restricted, cue, Vector3.zero, launch: true) == null,
+                    "A revoked grant kept or revived an old source.");
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void HiddenRequestsCannotProbeOrPerturbTheVoicePool()
+        {
+            // Staged privacy control. Compare against omitting the forbidden
+            // requests entirely, including when an admission would be near/full.
+            const int tick = 12;
+            var gun = new Contact { Id = 1, Health = 1, Seat = 1, Sighting = 1 };
+            var body = new Contact { Id = 2, Health = 1 };
+            var later = new Contact { Id = 3, Health = 1, Seat = 1, Sighting = 2, SeenFrom = tick, SeenAfter = 2 };
+            BattleEvent Shot(int serial, int source, int target = 2, bool loss = false) =>
+                new() { Tick = tick, Serial = serial, Source = source, Target = target, Damage = 1, Lethal = loss };
+            // -1 is the game redaction. Row seven separately stages invalid source zero.
+            var rows = new[] { Shot(1, -1), Shot(2, later.Id), Shot(3, gun.Id, 4), Shot(4, gun.Id),
+                Shot(5, later.Id), Shot(6, -1, 4, true), Shot(7, 0) };
+            var view = new DuelView { Tick = tick, Units = new[] { gun, body, later }, EventSerial = rows.Length,
+                Events = rows, Features = new[] { new RidgeFeature { Seen = false } } }.PairedView();
+            var other = view.WithEvents(view.Events);
+            other.SwitchPairedViewer(1);
+            var cursor = new RidgeEffects.EventCursor();
+            cursor.Begin(view);
+            var receipt = cursor.Unread(view, BattleEvent.PresentationTicks);
+            var cues = new ListenerEvent[rows.Length];
+            while (receipt.Read(out var shot, out int row))
+            {
+                Check(row == shot.Serial - 1, "Listener read another event.");
+                cues[row] = ListenerEvent.Hit(view, null, row);
+            }
+            cursor.Accept(receipt);
+            Check(!cursor.Unread(view, BattleEvent.PresentationTicks).Read(out _, out int none) && none == -1,
+                "A held report replayed a listener event.");
+
+            int pair = RidgeEffects.VoicesPerClass;
+            RidgeEffects.VoiceSet Bank() => new(3 * pair, _ => throw new InvalidOperationException("Stole a voice."));
+            var omitted = Bank();
+            var mixed = Bank();
+            void Hidden(Vector3 point)
+            {
+                Check(mixed.Reserve(view, cues[0], point, true) == null && mixed.Reserve(view, cues[1], point, true) == null &&
+                    mixed.Reserve(view, cues[2], point) == null && mixed.Reserve(view, cues[2], point, true) == null &&
+                    mixed.Reserve(view, cues[6], point, true) == null &&
+                    mixed.Reserve(view, ListenerEvent.Site(view, 0), point) == null &&
+                    mixed.Reserve(other, cues[3], point, true) == null && mixed.Reserve(other, cues[5], point) == null &&
+                    mixed.Reserve(view.WithEvents(view.Events), cues[3], point) == null && mixed.Count == omitted.Count,
+                    "A redacted, stale, unseen or foreign request probed the pool.");
+            }
+            void Play(int row, bool launch, Vector3 point, int expected)
+            {
+                Check(mixed.Reserve(view, cues[row], point, launch) == expected &&
+                    omitted.Reserve(view, cues[row], point, launch) == expected, "Disclosed admission changed.");
+            }
+            Hidden(Vector3.zero);
+            Play(3, true, Vector3.zero, pair - 1);
+            Play(0, false, Vector3.zero, 2 * pair - 1);
+            Hidden(Vector3.zero);
+            Play(4, true, Vector3.right * 10, 0);
+            Play(1, false, Vector3.right * 10, pair);
+            Play(5, false, Vector3.zero, 3 * pair - 1);
+            Hidden(Vector3.right * 20);
+            for (int i = 0; i < 3 * pair; i++)
+                Check(mixed[i] == omitted[i], "A forbidden request altered an occupied slot.");
         }
 
 #if UNITY_INCLUDE_TESTS

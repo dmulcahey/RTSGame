@@ -288,7 +288,7 @@ namespace Crossing
                 }
 
                 internal int Remaining,Samples;
-                internal long Forward;
+                internal long ForecastRows;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 internal MarchWork Work;
 #endif
@@ -317,9 +317,11 @@ namespace Crossing
 #endif
                 }
 
-                internal void Charge(int scans)
+                // Include rows covered by a later suffix only in the
+                // projection. Both observed counters charge actual scans.
+                internal void Charge(int scans,int covered)
                 {
-                    Forward+=scans;
+                    ForecastRows+=scans+covered;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Work.Scans+=scans;
 #endif
@@ -608,7 +610,7 @@ namespace Crossing
                 lane.Terminal=rows[head].Terminal-1;
                 lane.Shared=lane.Terminal>=0 ? shared : null;
                 lane.Remaining=rows[head].GroupSize;
-                lane.Forward=lane.Samples=0;
+                lane.ForecastRows=lane.Samples=0;
                 if(writer==null)
                 {
                     lane.Goal.Reset(rows[head].X,rows[head].Y,default);
@@ -1010,6 +1012,39 @@ namespace Crossing
             return ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex,in blockers);
         }
 
+        // Merge an immutable, rank-ordered list with the live grid's
+        // escaped ranks. A listed actor can also have moved out of its
+        // box. Consume the tie once, at the same position as a full scan.
+        private ref struct SweepRanks
+        {
+            private readonly ReadOnlySpan<int> remaining;
+            private const int ReadNext=-2;
+            private int listed,extra,p;
+
+            internal SweepRanks(int first,ReadOnlySpan<int> ranks,bool supplement)
+            {
+                listed=first;
+                remaining=ranks;
+                extra=supplement ? ReadNext : -1;
+                p=0;
+            }
+
+            internal int Next(ref CandidateRows scan)
+            {
+                if(extra==ReadNext) extra=scan.Next();
+                if(extra>=0 && (listed<0 || extra<listed))
+                {
+                    int rank=extra;
+                    extra=ReadNext;
+                    return rank;
+                }
+                if(listed>=0 && listed==extra) extra=ReadNext;
+                int result=listed;
+                listed=p<remaining.Length ? remaining[p++] : -1;
+                return result;
+            }
+        }
+
         partial void CountTravelRounding(bool skipped);
 
         private static bool Separated(double ax,double ay,double bx,double by,double r) =>
@@ -1030,10 +1065,11 @@ namespace Crossing
             // A gather borrows the same scratch. Once a direct mask exists,
             // stay on it through the rest of this mover's side attempts.
             bool eligible=marchIndex>=0 && passengers==0 && mask.Cells==null && grid!=null && grid.OnRoute(marchIndex,u,x,y);
-            bool buffered=eligible && grid!.Neighborhood(marchIndex,out first,out ranks);
-            if(buffered && first<0) return null;
+            bool supplement=false;
+            bool buffered=eligible && grid!.Neighborhood(marchIndex,mask.Preview,out first,out ranks,out supplement);
+            if(buffered && !supplement && first<0) return null;
             Span<uint> rows=default;
-            if(grid!=null && !buffered)
+            if(grid!=null && (!buffered || supplement))
             {
                 rows=grid.Selection();
                 bool reused=grid.Obstructions(rows,this,u,x,y,sweep,ref mask);
@@ -1043,13 +1079,15 @@ namespace Crossing
 #endif
             }
             double clip=rows.IsEmpty || mask.Cells==null || mask.Last ? 0 : 2*(mask.Reach+1);
-            var scan=new CandidateRows(rows,units.Count+passengers,grid==null ? default : grid.OtherMedium(sea));
+            // Keep Selection complete for a later off-route tangent. Only
+            // this reader applies the escape filter, never the shared mask.
+            var scan=new CandidateRows(rows,units.Count+passengers,
+                grid==null ? default : supplement ? grid.Unescaped : grid.OtherMedium(sea));
             if(live) CountTravelBorrow(grid!);
             double sx=ground ? (live ? blockers.X[u.Row] : u.X) : 0;
             double sy=ground ? (live ? blockers.Y[u.Row] : u.Y) : 0;
-            int p=0;
-            for(int i=buffered ? first : scan.Next();i>=0;i=buffered ?
-                (p<ranks.Length ? ranks[p++] : -1) : scan.Next())
+            var order=new SweepRanks(first,ranks,supplement);
+            for(int i=buffered ? order.Next(ref scan) : scan.Next();i>=0;i=buffered ? order.Next(ref scan) : scan.Next())
             {
                 if(i>=units.Count)
                 {
@@ -1380,16 +1418,24 @@ namespace Crossing
             // the exact ordered test and can publish a fresh list.
             internal void Held(int slot) => routes[slot].Deferred=true;
 
-            internal void AcceptProof(int slot,in MarchProof proof)
+            // A rejected proposal cannot become a persistent proof. Its
+            // immutable rows can still supplement escaped actors during
+            // this matched leg only, after all worker writes have joined.
+            internal ushort AcceptProof(int slot,in MarchProof proof)
             {
                 ref var box=ref routes[slot];
                 box.Deferred=false;
                 box.Terrain=proof.Ground ? Clearance.Clear : Clearance.Check;
-                if(proof.Traffic==0) return;
-                if(!EscapedNear(box)) PublishNeighbors(slot,proof.Traffic);
+                if(proof.Traffic==0) return 0;
+                if(!EscapedNear(box))
+                {
+                    PublishNeighbors(slot,proof.Traffic);
+                    return 0;
+                }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                else ++TrafficWork.Rejected;
+                ++TrafficWork.Rejected;
 #endif
+                return proof.Traffic;
             }
         }
 
@@ -1607,7 +1653,7 @@ namespace Crossing
             double x=stride.X,y=stride.Y;
             var march=candidates?.Ready(this,RidgePhase.Travel)==true && candidates.OnRoute(index,u,x,y)
                 ? candidates : null;
-            if(prepared) march?.AcceptProof(index,proof);
+            ushort preview=prepared && march!=null ? march.AcceptProof(index,proof) : (ushort)0;
             if (u.Retry <= Tick && searches > 0)
             {
                 bool sea=RidgeStats.Marine(u.Kind);
@@ -1641,7 +1687,7 @@ namespace Crossing
             }
             // Both axial fallback steps above stay inside the same box.
             int rank=march==null ? -1 : index;
-            var mask=new CandidateGrid.SweepMask(speed);
+            var mask=new CandidateGrid.SweepMask(speed,preview);
             var blocker=Conflict(u,x,y,ref mask,before,rank,blockers:in blockers);
             if (blocker != null)
             {

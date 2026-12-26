@@ -103,7 +103,7 @@ namespace Crossing
                 internal byte GridMode;
                 internal RidgeStudy Lab;
                 internal OrderFlags Flags;
-                internal Queue<Directive>? Orders;
+                internal PendingOrders? Orders;
                 internal FieldDetail Detail;
                 internal Route? Path;
                 internal int Pad, WreckId, Scrap, Rounds, AmmoPack, ResupplyId, AimSite;
@@ -131,21 +131,100 @@ namespace Crossing
                 if(!Detached) throw new InvalidOperationException("Cold restore requires a detached actor.");
                 if(value.Path!=null && !value.Path.OwnedBy(this))
                     throw new InvalidOperationException("Foreign actor route.");
+                CheckOrders(value.Orders);
                 report=value;
             }
             private void ReportChanged() => columns?.DirtyReport(Row);
-            private void SetReport<T>(ref T field,T value)
+            private bool SetReport<T>(ref T field,T value)
             {
-                if(EqualityComparer<T>.Default.Equals(field,value)) return;
+                if(EqualityComparer<T>.Default.Equals(field,value)) return false;
                 field=value;
                 ReportChanged();
+                return true;
+            }
+
+            private void SetIntent<T>(ref T field,T value)
+            {
+                if(SetReport(ref field,value)) columns?.IntentChanged(this);
             }
             internal int Veteran { get => report.Veteran; set => SetReport(ref report.Veteran,value); }
             internal int PlannedHeading { get => report.PlannedHeading; set => SetReport(ref report.PlannedHeading,value); }
             internal byte GridMode { get => report.GridMode; set => SetReport(ref report.GridMode,value); }
             internal RidgeStudy Lab { get => report.Lab; set { report.Lab=value; ReportChanged(); } }
-            internal OrderFlags Flags { get => report.Flags; set => SetReport(ref report.Flags,value); }
-            internal Queue<Directive>? Orders { get => report.Orders; set => SetReport(ref report.Orders,value); }
+            internal OrderFlags Flags { get => report.Flags; set => SetIntent(ref report.Flags,value); }
+            private void CheckOrders(PendingOrders? value)
+            {
+                if(value!=null && !value.OwnedBy(this))
+                    throw new InvalidOperationException("Foreign actor orders.");
+            }
+            internal PendingOrders? Orders
+            {
+                get => report.Orders;
+                set { CheckOrders(value); SetIntent(ref report.Orders,value); }
+            }
+
+            // A retained queue can change without replacing the property.
+            // Only this actor can attach it. A detached edit is private
+            // until the setter publishes that queue as the current one.
+            internal sealed class PendingOrders
+            {
+                private readonly Unit actor;
+                private readonly Queue<Directive> items=new();
+                // A token proves that only removals from the head have
+                // occurred. It carries no data and cannot pin a report.
+                private Contact.InspectionRows<Directive>.Sequence? sequence;
+                internal Contact.InspectionRows<Directive>.Sequence? Version => sequence;
+                internal Contact.InspectionRows<Directive>.Sequence Mark() => sequence??=new();
+                internal PendingOrders(Unit actor) => this.actor=actor;
+                internal bool OwnedBy(Unit owner) => actor==owner;
+                internal int Count => items.Count;
+                internal Directive Peek() => items.Peek();
+                public Queue<Directive>.Enumerator GetEnumerator() => items.GetEnumerator();
+                internal Directive[] ToArray() => items.ToArray();
+
+                private void Changed()
+                {
+                    if(actor.Orders!=this) return;
+                    actor.ReportChanged();
+                    actor.columns?.IntentChanged(actor);
+                }
+                internal void Enqueue(Directive order)
+                {
+                    items.Enqueue(order);
+                    sequence=null;
+                    Changed();
+                }
+                internal Directive Dequeue()
+                {
+                    var order=items.Dequeue();
+                    if(items.Count==0) sequence=null;
+                    Changed();
+                    return order;
+                }
+                internal void Clear()
+                {
+                    if(items.Count==0) return;
+                    items.Clear();
+                    sequence=null;
+                    Changed();
+                }
+
+                // The codec alone borrows the backing queue. Reading
+                // creates a detached replacement before any validation.
+                internal static void Transfer(MatchStream stream,Unit actor,ref ReportValues row)
+                {
+                    if(!stream.Flag(row.Orders!=null)) { row.Orders=null; return; }
+                    var orders=stream.Reading ? new PendingOrders(actor) : row.Orders!;
+                    stream.Queue(orders.items,order=>
+                    {
+                        var d=stream.Order(order);
+                        MatchStream.Check(DirectiveCodec.Queued(d,actor.Id),"Invalid pending actor order.");
+                        return d;
+                    },RidgeStats.Mobile(actor.Kind) ? DirectiveCodec.QueueLimit : 0);
+                    row.Orders=orders;
+                }
+            }
+
             internal FieldDetail Detail { get => report.Detail; set { report.Detail=value; ReportChanged(); ScanChanged(); } }
             // An empty route lets a stationary scout hide and detect
             // other scouts. Neither a retained plan nor the
@@ -305,7 +384,7 @@ namespace Crossing
             internal int Maintain { get => report.Maintain; set => SetReport(ref report.Maintain,value); }
             internal int RallyNode { get => report.RallyNode; set => SetReport(ref report.RallyNode,value); }
             internal RidgeConfig? Stats { get => report.Stats; set { if(report.Stats!=value) { report.Stats=value; ReportChanged(); } } }
-            internal bool RouteHeld { get => report.RouteHeld; set => SetReport(ref report.RouteHeld,value); }
+            internal bool RouteHeld { get => report.RouteHeld; set => SetIntent(ref report.RouteHeld,value); }
             internal int Span
             {
                 get => report.Span;

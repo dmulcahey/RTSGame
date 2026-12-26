@@ -55,7 +55,9 @@ Use `--compare "$original"` for exact reproduction with matching inputs, submitt
 
 ## Check orders with labels on
 
-Watch acknowledges replay operations only. For historical desk dispatch inspect the archived joined trial at the original repository root.
+For live individual and crew March orders, run [Watch field checks](../../../Crossing/Tools/Watch.md#live-cycles) with `--verify-field-orders`. To test the same crew under fire, use a [verified private recording](../../../Crossing/Tools/Watch.md#check-crew-orders-under-fire) with `--field-pressure`. Match the captured gesture, HUD preview, server decision and first moving pose to the displayed sample. This offscreen probe does not establish labels-on dispatch, pixel legibility or display latency.
+
+For historical labels-on desk dispatch, inspect the archived joined trial at the original repository root.
 
 ```sh
 review="$PWD/design/review/ridge-foundry/waves/tools17"

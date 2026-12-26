@@ -9,6 +9,20 @@ namespace Crossing
     {
         private sealed partial class CandidateGrid
         {
+            // The previous mask drives revocation, even when the current
+            // ray fails. Check it independently before any seat commits.
+            internal bool VerifyPrior;
+            partial void CheckPriorAudience(Duel game,int i,int previous)
+            {
+                if(!VerifyPrior) return;
+                int mask=0;
+                for(int seat=0;seat<game.SeatCount;seat++)
+                    if((game.KnownMembers(seat,i/PublicationWidth)&(1UL<<(i%PublicationWidth)))!=0)
+                        mask|=1<<seat;
+                if(previous!=mask)
+                    throw new InvalidOperationException($"Previous disclosure differs at row {i}: {previous} vs {mask}.");
+            }
+
             // Exercise the same bounds used by the ordered point search.
             // One eye has an exact answer before terrain occlusion. Mixed
             // groups may overestimate, but must never lose a reachable row.
@@ -335,6 +349,64 @@ namespace Crossing
             CheckKnowledgeRows();
         }
 
+        // Stage a deployment and a move between otherwise identical
+        // observation cuts. A stale profile must fail on the actual sensor.
+        internal void CheckSensorReuse(int observer)
+        {
+            using var edit=new Scenario.Edit(this);
+            int slot=EyeRank(observer);
+            var eye=units[slot];
+            var grid=new CandidateGrid();
+            try
+            {
+                EnterPhase(RidgePhase.Observation);
+                grid.BuildSensors(this,null);
+                long rows=grid.OriginRows;
+                var before=grid.Origin(this,slot).Sensor;
+                EnterPhase(RidgePhase.FinalObservation);
+                grid.BuildSensors(this,null);
+                if(rows!=units.Count || grid.OriginRows!=rows || grid.ShapeComparisons!=0 || grid.ReusedSensors!=1)
+                    throw new InvalidOperationException("Stationary observation repeated its origin walk.");
+                eye.FieldDeployed=!eye.FieldDeployed;
+                grid.BuildSensors(this,null);
+                if(before==FieldSensor(eye) || grid.Origin(this,slot).Sensor!=FieldSensor(eye))
+                    throw new InvalidOperationException("Deployment left a stale observation sensor.");
+                eye.X++;
+                grid.BuildSensors(this,null);
+                if(grid.Origin(this,slot).X!=eye.MapX || grid.ReusedSensors!=1)
+                    throw new InvalidOperationException("Moved observation retained a stale centre.");
+
+                // Stage the last research tick with a deployed scout. Study
+                // changes its range without writing a single actor column.
+                EnterPhase(RidgePhase.Work);
+                grid.BuildSensors(this,null);
+                long warm=grid.ReusedSensors;
+                ulong knowledge=units.Hot.KnowledgeVersion;
+                before=grid.Origin(this,slot).Sensor;
+                EnterPhase(RidgePhase.Research);
+                CompleteStudy(eye.Seat,RidgeAdvance.Optics);
+                EnterPhase(RidgePhase.FinalObservation);
+                grid.BuildSensors(this,null);
+                if(knowledge!=units.Hot.KnowledgeVersion || before==FieldSensor(eye) ||
+                    grid.Origin(this,slot).Sensor!=FieldSensor(eye) || grid.ReusedSensors!=warm)
+                    throw new InvalidOperationException("Research left a stale observation sensor.");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+
+            PrepareKnowledge();
+            var reader=PublicationSensors(0)!;
+            long first=reader.OriginRows;
+            var again=PublicationSensors(0)!;
+            var controller=PublicationSensors(0,true)!;
+            if(first==0 || again!=reader || reader.OriginRows!=first || reader.ReusedSensors==0 ||
+                controller==reader || controller.OriginRows==0)
+                throw new InvalidOperationException("Private reader origins did not remain independent.");
+            var other=PublicationSensors(1)!;
+            if(other.OriginRows==first)
+                throw new InvalidOperationException("A private reader reused another seat's origins.");
+            CheckKnowledgeRows();
+        }
+
         internal void NudgeEye(int rank)
         {
             using var edit=new Scenario.Edit(this);
@@ -402,13 +474,15 @@ namespace Crossing
             return (target,eye);
         }
 
-        internal long DensityCut(int active,bool warm,string label)
+        internal long DensityCut(int active,int owners,bool warm,string label)
         {
             var index=dependencies.Knowledge!;
             var before=KnowledgeWork;
             var start=KnowledgeRegions;
             long area=index.Grid.FootprintArea,probes=index.Grid.FootprintProbes,contained=index.Grid.Contained;
             long deferred=index.Grid.DeferredEyes;
+            long prior=index.Grid.PriorPoints,donors=index.Grid.PriorOwners,omitted=index.Grid.TileOmitted;
+            index.Grid.VerifyPrior=true;
             var initial=index.Publication.Totals;
             long origins=KnowledgeIndexWork.Origins;
             using var edit=new Scenario.Edit(this);
@@ -417,17 +491,24 @@ namespace Crossing
             PrepareKnowledge();
             var after=KnowledgeWork;
             var end=KnowledgeRegions;
+            index.Grid.VerifyPrior=false;
+            if(warm && (index.Grid.PriorPoints==prior || index.Grid.PriorOwners==donors))
+                throw new InvalidOperationException($"Unexercised prior point membership {label}.");
+            // With every seat observing a dense lane there need not be
+            // any empty tiles. Hold the actors fixed and add empty seats.
+            if(!warm && SeatCount>owners && index.Grid.TileOmitted==omitted)
+                throw new InvalidOperationException($"No empty viewer tiles rejected {label}.");
             var q=index.Publication.Totals;
             long touched=end.Touched-start.Touched,scanned=end.Scanned-start.Scanned;
             long candidates=end.Candidates-start.Candidates,pruned=end.Pruned-start.Pruned;
             long hints=q.HintRows-initial.HintRows,rays=q.Probes+q.HintTests-initial.Probes-initial.HintTests;
             long tests=after.Tests-before.Tests;
+            CheckKnowledgeRows();
             if(!index.SharedPoints || before.Full!=after.Full || after.Local-before.Local!=SeatCount ||
                 KnowledgeIndexWork.Origins-origins!=active || tests!=active ||
                 touched<=0 || scanned<0 || candidates<0 || pruned<0 ||
                 (warm ? hints<=0 : scanned==0 || candidates==0 || rays==0))
                 throw new InvalidOperationException($"Unmatched sight cut {label} warm={warm}, rows={tests}, cells={touched}, bins={scanned}, candidates={candidates}, hints={hints}, rays={rays}.");
-            CheckKnowledgeRows();
             area=index.Grid.FootprintArea-area;
             probes=index.Grid.FootprintProbes-probes;
             contained=index.Grid.Contained-contained;
@@ -521,12 +602,15 @@ namespace Crossing
         private sealed partial class SurveyMemory
         {
             internal void PlantFull() => Array.Fill(filled,uint.MaxValue);
-            internal int ProofBytes => (filled.Length+solid.Length)*sizeof(uint);
+            internal int ProofBytes => (filled.Length+settled.Length)*sizeof(uint);
 
-            // Independent per-sample membership oracle for the compiled
-            // terrain masks. Do not infer sight from movement clearance.
+            // Check the terrain alone as well as the combined mask. A
+            // previously explored cell must not hide a bad terrain endpoint.
             internal void CheckTerrainSamples(RidgeMap layer)
             {
+                var terrain=new SurveyMemory { cells=new uint[cells.Length],
+                    width=width,height=height,left=left,bottom=bottom };
+                terrain.SeedSamples(layer);
                 const int pitch=RidgeExploration.Cell;
                 for(int row=0;row<height;row++)
                 for(int column=0;column<width;column++)
@@ -536,10 +620,20 @@ namespace Crossing
                     foreach(var wall in layer.TerrainRows)
                         if(wall.L<=x && x<=wall.R && wall.T<=y && y<=wall.B) { blocked=true; break; }
                     int i=row*width+column;
-                    if(blocked!=((solid[i>>5]&(1u<<(i&31)))!=0))
+                    uint bit=1u<<(i&31);
+                    if(blocked!=((terrain.settled[i>>5]&bit)!=0))
                         throw new Exception($"Wrong survey terrain endpoint {x},{y}");
+                    bool explored=(cells[i>>5]&bit)!=0;
+                    if((blocked || explored)!=((settled[i>>5]&bit)!=0))
+                        throw new Exception($"Wrong private survey mask at {x},{y}");
                 }
             }
+        }
+
+        internal (long Reads,long Full,long Seeds) SurveySamples(int seat)
+        {
+            var survey=sightings![seat]!.Survey;
+            return (survey.SampleReads,survey.FullWords,survey.SeedWords);
         }
 
         internal void PlantSurveyProof(int seat) => sightings![seat]!.Survey.PlantFull();
@@ -1139,8 +1233,8 @@ namespace Crossing
                     var game=baseline==0 ? source : Open(seats,grant);
                     var (target,eye)=game.StageDensity(lanes,owners,spread);
                     string label=$"sparse={sparse} seats={seats} owners={owners} spread={spread} grant={grant}";
-                    var first=game.DensityCut(lanes.Length,false,label);
-                    var next=game.DensityCut(lanes.Length,true,label);
+                    var first=game.DensityCut(lanes.Length,owners,false,label);
+                    var next=game.DensityCut(lanes.Length,owners,true,label);
                     if(baseline==0) { baseline=first; warmed=next; }
                     Require(first==baseline && next==warmed,
                         $"Seat or owner count changed the physical sight footprint {label}.");
@@ -1270,6 +1364,7 @@ namespace Crossing
             scan.ScanExploration();
             var a=game.ExplorationCost(0);
             var b=scan.ExplorationCost(0);
+            var masks=game.SurveySamples(0);
             // Three live cuts exercise repeated coverage and cross-column
             // reuse against the same origins with strip skipping disabled.
             for(int tick=0;tick<3;tick++)
@@ -1282,6 +1377,7 @@ namespace Crossing
                 {
                     var actual=game.View(seat);
                     var reference=scan.View(seat);
+                    game.CheckTerrainSamples(seat);
                     Require(SameSurveyCut(actual,reference),"Saturated survey lost a private update");
                 }
             }
@@ -1289,12 +1385,17 @@ namespace Crossing
             var direct=scan.ExplorationCost(0);
             long cost=live.ProofReads-a.ProofReads+live.ProofWrites-a.ProofWrites;
             long skipped=live.Skipped-a.Skipped,words=live.Words-a.Words,plain=direct.Words-b.Words;
+            var end=game.SurveySamples(0);
+            long reads=end.Reads-masks.Reads,seeds=end.Seeds-masks.Seeds,writes=live.Writes-a.Writes;
+            Console.WriteLine($"Survey mask reads={reads}/{2*words} fullWords={end.Full-masks.Full} seeded={seeds} updated={writes}");
+            Require(reads==words && reads>0 && end.Full>masks.Full && seeds==0 && reads+2*writes<2*words,
+                "Warm survey reread two masks or rebuilt settled samples");
             Console.WriteLine($"Survey saturated bytes={game.SurveyProofBytes(0)} sources={live.Sources-a.Sources} rows={live.Rows-a.Rows} " +
                 $"skipped={skipped} proofReads={live.ProofReads-a.ProofReads} proofWrites={live.ProofWrites-a.ProofWrites} " +
                 $"words={words}/{plain} rays={live.Rays-a.Rays} writes={live.Writes-a.Writes}");
             Require(live.Sources-a.Sources==direct.Sources-b.Sources && live.Rows-a.Rows==direct.Rows-b.Rows &&
-                // Each remaining scan reads both coverage and solid words.
-                skipped>0 && direct.Skipped==b.Skipped && words+skipped<=plain && 2*words+cost<plain &&
+                // Count the strip proof and a read and write per new cell.
+                skipped>0 && direct.Skipped==b.Skipped && words+skipped<=plain && reads+2*writes+cost<plain &&
                 live.Rays-a.Rays<=direct.Rays-b.Rays && live.Writes==a.Writes && direct.Writes==b.Writes &&
                 original.SameCoverage(game.Exploration(0)),"Warm coverage repeated full scans or skipped new exposure");
             CapacityReplay(capture,game);
@@ -1615,6 +1716,7 @@ namespace Crossing
             var held=game.View(0);
             int attempts=game.SurveyAttempts(0);
             var before=game.ExplorationCost(0);
+            var masks=game.SurveySamples(0);
             game.SurveyFault(0,1);
             using(RidgePreparation.Control(game.SeatCount,reverse:true))
                 game.KnowledgePose(0,RidgeExploration.Cell,0);
@@ -1633,12 +1735,43 @@ namespace Crossing
                     $"marks={actual.Exploration.Buildings.SequenceEqual(reference.Exploration!.Buildings)}, " +
                     $"report={ObservationBytes(actual).SequenceEqual(ObservationBytes(reference))}");
             }
+            for(int seat=0;seat<game.SeatCount;seat++) game.CheckTerrainSamples(seat);
+            var after=game.SurveySamples(0);
+            Require(after.Seeds>masks.Seeds && after.Reads>masks.Reads,"Missing survey mask recovery");
+            Console.WriteLine($"Survey recovery reads={after.Reads-masks.Reads} fullWords={after.Full-masks.Full} seeded={after.Seeds-masks.Seeds}");
             Console.WriteLine($"Survey retry attempts={game.SurveyAttempts(0)-attempts} discarded={work.Discarded-before.Discarded} " +
                 $"writes={work.Writes-before.Writes}");
+
+            // Continue the same formation past the restored edge. Charge
+            // the private read and write on each new sample against the
+            // former pair of word reads, including partial word boundaries.
+            game.KnowledgePose(0,RidgeExploration.Cell,0);
+            direct.KnowledgePose(0,RidgeExploration.Cell,0);
+            game.CheckKnowledgeRows();
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                Require(SameSurveyCut(game.View(seat),direct.View(seat)),
+                    $"Survey growth changed the private report for seat {seat}");
+                game.CheckTerrainSamples(seat);
+            }
+            var growth=game.ExplorationCost(0);
+            var next=game.SurveySamples(0);
+            long words=growth.Words-work.Words,reads=next.Reads-after.Reads,writes=growth.Writes-work.Writes;
+            Console.WriteLine($"Survey growth reads={reads}/{2*words} updated={writes} fullWords={next.Full-after.Full} seeded={next.Seeds-after.Seeds}");
+            Require(next.Seeds==after.Seeds && reads==words && writes>0 && reads+2*writes<2*words,
+                "Additional survey coverage did not exercise the combined word");
+
         }
 
         internal static void SightingGapChecks()
         {
+            Scenario.Isolated(() =>
+            {
+                var game=ScaleBattle(CapacityRules(("fog",1)));
+                game.StageSensorReserve();
+                var lot=ScaleLot(game,Hull.Depot,game.Scale.Gap(Hull.Heavy,Hull.Scout));
+                game.CheckSensorReuse(game.StageScaleActor(0,Hull.Scout,(lot.X,lot.Y)));
+            });
             SurveySaturation();
             SurveyClearing();
             Require(SurveyWall(false)==SurveyWall(true),"A distant reserve amplified local wall repair");

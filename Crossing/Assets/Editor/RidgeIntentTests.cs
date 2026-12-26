@@ -20,6 +20,22 @@ namespace Crossing.Editor
             new RidgeOrderResult(tick,seat,id,stage);
         private static readonly Vector3 Moved=new Vector3(0,0,.2f);
 
+        // The full slot table is the independent oracle. Every HUD pass must
+        // visit each occupied slot once, in paint order, across expiry and reuse.
+        private static void CheckActive(RidgeIntent intents)
+        {
+            var actual=intents.Active.GetEnumerator();
+            int count=0;
+            for(int i=0;i<RidgeIntent.Limit;i++)
+            {
+                if(intents[i].Sequence==0) continue;
+                if(!actual.MoveNext() || actual.Current!=i) Assert.Fail($"Missing or reordered preview slot {i}");
+                count++;
+            }
+            Assert.IsFalse(actual.MoveNext());
+            Assert.AreEqual(intents.Count,count);
+        }
+
         [Test]
         public void EveryMobileCanKeepAPreviewWhenAnotherActorChangesItsOrder()
         {
@@ -36,6 +52,34 @@ namespace Crossing.Editor
             intents.Submit(view,units.Length+2,March(2),103,default);
             Assert.AreEqual(units.Length,intents.Count);
             Assert.AreEqual(units.Length-1,intents.Pending);
+            CheckActive(intents);
+            // Leave a hole in every other slot, then a single tail bit.
+            // The old sequence must never acknowledge the replacement.
+            for(int id=1;id<units.Length;id+=2) intents.Remove(id);
+            CheckActive(intents);
+            for(int id=2;id<units.Length;id+=2) intents.Remove(id);
+            CheckActive(intents);
+            Assert.AreEqual(1,intents.Count);
+            int last=units.Length-1;
+            intents.PaintedSummary(104);
+            Assert.AreEqual(104,intents[last].PreviewAt);
+            intents.Decide(units.Length,March(units.Length,50),Decision(RidgeOrderStage.Accepted,units.Length),105);
+            Assert.AreEqual(1,intents.Pending);
+            intents.Decide(units.Length+1,March(units.Length,50),Decision(RidgeOrderStage.Refused,units.Length),106);
+            Assert.AreEqual(MarchPhase.Refused,intents[last].Stage);
+            Assert.AreEqual(0,intents[last].AcceptedAt);
+            intents.Submit(view,units.Length+3,March(),107,default);
+            CheckActive(intents);
+            intents.Refresh(view,106+RidgeIntent.Lifetime);
+            CheckActive(intents);
+            Assert.AreEqual(1,intents.Count);
+            Assert.AreEqual(0,intents[last].Sequence);
+            intents.Clear();
+            CheckActive(intents);
+            intents.Submit(view,1,March(),108,default);
+            CheckActive(intents);
+            Assert.AreEqual(0,intents[0].PreviewAt);
+            Assert.AreEqual(0,intents[0].DecisionAt);
         }
 
         private static RidgeRoster DelegatedRoster() => new RidgeRoster(
@@ -127,9 +171,20 @@ namespace Crossing.Editor
             Assert.AreEqual(1,p.Pending);
             p.Decide(1,March(),Decision(RidgeOrderStage.Accepted),102);
             Assert.AreEqual(0,p.Pending);
+            CheckActive(p);
+            MatchIssue.FlightFrame timing=default;
+            v.Solo=true;
+            Assert.IsFalse(p.RecordTiming(v,ref timing));
             v.ControlMask&=~(1<<1);
             p.Refresh(v,103);
             Assert.AreEqual(0,p.Count);
+            CheckActive(p);
+            v.ControlMask|=1<<1;
+            p.Refresh(v,104);
+            p.PaintedSummary(105);
+            CheckActive(p);
+            Assert.AreEqual(0,p[0].Sequence);
+            Assert.AreEqual(0,p[0].PreviewAt);
         }
 
         [Test]
@@ -407,6 +462,8 @@ namespace Crossing.Editor
             var p=new RidgeIntent();
             for(int id=1;id<=total;id++) p.Submit(v,id,March(id),100,default);
             Assert.AreEqual(RidgeIntent.Limit,p.Count);
+            CheckActive(p);
+            Assert.AreEqual(total,p[0].Start.Id);
             Assert.AreEqual(p.Count,p.Pending);
             p.Decide(1,March(),Decision(RidgeOrderStage.Accepted),110);
             p.Submit(v,total+1,March(total,50),111,default);
@@ -417,12 +474,14 @@ namespace Crossing.Editor
             v.Paused=true;
             p.Refresh(v,100+RidgeIntent.Lifetime);
             Assert.AreEqual(0,p.Count);
+            CheckActive(p);
             p.Decide(total-1,March(total-1),Decision(RidgeOrderStage.Accepted,total-1),101+RidgeIntent.Lifetime);
             Assert.AreEqual(0,p.Count);
             for(int id=1;id<=total;id++) p.Submit(v,id,March(id),200,default);
             Assert.AreEqual(RidgeIntent.Limit,p.Count);
             p.Clear();
             Assert.AreEqual(0,p.Pending);
+            CheckActive(p);
             for(int i=0;i<RidgeIntent.Limit;i++) Assert.AreEqual(0,p[i].Sequence);
             p.Submit(v,1,March(),300,default);
             Assert.AreEqual(1,p.Count);

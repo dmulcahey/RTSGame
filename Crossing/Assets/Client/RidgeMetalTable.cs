@@ -20,7 +20,9 @@ namespace Crossing
         internal event Action? ResetInputs;
         private readonly Completion method=RidgePlantSubmission.DeviceCompletion;
         private readonly Page?[] pages=new Page?[Math.Max(1,QualitySettings.maxQueuedFrames)+1];
-        private Page? active;
+        private Page? active,drawn;
+        private RidgePresentationFrame lastDraw;
+        internal bool Redraw { get; private set; }
         private RidgeMetalMaterials? materials;
         private int columns;
         private DuelView? activeReport;
@@ -69,7 +71,7 @@ namespace Crossing
             return columns++;
         }
 
-        internal bool TryBegin(in RidgePresentationFrame sample)
+        internal bool TryBegin(in RidgePresentationFrame sample,bool allowRedraw=false)
         {
             if (disposed) throw new ObjectDisposedException(nameof(RidgeMetalFrame));
             if (active!=null) throw new InvalidOperationException("Unfinished walker submission.");
@@ -77,39 +79,73 @@ namespace Crossing
                 (sample.Session==session && hasSequence && sample.Sequence<=sequence)) return false;
             if (session!=sample.Session) { Clear(); session=sample.Session; hasSequence=false; }
             int frame=CurrentFrame;
+            // Consume the offer even on refusal. One additional read per
+            // generated page bounds overlapping tails without growing a ring.
+            var previous=drawn;
+            var prior=lastDraw;
+            drawn=null;
+            lastDraw=default;
             for (int i=0;i<pages.Length;i++)
             {
                 var page=pages[i];
                 if (page!=null && !page.Released && !page.TryOpen(frame)) continue;
                 if (page==null || page.Released) page=pages[i]=new Page(this,columns);
-                active=page;
-                activeReport=sample.Report;
-                sequence=sample.Sequence;
-                hasSequence=true;
-                serial++;
-                return true;
+                return Begin(page,sample,false);
             }
+            // Consumption counts outstanding readbacks independently, including
+            // out-of-order callbacks. Its single fence cannot prove two tails.
+            if (allowRedraw && method==Completion.Readback && previous!=null &&
+                sample.Follows(prior) && ReferenceEquals(sample.Report,prior.Report) &&
+                sample.Report.IsPublished && sample.Delta==0 && sample.Seconds==prior.Seconds &&
+                previous.TryRedraw(frame)) return Begin(previous,sample,true);
             Busy++;
             return false;
         }
 
-        internal bool Claim(in RidgePresentationFrame sample,ref ulong written,out IDisposable?[] storage)
+        private bool Begin(Page page,in RidgePresentationFrame sample,bool redraw)
+        {
+            active=page;
+            Redraw=redraw;
+            activeReport=sample.Report;
+            sequence=sample.Sequence;
+            hasSequence=true;
+            serial++;
+            return true;
+        }
+
+        // Only a complete set of generated bins, after every lens submitted,
+        // can be offered to the immediately following presentation.
+        internal void Drawn(in RidgePresentationFrame sample)
+        {
+            if (active==null || sequence!=sample.Sequence || session!=sample.Session ||
+                !ReferenceEquals(activeReport,sample.Report)) throw new InvalidOperationException("Stale walker draw.");
+            if (Redraw) return;
+            drawn=active;
+            lastDraw=sample;
+        }
+
+        internal bool Claim(in RidgePresentationFrame sample,ref ulong written,out IDisposable?[] storage,bool readOnly=false)
         {
             storage=null!;
-            if (active==null || session!=sample.Session || sequence!=sample.Sequence ||
+            if (active==null || readOnly!=Redraw || session!=sample.Session || sequence!=sample.Sequence ||
                 !ReferenceEquals(activeReport,sample.Report) || written==serial) return false;
             written=serial;
             storage=active.Storage;
             return true;
         }
 
-        internal void Bind(GraphicsBuffer buffer) => active!.Source=buffer;
+        internal void Bind(GraphicsBuffer buffer)
+        {
+            if (Redraw) throw new InvalidOperationException("Read-only walker page.");
+            active!.Source=buffer;
+        }
 
         // All lenses and families submitted on a page borrow one set. Record
         // it before dispatch so an interrupted submission is also covered.
         internal RidgeMetalMaterials BorrowMaterials()
         {
             var page=active ?? throw new InvalidOperationException("No active walker submission.");
+            if (Redraw) return page.Materials!;
             return page.Materials=materials ??= new RidgeMetalMaterials();
         }
 
@@ -123,6 +159,7 @@ namespace Crossing
         {
             var page=active ?? throw new InvalidOperationException("No active walker submission.");
             active=null;
+            Redraw=false;
             activeReport=null;
             if (page.Source==null) return;
             int frame=CurrentFrame;
@@ -171,6 +208,8 @@ namespace Crossing
         internal void Clear(Action? release=null)
         {
             if (active!=null) End();
+            drawn=null;
+            lastDraw=default;
             ResetInputs?.Invoke();
             // Owner disposal spans all pages. Each material set must wait
             // only for its own borrowers, including any already retiring
@@ -281,6 +320,18 @@ namespace Crossing
                 Frame=null;
                 Materials=null;
                 Source=null;
+                return true;
+            }
+
+            // Preserve every column and its input lease. Re-arm only the
+            // camera tail, never the allocation or any prior reader's proof.
+            internal bool TryRedraw(int frame)
+            {
+                if (Retiring || Released || Readers.Retired || Readers.Pending==0 || !signalled ||
+                    !Frame.HasValue || Frame.Value>=frame || Source==null || Materials==null ||
+                    Materials!=owner.materials) return false;
+                Frame=frame;
+                signalled=false;
                 return true;
             }
 
@@ -476,24 +527,33 @@ namespace Crossing
             return rows.IsCreated && count<=rows.Length && Prepare(rows,count,sample,out buffer);
         }
 
-        // The producer proved this entire prefix immutable. Borrow the last
-        // submitted input, never a prior page's writable outputs. Even an
-        // idle resident needs a new reader until this camera tail retires.
+        // A fresh output page takes an input lease even on an idle resident.
+        // A read-only redraw already holds the lease through both tails.
         internal bool TryRetain(int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer)
         {
             buffer=null!;
             var input=recent;
             if (input==null || input.Retired || input.Sequence+1!=sample.Sequence || input.Data.Valid!=count ||
-                !owner.Claim(sample,ref written,out var storage)) return false;
-            storage[column]?.Dispose();
-            storage[column]=input;
+                !owner.Claim(sample,ref written,out var storage,owner.Redraw)) return false;
+            if (owner.Redraw)
+            {
+                if (storage[column]!=input || input.Readers==0 || !input.Data.Buffer.IsValid()) return false;
+            }
+            else
+            {
+                storage[column]?.Dispose();
+                storage[column]=input;
+            }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             Stable(count,input.Readers!=0);
 #endif
-            input.Readers++;
+            if (!owner.Redraw)
+            {
+                input.Readers++;
+                owner.Bind(input.Data.Buffer);
+            }
             input.Sequence=sample.Sequence;
             buffer=input.Data.Buffer;
-            owner.Bind(buffer);
             return true;
         }
 
@@ -512,6 +572,15 @@ namespace Crossing
         // visible indices or indirect commands by the upload path.
         internal bool TryOutput(int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer) =>
             Prepare(default,count,sample,out buffer);
+
+        internal bool TryReadOutput(int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer)
+        {
+            buffer=null!;
+            if (!owner.Claim(sample,ref written,out var storage,true) || storage[column] is not Storage output ||
+                output.Valid!=count || !output.Buffer.IsValid()) return false;
+            buffer=output.Buffer;
+            return true;
+        }
 
         internal static bool Fits(int count,int stride,long bytes) =>
             count>0 && stride>0 && stride%sizeof(uint)==0 && (long)count*stride<=Math.Min(bytes,int.MaxValue);
@@ -568,6 +637,7 @@ namespace Crossing
                         output?.Dispose();
                         output=fresh;
                     }
+                    output.Valid=count;
                     buffer=output.Buffer;
                 }
                 owner.Bind(buffer);

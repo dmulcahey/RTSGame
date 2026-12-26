@@ -309,7 +309,7 @@ namespace Crossing
             DestroyOwned(root.gameObject);
         }
 
-        private static void DestroyOwned(Object item)
+        internal static void DestroyOwned(Object item)
         {
 #if UNITY_EDITOR
             // EditMode has no end-of-frame destruction queue.

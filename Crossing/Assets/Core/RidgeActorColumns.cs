@@ -441,7 +441,7 @@ namespace Crossing
                 internal readonly Column<int> FaceY, EscortId;
                 internal readonly Column<Work> State;
 
-                internal readonly Column<uint> Knowledge, Report, OwnerWrites, Building, Escort;
+                internal readonly Column<uint> Knowledge, Report, OwnerWrites, Building, Escort, Intent;
 
                 internal Storage(int size,int count,Storage? old,IActorAllocator? allocator)
                 {
@@ -512,6 +512,8 @@ namespace Crossing
                         Building.Span.Slice(CandidateWords(count)).Clear();
                         Escort=Create<uint>(old?.Escort ?? default,CandidateWords(size),CandidateWords(count),true);
                         Escort.Span.Slice(CandidateWords(count)).Clear();
+                        Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size),CandidateWords(count),true);
+                        Intent.Span.Slice(CandidateWords(count)).Clear();
                     }
                     catch { Dispose(); throw; }
                 }
@@ -870,11 +872,31 @@ namespace Crossing
                 if(current==Work.Engineer || value==Work.Engineer) owner.EngineeringChanged(actor,value);
                 bool salvage=current==Work.Salvage || value==Work.Salvage;
                 bool cutting=current==Work.Fell || value==Work.Fell;
+                bool intent=current is Work.Idle or Work.Blocked || value is Work.Idle or Work.Blocked;
                 current=value;
+                if(intent && (actor.RouteHeld || actor.Orders!=null || actor.Flags!=OrderFlags.None))
+                    IntentChanged(actor);
                 if(cutting && actor.AimSite<0) FieldChanged(actor,spans:false);
                 if(salvage) owner.DestinationChanged(actor);
                 DirtyKnowledge(row);
                 DirtyReport(row);
+            }
+
+            // Intent activation is ordered by gameplay rank. The active leg,
+            // target, actual path and retry clock still belong to the live
+            // decision. Include an idle actor even with a path so the last
+            // route pop needs no queue notification.
+            internal ReadOnlySpan<uint> IntentRanks => data.Intent.Span.Slice(0,CandidateWords(count));
+            internal void IntentChanged(Unit actor)
+            {
+                int row=Live(actor);
+                bool ready=data.State.Span[row] switch
+                {
+                    Work.Blocked => actor.RouteHeld,
+                    Work.Idle => !actor.RouteHeld && (actor.Flags!=OrderFlags.None || actor.Orders?.Count>0),
+                    _ => false
+                };
+                Mark(data.Intent.Span,Rank(row),ready && RidgeStats.Mobile(actor.Kind));
             }
 
             // Physical membership is suitable for counts and overlap checks.
@@ -893,18 +915,21 @@ namespace Crossing
             internal Unit? NextEscort(ref int row) => NextMarked(data.Escort.Span,ref row);
             private Unit? NextMarked(ReadOnlySpan<uint> words,ref int row)
             {
+                row=NextIndex(words,row);
+                return row<count ? At(row++) : null;
+            }
+
+            internal int NextIntent(int rank) => NextIndex(IntentRanks,rank);
+            private int NextIndex(ReadOnlySpan<uint> words,int row)
+            {
                 while(row<count)
                 {
                     int page=row>>5;
                     uint bits=words[page] & (uint.MaxValue<<(row&31));
-                    if(bits!=0)
-                    {
-                        row=(page<<5)+RidgeBits.TakeBit(ref bits);
-                        return At(row++);
-                    }
+                    if(bits!=0) return (page<<5)+RidgeBits.TakeBit(ref bits);
                     row=(page+1)<<5;
                 }
-                return null;
+                return count;
             }
 
             internal void Reserve(int size)
@@ -939,6 +964,8 @@ namespace Crossing
                 data.Rank.Span[count]=data.Order.Span[count]=count;
                 if(identityPrefix==count) identityPrefix++;
                 slots[slot]=packed[count++]=actor;
+                // Both a decoded queue and a released guest re-enter here.
+                IntentChanged(actor);
                 DirtyReport(count-1);
             }
 
@@ -950,8 +977,22 @@ namespace Crossing
                 return actor!=null && actor.Generation==key.Generation ? actor : null;
             }
 
+            // A physical swap does not move the intent bit. Shift it only
+            // when the corresponding logical rank closes a gap. Copy in
+            // ascending order so a future source bit cannot be overwritten.
+            private static void ShiftIntent(Span<uint> words,int from,int to) =>
+                Mark(words,to,(words[from>>5]&(1u<<(from&31)))!=0);
+
+            private void TrimIntents(Span<uint> words,int previous)
+            {
+                int live=CandidateWords(count);
+                if((count&31)!=0) words[live-1]&=(1u<<(count&31))-1;
+                words.Slice(live,CandidateWords(previous)-live).Clear();
+            }
+
             internal void Remove(Unit actor)
             {
+                var intents=data.Intent.Span;
                 var order=data.Order.Span.Slice(0,count);
                 var rank=data.Rank.Span.Slice(0,count);
                 int index=rank[Live(actor)];
@@ -961,12 +1002,15 @@ namespace Crossing
                     int row=order[i+1];
                     order[i]=row;
                     rank[row]=i;
+                    ShiftIntent(intents,i+1,i);
                 }
+                Mark(intents,count,false);
             }
 
             internal int Compact(Predicate<Unit>? match)
             {
                 int original=count,kept=0;
+                var intents=data.Intent.Span;
                 var order=data.Order.Span.Slice(0,original);
                 var rank=data.Rank.Span.Slice(0,original);
                 var health=match==null ? Health : default;
@@ -983,9 +1027,11 @@ namespace Crossing
                     {
                         order[kept]=row;
                         rank[row]=kept;
+                        ShiftIntent(intents,i,kept);
                     }
                     kept++;
                 }
+                if(kept!=original) TrimIntents(intents,original);
                 return original-kept;
             }
 
@@ -994,6 +1040,7 @@ namespace Crossing
                 var order=data.Order.Span.Slice(0,count);
                 var rank=data.Rank.Span.Slice(0,count);
                 while(count>0) Release(packed[count-1]!,true,order,rank);
+                TrimIntents(data.Intent.Span,order.Length);
             }
 
             private void Release(Unit actor,bool retain,Span<int> order,Span<int> rank)

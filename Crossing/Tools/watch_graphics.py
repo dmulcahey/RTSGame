@@ -68,12 +68,12 @@ def retained(folder, log, identity):
 RESIDENT_COUNTERS = ("Frames Enrolled NativeSelections NativeMirrors ReleasedMirrors NativeRows NativeDirtyRows "
                      "DensePublishes DenseExtraRows SparsePublishes StablePublishes DirtyRanges "
                      "BytesCopied BytesUploaded BytesRead Interpolated Readbacks Fences Waits "
-                     "TailMarkers LateInvalidations PositionMismatches VerifiedPositions "
+                     "PageMarkers TailMarkers LateInvalidations Witnesses PositionMismatches VerifiedPositions "
                      "DenseExtraBytes DenseTrimmedBytes DenseSplits DenseInteriorBytes "
                      "InputSeeds SharedPublishes SharedInputBytes MergedRanges MergeExtraBytes StagingMisses "
                      "PoseCalls SweepCalls PoseBytes SweepBytes PatchDispatches PatchRows PatchCopyBytes PatchIndexBytes "
                      "AcquireTicks PlanTicks CopyTicks SetDataTicks PatchTicks PatchObserved PatchCompletedPages "
-                     "RetainedPoses RetainedSelections RetainedInputFrames RetainedInputRows "
+                     "RetainedPoses RetainedSelections RetainedInputFrames RetainedInputRows RedrawFrames RedrawRows "
                      "PatchObservedTicks RepeatedFrames RepeatedSelections RepeatedEnrolled RepeatedInterpolated "
                      "RepeatedInversesReused RepeatedPoseBytes RepeatedSweepBytes RepeatedStablePublishes "
                      "RepeatedDirtyRows RepeatedDenseExtraBytes RepeatedDenseTrimmedBytes").split()
@@ -142,6 +142,13 @@ def residency(row, previous=None):
     for item in (row,) if previous is None else (previous, row):
         require(all(type(item.get(k)) is int and 0 <= item[k] < 2**63 for k in RESIDENT_COUNTERS),
                 "Missing or inconsistent Metal residency counters")
+        # Only production has no argument, index or position observers.
+        # Each page proof is a fence or a single uint readback. Check both
+        # snapshots so the same erroneous offset cannot cancel in a delta.
+        if item["Mode"] == "production":
+            require(item["Witnesses"] == 0 and item["PageMarkers"] == item["Fences"] + item["Readbacks"]
+                    and item["BytesRead"] == _INDEX * item["Readbacks"],
+                    "Inconsistent production walker completion markers")
         # Stopwatch frequency is a gauge, independent of Unity's frame timer.
         hz, mode = item.get("ClockFrequency"), item.get("UploadStrategy")
         require(type(hz) is int and ((0 < hz < 2**63 and mode in tuple(m.title() for m in UPLOAD_MODES))
@@ -152,6 +159,12 @@ def residency(row, previous=None):
         require(previous["ClockFrequency"] == hz and previous["UploadStrategy"] == mode,
                 "Walker mode or clock changed")
     frames = delta["Frames"]
+    if row["Mode"] == "production":
+        # A late context invalidates an issued tail. The final proof can
+        # arrive at reopen, retirement or drain, outside the tail callback.
+        late = delta["LateInvalidations"]
+        require(late <= delta["TailMarkers"] <= delta["PageMarkers"] and
+                frames + late <= delta["PageMarkers"], "Inconsistent production walker marker interval")
     rows = delta["NativeRows"]
     tables = delta["DensePublishes"] + delta["SparsePublishes"] + delta["StablePublishes"]
     require(0 <= row["ReleasedMirrors"] <= row["NativeMirrors"]
@@ -171,6 +184,18 @@ def residency(row, previous=None):
             other >= frames - held and bool(other) == bool(frames - held) and
             delta["NativeDirtyRows"] + delta["DenseExtraRows"] <= 2 * other and
             (row["Mode"] != "omit" or not held), "Invalid retained walker inputs")
+    # FinishWalkers drains every page before each snapshot. A redraw needs
+    # pending readers, so both submissions must occur in the same interval.
+    redrawn, reused = delta["RedrawFrames"], delta["RedrawRows"]
+    unpaired, remaining = frames - 2 * redrawn, delta["Enrolled"] - 2 * reused
+    require(bool(redrawn) == bool(reused) and redrawn <= held and
+            redrawn <= reused <= min(slots, delta["RepeatedEnrolled"]) and
+            bool(slots - reused) == bool(held - redrawn) and held - redrawn <= slots - reused and
+            0 <= unpaired <= remaining and bool(unpaired) == bool(remaining) and
+            (unpaired or rows == 4 * reused) and
+            2 * redrawn <= delta["SharedPublishes"] and reused * (_POSE + _SWEEP) <= delta["SharedInputBytes"] and
+            (not row["RedrawFrames"] or row["Mode"] == "production" and not row["Fences"]),
+            "Invalid read-only walker redraw")
     if held and held == delta["RepeatedFrames"]:
         require(delta["RepeatedInversesReused"] == delta["RepeatedEnrolled"] <= slots and
                 not any(delta["Repeated" + k] for k in ("PoseBytes", "SweepBytes", "DirtyRows",
@@ -198,7 +223,8 @@ def witness(data, mode):
         return value
     require(read("Pending") == read("Errors") == 0, "Outstanding walker errors or readers")
     if mode == "reference":
-        require(read("Dispatches") == read("Enrolled") == read("Commands") == read("PatchDispatches") ==
+        require(read("RedrawFrames") == read("RedrawRows") == read("Dispatches") == read("Enrolled") ==
+                read("Commands") == read("PatchDispatches") ==
                 read("BytesUploaded") == read("Frames") == 0, "Metal ran in the reference")
     elif mode in ("verify", "omit", "passes"):
         count = read("Witnesses")
