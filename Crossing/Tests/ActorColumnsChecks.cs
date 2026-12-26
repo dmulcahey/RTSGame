@@ -95,6 +95,57 @@ namespace Crossing
             Check(allocator.Live==0,"retained native columns");
         }
 
+        // Exercise the same phase list across host storage, late attachment
+        // and a failed replacement. The sight allocator can return a short
+        // retirement list without damaging any actor columns.
+        private void CheckPhaseList(Duel other)
+        {
+            const int first=ActorRoster.IndexFrom;
+            var allocator=new SightAllocator();
+            var rows=new PhaseList<int>(ColumnUse.Knowledge);
+            void Fill(int bound)
+            {
+                if(!rows.Rows.IsEmpty) throw new Exception("Previous phase prefix survived.");
+                for(int i=0;i<bound;i++) rows.Add(i);
+                try { rows.Add(-1); throw new Exception("Spare row escaped the phase bound."); }
+                catch(InvalidOperationException e) when(e.Message=="Phase list exhausted.") { }
+                if(!rows.Rows.SequenceEqual(Enumerable.Range(0,bound).ToArray()))
+                    throw new Exception("Phase overflow changed the initialized rows.");
+            }
+            if(PhaseList<int>.Reservation(int.MaxValue,int.MaxValue-1)!=int.MaxValue ||
+                PhaseList<int>.Reservation(3*first,first)!=3*first)
+                throw new Exception("Large phase growth lost the requested capacity.");
+            rows.Begin(this,2*first);
+            Fill(2*first);
+            using(var lease=OwnActorColumns(allocator))
+            {
+                int issued=allocator.Store.Issued;
+                rows.Begin(this,first);
+                Fill(first);
+                if(allocator.Store.Issued!=issued+1) throw new Exception("Missed late list attachment.");
+                int live=allocator.Store.Live;
+                allocator.ShortRetirements=true;
+                try { rows.Begin(this,first+1); throw new Exception("Accepted a short replacement."); }
+                catch(InvalidOperationException e) when(e.Message=="Invalid phase list storage.") { }
+                if(allocator.ShortRetirements || allocator.Store.Live!=live ||
+                    !rows.Rows.SequenceEqual(Enumerable.Range(0,first).ToArray()))
+                    throw new Exception("Failed growth lost the old batch or leaked storage.");
+                rows.Begin(this,first+1);
+                Fill(first+1);
+                try { rows.Begin(other,first); throw new Exception("Foreign phase owner accepted."); }
+                catch(InvalidOperationException e) when(e.Message=="Foreign phase list.") { }
+                rows.Begin(this,0);
+                Fill(0);
+                rows.Begin(this,2*first);
+                Fill(2*first);
+                if(allocator.Store.Issued!=issued+3 || allocator.Store.Live!=live)
+                    throw new Exception("Warm phase storage replaced or retained a live block.");
+            }
+            if(allocator.Store.Live!=0) throw new Exception("Retired phase list still allocated.");
+            try { rows.Begin(this,first); throw new Exception("Retired phase list reused."); }
+            catch(ObjectDisposedException) { }
+        }
+
         internal void CheckActorColumns()
         {
             void Check(bool value,string message)
@@ -119,6 +170,7 @@ namespace Crossing
             var initial=SaveState();
             var fork=RestoreState(initial,Scale);
             Check(fork.units.Hot.Resolve(first)==null && fork.SaveState().SequenceEqual(initial),"cross-world handle or cold restore");
+            fork.CheckPhaseList(this);
             while(units.Count<2*ActorRoster.IndexFrom) RidgeAdd(actor.Seat,Hull.Worker,(actor.MapX,actor.MapY));
             Verify();
             var tail=units[units.Count-1];

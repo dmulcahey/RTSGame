@@ -187,6 +187,43 @@ namespace Crossing
             }
         }
 
+        // Stage one word of returning actors on the recorded crossfire cut.
+        // FocusLines reserves one ray per possible attacker. An exact-size
+        // replacement on every return would allocate once per new peak.
+        internal void CheckFocusGrowth()
+        {
+            var allocator=new VolleyAllocator();
+            using(var lease=OwnActorColumns(allocator))
+            using(var edit=new Scenario.Edit(this))
+            {
+                var returning=units.TakeLast(RidgeCandidateKernel.Width).ToArray();
+                foreach(var actor in returning.Reverse())
+                    if(!units.Remove(actor)) throw new Exception("Missing staged attacker.");
+                int initial=units.Count;
+                var lines=new FocusLines();
+                EnterPhase(RidgePhase.Pursuit);
+                try
+                {
+                    for(int i=0;i<=returning.Length;i++)
+                    {
+                        if(i!=0) units.Add(returning[i-1]);
+                        lines.Prepare(this);
+                        var orders=lines.Orders;
+                        int at=0;
+                        for(int slot=0;slot<units.Count;slot++)
+                            if(units[slot].AttackId>0 && orders[at++].Slot!=slot)
+                                throw new Exception("Returning actor changed pursuit order.");
+                        if(at==0 || at!=orders.Length) throw new Exception("Stale pursuit prefix.");
+                        lines.Release();
+                    }
+                }
+                finally { lines.Release(); EnterPhase(RidgePhase.Idle); }
+                Console.WriteLine($"Staged focus growth rows={initial}..{units.Count} listAllocations={allocator.IssuedLists}");
+                if(allocator.IssuedLists!=2) throw new Exception("Expected one initial list and one growth.");
+            }
+            if(allocator.Storage.Live!=0) throw new Exception("Pursuit storage survived its lease.");
+        }
+
         internal void CheckVolleyGrowth(Duel reference)
         {
             StageEngagementComparison(false);
@@ -720,6 +757,7 @@ namespace Crossing
             foreach(bool directed in new[]{false,true})
             {
                 Duel Cut() => source.Fork(source.StartTick,directed ? -1 : 0);
+                if(directed) Cut().CheckFocusGrowth();
                 Cut().CheckOrderBatch(directed,_=>{},inspect:true);
                 var game=Cut();
                 var reference=Cut();

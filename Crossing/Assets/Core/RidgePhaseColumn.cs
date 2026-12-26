@@ -28,6 +28,11 @@ namespace Crossing
             internal ReadOnlySpan<T> Rows => disposed ? throw new ObjectDisposedException(nameof(PhaseList<T>)) :
                 store!=null ? store.Rows : default;
 
+            // Match actor storage growth when the same writer needs more
+            // space. Spare rows never raise the batch's logical bound.
+            internal static int Reservation(int required,int previous) =>
+                previous<=int.MaxValue/2 ? Math.Max(required,previous*2) : required;
+
             internal void Begin(Duel game,int capacity)
             {
                 if(disposed) throw new ObjectDisposedException(nameof(PhaseList<T>));
@@ -35,15 +40,16 @@ namespace Crossing
                 var directory=game.units.Hot;
                 if(owner!=null && owner!=directory) throw new InvalidOperationException("Foreign phase list.");
                 var allocator=directory.Allocator;
-                if(capacity>0 && (store==null || capacity>store.Capacity || !resident && allocator!=null))
+                bool attach=!resident && allocator!=null;
+                if(capacity>0 && (store==null || capacity>store.Capacity || attach))
                 {
-                    int size=Math.Max(capacity,store?.Capacity ?? 0);
+                    int size=store==null || attach ? capacity : Reservation(capacity,store.Capacity);
                     var next=allocator==null ? new WorkRows<T>(size) : allocator.AllocateList<T>(size);
                     try
                     {
                         if(next.Capacity<size || next.Count!=0)
                             throw new InvalidOperationException("Invalid phase list storage.");
-                        if(!resident && allocator!=null) directory.Retain(this);
+                        if(attach) directory.Retain(this);
                     }
                     catch { next.Dispose(); throw; }
                     var old=store;

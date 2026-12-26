@@ -15,11 +15,21 @@ namespace Crossing
                 internal int L,T,R,B,First;
             }
 
+            // Only the writer builds directories. All graph slots in a match
+            // share this scratch. Detached previews never borrow it.
+            internal sealed class Scratch
+            {
+                internal readonly Duel.RouteColumn<ushort> Bins=new();
+                internal readonly Duel.RouteColumn<uint> Mask=new(bits:true);
+            }
+            private Scratch? preview;
+
             // At most Limit-1 static turns and one terminal offset. These
             // columns stay with their bounded graph slot across evictions.
             private readonly Duel.RouteColumn<Range> ranges=new();
             private readonly Duel.RouteColumn<ushort> ids=new();
             private int occupied;
+            internal bool Ready=>occupied!=0;
             internal ReadOnlySpan<Range> Ranges=>occupied==0 ? default : ranges.Span.Slice(0,occupied+1);
             internal ReadOnlySpan<ushort> Ids=>occupied==0 ? default : ids.Span.Slice(0,ranges.Span[occupied].First);
             internal void Clear()=>occupied=0;
@@ -42,8 +52,9 @@ namespace Crossing
                 int left=RidgeLayout.OriginX-map.Margin,top=map.Top;
                 int stride=1+((2*map.Margin)>>RidgeTileRanges.Shift);
                 int cells=checked(stride*(1+((map.Bottom-top)>>RidgeTileRanges.Shift)));
-                Span<ushort> bins=stackalloc ushort[cells];
-                Span<uint> mask=stackalloc uint[(cells+31)>>5];
+                var scratch=game?.Navigation.TileScratch ?? (preview??=new Scratch());
+                var bins=scratch.Bins.Reserve(game,cells);
+                var mask=scratch.Mask.Reserve(game,(cells+31)>>5);
                 bins.Clear();
                 mask.Clear();
                 int Cell(Turn p)=>((p.Y-top)>>RidgeTileRanges.Shift)*stride+
@@ -97,6 +108,15 @@ namespace Crossing
 
         internal sealed partial class SectorField
         {
+            // Each parallel lane owns a field. Bind before dispatch so even
+            // the first tiled integration on a worker only borrows words.
+            private readonly Duel.RouteColumn<uint> selection=new(bits:true);
+            internal void Bind(Duel? game,CornerRows graph,int words)
+            {
+                if(graph.Tiles is {Ready:true}) selection.Reserve(game,words);
+                Integrated=false;
+            }
+
             // The same monotone leg tests cover a point and an enclosing
             // rectangle. Reject only if even the two independent nearest
             // distances cannot fit below this sector's ceiling.
@@ -109,11 +129,12 @@ namespace Crossing
                 return toGoal*Discount+fromStart*Discount<limit;
             }
 
-            private int Integrate(TurnTiles? tiles,ReadOnlySpan<Turn> points,Span<ushort> portals,double limit)
+            private int Integrate(Duel? game,TurnTiles? tiles,ReadOnlySpan<Turn> points,Span<ushort> portals,
+                double limit,bool reserved)
             {
                 int count=1;
                 portals[0]=0;
-                if(tiles==null || tiles.Ranges.IsEmpty)
+                if(tiles==null || !tiles.Ready)
                 {
                     PortalVisits(points.Length);
                     for(int i=1;i<points.Length;i++)
@@ -126,7 +147,8 @@ namespace Crossing
 
                 // Tile order cannot own an equal-cost fork. Emit set bits in
                 // graph order, up to 32 words for the bounded corner graph.
-                Span<uint> selected=stackalloc uint[(points.Length+31)>>5];
+                int words=(points.Length+31)>>5;
+                var selected=reserved ? selection.Span.Slice(0,words) : selection.Reserve(game,words);
                 selected.Clear();
                 var ranges=tiles.Ranges;
                 var ids=tiles.Ids;

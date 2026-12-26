@@ -249,7 +249,7 @@ namespace Crossing
                     Closed.Reserve(game,words);
                     Distance.Reserve(game,n);
                     Portals.Reserve(game,n);
-                    Field.Integrated=false;
+                    Field.Bind(game,graph,words);
                     Graph=graph;
                 }
 

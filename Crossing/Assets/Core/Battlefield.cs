@@ -214,6 +214,7 @@ namespace Crossing
             internal readonly Duel.RouteColumn<Corner> Search=new();
             internal readonly Duel.RouteColumn<uint> Closed=new(bits:true);
             internal readonly Duel.RouteColumn<Turn> Turns=new();
+            internal readonly TurnTiles.Scratch TileScratch=new();
             private int inUse;
 
             internal readonly ref struct Lease
@@ -358,7 +359,8 @@ namespace Crossing
                     table.Prepared=0;
                     table.SectorSeen=false;
                     table.Tiles?.Clear();
-                    table.Field=null;
+                    // Invalidate the old corridor but retain its match-owned mask.
+                    table.Field?.Reset();
                     table.Destination=null;
                     return null;
                 }
@@ -473,7 +475,7 @@ namespace Crossing
                         double limit=LocalLimit(Math.Max(right-west,east-left),Math.Max(bottom-north,south-top));
                         if(reserved) Integrated=true;
                         else graph.PrepareTiles(game,map,points,parallel:false);
-                        count=Integrate(graph.Tiles,points,portals,limit);
+                        count=Integrate(game,graph.Tiles,points,portals,limit,reserved);
                     }
                     SectorWork(build);
                     return portals.Slice(0,count);

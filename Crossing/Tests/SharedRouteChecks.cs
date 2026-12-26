@@ -825,6 +825,11 @@ namespace Crossing
 
     public static partial class Battlefield
     {
+        internal sealed partial class SectorField
+        {
+            internal ReadOnlySpan<uint> SelectionWords=>selection.Span;
+        }
+
         [ThreadStatic] internal static long ForwardRows;
         static partial void ForwardScans(int scans)=>ForwardRows+=scans;
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
@@ -1094,10 +1099,12 @@ internal static class SharedRouteChecks
             }
         }
         double radius=Math.Ceiling(Math.Sqrt(RidgeFormation.RegionalMinimum))*RidgeFormation.DefaultPitch/2;
-        void Compare(double x,double y,int tx,int ty)
+        var field=new Battlefield.SectorField();
+        selected.Reserve(null,limit);
+        field.Bind(null,graph,(limit+31)>>5);
+        int Compare(double x,double y,int tx,int ty)
         {
-            var field=new Battlefield.SectorField();
-            selected.Reserve(null,limit);
+            field.Reset();
             var points=turns.AsSpan(0,limit);
             Require(field.Select(null,graph,board,selected,x,y,tx,ty,points,true).IsEmpty,
                 "One visit precomputed a corridor");
@@ -1114,8 +1121,12 @@ internal static class SharedRouteChecks
                 Require(k<actual.Length && actual[k++]==i,$"Tile filter omitted or reordered turn {i}");
             }
             Require(actual.Length==k,"Tile filter added an out-of-sector turn");
+            return k;
         }
-        Compare(l,t,r,b);
+        int total=Compare(l,t,r,b);
+        var expected=selected.Span.Slice(0,total).ToArray();
+        // Reuse the broad selection for a narrow query. Leaked bits would
+        // admit turns that fail the independent inequality above.
         Compare(r,b,r,b);
         for(int i=0;i<rows;i++)
         {
@@ -1131,18 +1142,88 @@ internal static class SharedRouteChecks
         // A live match can populate columns before its actor allocator
         // arrives. Preserve the entire prefix on that first native bind.
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
-        var live=new Battlefield.TurnTiles();
         var allocator=new Duel.GridAllocator();
-        live.Bind(game,board,turns.AsSpan(0,limit));
+        Battlefield.CornerRows.Get(game,board,boxes,0,0);
+        var row=Battlefield.CornerRows.Get(game,board,boxes,0,0)!;
+        row.Prepared=limit;
+        row.PrepareTiles(game,board,turns.AsSpan(0,limit),parallel:false);
+        row.PrepareTiles(game,board,turns.AsSpan(0,limit),parallel:true);
+        var live=row.Tiles!;
+        var lane=new Duel.RouteBatch.Lane();
+        var serial=row.Field=new Battlefield.SectorField();
+        void CheckSelection(bool reserved)
+        {
+            var owner=reserved ? null : game;
+            var source=reserved ? lane.Field : serial;
+            var output=reserved ? lane.Portals : row.Portals;
+            var points=turns.AsSpan(0,limit);
+            Require(source.Select(owner,row,board,output,l,t,r,b,points,reserved).IsEmpty,
+                "Reassigned field retained its corridor");
+            Require(source.Select(owner,row,board,output,l,t,r,b,points,reserved).SequenceEqual(expected),
+                "Match selection changed the ordered preview");
+        }
         using(game.OwnActorColumns(allocator))
+        using(new Battlefield.RouteStorage.Lease(game.Navigation))
         {
             int issued=allocator.Issued;
             live.Bind(game,board,turns.AsSpan(0,limit));
             live.Bind(game,board,turns.AsSpan(0,limit));
             Require(allocator.Issued==issued+2 && live.Ranges.ToArray().SequenceEqual(ranges.ToArray()) &&
                 live.Ids.SequenceEqual(ids),"Native bind rebuilt, grew or lost the initialized prefix");
+
+            // Bind the lane without tiles, then rebuild under the writer.
+            // A short selection mask must be rejected before dispatch.
+            live.Clear();
+            lane.Bind(game,row);
+            Require(lane.Field.SelectionWords.IsEmpty,"An untiled lane reserved a selection mask");
+            issued=allocator.Issued;
+            int masks=allocator.Masks;
+            live.Bind(game,board,turns.AsSpan(0,limit));
+            Require(allocator.Issued==issued+2 && allocator.Masks==masks+1,
+                "Tile writer missed its reusable bins or occupancy mask");
+            int active=allocator.Live;
+            allocator.ShortMask=true;
+            try
+            {
+                lane.Bind(game,row);
+                throw new Exception("Tiled lane accepted an undersized selection mask");
+            }
+            catch(InvalidOperationException error) when(error.Message=="Incomplete phase column.") { }
+            Require(!allocator.ShortMask && allocator.Live==active,"Failed tile selection leaked a mask");
+            lane.Bind(game,row);
+            issued=allocator.Issued;
+            masks=allocator.Masks;
+            CheckSelection(true);
+            Require(allocator.Issued==issued && lane.Field.Integrated &&
+                (lane.Field.SelectionWords[0]&2u)!=0,"Reserved selection grew or bypassed its field");
+            CheckSelection(false);
+            Require(allocator.Masks==masks+1,"Serial selection missed its private mask");
+
+            // Evict the slot. Its next integration must clear poisoned
+            // writer scratch, rebuild the directory and reuse both masks.
+            issued=allocator.Issued;
+            for(int i=1;i<=Battlefield.CornerRows.Tables;i++)
+                Battlefield.CornerRows.Get(game,board,boxes,i,i);
+            Require(game.Navigation.Tables[0]==row && row.Field==serial && !live.Ready && !row.SectorSeen,
+                "Eviction dropped field storage or retained a stale directory");
+            game.Navigation.TileScratch.Bins.Span.Fill(ushort.MaxValue);
+            game.Navigation.TileScratch.Mask.Span.Fill(uint.MaxValue);
+            row.Prepared=limit;
+            row.PrepareTiles(game,board,turns.AsSpan(0,limit),parallel:false);
+            CheckSelection(false);
+            lane.Bind(game,row);
+            lane.Field.Reset();
+            CheckSelection(true);
+            Require(allocator.Issued==issued && live.Ids.SequenceEqual(ids) &&
+                live.Ranges.ToArray().SequenceEqual(ranges.ToArray()),"Evicted tile slot grew or retained stale scratch");
         }
         Require(allocator.Live==0,"Tile columns survived the match lease");
+        try
+        {
+            _=lane.Field.SelectionWords.Length;
+            throw new Exception("Retired lane selection remained readable");
+        }
+        catch(ObjectDisposedException) { }
         try
         {
             _=live.Ranges.Length;
