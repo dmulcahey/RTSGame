@@ -11,7 +11,7 @@ namespace Crossing
     internal sealed class RidgeWeather : IDisposable
     {
         private const int Grid = 96;
-        private static readonly int Climate = Shader.PropertyToID("_RidgeClimate");
+        internal static readonly int Climate = Shader.PropertyToID("_RidgeClimate");
         private static readonly int Detail = Shader.PropertyToID("_RainDetail");
         private static readonly int Roof = Shader.PropertyToID("_RainRoof");
         private static readonly int Ceiling = Shader.PropertyToID("_RainCeiling");
@@ -22,7 +22,7 @@ namespace Crossing
         // The two public arcades face opposite ways but both are on the street
         // axes. Use the actual roof and pendant sockets on this survey. This
         // excludes the linked counters without drying the pavement outside.
-        private void Survey(Transform? current)
+        internal void BindCourts(Transform? current)
         {
             if (ReferenceEquals(courts,current)) return;
             courts = current;
@@ -50,7 +50,7 @@ namespace Crossing
         // column at the same position retains its seed and landing time.
         internal static int RainGrid(float fraction) => 2*Mathf.CeilToInt(Grid*.5f*Mathf.Sqrt(fraction));
 
-        internal void Present(DuelView? state,Camera lens,Transform? publicCourts,float rainBudget,int detail)
+        internal void Present(DuelView? state,Camera lens,float rainBudget,int detail)
         {
             int phase = state == null ? 0 : RidgeTactics.Phase(state.Config,state.Tick);
             float age = state == null || state.Config.WeatherTicks == 0 ? 0 :
@@ -61,9 +61,6 @@ namespace Crossing
             float film = phase == 2 ? Mathf.Exp(-age/38) : rain;
             Shader.SetGlobalVector(Climate,new Vector4(rain,film,phase == 2 ? 1 : 0,phase == 3 ? 1 : 0));
             Shader.SetGlobalFloat(Detail,detail);
-            // The covered paving uses these bounds in dry weather too.
-            // Sample the public roof as soon as the court changes.
-            Survey(publicCourts);
             if (rain <= 0 || detail == 0 || lens.transform.position.y >= 60) return;
             // One ordered draw before the mandatory shroud, excluded from
             // probes, minimaps, mirror cameras and the Rescue sequence.
@@ -82,7 +79,7 @@ namespace Crossing
         {
             Shader.SetGlobalVector(Climate,Vector4.zero);
             Shader.SetGlobalFloat(Detail,0);
-            Survey(null);
+            BindCourts(null);
             Object.Destroy(drops);
         }
     }

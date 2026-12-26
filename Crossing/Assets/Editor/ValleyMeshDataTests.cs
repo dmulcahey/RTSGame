@@ -584,6 +584,9 @@ namespace Crossing.Editor
             var original=floor.Bake("Public shore");
             var visible=floor.WithoutAprons(cuts).Bake("Private cut");
             var ground=floor.Bake("Picker",true);
+            const string clock="_ValleySeconds";
+            float savedSeconds=Shader.GetGlobalFloat(clock);
+            var savedClimate=Shader.GetGlobalVector(RidgeWeather.Climate);
             try
             {
                 probe.enabled=lens.enabled=false;
@@ -615,7 +618,27 @@ namespace Crossing.Editor
                 ValleyScene.SetShopShadows(lights,lens.transform.position);
                 float nearStrength=lamp.shadowStrength;
                 Check(nearStrength>0 && lamp.shadows==LightShadows.Soft,"Missing near lamp control.");
-                ValleyScene.ProbeTerrain Terrain() => new(filter,original,leaves,apron,lights,lens.transform.position);
+                var sun=lens.gameObject.AddComponent<Light>();
+                sun.enabled=false;
+                sun.type=LightType.Directional;
+                const float publicLight=2,liveLight=.75f,late=47.25f;
+                var warmKey=new Color(1,.875f,.75f);
+                var cool=new Color(.5f,.75f,1);
+                sun.color=cool;
+                sun.intensity=liveLight;
+                Shader.SetGlobalFloat(clock,late);
+                var climate=new Vector4(0,.75f,1,0);
+                Shader.SetGlobalVector(RidgeWeather.Climate,climate);
+                ValleyScene.ProbeTerrain Terrain() =>
+                    new(filter,original,leaves,apron,lights,lens.transform.position,sun,publicLight,warmKey);
+                void CheckSurveyLight() =>
+                    Check(sun.color.Equals(warmKey) && sun.intensity==publicLight && Shader.GetGlobalFloat(clock)==0 &&
+                        Shader.GetGlobalVector(RidgeWeather.Climate).Equals(Vector4.zero),
+                        "Retained survey inherited the first observer's weather, sun or landscape clock.");
+                void CheckViewerLight() =>
+                    Check(sun.color.Equals(cool) && sun.intensity==liveLight && Shader.GetGlobalFloat(clock)==late &&
+                        Shader.GetGlobalVector(RidgeWeather.Climate).Equals(climate),
+                        "Returning observer lost the live weather, sun or landscape clock.");
                 bool reserved=false;
                 try { _=new RidgePlanting(leaves,RidgePlanting.SurveyLayer); }
                 catch(ArgumentOutOfRangeException) { reserved=true; }
@@ -657,6 +680,7 @@ namespace Crossing.Editor
                     int publicRows=0,privateRows=0;
                     void Viewer(RenderParams settings,Mesh mesh,Matrix4x4[] poses,int start,int count)
                     {
+                        CheckViewerLight();
                         Check(settings.camera==null && settings.layer==owner.layer && filter.sharedMesh==visible,
                               "Viewer lost its cut or layer.");
                         for(int i=start;i<start+count;i++)
@@ -711,6 +735,7 @@ namespace Crossing.Editor
                     {
                         RidgeField.CaptureSurvey(Terrain(),plants,probe,origins,(camera,count)=>
                         {
+                            CheckSurveyLight();
                             Check(camera==probe && count==origins.Length && filter.sharedMesh==original &&
                                   leaves.GetVector("_FootingGrid").w==0 && apron.GetVector("_FootingGrid").w==0 &&
                                   collider.sharedMesh==ground && publicRows==4 && privateRows==0,
@@ -724,6 +749,7 @@ namespace Crossing.Editor
                         Check(privateRows==(failRestore ? 0 : warm+1),
                             "Throwing render lost its viewer or a failed restore dispatched partial rows.");
                     }
+                    CheckViewerLight();
                     Check(plants.Combining==(combined && !failRestore),"Probe restoration changed the viewer submission policy.");
                     Check(failed==(failRender || failRestore) && filter.sharedMesh==visible && collider.sharedMesh==ground &&
                           leaves.GetVector("_FootingGrid").Equals(stoneGrid) && apron.GetVector("_FootingGrid").Equals(apronGrid) &&
@@ -764,6 +790,7 @@ namespace Crossing.Editor
                     {
                         RidgeField.CaptureSurvey(Terrain(),direct,probe,origins,(camera,count)=>
                         {
+                            CheckSurveyLight();
                             Check(rows.Count==3 && (!distant || rows.SequenceEqual(reference)),
                                   "Probe selection inherited the viewer's eye or zoom.");
                             Check(lamp.shadows==LightShadows.Soft && lamp.shadowStrength==nearStrength,
@@ -773,12 +800,15 @@ namespace Crossing.Editor
                         });
                     }
                     catch(InvalidOperationException ex) when(ReferenceEquals(ex,failure)) { }
+                    CheckViewerLight();
                     Check((lamp.shadows,lamp.shadowStrength)==previous,"Lost the viewer's lamp fade.");
                 }
                 Debug.Log("Tidal late probe passed publicRows=4 viewerRows=3/2 prewarmed=True rejected=True failureRestored=True combined=True pressure=True dispatched=True partialRows=0 observers=2");
             }
             finally
             {
+                Shader.SetGlobalFloat(clock,savedSeconds);
+                Shader.SetGlobalVector(RidgeWeather.Climate,savedClimate);
                 direct.Clear();
                 supported.Clear();
                 Object.DestroyImmediate(owner);Object.DestroyImmediate(probe.gameObject);

@@ -310,8 +310,11 @@ namespace Crossing
         internal static void CaptureSurvey(ValleyScene.ProbeTerrain terrain,
             RidgePlanting.Submissions plants,Camera camera,ReadOnlySpan<Vector3> origins,Action<Camera,int> render)
         {
+            // This may follow a wet frame or a night on another map.
+            var climate=Shader.GetGlobalVector(RidgeWeather.Climate);
             try
             {
+                Shader.SetGlobalVector(RidgeWeather.Climate,Vector4.zero);
                 terrain.ShowSurvey(true);
                 camera.cullingMask=SurveyMask;
                 plants.SubmitSurvey(camera.cullingMask,origins);
@@ -321,7 +324,11 @@ namespace Crossing
             {
                 // Restore the identical active mesh. No new cut, observer
                 // transition or cache invalidation, including on failed capture.
-                try { terrain.ShowSurvey(false); }
+                try
+                {
+                    Shader.SetGlobalVector(RidgeWeather.Climate,climate);
+                    terrain.ShowSurvey(false);
+                }
                 finally { plants.RestoreAndSubmitViewer(); }
             }
         }
@@ -1017,6 +1024,9 @@ namespace Crossing
             valley.FrameShops(plants,UnitTime,workload.Foliage);
             foreach(var actor in leads)
                 if(actor.Root.gameObject.activeSelf) actor.Model.SetLens(Lens);
+            // Dry paving uses the current public roof bounds even on the
+            // first frame. Bind them before the first workyard cube.
+            weather.BindCourts(valley.PublicCourts);
             // Capture before enabling any destructible site or combat light.
             PresentReflections(capture);
             // A capture owns viewer dispatch in its finally, even on failure.
@@ -1028,7 +1038,7 @@ namespace Crossing
             campuses.Present(match);
             fleet.Present(match,motion);
             scenery.Present(UnitTime);
-            weather.Present(match,Lens,valley.PublicCourts,workload.Rain,EffectsDetail);
+            weather.Present(match,Lens,workload.Rain,EffectsDetail);
             rig.Reflect();
             roles.Begin(match,motion.Groups);
             if (match != null)

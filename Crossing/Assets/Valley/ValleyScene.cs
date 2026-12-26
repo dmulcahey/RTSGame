@@ -384,10 +384,20 @@ namespace Crossing
             private readonly Vector4 stoneGrid,apronGrid;
             private readonly List<(Light lamp,Vector3 centre)> lights;
             private readonly Vector3 viewer;
+            private readonly Light sun;
+            private readonly float daylight,viewerLight,seconds;
+            private readonly Color warmKey,viewerColor;
 
             internal ProbeTerrain(MeshFilter? filter,Mesh? original,Material stone,Material apron,
-                                  List<(Light lamp,Vector3 centre)> lights,Vector3 viewer)
+                                  List<(Light lamp,Vector3 centre)> lights,Vector3 viewer,
+                                  Light sun,float daylight,Color warmKey)
             {
+                this.sun=sun;
+                this.daylight=daylight;
+                this.warmKey=warmKey;
+                viewerLight=sun.intensity;
+                viewerColor=sun.color;
+                seconds=Shader.GetGlobalFloat(Clock);
                 this.lights=lights;
                 this.viewer=viewer;
                 this.filter=filter;
@@ -401,6 +411,12 @@ namespace Crossing
 
             internal void ShowSurvey(bool show)
             {
+                // The retained survey has one lighting state. Entering a
+                // replay late must not bake that frame's sun, wind or water
+                // into every later view. Restore before viewer submission.
+                sun.intensity=show ? daylight : viewerLight;
+                sun.color=show ? warmKey : viewerColor;
+                Shader.SetGlobalFloat(Clock,show ? 0 : seconds);
                 if(filter!=null && visible!=original) filter.sharedMesh=show ? original : visible;
                 if(stoneGrid.w>0) stone.SetVector("_FootingGrid",show ? Vector4.zero : stoneGrid);
                 if(apronGrid.w>0) apron.SetVector("_FootingGrid",show ? Vector4.zero : apronGrid);
@@ -409,7 +425,7 @@ namespace Crossing
         }
 
         internal ProbeTerrain ProbeGround(Vector3 viewer) => new(dockBank?.filter,dockBank?.original,
-            fieldStone,fieldApron,shopLights,basin.InverseTransformPoint(viewer));
+            fieldStone,fieldApron,shopLights,basin.InverseTransformPoint(viewer),sun,daylight,warmKey);
 
         internal static void ObserveAprons(DuelView? v,List<ValleyMesh.Apron> cuts)
         {

@@ -95,6 +95,34 @@ def verify(source):
             raise ValueError(f'{name} changed URP keywords {sorted(words ^ expected)}')
 
 
+class PublicReflectionInputs(unittest.TestCase):
+    # Parcel paving reads the current public roof bounds even in dry weather.
+    # The Editor's CaptureSurvey controls start inside the capture. This cheap
+    # check covers the caller until that boundary moves or the shader drops
+    # the dependency. The player still proves the values bound at each face.
+    @staticmethod
+    def check_order(source):
+        code = re.sub(r'/\*.*?\*/|//[^\n]*', '', source, flags=re.S)
+        body, = re.findall(r'^        public void Present\(DuelView\? match\b(.*?)^        }', code, re.M | re.S)
+        calls = re.findall(r'\b(?:valley\.BindSurvey|weather\.BindCourts|PresentReflections|weather\.Present)\([^;]*?\);',
+                           re.sub(r'\s+', '', body))
+        if calls != ['valley.BindSurvey(match);', 'weather.BindCourts(valley.PublicCourts);',
+                     'PresentReflections(capture);', 'weather.Present(match,Lens,workload.Rain,EffectsDetail);']:
+            raise ValueError(f'Review reflection survey bindings and order {calls}')
+
+    def test_current_courts_before_capture(self):
+        source = (PROJECT / 'Assets/Client/RidgeField.cs').read_text()
+        self.check_order(source)
+        bind = 'weather.BindCourts(valley.PublicCourts);'
+        capture = 'PresentReflections(capture);'
+        missing = source.replace(bind, '')
+        for bad in (missing, missing.replace(capture, capture + bind),
+                    source.replace(bind, f'/*{bind}*/ weather.BindCourts(null);'),
+                    source.replace(bind, bind + bind)):
+            with self.assertRaisesRegex(ValueError, 'reflection survey'):
+                self.check_order(bad)
+
+
 class ValleyVariants(unittest.TestCase):
     def test_source(self):
         packages = json.loads((PROJECT / 'Packages/manifest.json').read_text())
