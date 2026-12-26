@@ -121,14 +121,46 @@ namespace Crossing
                         old.AtScale().WithScale(physical).WithRelief().SameSurvey(changed) &&
                         changed.WithScale(scaled.Scale).AtScale(false).SameSurvey(current),
                         "Scale change lost the survey or retained stale geometry");
+                    if(!old.Coastal) continue;
+                    var capes=current.WithCapes();
+                    Require(!current.Capes && current.Code==(compact?"181574C6":"DDCAF301") &&
+                        capes.Capes && capes.Relief && capes.Bights && capes.Flanks && capes.Coastal &&
+                        capes.BoardVersion==RidgeMap.CapeVersion && !capes.SameSurvey(current) &&
+                        capes.WithRelief()==capes && capes.WithBights()==capes && capes.WithCapes()==capes &&
+                        capes.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(capes) &&
+                        changed.WithCapes().SameSurvey(capes.AtScale().WithScale(physical)) &&
+                        RidgeMap.TryBlueprint(capes.Blueprint(),out var fresh) && fresh.SameSurvey(capes) &&
+                        !RidgeMap.TryBlueprint(current.BoardVersion+capes.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(capes.BoardVersion+current.Blueprint().Substring(2),out _),
+                        "Headland survey lost, aliased or accepted with the wrong generation");
+                    Require(capes.TryShore(false,out var inner) && inner.SameSurvey(inland.WithRelief()) &&
+                        inner.TryShore(true,out var restored) && restored.SameSurvey(capes) &&
+                        RidgeMap.TryBlueprint(inner.Blueprint(),out var loaded) && loaded.WithCoast().SameSurvey(current),
+                        "Coastal editor history lost or persisted in the inland survey");
                 }
             }
-            // Last coastal shape and first unassigned extension in this family.
-            var last=RidgeMap.Generate(RidgeMap.ShelfVariants-1).WithFrontier(true,true).WithCoast().WithRelief();
+            // Preserve the final v14 survey, cover both ends of v15 and reject the next extension.
+            var prior=RidgeMap.Generate(RidgeMap.ShelfVariants-1).WithFrontier(true,true).WithCoast().WithRelief();
+            var first=RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithCapes();
+            int extension=RidgeMap.Fields-1;
+            Require(prior[extension]+1==first[extension] && first.BoardVersion==RidgeMap.CapeVersion,
+                $"Expected adjacent survey extensions, got {prior[extension]} and {first[extension]}");
+            Require(RidgeMap.TryBlueprint(prior.Blueprint(),out var previous) && previous.SameSurvey(prior),
+                $"Final v14 survey {prior.Code} failed to reopen");
+            Require(first.Playable() && RidgeMap.TryBlueprint(first.Blueprint(),out var next) && next.SameSurvey(first),
+                $"First headland profile {first.Code} failed to reopen");
+            // Generate certifies the original shelf. A new coast on the same
+            // shelf still needs a playable survey before it can be loaded.
+            var blocked=RidgeMap.Generate(0).WithFrontier(false,false).WithCoast().WithCapes();
+            Require(blocked[extension]==first[extension] && !blocked.Playable() &&
+                !RidgeMap.TryBlueprint(blocked.Blueprint(),out _),
+                $"Invalid geometry accepted on assigned extension {blocked[extension]} ({blocked.Code})");
+            var last=prior.WithCapes();
             var line=last.Blueprint();
-            Require(RidgeMap.TryBlueprint(line,out var final) && last.SameSurvey(final) &&
-                !RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+(last[RidgeMap.Fields-1]+1),out _),
-                "Final relief profile or first unassigned extension");
+            Require(RidgeMap.TryBlueprint(line,out var final) && last.SameSurvey(final),
+                $"Final headland profile {last.Code} failed to reopen");
+            Require(!RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+(last[extension]+1),out _),
+                $"Unassigned extension {last[extension]+1} was accepted");
         }
 
         public static void BoardLibraryChecks()

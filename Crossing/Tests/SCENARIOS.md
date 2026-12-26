@@ -146,12 +146,13 @@ For an exact paused boundary in `replay` or `fork`, supply `--at T` and either `
 
 ## Compare surveys and combat rules
 
-Change one input at a time. Use a complete private recording of a scaled, paired Original match from tick zero with its seed, player orders and no staged edits. Keep the original immutable. Run from `Crossing` in the disposable copy.
+Change one input at a time. Use a complete private recording of a scaled, paired Original match from tick zero with its seed, player orders and no staged edits. Keep the original immutable. Run from `Crossing` in the disposable copy. For a multi-step survey review, keep the earlier branch points and supply the final script at its original tick and applied count.
 
 * To compare terrain, use `record MATCH --output FILE --relief 1 --case SCRIPT --at T --applied N` with `Tools/scenario.sh`. Supply the original v13 coastal game with free placement and public replay enabled. The CLI tick and applied count mark the end of the recorded prefix. Start the script at `tick: 0` and `applied: 0` so it retains the whole opening. Use observations and waits to follow the prefix before issuing any new orders. For an intervention at the opening, use `--at 0 --applied 0`. Reproduce the original orders exactly. The second run uses the corresponding playable v14 survey.
+* To compare the v14 coast with the v15 headlands, use `Tools/scenario.sh record MATCH --output FILE --capes 1 --case SCRIPT --at T --applied N`. Start with a paired v14 coastal game under Original combat rules. Use the same placement, replay, prefix and script requirements as above. The control must reproduce the v14 archive byte for byte. This private comparison leaves ordinary rolls, inland maps and `--relief 1` unchanged.
 * To compare combat, use `Tools/scenario.sh record MATCH --output FILE --district 1`. This keeps the survey and replays the player orders under District rules. It does not convert a save. Use a different output file for each comparison.
 
-Both paths first reproduce the Original archive byte for byte and check the new command stream, timing, recipients and acceptance. Any change in an order or its acceptance fails the pair. Matching refusals are preserved. Compare actual outcomes separately in both authorized views. Use `COMBAT_ARCHIVE`, `COMBAT_WIRE` and `IMPACT_PILOT` for rule identity, receipts and the distinction between zero hull damage and actual loss. `FLIGHT_SWEEP` checks contact geometry only.
+Each comparison first reproduces the Original archive byte for byte and checks the new command stream, timing, recipients and acceptance. Any change in an order or its acceptance fails the pair. Matching refusals are preserved. Compare actual outcomes separately in both authorized views. Use `COMBAT_ARCHIVE`, `COMBAT_WIRE` and `IMPACT_PILOT` for rule identity, receipts and the distinction between zero hull damage and actual loss. `FLIGHT_SWEEP` checks contact geometry only.
 
 ## Test field scale
 

@@ -448,6 +448,63 @@ namespace Crossing.Editor
 
         // F4/Tab runs during Update. The next repaint reconstructs the
         // guarded Admin / Device callbacks before Enter can run.
+        private static void ProductionOffers()
+        {
+            // Staged counterexamples. Offscreen workers are still selected.
+            // They can be issued commands while idle, loading or obstructed.
+            var counts=new DuelDesk.CrewTasks();
+            var worker=new Contact { Kind=Hull.Worker,Health=30,State=Work.Idle };
+            counts.Include(worker);
+            counts.Include(worker);
+            Require(counts.Summary(2)=="2 idle" && counts.Summary(3)=="","selection idle vs mixed");
+            counts.Include(new Contact { Kind=Hull.Worker,Health=30,State=Work.Blocked });
+            Require(counts.Summary(3)=="1 blocked","obstruction takes precedence");
+            counts=default;
+            counts.Include(new Contact { Kind=Hull.Worker,Health=30,State=Work.Gather });
+            counts.Include(new Contact { Kind=Hull.Worker,Health=30,State=Work.Gather });
+            Require(counts.Summary(2)=="Gathering","empty cargo does not imply idle");
+
+            var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
+            hud.Begin(default);
+            foreach(var (width,height) in new[]{(960,540),(1440,900),(1920,1080),(3840,2160)})
+            foreach(int type in new[]{100,150})
+            {
+                hud.TextSize=type;
+                hud.BeginLayout(width,height,default);
+                foreach(int count in new[]{3,4})
+                {
+                    var cell=DuelDesk.OfferArea(320,400,count,count-1);
+                    void Check(string amount,int used,int limit)
+                    {
+                        var row=new DuelDesk.OrderFace(hud,cell,amount,used,limit);
+                        var button=hud.Actual(cell);
+                        var sign=hud.Actual(row.Emblem);
+                        var name=hud.Actual(row.Title);
+                        var fee=hud.Actual(row.Terms);
+                        bool Fits(Rect box)=>box.x>=button.x && box.xMax<=button.xMax &&
+                            box.y>=button.y && box.yMax<=button.yMax && box.width>0 && box.height>0;
+                        Require(Fits(sign) && Fits(name) && Fits(fee) && !sign.Overlaps(name) &&
+                            !sign.Overlaps(fee) && !name.Overlaps(fee),$"order face {width}/{type}");
+                        Require(hud.LabelWidth(amount,12,false)<=row.Terms.width,
+                            $"price width {amount} {width}/{type}");
+                        if(limit==0)
+                        {
+                            Require(row.Limit==default && row.Amount=="","no fictitious slot count");
+                            return;
+                        }
+                        var occupied=hud.Actual(row.Limit);
+                        Require(row.Amount.EndsWith($"{used}/{limit}",StringComparison.Ordinal) &&
+                            Fits(occupied) && !occupied.Overlaps(fee) && !occupied.Overlaps(name) &&
+                            hud.LabelWidth(row.Amount,12,false)<=row.Limit.width,$"site count {width}/{type}");
+                    }
+                    Check("260 alloy",0,64);
+                    Check("140 alloy",1,64);
+                    Check("500 alloy",RidgeCapacity.Sites,RidgeCapacity.Sites);
+                    Check("Needs Siege",0,0);
+                }
+            }
+        }
+
         private static void RepaintedSettings()
         {
             var hud=new FieldHud { LayoutOnly=true };
@@ -506,6 +563,7 @@ namespace Crossing.Editor
             RepaintedOrders();
             RepaintedChoices();
             RepaintedSettings();
+            ProductionOffers();
             var input=new RidgeInputAcquisition();
             var edge=new RidgeInputAcquisition.Edge(1,4,default,0,1,Button.None,Button.Right,Chord.None,0);
             Require(edge.DelayMs(6.5)==2500 && edge.DelayMs(3)==-1 && edge.DelayMs(double.NaN)==-1 &&

@@ -516,6 +516,11 @@ namespace Crossing
                 if (unit.WorldScale && (RidgeDesigns.Added(unit.Kind) || !RidgeStats.Mobile(unit.Kind)))
                     facing = unit.Heading * .1f;
                 else if (RidgeDesigns.Added(unit.Kind)) facing = RidgeSpecialistView.Heading(view,unit);
+                // A seek has no previous sample. CommitTravel publishes the
+                // last actual step, even when the march bends away from its goal.
+                else if (view.Tick>0 && Walker(unit) && view.Reports(unit) && unit.State==Work.Move &&
+                    (unit.FaceX!=0 || unit.FaceY!=0))
+                    facing = Mathf.Atan2(unit.FaceX,-unit.FaceY) * Mathf.Rad2Deg;
                 if (RidgeFleetView.Afloat(unit.Kind))
                 {
                     point = RidgeFleetView.Centre(view.Layout,unit);

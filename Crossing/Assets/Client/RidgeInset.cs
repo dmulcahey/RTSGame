@@ -12,6 +12,7 @@ namespace Crossing
         // the texture. Contacts, deposits and passage reports are drawn from
         // the current seat packet. Never paint a private choice into the cache.
         private readonly InsetMarks insetMarks=new();
+        private readonly MarkerLayout insetNotes=new();
         private Texture2D? insetLand;
         private int insetCode;
         private ulong insetCleared;
@@ -19,6 +20,7 @@ namespace Crossing
         private SurveyBounds insetBounds;
         private RidgeMap? insetSurvey;
         private readonly Vector2[] insetCorners = new Vector2[4];
+        private static readonly Color SurveyLens=new Color32(177,228,255,255);
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
         private static readonly Color SurveyRoad = new Color(.46f,.525f,.49f);
@@ -84,14 +86,72 @@ namespace Crossing
             if(Event.current.type!=EventType.Repaint) return;
             var scene=ridge!;
             InsetFootprint(map,box,scene.Lens,scene.CameraPath.SurveyCentre.y,insetCorners);
-            // At close inspection the four permanent aim marks suffice.
+            // Landmarks must remain legible under the view outline. The
+            // light blue trapezoid is the lens, white squares are selection.
             if((insetCorners[2]-insetCorners[0]).sqrMagnitude<18*18) return;
-            var tint=White;
             for(int i=0;i<4;i++)
             {
                 var a=insetCorners[i];
                 var b=insetCorners[(i+1)%4];
-                if(ClipInset(box,ref a,ref b)) Line(a,b,tint,1.5f);
+                if(ClipInset(box,ref a,ref b)) Line(a,b,SurveyLens,1.5f);
+            }
+        }
+
+        // One interval on both axes, in metres. Choose the first 1/2/5
+        // interval with room for a short scale label. This is a ruler on
+        // the public board extent, never an inference about hidden land.
+        internal static int SurveyInterval(RidgeMap map,Rect box)
+        {
+            float metres=2*map.Margin*.001f*36/Mathf.Max(1,box.width);
+            int decade=1;
+            while(10*decade<metres) decade*=10;
+            return metres<=decade ? decade : metres<=2*decade ? 2*decade :
+                metres<=5*decade ? 5*decade : 10*decade;
+        }
+
+        private float SurveyGrid(RidgeMap map,Rect box,int metres)
+        {
+            float span=metres*1000f*box.width/(2*map.Margin);
+            var grid=new Color(.42f,.65f,.75f,hudSettings.HighContrast ? .20f : .085f);
+            var tick=new Color(.53f,.73f,.81f,.60f);
+            for(float x=box.x+span;x<box.xMax-2;x+=span)
+            {
+                ui.Fill(new Rect(x,box.y,1,box.height),grid);
+                ui.Fill(new Rect(x,box.y,1,4),tick);
+                ui.Fill(new Rect(x,box.yMax-4,1,4),tick);
+            }
+            for(float y=box.y+span;y<box.yMax-2;y+=span)
+            {
+                ui.Fill(new Rect(box.x,y,box.width,1),grid);
+                ui.Fill(new Rect(box.x,y,4,1),tick);
+                ui.Fill(new Rect(box.xMax-4,y,4,1),tick);
+            }
+            return span;
+        }
+
+        // Camera motion is independent of scouting. The chevron follows
+        // the actual projected forward vector, including a reversed orbit.
+        internal static Vector2 SurveyHeading(Vector3 forward)=>new Vector2(forward.x,-forward.z).normalized;
+
+        private void InsetAim(Rect box,Vector2 focus)
+        {
+            var ahead=SurveyHeading(ridge!.Lens.transform.forward);
+            if(ahead!=Vector2.zero)
+            {
+                var side=new Vector2(-ahead.y,ahead.x);
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    var a=focus+ahead*10+side*(sign*4);
+                    var b=focus+ahead*15;
+                    if(ClipInset(box,ref a,ref b)) Line(a,b,SurveyLens,2);
+                }
+            }
+            for(int sx=-1;sx<=1;sx+=2)
+            for(int sy=-1;sy<=1;sy+=2)
+            {
+                Vector2 corner=focus+new Vector2(sx*7,sy*7);
+                ui.Fill(new Rect(corner.x-(sx>0 ? 3 : 0),corner.y,4,1),SurveyLens);
+                ui.Fill(new Rect(corner.x,corner.y-(sy>0 ? 3 : 0),1,4),SurveyLens);
             }
         }
 
@@ -351,9 +411,14 @@ namespace Crossing
                 return true;
             }
 
+            // Reuse the opaque contact mask for captions without another
+            // actor scan. Never mutate coverage during a clearance query.
+            internal bool ClearForLabel(Rect ink) => ready && opaque && Contains(pixels,ink) &&
+                Scan(ink,mark:false);
+
             // Integer pixel extents from FieldHud.Actual. Keep edge marks
             // outside the scratch rectangle and use no fixed display limit.
-            private bool Visible(Rect ink)
+            private bool Scan(Rect ink,bool mark)
             {
                 if(ink.x<pixels.x || ink.xMax>pixels.xMax || ink.y<pixels.y || ink.yMax>pixels.yMax) return true;
                 int start=(int)(ink.x-pixels.x), end=start+(int)ink.width;
@@ -367,12 +432,17 @@ namespace Crossing
                     for(int y=row;y<bottom;y++)
                     {
                         ref ulong word=ref covered[y*stride+(x>>6)];
+                        if(!mark)
+                        {
+                            if((word&mask)!=0) return false;
+                            continue;
+                        }
                         visible|=(word&mask)!=mask;
                         word|=mask;
                     }
                     x+=width;
                 }
-                return visible;
+                return !mark || visible;
             }
 
             // Compare actual pixel bounds. Never elide an arm where
@@ -421,7 +491,7 @@ namespace Crossing
                         if(!own) size+=3;
                         bool selected=selection.Contains(actor.Id);
                         var ink=hud.Actual(Center(at,size+1));
-                        bool paint=!solid || Visible(ink);
+                        bool paint=!solid || Scan(ink,mark:true);
                         if(!paint)
                             paint=view.Hostile(actor.Seat) ?
                                 !Contains(ink,hud.Actual(InsetArm(at,size,false))) ||
@@ -471,7 +541,11 @@ namespace Crossing
             // The diamond repeats the rare-material silhouette on the stock
             // bar. Keep a hollow centre on last reports.
             ui.Fill(Center(at,size+2),Ink);
-            if(!rare) ui.Edge(Center(at,size),tint,observed && size>5 ? 2 : 1);
+            if(!rare)
+            {
+                ui.Edge(Center(at,size),tint,1);
+                if(observed) ui.Fill(Center(at,2),tint);
+            }
             else
             {
                 var half=Vector2.one*(size*.35f);
@@ -503,6 +577,7 @@ namespace Crossing
                 if(!record.Known || record.Live) continue;
                 var dot=InsetPoint(v.Layout,box,record.X,record.Y);
                 OldFootprint(dot,large?6:4);
+                insetNotes.Add(Center(dot,large?14:10));
                 var world=scene.Ground(record.X,record.Y);
                 bool inFrame=ui.Project(scene.Lens,world,out var anchor) && ridgePins.Fits(Center(anchor,22));
                 if(inFrame)
@@ -559,6 +634,99 @@ namespace Crossing
 
         private partial void DrawIncidentMarks(DuelView v,Rect box);
 
+        // These are passive notes on a map, never a selection surface.
+        // Make room for the camera, known deposits, passages and structures
+        // before annotating a few high-value contacts. A dense area keeps
+        // its original dots and precise camera target.
+        private bool InsetClear(Rect note)
+        {
+            var padded=Rect.MinMaxRect(note.x-3,note.y-3,note.xMax+3,note.yMax+3);
+            if(!insetNotes.Fits(note) || !insetMarks.ClearForLabel(ui.Actual(padded))) return false;
+            for(int i=0;i<4;i++)
+            {
+                var a=insetCorners[i];
+                var b=insetCorners[(i+1)%4];
+                if(ClipInset(padded,ref a,ref b)) return false;
+            }
+            return true;
+        }
+
+        internal static Rect InsetTag(Vector2 at,float width,int side)
+        {
+            const float gap=23,height=21;
+            return side switch
+            {
+                0=>new Rect(at.x+gap,at.y-height*.5f,width,height),
+                1=>new Rect(at.x-gap-width,at.y-height*.5f,width,height),
+                2=>new Rect(at.x-width*.5f,at.y-gap-height,width,height),
+                3=>new Rect(at.x-width*.5f,at.y+gap,width,height),
+                _=>new Rect((side&1)==0 ? at.x+16 : at.x-16-width,
+                    side<6 ? at.y-16-height : at.y+16,width,height)
+            };
+        }
+
+        private void InsetLabel(DuelView v,int index)
+        {
+            if(index<0) return;
+            var mark=insetMarks.Marks[index];
+            var actor=v.Units[mark.Row];
+            string name=RidgeTitle(actor.Kind,v.FactionOf(actor.Seat));
+            float width=ui.LabelWidth(name,15,true)+25;
+            for(int side=0;side<8;side++)
+            {
+                Rect tag=InsetTag(mark.Point,width,side);
+                if(!InsetClear(tag)) continue;
+                var tint=v.Hostile(actor.Seat) ? Coral : ReportTint(v,actor.Seat);
+                var edge=Vector2.Min(tag.max,Vector2.Max(tag.min,mark.Point));
+                Vector2 direction=(edge-mark.Point).normalized;
+                var from=mark.Point+direction*(mark.Size*.5f+4);
+                var stem=Rect.MinMaxRect(Mathf.Min(from.x,edge.x)-1,Mathf.Min(from.y,edge.y)-1,
+                    Mathf.Max(from.x,edge.x)+1,Mathf.Max(from.y,edge.y)+1);
+                if(!insetMarks.ClearForLabel(ui.Actual(stem))) continue;
+                insetNotes.Add(tag);
+                insetNotes.Add(stem);
+                Line(from,edge,tint,1);
+                ui.Fill(tag,Ink);
+                SignAt(Insignia(actor.Kind),new Vector2(tag.x+10,tag.center.y),19,tint);
+                ui.Fit(new Rect(tag.x+20,tag.y,width-22,tag.height),name,15,tint,true);
+                return;
+            }
+        }
+
+        internal static string InsetState(bool fog,bool covered,int state) => !fog ? "Full map" :
+            !covered ? "No sight report" : state switch
+            {
+                0=>"Unscouted", 1=>"Last seen", 2=>"In sight", _=>"Dark = unseen"
+            };
+
+        private void InsetKey(Rect box,int metres,float span,string state)
+        {
+            // A ruler is exactly one cell wide. On very narrow surveys
+            // leave it out instead of misrepresenting distance.
+            float width=ui.LabelWidth(state,15,false)+10;
+            var key=new Rect(box.xMax-width-6,box.y+6,width,21);
+            if(InsetClear(key))
+            {
+                ui.Fill(key,Ink);
+                ui.Fit(key,state,15,Steel,align:TextAnchor.MiddleCenter);
+                insetNotes.Add(key);
+            }
+            for(int corner=0;corner<4;corner++)
+            {
+                var ruler=new Rect((corner&1)==0 ? box.x+6 : box.xMax-6-span,
+                    corner==0 || corner==3 ? box.y+6 : box.yMax-28,span,22);
+                if(!InsetClear(ruler)) continue;
+                ui.Fill(ruler,Ink);
+                ui.Fill(new Rect(ruler.x,ruler.yMax-1,span,1),Steel);
+                ui.Fill(new Rect(ruler.x,ruler.yMax-6,1,6),Steel);
+                ui.Fill(new Rect(ruler.xMax-1,ruler.yMax-6,1,6),Steel);
+                ui.Fit(new Rect(ruler.x,ruler.y,span,18),metres+" m",14,Snow,
+                    align:TextAnchor.MiddleCenter);
+                insetNotes.Add(ruler);
+                break;
+            }
+        }
+
         private string? DrawInset(DuelView v)
         {
             if(!v.Player(v.Seat)) { insetMarks.Clear(); return null; }
@@ -602,10 +770,18 @@ namespace Crossing
             GUI.color=new Color(prior.r,prior.g,prior.b,prior.a*backing.a);
             GUI.DrawTexture(pixels,insetLand!);
             GUI.color=prior;
-            if(!ridge!.Survey.DrawOverlay(v,pixels) && !v.PublicAudience && v.Config.Fog)
-                ui.Fill(box,RidgeShroud.Unknown);
+            bool fog=!v.PublicAudience && v.Config.Fog;
+            bool covered=ridge!.Survey.DrawOverlay(v,pixels);
+            if(!covered && fog) ui.Fill(box,RidgeShroud.Unknown);
+            int metres=SurveyInterval(map,box);
+            float pitch=SurveyGrid(map,box,metres);
             InsetView(map,box);
             ui.EdgePixels(pixels,Hair,1);
+            insetNotes.Begin(box,Scale);
+            var focus=InsetWorld(map,box,ridge.CameraPath.SurveyCentre);
+            focus.x=Mathf.Clamp(focus.x,box.x+1,box.xMax-1);
+            focus.y=Mathf.Clamp(focus.y,box.y+1,box.yMax-1);
+            insetNotes.Add(Center(focus,30));
             LastReports(v,box,large);
             // A muted deck is the seat's last report, never a query into a
             // hidden current layout. Retain an actual gap for a closed route.
@@ -621,6 +797,8 @@ namespace Crossing
                     var from=InsetPoint(map,box,OriginX-Bank,west);
                     var to=InsetPoint(map,box,OriginX+Bank,east);
                     float thickness=Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
+                    insetNotes.Add(Rect.MinMaxRect(from.x,Mathf.Min(from.y,to.y)-thickness,
+                        to.x,Mathf.Max(from.y,to.y)+thickness));
                     var ink=span.Warning>0 ? Amber : span.Seen ? White : Quiet;
                     if(span.Open) Line(from,to,ink,thickness);
                     else
@@ -635,6 +813,7 @@ namespace Crossing
                 Color tint = span.Warning>0 ? Amber : span.Seen ? White : Quiet;
                 float h = Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
                 float stub = (b.x-a.x)*.23f;
+                insetNotes.Add(new Rect(a.x,a.y-h*.5f,b.x-a.x,h));
                 if (span.Open)
                     ui.Fill(new Rect(a.x,a.y-h*.5f,b.x-a.x,h),tint);
                 else if (map.Wilds ? span.Built || span.Builder>0 : (RidgeMap.OriginalPassages & (1<<i))!=0 || span.LastSeen>=0)
@@ -653,6 +832,8 @@ namespace Crossing
                     var inner = map.Campus(side,1);
                     Vector2 a = InsetPoint(map,box,outer.X,outer.Y);
                     Vector2 b = InsetPoint(map,box,inner.X,inner.Y);
+                    insetNotes.Add(Center(a,14));
+                    insetNotes.Add(Center(b,14));
                     Line(a,b,SurveyRoad,2);
                     ui.Edge(Center(a,large ? 12 : 8),Quiet);
                     ui.Edge(Center(b,large ? 12 : 8),Quiet);
@@ -665,6 +846,7 @@ namespace Crossing
                 {
                     var work=report.Point(map,v.BankOf(side));
                     var pos=InsetPoint(map,box,work.X,work.Y);
+                    insetNotes.Add(Center(pos,10));
                     InsetTeam(pos,!v.Hostile(side),large?9:6,ReportTint(v,side));
                     if(report.Health==0) ui.Fill(Center(pos,4),Ink);
                 }
@@ -674,6 +856,7 @@ namespace Crossing
                 if (!RidgeSelection.KnownNode(v,i) || v.Remaining[i]==0) continue;
                 var site = map.Site(i);
                 var at = InsetPoint(map,box,site.X,site.Y);
+                insetNotes.Add(Center(at,10));
                 Color tint = IsRare(site.Type) ? Amber : White;
                 if (map.WetNode(i)) tint=new Color(.53f,.9f,1);
                 if(!v.Observed(i)) tint=Color.Lerp(Quiet,tint,.3f);
@@ -682,6 +865,8 @@ namespace Crossing
             // Bearings follow presentation motion, even while every map
             // position stays fixed. Paint in the original local-then-other order.
             insetMarks.Prepare(v,ui,box,Scale,large,GUI.enabled && GUI.matrix.Equals(Matrix4x4.identity));
+            int pick=-1,atLens=-1,rival=-1,baseSite=-1,port=-1;
+            float closest=16*16;
             for(int i=insetMarks.Marks.Count-1;i>=0;i--)
             {
                 var (rowIndex,at,size,chosen,paint)=insetMarks.Marks[i];
@@ -692,22 +877,35 @@ namespace Crossing
                 if(!paint) continue;
                 ui.Fill(Center(at,size+1),Ink);
                 InsetTeam(at,friendly,size,ReportTint(v,actor.Seat));
+                if(chosen && actor.Seat==v.Seat) pick=i;
+                if(!friendly) rival=i;
+                if(actor.Seat==v.Seat && actor.Kind==Hull.Base) baseSite=i;
+                if(actor.Seat==v.Seat && actor.Kind==Hull.Dock) port=i;
+                float distance=(at-focus).sqrMagnitude;
+                if(distance<closest) { closest=distance; atLens=i; }
+            }
+            bool hover=ui.Over(box);
+            int state=-1;
+            if(hover && covered && fog)
+            {
+                var aim=InsetTarget(map,box,Pointer/Scale);
+                state=ridge.Survey.State(v,aim.x,aim.y);
+            }
+            string visibility=InsetState(fog,covered,state);
+            if(Event.current.type==EventType.Repaint)
+            {
+                InsetKey(box,metres,pitch,visibility);
+                InsetLabel(v,atLens);
+                if(pick!=atLens) InsetLabel(v,pick);
+                if(rival!=atLens) InsetLabel(v,rival);
+                if(port!=atLens && port!=pick) InsetLabel(v,port);
+                if(baseSite!=atLens && baseSite!=pick) InsetLabel(v,baseSite);
             }
             DrawIncidentMarks(v,box);
-            // White corner marks locate the camera's aim even on steep grades.
-            var centre = ridge!.CameraPath.SurveyCentre;
-            var focus = InsetWorld(map,box,centre);
-            focus.x = Mathf.Clamp(focus.x,box.x+1,box.xMax-1);
-            focus.y = Mathf.Clamp(focus.y,box.y+1,box.yMax-1);
-            for (int sx=-1;sx<=1;sx+=2)
-            for (int sy=-1;sy<=1;sy+=2)
-            {
-                Vector2 corner = focus+new Vector2(sx*7,sy*7);
-                ui.Fill(new Rect(corner.x-(sx>0 ? 3 : 0),corner.y,4,1),White);
-                ui.Fill(new Rect(corner.x,corner.y-(sy>0 ? 3 : 0),1,4),White);
-            }
-            return ui.Over(box) ?
-                "Click to look. Dark ground is unknown. Blue is explored. Broken outlines mark last sightings." : null;
+            InsetAim(box,focus);
+            if(!hover) return null;
+            return covered && fog ? $"{visibility}   ·   Click to look. Broken outlines mark last sightings." :
+                $"{visibility}   ·   Click to look.";
         }
     }
 }

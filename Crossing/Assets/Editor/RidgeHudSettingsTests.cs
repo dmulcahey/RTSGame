@@ -25,8 +25,112 @@ namespace Crossing.Editor
         internal static void Run()
         {
             var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"Crossing-hud-"+Guid.NewGuid().ToString("N")));
-            try { Exercise(dir.FullName); }
+            try { HeaderTargets(); Ledger(); Exercise(dir.FullName); }
             finally { dir.Delete(true); }
+        }
+
+        // The old two-line backing intercepted a strip of otherwise playable
+        // ground above and below a single title. The same pixels must become
+        // interactive again when the status returns. Never replay across it.
+        private static void HeaderTargets()
+        {
+            var ui=new FieldHud { LayoutOnly=true, Display=new RidgeHudSettings() };
+            var saved=new List<FieldHud.HitKey>();
+            var slot=DuelDesk.ToolArea(DuelDesk.CommandTool.Operations);
+            var rail=new DuelDesk.HeaderControls(1600,false);
+            foreach(var original in new[]{slot,rail.Admin,rail.View,rail.Settings})
+            {
+                ui.BeginLayout(1920,1080,default);
+                var scale=ui.PixelScale;
+                var line=DuelDesk.HeaderLine(original,scale,ui.TextSize,false);
+                var pixels=ui.Actual(line);
+                Check(line.center==original.center && line.width==original.width && line.height<original.height &&
+                    pixels.height>=32,"moved or undersized single-line target");
+                Check(DuelDesk.HeaderLine(original,scale,115,false)==original &&
+                    DuelDesk.HeaderLine(original,scale,100,true)==original &&
+                    DuelDesk.HeaderLine(original,scale*.5f,100,false)==original,"lost detail or small target");
+                var outside=pixels.center;
+                outside.y=pixels.yMin-.5f;
+                ui.Cell(original,()=>{});
+                Check(ui.Hit(outside,false),"missing old full-height control");
+                ui.BeginLayout(1920,1080,default);
+                ui.Cell(line,()=>{});
+                saved.Clear();
+                ui.SaveHits(saved);
+                Check(!ui.Hit(outside,false) && ui.Hit(outside+Vector2.up,false) &&
+                    ui.Hit(pixels.max-Vector2.one*.5f,false) && !ui.Hit(pixels.max-Vector2.right*.5f,false),
+                    "single line stole a field pixel or leaked its last hit");
+                ui.BeginLayout(1920,1080,default);
+                ui.Cell(original,()=>{});
+                Check(ui.Hit(outside,false) && !ui.SameHit(saved,outside),"field click spilled into expanded tab");
+            }
+        }
+
+        // Staged owner-only report. Real roster construction counts residents
+        // as live and paid jobs as reserved. A full roster is not all live.
+        private static void Ledger()
+        {
+            var config=RidgeConfig.Standard;
+            int limit=config.Capacity;
+            var members=new Contact[limit-1];
+            for(int i=0;i<members.Length;i++)
+                members[i]=new Contact { Seat=0,Id=i+1,Health=1,Kind=Hull.Worker };
+            members[0].Kind=Hull.Base;
+            var view=new DuelView { Seat=0, Config=config, Units=members,
+                Residents=new[]{new Resident { Id=limit,Host=1,Kind=Hull.Worker,Health=1 }} };
+            var open=DuelDesk.UnitLedger(RidgeRecruitment.From(view),limit);
+            members[0].Jobs=new[]{new Job { Id=limit+1,Kind=Hull.Worker }};
+            view.Units=members;
+            var full=DuelDesk.UnitLedger(RidgeRecruitment.From(view),limit);
+            Check(open.Label=="Units" && open.Value==$"{limit-1}/{limit}" &&
+                full.Label=="Units · cap full" && full.Value==open.Value,"live and reserved places");
+            string ore=DuelDesk.StockAmount(999999,7);
+            Check(ore=="999999.07" && DuelDesk.StockAmount(0,0)=="0","exact stock");
+
+            var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
+            hud.Begin(default);
+            bool dropped=false,wrapped=false,shared=false;
+            foreach(var (width,height) in new[]{(640,480),(720,405),(960,540),(1440,900),(1920,1080),(3840,2160)})
+            foreach(int type in new[]{100,150})
+            {
+                hud.TextSize=type;
+                hud.BeginLayout(width,height,default);
+                // The old rule hid the caption as soon as either number grew.
+                dropped|=hud.LabelWidth("Forces",15,false)+7+hud.LabelWidth("10 / 128",18,true)>158-40;
+                void CheckLine(int span,string label,string amount)
+                {
+                    var area=DuelDesk.HeaderLine(new Rect(66,14,span,38),hud.PixelScale,type,false);
+                    var line=new DuelDesk.StockLine(hud,area,label,amount);
+                    wrapped|=line.Stacked;
+                    var name=hud.Actual(line.Caption);
+                    var value=hud.Actual(line.Amount);
+                    var sign=hud.Actual(line.Symbol);
+                    var frame=hud.Actual(area);
+                    bool Inside(Rect box)=>box.width>0 && box.height>0 && box.x>=frame.x && box.y>=frame.y &&
+                        box.xMax<=frame.xMax && box.yMax<=frame.yMax;
+                    Check(Inside(name) && Inside(value) && (line.Symbol.width==0 || Inside(sign)) && !name.Overlaps(value) &&
+                        !sign.Overlaps(name) && !sign.Overlaps(value) &&
+                        hud.LabelWidth(label,10,false)<=line.Caption.width && hud.LabelWidth(amount,10,line.Bold)<=line.Amount.width,
+                        $"ledger fit {label} {amount} at {width}, type {type}");
+                }
+                CheckLine(133,"Alloy","310");
+                CheckLine(126,"Rare",ore);
+                CheckLine(158,"Units","10/128");
+                CheckLine(158,full.Label,"49999/50000");
+                CheckLine(128,"Queued","50000");
+                CheckLine(113,"Idle PgDn","12500");
+                var alert=DuelDesk.QueueAlert(hud,120,12345,25000);
+                Check(alert.Heading.StartsWith("#12345") && (alert.Reserved??alert.Heading).Contains("25000") &&
+                    hud.LabelWidth(alert.Heading,10,false)<=120,"queue count or owner");
+                if(alert.Reserved!=null)
+                {
+                    shared=true;
+                    CheckLine(158,alert.Reserved,"25000/50000");
+                }
+                foreach(bool blocked in new[]{false,true})
+                    Check(hud.LabelWidth(DuelDesk.QueueIssue(hud,120,blocked),10,true)<=120,"queue issue");
+            }
+            Check(dropped && wrapped && shared,"ledger negative and wrap controls");
         }
 
         private static void Exercise(string root)

@@ -32,6 +32,7 @@ namespace Crossing.Editor
             CursorBoundaries();
             PlayerImpacts();
             ZeroHullContacts();
+            ImmediateExposure();
             NativePublication();
             DenseVolley();
             Debug.Log("RIDGE_EFFECT_EVENTS_PASS cursor,paused,redacted,rewind,cut,revoke,loss,sparse,dense,mirror,retire,capacity,zero-hull");
@@ -167,6 +168,33 @@ namespace Crossing.Editor
                     AddTrace(Shot(1),original) == 2 && pool.Count == 3, "wrong trace admission");
                 Check(!pool.Advance(0, 0, false, new HashSet<int>{zero.Source}), "lost zero-hit victim kept a trace");
             }
+        }
+
+        // Staged optical controls for the observed harbor and Heavy shots.
+        // A shared linear fade or unweighted foil used to merge the cues.
+        private static void ImmediateExposure()
+        {
+            foreach (bool bronze in new[]{false,true})
+            foreach (var mount in new[]{Hull.Patrol,Hull.Heavy,Hull.Cutter,Hull.Base,Hull.Tower})
+            {
+                var gun = new Gun(bronze,mount);
+                float onset = gun.TraceHeat(1);
+                Check(onset == 1 && gun.TraceHeat(0) == 0, "late or residual trace");
+                float mid = gun.TraceHeat(.5f);
+                Check(onset > mid && mid > 0 && mid == Gun.FromProfile(gun.Profile).TraceHeat(.5f),
+                    "non-decaying or inconsistent trace");
+                if (mount == Hull.Heavy || mount == Hull.Cutter && !bronze)
+                    Check(mid < .5f && gun.StartScale > 2 * gun.EndScale, "pressure release lost its taper");
+                else Check(mid == .5f, "unrelated mount profile changed");
+            }
+            int maximum = RidgeStats.Hits(Hull.Patrol);
+            Vector3 Release(Hull source) => RidgeEffects.FoilRelease(Vector3.forward, Vector3.right,
+                RidgeEffects.HitResponse(false, RidgeStats.Damage(source), maximum));
+            var patrol = Release(Hull.Patrol);
+            var cutter = Release(Hull.Cutter);
+            Check(cutter.sqrMagnitude > patrol.sqrMagnitude && patrol == Release(Hull.Patrol) &&
+                Vector3.Dot(cutter.normalized, patrol.normalized) > .9999f,
+                "superposed foil or invented ejection direction");
         }
 
         private static void Consume(ref Cursor reader, DuelView view, bool retire, int serial, params int[] expected)

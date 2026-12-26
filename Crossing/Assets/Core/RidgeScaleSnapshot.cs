@@ -90,6 +90,7 @@ namespace Crossing
         public IReadOnlyList<RidgeScaleFit> Fits { get; }
         public RidgeCapacityProfile Profile { get; }
         public RidgeMarine Marine { get; }
+        internal readonly RidgeMountGeometry PatrolCU, PatrolFS;
         public string PhysicalRevision { get; }
         public string PresentationRevision { get; }
 
@@ -126,6 +127,8 @@ namespace Crossing
                         turning[(int)hull] = RidgeConvoy.TurningRadius(size.Width,size.Depth);
                 }
             }
+            PatrolCU = new RidgeMountGeometry(roles[(int)Side.Custodians,(int)Hull.Patrol]);
+            PatrolFS = new RidgeMountGeometry(roles[(int)Side.FarShore,(int)Hull.Patrol]);
             Marine = new RidgeMarine(radius,beam,length);
             // The installed design catalogue reads the default scale while
             // initializing. Bind roles only on first use, without forcing

@@ -27,6 +27,7 @@ namespace Crossing
                   local-settings [--file PATH] [--batch 1]
                   record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE] [--solo 1]
                   record MATCH --output FILE --relief 1 --case SCRIPT --at T --applied N
+                  record MATCH --output FILE --capes 1 --case SCRIPT --at T --applied N
                   record MATCH --output FILE --district 1
                     Same survey and player orders with District combat. Requires an exact Original rerun.
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
@@ -161,12 +162,13 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             Export(destination,RecordDistrict(Read(path)));
                             break;
                         }
-                        if(a.Number("relief",0,1)==1)
+                        bool capes=a.Number("capes",0,1)==1;
+                        if(capes || a.Number("relief",0,1)==1)
                         {
                             string inputHistory=a.Word(), script=a.Flag("case") ?? throw new ArgumentException("Supply --case.");
                             int tick=a.Number("at",-1), applied=a.Number("applied",-1);
                             a.End();
-                            Export(destination,RecordRelief(Read(inputHistory),Text(Read(script,Limit)),tick,applied));
+                            Export(destination,RecordRelief(Read(inputHistory),Text(Read(script,Limit)),tick,applied,capes));
                             break;
                         }
                         int movement=a.Number("movement-roster",-1);
@@ -559,7 +561,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
         // Private Stage 3 comparison. Rebuild the entire opening twice through
         // production construction. Never relabel a snapshot or apply AI state
         // computed on a different survey. The original run must be reproducible.
-        private static RecordedMatch RecordRelief(byte[] bytes,string script,int through,int cut)
+        internal static RecordedMatch RecordRelief(byte[] bytes,string script,int through,int cut,bool capes)
         {
             var source=OpenArchive(bytes,true);
             if(source.Staged || !source.WorldScale || source.StartTick!=0 || source.Seed is not int seed ||
@@ -568,32 +570,24 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 throw new InvalidDataException("Use a complete unstaged player recording with its original seed.");
             var start=source.Fork(0,0);
             var survey=start.View(0).Layout.Survey;
-            if(!start.Participants.Paired || start.Solo || !start.FreeSites || !start.CanWatch ||
-                survey.BoardVersion!=RidgeMap.BightVersion ||
-                source.CombatRules!=RidgeCombatRules.Original ||
-                !RidgeMap.TryRollBoard(seed,survey.Span!=0,start.Config.CoverCount,survey,out var current,relief:true) ||
-                !current.AtScale().WithScale(source.Scale).SameSurvey(survey.WithRelief()))
-                throw new InvalidDataException("Expected a paired v13 game with the same playable survey under v14.");
+            string error=capes ? "Expected a paired v14 coastal game with the same playable survey under v15."
+                : "Expected a paired v13 game with the same playable survey under v14.";
+            if(!start.Participants.Paired || start.Solo || !start.FreeSites || !start.CanWatch || !survey.Coastal ||
+                survey.BoardVersion!=(capes ? RidgeMap.ReliefVersion : RidgeMap.BightVersion) ||
+                source.CombatRules!=RidgeCombatRules.Original) throw new InvalidDataException(error);
+            var target=capes ? survey.WithCapes() : survey.WithRelief();
+            if(!RidgeMap.TryRollBoard(seed,survey.Span!=0,start.Config.CoverCount,capes ? target : survey,
+                    out var current,relief:true) || !current.AtScale().WithScale(source.Scale).SameSurvey(target))
+                throw new InvalidDataException(error);
             RecordedMatch Play(RidgeMap board)
             {
                 var game=new Duel(start.Map,start.West,start.East,start.Config,start.Solo,
                     board.WithScale(source.Scale),start.StartDraw,start.FreeSites,source.WorldScale);
                 using var recording=Scenario.Record(game,source.SnapshotEvery,source.FingerprintEvery,start.CanWatch,seed);
-                int next=0;
-                for(;;)
-                {
-                    int tick=game.Tick;
-                    while(next<cut && source.Input(next).Tick==tick)
-                        source.Timeline.Dispatch(game,ref next,cut,default);
-                    if(tick==through) break;
-                    game.Step();
-                    if(game.Tick!=tick+1) throw new InvalidDataException($"Clock held at {tick}/{next}.");
-                }
                 // Restore the cut before the script's first intervention.
                 // Reapplying its orders over the complete archive can leave
                 // the state hash unchanged while duplicating both commands.
-                var prefix=recording.Capture();
-                if(next!=cut || prefix.InputCount!=cut) throw new InvalidDataException("Changed prefix.");
+                var prefix=recording.ReplayPlayerPrefix(source,through,cut);
                 var result=ScenarioScript.Run(script,prefix);
                 if(result.Staged || result.EndTick!=source.EndTick || result.InputCount!=source.InputCount)
                     throw new InvalidDataException($"Expected {source.EndTick}/{source.InputCount}, got {result.EndTick}/{result.InputCount}.");
@@ -610,7 +604,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
             }
             var baseline=Play(survey);
             if(!baseline.Encode().AsSpan().SequenceEqual(bytes))
-                throw new InvalidDataException($"Fresh v13 control changed archive {Hash(bytes)} to {Hash(baseline.Encode())}.");
+                throw new InvalidDataException($"Fresh v{survey.BoardVersion} control changed archive {Hash(bytes)} to {Hash(baseline.Encode())}.");
             return Play(current);
         }
 

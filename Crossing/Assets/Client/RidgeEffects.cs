@@ -1100,8 +1100,7 @@ namespace Crossing
             if (level > 0)
             {
                 var shell = Finish(view, victim);
-                float force = victim == null ? 1 : Mathf.Lerp(.86f, marine ? 1.62f : 1.32f,
-                    shot.Damage * 10f / Mathf.Max(1, victim.Maximum));
+                float force = victim == null ? 1 : HitResponse(marine, shot.Damage, victim.Maximum);
                 Strike(shell, surface, normal, force, torn?.Outward, shot.Lethal ? 0 : shot.Target);
                 if (shot.Lethal)
                 {
@@ -1112,6 +1111,9 @@ namespace Crossing
             // The fracture report stays centred on the lost land actor.
             Sound(view, disclosed, shot.Lethal && !marine ? target + Vector3.up * height : hit);
         }
+
+        internal static float HitResponse(bool marine, int damage, int maximum) =>
+            Mathf.Lerp(.86f, marine ? 1.62f : 1.32f, damage * 10f / Mathf.Max(1, maximum));
 
         private void Burst(ParticleSystem system, Vector3 point, Vector3 direction, in Response response)
         {
@@ -1127,10 +1129,10 @@ namespace Crossing
 
         // Width stays resolved until retirement. Fade energy instead of
         // narrowing the line below a pixel and losing pieces on bright ground.
-        private static void Expose(LineRenderer line, in Gun gun, float remaining)
+        internal static void Expose(LineRenderer line, in Gun gun, float remaining)
         {
             Color a = gun.Breech, b = gun.Tip;
-            a.a = b.a = Mathf.Clamp01(remaining);
+            a.a = b.a = gun.TraceHeat(remaining);
             line.startColor = a;
             line.endColor = b;
         }

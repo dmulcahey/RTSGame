@@ -74,17 +74,78 @@ namespace Crossing
             return first<=Math.Min(leave,hi);
         }
 
-        // Closest geometry at different times is not an interception. Both
-        // segments must describe the same start and end simulation times.
-        internal static bool Crossing(in Segment shot,in Segment other,int combinedRadius,out Hit hit)
+        internal static void RequireDuration(double duration,string name)
+        {
+            if(!(duration>0 && duration<=1)) throw new ArgumentOutOfRangeException(name);
+        }
+
+        // Recover an integral tick displacement only when every nonzero
+        // component reproduces the supplied duration by division. Testing
+        // on that clock keeps closed boundaries exact: e.g. 1001/2000
+        // compares equal to expiry even when multiplying back falls short.
+        private static bool TickMotion(in Segment s,double duration,out (double X,double Y,double Z) v)
+        {
+            double x=(double)s.TX-s.X,y=(double)s.TY-s.Y,z=(double)s.TZ-s.Z;
+            if(duration==1) { v=(x,y,z); return true; }
+            v=(Math.Round(x/duration),Math.Round(y/duration),Math.Round(z/duration));
+            // Do not extrapolate a tiny interval beyond a wire step.
+            return Math.Abs(v.X)<=int.MaxValue && Math.Abs(v.Y)<=int.MaxValue && Math.Abs(v.Z)<=int.MaxValue &&
+                (x==0 || x/v.X==duration) && (y==0 || y/v.Y==duration) && (z==0 || z/v.Z==duration);
+        }
+
+        // A quantized diagonal may have no integral velocity. Preserve its
+        // actual fractional travel unless division proves an integer step.
+        private static double Partial(double delta,double fraction)
+        {
+            if(fraction==1 || delta==0) return delta;
+            double step=delta*fraction,whole=Math.Round(step),at=whole/delta;
+            if(at==fraction) return whole;
+            if(step!=whole) return step;
+            // Conversely, a distinct clock can multiply to that same
+            // integer. Keep the adjacent representable displacement on
+            // the known side of the boundary. Magnitude grows with time.
+            long bits=BitConverter.DoubleToInt64Bits(step);
+            return BitConverter.Int64BitsToDouble(bits+(fraction<at ? -1 : 1));
+        }
+
+        // Both segments start at the same tick boundary. Intersect only
+        // their common lifetime. Return time within the first shot.
+        internal static bool Crossing(in Segment shot,in Segment other,int combinedRadius,out Hit hit,
+            double shotDuration=1,double otherDuration=1)
         {
             if(combinedRadius<0) throw new ArgumentOutOfRangeException(nameof(combinedRadius));
+            RequireDuration(shotDuration,nameof(shotDuration));
+            RequireDuration(otherDuration,nameof(otherDuration));
             hit=default;
+            double overlap=Math.Min(shotDuration,otherDuration);
             double x=(double)shot.X-other.X,y=(double)shot.Y-other.Y,z=(double)shot.Z-other.Z;
-            double tx=(double)shot.TX-other.TX,ty=(double)shot.TY-other.TY,tz=(double)shot.TZ-other.TZ;
+            double tx,ty,tz,leave=1;
+            if(shotDuration==otherDuration)
+            {
+                tx=(double)shot.TX-other.TX;
+                ty=(double)shot.TY-other.TY;
+                tz=(double)shot.TZ-other.TZ;
+            }
+            else if(TickMotion(shot,shotDuration,out var u) && TickMotion(other,otherDuration,out var v))
+            {
+                tx=x+(u.X-v.X); ty=y+(u.Y-v.Y); tz=z+(u.Z-v.Z);
+                leave=overlap;
+            }
+            else
+            {
+                // Subtract integer coordinates before adding the only
+                // partial displacement. Translation must not move a tie.
+                bool longer=shotDuration>otherDuration;
+                double f=overlap/Math.Max(shotDuration,otherDuration);
+                double End(int p,int q,int r,int s) => longer ?
+                    ((double)p-s)+Partial((double)q-p,f) : ((double)q-r)-Partial((double)s-r,f);
+                tx=End(shot.X,shot.TX,other.X,other.TX);
+                ty=End(shot.Y,shot.TY,other.Y,other.TY);
+                tz=End(shot.Z,shot.TZ,other.Z,other.TZ);
+            }
             if(Outside(x,tx,combinedRadius) || Outside(y,ty,combinedRadius) || Outside(z,tz,combinedRadius) ||
-                !Ball(x,y,z,tx,ty,tz,combinedRadius,0,1,out double first)) return false;
-            hit=new Hit(first);
+                !Ball(x,y,z,tx,ty,tz,combinedRadius,0,leave,out double first)) return false;
+            hit=new Hit(leave==1 ? first*(overlap/shotDuration) : first/shotDuration);
             return true;
         }
 
@@ -92,15 +153,32 @@ namespace Crossing
 
         // A fixed-heading body translating from its captured starting pose.
         // Restrict elevation and horizontal contact to the same time interval.
-        // The owner supplies actual base elevations and the occupied height.
+        // The owner supplies the entire tick's motion and elevations. A
+        // short final shot spans only the matching prefix of that motion.
         internal static bool Actor(in Segment shot,in RidgeBody start,int dx,int dy,
-            int baseZ,int endBaseZ,int height,out Hit hit)
+            int baseZ,int endBaseZ,int height,out Hit hit,double duration=1)
         {
             if(height<0) throw new ArgumentOutOfRangeException(nameof(height));
+            RequireDuration(duration,nameof(duration));
             hit=default;
-            double enter=0,leave=1;
-            if(!Axis((double)shot.Z-baseZ,(double)shot.TZ-endBaseZ,0,height,ref enter,ref leave)) return false;
-            double tx=(double)shot.TX-dx,ty=(double)shot.TY-dy;
+            double enter=0,limit=1;
+            double tx,ty,relativeZ;
+            if(duration==1)
+            {
+                tx=(double)shot.TX-dx; ty=(double)shot.TY-dy; relativeZ=(double)shot.TZ-endBaseZ;
+            }
+            else if(TickMotion(shot,duration,out var v))
+            {
+                tx=shot.X+v.X-dx; ty=shot.Y+v.Y-dy; relativeZ=shot.Z+v.Z-endBaseZ;
+                limit=duration;
+            }
+            else
+            {
+                tx=shot.TX-Partial(dx,duration); ty=shot.TY-Partial(dy,duration);
+                relativeZ=(double)shot.TZ-baseZ-Partial((double)endBaseZ-baseZ,duration);
+            }
+            double leave=limit;
+            if(!Axis((double)shot.Z-baseZ,relativeZ,0,height,ref enter,ref leave)) return false;
             for(int i=0;i<start.Parts;i++)
             {
                 var p=start.Part(i);
@@ -136,6 +214,7 @@ namespace Crossing
                 if(Axis(a.X,b.X,-w,w,ref first,ref last) && Axis(a.Y,b.Y,-h,h,ref first,ref last))
                     Take(ref hit,first,i);
             }
+            if(hit.Found && limit!=1) hit=new Hit(hit.Time/limit,hit.Part);
             return hit.Found;
         }
 
@@ -144,9 +223,8 @@ namespace Crossing
             if(!hit.Found || at<hit.Time || at==hit.Time && part<hit.Part) hit=new Hit(at,part);
         }
 
-        // Unsupported is distinct from a clear interval. The original
-        // survey has no relief triangles. Authority for mixed terrain and
-        // coast crossings must split the interval or provide those surfaces.
+        // Unsupported is distinct from a clear interval. Reject historical
+        // profiles and off-survey inputs before any altitude shortcut.
         internal static TerrainResult Terrain(in Segment shot,RidgeMap survey,out Hit hit)
         {
             hit=default;
@@ -158,14 +236,43 @@ namespace Crossing
             var grid=survey.ReliefSurface;
             if(Math.Min(shot.Z,shot.TZ)>grid.Maximum) return TerrainResult.Clear;
             int west=OriginX-survey.LandMargin,east=OriginX+survey.LandMargin;
-            if(survey.Coastal && (t<=survey.ShelfTop || l<west || r>east))
+            if(l>=west && r<=east && (t>survey.ShelfTop || !survey.Coastal))
+                return Relief(shot,grid,0,1,1,1,out hit) ? TerrainResult.Contact : TerrainResult.Clear;
+            if(survey.Coast is not RidgeCoast sea) return TerrainResult.Unsupported;
+
+            // Keep the original clock through every clipped interval. A
+            // diagonal may leave and re-enter the outer surface, and two
+            // boundary crossings at a corner can have the same time.
+            int dx=shot.TX-shot.X,dy=shot.TY-shot.Y;
+            int start=0,scale=1;
+            while(start<scale)
             {
-                if(b<=survey.ShelfTop || t>survey.ShelfTop && (r<west || l>east))
-                    return survey.Coast!.SweepSurface(shot,l,t,r,b,out hit);
-                return TerrainResult.Unsupported;
+                int n=1,d=1;
+                Boundary(west-shot.X,dx,start,scale,ref n,ref d);
+                Boundary(east-shot.X,dx,start,scale,ref n,ref d);
+                Boundary(survey.ShelfTop-shot.Y,dy,start,scale,ref n,ref d);
+                // The mediant lies strictly between successive fractions.
+                long u=start+n,v=scale+d;
+                long x=shot.X*v+dx*u,y=shot.Y*v+dy*u;
+                if(x>=west*v && x<=east*v && y>survey.ShelfTop*v)
+                {
+                    if(Relief(shot,grid,start,scale,n,d,out hit)) return TerrainResult.Contact;
+                }
+                else
+                {
+                    var result=sea.SweepSurface(shot,(double)start/scale,(double)n/d,out hit);
+                    if(result!=TerrainResult.Clear) return result;
+                }
+                start=n; scale=d;
             }
-            if(l<west || r>east || t<survey.ShelfTop) return TerrainResult.Unsupported;
-            return Relief(shot,grid,out hit) ? TerrainResult.Contact : TerrainResult.Clear;
+            return TerrainResult.Clear;
+        }
+
+        private static void Boundary(int distance,int change,int start,int scale,ref int n,ref int d)
+        {
+            if(change<0) { distance=-distance; change=-change; }
+            if((long)distance*scale>(long)start*change && (long)distance*d<(long)n*change)
+            { n=distance; d=change; }
         }
 
         // Three monotone sets of triangle edges, as in ReliefClear. Each
@@ -175,12 +282,14 @@ namespace Crossing
         {
             private int next;
             private readonly int denominator;
-            internal Edges(int start,int change)
+            internal Edges(int start,int change,int from,int scale)
             {
                 denominator=Math.Abs(change);
                 int offset=start%Pitch;
                 if(offset<0) offset+=Pitch;
                 next=change<0 && offset>0 ? offset : Pitch-offset;
+                long passed=(long)denominator*from-(long)next*scale;
+                if(passed>=0) next+=Pitch*(1+(int)(passed/((long)Pitch*scale)));
             }
             internal readonly void Bound(ref int n,ref int d)
             {
@@ -196,19 +305,25 @@ namespace Crossing
 
         private const int Pitch=RidgeMap.ReliefGrid.Pitch;
 
-        private static bool Relief(in Segment shot,RidgeMap.ReliefGrid grid,out Hit hit)
+        private static int FirstCell(int start,int delta,int n,int d)
+        {
+            long position=(long)start*d+(long)delta*n,width=(long)Pitch*d;
+            return (int)(position/width)-(delta<0 && position%width==0 ? 1 : 0);
+        }
+
+        private static bool Relief(in Segment shot,RidgeMap.ReliefGrid grid,
+            int start,int scale,int stop,int limit,out Hit hit)
         {
             hit=default;
             int x=shot.X-grid.Left,y=shot.Y-grid.Top,dx=shot.TX-shot.X,dy=shot.TY-shot.Y;
-            int col=x/Pitch-(dx<0 && x%Pitch==0 ? 1 : 0);
-            int row=y/Pitch-(dy<0 && y%Pitch==0 ? 1 : 0);
-            var columns=new Edges(x,dx);
-            var rows=new Edges(y,dy);
-            var diagonals=new Edges(x-y,dx-dy);
+            int col=FirstCell(x,dx,start,scale),row=FirstCell(y,dy,start,scale);
+            var columns=new Edges(x,dx,start,scale);
+            var rows=new Edges(y,dy,start,scale);
+            var diagonals=new Edges(x-y,dx-dy,start,scale);
             bool initial=true;
             while(true)
             {
-                int n=1,d=1;
+                int n=stop,d=limit;
                 columns.Bound(ref n,ref d);
                 rows.Bound(ref n,ref d);
                 diagonals.Bound(ref n,ref d);
@@ -225,12 +340,17 @@ namespace Crossing
                 // d by width+height. Compare before rounding the hit time.
                 long from=((long)shot.Z-h)*Pitch-(long)a*u-(long)b*v;
                 long to=((long)shot.TZ-h)*Pitch-(long)(a+dx)*u-(long)(b+dy)*v;
-                if(initial && from<=0 || from*(d-n)+to*n<=0)
+                if(initial && from*(scale-start)+to*start<=0)
                 {
-                    hit=new Hit(from<=0 ? 0 : (double)from/(from-to));
+                    hit=new Hit((double)start/scale);
                     return true;
                 }
-                if(n==d) return false;
+                if(from*(d-n)+to*n<=0)
+                {
+                    hit=new Hit((double)from/(from-to));
+                    return true;
+                }
+                if(n==stop && d==limit) return false;
                 initial=false;
                 if(columns.Step(n,d)) col+=Math.Sign(dx);
                 if(rows.Step(n,d)) row+=Math.Sign(dy);
@@ -246,60 +366,109 @@ namespace Crossing
 
     public sealed partial class RidgeCoast
     {
-        // Use the chart's existing land rows and diagonal dry faces without
-        // a navigation allowance. Water is a lower bound everywhere. The
-        // apron is level. Elsewhere only accept a time proved by both bounds
-        // of the curved dry surface, never interpolate through its shoulder.
-        internal TerrainResult SweepSurface(in Segment ray,int l,int t,int r,int b,out Hit hit)
+        // Positions on a dry shoulder use the same nearest wire mm as
+        // RidgeSite.ReliefGrade. At a half-mm cut, evaluate both open
+        // neighbours separately from the point itself (ties to even).
+        // Compare the crossing times so simultaneous X and Y changes do
+        // not acquire an artificial intermediate sample through rounding.
+        private readonly struct ShoulderRay
+        {
+            private readonly RidgeCoast coast;
+            private readonly Segment ray;
+            private readonly int dx,dy;
+
+            internal ShoulderRay(RidgeCoast coast,in Segment ray)
+            {
+                this.coast=coast;
+                this.ray=ray;
+                dx=ray.TX-ray.X; dy=ray.TY-ray.Y;
+            }
+
+            private static int Wire(int start,int delta,double time,int side)
+            {
+                if(delta==0) return start;
+                int low=(int)Math.Floor(start+delta*time);
+                double cut=(low+.5-start)/delta;
+                if(time==cut)
+                    return side==0 ? low+(low&1) : side*delta>0 ? low+1 : low;
+                return (time>cut)==(delta>0) ? low+1 : low;
+            }
+
+            private bool At(double t,out double first)
+            {
+                int x=Wire(ray.X,dx,t,0),y=Wire(ray.Y,dy,t,0);
+                first=t;
+                return Axis(ray.Z,ray.TZ,int.MinValue,coast.DryGrade(x,y),ref first,ref t);
+            }
+
+            internal bool Dry(double a,double b,out double first) =>
+                At(a,out first) || a<b && (Inside(a,b,out first) || At(b,out first));
+
+            // Clip to a real dry rectangle or cut before asking for grade.
+            // DryBounds projects the compiled knots on just one side. Each
+            // split halves the longer wire range, so even a grazing chord
+            // has depth bounded by the coordinate bit widths. Constant and
+            // out-of-reach intervals finish without visiting their samples.
+            private bool Inside(double a,double b,out double first)
+            {
+                int x=Wire(ray.X,dx,a,1),y=Wire(ray.Y,dy,a,1);
+                int tx=Wire(ray.X,dx,b,-1),ty=Wire(ray.Y,dy,b,-1);
+                int l=Math.Min(x,tx),r=Math.Max(x,tx),t=Math.Min(y,ty),u=Math.Max(y,ty);
+                int low,high;
+                if(u<=coast.ShelfTop-coast.MaximumNorthSlope || l>=OriginX+coast.MaximumSideEnd ||
+                    r<=OriginX-coast.MaximumSideEnd) low=high=BankHeight;
+                else if(x==tx && y==ty) low=high=coast.DryGrade(x,y);
+                else (low,high)=coast.DryBounds(l,t,r,u);
+                first=a;
+                double last=b;
+                if(!Axis(ray.Z,ray.TZ,int.MinValue,high,ref first,ref last) || first>=b || last<=a) return false;
+                if(low==high) return true;
+                if(first==a && Axis(ray.Z,ray.TZ,int.MinValue,low,ref first,ref last) && first==a && last>a)
+                    return true;
+                double cut=r-l>=u-t ? (l+(r-l-1)/2+.5-ray.X)/dx : (t+(u-t-1)/2+.5-ray.Y)/dy;
+                if(!(a<cut && cut<b)) throw new InvalidOperationException("Non-progressing survey clip.");
+                return Inside(a,cut,out first) || At(cut,out first) || Inside(cut,b,out first);
+            }
+        }
+
+        // Water bounds the surface below every apron. The coast owns
+        // exposure at the exact shoreline, including diagonal dry lips.
+        // A rounded nearest height sample cannot expose a submerged face.
+        internal TerrainResult SweepSurface(in Segment ray,double start,double end,out Hit hit)
         {
             hit=default;
-            if(!InBounds(l,t) || !InBounds(r,b) || relief==null) return TerrainResult.Unsupported;
-            if(ray.Z<=Grade(ray.X,ray.Y))
+            if(relief==null) return TerrainResult.Unsupported;
+            double first=start,last=end;
+            bool wet=Axis(ray.Z,ray.TZ,int.MinValue,Water,ref first,ref last);
+            double best=wet ? first : double.PositiveInfinity;
+            if(best>start)
             {
-                hit=new Hit(0);
-                return TerrainResult.Contact;
-            }
-            double wet=ray.TZ<=Water ? (double)(ray.Z-Water)/((double)ray.Z-ray.TZ) : double.PositiveInfinity;
-            if(!OpenWater(l,t,r,b))
-            {
-                int low=BankHeight,high=BankHeight;
-                if(b>ShelfTop-MaximumNorthSlope && l<OriginX+MaximumSideEnd && r>OriginX-MaximumSideEnd)
+                int dx=ray.TX-ray.X,dy=ray.TY-ray.Y;
+                double x=ray.X+dx*start,y=ray.Y+dy*start;
+                double tx=ray.X+dx*end,ty=ray.Y+dy*end;
+                int l=(int)Math.Floor(Math.Min(x,tx)),r=(int)Math.Ceiling(Math.Max(x,tx));
+                int t=(int)Math.Floor(Math.Min(y,ty)),b=(int)Math.Ceiling(Math.Max(y,ty));
+                var slope=new ShoulderRay(this,ray);
+                foreach(int id in new RidgeTileRanges.Candidates(LandIndex,l,t,r,b))
                 {
-                    // DryBounds projects onto a single side of the survey.
-                    if(l<OriginX && r>OriginX && (l<OriginX-SideStart || r>OriginX+SideStart))
-                        return TerrainResult.Unsupported;
-                    (low,high)=DryBounds(l,t,r,b);
+                    var face=land[id];
+                    double a=start,z=Math.Min(best,end);
+                    if(Axis(ray.X,ray.TX,face.L,face.R,ref a,ref z) &&
+                        Axis(ray.Y,ray.TY,face.T,face.B,ref a,ref z) && slope.Dry(a,z,out double dry))
+                        best=dry;
                 }
-                double first=0,last=Math.Min(1,wet);
-                if(Axis(ray.Z,ray.TZ,int.MinValue,high,ref first,ref last))
+                if(cutIndex!=null && best>start)
                 {
-                    double dry=double.PositiveInfinity;
-                    foreach(int id in new RidgeTileRanges.Candidates(LandIndex,l,t,r,b))
+                    foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
                     {
-                        var face=land[id];
-                        double a=first,z=last;
-                        if(Axis(ray.X,ray.TX,face.L,face.R,ref a,ref z) &&
-                            Axis(ray.Y,ray.TY,face.T,face.B,ref a,ref z)) dry=Math.Min(dry,a);
-                    }
-                    if(cutIndex!=null)
-                    {
-                        foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
-                        {
-                            double a=first,z=last;
-                            if(cuts[id].ClipRay(ray.X,ray.Y,ray.TX-ray.X,ray.TY-ray.Y,ref a,ref z))
-                                dry=Math.Min(dry,a);
-                        }
-                    }
-                    if(dry<wet)
-                    {
-                        if(low!=high && ray.Z+((double)ray.TZ-ray.Z)*dry>low) return TerrainResult.Unsupported;
-                        hit=new Hit(dry);
-                        return TerrainResult.Contact;
+                        double a=start,z=Math.Min(best,end);
+                        if(cuts[id].ClipRay(ray.X,ray.Y,dx,dy,ref a,ref z) && slope.Dry(a,z,out double dry))
+                            best=dry;
                     }
                 }
             }
-            if(wet>1) return TerrainResult.Clear;
-            hit=new Hit(wet);
+            if(best>end) return TerrainResult.Clear;
+            hit=new Hit(best);
             return TerrainResult.Contact;
         }
     }

@@ -21,6 +21,7 @@ namespace Crossing.Editor
         public static void Verify()
         {
             HeldFramesDistinguishReplacementsLateReadersAndRewinds();
+            MarchSeekUsesTheReportedStep();
             DenseMotionRetainsOnlyContinuousOccupants();
             MissingOwnerCannotRenewADeckRow();
             IncompletePoseCannotSupplyAPickOrRetry(false);
@@ -964,6 +965,51 @@ namespace Crossing.Editor
                 Check(pose.Position==motion[1].Position,"Override changed the interpolation track.");
             }
             finally { Object.DestroyImmediate(owner); }
+        }
+
+        // Staged reports reproduce the east Patrol's recorded +50 mm step.
+        // A cut must not invent a half-turn, borrow a hidden stride or snap a real turn.
+        private static void MarchSeekUsesTheReportedStep()
+        {
+            const int east=1, step=50;
+            var valley=Empty<ValleyScene>();
+            using var motion=new RidgeMotion();
+            Contact Patrol(int x=0,int dx=step,int dy=0,Work state=Work.Move)
+            {
+                var actor=Actor(x,east,Hull.Patrol);
+                actor.State=state;
+                actor.FaceX=dx;
+                actor.FaceY=dy;
+                return actor;
+            }
+            void Sample(int tick,Contact? actor,int viewer=east)
+            {
+                var report=actor==null ? Report(tick) : Report(tick,actor);
+                report.SwitchPairedViewer(viewer);
+                motion.Advance(report,valley,0,0,true);
+            }
+            bool Faces(float degrees) => Mathf.Approximately(motion[1].Heading,degrees) &&
+                Mathf.Approximately(motion[1].Facing,degrees);
+
+            Sample(Tick,Patrol());
+            Check(Faces(90) && motion[1].Travel==0,"March seek started at the bank default or inherited a stride.");
+            Sample(Tick+1,Patrol(step));
+            Check(Faces(90) && motion[1].Travel>0,"First forward step spun a marching Patrol.");
+            Sample(Tick+2,Patrol(0,-step));
+            Check(Mathf.Approximately(motion[1].Facing,-90) && !Faces(-90),"A real reversal skipped turning.");
+            Sample(Tick+3,null);
+            Check(!motion.Visible(1),"An absent Patrol kept its track.");
+            Sample(Tick+4,Patrol(dx:0));
+            Check(Faces(-90) && motion[1].Travel==0,"Missing face reused the hidden heading.");
+            Sample(Tick,Patrol(dx:0,dy:-step));
+            Check(Faces(0),"A rewind lost the map-to-world bearing.");
+            Sample(Tick-1,Patrol(state:Work.Idle));
+            Check(Faces(-90),"A stationary cut used a stale march.");
+            Sample(0,Patrol());
+            Check(Faces(-90),"Deployment adopted a march bearing.");
+            // Invalid control: a foreign contact must not authorize a private move.
+            Sample(Tick,Patrol(),viewer:0);
+            Check(Faces(-90),"An unreported order supplied the initial bearing.");
         }
 
         private static void ReassignedAndRevealedWalkersLoseTheirStride(int owner,Hull kind,long sighting,bool gap)

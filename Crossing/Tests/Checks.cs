@@ -134,6 +134,8 @@ internal static partial class Checks
         new("COMBAT_WIRE", Policy.Managed, "combat network interface", DuelChecks.CombatWire),
         new("IMPACT_PILOT", Policy.ExplicitRecorder, "combat network interface", DuelChecks.ImpactPilot),
         new("FLIGHT_SWEEP", Policy.Managed, "combat movement", DuelChecks.FlightSweep),
+        new("FLIGHT_CONTACTS", Policy.Managed, "combat movement", DuelChecks.FlightContacts),
+        new("FLIGHT_PATH", Policy.Managed, "combat movement", DuelChecks.FlightPath),
         new("ENGAGEMENT", Policy.Managed, "combat movement death interface", EngagementChecks.Run),
         new("PACKET_CHANGES", Policy.Managed, "network", PacketChangeChecks.Run),
         new("ROSTER_AVAILABILITY", Policy.Managed, "movement network interface", DuelChecks.DeploymentAvailability),

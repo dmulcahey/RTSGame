@@ -51,10 +51,48 @@ namespace Crossing
             if (OnClose != null) OnClose();
             else Scenario.Closing(game, this);
         }
-        internal void BeforeFixture()
+        private void SealPosition()
         {
             var previous = marks[marks.Count-1];
             if (previous.Tick != game.Tick || previous.Applied != inputs.Count) Mark(false);
+        }
+
+        // A verified source can have extra fingerprints where a script
+        // took control, including between two commands on the same tick.
+        // Retain only their positions. Seal the new game's own state.
+        internal RecordedMatch ReplayPlayerPrefix(RecordedMatch source,int through,int cut)
+        {
+            int next=0,mark=0;
+            void AtPosition()
+            {
+                while(mark<source.Marks.Length)
+                {
+                    var point=source.Marks[mark];
+                    if(point.Tick>game.Tick || point.Applied>next) return;
+                    if(point.Tick!=game.Tick || point.Applied!=next)
+                        throw new InvalidDataException($"Missed source position {point.Tick}/{point.Applied}.");
+                    SealPosition();
+                    ++mark;
+                }
+            }
+            Action afterCommand=AtPosition;
+            for(;;)
+            {
+                int tick=game.Tick;
+                AtPosition();
+                while(next<cut && source.Input(next).Tick==tick)
+                    source.Timeline.Dispatch(game,ref next,cut,default,afterCommand);
+                if(tick==through) break;
+                game.Step();
+                if(game.Tick!=tick+1) throw new InvalidDataException($"Clock held at {tick}/{next}.");
+            }
+            if(next!=cut || InputCount!=cut) throw new InvalidDataException("Changed prefix.");
+            return Capture();
+        }
+
+        internal void BeforeFixture()
+        {
+            SealPosition();
             game.FixtureDirectory(fixtureActors??=new Dictionary<int,ulong>());
         }
 

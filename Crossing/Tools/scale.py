@@ -204,6 +204,147 @@ def dimensions(row):
     return tuple(row["size"])
 
 
+def patrol_geometry(doc):
+    """Seal the two neutral single-bore fittings. Operating dimensions belong to the snapshot."""
+    import lod
+    from KitTransfer.Blender.prefab import hierarchy
+
+    # These are the live authoring owners. Refuse formula or axis changes
+    # until the physical conversion and independent pose check are reviewed.
+    def source(name):
+        data = snapshot(ROOT / ("Crossing/Assets/Client/" + name + ".cs")).decode()
+        # Preserve socket and prefab identities, ignore labels and comments.
+        def token(m):
+            value = m[0]
+            if not value.startswith('"'):
+                return ''
+            return value if value in ('"Muzzle"', '"CombatPatrolCU"', '"CombatPatrolFS"') else '""'
+        code = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', token, data, flags=re.S)
+        return "".join(code.split())
+
+    def exact(value):
+        scaled = Decimal(str(value)) * 1000
+        require(scaled.is_finite() and scaled == int(scaled), "Expected integral Patrol mm or thousandths")
+        return int(scaled)
+
+    def measure(data, pattern):
+        matches = re.findall(pattern, data)
+        require(len(matches) == 1, "Check Patrol mount fit " + pattern)
+        return exact(matches[0])
+
+    def bindings(owner, data, *statements):
+        # F denotes a float literal. Its operating value is read separately.
+        # Keep the fitted mathematical expressions contiguous through the
+        # actual transform assignment. Neighbouring expressions alone cannot
+        # prove the fitted axis or the parent of a displayed barrel.
+        shape = re.sub(r"(?<![\w.])(?:\d+(?:\.\d*)?|\.\d+)f\b", "F", data)
+        for statement in statements:
+            require(shape.count("".join(statement.split())) == 1,
+                    f"Check Patrol {owner} binding near {statement.split(';', 1)[0].strip()}")
+
+    fit, rig = source("RidgeWalkerFit"), source("RidgeCombatMount")
+    bindings("RidgeWalkerFit", fit,
+             "const float Stock = RidgeCompany.Scale;",
+             "Body = !Scaled ? Vector3.one * Stock : Stock * new Vector3(size.ScaleX,scout ? 1 : size.ScaleY,size.ScaleZ);",
+             "float radial = guard && cu ? F * Body.x : Stride;"
+             "GuardReach = guard && cu ? F * size.DepthM : 0;"
+             "Head = new Vector3(radial,Body.y,radial);"
+             "if (guard && !cu) Head = new Vector3(Body.x,Body.y,Mathf.Min(Body.z,F/F));")
+    bindings("RidgeRoles", source("RidgeRoles"),
+             "kind==Hull.Patrol && faction==Side.FarShore ? Vector3.up*RidgeCombatMount.SeatHeight(false)"
+             ": kind==Hull.Heavy ? RidgeCombatMount.HeavySocket : RidgeWalkerFit.Clips;")
+    bindings("RidgeCombatMount", rig,
+             "kind==Hull.Heavy ? Vector3.up*(SeatHeight(faction==Side.Custodians)-Anchor) : Vector3.zero;",
+             "kind==Hull.Heavy ? Vector3.up*(Bearing*fit.Head.y) : Vector3.zero;",
+             "GuardTube(RidgeWalkerFit fit,Vector3 muzzle) { const float breech = F;"
+             "float length = (fit.GuardReach/fit.Head.z-breech)/(muzzle.z-breech);"
+             "float gauge = F*fit.Head.x;"
+             "Scale = new Vector3(gauge/fit.Head.x,gauge/fit.Head.y,length);"
+             "Origin = new Vector3(0,muzzle.y*(1-Scale.y),breech*(1-length)); }"
+             "internal Vector3 AtRest(Vector3 point) => Origin + Vector3.Scale(Scale,point);",
+             "head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);",
+             "seatOffset = Vector3.Scale(SeatOffset(kind,faction),fit.Body);"
+             "head.localPosition = seatOffset; head.localScale = fit.Head; headDepth = fit.Head.z;"
+             'muzzle = Socket(head,"Muzzle"); if (fit.Scaled && !heavy && faction==Side.Custodians) {'
+             'barrel = RidgeRigParts.Link(head,""); parts.Bind(head,barrel);'
+             "tube = new GuardTube(fit,muzzle.localPosition);"
+             "barrel.localScale = tube.Scale; barrel.localPosition = tube.Origin;"
+             "muzzle.SetParent(barrel,false); } if (heavy)",
+             "barrel!.localPosition = tube.Origin + kick*tube.Scale.z;",
+             "var socket = barrel==null ? port.localPosition : tube.AtRest(port.localPosition);"
+             "firingTurn=Sight(target,Vector3.Scale(socket,head.localScale)-pivot);",
+             "if(fit.GuardReach>0) port=new GuardTube(fit,port).AtRest(port);"
+             "var offset=Vector3.Scale(port,fit.Head)-pivot;")
+    bindings("RidgeRigParts", source("RidgeRigParts"),
+             "var link = new GameObject(name) { layer = parent.gameObject.layer }.transform;"
+             "link.SetParent(parent,false); return link;",
+             "var copy = Object.Instantiate(filter,parent,false); copy.sharedMesh = part;"
+             "return copy.GetComponent<MeshRenderer>();",
+             "filter.sharedMesh = slices.seat; var moving = Copy(slide,slices.slide);",
+             'var slide = Part(fan ? "" : "",start,end-start);')
+    require(measure(rig, r"floatgauge=([.\d]+)f\*fit\.Head\.x;") > 0, "Check Patrol tube gauge")
+    values = {
+        "Stock": measure(source("RidgeCompany"), r"constfloatScale=([.\d]+)f;"),
+        "ClipUp": measure(fit, r"Clips=new\(0,([.\d]+)f,"),
+        "ClipForward": measure(fit, r"Clips=new\(0,[.\d]+f,(-?[.\d]+)f\);"),
+        "SeatUp": measure(rig, r"SeatHeight\(boolflat\)=>flat\?[.\d]+f:([.\d]+)f;"),
+        "Breech": measure(rig, r"constfloatbreech=([.\d]+)f;"),
+        "Radial": measure(fit, r"floatradial=guard&&cu\?([.\d]+)f\*Body.x:Stride;"),
+        "Reach": measure(fit, r"GuardReach=guard&&cu\?([.\d]+)f\*size.DepthM:0;"),
+        "Stop": measure(fit, r"Mathf.Min\(Body.z,([.\d]+)f/[.\d]+f\)"),
+    }
+    catalogue = lod.read(ROOT)
+    valley = ROOT / "Crossing/Assets/Valley/Resources/Valley"
+    kits = valley / "Kits"
+    frames = {}
+    for code, side in (("CU", "Custodians"), ("FS", "FarShore")):
+        key, name = code+"-Patrol", "CombatPatrol"+code
+        require(f'(Hull.Patrol,Side.{side})=>"{name}"' in rig, "Patrol kit assignment " + name)
+        master = ROOT / "Crossing/Tools/KitTransfer/Blender/Masters" / name
+        record = json.loads(snapshot(master.with_suffix(".json")), object_pairs_hook=distinct)
+        levels = catalogue.keys(name)
+        files = [kits/(name+".prefab"), *(kits/(key+".asset") for key in levels)]
+        files += [p.with_suffix(p.suffix+".meta") for p in files]
+        require(record == dict(version=1, name=name, levels=list(levels),
+                               inputs={p.relative_to(ROOT).as_posix(): digest(snapshot(p)) for p in files},
+                               blend_sha256=digest(snapshot(master.with_suffix(".blend")))) and
+                {p.stem for p in kits.glob(name+"_LOD*.asset")} == set(levels),
+                "Stale Patrol master, prefab or level " + name)
+        tree = hierarchy(kits, name)
+        root, *children = tree["nodes"]
+        ports = [p for p in children if p["mesh"] is None]
+        require(len(ports) == 1 and ports[0]["name"] == "Muzzle" and set(tree["bindings"]) == set(levels)
+                and all(p["parent"] == root["id"] for p in children)
+                and all(p["active"] and p["rotation"] == [0,0,0,1] and p["scale"] == [1,1,1]
+                        and (p is ports[0] or p["position"] == [0,0,0]) for p in tree["nodes"]),
+                "Check signed +Z Patrol muzzle hierarchy " + name)
+        for level, part in enumerate(levels):
+            mesh = tree["bindings"][part]
+            require(mesh["enabled"] and mesh["lod"]["enabled"] and
+                    mesh["lod"]["screenRelativeHeight"] == catalogue.policy(name)["thresholds"][level]
+                    and mesh["materials"][0].get("name") == "RidgeWorks", "Check Patrol level " + part)
+        right, up, forward = map(exact, ports[0]["position"])
+        require(right == 0 and up > 0 and forward > 0, "Check Patrol muzzle " + name)
+        values[code+"Up"], values[code+"Forward"] = up, forward
+        frames[key] = records(doc)[key]["native"]
+    require(values["CUForward"] > values["Breech"] > 0 and
+            all(values[k] > 0 for k in ("Stock", "ClipUp", "SeatUp", "Radial", "Reach", "Stop")),
+            "Check Patrol fit and tube")
+    require(values["FSForward"] == measure(fit, r"Mathf.Min\(Body.z,[.\d]+f/([.\d]+)f\)"),
+            "Patrol rail stop no longer matches its bore")
+    # Repainting a mesh or resizing a field design does not define a new
+    # launch contract. PhysicalRevision already identifies match dimensions.
+    identity = digest(json.dumps(["Patrol/+Z/mm/1", frames, values], sort_keys=True).encode())
+    checks = [f'(size.Faction == Side.{records(doc)[key]["side"]} && size.Key == "{key}" && '
+              f'(size.SourceWidth,size.SourceDepth,size.SourceHeight) == {tuple(axes)})'
+              for key, axes in frames.items()]
+    return ('        // From the authenticated Patrol mounts and world-scale fittings.\n' +
+            f'        internal const string PatrolGeometry = "{identity}";\n' +
+            "".join(f"        internal const int Patrol{k} = {v};\n" for k,v in values.items()) +
+            "        internal static bool PatrolFrame(RidgeSize size) =>\n            " +
+            " ||\n            ".join(checks) + ";\n")
+
+
 def projections(doc):
     def cs(values):
         return ", ".join("null" if v is None else str(v) for v in values)
@@ -219,6 +360,7 @@ def projections(doc):
         rows.append(f'            new RidgeSize("{key}", {role}, {cs(row["native"])}, {cs(dimensions(row))}),\n')
     designs = code("RidgeScaleData",
                    f'        internal const int Version = {doc["version"]};\n'
+                   + patrol_geometry(doc) +
                    f'        internal static bool Shared(Hull kind) => kind is {roles};\n'
                    '        internal static RidgeSize[] Designs() => new RidgeSize[]\n        {\n' +
                    "".join(rows) + "        };\n")
@@ -291,6 +433,7 @@ def inspect_capacity(root, cap):
 
 
 def check(root, doc):
+    from projections import patrol_inputs
     generated = projections(doc)
     stale = [name for name, data in generated.items() if snapshot(root / name, True) != data]
     require(not stale, "Missing or stale projection: " + ", ".join(stale) + ". Run scale.py generate --apply.")
@@ -299,7 +442,7 @@ def check(root, doc):
         require(digest(expected) == readers[limits.GRAPH],
                 f'{limits.GRAPH} particle capacity must equal the event reserve ({values["backlog"]}). '
                 'Run scale.py generate --apply.')
-    return {"inputs": [str(p.relative_to(ROOT)) for p in (SOURCE, GENERATOR)],
+    return {"inputs": [str(p.relative_to(ROOT)) for p in (SOURCE, GENERATOR, *patrol_inputs(ROOT / "Crossing"))],
             "readers": readers, "limits": values,
             "outputs": {name: {"sha256": digest(data), "consumers": CONSUMERS[name]}
                         for name, data in generated.items()}}

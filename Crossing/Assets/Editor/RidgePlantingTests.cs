@@ -38,6 +38,192 @@ namespace Crossing.Editor
             }
         }
 
+        // A staged flat row must fail the same separation check that a
+        // competing row passes. Preserve the isolated leader and the
+        // native, paired mature tree even where their roots coincide.
+        private static void CheckShelter()
+        {
+            var row=new ValleyMesh();
+            void Add(string key,float x,float height)=>row.AddStand(key,
+                Matrix4x4.TRS(new Vector3(x,0,0),Quaternion.identity,new Vector3(1,height,1)));
+            Add("Fir",0,1);
+            Add("Fir",.1f,1);
+            Add("Fir",4,1);
+            Add("NurseryGreen",0,.6f);
+            Add("NurseryGreen",2,.6f);
+            Add("QuayTierLeaf",0,1);
+            float Height(int k)=>row.Plants![k].Item2.m11;
+            bool Layered()=>Height(1)<Height(0) && Height(3)<Height(4);
+            Check(!Layered(),"Unmodified row should expose the flat control.");
+            RidgeGrove.LayerWoodlot(row,"Fir",ValleyTerrain.PlantRadius("Fir"));
+            Check(Layered() && Height(0)==1 && Height(2)==1 && Height(5)==1,
+                "Lost sheltered growth, isolated leader or fixed crown.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void SurveyWoodlotsKeepTheirGroundAndCover()
+        {
+            CheckShelter();
+            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
+            var map=survey.WithRelief().AtScale().WithSites(Array.Empty<RidgeSite>());
+            int planted=0,leaders=0,low=0,high=0,leaning=0,sloped=0;
+            float area=0,dressed=0;
+            var root=new GameObject("Woodlot inspection");
+            var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
+            try
+            {
+                // Same DDCAF301 toe eyes, neutral LOD bias and an open box
+                // to count the full lot, including offscreen trees. This is a
+                // submission check, not a player timing or occlusion claim.
+                float side=Math.Max(map.Margin,Math.Max(Math.Abs(map.Top),map.Bottom))*.002f;
+                var box=GeometryUtility.CalculateFrustumPlanes(Matrix4x4.Ortho(-side,side,-side,side,-side,side));
+                float projection=.5f/Mathf.Tan(39*Mathf.Deg2Rad*.5f);
+                var near=new Vector3(133,22.33992f,260.448f);
+                var command=new Vector3(133,41.239307f,251.73627f);
+                var library=new Dictionary<string,(Bounds[] boxes,Vector3 factor)>();
+                (Bounds[] boxes,Vector3 factor) Native(string name)
+                {
+                    if (library.TryGetValue(name,out var cached)) return cached;
+                    var model=RidgeKit.RequirePrefab(name);
+                    var lods=model.GetComponent<LODGroup>().GetLODs();
+                    var bounds=Array.ConvertAll(lods,l=>l.renderers[0].GetComponent<MeshFilter>().sharedMesh.bounds);
+                    return library[name]=(bounds,RidgePlanting.PlantFactor(name,model.transform.localScale,map.Scale));
+                }
+                // DDCAF301 at t15600. A conservative broadleaf box, before
+                // cutout and wind, must clear the patrol's upper body at the
+                // two recorded poses. Actual visibility needs the player.
+                bool Obstructs(ValleyMesh leaves,Vector3 eye)
+                {
+                    int x=RidgeLayout.OriginX+133000,y=map.MainY-294000;
+                    var target=new Vector3(133,.001f*map.Grade(x,y)+.85f,294);
+                    foreach (var (key,m) in leaves.Plants!)
+                    {
+                        if (!key.EndsWith("Leaf",StringComparison.Ordinal)) continue;
+                        var (bounds,factor)=Native(key);
+                        var inv=RidgePlanting.PlantPose(m,factor).inverse;
+                        var start=inv.MultiplyPoint3x4(eye);
+                        var delta=inv.MultiplyPoint3x4(target)-start;
+                        foreach (var bound in bounds)
+                            if (bound.IntersectRay(new Ray(start,delta),out float t) && t<delta.magnitude) return true;
+                    }
+                    return false;
+                }
+                void Inside(string key,Matrix4x4 m,int seat,int index)
+                {
+                    var g=map.Grove(seat,index);
+                    var (bounds,factor)=Native(key);
+                    var pose=RidgePlanting.PlantPose(m,factor);
+                    foreach (var box0 in bounds)
+                    for (int j=0;j<8;j++)
+                    {
+                        var p=pose.MultiplyPoint3x4(box0.center+Vector3.Scale(box0.extents,
+                            new Vector3((j&1)==0 ? -1:1,(j&2)==0 ? -1:1,(j&4)==0 ? -1:1)));
+                        float dx=Mathf.Abs(p.x-.001f*(g.X-RidgeLayout.OriginX));
+                        float dz=Mathf.Abs(p.z-.001f*(map.MainY-g.Y));
+                        if (Mathf.Min(g.Width*.001f-dx,g.Depth*.001f-dz)<RidgePlanting.WindMargin-.001f)
+                            throw new InvalidOperationException($"{key} crossed grove {seat}/{index} at {p}.");
+                    }
+                }
+                string Cost(ValleyMesh leaves,ValleyMesh wood)
+                {
+                    var field=new RidgePlanting(surface,8);
+                    field.Add(leaves,root.transform);
+                    field.Add(wood,root.transform);
+                    string At(Vector3 eye)
+                    {
+                        int calls=0,total=0;
+                        long triangles=0;
+                        field.Inspect(eye,projection,box,(_,mesh,poses,start,count)=>{
+                            total+=count; calls++;
+                            triangles+=mesh.GetIndexCount(0)/3*(long)count;
+                        });
+                        return $"{total}/{calls}/{triangles}";
+                    }
+                    return At(near)+" "+At(command);
+                }
+
+                for (int bank=0;bank<RidgeMap.Banks;bank++)
+                for (int id=0;id<map.GroveCount;id++)
+                {
+                    var prior=new ValleyMesh();
+                    var raw=ValleyTerrain.WoodlotSites(map,bank,id,prior,0);
+                    var trunks=new ValleyMesh();
+                    var stand=ValleyTerrain.Woodlot(map,bank,id,trunks);
+                    var a=raw.Leaves.Plants!;
+                    var b=stand.Plants!;
+                    string lot=$"{map.Code} bank {bank} grove {id}";
+                    Check(a.Count==b.Count && prior.Plants!.Count==trunks.Plants!.Count,lot+" changed cover count.");
+                    float peak=0,top=0;
+                    for (int k=0;k<b.Count;k++)
+                    {
+                        var (name,pose)=b[k];
+                        var (key,original)=a[k];
+                        var sizes=pose.lossyScale;
+                        var oldSize=original.lossyScale;
+                        Check(key==name && original.GetColumn(3).Equals(pose.GetColumn(3)) && pose.determinant>0,
+                            lot+" moved a root, changed a species or inverted a plant.");
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*pose.m03);
+                        int y=map.MainY-Mathf.RoundToInt(1000*pose.m23);
+                        Check(pose.m13<=.001f*map.Grade(x,y),lot+" floating root.");
+                        Inside(name,pose,bank,id);
+                        if (name==raw.Pine)
+                        {
+                            peak=Mathf.Max(peak,oldSize.y);
+                            top=Mathf.Max(top,sizes.y);
+                            if (sizes.y<oldSize.y-.001f) leaders++;
+                            if (Mathf.Abs(pose.m01)+Mathf.Abs(pose.m21)>.001f) leaning++;
+                            Check(Mathf.Abs(sizes.x-oldSize.x)+Mathf.Abs(sizes.z-oldSize.z)<.001f,
+                                lot+" changed the native ridge of boughs.");
+                        }
+                        else if (name is "NurseryGreen" or "NurseryBloom")
+                        {
+                            if (sizes.y<oldSize.y-.001f) low++;
+                            if (sizes.y>oldSize.y+.001f) high++;
+                            Check(sizes.x+.001f>=oldSize.x && sizes.z+.001f>=oldSize.z,lot+" lost ground cover.");
+                            area+=oldSize.x*oldSize.z;
+                            dressed+=sizes.x*sizes.z;
+                            if (Mathf.Abs(pose.m01)+Mathf.Abs(pose.m21)>.001f) sloped++;
+                        }
+                        else
+                        {
+                            var (bark,stem)=trunks.Plants![k];
+                            var (priorKey,priorStem)=prior.Plants![k];
+                            var fixedStem=priorStem;
+                            fixedStem.m11=stem.m11;
+                            Check(bark==priorKey && fixedStem.Equals(stem) && pose.Equals(stem)
+                                && stem.m11<=priorStem.m11,lot+" separated or moved the clearing target.");
+                            Inside(bark,stem,bank,id);
+                        }
+                    }
+                    Check(Mathf.Abs(peak-top)<.001f,lot+" lost its longest conifer.");
+                    planted+=b.Count+trunks.Plants!.Count;
+                    if (bank==1 && id is 6 or 7 or 25 or 26)
+                    {
+                        RidgeGrove.LayerWoodlot(raw.Leaves,raw.Pine,raw.Radius);
+                        if (id==6)
+                            Check(Obstructs(raw.Leaves,near) && !Obstructs(stand,near) && !Obstructs(stand,command),
+                                lot+" did not reproduce and clear the eastern broadleaf obstruction.");
+                        Debug.Log($"{lot} sites/batches/triangles (inspection command) {Cost(raw.Leaves,prior)} -> {Cost(stand,trunks)}");
+                    }
+                }
+                Check(leaders>0 && low>0 && high>0 && sloped>0 && leaning>0 && dressed>area,
+                    "Standing woodlots lacked canopy or ground variation.");
+                Debug.Log($"Woodlots {map.Code} sites={planted} added=0 shorter={leaders} sheltered={low} open={high} leaning={leaning} sloped={sloped} understory scale area={area:F1}->{dressed:F1}");
+                var legacy=survey.WithBights().AtScale();
+                var old=ValleyTerrain.WoodlotSites(legacy,1,0,new ValleyMesh(),0).Leaves.Plants!;
+                var historical=ValleyTerrain.Woodlot(legacy,1,0,new ValleyMesh()).Plants!;
+                Check(old.Count==historical.Count,"Legacy planting count changed.");
+                for (int i=0;i<old.Count;i++) Check(old[i].Equals(historical[i]),"Legacy pose changed.");
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(surface);
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
         private static Plane[] Box(float left,float right) => new[] {
             new Plane(Vector3.right,-left),new Plane(Vector3.left,right),
             new Plane(Vector3.up,3),new Plane(Vector3.down,24),

@@ -124,8 +124,10 @@ def stage(base, destination):
     readers=run_path(str(source/'Tools/capacity_contract.py'))['SOURCES']
     outside=(Path(key).relative_to('Crossing') for key in readers
              if not key.startswith('Crossing/Assets/'))
+    patrol = run_path(str(source/'Tools/projections.py'))['patrol_inputs'](source)
+    inputs = (p.relative_to(source) for p in patrol if not (project/p.relative_to(source)).exists())
     for name in ('Tools/projections.py','Tools/scale.py','Tools/capacity_contract.py',
-                 'Rules/RidgeScale.json','Tests/Checks.csproj',*outside):
+                 'Rules/RidgeScale.json','Tests/Checks.csproj',*outside,*inputs):
         original=source/name
         require(original.is_file() and not original.is_symlink(), 'Missing or linked staging input '+str(name))
         (project/name).parent.mkdir(parents=True,exist_ok=True)

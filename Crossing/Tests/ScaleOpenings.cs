@@ -203,12 +203,17 @@ namespace Crossing
             {
                 var original=RidgeMap.Generate(seed,compact).WithFrontier(true,true).WithCoast().WithBights();
                 var revised=original.WithRelief();
-                bool rolled=RidgeMap.TryRollBoard(seed,compact,original.CoverCount,original,out var fresh,relief:true);
-                if(!rolled || !fresh.SameSurvey(revised))
-                    failures.Add(new Exception($"Seed {seed} compact={compact} rerolled {revised.Code} to {fresh.Code}"));
-                try { CheckHomeSurvey(revised,$"seed={seed} compact={compact} code={revised.Code}"); }
-                catch(Exception ex) { failures.Add(ex); Console.Error.WriteLine("SITES FAILED "+ex.Message); }
-                foreach(var survey in new[]{original,revised})
+                var capes=revised.WithCapes();
+                foreach(var target in new[]{revised,capes})
+                {
+                    var template=target.Capes ? target : original;
+                    bool rolled=RidgeMap.TryRollBoard(seed,compact,original.CoverCount,template,out var fresh,relief:!target.Capes);
+                    if(!rolled || !fresh.SameSurvey(target))
+                        failures.Add(new Exception($"Seed {seed} compact={compact} rerolled {target.Code} to {fresh.Code}"));
+                    try { CheckHomeSurvey(target,$"seed={seed} compact={compact} code={target.Code}"); }
+                    catch(Exception ex) { failures.Add(ex); Console.Error.WriteLine("SITES FAILED "+ex.Message); }
+                }
+                foreach(var survey in new[]{original,revised,capes})
                 for(int draw=0;draw<RidgeMap.PairedDrawCount;draw++)
                 {
                     int start=draw%RidgeMap.StartsPerBank;

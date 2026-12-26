@@ -130,20 +130,13 @@ namespace Crossing
                 start.StartDraw,start.FreeSites,source.WorldScale,combatRules:rules);
             using var recording=Scenario.Record(game,source.SnapshotEvery,source.FingerprintEvery,
                 start.CanWatch,source.Seed);
-            int next=0;
-            for(int tick=0;tick<=source.EndTick;tick++)
-            {
-                Require(game.Tick==tick,"Clock held in paid comparison");
-                while(next<source.InputCount && source.Input(next).Tick==tick)
-                    source.Timeline.Dispatch(game,ref next,source.InputCount,default);
-                if(tick<source.EndTick) game.Step();
-            }
-            var result=RecordedMatch.Read(recording.Capture().Encode());
+            var replay=recording.ReplayPlayerPrefix(source,source.EndTick,source.InputCount);
+            var result=RecordedMatch.Read(replay.Encode());
             result.Verify();
-            Require(!result.Staged && next==source.InputCount && result.InputCount==next &&
+            Require(!result.Staged && result.InputCount==source.InputCount &&
                 result.EndTick==source.EndTick && result.Fork(0,0).CombatRules==rules &&
                 result.Fork(result.EndTick).CombatRules==rules,"Paid replay or rule binding changed");
-            for(int i=0;i<next;i++)
+            for(int i=0;i<source.InputCount;i++)
             {
                 var a=source.Input(i);
                 var b=result.Input(i);

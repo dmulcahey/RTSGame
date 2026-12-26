@@ -126,7 +126,7 @@ namespace Crossing
             // belong to this process. A restore uses the current processor.
             if (owner == typeof(Duel)) return field is "stagedSource" or "recordedSeed" or "recording" or "intactEdge" or "siteBuffer" or
                 "<CandidateKernel>k__BackingField" or
-                "candidates" or "focusOrigins" or "travelOrigins" or "marchBatch" or "focusLines" or "impacts" or "engagements" or "sightings" or "observedIds" or
+                "flightContacts" or "candidates" or "focusOrigins" or "travelOrigins" or "marchBatch" or "focusLines" or "impacts" or "engagements" or "sightings" or "observedIds" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
             // restoreCoast remembers an unsaved editor toggle. The board
             // version already encodes the deployed shoreline profile.

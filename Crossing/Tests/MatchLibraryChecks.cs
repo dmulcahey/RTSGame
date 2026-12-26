@@ -11,14 +11,14 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // Same seed, distinct public surveys. Reopen both after storing the
+        // Same seed, distinct public surveys. Reopen all after storing the
         // newer game to catch a reader rerolling terrain or sharing its cache.
         // Keep this small resume check with the save owner on survey changes.
         private static void SurveySaves(string folder,int seed,RidgeCombatRules combat)
         {
             var prior=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithBights();
             var library=new MatchLibrary(folder);
-            var games=new[]{prior,prior.WithRelief()}.Select(map=>
+            var games=new[]{prior,prior.WithRelief(),prior.WithCapes()}.Select(map=>
             {
                 var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,combatRules:combat);
                 using var record=game.Record(Duel.Rate,Duel.Rate,watch:true);
@@ -30,7 +30,8 @@ namespace Crossing
                 var entry=library.Store("Survey "+map.BoardVersion,match);
                 return (game,map,match,entry);
             }).ToArray();
-            Require(games[0].entry.Board!=games[1].entry.Board,"Two surveys share one save identity");
+            Require(games.Select(row=>row.entry.Board).Distinct().Count()==games.Length,
+                "Two surveys share one save identity");
             var reopened=new MatchLibrary(folder);
             foreach(var (game,map,match,entry) in games)
             {
@@ -73,7 +74,7 @@ namespace Crossing
                     ObservationBytes(resumed.View(1)).SequenceEqual(ObservationBytes(game.View(1))),
                     "Restored survey changed the next tick, player packet or bot observation");
             }
-            Console.WriteLine($"PASS {combat} shared seed {seed}, isolated solo saves {games[0].map.Code} and {games[1].map.Code}");
+            Console.WriteLine($"PASS {combat} shared seed {seed}, isolated solo saves {string.Join(", ",games.Select(row=>row.map.Code))}");
         }
 
         // A quiet opening shares the preset, survey, seat and cursor.

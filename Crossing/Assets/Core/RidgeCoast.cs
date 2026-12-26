@@ -8,9 +8,10 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14;
-        public bool Relief=>ProfileOffset is ReliefInlandOffset or ReliefCoastOffset;
-        public bool Bights=>ProfileOffset is BightOffset or ReliefCoastOffset;
+        public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14, CapeVersion=15;
+        public bool Capes=>ProfileOffset==CapeOffset;
+        public bool Relief=>ProfileOffset is ReliefInlandOffset or ReliefCoastOffset or CapeOffset;
+        public bool Bights=>ProfileOffset is BightOffset or ReliefCoastOffset or CapeOffset;
         public bool Flanks=>ProfileOffset==FlankOffset || Bights;
         public bool Coastal=>ProfileOffset==CoastOffset || Flanks;
         public RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
@@ -32,6 +33,7 @@ namespace Crossing
 
         public RidgeMap WithRelief()
         {
+            if(Relief) return this;
             if(!FeederWoods) throw new InvalidOperationException("Choose a feeder or coastal survey first.");
             return WithProfile(Coastal ? ReliefCoastOffset : ReliefInlandOffset);
         }
@@ -40,6 +42,7 @@ namespace Crossing
         // surveys even when their density, scale or district size changes.
         public RidgeMap WithFlanks()=>ShoreProfile(FlankOffset);
         public RidgeMap WithBights()=>ShoreProfile(BightOffset);
+        public RidgeMap WithCapes()=>ShoreProfile(CapeOffset);
         private RidgeMap ShoreProfile(int offset)
         {
             if(!Coastal) throw new InvalidOperationException("Choose a coastal survey first.");
@@ -427,8 +430,28 @@ namespace Crossing
                         int u=radius+rise*Roll(lane+2,3200,4300)/10000;
                         int v=radius+rise*Roll(lane+3,6100,7500)/10000;
                         int w=radius+rise*Roll(lane+4,8600,9200)/10000;
-                        strip(along,radius,a,u);
-                        strip(a,u,b,v);
+                        if(map.Capes)
+                        {
+                            // The first return runs mostly across the bank.
+                            // Follow the radius here so short chords can
+                            // resolve a point, an eroded cove and its far
+                            // shoulder. Rejoin the original approach at b.
+                            // Leave the entire working face and its rear
+                            // bearing in place, including the lee corner.
+                            void Across(int x,int t,int z,int s)=>strip(t,x,s,z);
+                            int point=radius+(exposed ? DryLength : DockHalf);
+                            int lip=along+(a-along)*(point-radius)/(2*(u-radius));
+                            int hollow=point+Math.Min(DryLength,(u-point)*2/3);
+                            int depth=Math.Min(DryLength/2,(b-along)*(exposed ? 5 : 7)/10);
+                            Arc(lane+4,radius,along,point,lip,Across);
+                            Arc(lane+8,point,lip,hollow,along+depth,Across);
+                            Arc(lane+11,hollow,along+depth,v,b,Across);
+                        }
+                        else
+                        {
+                            strip(along,radius,a,u);
+                            strip(a,u,b,v);
+                        }
                         strip(b,v,c,w);
                         // Ease the last radial reach into the return.
                         // One unit outward per three alongshore avoids a

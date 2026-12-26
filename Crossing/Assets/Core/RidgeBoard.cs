@@ -50,7 +50,8 @@ namespace Crossing
         public string Code => ((uint)Fingerprint).ToString("X8", CultureInfo.InvariantCulture);
         public int Fingerprint { get; private set; }
         private const int CapacityVersion=5, SpacingVersion=6;
-        public int BoardVersion => Relief ? ReliefVersion : Bights ? BightVersion : Flanks ? FlankVersion : Coastal ? CoastVersion :
+        public int BoardVersion => Capes ? CapeVersion : Relief ? ReliefVersion :
+            Bights ? BightVersion : Flanks ? FlankVersion : Coastal ? CoastVersion :
             FeederWoods ? FeederVersion : Wilds ? WildVersion :
             Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
         private int GeometryHash(bool legacy=false)
@@ -181,7 +182,7 @@ namespace Crossing
             // V4's second field meant required participants. Those maps had
             // six physical basins. Preserve their identity when reading old files.
             if(!int.TryParse(numbers[0],NumberStyles.None,CultureInfo.InvariantCulture,out int version) ||
-                version<4 || version>ReliefVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
+                version<4 || version>CapeVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
             bool legacy=version==4, extended=version>=Version, spaced=version>=SpacingVersion;
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
                (legacy && numbers[1]!="2") ||
@@ -223,7 +224,8 @@ namespace Crossing
 
         // Retain the chosen coast during an editor round trip through inland.
         // V11–13 return to a plain v10 inland board on save. V14 persists
-        // the relief generation on both sides of the edit.
+        // the relief generation on both sides of the edit. V15 uses that
+        // same v14 inland terrain, retaining its capes only in the editor.
         private int restoreCoast;
         public bool TryShore(bool coastal,out RidgeMap revised)
         {
@@ -231,7 +233,7 @@ namespace Crossing
             if(coastal==Coastal) return true;
             if(!FeederWoods) return false;
             var candidate=coastal ? WithCoast() : WithProfile(Relief ? ReliefInlandOffset : FeederOffset);
-            if(!Relief)
+            if(!Relief || Capes || restoreCoast==CapeOffset)
             {
                 if(coastal && restoreCoast>CoastOffset) candidate=candidate.ShoreProfile(restoreCoast);
                 if(!coastal) candidate.restoreCoast=ProfileOffset;
@@ -258,7 +260,8 @@ namespace Crossing
                 var survey=Generate(unchecked(seed+attempt)&int.MaxValue,compact,cover)
                     .WithCapacity(template?.Capacity??MaxStarts).WithFrontier(expanded,dense);
                 var candidate=coastal ? survey.WithCoast().WithBights() : survey.WithWilds();
-                if(relief || template?.Relief==true) candidate=candidate.WithRelief();
+                if(template?.Capes==true) candidate=candidate.WithCapes();
+                else if(relief || template?.Relief==true) candidate=candidate.WithRelief();
                 if(!candidate.Playable()) continue;
                 revised=candidate;
                 return true;

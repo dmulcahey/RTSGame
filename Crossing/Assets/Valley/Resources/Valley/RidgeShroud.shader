@@ -33,6 +33,7 @@ Shader "Crossing/RidgeShroud"
             TEXTURE2D(_Eddies); SAMPLER(sampler_Eddies);
             CBUFFER_START(UnityPerMaterial)
                 float4 _Survey;
+                float4 _SightGrid; // active UV extent, unpadded dimensions
                 float _WaterLevel;
                 float _MistDetail;
                 float _MistSeconds;
@@ -53,8 +54,9 @@ Shader "Crossing/RidgeShroud"
             static const float ShoulderLimit = .78;
             half2 Coverage(float2 uv, float surfaceY, float localView, float commandView)
             {
-                float2 cell = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv,0).rg;
-                float2 wide = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv,2.18).rg;
+                float2 tile = uv*_SightGrid.xy;
+                float2 cell = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile,0).rg;
+                float2 wide = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile,2.18).rg;
                 cell.x = 1.-cell.x;
                 wide.x = 1.-wide.x;
                 // Vary only the shoulder, not the sample coordinates. The
@@ -86,10 +88,10 @@ Shader "Crossing/RidgeShroud"
                         _Sight.GetDimensions(width,height);
                         float2 r = .88/float2(width,height);
                         float2 s = float2(r.x,-r.y);
-                        float a = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+r,0).g;
-                        float b = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-r,0).g;
-                        float c = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+s,0).g;
-                        float d = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-s,0).g;
+                        float a = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+r,0).g;
+                        float b = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-r,0).g;
+                        float c = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+s,0).g;
+                        float d = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-s,0).g;
                         float bank = a+b+c+d;
                         float roll = max(shoulder.y/ShoulderLimit,smoothstep(.01,.40,.25*bank*strength));
                         float lift = min(.25*ShoulderLimit,(ShoulderLimit-shoulder.x)*roll);
@@ -107,8 +109,8 @@ Shader "Crossing/RidgeShroud"
                         float allowance = .015;
                         UNITY_BRANCH if(rise>allowance && rise<.04)
                         {
-                            float2 dx = float2(1./width,0.);
-                            float2 dz = float2(0.,1./height);
+                            float2 dx = float2(1./_SightGrid.z,0.);
+                            float2 dz = float2(0.,1./_SightGrid.w);
                             float across = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dx,0).r
                                          + SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv-dx,0).r;
                             float along = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dz,0).r
@@ -119,10 +121,10 @@ Shader "Crossing/RidgeShroud"
                                    * smoothstep(0.,.18,surfaceY-_WaterLevel);
                         UNITY_BRANCH if(bare>0.)
                         {
-                            float axis = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+float2(r.x,0.),0).g;
-                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-float2(r.x,0.),0).g);
-                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv+float2(0.,r.y),0).g);
-                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,uv-float2(0.,r.y),0).g);
+                            float axis = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(r.x,0.),0).g;
+                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(r.x,0.),0).g);
+                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(0.,r.y),0).g);
+                            axis = max(axis,SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(0.,r.y),0).g);
                             float rim = max(axis,max(max(a,b),max(c,d)));
                             // Diagonals reach sqrt(2) times farther. Weight
                             // only their excess by inverse distance. Restore
@@ -252,7 +254,7 @@ Shader "Crossing/RidgeShroud"
                     float2 tc=local/_Survey.zw;
                     float h=at.y-SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,tc,0).r;
                     float2 boundary=max(-local,local-_Survey.zw);
-                    half known=SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tc,sightLod).r;
+                    half known=SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tc*_SightGrid.xy,sightLod).r;
                     float2 drift=at.xz+wind;
                     half3 sky=SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,drift/239.,1.7).rgb;
                     float2 crosswind=float2(.8*drift.x+.6*drift.y,.8*drift.y-.6*drift.x);

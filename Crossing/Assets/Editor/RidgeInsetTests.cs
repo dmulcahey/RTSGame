@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Crossing.Editor
@@ -15,6 +16,7 @@ namespace Crossing.Editor
 
         public static void Verify()
         {
+            SurveyReading();
             var hud=new FieldHud { LayoutOnly=true };
             var markers=new DuelDesk.MarkerLayout();
             var map=RidgeMap.Reference;
@@ -86,6 +88,64 @@ namespace Crossing.Editor
             Check(old.Overlaps(DuelDesk.OrdersCard) && candidate.width>0 &&
                 !candidate.Overlaps(DuelDesk.OrdersCard) && !candidate.Overlaps(actionsBar) &&
                 !candidate.Overlaps(projects),"expanded map obscured orders or research");
+        }
+
+        // Synthetic overlap, reorientation and lost-view controls. Use the
+        // real published mark list and compare label clearance to an
+        // independent rectangle test, including a 64-bit mask boundary.
+        private static void SurveyReading()
+        {
+            Check(DuelDesk.InsetState(true,false,2)=="No sight report" &&
+                DuelDesk.InsetState(true,true,0)=="Unscouted" &&
+                DuelDesk.InsetState(true,true,1)=="Last seen" &&
+                DuelDesk.InsetState(true,true,2)=="In sight" &&
+                DuelDesk.InsetState(false,false,0)=="Full map","unavailable observation or stale visibility");
+            Check(DuelDesk.SurveyHeading(Vector3.forward)==Vector2.down &&
+                DuelDesk.SurveyHeading(Vector3.back)==Vector2.up &&
+                DuelDesk.SurveyHeading(Vector3.right-Vector3.up)==Vector2.right &&
+                DuelDesk.SurveyHeading(Vector3.down)==Vector2.zero,"camera yaw or north reversed");
+            var map=RidgeMap.Reference;
+            var hud=new FieldHud { LayoutOnly=true };
+            var marks=new DuelDesk.InsetMarks();
+            var area=new Rect(20,80,128,96);
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var v=DuelView.EditorAudience(roster,0,new[] {
+                new Contact { Id=1,Seat=0,Health=1,Kind=Hull.Worker,X=RidgeLayout.OriginX,Y=(map.Top+map.Bottom)/2 }
+            });
+            var selected=new HashSet<int>();
+            marks.Observe(v,selected);
+            foreach(float scale in new[]{1f,.75f,1.5f})
+            {
+                hud.BeginLayout(1440*scale,810*scale,default);
+                marks.Prepare(v,hud,area,scale,false,true);
+                Check(marks.Marks.Count==1 && marks.Marks[0].Point==area.center,"missing disclosed mark");
+                var live=hud.Actual(new Rect(area.center-Vector2.one*2,Vector2.one*4));
+                for(int x=0;x<100;x++)
+                {
+                    var tag=hud.Actual(new Rect(area.x+x,area.center.y-8,26,16));
+                    Check(marks.ClearForLabel(tag)==!live.Overlaps(tag),"caption overwrote a visible contact");
+                }
+                marks.Prepare(v,hud,area,scale,false,true);
+                Check(marks.Projected==0 && !marks.ClearForLabel(live),"label check changed cached geometry");
+                for(int i=0;i<8;i++)
+                {
+                    var label=DuelDesk.InsetTag(area.center,38,i);
+                    Check(!label.Contains(area.center) && marks.ClearForLabel(hud.Actual(label)),
+                        "a role tag displaced its target");
+                }
+            }
+            marks.Clear();
+            Check(!marks.ClearForLabel(hud.Actual(area)),"revocation retained previous clearance");
+            foreach(int width in new[]{96,181,205,230,350,444})
+            {
+                var chart=new Rect(0,0,width,100);
+                int metres=DuelDesk.SurveyInterval(map,chart);
+                int target=RidgeLayout.OriginX-map.Margin+metres*1000;
+                float pitch=DuelDesk.InsetPoint(map,chart,target,map.MainY).x;
+                Check(pitch>=35.99f && pitch<=90.01f &&
+                    DuelDesk.InsetTarget(map,chart,new Vector2(pitch,chart.center.y)).x==target,
+                    "grid and inverse map projection disagree");
+            }
         }
     }
 }

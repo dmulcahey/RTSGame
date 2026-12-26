@@ -4,6 +4,51 @@ using Random = System.Random;
 
 namespace Crossing
 {
+    internal sealed partial class ValleyMesh
+    {
+        // CU-N01 / FS-N01. Stain the exposed rock once, before the first
+        // upload. Later apron cuts interpolate this same finish. The dry
+        // tail stores sediment data in RGB and must stay byte-identical.
+        internal static void WeatherTidalStone(TidalBank bank)
+        {
+            var surface = bank.Surface;
+            int count = surface.positions.Count - bank.Ground.positions.Count;
+            const float lip = RidgeCoast.BankHeight * .001f - ValleyFall.Water;
+            for (int i = 0; i < count; i++)
+            {
+                Vector4 edge = surface.edgeDistances[i];
+                // Tag 21, face only. -1 is detached rock, [0,1] is the
+                // shingle fraction on the cut. Exclude folded inlet walls.
+                if (edge.w != 21 || edge.y != 0 || edge.z <= 0 ||
+                    (edge.x != -1 && (edge.x < 0 || edge.x >= 1))) continue;
+                float height = edge.z;
+                float top = edge.x == -1 ? 1.72f : lip;
+                if (height >= top) continue;
+
+                // One dipping bed through neighbouring cuts and outcrops.
+                // Local faults shift the damp line. Leave the shader's
+                // lichen, roughness and immersion response in charge.
+                Vector3 p = surface.positions[i];
+                float vein = Mathf.PerlinNoise(17 + .19f*p.x + .09f*p.z,
+                    53 + .22f*p.z - .36f*p.x + .37f*height);
+                float chalk = Mathf.SmoothStep(0, 1, (vein - .32f)*2.9f);
+                float dry = Mathf.SmoothStep(0, 1, (height - .08f - .21f*vein)*3.8f);
+                float weight = (1 - Mathf.Max(0, edge.x))*Mathf.Clamp01((top - height)*6);
+                Color32 c = surface.paints[i];
+                c.r = Stain(c.r, .57f + .65f*chalk, 1.03f + .53f*chalk, dry, weight);
+                c.g = Stain(c.g, .65f + .58f*chalk, .87f + .56f*chalk, dry, weight);
+                c.b = Stain(c.b, .67f + .46f*chalk, .72f + .58f*chalk, dry, weight);
+                surface.paints[i] = c;
+            }
+
+            static byte Stain(byte channel, float wet, float dry, float exposure, float weight)
+            {
+                float gain = Mathf.Lerp(1, Mathf.Lerp(wet, dry, exposure), weight);
+                return (byte)Mathf.Min(255, Mathf.RoundToInt(channel * gain));
+            }
+        }
+    }
+
     // Guide 1.0 CU-W01 waterside shelves and CW-W01 fractured terraces.
     // All stone shares the ravine's scanned material and the existing batch.
     // The two connected banks are traced before adding detached outcrops.

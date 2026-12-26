@@ -3,6 +3,7 @@ using System;
 using System.Linq;
 using System.IO;
 using Capacity = Crossing.RidgeCapacity;
+using FlightSegment = Crossing.RidgeFlightSweep.Segment;
 
 namespace Crossing
 {
@@ -49,6 +50,7 @@ namespace Crossing
                 Require(back.PhysicalRevision == basis.PhysicalRevision && back.All.SequenceEqual(basis.All) &&
                     basis.Get(d.Key).Equals(d), "Reset did not restore source " + d.Key);
             }
+            PatrolGeometry(basis);
             ScaleClearance(basis);
             ScaleBoundary(basis);
             ScaleInputs(basis);
@@ -175,6 +177,111 @@ namespace Crossing
                 reset.PhysicalRevision == initial.PhysicalRevision &&
                 tied.PhysicalRevision != initial.PhysicalRevision && initial.Get(cu).Width == 1450,
                 "Stale convoy radius or branch contamination");
+        }
+
+        // The scale owner checks neutral world-space measurements from both
+        // native frames. Revisit these witnesses upon an approved refit.
+        private static void PatrolGeometry(RidgeScaleSnapshot basis)
+        {
+            static void Check(RidgeScaleSnapshot scale,Side side,(int,int,int,int,int,int) expected)
+            {
+                Require(RidgeMountGeometry.TryPatrol(scale,side,out var p) &&
+                    (p.PivotRight,p.PivotUp,p.PivotForward,p.PortRight,p.PortUp,p.PortForward)==expected,
+                    "Neutral Patrol seat or port drift " + side);
+            }
+            var initial=basis.With(new RidgeScaleEdit("CU-Patrol",940,1300,1010),
+                new RidgeScaleEdit("FS-Patrol",1020,1520,840));
+            var changed=initial.With(new RidgeScaleEdit("CU-Patrol",depth:1700,height:1300),
+                new RidgeScaleEdit("FS-Patrol",depth:2000,height:920));
+            Check(changed,Side.Custodians,(0,899,-193,0,354,748));
+            Check(changed,Side.FarShore,(0,586,0,0,222,900)); // travel stop
+            Check(initial,Side.Custodians,(0,699,-148,0,275,572));
+            Check(initial,Side.FarShore,(0,535,0,0,203,860));
+            // The fitted socket can be positive even when rounding consumes
+            // all hull clearance. These legal legacy edits must only fail
+            // mount admission. Revisit the thresholds on a chassis refit.
+            foreach (var (side,key,first) in new[]{(Side.Custodians,"CU-Patrol",9),(Side.FarShore,"FS-Patrol",10)})
+            {
+                foreach (int height in new[]{3,first-1})
+                {
+                    var tiny=initial.With(new RidgeScaleEdit(key,height:height));
+                    Require(tiny.For(side,Hull.Patrol).Height==height &&
+                        !RidgeMountGeometry.TryPatrol(tiny,side,out var refused) && refused.Equals(default(RidgeMountGeometry)) &&
+                        tiny.With(new RidgeScaleEdit(key,height:initial.Get(key).Height)).PhysicalRevision==initial.PhysicalRevision,
+                        "Collapsed Patrol arc or legacy scale rollback "+key+" "+height);
+                }
+                var boundary=initial.With(new RidgeScaleEdit(key,height:first));
+                Require(RidgeMountGeometry.TryPatrol(boundary,side,out var ready) &&
+                    ready.TryAim(new FlightSegment(0,0,0,0,-10000,ready.PivotUp+ready.PortUp),0,-1,out _),
+                    "First clear Patrol could not fire level "+key);
+            }
+            PatrolAim(initial,changed);
+            var folded=initial.With(new RidgeScaleEdit("CU-Patrol",depth:10),
+                new RidgeScaleEdit("FS-Patrol",height:1));
+            Require(!RidgeMountGeometry.TryPatrol(folded,Side.Custodians,out _) &&
+                !RidgeMountGeometry.TryPatrol(folded,Side.FarShore,out _) &&
+                !RidgeMountGeometry.TryPatrol(initial,(Side)byte.MaxValue,out _),
+                "Reversed tube, collapsed port or unknown side accepted");
+        }
+
+        // Independent angle oracle and signed stations. Exercise real fits,
+        // not a second set of manually supplied pivots or port offsets.
+        private static void PatrolAim(RidgeScaleSnapshot initial,RidgeScaleSnapshot changed)
+        {
+            Require(!default(RidgeMountGeometry).TryAim(default,1,0,out _),"Accepted missing bore");
+            foreach (var side in new[]{Side.Custodians,Side.FarShore})
+            foreach (var scale in new[]{initial,changed})
+            {
+                Require(RidgeMountGeometry.TryPatrol(scale,side,out var m),"Missing Patrol fit");
+                const int east=-15000,south=5030,ground=-100,run=10000;
+                int py=south-m.PivotForward, pz=ground+m.PivotUp;
+                FlightSegment Axial(int distance,int z) => new(east,south,ground,east,py-distance,pz+z);
+                var flat=Axial(run,m.PortUp);
+                Require(m.TryAim(flat,0,-1,out var line) && line.X==east && line.Y==py-m.PortForward &&
+                    line.Z==pz+m.PortUp && line.TX==flat.TX && line.TY==flat.TY && line.TZ==flat.TZ,
+                    "Patrol bore lost seat, height, face or endpoint");
+                Require(!m.TryAim(flat,0,0,out _) && !m.TryAim(Axial(0,0),0,-1,out _) &&
+                    !m.TryAim(Axial(0,run),0,-1,out _) &&
+                    !m.TryAim(Axial(m.PortForward-1,m.PortUp),0,-1,out _) &&
+                    !m.TryAim(Axial(m.PortForward,m.PortUp),0,-1,out _) &&
+                    m.TryAim(Axial(m.PortForward+1,m.PortUp),0,-1,out _),
+                    "Degenerate Patrol or incorrect first forward millimetre");
+
+                // A line with slope t intersects the vertical axis at
+                // portHeight / cos(pitch). Probe both sides of the strict
+                // envelope, allowing for the final integer muzzle position.
+                foreach (double t in new[]{-m.MaxFallPerRun,m.MaxRisePerRun})
+                {
+                    int limit=(int)Math.Round(m.PortUp*Math.Sqrt(1+t*t)+run*t);
+                    int step=Math.Sign(t)*(int)Math.Ceiling(2*(1+Math.Abs(t)));
+                    Require(m.TryAim(Axial(run,limit-step),0,-1,out _) &&
+                        !m.TryAim(Axial(run,limit+step),0,-1,out _),"Unsafe Patrol pitch "+side);
+                }
+                // Resolve a rear-quarter shot with the independent angular
+                // form used by the client. Heading (3,4) displaces the seat.
+                var aim=new FlightSegment(east,south,ground,east-run,south-run,pz-m.PortUp);
+                double ox=.6*m.PivotForward,oy=.8*m.PivotForward;
+                double x=aim.TX-east-ox,y=aim.TY-south-oy,z=aim.TZ-pz;
+                double horizontal=Math.Sqrt(x*x+y*y);
+                double pitch=Math.Atan2(z,horizontal) -
+                    Math.Asin(m.PortUp/Math.Sqrt(horizontal*horizontal+z*z));
+                double arm=m.PortForward*Math.Cos(pitch)-m.PortUp*Math.Sin(pitch);
+                double rise=m.PortUp*Math.Cos(pitch)+m.PortForward*Math.Sin(pitch);
+                Require(m.TryAim(aim,3,4,out var rear) &&
+                    Math.Abs(rear.X-east-ox-x*arm/horizontal)<=.5 &&
+                    Math.Abs(rear.Y-south-oy-y*arm/horizontal)<=.5 &&
+                    Math.Abs(rear.Z-pz-rise)<=.5 && rear.TX==aim.TX && rear.TY==aim.TY && rear.TZ==aim.TZ,
+                    "Patrol traversal inherited chassis yaw "+side);
+
+                // A wide, low hull cannot retain its standard depression.
+                var size=scale.For(side,Hull.Patrol);
+                var wide=scale.With(new RidgeScaleEdit(size.Key,width:size.Width*2,height:size.Height/4));
+                Require(RidgeMountGeometry.TryPatrol(wide,side,out var lower) &&
+                    lower.MaxFallPerRun<m.MaxFallPerRun &&
+                    m.TryAim(Axial(run,m.PortUp-run/8),0,-1,out _) &&
+                    !lower.TryAim(new FlightSegment(0,0,0,0,-run,
+                        lower.PivotUp+lower.PortUp-run/8),0,-1,out _),"Stale Patrol fall limit "+side);
+            }
         }
 
         private static void InvalidScale(Action test)

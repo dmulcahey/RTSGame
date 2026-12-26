@@ -114,6 +114,10 @@ class Catalogue(unittest.TestCase):
         (self.project/"Rules").mkdir()
         for path in ("Tools/scale.py", "Tools/projections.py", "Tools/capacity_contract.py", "Rules/RidgeScale.json"):
             shutil.copyfile(preflight.PROJECT/path, self.project/path)
+        for src in projections.patrol_inputs(preflight.PROJECT):
+            dest = self.project/src.relative_to(preflight.PROJECT)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
         for name in (*limits.SOURCES, limits.GRAPH):
             (root/name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(preflight.PROJECT.parent/name, root/name)
@@ -547,6 +551,60 @@ class ServerProcess {{
         with self.assertRaisesRegex(ValueError, 'Missing or linked Watch source'):
             preflight.include_watch(self.project, {'Client':[], 'Core':[]})
 
+    def test_patrol_projection_uses_registered_bores_and_fit(self):
+        # The scale owner catches drift before a host or player compile,
+        # including warm receipts. Revisit these mutations after a refit.
+        initial, _ = projections.check(self.project)
+        kits = self.project/'Assets/Valley/Resources/Valley/Kits'
+        socket = kits/'CombatPatrolCU.prefab'
+        fit = self.project/'Assets/Client/RidgeWalkerFit.cs'
+        rig = self.project/'Assets/Client/RidgeCombatMount.cs'
+        parts = self.project/'Assets/Client/RidgeRigParts.cs'
+        binding = 'Patrol RidgeCombatMount binding'
+        tests = ((socket, 'm_Name: Muzzle', 'm_Name: Lost', 'Stale Patrol master'),
+                 (socket, 'y: 0.425, z: 0.648', 'y: 0.257, z: 1.172', 'Stale Patrol master'),
+                 (kits/'CombatPatrolFS_LOD2.asset', 'Mesh:', 'Lost:', 'Stale Patrol master'),
+                 (rig, 'gauge/fit.Head.y,length);', 'gauge/fit.Head.y,length*.5f);', binding),
+                 (rig, 'Origin + Vector3.Scale(Scale,point)', 'Origin + point', binding),
+                 (rig, 'barrel.localScale = tube.Scale;', 'barrel.localScale = Vector3.one;', binding),
+                 (rig, 'muzzle.SetParent(barrel,false);', 'muzzle.SetParent(head,false);', binding),
+                 (rig, 'kick*tube.Scale.z;', 'kick*tube.Scale.x;', binding),
+                 (rig, 'tube.AtRest(port.localPosition)', 'port.localPosition', binding),
+                 (rig, 'new GuardTube(fit,port).AtRest(port)', 'port*2', binding),
+                 (parts, 'Copy(slide,slices.slide)', 'Copy(owner,slices.slide)', 'Patrol RidgeRigParts binding'),
+                 (fit, '.44f*size.DepthM', '.45f*size.DepthM', 'stale projection'))
+        for path, old, new, error in tests:
+            with self.subTest(source=path.name, edit=new):
+                original = path.read_text()
+                self.assertIn(old, original)
+                try:
+                    path.write_text(original.replace(old, new, 1))
+                    with self.assertRaisesRegex(ValueError, error):
+                        projections.check(self.project)
+                    if new.endswith('length*.5f);'):
+                        with self.assertRaisesRegex(ValueError, error):
+                            projections.check(self.project, cache=self.project/'fresh')
+                finally:
+                    path.write_text(original)
+        # Labels, indentation and old code inside comments carry no fit.
+        original = rig.read_text()
+        labelled = re.sub(r'RidgeRigParts\.Link\(head,"[^"]+"\)', 'RidgeRigParts.Link(head,"alternate")', original)
+        self.assertNotEqual(original, labelled)
+        try:
+            rig.write_text(labelled.replace('gauge/fit.Head.y,length);',
+                           'gauge / fit.Head.y, /* previous length*.5f */ length);'))
+            checked, status = projections.check(self.project, cache=self.project/'fresh')
+            self.assertEqual('verified', status)
+            self.assertEqual(initial['outputs'], checked['outputs'])
+        finally:
+            rig.write_text(original)
+        alias = kits.parent/'Alias.mat.meta'
+        shutil.copyfile(kits.parent/'RidgeWorks.mat.meta', alias)
+        with self.assertRaisesRegex(ValueError, 'ambiguous material'):
+            projections.check(self.project)
+        alias.unlink()
+        self.assertEqual((initial, 'unchanged'), projections.check(self.project))
+
     def test_cache_is_content_based(self):
         initial, result = projections.check(self.project)
         self.assertEqual("verified", result)
@@ -746,6 +804,9 @@ class ServerProcess {{
                 ("Core/RidgeWatchWorkload.cs", "checked(u.Key.Slot+1)"),
                 ("Core/RidgeWatchWorkload.cs", "new Entry[extent]"),
                 ("../Tests/ActiveRosterChecks.cs", "(ticks-1)/leg>DirectiveCodec.QueueLimit"),
+                ("Core/RidgeFlightContacts.cs", "!FitsCandidateGrid(units.Count)"),
+                ("Core/RidgeFlightContacts.cs", "bodies.Reserve(game,game.units.Count)"),
+                ("Core/RidgeFlightContacts.cs", "bodies.Span.Slice(0,game.units.Count)"),
                 ("Core/RidgeCandidates.cs", "cut!.Slots.Slice(0,marchCount)"),
                 ("Core/RidgeCandidates.cs", "var travelLinks=travel ? links.Span : default"),
                 ("Core/RidgeCandidates.cs", "MarkPrefix(boxes.Slice(0,i),ref travelLinks,ref fine)"),
@@ -914,6 +975,16 @@ class ServerProcess {{
                 with self.assertRaisesRegex(ValueError, "Capacity contract"):
                     projections.check(self.project)
                 path.write_bytes(data)
+        # A truncated last actor silently removes an intervening blocker.
+        path = base / "Core/RidgeFlightContacts.cs"
+        data, stamp = path.read_bytes(), path.stat().st_mtime_ns
+        symbol = b"bodies.Reserve(game,game.units.Count)"
+        self.assertEqual(data.count(symbol), 1)
+        path.write_bytes(data.replace(symbol, b"bodies.Reserve(game,game.units.Count-1)"))
+        os.utime(path, ns=(stamp, stamp))
+        with self.assertRaisesRegex(ValueError, "RidgeFlightContacts.*must bind.*bodies.Reserve"):
+            projections.check(self.project)
+        path.write_bytes(data)
         # The last survey sample must fit. The one-short allocation
         # still compiles, so catch it before opening a private survey.
         path = base / "Core/RidgeAuthority.cs"

@@ -71,16 +71,18 @@ Install the snapshot on an isolated survey before deployment. Recreate a physica
 
 ## Generated files and recovery
 
-Only [RidgeScale.json](../Rules/RidgeScale.json) is editable. The version 1 migration protects native dimensions, catalogue order, key and faction mapping. Keep artist pivots and native meshes in their existing owners. The generator in [scale.py](scale.py) validates the schema and writes these projections.
+Edit field dimensions in [RidgeScale.json](../Rules/RidgeScale.json). The version 1 migration protects native dimensions, catalogue order, key and faction mapping. Keep artist pivots and native meshes in their existing owners. The generator in [scale.py](scale.py) validates the schema and writes these projections.
 
 | Source inputs | Generated reader | Recheck |
 |---|---|---|
-| Design frames, field dimensions and shared foundations | [RidgeScaleData.cs](../Assets/Core/RidgeScaleData.cs) | Server, AI, client, tests, persistence, shared bounds and measurements |
+| Design frames, field dimensions, shared foundations and Patrol fittings | [RidgeScaleData.cs](../Assets/Core/RidgeScaleData.cs) | Server, AI, client, tests, persistence, shared bounds and measurements |
 | Sparse component inputs | [RidgeScalePresentation.cs](../Assets/Client/RidgeScalePresentation.cs) | Client fit readers and measurements |
 | Simulation, command, save, wire and render limits | [RidgeCapacityData.cs](../Assets/Core/RidgeCapacityData.cs) | Rules, storage, plans, commands, histories, both clients and saves |
 | `capacity.render.apertures` | [RidgeCapacity.hlsl](../Assets/Valley/Resources/Valley/RidgeCapacity.hlsl) | Selection and indexed shader texture |
 
 `check --json` reports the build dependencies and content digests. After a direct catalogue edit, run `generate` to preview changed projections and `generate --apply` to write them. Identical files and Unity metadata stay untouched. Keep an external copy of the JSON for experiments with nullable components or a storage profile. A CSV restores operating triples only.
+
+For the two Patrols the [projection check](projections.py) verifies the registered editable masters, prefab sockets, LODs and the [world-scale fit](../Assets/Client/RidgeWalkerFit.cs). After an approved refit, check the [native rims](KitTransfer/Blender/test_prefab.py), regenerate together with the fitted source and verify both mounts in the player. Never edit the generated offsets. [TryPatrol](../Assets/Core/RidgeScale.cs) returns signed neutral millimetres from the ground anchor to the pivot and from the pivot to bore zero. Local +Z points forward and +Y points up. A reversed tube or collapsed port has no valid fit. The geometry identifier is separate from physical and presentation revisions. Measure clearances, motion and firing permission separately.
 
 For ordinary write errors the command restores its prior bytes. If a process was interrupted during replacement, run `Crossing/Tools/python.sh Crossing/Tools/scale.py recover` before building. The recovery file lives beside the JSON. Preserve any intervening edits separately before recovering. For a completed edit, restore the prior JSON and regenerate matching outputs together, then run `check`. When returning to pre-migration sources, restore the matching reader and catalogue as a unit.
 

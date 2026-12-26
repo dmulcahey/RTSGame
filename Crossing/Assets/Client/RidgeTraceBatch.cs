@@ -260,8 +260,8 @@ namespace Crossing
                 // LineRenderer converts its gradient to the active color space.
                 // RidgeImpulse receives our packed UNorm8 RGB unchanged, so do
                 // the conversion once per profile, before interpolation. Alpha
-                // carries the remaining lifetime and must stay linear.
-                start.a = end.a = Mathf.Clamp01(sample.Duration / gun.Duration);
+                // carries exposure energy without a color-space transform.
+                start.a = end.a = gun.TraceHeat(sample.Duration / gun.Duration);
                 output[0] = new Vertex { Point = sample.Start - a, Tint = start, Uv = Vector2.zero };
                 output[1] = new Vertex { Point = sample.Start + a, Tint = start, Uv = new Vector2(0, span.y) };
                 output[2] = new Vertex { Point = sample.End + b, Tint = end, Uv = span };

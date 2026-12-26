@@ -420,11 +420,10 @@ namespace Crossing.Editor
                 foreach (float energy in new[] { 1f, .5f, .125f, 1f })
                 {
                     var gun = new Gun(bronze, mount);
-                    Color a = gun.Breech, b = gun.Tip;
-                    a.a = b.a = energy;
                     RidgeEffects.SetLineProfile(line, paint, gun, Vector3.Distance(start, end));
-                    line.startColor = a;
-                    line.endColor = b;
+                    RidgeEffects.Expose(line, gun, energy);
+                    var taper = line.widthCurve;
+                    Assert.AreEqual(gun.StartScale / gun.EndScale, taper.Evaluate(0) / taper.Evaluate(1), .00001f);
                     line.BakeMesh(baked, lens, false);
                     var points = baked.vertices;
                     var colors = baked.colors32;
@@ -488,9 +487,10 @@ namespace Crossing.Editor
                         Vector3.up, orthographic);
                     Assert.AreEqual(start, (vertices[0].Point + vertices[1].Point) * .5f);
                     Assert.AreEqual(end, (vertices[2].Point + vertices[3].Point) * .5f);
-                    Assert.AreEqual(sample.Width * (bronze ? .90f : 1.17f),
+                    bool pressure = mount == Hull.Heavy || mount == Hull.Cutter && !bronze;
+                    Assert.AreEqual(sample.Width * (pressure ? 1.28f : bronze ? .90f : 1.17f),
                         (vertices[1].Point - vertices[0].Point).magnitude, .00001f);
-                    Assert.AreEqual(sample.Width * (bronze ? 1.14f : .89f),
+                    Assert.AreEqual(sample.Width * (pressure ? .60f : bronze ? 1.14f : .89f),
                         (vertices[2].Point - vertices[3].Point).magnitude, .00001f);
                     Assert.AreEqual(0, vertices[0].Uv.x);
                     Assert.AreEqual(0, vertices[0].Uv.y);
@@ -500,7 +500,7 @@ namespace Crossing.Editor
                     Assert.AreEqual((bronze && mount != Hull.Heavy ? -5f : 5f) / gun.Weight,
                         vertices[2].Uv.x, .00001f);
                     Color startColor = gun.Breech, endColor = gun.Tip;
-                    startColor.a = endColor.a = .5f;
+                    startColor.a = endColor.a = mount == Hull.Heavy ? .25f : pressure ? .375f : .5f;
                     Assert.AreEqual((Color32)startColor, vertices[0].Tint);
                     Assert.AreEqual((Color32)endColor, vertices[3].Tint);
                 }

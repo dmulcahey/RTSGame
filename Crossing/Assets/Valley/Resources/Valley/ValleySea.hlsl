@@ -83,22 +83,25 @@ float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float 
 }
 
 void SeaWash(float blend, float fetch, float depth, float visibleDepth,
-             float shorePath, float patches, float threads, float4 silk,
-             float4 rafts, float light, inout float3 water, inout float foam)
+             float shorePath, float patches, float2 swellSlope,
+             float groups, float2 ripple, float light, inout float3 water, inout float foam)
 {
-    // A torn swash climbs the shallow side of the submerged bars.
-    // A rock or quay in the depth buffer catches a tighter, darker meniscus.
-    // Quiet water between groups keeps the reflection legible at command zoom.
-    float contact = 1-smoothstep(.018,.32,shorePath);
+    // The displaced swell rises where its slope points upwind.
+    // Resolve its gentle 0.1 to 0.7% grades. Soundings limit the wash but
+    // cannot synchronize breakers along an entire depth contour.
+    float front = smoothstep(.001,.007,dot(swellSlope,_Estuary.zw));
     float rim = 1-smoothstep(.74,3.38,min(depth,visibleDepth));
-    float t = _ValleySeconds * (1-_Still);
-    float surge = .5+.5*sin(4.13*depth + 2.21*t + 5.6*rafts.b + 1.32*silk.b);
-    float front = smoothstep(.71,.98,surge) * (.26+.74*patches);
-    float bubbles = smoothstep(.35,.62,.51*silk.b + .42*rafts.b + .17*silk.a);
-    float lacing = saturate(.20 + .49*threads + .36*bubbles + .41*silk.a);
-    float shore = rim * (.44+.56*fetch) * (.31+.69*bubbles);
-    float breaker = shore * (.06+.94*front) * lacing;
-    float fringe = contact * (.037+.14*fetch) * (.08+.92*bubbles);
+    // Use the existing broad eddies and crosswind cell seams. The
+    // lengthwise river strands alone would comb a whole bar into stripes.
+    float pockets = smoothstep(.41,.58,.62*groups + .38*ripple.x);
+    float lace = saturate(.17 + .50*patches + .58*ripple.y);
+    float shore = rim * fetch * pockets;
+    float breaker = shore * front * lace;
+    // The unbent eye ray meets a hull, pile or rock before the surveyed
+    // bed. Catch broken flecks on that edge even on a deep, quiet berth.
+    float contact = 1-smoothstep(.018,.32,shorePath);
+    float obstruction = smoothstep(.018,.32,depth-shorePath);
+    float fringe = contact * (.037+.14*fetch+.19*obstruction) * pockets * lace;
     foam = lerp(foam, saturate(1.14*breaker + fringe), blend);
     water *= 1-blend*contact*(.07+.09*patches);
     water += float3(.067,.128,.098) * (shore*.28+breaker*.62)

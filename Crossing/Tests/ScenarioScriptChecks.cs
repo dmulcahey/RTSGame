@@ -95,8 +95,58 @@ namespace Crossing
             }
         }
 
+        // Survey and combat comparisons share a player-only prefix. Exercise
+        // both an in-tick handoff and a later cut between periodic marks.
+        // The short production run belongs here because a final fingerprint
+        // alone cannot detect a missing intermediate verification point.
+        private static void NestedSurveyCuts()
+        {
+            const int seed=ScenarioRules.DefaultSeed;
+            var rules=RidgeConfig.Standard;
+            Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var board,relief:true),
+                "Nested survey opening");
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:board);
+            RecordedMatch west,both;
+            using(var first=Scenario.Record(game,watch:true,seed:seed))
+            {
+                Require(game.Apply(0,Ready),"First commitment");
+                west=first.Capture();
+            }
+            var resumed=west.Fork(0,1);
+            using(var second=resumed.Continue(west))
+            {
+                Require(resumed.Apply(1,Ready),"Second commitment");
+                resumed.Step();
+                both=second.Capture();
+            }
+            const string script=@"{""version"":2,""tick"":0,""applied"":0,""steps"":[
+                {""advance"":1},{""ai"":[]},{""advance"":1},{""expect"":{""view.Tick"":2}}]}";
+            var source=ScenarioScript.Run(script,both);
+            var bytes=source.Encode();
+            var expected=new[]{(0,0),(0,1),(1,2),(2,2)};
+            Require(source.Marks.Select(m=>(m.Tick,m.Applied)).SequenceEqual(expected),
+                "Opening or branch cut missing from control");
+            var coast=ScenarioCommand.RecordRelief(bytes,script,1,2,capes:true);
+            var district=ScenarioCommand.RecordDistrict(bytes);
+            foreach(var replay in new[]{coast,district})
+            {
+                replay.Verify();
+                Require(replay.Marks.Select(m=>(m.Tick,m.Applied)).SequenceEqual(expected) &&
+                    !replay.Marks[1].Hash.SequenceEqual(source.Marks[1].Hash),
+                    "Lost branch cut or reused the source fingerprint");
+            }
+            Require(coast.Fork(2).View(0).Layout.Capes && district.CombatRules==RidgeCombatRules.District,
+                "Comparison did not activate the requested change");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(bytes,script,1,1,capes:true),
+                "unreachable command count after the commitment tick");
+            var bad=RecordedMatch.Read(bytes);
+            bad.Marks[1].Hash[0]^=1;
+            RejectRecording(bad.Verify,"changed in-tick branch fingerprint with a valid final state");
+        }
+
         internal static void ScenarioScriptChecks()
         {
+            NestedSurveyCuts();
             RecordedAdmin();
             ScenarioPolling();
             var game = Match(solo:true);

@@ -20,6 +20,7 @@ Shader "Crossing/RidgeSurveyOverlay"
                 float4 _Remembered;
                 float4 _ClearCell;
                 float4 _Tint;
+                float4 _SightGrid;
             CBUFFER_END
 
             struct Varying { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; };
@@ -42,10 +43,10 @@ Shader "Crossing/RidgeSurveyOverlay"
 
             float4 Fragment(Varying i) : SV_Target
             {
-                uint w,h;
-                _MainTex.GetDimensions(w,h);
-                float2 q = i.uv * float2(w,h) - .5;
-                int2 p = int2(floor(q)), limit = int2(w,h)-1;
+                // The native mip chain has a repeated right and top edge.
+                // Map exact level-zero cells over the original survey.
+                float2 q = i.uv * _SightGrid.zw - .5;
+                int2 p = int2(floor(q)), limit = int2(_SightGrid.zw)-1;
                 float2 f = frac(q);
                 float4 a = lerp(Cell(p,limit),Cell(p+int2(1,0),limit),f.x);
                 float4 b = lerp(Cell(p+int2(0,1),limit),Cell(p+int2(1,1),limit),f.x);

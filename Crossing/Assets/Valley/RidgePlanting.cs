@@ -956,12 +956,15 @@ namespace Crossing
     {
         // An off-centre crown can be wider at a distant LOD. Use the actual
         // masters and include the paired trunk, independent of planting yaw.
-        private static readonly Dictionary<string,float> crownRadii = new();
-        internal static float PlantRadius(string key,RidgeScaleSnapshot? scale=null)
+        private static readonly Dictionary<string,(float Radius,float Rise)> crowns = new();
+        internal static float PlantRadius(string key,RidgeScaleSnapshot? scale=null) =>
+            PlantEnvelope(key,scale).Radius;
+
+        internal static (float Radius,float Rise) PlantEnvelope(string key,RidgeScaleSnapshot? scale=null)
         {
             bool standard=scale==null || ReferenceEquals(scale,RidgeScale.Default);
-            float radius=0;
-            if (standard && crownRadii.TryGetValue(key,out radius)) return radius;
+            float radius=0,rise=0;
+            if (standard && crowns.TryGetValue(key,out var cached)) return cached;
             var prefab = RidgeKit.RequirePrefab(key);
             var factor = RidgePlanting.PlantFactor(key,prefab.transform.localScale,scale);
             var group = prefab.GetComponent<LODGroup>();
@@ -971,14 +974,32 @@ namespace Crossing
                 var corner = new Vector2((Mathf.Abs(b.center.x)+b.extents.x)*factor.x,
                                          (Mathf.Abs(b.center.z)+b.extents.z)*factor.z);
                 radius = Mathf.Max(radius,corner.magnitude);
+                rise = Mathf.Max(rise,(Mathf.Abs(b.center.y)+b.extents.y)*factor.y);
             }
-            if (standard) crownRadii[key] = radius;
-            return radius;
+            if (standard) crowns[key] = (radius,rise);
+            return (radius,rise);
         }
 
         // Both banks share the same master library. A lot has its own draw,
         // independent of the road, work sites, starting seat or adjacent lots.
         public static ValleyMesh Woodlot(RidgeMap map,int seat,int index,ValleyMesh wood,int variant=0)
+        {
+            var stand=WoodlotSites(map,seat,index,wood,variant);
+            if (map.Relief)
+            {
+                RidgeGrove.LayerWoodlot(stand.Leaves,stand.Pine,stand.Radius);
+                RidgeGrove.DressWoodlot(stand.Leaves,wood,map,map.Grove(seat,index),stand.Pine,stand.Belt,stand.Mature);
+            }
+            return stand.Leaves;
+        }
+
+        internal static float GrowingRoom((int X,int Y,int Width,int Depth) lot,int dx,int dz) =>
+            Mathf.Min(lot.Width-Mathf.Abs(dx),lot.Depth-Mathf.Abs(dz))*.001f - RidgePlanting.WindMargin;
+
+        // The seeded planting owns roots, species, spacing and the
+        // playable footprint independently of competition above ground.
+        internal static (ValleyMesh Leaves,string Pine,float Radius,Vector2 Belt,float Mature) WoodlotSites(
+            RidgeMap map,int seat,int index,ValleyMesh wood,int variant)
         {
             var leaves = new ValleyMesh();
             var g = map.Grove(seat,index);
@@ -994,8 +1015,7 @@ namespace Crossing
             {
                 int x = g.X + Mathf.RoundToInt(offset.x*1000);
                 int y = g.Y - Mathf.RoundToInt(offset.y*1000);
-                room = Mathf.Min(g.Width-Mathf.Abs(x-g.X),g.Depth-Mathf.Abs(y-g.Y))*.001f
-                    - RidgePlanting.WindMargin;
+                room = GrowingRoom(g,x-g.X,g.Y-y);
                 return new Vector3(x-RidgeLayout.OriginX,map.Grade(x,y)-65,map.MainY-y)*.001f;
             }
 
@@ -1084,7 +1104,7 @@ namespace Crossing
                     leaves.AddStand(key,Matrix4x4.TRS(basePoint,Quaternion.Euler(0,brush.Next(360),0),scale));
                 }
             }
-            return leaves;
+            return (leaves,pine,pineRadius,flank,original);
         }
 
         private static float Maturity(byte crop) => Mathf.Abs(crop*(2f/255)-1);

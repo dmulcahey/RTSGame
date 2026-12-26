@@ -163,12 +163,70 @@ namespace Crossing.Editor
             finally { RidgeRoles.DestroyOwned(deck.gameObject); }
         }
 
+        // Core does not grant the Editor access to internal flight types.
+        // Compare the real neutral Fire and LastPort producers to the host
+        // without adding an engine dependency or a second client rule.
+        private static void NeutralPatrolBores()
+        {
+            const BindingFlags hidden=BindingFlags.NonPublic|BindingFlags.Static;
+            var core=typeof(RidgeScale).Assembly;
+            var mount=core.GetType("Crossing.RidgeMountGeometry",true)!;
+            var segment=core.GetType("Crossing.RidgeFlightSweep+Segment",true)!;
+            var fitMount=mount.GetMethod("TryPatrol",hidden)!;
+            var solve=mount.GetMethod("TryAim",Instance)!;
+            var socket=typeof(RidgeRoles).GetNestedType("Fitting",BindingFlags.NonPublic)!.GetMethod("Socket",hidden)!;
+            var basis=RidgeScale.Default.With(new RidgeScaleEdit("CU-Patrol",940,1300,1010),
+                new RidgeScaleEdit("FS-Patrol",1020,1520,840));
+            var changed=basis.With(new RidgeScaleEdit("CU-Patrol",depth:1700,height:1300),
+                new RidgeScaleEdit("FS-Patrol",depth:2000,height:920));
+            foreach (Side side in new[]{Side.Custodians,Side.FarShore})
+            foreach (var scale in new[]{basis,changed})
+            {
+                var args=new object?[]{scale,side,null};
+                Assert.IsTrue((bool)fitMount.Invoke(null,args)!);
+                var fitting=RidgeWalkerFit.For(side,Hull.Patrol,true,scale);
+                var station=(Vector3)socket.Invoke(null,new object[]{Hull.Patrol,side})!;
+                var deck=new GameObject("Neutral Patrol bearing").transform;
+                try
+                {
+                    using var parts=new RidgeRigParts();
+                    var paint=Resources.Load<Material>("Valley/RidgeWorks");
+                    var weapon=new RidgeCombatMount(deck,Hull.Patrol,side,paint,paint,fitting,parts);
+                    foreach (var face in new[]{(x:0,y:-1),(x:3,y:4)})
+                    foreach (int z in new[]{0,1800})
+                    {
+                        var aim=new Vector3(3,z*.001f,8);
+                        var line=Activator.CreateInstance(segment,Instance,null,new object[]{0,0,0,3000,-8000,z},null)!;
+                        var request=new object?[]{line,face.x,face.y,null};
+                        Assert.IsTrue((bool)solve.Invoke(args[2],request)!);
+                        int Field(string name) => (int)segment.GetField(name,Instance)!.GetValue(request[3])!;
+                        var expected=new Vector3(Field("X"),Field("Z"),-Field("Y"));
+                        var heading=Quaternion.LookRotation(new Vector3(face.x,0,-face.y));
+                        deck.SetPositionAndRotation(heading*Vector3.Scale(station,fitting.Body),heading);
+                        weapon.Reset();
+                        weapon.Track(Vector3.zero,aim,0,1);
+                        var live=weapon.Fire(Vector3.zero,aim,1);
+                        // Sub-mm seat and port rounding, integer world position
+                        // and the angular change induced at this range.
+                        Assert.Less((live*1000-expected).magnitude,3f,side+" mounted port");
+                        // LastPort has no heading input. Check it in its
+                        // declared neutral frame, without synthesizing a pose.
+                        if (face.x!=0) continue;
+                        var last=RidgeCombatMount.LastPort(Hull.Patrol,side,station,Vector3.zero,aim,true,scale);
+                        Assert.Less((last*1000-expected).magnitude,3f,side+" neutral port");
+                    }
+                }
+                finally { RidgeRoles.DestroyOwned(deck.gameObject); }
+            }
+        }
+
         // Replay the previous two writes on a sibling with the same parent.
         // The firing solution stays owned by the mount. Exercise both a
         // traversing head and a partially recoiled one with a moving origin.
         [Test]
         public void CombinedHeadMatchesSeparateWrites()
         {
+            NeutralPatrolBores();
             foreach (Side side in new[] { Side.Custodians,Side.FarShore })
             foreach (Hull kind in new[] { Hull.Heavy,Hull.Patrol })
             foreach (bool scaled in new[] { true,false })

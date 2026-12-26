@@ -16,6 +16,34 @@ namespace Crossing
         internal static readonly Color32 Remembered=new Color32(20,39,61,146);
         internal static readonly Color32 ClearCell=new Color32(20,39,61,0);
 
+        // The broadest shroud lookup blends levels 2 and 3. Halve evenly
+        // through those levels. Odd reductions displaced a bank by metres on
+        // a 395 x 355 survey. Only storage grows, never the survey itself.
+        private const int MipBlock=1<<3;
+        internal static int Aligned(int cells) => (cells+MipBlock-1)/MipBlock*MipBlock;
+        internal static Vector4 Grid(int width,int height) =>
+            new Vector4((float)width/Aligned(width),(float)height/Aligned(height),width,height);
+
+        // Extend the clamp border at the positive ends. Fill every texel,
+        // including on a seat change, before unlocking the native buffer.
+        internal static void Pack(ReadOnlySpan<byte> image,ReadOnlySpan<byte> seen,int width,Span<byte> coverage)
+        {
+            int pitch=2*Aligned(width),offset=0;
+            for(int start=0;start<image.Length;start+=width)
+            {
+                var row=coverage.Slice(offset,pitch);
+                Encode(image.Slice(start,width),seen.Slice(start,width),row);
+                for(int k=2*width;k<pitch;k+=2)
+                {
+                    row[k]=row[k-2];
+                    row[k+1]=row[k-1];
+                }
+                offset+=pitch;
+            }
+            var last=coverage.Slice(offset-pitch,pitch);
+            for(;offset<coverage.Length;offset+=pitch) last.CopyTo(coverage.Slice(offset,pitch));
+        }
+
         internal static void Encode(ReadOnlySpan<byte> image,ReadOnlySpan<byte> seen,Span<byte> coverage)
         {
             for (int i=0;i<image.Length;i++)
@@ -269,16 +297,20 @@ namespace Crossing
             height = RidgeExploration.Rows(map);
             left = OriginX-map.Margin;
             bottom = map.Bottom;
-            if (mask == null || mask.width!=width || mask.height!=height)
+            if (mask == null || ground == null || ground.width!=width || ground.height!=height)
             {
                 if (mask!=null) Release(mask);
                 // Filter current and unknown occupancy independently. A
                 // blurred mixture of both must not look like explored ground.
-                mask = new Texture2D(width,height,TextureFormat.RG16,true,true)
+                mask = new Texture2D(RidgeSurveyMask.Aligned(width),RidgeSurveyMask.Aligned(height),
+                    TextureFormat.RG16,true,true)
                 {
                     name="Current observation", filterMode=FilterMode.Trilinear, wrapMode=TextureWrapMode.Clamp
                 };
                 mist.SetTexture("_Sight",mask);
+                var grid=RidgeSurveyMask.Grid(width,height);
+                mist.SetVector("_SightGrid",grid);
+                overlay?.SetVector("_SightGrid",grid);
                 if(ground!=null) Release(ground);
                 ground=new Texture2D(width,height,TextureFormat.RFloat,false,true)
                 {
@@ -653,10 +685,13 @@ namespace Crossing
                 // Write straight into level zero. Do not keep a native alias
                 // past Apply, which rebuilds the complete mist mip chain.
                 var coverage=mask!.GetPixelData<byte>(0).AsSpan();
-                RidgeSurveyMask.Encode(image,sheet.Seen,coverage);
+                RidgeSurveyMask.Pack(image,sheet.Seen,width,coverage);
                 if (ink!=null)
                 {
-                    RidgeSurveyMask.Colors(coverage,ink.GetPixelData<Color32>(0).AsSpan());
+                    var pixels=ink.GetPixelData<Color32>(0).AsSpan();
+                    int pitch=2*mask.width;
+                    for(int j=0;j<height;j++)
+                        RidgeSurveyMask.Colors(coverage.Slice(j*pitch,2*width),pixels.Slice(j*width,width));
                     ink.Apply(false,false);
                 }
                 mask.Apply(true,false);

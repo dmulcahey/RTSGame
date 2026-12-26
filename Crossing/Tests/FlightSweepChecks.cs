@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using static Crossing.RidgeFlightSweep;
 using static Crossing.RidgeLayout;
 
@@ -34,7 +35,7 @@ namespace Crossing
         {
             Bodies();
             Flights();
-            int contacts=0,clear=0,crests=0,slopes=0;
+            int contacts=0,clear=0,crests=0,slopes=0,transitions=0,misses=0;
             foreach(int seed in new[]{68231,615})
             foreach(bool compact in new[]{false,true})
             {
@@ -50,11 +51,15 @@ namespace Crossing
                 Terrain(Reverse(vertical),map,out var up);
                 At(up,0,"Initial overlap");
                 Coasts(map);
+                Headlands(map,prior.WithCapes().AtScale().WithSites(Array.Empty<RidgeSite>()));
+                var counts=Transitions(map);
+                transitions+=counts.Hit; misses+=counts.Miss;
                 Survey(map,seed,ref contacts,ref clear,ref crests,ref slopes);
             }
             Check(contacts>0 && clear>0 && crests>0 && slopes>0,"Degenerate terrain sample");
             Console.WriteLine($"PASS exhaustive triangle oracle, both widths and banks, two seeds, {contacts} hits/{clear} clear, {crests} interior crossings, {slopes} independent sight comparisons");
-            Console.WriteLine("PASS prior and mixed surveys refused, open water and actual diagonal shoreline cut");
+            Console.WriteLine("PASS prior and outside surveys refused, open water and actual diagonal shoreline cut");
+            Console.WriteLine($"PASS mixed survey oracle, {transitions} contacts/{misses} clear across north, returns, shoulders, corner ties and reverse seams");
         }
 
         private static RidgeBody Shape(Hull kind,int x=0,int y=0,int heading=0) =>
@@ -141,12 +146,52 @@ namespace Crossing
             Console.WriteLine("PASS interception crossing, wrong-time/height misses, simultaneous rank, grazing and endpoint controls");
         }
 
+        // Probe only changed points and recesses. A stale projectile chart
+        // can pass unchanged island checks while blocking open water here.
+        private static void Headlands(RidgeMap prior,RidgeMap map)
+        {
+            var previous=prior.Coast!;
+            var sea=map.Coast!;
+            int points=0,recesses=0;
+            foreach(var edge in sea.Cuts)
+            {
+                if(edge.Region>=RidgeMap.Banks) continue;
+                int x=edge.X,y=edge.Y,bit=1<<edge.Region;
+                bool point=previous.Wet(x,y);
+                int from=y-(point ? 1 : RidgeCoast.Draft);
+                if(!sea.Wet(x,from) || previous.Wet(x,from)!=point) continue;
+                var shot=new Segment(x,from,RidgeCoast.BankHeight,x,y,RidgeCoast.BankHeight);
+                var old=Terrain(shot,prior,out var control);
+                if(point)
+                {
+                    Check(old==TerrainResult.Clear,"Earlier coast blocked the future point");
+                    points|=bit;
+                }
+                else
+                {
+                    At(control,0,"Earlier ground over the future cove");
+                    recesses|=bit;
+                }
+                Terrain(shot,map,out var hit);
+                At(hit,1,$"{map.Code} changed shore at {x}/{y}");
+            }
+            int banks=(1<<RidgeMap.Banks)-1;
+            Check(points==banks && recesses==banks,$"{map.Code} missing headland flight controls");
+        }
+
         private static void Coasts(RidgeMap map)
         {
             var sea=map.Coast!;
             int bank=RidgeCoast.BankHeight,water=RidgeCoast.Water;
-            var mixed=new Segment(OriginX,map.ShelfTop-1,0,OriginX,map.ShelfTop+1,0);
-            Check(Terrain(mixed,map,out _)==TerrainResult.Unsupported,"Mixed surface silently cleared");
+            var outside=new Segment(OriginX,map.Top-1,map.HighGround+1,OriginX,map.Top,map.HighGround+1);
+            Check(Terrain(outside,map,out var invalid)==TerrainResult.Unsupported && !invalid.Found &&
+                Terrain(Reverse(outside),map,out _)==TerrainResult.Unsupported,"Off-map input silently cleared");
+            var mouth=new Segment(OriginX,map.ShelfTop-2,water+1,OriginX,map.ShelfTop-1,water+1);
+            Check(sea.Wet(mouth.TX,mouth.TY) && Terrain(mouth,map,out _)==TerrainResult.Clear,
+                "Exposed water inherited a dry face from inland");
+            var inlet=new Segment(mouth.X,mouth.Y,mouth.Z,mouth.TX,map.ShelfTop+2,mouth.TZ);
+            Check(Terrain(inlet,map,out var lip)==TerrainResult.Contact,"Inlet missed the inland edge");
+            At(lip,.5,"Inlet starts above water");
             var shoal=sea.Shoals[0];
             var down=new Segment(shoal.X,shoal.Y,water+1,shoal.X,shoal.Y,water-1);
             Check(sea.Wet(shoal.X,shoal.Y) && Terrain(down,map,out _)==TerrainResult.Contact,"Open water missing");
@@ -172,6 +217,118 @@ namespace Crossing
                 return;
             }
             throw new InvalidOperationException($"Missing diagonal apron control for {map.Code}");
+        }
+
+        // The shoulder is nonlinear between the terrain and the lip. Local
+        // lanes stay on exposed dry ground, apart from the explicit mouth
+        // and open-water checks above. Opposite exterior endpoints can enclose
+        // a short inland span. Exercise a true corner and a one-mm near tie.
+        private static (int Hit,int Miss) Transitions(RidgeMap map)
+        {
+            int hits=0,misses=0;
+            const int step=RidgeMap.ReliefPitch/2;
+            int north=map.ShelfTop;
+            var grid=map.ReliefSurface;
+            void Verify(Segment s)
+            {
+                var expected=ShoulderOracle(map,s,TriangleOracle(grid,s,map));
+                var actual=Terrain(s,map,out var hit);
+                string label=$"mixed {map.Code} ({s.X},{s.Y},{s.Z}) to ({s.TX},{s.TY},{s.TZ})";
+                if(expected.HasValue)
+                {
+                    Check(actual==TerrainResult.Contact,"Missed "+label);
+                    At(hit,(double)expected.Value,label);
+                    hits++;
+                }
+                else
+                {
+                    Check(actual==TerrainResult.Clear && !hit.Found,"Spurious or unsupported "+label);
+                    misses++;
+                }
+            }
+            void Lane(int x,int y,int tx,int ty)
+            {
+                int a=map.Grade(x,y),b=map.Grade(tx,ty);
+                foreach(var path in new[]{
+                    new Segment(x,y,a+1,tx,ty,b-1),
+                    new Segment(x,y,a+1,tx,ty,b+1),
+                    new Segment(x,y,a+RidgeTactics.SensorHeight,tx,ty,b+RidgeTactics.SensorHeight)})
+                {
+                    Verify(path);
+                    Verify(Reverse(path));
+                }
+            }
+            foreach(int sign in new[]{-1,1})
+            {
+                int edge=OriginX+sign*map.LandMargin,mid=OriginX+sign*(map.LandMargin/2);
+                int side=(north+map.Bottom)/2;
+                Lane(mid-step,north-step,mid+step+1,north+step);
+                Lane(edge-sign*step,side-step,edge+sign*step,side+step+1);
+                Lane(edge+sign*step,north-step,edge-sign*step,north+step);
+                Lane(edge-sign*step,north-step,edge+sign*step,north+step);
+                Lane(edge-sign*(step+1),north-step,edge+sign*step,north+step);
+                Lane(edge-sign*2*step,north-step,edge+sign*step,north+2*step);
+                Lane(edge,north-step,edge,north+step);
+                Lane(edge-sign*step,north,edge+sign*step,north);
+                int slope=north-RidgeCoast.Slope/2;
+                Lane(mid,slope,mid+step,slope+step);
+                int flank=edge+sign*(map.Coast!.SideEnd-map.LandMargin)/2;
+                Lane(flank,side,flank-sign*step,side+step);
+            }
+            Check(hits>0 && misses>0,"No mixed contact contrast");
+            return (hits,misses);
+        }
+
+        // Independent exhaustive oracle for these bounded dry lanes. Enumerate
+        // all X/Y half-mm stations and seams as rational numbers. Check each
+        // tie and the entire open interval to the next one, with no DryBounds
+        // pruning and no reuse of the sweep's integer projection or recursion.
+        private static decimal? ShoulderOracle(RidgeMap map,Segment s,decimal? nearest)
+        {
+            int west=OriginX-map.LandMargin,east=OriginX+map.LandMargin;
+            int dx=s.TX-s.X,dy=s.TY-s.Y,dz=s.TZ-s.Z;
+            var times=new List<(int N,int D)>{(0,1),(1,1)};
+            void Cuts(int length)
+            {
+                int d=2*Math.Abs(length);
+                for(int i=1;i<d;i+=2) times.Add((i,d));
+            }
+            void Seam(int change,int length)
+            {
+                if(Math.Sign(change)==Math.Sign(length) && Math.Abs(change)<Math.Abs(length))
+                    times.Add((Math.Abs(change),Math.Abs(length)));
+            }
+            Cuts(dx); Cuts(dy);
+            Seam(west-s.X,dx); Seam(east-s.X,dx); Seam(map.ShelfTop-s.Y,dy);
+            times.Sort((a,b)=>((long)a.N*b.D).CompareTo((long)b.N*a.D));
+            decimal AtTime((int N,int D) q)=>(decimal)q.N/q.D;
+            void Sample((int N,int D) a,(int N,int D) b)
+            {
+                int n=a.N+b.N,d=a.D+b.D;
+                decimal x=((decimal)s.X*d+(decimal)dx*n)/d,y=((decimal)s.Y*d+(decimal)dy*n)/d;
+                if(x>=west && x<=east && y>map.ShelfTop) return;
+                int px=(int)Math.Round(x),py=(int)Math.Round(y);
+                var sea=map.Coast!;
+                Check(!sea.Wet(px,py),"Shoulder control unexpectedly touched open water");
+                int z=sea.DryGrade(px,py);
+                decimal from=(decimal)(s.Z-z)*a.D+(decimal)dz*a.N;
+                decimal to=(decimal)(s.Z-z)*b.D+(decimal)dz*b.N;
+                decimal entry;
+                if(from<0 || from==0 && to<=0) entry=AtTime(a);
+                else if(to<0) entry=(decimal)(z-s.Z)/dz;
+                else return;
+                nearest=nearest.HasValue ? Math.Min(nearest.Value,entry) : entry;
+            }
+            var previous=times[0];
+            Sample(previous,previous);
+            foreach(var current in times)
+            {
+                if((long)previous.N*current.D==(long)current.N*previous.D) continue;
+                Sample(previous,current);
+                Sample(current,current);
+                previous=current;
+            }
+            return nearest;
         }
 
         private static void Survey(RidgeMap map,int seed,ref int contacts,ref int clear,ref int crests,ref int slopes)
@@ -227,7 +384,7 @@ namespace Crossing
         // Independent convex clipping. Visit every triangle in the ray's
         // rectangle. Three oriented sides and the barycentric height give
         // four half spaces. No grid walk, edge selection or sampled time.
-        private static decimal? TriangleOracle(RidgeMap.ReliefGrid grid,Segment s)
+        private static decimal? TriangleOracle(RidgeMap.ReliefGrid grid,Segment s,RidgeMap? clip=null)
         {
             const int pitch=RidgeMap.ReliefPitch;
             decimal? nearest=null;
@@ -246,6 +403,14 @@ namespace Crossing
             void Face((int X,int Y,int H) a,(int X,int Y,int H) b,(int X,int Y,int H) c)
             {
                 decimal first=0,last=1;
+                if(clip!=null)
+                {
+                    int west=OriginX-clip.LandMargin,east=OriginX+clip.LandMargin;
+                    if(!Cut(s.X-west,s.TX-west,ref first,ref last) ||
+                        !Cut(east-s.X,east-s.TX,ref first,ref last) ||
+                        !Cut(s.Y-clip.ShelfTop,s.TY-clip.ShelfTop,ref first,ref last) ||
+                        Math.Max(s.Y,s.TY)<=clip.ShelfTop || first==last) return;
+                }
                 long p=SideOf(a,b,s.X,s.Y),q=SideOf(b,c,s.X,s.Y),r=SideOf(c,a,s.X,s.Y);
                 long u=SideOf(a,b,s.TX,s.TY),v=SideOf(b,c,s.TX,s.TY),w=SideOf(c,a,s.TX,s.TY);
                 if(Cut(p,u,ref first,ref last) && Cut(q,v,ref first,ref last) && Cut(r,w,ref first,ref last) &&
@@ -253,8 +418,9 @@ namespace Crossing
                         u*(c.H-s.TZ)+v*(a.H-s.TZ)+w*(b.H-s.TZ),ref first,ref last) &&
                     (!nearest.HasValue || first<nearest.Value)) nearest=first;
             }
-            for(int i=(Math.Min(s.X,s.TX)-grid.Left)/pitch;i<=(Math.Max(s.X,s.TX)-grid.Left)/pitch;i++)
-            for(int j=(Math.Min(s.Y,s.TY)-grid.Top)/pitch;j<=(Math.Max(s.Y,s.TY)-grid.Top)/pitch;j++)
+            int right=Math.Min(grid.Right-1,Math.Max(s.X,s.TX)),bottom=Math.Min(grid.Bottom-1,Math.Max(s.Y,s.TY));
+            for(int i=Math.Max(0,(Math.Min(s.X,s.TX)-grid.Left)/pitch);i<=(right-grid.Left)/pitch;i++)
+            for(int j=Math.Max(0,(Math.Min(s.Y,s.TY)-grid.Top)/pitch);j<=(bottom-grid.Top)/pitch;j++)
             {
                 Face(V(i,j),V(i+1,j),V(i+1,j+1));
                 Face(V(i,j),V(i+1,j+1),V(i,j+1));

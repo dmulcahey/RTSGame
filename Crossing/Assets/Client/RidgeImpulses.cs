@@ -62,16 +62,31 @@ namespace Crossing
             // A single line covers the resolved segment. Tapers read in
             // opposite ways even with the colour removed.
             private const float RailStart = .90f, RailEnd = 1.14f, SlitStart = 1.17f, SlitEnd = .89f;
-            internal float StartScale => Bronze ? RailStart : SlitStart;
-            internal float EndScale => Bronze ? RailEnd : SlitEnd;
+            // The Heavy and Cutwater release a short pressure cone. Leave
+            // the narrow Far Shore rail and the pale Patrol slit distinct.
+            private const float ConeStart = 1.28f, ConeEnd = .60f;
+            private bool Cutwater => !Bronze && (Hull)(Profile >> 1) == Hull.Cutter;
+            internal bool Cone => Heavy || Cutwater;
+            internal float StartScale => Cone ? ConeStart : Bronze ? RailStart : SlitStart;
+            internal float EndScale => Cone ? ConeEnd : Bronze ? RailEnd : SlitEnd;
+
+            // A single exposure at both ends. Only the optical falloff
+            // changes, never the event time, recoil, flash or pool lifetime.
+            internal float TraceHeat(float remaining)
+            {
+                float heat = Mathf.Clamp01(remaining);
+                if (Heavy) return heat * heat;
+                return Cutwater ? .5f * heat * (1 + heat) : heat;
+            }
             // Signed metres along the resolved ray distinguish the rail.
             // Negative V gives a broad pressure release to the Heavy bore.
             internal Vector2 TraceSpan(float metres) =>
                 new(metres * ((RailShot ? -1 : 1) / Weight), Heavy ? -1 : 1);
             internal float Range => Weight * (Bronze ? 1.56f : 1.94f);
-            internal AnimationCurve Taper => Bronze ? Curves.Rail : Curves.Slit;
+            internal AnimationCurve Taper => Cone ? Curves.Cone : Bronze ? Curves.Rail : Curves.Slit;
             private static class Curves
             {
+                internal static readonly AnimationCurve Cone = AnimationCurve.Linear(0, ConeStart, 1, ConeEnd);
                 internal static readonly AnimationCurve Rail = AnimationCurve.Linear(0, RailStart, 1, RailEnd);
                 internal static readonly AnimationCurve Slit = AnimationCurve.Linear(0, SlitStart, 1, SlitEnd);
             }
@@ -185,10 +200,12 @@ namespace Crossing
                 return;
             }
             Color gas = ivory ? new Color(.88f, .89f, .90f, .42f) : new Color(.67f, .49f, .32f, .48f);
-            Vector3 drift = bore * (ivory ? 2.40f : 1.75f) + Vector3.up * .85f;
-            // The Far Shore Heavy's single upper bore vents a broad short
-            // pressure cloud. Its paired counterparts remain compact and pale.
-            Gas(tip, drift + side * (ivory ? .77f : 1.21f), gas,
+            // Spread the same gas across the Heavy or Cutwater lip,
+            // keeping the Patrol puff tighter and forward of its socket.
+            float driftSpeed = ivory ? 2.40f : 1.75f;
+            Vector3 drift = (gun.Cone ? bore * .5f : bore) * driftSpeed + Vector3.up * .85f;
+            float spread = gun.Cone ? driftSpeed : .77f;
+            Gas(tip, drift + side * spread, gas,
                 Apparent(port, (ivory ? .424f : .562f) * scale), ivory ? .234f : .167f);
             if (count == 3) return;
             if (gun.Heavy && ivory)
@@ -198,8 +215,14 @@ namespace Crossing
                 Gas(ground + ahead * .49f + Vector3.up * .054f,
                     ahead * .85f + Vector3.up * .52f, Chalk, .52f, .187f);
             }
-            else Gas(tip, drift * .68f - side * 1.31f, gas, .33f * scale, .193f);
+            else Gas(tip, drift * .68f - side * (gun.Cone ? spread : 1.31f), gas, .33f * scale, .193f);
         }
+
+        // A shared lip can receive more than one hit on the same tick.
+        // Use the receiver's existing loss response for all three pieces
+        // so different hits do not eject perfectly superposed foil.
+        internal static Vector3 FoilRelease(Vector3 outward, Vector3 along, float response) =>
+            (outward * .64f + along * .79f) * response;
 
         private void Strike(FinishKind shell, Vector3 point, Vector3 normal, float force,
             Vector3? leaf=null, int recipient=0)
@@ -225,7 +248,7 @@ namespace Crossing
                 // Reserved slow negative roll on the existing impact stream.
                 var chippedSlate=new Color(.105f,.136f,.227f);
                 var along=Vector3.Cross(leaf.Value,Vector3.up).normalized;
-                var outboard=leaf.Value*.64f+along*.79f;
+                var outboard=FoilRelease(leaf.Value, along, force);
                 Chip(outboard+Vector3.up*.71f,Brass,Apparent(point,.107f),.36f,-72);
                 if(count>2) Chip(outboard-Vector3.up*.22f,chippedSlate,.089f,.348f,-245);
                 if(count>3) Chip(outboard-Vector3.up*.52f+tangent*.115f+along*.114f,chippedSlate,.082f,.325f,-317);

@@ -607,6 +607,59 @@ namespace Crossing.Editor
                 "world text lost its opaque contrast backing");
         }
 
+        // Staged oblique apron. Both badge slots land inside its screen
+        // rectangle, but only the lower one intersects the solid projection.
+        // Use both ownership shapes and mirror the exposed shore corner.
+        private static void DockBadgeClearance(Camera lens,FieldHud hud)
+        {
+            var eye=lens.transform.position;
+            var facing=lens.transform.rotation;
+            try
+            {
+                var tilt=Quaternion.Euler(35,0,0);
+                lens.transform.SetPositionAndRotation(tilt*eye,tilt);
+                var turn=Quaternion.Euler(0,45,0);
+                var size=new Vector3(2,.5f,2);
+                var apron=DuelDesk.ProjectBody(lens,hud,Vector3.zero,turn,size)!.Value;
+                var field=new Rect(0,0,hud.W,hud.H);
+                var grid=new DuelDesk.MarkerLayout();
+                void Dock()=>grid.DockBody(lens,hud,Vector3.zero,turn,size,21);
+                foreach(var (width,height) in new[]{(30,20),(12,5)})
+                foreach(float x in new[]{apron.x+apron.width/16,apron.xMax-apron.width/16})
+                {
+                    var top=new Vector2(x,apron.y+apron.height/8);
+                    var bottom=new Vector2(x,apron.center.y);
+                    Rect? Badge()=>grid.Foot(6,bottom,top,width,height);
+                    grid.Begin(field,hud.PixelScale);
+                    grid.EndControls();
+                    grid.Body(apron,21);
+                    Check(!Badge().HasValue,"plain rectangle failed to reproduce the blocked shore");
+
+                    grid.Begin(field,hud.PixelScale);
+                    grid.EndControls();
+                    Dock();
+                    var cover=new Rect(x-20,top.y-height-4,40,height+6);
+                    Check(!grid.Fits(cover),"ordinary labels lost their apron reservation");
+                    grid.Body(new Rect(x-8,top.y,16,bottom.y-top.y),6);
+                    Check(Badge() is Rect clear && Mathf.Approximately(clear.center.x,x) && clear.yMax<top.y &&
+                        !Badge().HasValue,
+                        "badge lost a clear upper edge, crossed the apron or duplicated another mark");
+
+                    grid.Begin(field,hud.PixelScale);
+                    grid.Control(hud,cover);
+                    grid.EndControls();
+                    Dock();
+                    Check(!Badge().HasValue,"dock edge fit overrode a control");
+                    grid.Begin(field,hud.PixelScale);
+                    grid.EndControls();
+                    Dock();
+                    grid.Body(cover,8);
+                    Check(!Badge().HasValue,"dock edge fit overrode another actor");
+                }
+            }
+            finally { lens.transform.SetPositionAndRotation(eye,facing); }
+        }
+
         private static void RoleProjection(Camera lens)
         {
             var hud=new FieldHud { LayoutOnly=true };
@@ -622,6 +675,7 @@ namespace Crossing.Editor
                 Mathf.Abs(b.width-3*a.width)<.1f && Mathf.Abs(c.center.x-a.center.x-a.width)<.1f &&
                 DuelDesk.ProjectBody(lens,hud,lens.transform.position,Quaternion.identity,size)==null,
                 "a marker used the turning radius or stale projection instead of the live hull");
+            DockBadgeClearance(lens,hud);
 
             var hits=new List<(Rect Box,int Id)>();
             var empty=new List<(Rect Box,int Id)>();

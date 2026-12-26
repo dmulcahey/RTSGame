@@ -299,6 +299,7 @@ Shader "Crossing/ValleyRiver"
                 float2 query;
                 float inclination = 1;
                 float wallDrop = 0;
+                float optical = 0;
                 if (_Sheltered > .5)
                 {
                     // Project the air-to-water ray to the first bed estimate.
@@ -317,7 +318,13 @@ Shader "Crossing/ValleyRiver"
                     float weight = smoothstep(0,.10,entering) * smoothstep(.025,.25,shorePath);
                     float travel = shorePath * min(1.5,abs(incoming)/max(.10,entering));
                     wallDrop = steep * weight * max(0,travel*inclination-drop);
-                    float3 target = world + bent * min(6,(drop+wallDrop)/inclination);
+                    // The straight eye ray can clear a submerged bar and
+                    // hit the deep channel behind it. Bound both the bend
+                    // and absorption by the local sea sounding in that case.
+                    // Keep closer hulls, steep faces and river paths intact.
+                    float bedDrop = lerp(drop,min(drop,sea.z),sea.x);
+                    optical = (bedDrop+wallDrop)/inclination;
+                    float3 target = world + bent * min(6,optical);
                     float2 shift = ComputeNormalizedDeviceCoordinates(target, UNITY_MATRIX_VP) - uv;
                     float2 edge = min(uv,1-uv);
                     // Squeeze the offset, not the image. Letting the shift
@@ -337,12 +344,35 @@ Shader "Crossing/ValleyRiver"
                 // foreground ledge. That short optical path cannot support
                 // the deep offset. Keep it from cloning the rim offshore.
                 float front = _Sheltered > .5 ? max(.025, min(6.,thickness) * .40) : .025;
+                float offsetWeight = 1;
                 if (through <= depth + front) { query = uv; through = bottom; }
+                else if (_Sheltered > .5 && sea.x > 0 && through <= depth + 2*front)
+                {
+                    // Keep the foreground veto. Just inside its valid side,
+                    // see whether the next opaque texel along the bend hits
+                    // a nearer ledge. Never fetch colour from that next tap.
+                    float2 travel = query-uv;
+                    float2 steps = abs(travel * _CameraOpaqueTexture_TexelSize.zw);
+                    float span = max(steps.x,steps.y);
+                    UNITY_BRANCH
+                    if (span > 1)
+                    {
+                        float nextDepth = LinearEyeDepth(FrontDepth(query + travel/span), _ZBufferParams);
+                        if (nextDepth <= depth + front)
+                        {
+                            // Fraction of this texel still clear before the
+                            // cutoff. Blend only the two valid endpoints so
+                            // an intermediate sample cannot cross a pile.
+                            float support = (through - (depth + front)) / (through - nextDepth);
+                            offsetWeight = lerp(1,smoothstep(0,1,support),sea.x);
+                            through = lerp(bottom,through,offsetWeight);
+                        }
+                    }
+                }
                 path = clamp(through-depth,0,12);
                 if (_Sheltered > .5)
                 {
                     float reach = max(0,through-depth)*rayScale;
-                    float optical = (drop+wallDrop)/inclination;
                     // A bent ray can miss the keel and land on the seabed.
                     // Do not light that remote sample with the centimetres
                     // of water over the hull. Leave the actual contact and
@@ -360,6 +390,16 @@ Shader "Crossing/ValleyRiver"
                 // sea material so neither silt colour nor surf follows it.
                 shelfDepth = lerp(drop,sea.z,sea.x);
                 float3 bed = SampleSceneColor(query);
+                UNITY_BRANCH
+                if (offsetWeight < 1)
+                {
+                    // Same clamp and filter as SampleSceneColor. This tap is
+                    // conditional, so specify mip zero without derivatives.
+                    float2 centre = ClampAndScaleUVForBilinear(UnityStereoTransformScreenSpaceTex(uv),
+                                                              _CameraOpaqueTexture_TexelSize.xy);
+                    float3 direct = SAMPLE_TEXTURE2D_X_LOD(_CameraOpaqueTexture,sampler_CameraOpaqueTexture,centre,0).rgb;
+                    bed = lerp(direct,bed,offsetWeight);
+                }
                 // Keep one defined result across the nested Metal branches.
                 float3 result = bed;
                 if (_Sheltered > .5)
@@ -564,8 +604,8 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (i.channel.w < 0)
                     {
-                        SeaWash(sea.x,sea.y,sea.z,shelfDepth,shorePath,patches,threads,
-                                silk,rafts,shadow*daylight,water,foam);
+                        SeaWash(sea.x,sea.y,sea.z,shelfDepth,shorePath,patches,i.gradient,
+                                swirl.b,fine.zw,shadow*daylight,water,foam);
                     }
                     // Dielectric water with an integrated sky return for
                     // unresolved facets. Keep the reflected light and bank

@@ -355,6 +355,67 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void SurveyMipsTrackTheSameGroundThroughOddAndEvenCuts()
+        {
+            // The public survey and minimap own the logical grid. Only the
+            // RG16 storage for the shroud may grow. Revisit the native mip
+            // depth if the broad shader lookup reaches beyond level three.
+            foreach(var (w,h) in new[]{(8,8),(17,12),(12,17),(395,355)})
+            {
+                var current=new byte[w*h];
+                var seen=new byte[w*h];
+                int width=RidgeSurveyMask.Aligned(w),height=RidgeSurveyMask.Aligned(h);
+                var grid=RidgeSurveyMask.Grid(w,h);
+                Check(width>=w && height>=h && width%8==0 && height%8==0 &&
+                    Mathf.Abs(grid.x*width-w)<.001f && Mathf.Abs(grid.y*height-h)<.001f &&
+                    grid.z==w && grid.w==h,"Shifted world or minimap coordinates.");
+                var tex=new Texture2D(width,height,TextureFormat.RG16,true,true);
+                try
+                {
+                    for(int pass=0;pass<4;pass++)
+                    {
+                        // A moving asymmetry, then uniform unknown, memory and
+                        // current. Retained padding would leak the previous cut.
+                        for(int k=0;k<current.Length;k++)
+                        {
+                            int state=pass==0 ? (k%w+2*(k/w)+k/5)%3 : pass-1;
+                            current[k]=(byte)(state==2 ? 255 : 0);
+                            seen[k]=(byte)(state==1 ? 255 : 0);
+                        }
+                        RidgeSurveyMask.Pack(current,seen,w,tex.GetPixelData<byte>(0).AsSpan());
+                        tex.Apply(true,false);
+                        for(int level=0;level<=3;level++)
+                        {
+                            int block=1<<level;
+                            var data=tex.GetPixelData<byte>(level);
+                            for(int y=0;y<height;y+=block)
+                            for(int x=0;x<width;x+=block)
+                            {
+                                int clear=0,unknown=0;
+                                for(int j=y;j<y+block;j++)
+                                for(int i=x;i<x+block;i++)
+                                {
+                                    int idx=Math.Min(j,h-1)*w+Math.Min(i,w-1);
+                                    if(current[idx]!=0) clear+=255;
+                                    else if(seen[idx]==0) unknown+=255;
+                                }
+                                int p=2*((y/block)*(width/block)+x/block);
+                                // Each native reduction can round a byte once.
+                                int tolerance=pass==0 ? level : 0;
+                                Check(Math.Abs(data[p]-clear/(float)(block*block))<=tolerance &&
+                                      Math.Abs(data[p+1]-unknown/(float)(block*block))<=tolerance,
+                                      "Shroud or aperture moved between levels.");
+                            }
+                        }
+                    }
+                }
+                finally { Object.DestroyImmediate(tex); }
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void SiteOccupancyIncludesTheLocalRotationBasis()
         {
             var zero=new RidgeSite(0,0,Hull.Base,0,0,0,0);
@@ -638,7 +699,8 @@ namespace Crossing.Editor
             var material=RidgeShroud.CreateOverlay();
             Check(material!=null,"Missing survey overlay shader.");
             const int width=17,height=4;
-            var texture=new Texture2D(3,height,TextureFormat.RG16,true,true)
+            var texture=new Texture2D(RidgeSurveyMask.Aligned(3),RidgeSurveyMask.Aligned(height),
+                TextureFormat.RG16,true,true)
             {
                 filterMode=FilterMode.Trilinear, wrapMode=TextureWrapMode.Clamp
             };
@@ -651,7 +713,7 @@ namespace Crossing.Editor
                 for (int y=0;y<height;y++)
                     for (int x=0;x<3;x++)
                     {
-                        int p=(y*3+x)*2;
+                        int p=(y*texture.width+x)*2;
                         pixels[p]=(byte)(x==2 ? 255 : 0);
                         pixels[p+1]=(byte)(x==0 ? 255 : 0);
                     }
@@ -659,6 +721,7 @@ namespace Crossing.Editor
                 var tint=new Color(.4f,1,.8f,.75f);
                 var land=new Color(.7f,.45f,.2f,1);
                 material!.SetVector("_Tint",tint);
+                material.SetVector("_SightGrid",RidgeSurveyMask.Grid(3,height));
                 RenderTexture.active=target;
                 GL.sRGBWrite=false;
                 GL.Clear(false,true,land);

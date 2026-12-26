@@ -7,6 +7,134 @@ namespace Crossing
     // single branch end, leaving daylight between the arms of the tree.
     internal static class RidgeGrove
     {
+        // A woodlot is one public obstacle. Keep its roots, horizontal
+        // spread and drawing order, including the paired fellable trunks.
+        // Only the vertical growth of the younger layers follows the light.
+        internal static void LayerWoodlot(ValleyMesh growth,string pine,float radius)
+        {
+            if (growth.Plants is not { } plants) return;
+            int count=0;
+            foreach (var (key,_) in plants)
+                if (key==pine) count++;
+            if (count==0) return;
+
+            // Read all leaders before shortening any shoot. A tree shaded
+            // by a taller neighbour must not release a third tree mid-pass.
+            var crowns=new (Vector2 foot,float reach,float top,int order)[count];
+            int n=0;
+            for (int i=0;i<plants.Count;i++)
+            {
+                var (key,m)=plants[i];
+                if (key!=pine) continue;
+                float breadth=Mathf.Sqrt(m.m00*m.m00+m.m20*m.m20);
+                crowns[n++]=(new Vector2(m.m03,m.m23),radius*breadth,m.m11,i);
+            }
+            for (int i=0;i<plants.Count;i++)
+            {
+                var (key,m)=plants[i];
+                bool tree=key==pine;
+                if (!tree && key!="NurseryGreen" && key!="NurseryBloom") continue;
+                var foot=new Vector2(m.m03,m.m23);
+                float breadth=Mathf.Sqrt(m.m00*m.m00+m.m20*m.m20);
+                float shade=0;
+                foreach (var neighbour in crowns)
+                {
+                    if (tree && (neighbour.top<m.m11 || neighbour.top==m.m11 && neighbour.order>=i)) continue;
+                    // The catalogue radius encloses the rectangular bounds
+                    // of every level. Compare bough widths inside that
+                    // envelope. Seedlings respond to the overhead tree.
+                    float reach=tree ? .71f*(neighbour.reach+radius*breadth) : neighbour.reach;
+                    float distance=(neighbour.foot-foot).sqrMagnitude;
+                    if (distance<reach*reach)
+                        shade=Mathf.Max(shade,1-distance/(reach*reach));
+                }
+                // Stagger conifer tips where two crowns compete. Under
+                // them a low spreading bed gives way to taller shoots in
+                // the gaps. Keep the original maximum scale for LOD.
+                if (tree) m.m11*=Mathf.Lerp(1,.64f,shade);
+                else m.m11=Mathf.Min(breadth,m.m11*Mathf.Lerp(1.36f,.63f,shade));
+                plants[i]=(key,m);
+            }
+        }
+
+        // Open-grown broadleaf stools on exposed strips stay low. Coppice
+        // both halves of the same tree together, never an individual card.
+        // The shelter axis is the original seeded belt through the lot,
+        // independent of camera, player, route or standing intelligence.
+        internal static void DressWoodlot(ValleyMesh growth,ValleyMesh wood,RidgeMap map,
+            (int X,int Y,int Width,int Depth) lot,string pine,Vector2 belt,float mature)
+        {
+            if (growth.Plants is not { } plants || wood.Plants is not { } trunks) return;
+            int shortSide=Mathf.Min(lot.Width,lot.Depth);
+            float aspect=shortSide/(float)Mathf.Max(lot.Width,lot.Depth);
+            float exposed=Mathf.InverseLerp(.8f,.55f,aspect);
+            int paired=0;
+            while (paired<plants.Count && plants[paired].Item1.EndsWith("Leaf",System.StringComparison.Ordinal))
+                paired++;
+            var tree=ValleyTerrain.PlantEnvelope(pine,map.Scale);
+            var herb=ValleyTerrain.PlantEnvelope("NurseryGreen",map.Scale);
+            var bloom=ValleyTerrain.PlantEnvelope("NurseryBloom",map.Scale);
+            for (int i=0;i<plants.Count;i++)
+            {
+                var (key,m)=plants[i];
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*m.m03);
+                int y=map.MainY-Mathf.RoundToInt(1000*m.m23);
+                int dx=x-lot.X,dz=lot.Y-y;
+                float room=ValleyTerrain.GrowingRoom(lot,dx,dz);
+                if (i<paired)
+                {
+                    // Constrain the mature leader to its local shelter
+                    // width only in narrow, multi-stem belts. Keep the
+                    // full horizontal canopy, root and cutting target.
+                    if (paired>1 && exposed>0)
+                    {
+                        float limit=Mathf.Max(.54f*m.m11,1.1f*room/mature);
+                        m.m11=Mathf.Lerp(m.m11,Mathf.Min(m.m11,limit),exposed);
+                        int j=trunks.Count-paired+i;
+                        trunks[j]=(trunks[j].Item1,m);
+                        plants[i]=(key,m);
+                    }
+                    continue;
+                }
+                bool fir=key==pine;
+                var envelope=fir ? tree : key=="NurseryBloom" ? bloom : herb;
+                float breadth=Mathf.Sqrt(m.m00*m.m00+m.m20*m.m20);
+                var edge=new Vector2(dx/(float)lot.Width,dz/(float)lot.Depth);
+                float open=Mathf.Clamp01(.5f-Vector2.Dot(edge,belt));
+                Vector3 lean;
+                if (fir)
+                {
+                    // Light-seeking leaders at the rim turn into the open
+                    // side. Keep the native boughs and root socket rigid.
+                    lean=new Vector3(edge.x,0,edge.y)*Mathf.Lerp(.045f,.12f,open);
+                }
+                else
+                {
+                    // Existing low shoots make broad, overlapping colonies.
+                    // Follow the real downhill normal over the root bed.
+                    int span=Mathf.Max(1,Mathf.RoundToInt(500*breadth*envelope.Radius));
+                    lean=new Vector3(map.Grade(x-span,y)-map.Grade(x+span,y),0,
+                        map.Grade(x,y+span)-map.Grade(x,y-span))/(2*span);
+                    float expand=Mathf.Clamp(room/(breadth*envelope.Radius),1,Mathf.Lerp(1.36f,1.10f,open));
+                    m.m00*=expand; m.m20*=expand;
+                    m.m02*=expand; m.m22*=expand;
+                    breadth*=expand;
+                }
+                // sin(angle) <= tan(angle). The entire displaced crown at
+                // every native LOD remains inside the original wind margin.
+                float spare=room-breadth*envelope.Radius;
+                if (spare>0 && lean.sqrMagnitude>0)
+                {
+                    lean=Vector3.ClampMagnitude(lean,spare/(envelope.Rise*m.m11));
+                    var turn=Quaternion.FromToRotation(Vector3.up,Vector3.up+lean);
+                    var root=m.GetColumn(3);
+                    m=Matrix4x4.Rotate(turn)*m;
+                    m.SetColumn(3,root);
+                }
+                plants[i]=(key,m);
+            }
+        }
+
         // The straight service tubes in ValleyMesh give the right end points
         // but catch long, unbroken highlights on the closest branches. Keep
         // their tapered ring convention, bending and fluting the grain.

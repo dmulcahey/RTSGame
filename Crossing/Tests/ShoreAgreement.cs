@@ -157,6 +157,39 @@ namespace Crossing
             Require(checkedBanks==(1<<RidgeMap.Banks)-1,map.Code+" last shot controls missed a bank");
         }
 
+        // The first oblique chord beyond each working quay used to read
+        // as an extension of the dock. Extra collinear vertices are not a
+        // correction. Check actual dry and wet changes on both sides of
+        // the old chord while retaining all service stations and resources.
+        private static void CapeContours(RidgeCoast prior,RidgeCoast current,string code)
+        {
+            static (int,int,int,int,int,int) Face(ShoreEdge e)=>(e.X,e.Y,e.DX,e.DY,e.Length,e.Region);
+            Require(prior.Shores.ToArray().Select(Face).SequenceEqual(current.Shores.ToArray().Select(Face)) &&
+                prior.Seams.SequenceEqual(current.Seams) && prior.Shoals.SequenceEqual(current.Shoals),
+                code+" moved a working face, seam or shoal");
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int x=OriginX+(bank==0 ? -prior.SideStart : prior.SideStart);
+                var line=prior.Cuts.ToArray().Single(c=>c.Region==bank && (c.X==x || c.EndX==x));
+                bool Curved(RidgeCoast candidate)
+                {
+                    bool point=false,recess=false;
+                    foreach(var cut in candidate.Cuts)
+                    {
+                        if(cut.Region!=bank || cut.X<line.Bounds.L || cut.X>line.Bounds.R) continue;
+                        // A rock point occupies former water. The opposite
+                        // pocket opens at least one draft of former ground.
+                        int y=cut.Y;
+                        if(prior.Wet(cut.X,y) && !candidate.Wet(cut.X,y)) point=true;
+                        y-=RidgeCoast.Draft;
+                        if(!prior.Wet(cut.X,y) && candidate.Wet(cut.X,y)) recess=true;
+                    }
+                    return point && recess;
+                }
+                Require(!Curved(prior) && Curved(current),$"{code} straight return at bank {bank}");
+            }
+        }
+
         // Survey construction, independent of the movement and rendering
         // readers. An axis-only implementation mislabels the two half-cells
         // of every cut. Exercise the real chart in both scale directions.
@@ -165,10 +198,13 @@ namespace Crossing
             foreach(int seed in new[]{68231,615,972,25619})
             foreach(bool compact in new[]{false,true})
             foreach(bool expanded in new[]{false,true})
+            foreach(bool capes in new[]{false,true})
             {
                 var old=RidgeMap.Generate(seed,compact).WithFrontier(expanded,true).WithCoast().WithBights();
-                var map=old.WithRelief().AtScale();
+                var prior=old.WithRelief().AtScale();
+                var map=capes ? prior.WithCapes() : prior;
                 var sea=map.Coast!;
+                if(capes) CapeContours(prior.Coast!,sea,map.Code);
                 Require(old.Coast!.Cuts.IsEmpty && !sea.Cuts.IsEmpty && old.Code!=map.Code,
                     map.Code+" coast profile identity");
                 if(seed==68231 && expanded)

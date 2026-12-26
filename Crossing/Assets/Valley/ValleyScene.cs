@@ -932,6 +932,7 @@ namespace Crossing
                 owned.Add(water.GetComponent<MeshFilter>().sharedMesh);
                 var canopy=new ValleyMesh();
                 var (bank,scenery)=ValleyTerrain.Estuary(next,coast,canopy,chart);
+                ValleyMesh.WeatherTidalStone(bank);
                 var ground=bank.Ground.Bake("Tidal approaches",true);
                 owned.Add(ground);
                 var visual=bank.Surface.Bake("Tidal approaches and waterline strata");

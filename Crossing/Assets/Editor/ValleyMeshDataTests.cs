@@ -312,6 +312,54 @@ namespace Crossing.Editor
                 int hits=Ground(original,picker);
                 Check(bank.Ground.Plants?.Single().Item1=="NurseryGreen" &&
                     bank.Surface.Plants?.Single().Item1=="StrandSedge","Tidal plant source was merged or lost.");
+
+                // Two coincident dry rock faces, their damp toe, then
+                // protected crest, ground, sand, inlet, bed and other tag.
+                // Include a rock-coded dry tail to catch a wrong prefix.
+                const float lip=RidgeCoast.BankHeight*.001f-ValleyFall.Water;
+                var face=new Vector4(0,0,.53f,21);
+                static ValleyMesh Samples(params Vector4[] tags)
+                {
+                    var m=new ValleyMesh();
+                    foreach(var e in tags)
+                    {
+                        int Add(float x,float z)=>m.Add(new Vector3(x,ValleyFall.Water+e.z,z),
+                            Vector3.up,new Color32(130,130,130,37),e);
+                        m.Face(Add(-3,-2),Add(-3,2),Add(3,2),Add(3,-2));
+                    }
+                    return m;
+                }
+                var coupons=new ValleyMesh.TidalBank(Samples(face),Samples(face,
+                    new(-1,0,.53f,21),new(0,0,.05f,21),new(0,0,lip,21),new(0,1,.53f,21),
+                    new(1,0,.53f,21),new(-2,0,.53f,21),new(0,0,-.14f,21),new(0,0,.53f,20)));
+                var plainGround=Bake(coupons.Ground);
+                var plain=Bake(coupons.Surface);
+                var plainCut=Bake(coupons.Surface.WithoutAprons(sites));
+                ValleyMesh.WeatherTidalStone(coupons);
+                var dressed=Bake(coupons.Surface);
+                var dressedCut=Bake(coupons.Surface.WithoutAprons(sites));
+                var colors=dressed.colors32;
+                var raw=plain.colors32;
+                for(int i=0;i<4;i++)
+                    Check(colors[i].Equals(colors[i+4]) && !colors[i+8].Equals(raw[i+8]) &&
+                        colors[i].r-colors[i].b >
+                        colors[i+8].r-colors[i+8].b,"Dry and wet rock or coincident seams lost their finish.");
+                Check(colors.Skip(12).SequenceEqual(raw.Skip(12)),"Repainted a protected bank sample.");
+                Compare(plainGround,Bake(coupons.Ground));
+                var clipped=dressedCut.colors32;
+                Check(dressedCut.triangles.Any(i=>i>=colors.Length && clipped[i].r!=clipped[i].b),
+                    "The installed apron lost the rock finish.");
+                Compare(dressed,Bake(coupons.Surface));
+                Compare(dressedCut,Bake(coupons.Surface.WithoutAprons(sites)));
+                static void OnlyRgb(Mesh a,Mesh b)
+                {
+                    var rgba=a.colors32;
+                    Check(rgba.Select(c=>c.a).SequenceEqual(b.colors32.Select(c=>c.a)),"Bank alpha changed.");
+                    b.colors32=rgba;
+                    Compare(a,b);
+                }
+                OnlyRgb(plain,dressed);
+                OnlyRgb(plainCut,dressedCut);
                 bool reversed=false;
                 try { Ordered(cut,cutDry,cutStrata); }
                 catch (InvalidOperationException e) when(e.Message.StartsWith("Tidal triangle order")) { reversed=true; }
@@ -706,14 +754,14 @@ namespace Crossing.Editor
                     int x=lip+sign*pitch/8;
                     probes.Add((x,feeder,map.Grade(x,feeder)*.001f,0));
                 }
-                void Joints(Mesh mesh,HashSet<(int X,int Y)> missing)
+                void Joints(RidgeMap survey,Mesh mesh,HashSet<(int X,int Y)> missing)
                 {
                     var vertices=mesh.vertices;
                     foreach (int k in mesh.triangles)
                     {
                         var p=vertices[k];
-                        var key=(X:origin+Mathf.RoundToInt(p.x*1000),Y:map.MainY-Mathf.RoundToInt(p.z*1000));
-                        if (missing.Contains(key) && Mathf.Abs(p.y-map.Grade(key.X,key.Y)*.001f)<.0001f)
+                        var key=(X:origin+Mathf.RoundToInt(p.x*1000),Y:survey.MainY-Mathf.RoundToInt(p.z*1000));
+                        if (missing.Contains(key) && Mathf.Abs(p.y-survey.Grade(key.X,key.Y)*.001f)<.0001f)
                             missing.Remove(key);
                     }
                 }
@@ -727,7 +775,7 @@ namespace Crossing.Editor
                         try
                         {
                             var bounds=mesh.bounds;
-                            Joints(mesh,inland);
+                            Joints(map,mesh,inland);
                             for (int k=probes.Count-1;k>=0;k--)
                             {
                                 var p=probes[k];
@@ -751,78 +799,106 @@ namespace Crossing.Editor
                     // These probes lie strictly inside the two halves of
                     // each oblique patch. A rectangular mesh leaves either
                     // a gap or an overlap. No rendered ornament is a floor.
-                    var chart=new ValleySea.Chart(map,coast);
-                    var basin=ValleyTerrain.Estuary(map,coast,chart:chart);
                     var bed=owner.AddComponent<MeshCollider>();
-                    int checkedCuts=0;
-                    try
+                    CheckCoast(map);
+                    var capes=map.WithCapes().WithSites(Array.Empty<RidgeSite>());
+                    Check(capes.Capes && !map.Capes,"Missing paired shore profiles");
+                    CheckCoast(capes);
+                    void CheckCoast(RidgeMap profile)
                     {
-                        collider.sharedMesh=basin.Bank.Ground.Bake("Dry survey",true);
-                        Joints(collider.sharedMesh,tidal);
-                        CheckOuterSlope(map,coast,chart,collider);
-                        if(!compact) CheckReturnPick(map,collider);
-                        Check(tidal.Count==0,$"{map.Code} tidal joints missing {tidal.Count}, first {tidal.FirstOrDefault()}");
-                        bed.sharedMesh=basin.Scenery.Single(s=>s.Name=="Submerged cuts").Geometry.Bake("Wet survey",true);
-                        // The visible inlet previously fell in a straight
-                        // line while the dry mesh followed an eased grade.
-                        // Require every sampled joint in the authored wall,
-                        // excluding the dry triangles in that same batch.
-                        var visual=basin.Bank.Surface.Bake("Inlet wall",true);
+                        var sea=profile.Coast!;
+                        var chart=new ValleySea.Chart(profile,sea);
+                        var basin=ValleyTerrain.Estuary(profile,sea,chart:chart);
+                        int checkedCuts=0,changedBanks=0;
+                        var missing=new HashSet<(int X,int Y)>(tidal);
                         try
                         {
-                            float channel=RidgeMap.ThirdHalf*.001f;
-                            float mouth=(map.MainY-coast.ShelfTop)*.001f;
-                            float toe=(map.MainY-coast.ShelfTop+RidgeCoast.Slope)*.001f;
-                            var uv=new List<Vector4>();
-                            visual.GetUVs(0,uv);
-                            var faces=new HashSet<Vector3>();
-                            var vertices=visual.vertices;
-                            for (int i=0;i<vertices.Length;i++)
-                                if (uv[i].x < -2 && Mathf.Abs(vertices[i].x)==channel) faces.Add(vertices[i]);
-                            int west=0,east=0;
-                            foreach (var p in collider.sharedMesh.vertices)
+                            collider.sharedMesh=basin.Bank.Ground.Bake("Dry survey",true);
+                            Joints(profile,collider.sharedMesh,missing);
+                            CheckOuterSlope(profile,sea,chart,collider);
+                            if(!compact) CheckReturnPick(profile,collider);
+                            Check(missing.Count==0,$"{profile.Code} tidal joints missing {missing.Count}, first {missing.FirstOrDefault()}");
+                            bed.sharedMesh=basin.Scenery.Single(s=>s.Name=="Submerged cuts").Geometry.Bake("Wet survey",true);
+                            // The visible inlet previously fell in a straight
+                            // line while the dry mesh followed an eased grade.
+                            // Require every sampled joint in the authored wall,
+                            // excluding the dry triangles in that same batch.
+                            var rim=new HashSet<(int X,int Y)>();
+                            var visual=basin.Bank.Surface.Bake("Inlet wall",true);
+                            try
                             {
-                                if (Mathf.Abs(p.x)!=channel || p.z<=mouth || p.z>=toe) continue;
-                                Check(faces.Contains(p),$"{map.Code} disconnected inlet wall at {p}");
-                                if (p.x<0) west++; else east++;
+                                float channel=RidgeMap.ThirdHalf*.001f;
+                                float mouth=(profile.MainY-sea.ShelfTop)*.001f;
+                                float toe=(profile.MainY-sea.ShelfTop+RidgeCoast.Slope)*.001f;
+                                var uv=new List<Vector4>();
+                                visual.GetUVs(0,uv);
+                                var faces=new HashSet<Vector3>();
+                                var vertices=visual.vertices;
+                                // Only indexed faces on the exposed cut can
+                                // witness a rendered return. Exclude the shared
+                                // dry tail and decorative rocks in this batch.
+                                foreach (int i in visual.triangles)
+                                {
+                                    var v=vertices[i];
+                                    if (uv[i].x < -2 && Mathf.Abs(v.x)==channel) faces.Add(v);
+                                    if (uv[i].w==21 && uv[i].y==0 && uv[i].x>=0 &&
+                                        Mathf.Abs(v.y-RidgeCoast.BankHeight*.001f)<.0001f)
+                                        rim.Add((origin+Mathf.RoundToInt(v.x*1000),profile.MainY-Mathf.RoundToInt(v.z*1000)));
+                                }
+                                int west=0,east=0;
+                                foreach (var p in collider.sharedMesh.vertices)
+                                {
+                                    if (Mathf.Abs(p.x)!=channel || p.z<=mouth || p.z>=toe) continue;
+                                    Check(faces.Contains(p),$"{profile.Code} disconnected inlet wall at {p}");
+                                    if (p.x<0) west++; else east++;
+                                }
+                                Check(west>0 && east>0,$"{profile.Code} missing inlet grade controls");
                             }
-                            Check(west>0 && east>0,$"{map.Code} missing inlet grade controls");
-                        }
-                        finally { Object.DestroyImmediate(visual); }
-                        foreach (var cut in coast.Cuts)
-                        {
-                            int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
-                            // One quarter of the bounding box on either
-                            // side of its centre, without float rounding.
-                            int x=cut.X+dx/2,y=cut.Y+dy/2;
-                            if (Math.Min(Math.Abs(dx),Math.Abs(dy))<16) continue;
-                            for (int sign=-1;sign<=1;sign+=2)
+                            finally { Object.DestroyImmediate(visual); }
+                            foreach (var cut in sea.Cuts)
                             {
-                                int sx=x-sign*Math.Sign(dy)*Math.Abs(dx)/4;
-                                int sy=y+sign*Math.Sign(dx)*Math.Abs(dy)/4;
-                                var start=RidgeField.World(sx,sy,map.Station);
-                                start.y=map.HighGround*.001f+1;
-                                var ray=new Ray(start,Vector3.down);
-                                bool land=collider.Raycast(ray,out var top,Mathf.Infinity);
-                                bool wet=bed.Raycast(ray,out _,Mathf.Infinity);
-                                Check(land==(sign>0) && wet==(sign<0) && coast.Wet(sx,sy)==wet &&
-                                    (!land || Mathf.Abs(top.point.y-coast.Grade(sx,sy)*.001f)<.001f),
-                                    $"{map.Code} cut at {sx},{sy} expected dry {sign>0}, ground={land}, bed={wet}, y={top.point.y}");
+                                Check(rim.Contains((cut.X,cut.Y)) && rim.Contains((cut.EndX,cut.EndY)),
+                                    $"{profile.Code} missing rendered lip from {cut.X},{cut.Y} to {cut.EndX},{cut.EndY}");
+                                int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                                // One quarter of the bounding box on either
+                                // side of its centre, without float rounding.
+                                int x=cut.X+dx/2,y=cut.Y+dy/2;
+                                if (Math.Min(Math.Abs(dx),Math.Abs(dy))<16) continue;
+                                for (int sign=-1;sign<=1;sign+=2)
+                                {
+                                    int sx=x-sign*Math.Sign(dy)*Math.Abs(dx)/4;
+                                    int sy=y+sign*Math.Sign(dx)*Math.Abs(dy)/4;
+                                    var start=RidgeField.World(sx,sy,profile.Station);
+                                    start.y=profile.HighGround*.001f+1;
+                                    var ray=new Ray(start,Vector3.down);
+                                    bool land=collider.Raycast(ray,out var top,Mathf.Infinity);
+                                    bool wet=bed.Raycast(ray,out _,Mathf.Infinity);
+                                    Check(land==(sign>0) && wet==(sign<0) && sea.Wet(sx,sy)==wet &&
+                                        (!land || Mathf.Abs(top.point.y-sea.Grade(sx,sy)*.001f)<.001f),
+                                        $"{profile.Code} cut at {sx},{sy} expected dry {sign>0}, ground={land}, bed={wet}, y={top.point.y}");
+                                    if (cut.Region<RidgeMap.Banks && coast.Wet(sx,sy)!=wet)
+                                        changedBanks|=1<<cut.Region;
+                                }
+                                checkedCuts++;
                             }
-                            checkedCuts++;
                         }
-                    }
-                    finally
-                    {
-                        foreach (var floor in new[]{collider,bed})
+                        finally
                         {
-                            var mesh=floor.sharedMesh;
-                            floor.sharedMesh=null;
-                            if (mesh!=null) Object.DestroyImmediate(mesh);
+                            foreach (var floor in new[]{collider,bed})
+                            {
+                                var mesh=floor.sharedMesh;
+                                floor.sharedMesh=null;
+                                if (mesh!=null) Object.DestroyImmediate(mesh);
+                            }
                         }
+                        Check(checkedCuts>0,$"{profile.Code} has no testable oblique patches");
+                        if(profile.Capes)
+                        {
+                            Check(changedBanks==(1<<RidgeMap.Banks)-1,$"{profile.Code} old shore still fit one or both banks");
+                            Debug.Log($"Cape triangles {profile.Code} oldRejected={changedBanks} cuts={checkedCuts}/{sea.Cuts.Length}");
+                        }
+                        else Debug.Log($"Survey triangles {profile.Code} interior=4 wrongDiagonalRejected=4 feeder=2 cuts={checkedCuts}/{sea.Cuts.Length}");
                     }
-                    Check(checkedCuts>0,$"{map.Code} has no testable oblique patches");
-                    Debug.Log($"Survey triangles {map.Code} interior=4 wrongDiagonalRejected=4 feeder=2 cuts={checkedCuts}/{coast.Cuts.Length}");
                 }
                 finally { Object.DestroyImmediate(owner); }
             }

@@ -94,6 +94,128 @@ class PrefabTests(unittest.TestCase):
             self.assertEqual((lod['transform'], lod['level'], lod['index']), (root['id'], i, 1))
             self.assertEqual(lod['renderers'][0], result['bindings'][f'CampusArm_LOD{i}']['renderer'])
 
+    def test_patrol_chassis_support(self):
+        # The scale owner checks the geometric limits used by the neutral
+        # host bore against every native LOD. Recompute on a changed deck,
+        # vertex layout or fitting. Deployment and gait need separate proof.
+        import hashlib
+        import numpy as np
+
+        core = Path(__file__).resolve().parents[3]/'Assets/Core'
+        fit = (core/'RidgeScaleData.cs').read_text()
+        owner = (core/'RidgeScale.cs').read_text()
+        def literal(source, name):
+            value, = re.findall(r'\bconst int '+name+r' = (-?\d+);', source)
+            return int(value)
+        catalogue = policies.read()
+        for code, body, master in (('CU', 'PatrolCU', 'Masters/PatrolCU'), ('FS', 'HeavyFS', 'Heavy')):
+            folder = Path(__file__).resolve().parent
+            receipt = json.loads((folder/(master+'.json')).read_text())
+            self.assertEqual(hashlib.sha256((folder/(master+'.blend')).read_bytes()).hexdigest(),
+                             receipt['blend_sha256'])
+            seat = literal(fit, 'PatrolClipUp' if code=='CU' else 'PatrolSeatUp')
+            arm = literal(fit, 'PatrolClipForward') if code=='CU' else 0
+            height = seat + literal(fit, 'Patrol'+code+'Up')
+            peak, slope = 0, float('inf')
+            for key in catalogue.keys(body):
+                path = KITS/(key+'.asset')
+                raw = path.read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                                 receipt['inputs'][path.relative_to(core.parents[2]).as_posix()])
+                # Both native chassis have the WalkerPose layout, including
+                # HeavyFS which uses the dedicated Heavy transfer path.
+                encoded, = re.findall(rb'_typelessdata: ([0-9a-f]+)', raw)
+                vertices = np.frombuffer(bytes.fromhex(encoded.decode()), '<f4').reshape(-1,22)
+                self.assertEqual(len(vertices), int(re.search(rb'm_VertexCount: (\d+)', raw)[1]))
+                x, y, z = vertices[:, :3].astype(float).T*1000
+                radius = np.hypot(x,z-arm)
+                self.assertTrue(np.isfinite(vertices[:, :3]).all() and np.all(y < height))
+                peak = max(peak, np.max(y))
+                slope = min(slope, np.min((height-y[radius>0])/radius[radius>0]))
+            self.assertEqual(literal(owner, 'Peak'+code), int(np.ceil(peak)))
+            self.assertEqual(literal(owner, 'Drop'+code), int(np.floor(slope*1000)))
+
+    def test_district_contacts(self):
+        # Native, unscaled +Z-forward metres. Guard the mesh/socket contract
+        # before an import. Revisit if a muzzle stops being a forward rim or
+        # the berth acquires overhead geometry. This does not prove a pose,
+        # a firing arc, clearance under motion, or simulation collision.
+        import numpy as np
+        import kit_buffers
+
+        def check_ports(points, sockets, names):
+            tip = points[points[:, 2] == points[:, 2].max()]
+            for name, sign in names:
+                rim = tip if not sign else tip[tip[:, 0] * sign > 0]
+                self.assertTrue(len(rim), name + ' missing rim')
+                self.assertTrue((np.ptp(rim[:, :2], axis=0) > 0).all(), name + ' degenerate rim')
+                center = (rim.min(axis=0) + rim.max(axis=0)) / 2
+                # Allow single-precision vertex rounding at the native extent.
+                self.assertLessEqual(max(abs(center - sockets[name])), np.spacing(np.float32(abs(tip).max())),
+                                     name + ' displaced from rim')
+
+        def check_berth(triangles, sockets):
+            berth, mouth = sockets['Berth'][2], sockets['Mouth'][2]
+            self.assertLess(sockets['Transfer'][2], berth)
+            self.assertLess(berth, mouth)
+            for side in ('PortFender', 'StarboardFender'):
+                self.assertEqual(sockets[side][2], berth, side)
+            z = triangles[:, :, 2]
+            x = triangles[(z.max(axis=1) >= berth) & (z.min(axis=1) <= mouth), :, 0]
+            # Check faces, not only vertices. A triangle bridging the two
+            # piers could otherwise cover a ship while its corners clear it.
+            lo, hi = x.min(axis=1), x.max(axis=1)
+            self.assertTrue(np.all((hi < 0) | (lo > 0)), 'crosses slip')
+            for side, edge in (('PortFender', hi[hi < 0]), ('StarboardFender', lo[lo > 0])):
+                self.assertTrue(len(edge), side + ' missing pier')
+                self.assertEqual(edge[np.argmin(abs(edge))], sockets[side][0], side + ' clearance')
+
+        rules = policies.read()
+        single = (('Muzzle', 0),)
+        ports = {'CutwaterGun': (('Muzzle', -1), ('MuzzleB', 1)), 'SundogGun': single,
+                 'CombatHeavyCU': (('Muzzle', 1), ('PortB', -1)), 'CombatHeavyFS': single,
+                 'CombatPatrolCU': single, 'CombatPatrolFS': single}
+        for kit in (*ports, 'DockCU', 'DockFS'):
+            tree = hierarchy(KITS, kit)
+            root, *children = tree['nodes']
+            sockets = {}
+            for node in children:
+                self.assertEqual(node['parent'], root['id'], kit)
+                if node['mesh']:
+                    self.assertEqual((node['position'], node['rotation'], node['scale']),
+                                     ([0, 0, 0], [0, 0, 0, 1], [1, 1, 1]), kit)
+                else:
+                    sockets[node['name']] = np.array(node['position'])
+            for level, key in enumerate(rules.keys(kit)):
+                with self.subTest(key=key):
+                    self.assertIn(key, tree['bindings'])
+                    raw = kit_buffers.native(KITS / (key + '.asset'))
+                    vb, ib = kit_buffers.decode(raw, key)
+                    vertices = np.frombuffer(vb, '<f4').reshape(-1, kit_buffers.stride(key)//4)[:, :3]
+                    indices = np.frombuffer(ib, '<u2')
+                    if kit == 'CombatPatrolCU':
+                        # RidgeRigParts slides this partition independently.
+                        part = rules.kits[kit]['parts'][level]
+                        self.assertEqual(len(indices), part['total'])
+                        indices = indices[part['start']:part['end']]
+                    points = vertices[indices].astype(float)
+                    if kit in ports:
+                        check_ports(points, sockets, ports[kit])
+                        if kit.startswith('CombatPatrol'):
+                            other = 'CombatPatrolFS' if kit.endswith('CU') else 'CombatPatrolCU'
+                            wrong = next(n['position'] for n in hierarchy(KITS, other)['nodes'] if n['name'] == 'Muzzle')
+                            with self.assertRaisesRegex(AssertionError, 'Muzzle displaced'):
+                                check_ports(points, dict(Muzzle=wrong), single)
+                        if kit == 'CutwaterGun':
+                            with self.assertRaisesRegex(AssertionError, 'MuzzleB displaced'):
+                                check_ports(points, dict(sockets, MuzzleB=sockets['Muzzle']), ports[kit])
+                    else:
+                        faces = points.reshape(-1, 3, 3)
+                        check_berth(faces, sockets)
+                        bridge = [sockets[k] for k in ('PortFender', 'StarboardFender', 'StarboardBollard')]
+                        with self.assertRaisesRegex(AssertionError, 'crosses slip'):
+                            check_berth(np.vstack([faces, [bridge]]), sockets)
+
     def test_malformed_links_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             kits = Path(tmp) / 'Kits'

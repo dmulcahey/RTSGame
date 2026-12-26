@@ -19,7 +19,9 @@ namespace Crossing
         // extension field. Old records retain every shape and family number.
         private const int ReliefInlandOffset=BightOffset+FrontierProfiles;
         private const int ReliefCoastOffset=ReliefInlandOffset+FrontierProfiles;
-        private const int Extensions=(1+ReliefCoastOffset+FrontierProfiles)*ShelfVariants;
+        // V15 changes the coastal return only. Inland relief remains v14.
+        private const int CapeOffset=ReliefCoastOffset+FrontierProfiles;
+        private const int Extensions=(1+CapeOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
         private int ProfileOffset=>ExtensionGroup==0 ? 0 : (ExtensionGroup-1)/FrontierProfiles*FrontierProfiles;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;

@@ -5,6 +5,23 @@ namespace Crossing
     internal static class RidgeScaleData
     {
         internal const int Version = 1;
+        // From the authenticated Patrol mounts and world-scale fittings.
+        internal const string PatrolGeometry = "73e907a47130865906b68a7c39a5ae8b9b0f384cd2bc7b09c7f7a3aadbc4ebc4";
+        internal const int PatrolStock = 750;
+        internal const int PatrolClipUp = 1081;
+        internal const int PatrolClipForward = -152;
+        internal const int PatrolSeatUp = 679;
+        internal const int PatrolBreech = 76;
+        internal const int PatrolRadial = 690;
+        internal const int PatrolReach = 440;
+        internal const int PatrolStop = 900;
+        internal const int PatrolCUUp = 425;
+        internal const int PatrolCUForward = 648;
+        internal const int PatrolFSUp = 257;
+        internal const int PatrolFSForward = 1172;
+        internal static bool PatrolFrame(RidgeSize size) =>
+            (size.Faction == Side.Custodians && size.Key == "CU-Patrol" && (size.SourceWidth,size.SourceDepth,size.SourceHeight) == (765, 1004, 1172)) ||
+            (size.Faction == Side.FarShore && size.Key == "FS-Patrol" && (size.SourceWidth,size.SourceDepth,size.SourceHeight) == (1018, 1553, 799));
         internal static bool Shared(Hull kind) => kind is Hull.Base or Hull.Depot or Hull.Dock or Hull.Tower;
         internal static RidgeSize[] Designs() => new RidgeSize[]
         {
