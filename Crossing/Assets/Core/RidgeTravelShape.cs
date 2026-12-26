@@ -146,7 +146,7 @@ namespace Crossing
             int r=Scale.Wall(kind);
             var layer=ConvoyWalls(kind);
             return Battlefield.Route(x,y,tx,ty,traffic,this,layer.Boxes,halfX:r,halfY:r,index:layer.Index,game:game,
-                portals:layer.Portals);
+                land:layer);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks

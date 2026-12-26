@@ -267,7 +267,8 @@ namespace Crossing
                 "A vehicle resuming on a slope lost its displacement before rounding");
 
             const Hull walker=Hull.Worker;
-            var stale=shut.ConvoyWalls(walker).Portals!;
+            var withdrawn=shut.ConvoyWalls(walker);
+            var stale=withdrawn.Portals!;
             Require(!stale.Disconnected(shut,x,shut.ShelfTop-1,tx,ty) &&
                 !stale.Disconnected(shut,x,y,tx,shut.Bottom+1),"A point outside the map claimed connectivity");
             try
@@ -289,7 +290,7 @@ namespace Crossing
                     if(map==shut) continue;
                     Battlefield.ColdRoutes();
                     var recovered=Battlefield.Route(x,y,tx,ty,null,map,layer.Boxes,halfX:r,halfY:r,
-                        index:layer.Index,portals:stale);
+                        index:layer.Index,land:withdrawn);
                     Require(Battlefield.DirectPortals==1 && recovered!=null && recovered.SequenceEqual(exact!),
                         "A stale closed bridge stranded a legal order");
                 }

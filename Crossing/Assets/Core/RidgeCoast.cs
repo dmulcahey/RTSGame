@@ -205,7 +205,10 @@ namespace Crossing
         public int SideEnd=>SideStart+42000;
         public int BaseY => ShelfTop-Apron;
 
-        private readonly (int L,int T,int R,int B)[] land,wet,rocks,islands,sailing;
+        private readonly (int L,int T,int R,int B)[] land,wet,rocks,sailing;
+        private readonly int firstIsland;
+        private readonly int[] components;
+        private readonly bool divided;
         // Survey and resolved turning clearance own this immutable prefix.
         // Moving exclusions and seat-specific docks stay outside the index.
         private readonly Battlefield.WallIndex? sailingIndex;
@@ -221,7 +224,7 @@ namespace Crossing
         public ReadOnlySpan<ShoreEdge> Shores=>shores;
         public ReadOnlySpan<(int L,int T,int R,int B)> Land=>land;
         public ReadOnlySpan<(int L,int T,int R,int B)> WaterBoxes=>wet;
-        public ReadOnlySpan<(int L,int T,int R,int B)> Islands=>islands;
+        public ReadOnlySpan<(int L,int T,int R,int B)> Islands=>land.AsSpan(firstIsland,components.Length);
         public ReadOnlySpan<(int L,int T,int R,int B)> Rocks=>rocks;
         // Public geology only. Stocks, knowledge and reservations belong to
         // the match. Each pair is ordered west, east irrespective of faction.
@@ -441,7 +444,7 @@ namespace Crossing
             // A lee passage and an open-water passage run all the way across
             // the survey. No island reaches either lane. Connected side bays
             // admit landings, and the central island has a real sight break.
-            int firstIsland=boxes.Count;
+            firstIsland=boxes.Count;
             int half=Roll(29,38000,48500), shoulder=Roll(30,13600,21000);
             int top=BaseY-Roll(31,166000,175000), bottom=BaseY-Roll(32,120000,128000);
             int inset=Roll(33,5200,11400);
@@ -462,7 +465,7 @@ namespace Crossing
                     new[]{t+(bank==wind?step:0),t+(bank==wind?0:step)},
                     new[]{s-(bank==wind?0:step),s-(bank==wind?step:0)});
             }
-            islands=boxes.GetRange(firstIsland,boxes.Count-firstIsland).ToArray();
+            int islandCount=boxes.Count-firstIsland;
             if(map.Flanks)
             {
                 // This closes the sailing chart at the river mouth. On foot
@@ -543,6 +546,7 @@ namespace Crossing
             wet=WaterRects(map.Bights);
             LandIndex=new RidgeTileRanges(Left,Top,Right,Bottom,land);
             WaterIndex=new RidgeTileRanges(Left,Top,Right,Bottom,wet);
+            (components,divided)=ConnectLand(LandIndex,firstIsland,islandCount,ShelfTop);
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
             sailingIndex=Battlefield.WallIndex.Build(sailing);
@@ -550,6 +554,71 @@ namespace Crossing
 
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>
             (b.L-d,b.T-d,b.R+d,b.B+d);
+
+        private static int Component(int[] labels,int column)=>(uint)column<(uint)labels.Length ? labels[column] : 0;
+
+        // A superset of possible connections. Join even diagonal neighbours
+        // of closed millimetre cells. All mainland, including the extension
+        // beyond a short chart, shares zero regardless of bridges and sites.
+        internal static (int[] Labels,bool Divided) ConnectLand(RidgeTileRanges index,int first,int count,int shelf)
+        {
+            var labels=new int[count];
+            var columns=index.Boxes.Slice(first,count);
+            for(int i=0;i<count;i++) labels[i]=columns[i].B>=shelf-1 ? 0 : i+1;
+            for(int i=0;i<count;i++)
+            {
+                var p=Inflate(columns[i],1);
+                foreach(int id in new RidgeTileRanges.Candidates(index,p.L,p.T,p.R,p.B))
+                {
+                    if(!RidgeTileRanges.Meets(p,index.Boxes[id])) continue;
+                    int a=labels[i],b=Component(labels,id-first);
+                    if(a==b) continue;
+                    // Only the few island columns need labels. Keep joined
+                    // labels flat for subsequent point queries.
+                    for(int j=0;j<count;j++)
+                        if(labels[j]==Math.Max(a,b)) labels[j]=Math.Min(a,b);
+                }
+            }
+            // A mainland path around the closed river would have to cross
+            // this line. A detached island over the inlet cannot provide it.
+            foreach(int id in new RidgeTileRanges.Candidates(index,OriginX,int.MinValue,OriginX,shelf-1))
+                if(Component(labels,id-first)==0 && RidgeTileRanges.Meets(index.Boxes[id],(OriginX,int.MinValue,OriginX,shelf-1)))
+                    return (labels,false);
+            return (labels,true);
+        }
+
+        private int LandRow(int x,int y,bool islandsOnly)
+        {
+            foreach(int id in new RidgeTileRanges.Candidates(LandIndex,x,y,x,y))
+                if((!islandsOnly || (uint)(id-firstIsland)<(uint)components.Length) &&
+                    RidgeTileRanges.Meets(land[id],(x,y,x,y))) return id;
+            return -1;
+        }
+
+        internal bool Island(int x,int y)=>LandRow(x,y,true)>=0;
+
+        // The sailing chart fills part of the live river. Its actual decks
+        // belong to the seat map. Wet, off-map and river positions are unknown.
+        private int Ground(int x,int y)
+        {
+            if(x<Left || x>Right || y<Top || y>MaxY ||
+                y>=ShelfTop && Math.Abs(x-OriginX)<=RidgeMap.ThirdHalf) return -1;
+            if(y>Bottom) return 0;
+            int id=LandRow(x,y,false);
+            return id<0 ? -1 : Component(components,id-firstIsland);
+        }
+
+        // Negative proofs only for land routes with the full water walls
+        // and at least 1 mm clearance across the closed shelf seam.
+        internal bool Disconnected(int x,int y,int tx,int ty)
+        {
+            if(y>=ShelfTop && ty>=ShelfTop) return false;
+            int a=Ground(x,y),b=Ground(tx,ty);
+            return a>=0 && b>=0 && a!=b;
+        }
+
+        internal bool RiverDivides(int x,int y,int tx,int ty)=>divided &&
+            (x<OriginX && tx>OriginX || tx<OriginX && x>OriginX) && Ground(x,y)==0 && Ground(tx,ty)==0;
 
         // Exact inclusive millimetre complement. Islands are accessible on
         // foot only after a real landing. These water boxes never block sight.

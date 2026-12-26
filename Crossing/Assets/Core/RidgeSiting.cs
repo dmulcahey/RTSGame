@@ -239,19 +239,13 @@ namespace Crossing
             var map=v.Layout;
             // No land route crosses the sea. Use the public shore boxes to
             // avoid a full corner search for each member of a stranded group.
-            static bool Island(RidgeCoast coast,int x,int y)
-            {
-                foreach(var box in coast.Islands)
-                    if(x>=box.L && x<=box.R && y>=box.T && y<=box.B) return true;
-                return false;
-            }
             var sea=map.Coast;
-            bool offshore=sea!=null && Island(sea,crew.X,crew.Y);
+            bool offshore=sea!=null && sea.Island(crew.X,crew.Y);
             noFace=true;
             foreach(var p in WorkFaces(map,site))
             {
                 noFace=false;
-                if(sea!=null && Island(sea,p.X,p.Y)!=offshore) continue;
+                if(sea!=null && sea.Island(p.X,p.Y)!=offshore) continue;
                 if(map.Clear(crew.X,crew.Y,p.X,p.Y) || v.WorkerRoute(map,crew,p.X,p.Y)!=null)
                     return "";
             }

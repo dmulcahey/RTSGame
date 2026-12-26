@@ -481,7 +481,7 @@ namespace Crossing
                         continue;
                     }
                     var path=Battlefield.Route(r.SX,r.SY,r.X,r.Y,null,layer,geometry.Boxes,
-                        halfX:wall,halfY:wall,index:geometry.Index,game:writer,batch:lane,portals:geometry.Portals);
+                        halfX:wall,halfY:wall,index:geometry.Index,game:writer,batch:lane,land:geometry);
                     lane.Remaining--;
                     lane.Samples++;
                     r.Count=path?.Count ?? -1;

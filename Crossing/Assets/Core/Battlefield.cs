@@ -595,7 +595,7 @@ namespace Crossing
             if(table==null) return null;
             if(table.Prepared==0)
                 Route(tx,ty,tx,ty,null,map,layer.Boxes,halfX:wall,halfY:wall,index:layer.Index,
-                    game:game,batch:scratch,prime:table,portals:layer.Portals);
+                    game:game,batch:scratch,prime:table,land:layer);
             if(table.Prepared==0) return null;
             table.Corners.Reserve(game,table.Prepared,table.Prepared);
             return table;
@@ -605,14 +605,14 @@ namespace Crossing
             List<(int L, int T, int R, int B)>? parked, RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry, RidgeCoast? sea = null,
             int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null,Duel? game=null,
-            Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null,RidgeMap.BridgePortals? portals=null)
+            Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null,RidgeMap.ClearanceLayer? land=null)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
             bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
                 oriented!=null ? !oriented.Contains(px,py) : survey!.Blocked(px,py);
             if (Forbidden(tx,ty)) return null;
-            if(portals!=null && !portals.Matches(oriented,halfX,halfY)) portals=null;
+            var portals=oriented?.LandPortals(geometry,halfX,halfY,land);
             var walls = geometry;
             if (parked != null && parked.Count > 0)
             {

@@ -95,13 +95,19 @@ namespace Crossing
             internal bool Matches(RidgeMap? map,int hx,int hy) =>
                 hx==Radius && hy==Radius && source==map?.lanes;
 
-            // Every continuous land path across an inland map must cross
-            // the river within the map. Endpoints outside it and coastal
-            // alternatives stay on the exact resolver until proved separate.
-            internal bool Disconnected(RidgeMap map,double x,double y,int tx,int ty) =>
-                !Through && map.Coast==null && y>=map.ShelfTop && y<=map.Bottom &&
-                x>=OriginX-map.Margin && x<=OriginX+map.Margin && map.Contains(tx,ty) &&
-                (x<OriginX && tx>OriginX || x>OriginX && tx<OriginX);
+            // For a published land layer only. An inland path between
+            // banks must cross the river. At sea the dry superset may join
+            // them, or both points could be on the same detached island.
+            internal bool Disconnected(RidgeMap map,double x,double y,int tx,int ty)
+            {
+                if(!map.Coastal && Through) return false;
+                if(!(x>=OriginX-map.Margin && x<=OriginX+map.Margin && y>=map.Top && y<=map.Bottom)
+                    || !map.Contains(tx,ty)) return false;
+                if(map.Coast is not { } coast) return x<OriginX && tx>OriginX || x>OriginX && tx<OriginX;
+                if(Radius<1 || x!=Math.Truncate(x) || y!=Math.Truncate(y)) return false;
+                return coast.Disconnected((int)x,(int)y,tx,ty) ||
+                    !Through && coast.RiverDivides((int)x,(int)y,tx,ty);
+            }
         }
 
         private BridgePortals? CompilePortals(int radius)

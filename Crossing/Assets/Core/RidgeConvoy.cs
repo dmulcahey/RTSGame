@@ -179,13 +179,13 @@ namespace Crossing
         // across a clearance change, sight change or new bridge alignment.
         internal sealed class ClearanceLayer
         {
-            internal readonly int HalfX,HalfY;
+            internal readonly int HalfX,HalfY,Slot;
             internal readonly (int L,int T,int R,int B)[] Boxes;
             internal readonly Battlefield.WallIndex? Index;
             internal readonly BridgePortals? Portals;
-            internal ClearanceLayer(RidgeMap map,int hx,int hy,(int,int,int,int)[] boxes)
+            internal ClearanceLayer(RidgeMap map,int slot,int hx,int hy,(int,int,int,int)[] boxes)
             {
-                HalfX=hx; HalfY=hy;
+                Slot=slot; HalfX=hx; HalfY=hy;
                 if(hx==hy) Portals=map.CompilePortals(hx);
                 Boxes=boxes;
                 Index=Battlefield.WallIndex.Build(boxes);
@@ -199,6 +199,19 @@ namespace Crossing
 
         private const int ClearanceSlots=RidgeConfig.RoleCount*2;
         private ClearanceLayer?[]? convoyWalls;
+        // A subset of walls (for example a shop approach) does not prove
+        // land connectivity. Certify the exact published surface, including
+        // its water walls, not just a matching clearance or bridge report.
+        internal BridgePortals? LandPortals((int,int,int,int)[] geometry,int hx,int hy,ClearanceLayer? layer)
+        {
+            if(lanes==null || hx!=hy) return null;
+            if(layer==null) return geometry==walls && hx==Clearance ? CompilePortals(hx) : null;
+            var installed=Volatile.Read(ref convoyWalls);
+            return layer.Boxes==geometry && layer.Portals is { } p && p.Matches(this,hx,hy) &&
+                installed!=null && (uint)layer.Slot<(uint)installed.Length &&
+                Volatile.Read(ref installed[layer.Slot])==layer ? p : null;
+        }
+
         internal ClearanceLayer ConvoyWalls(Hull kind,bool aligned=false)
         {
             int index = (int)kind*2 + (aligned ? 1 : 0);
@@ -234,7 +247,7 @@ namespace Crossing
             result[i++] = (right - hx + 1,Top,right,Bottom);
             result[i++] = (left,Top,right,Top + hy - 1);
             result[i] = (left,Bottom - hy + 1,right,Bottom);
-            return PublishGeometry(ref cache[index],new ClearanceLayer(this,hx,hy,result));
+            return PublishGeometry(ref cache[index],new ClearanceLayer(this,index,hx,hy,result));
         }
     }
 
