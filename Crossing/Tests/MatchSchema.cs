@@ -49,7 +49,10 @@ namespace Crossing
                 "gridPreview" or "civicTeams" or "clinicForecast";
             // restoreCoast remembers an unsaved editor toggle. The board
             // version already encodes the deployed shoreline profile.
-            if (owner == typeof(RidgeMap)) return field is "sourceSeed" or "restoreCoast" or "coast" or "bridgeRuns" or
+            // Public pads, deposits and pickup rows derive from that plan
+            // and the installed scale. Stock and claims stay with the match.
+            if (owner == typeof(RidgeMap)) return field is "pads" or "resources" or
+                "sourceSeed" or "restoreCoast" or "coast" or "bridgeRuns" or
                 "woodland" or "woodIndex" or "woodOrder" or "<GroveCount>k__BackingField" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls" or
                 "ground" or "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
@@ -91,8 +94,30 @@ namespace Crossing
             return stack;
         }
 
-        internal static void Check()
+        internal static void Check() =>
+            Console.WriteLine($"PASS match schema {Verify()} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
+
+        // Excluding the outer cache must not silently exempt a new
+        // decision-bearing member from persistence review.
+        private static void CheckSurveyStorage()
         {
+            const BindingFlags fields=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+            var map=typeof(RidgeMap);
+            var pads=map.GetField("pads",fields);
+            var rows=map.GetField("resources",fields);
+            var cache=rows?.FieldType;
+            if(pads?.FieldType!=typeof((int,int)[]) || !pads.IsInitOnly ||
+                cache==null || !rows!.IsInitOnly || !cache.IsSealed || cache.DeclaringType!=map ||
+                cache.GetFields(fields).Length!=3 ||
+                cache.GetField("Sites",fields)?.FieldType!=typeof((int,int,int,int)[]) ||
+                cache.GetField("Dry",fields)?.FieldType!=typeof(int) ||
+                cache.GetField("Pickups",fields)?.FieldType!=typeof((int,int)[]))
+                throw new InvalidOperationException("Review derived survey storage and match persistence.");
+        }
+
+        internal static int Verify()
+        {
+            CheckSurveyStorage();
             var schema = new SortedDictionary<string,string>(StringComparer.Ordinal);
             var visited = new HashSet<Type>();
             void Visit(Type type)
@@ -233,7 +258,7 @@ namespace Crossing
             const string expected = "8AFCB91F34B96441157FA36A69656B8FF6926A9B4720FFB7DC3BC921FDAA9A5F";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
-            Console.WriteLine($"PASS match schema {schema.Count} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
+            return schema.Count;
         }
     }
 }

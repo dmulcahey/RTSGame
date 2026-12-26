@@ -277,6 +277,9 @@ namespace Crossing
         // recorded occupancy controls while resource rows may outlive a match.
         private static void ResourceGeometry()
         {
+            // New resource caches must not change the persisted state
+            // contract. Catch drift in the owning suite before integration.
+            MatchSchema.Verify();
             static void Reject(Action read,string parameter)
             {
                 try { read(); }

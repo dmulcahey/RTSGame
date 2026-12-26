@@ -30,6 +30,16 @@ namespace Crossing
     {
         internal static void DigestChecks()
         {
+            // The survey is a diagnostic input. When a stand was first
+            // requested is not. Exercise an actually cold pickup table and
+            // retain a control that changes the recorded passage status.
+            var map=new RidgeMap(new int[RidgeMap.Fields],true);
+            var before=EncodeDigestValue(map);
+            Require(map.PickupRows==null,"Diagnostic read populated survey pickups");
+            _=map.PickupAt(0,0);
+            Require(map.PickupRows!=null && before.SequenceEqual(EncodeDigestValue(map)) &&
+                !before.SequenceEqual(EncodeDigestValue(map.WithPassages(0))),
+                "Pickup warmth changed the digest or a real closure disappeared");
             ProjectionChecks();
             SealedCheckpoint();
             OrderedSites();
