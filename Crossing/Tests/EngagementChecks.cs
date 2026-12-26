@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 
@@ -19,7 +20,7 @@ namespace Crossing
         {
             internal Action<int>? AfterWrite;
             internal bool Retired => count==0 && terrain==null && grid==null &&
-                work.Count==0 && surfaces.Count==0 && Volley.Length==0 && Directed==null;
+                work.Count==0 && surfaces.Count==0 && Directed==null;
 
             // A negative raw hit marks a fully prepared, impossible old pick.
             // Leave it in every unowned slot to catch both stale consumption
@@ -294,6 +295,173 @@ namespace Crossing
             }
         }
 
+        private sealed partial class ImpactBatch
+        {
+            internal int LiveSlots => count;
+
+            // Compact ordinals stop at the last shooter even if the roster
+            // and the backing allocation still have room for another slot.
+            internal void CheckCompactBounds(int actors,int slots)
+            {
+                Begin(actors,actors);
+                Release();
+                Begin(actors,actors,slots);
+                Put(slots-1,default);
+                try
+                {
+                    Put(slots,default);
+                    throw new Exception("Admitted an impact past the last shooter.");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                Release();
+                try
+                {
+                    Begin(actors,actors,actors+1);
+                    throw new Exception("Admitted more shooters than actors.");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Invalid volley range.") { }
+            }
+        }
+
+        // Both callbacks run on the ordered commit thread. Keep observations
+        // outside the match and scoped to the requested instance and step.
+        private sealed class VolleySample
+        {
+            internal readonly Duel Owner;
+            internal readonly List<int> Shooters=new(), Damage=new();
+            internal bool Prepared;
+            internal int Slots;
+            internal VolleySample(Duel owner) => Owner=owner;
+        }
+        [ThreadStatic] private static VolleySample? observingVolley;
+
+        private VolleySample ObserveVolley()
+        {
+            var previous=observingVolley;
+            var sample=new VolleySample(this);
+            observingVolley=sample;
+            try { Step(); }
+            finally { observingVolley=previous; }
+            return sample;
+        }
+
+        partial void VisitingVolley(int slot,bool prepared)
+        {
+            if(observingVolley is not { } sample || sample.Owner!=this) return;
+            sample.Shooters.Add(slot);
+            sample.Prepared=prepared;
+            sample.Slots=impacts!.LiveSlots;
+        }
+        partial void ReviewingDamage(int slot)
+        {
+            if(observingVolley is { } sample && sample.Owner==this) sample.Damage.Add(slot);
+        }
+
+        // Deliberately stage a mutual kill and overkill separated by a full
+        // partition. Keep legal attack commands, the actual step, observers
+        // and casualty resolution. A stale cue is also a mandatory visit.
+        internal int CheckVolleyRanks(bool reference,bool indexed,bool prepared,int priorHit=0)
+        {
+            int gap=Config.Reach(Hull.Patrol)/3;
+            int a=StageRosterGun(0,0),b=StageRosterGun(2,gap);
+            StageSensorReserve();
+            int c=StageRosterGun(0,-gap);
+            var first=Find(a)!;
+            var victim=Find(b)!;
+            var stale=units.First(u=>u.Kind==Hull.Base);
+            using(var edit=new Scenario.Edit(this))
+            {
+                first.Health=1;
+                // The ordinary first shot cannot kill this variant unless the
+                // volley also consumes one point carried in from the prior cut.
+                victim.Health=priorHit+1;
+                if(priorHit>0) victim.Pending=1;
+                int reserve=0;
+                foreach(var u in units)
+                {
+                    if(u.Id==a || u.Id==b || u.Id==c) continue;
+                    if(u.Kind!=Hull.Patrol || !indexed || !prepared && reserve++>=RidgeCandidateKernel.Width)
+                        u.Damage=0;
+                    else
+                    {
+                        // These weapons contribute to eligibility, but their
+                        // cooldowns keep the expected three shots isolated.
+                        u.Fire=prepared ? FirePolicy.Free : FirePolicy.Hold;
+                        u.Cooldown=2;
+                    }
+                }
+                stale.FiringAt=b;
+            }
+            UseCandidateScans(reference,reference);
+            foreach(var (source,target) in new[]{(a,b),(b,a),(c,b)})
+                if(!Apply(Find(source)!.Seat,new Directive(Maneuver.Attack,source,target)))
+                    throw new Exception("Missing reciprocal attack.");
+            var all=Enumerable.Range(0,units.Count).ToArray();
+            bool compact=indexed && !reference;
+            var expected=compact ? all.Where(i=>units[i].Damage>0 || units[i]==stale).ToArray() : all;
+            var hurt=compact ? new[]{units.Hot.Rank(first.Row),units.Hot.Rank(victim.Row)} : all;
+            var sample=ObserveVolley();
+            if(!sample.Shooters.SequenceEqual(expected) || !sample.Damage.SequenceEqual(hurt) ||
+                sample.Slots!=expected.Length || sample.Prepared!=(compact && prepared) || stale.FiringAt!=-1)
+                throw new Exception($"Volley expected {expected.Length}/{hurt.Length}, got " +
+                    $"{sample.Shooters.Count}/{sample.Damage.Count}, slots={sample.Slots}, prepared={sample.Prepared}.");
+            var hits=View(0).Events.Where(e=>e.Tick==Tick).ToArray();
+            if(!hits.Select(e=>(e.Source,e.Target,e.Lethal)).SequenceEqual(
+                new[]{(a,b,true),(b,a,true),(c,b,false)}) || Find(a)!=null || Find(b)!=null ||
+                hits[0].Damage<=0 || priorHit>0 && hits[0].Damage!=priorHit)
+                throw new Exception($"Reciprocal fire {a}/{b}/{c} changed. " +
+                    string.Join(", ",hits.Take(5).Select(e=>(e.Source,e.Target,e.Damage,e.Lethal))));
+            if(compact && !prepared) new ImpactBatch(this).CheckCompactBounds(all.Length,sample.Slots);
+            if(!reference) Console.WriteLine($"Staged volley actors={all.Length} prepared={sample.Prepared} " +
+                $"shooters={sample.Shooters.Count} slots={sample.Slots} damageRows={sample.Damage.Count} prior={priorHit>0}");
+            return hits[0].Damage;
+        }
+
+        // Keep the staged authority loss independent of fresh fire. Cooling
+        // patrols activate indexed preparation on the same paid deployment.
+        internal int StagePendingReserve(int passenger)
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            foreach(var actor in units)
+            {
+                if(actor.Kind==Hull.Patrol) actor.Fire=FirePolicy.Free;
+                if(actor.Damage>0) actor.Cooldown=2;
+            }
+            return quarters.Single(q=>q.Guests.Any(g=>g.Crew.Id==passenger)).Host.Id;
+        }
+
+        internal void CheckPendingVolley(int producer,int transport,int passenger,bool lethal,bool indexed)
+        {
+            var factory=Find(producer)!;
+            var carrier=Find(transport)!;
+            if(factory.Pending!=(lethal ? factory.Health : 0) || carrier.Pending!=(lethal ? carrier.Health : 0))
+                throw new Exception("Pending damage did not survive the authority cut.");
+            int Guards() => View(0).Units.Count(u=>u.Seat==0 && u.Kind==Hull.Patrol);
+            int paid=View(0).Stock,guards=Guards();
+            bool drained=false;
+            void Inspect(RidgePhase phase)
+            {
+                if(phase==RidgePhase.Features)
+                    drained=factory.Pending==0 && carrier.Pending==0 &&
+                        (factory.Health<=0)==lethal && (carrier.Health<=0)==lethal;
+            }
+            UseCandidateScans(!indexed,!indexed);
+            VolleySample sample;
+            PhaseChanged+=Inspect;
+            try { sample=ObserveVolley(); }
+            finally { PhaseChanged-=Inspect; }
+            var view=View(0);
+            if(sample.Shooters.Count==0 || sample.Prepared!=indexed || view.Events.Any(e=>e.Tick==Tick))
+                throw new Exception($"Invalid pending control indexed={indexed} prepared={sample.Prepared}.");
+            if(!drained || (Find(producer)==null)!=lethal || (Find(transport)==null)!=lethal ||
+                (Find(passenger)==null)!=lethal || view.Residents.Length!=0 || view.LostCrew!=(lethal ? 1 : 0) ||
+                view.Stock!=paid || Guards()!=guards+(lethal ? 0 : 1) ||
+                lethal && view.PowerSupply!=Config.DepotPower)
+                throw new Exception($"Prior damage changed casualties or paid deployment indexed={indexed} " +
+                    $"lethal={lethal} drained={drained} deployed={Guards()-guards} crewLost={view.LostCrew} power={view.PowerSupply}.");
+        }
+
         internal void CheckEngagementPreparation()
         {
             using var edit=new Scenario.Edit(this);
@@ -330,7 +498,7 @@ namespace Crossing
                 {
                     var actor=units[i];
                     if(actor.FiringAt!=-1 || actor.Health>0 && actor.BuildTicks==0 && actor.Damage>0)
-                        if(batch.Volley[firing++]!=i) throw new InvalidOperationException("Lost volley order");
+                        if(index.Volley[firing++]!=i) throw new InvalidOperationException("Lost volley order");
                     if(actor.AttackId>0 && lines.Orders[review++].Slot!=i)
                         throw new InvalidOperationException("Lost review order");
                     if(!batch.Selection(i,out _)) continue;
@@ -341,7 +509,7 @@ namespace Crossing
                 }
                 if(prepared<=CandidateGrid.MinRoster)
                     throw new InvalidOperationException("The volley did not span multiple preparation blocks");
-                if(firing!=batch.Volley.Length || firing>=units.Count || review!=lines.Orders.Length ||
+                if(firing!=index.Volley.Length || firing>=units.Count || review!=lines.Orders.Length ||
                     review==0 || review>=firing)
                     throw new InvalidOperationException("Ordered eligibility did not narrow the field");
 
@@ -389,6 +557,15 @@ namespace Crossing
                 Reject("rules",()=>{ Config=lower; ConfigRevision++; },()=>{ Config=before; ConfigRevision++; });
                 rival.Health=0;
                 if(batch.Current(this)) throw new InvalidOperationException("Accepted a casualty");
+                var frozen=SaveState();
+                try
+                {
+                    ResolveVolley(batch);
+                    throw new InvalidOperationException("Committed a stale volley");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Stale volley inputs.") { }
+                if(!SaveState().SequenceEqual(frozen))
+                    throw new InvalidOperationException("Stale volley changed state before rejection");
                 try
                 {
                     batch.Prepare(this,candidates!,true);
@@ -855,6 +1032,26 @@ namespace Crossing
             Console.WriteLine("PASS Active march, focus, replacement, fault recovery, reversed blocks and private damage");
         }
 
+        private static void PendingVolley(bool lethal)
+        {
+            // Use two human seats so both private reports are legal network packets.
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,worldScale:true);
+            Scenario.Order(game,0,Ready);
+            Scenario.Order(game,1,Ready);
+            int producer=Own(game,0,Hull.Base).Id;
+            Scenario.Order(game,0,new Directive(Maneuver.Train,producer,(int)Hull.Patrol));
+            int passenger=game.StageAuthorityLoss(producer,lethal);
+            int carrier=game.StagePendingReserve(passenger);
+            var direct=Duel.RestoreState(game.SaveState());
+            direct.CheckPendingVolley(producer,carrier,passenger,lethal,false);
+            game.CheckPendingVolley(producer,carrier,passenger,lethal,true);
+            Require(direct.SaveState().SequenceEqual(game.SaveState()),"Prior damage changed indexed authority.");
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Require(SeatPacket(direct.View(seat)).SequenceEqual(SeatPacket(game.View(seat))),
+                    $"Prior damage changed private observations for seat {seat}.");
+            Console.WriteLine($"PASS staged prior damage lethal={lethal} direct and indexed deployment, crew and power");
+        }
+
         internal static void EngagementComparison()
         {
             static Duel Start()
@@ -865,6 +1062,24 @@ namespace Crossing
             }
 
             OrderBatches();
+            PendingVolley(true);
+            PendingVolley(false);
+            static int CompareVolley(bool indexed,bool prepared,int priorHit=0)
+            {
+                var ordered=Start();
+                var compact=Start();
+                int hit=ordered.CheckVolleyRanks(true,indexed,prepared,priorHit);
+                compact.CheckVolleyRanks(false,indexed,prepared,priorHit);
+                Require(ordered.SaveState().SequenceEqual(compact.SaveState()),"Compact volley changed credit or casualties.");
+                for(int seat=0;seat<ordered.SeatCount;seat++)
+                    Require(SeatPacket(ordered.View(seat)).SequenceEqual(SeatPacket(compact.View(seat))),
+                        $"Compact volley changed private serials or disclosure for seat {seat}.");
+                return hit;
+            }
+            CompareVolley(false,false);
+            CompareVolley(true,false);
+            int firstHit=CompareVolley(true,true);
+            CompareVolley(true,true,firstHit);
             Start().CheckEngagementPreparation();
             Start().CheckDirectedReview();
             Start().CheckPickReuse();

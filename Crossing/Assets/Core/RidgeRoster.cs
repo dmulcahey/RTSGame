@@ -106,6 +106,7 @@ namespace Crossing
                 // Valid only for the owning StandingStep after its first
                 // producer. Never used for a later pass or a manual order.
                 internal RidgeRecruitment Standing;
+                internal ServiceMap? Approaches;
                 private readonly List<Unit> emitters=new();
                 private bool changed;
 
@@ -175,6 +176,7 @@ namespace Crossing
                 {
                     emitters.Clear(); changed=placed=false;
                     Producers.Clear(); Sensitive.Clear(); sensitiveSlots.Clear();
+                    Approaches=null;
                     Actors.Clear(); Sites.Clear(); Depots.Clear(); Clinics.Clear(); Wards.Clear();
                     Parasols.Clear(); Thimbles.Clear(); Industrial.Clear(); Landmarks.Clear(); Civic.Clear();
                 }
@@ -193,9 +195,24 @@ namespace Crossing
             private readonly List<Unit> sites=new();
             internal List<Unit> Sites { get { EnsureGroups(); return sites; } }
 
+            // Landing checks need all seats, in live roster order. Include
+            // traveling crews too. Only the exact live predicate can tell
+            // whether work has actually started or the deck moved.
+            private readonly List<Unit> bridgeCrews=new();
+            internal List<Unit>? BridgeCrews => grouped ? bridgeCrews : null;
+            internal void EngineeringChanged(Unit actor,Work next)
+            {
+                if(!grouped) return;
+                if(next!=Work.Engineer) { bridgeCrews.Remove(actor); return; }
+                int rank=Hot.Rank(actor.Row), index=bridgeCrews.Count;
+                while(index>0 && Hot.Rank(bridgeCrews[index-1].Row)>rank) index--;
+                bridgeCrews.Insert(index,actor);
+            }
+
             private void Include(Unit actor)
             {
                 teams[actor.Seat].Include(actor);
+                if(actor.State==Work.Engineer) bridgeCrews.Add(actor);
                 if(!RidgeStats.Mobile(actor.Kind)) sites.Add(actor);
             }
 
@@ -244,6 +261,7 @@ namespace Crossing
             {
                 if(!grouped) return;
                 sites.Clear();
+                bridgeCrews.Clear();
                 foreach(var team in teams) team.Clear();
                 grouped=false;
             }

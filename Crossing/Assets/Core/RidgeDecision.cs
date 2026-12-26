@@ -31,7 +31,7 @@ namespace Crossing
 
             // Role consumers use array lengths as exact counts. Retain at
             // most one exact-sized buffer per role and per planning seat.
-            internal enum Role { Team,Producers,Seen,Workers,Scouts,Army,Guns,Count }
+            internal enum Role { Team,Producers,Seen,Workers,Scouts,Army,Guns,Damaged,Count }
             internal sealed partial class RoleArena
             {
                 private readonly Contact[]?[] rows=new Contact[(int)Role.Count][];
@@ -61,7 +61,7 @@ namespace Crossing
             internal sealed class Decision : IDisposable
             {
                 internal readonly DuelView View;
-                internal readonly Contact[] Team, Seen, Workers, Scouts, Army, Guns, Producers;
+                internal readonly Contact[] Team, Seen, Workers, Scouts, Army, Guns, Producers, Damaged;
                 internal readonly Contact? Base, Depot, Unfinished;
                 internal readonly int Works,Strength,Shift;
                 internal readonly bool Dock,CanPowerTower;
@@ -88,7 +88,7 @@ namespace Crossing
                 [Flags]
                 private enum Group : byte
                 {
-                    Team=1, Worker=2, Scout=4, Army=8, Gun=16, Producer=32, Enemy=64
+                    Team=1, Worker=2, Scout=4, Army=8, Gun=16, Producer=32, Enemy=64, Damaged=128
                 }
 
                 private Contact[] Slots(Role role,int count) => scratch?.Roles.Slots(role,count) ??
@@ -101,7 +101,7 @@ namespace Crossing
                     this.scratch=scratch;
                     scratch?.Roles.Begin();
                     search.Scratch=scratch;
-                    int team=0,seen=0,workers=0,scouts=0,army=0,guns=0,producers=0;
+                    int team=0,seen=0,workers=0,scouts=0,army=0,guns=0,producers=0,damaged=0;
                     bool siege=false;
                     var contacts=view.Units;
                     Span<Group> groups=scratch==null ? new Group[contacts.Length] :
@@ -123,6 +123,7 @@ namespace Crossing
                         }
                         team++;
                         Group group=Group.Team;
+                        if(c.Health<c.Maximum) { group|=Group.Damaged; damaged++; }
                         if(RidgeStanding.Producer(c.Kind))
                         {
                             group|=Group.Producer;
@@ -154,6 +155,7 @@ namespace Crossing
                     }
                     Team=Slots(Role.Team,team); Producers=Slots(Role.Producers,producers);
                     Seen=Slots(Role.Seen,seen);
+                    Damaged=Slots(Role.Damaged,damaged);
                     Workers=Slots(Role.Workers,workers); Scouts=Slots(Role.Scouts,scouts);
                     Army=Slots(Role.Army,army); Guns=Slots(Role.Guns,guns);
                     for(int i=contacts.Length-1;i>=0;i--)
@@ -174,6 +176,7 @@ namespace Crossing
                                     weapons.Include(c,(long)view.Config.Reach(c.Kind)+(c.WorldScale ? size : 0));
                             }
                         }
+                        if((group&Group.Damaged)!=0) Damaged[--damaged]=c;
                         if((group&Group.Producer)!=0) Producers[--producers]=c;
                         if((group&Group.Worker)!=0) Workers[--workers]=c;
                         if((group&Group.Scout)!=0) Scouts[--scouts]=c;

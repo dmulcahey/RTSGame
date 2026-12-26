@@ -363,7 +363,8 @@ namespace Crossing
 
         // Called only while projecting an owned actor. Copy the queue so a
         // later cancellation cannot rewrite an earlier snapshot.
-        private ReportRows<Job> TrainingView(Unit u,ref Contact.OwnerValues c,ReportRows<Job>? prior)
+        private Contact.InspectionRows<Job> TrainingView(Unit u,ref Contact.OwnerValues c,
+            Contact.InspectionRows<Job> prior,bool publication)
         {
             if (u.BuildTicks > 0) c.BuildTotal = u.ConstructionTicks;
             c.QueueTicks = u.QueueTicks;
@@ -371,13 +372,12 @@ namespace Crossing
             c.Queued = u.Training.Count;
             if (c.Queued != 0)
             {
-                var head = u.Training.Peek();
-                c.Next = head.Kind;
-                c.QueueTotal = head.Duration;
-                c.PaidAlloy = head.Alloy;
-                c.PaidRare = head.Rare;
+                // A paid quote belongs to the pinned head. Reading it does
+                // not require opening the rest of the inspection queue.
+                if(publication) c.QuotedJob=true;
+                else c.Quote(u.Training.Peek().Snapshot());
                 int i=0;
-                if(prior!=null && prior.Length==c.Queued)
+                if(prior.Length==c.Queued)
                 {
                     foreach(var job in u.Training)
                     {
@@ -390,10 +390,13 @@ namespace Crossing
                     }
                     if(i==prior.Length) return prior;
                 }
+                if(publication && c.Queued==1)
+                    return new Contact.InspectionRows<Job>(u.Training.Peek().Snapshot());
                 i=0;
                 var jobs=new Job[c.Queued];
                 foreach(var job in u.Training) jobs[i++]=job.Snapshot();
-                return jobs;
+                return publication ? new Contact.InspectionRows<Job>(jobs) :
+                    new Contact.InspectionRows<Job>((ReportRows<Job>)jobs);
             }
             else if (u.State is Work.Engineer or Work.Build or Work.Resupply or Work.Commission)
             {
@@ -403,7 +406,7 @@ namespace Crossing
                 c.PaidAlloy = u.Escrow;
                 c.PaidRare = u.RareEscrow;
             }
-            return System.Array.Empty<Job>();
+            return default;
         }
     }
 }

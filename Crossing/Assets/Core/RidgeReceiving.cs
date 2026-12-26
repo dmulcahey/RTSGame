@@ -6,9 +6,65 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        private (int X,int Y) ReceiverPoint(Unit receiver,int slot,bool north) =>
-            layout.FreePlacement ? SiteOf(receiver).Delivery(slot,north) :
-                layout.DeliveryAt(receiver.Pad,slot,north);
+        partial void ApproachRead(bool reused);
+
+        // One seat's current immutable travel map. A changed wall, bridge
+        // mask or owner report replaces it. A site move or rotation changes
+        // only that site's row. Unbuilt proposals share the single zero id.
+        // The roster drops this scratch on removal or restore.
+        private sealed class ServiceMap
+        {
+            internal readonly RidgeMap Map;
+            private readonly Dictionary<int,Frontage> sites=new();
+            internal ServiceMap(RidgeMap map) => Map=map;
+            internal Frontage At(RidgeSite site)
+            {
+                if(!sites.TryGetValue(site.Id,out var row) || !site.SameOccupancy(row.Site))
+                    sites[site.Id]=row=new Frontage(site);
+                return row;
+            }
+        }
+
+        private sealed class Frontage
+        {
+            internal readonly RidgeSite Site;
+            internal Frontage(RidgeSite site) => Site=site;
+            // Evaluate only requested faces and receiving lanes. Each entry
+            // is terrain only. Occupation, reachability from the mover,
+            // paid stock and safety still belong to the live order.
+            internal bool?[]? Clear;
+            internal List<(int X,int Y)>? Construction;
+        }
+
+        private Frontage? AccessFor(RidgeMap map,RidgeSite site)
+        {
+            if(!map.WorldScale || !map.FreePlacement || candidates?.Blockers==false) return null;
+            var team=units.ForSeat(site.Seat);
+            if(team.Approaches?.Map!=map) team.Approaches=new ServiceMap(map);
+            return team.Approaches.At(site);
+        }
+
+        private bool StandClear(Frontage? access,RidgeMap map,in RidgeSite site,int index,int x,int y)
+        {
+            var rows=access==null ? null : access.Clear??=new bool?[RidgeSite.Faces+2*RidgeLayout.SlotCount];
+            if(rows?[index] is bool clear)
+            {
+                ApproachRead(true);
+                return clear;
+            }
+            ApproachRead(false);
+            bool open=!map.Blocked(x,y) && map.Visible(x,y,site.X,site.Y);
+            if(rows!=null) rows[index]=open;
+            return open;
+        }
+
+        private IEnumerable<(int X,int Y)> ConstructionFaces(RidgeMap map,RidgeSite site)
+        {
+            var access=AccessFor(map,site);
+            ApproachRead(access?.Construction!=null);
+            if(access==null) return RidgeSiting.WorkFaces(map,site);
+            return access.Construction??=new List<(int X,int Y)>(RidgeSiting.WorkFaces(map,site));
+        }
 
         // The pickup slot stays reserved. At each producer prefer that
         // lane, then other lanes, then accessible service stands. A nearby
@@ -28,7 +84,7 @@ namespace Crossing
             FrontierCampus.Survey? report=null;
             // Only search the graph for producers which can beat the best
             // route so far, including the full span of their receiving lanes.
-            var receivers=new List<(Unit Site,double Bound)>();
+            var receivers=new List<(Unit Site,RidgeSite Footprint,double Bound)>();
             foreach(var site in SupplySites(worker.Seat))
             {
                 if(site.Seat!=worker.Seat || site.Health<=0 || site.BuildTicks!=0 ||
@@ -38,7 +94,7 @@ namespace Crossing
                     Math.Abs(box.Delivery(0,true).X-box.X),Math.Abs(box.Delivery(0,false).X-box.X)));
                 double dx=Math.Max(0,Math.Abs(box.X-x)-reach);
                 double dy=Math.Max(0,Math.Abs(box.Y-y)-box.HalfY-RidgeSite.Access);
-                receivers.Add((site,dx*dx+dy*dy));
+                receivers.Add((site,box,dx*dx+dy*dy));
             }
             if(receivers.Count==0) return false;
             id=0;
@@ -49,27 +105,32 @@ namespace Crossing
             {
                 if(receiver.Bound>length*length) break;
                 var site=receiver.Site;
-                var footprint=SiteOf(site);
-                void Consider((int X,int Y) p)
+                var footprint=receiver.Footprint;
+                var access=AccessFor(map,footprint);
+                void Consider((int X,int Y) p,int index)
                 {
                     if(skipTerminal && p.X==worker.DeliveryX && p.Y==worker.DeliveryY) return;
-                    if(map.Blocked(p.X,p.Y) || Assigned(worker,p.X,p.Y) ||
-                       !map.Visible(p.X,p.Y,footprint.X,footprint.Y)) return;
+                    if(!StandClear(access,map,footprint,index,p.X,p.Y) || Assigned(worker,p.X,p.Y)) return;
                     double dx=p.X-x,dy=p.Y-y;
                     choices.Add((p.X,p.Y,dx*dx+dy*dy));
+                }
+                void Lane(int lane,bool upper)
+                {
+                    var point=layout.FreePlacement ? footprint.Delivery(lane,upper) : layout.DeliveryAt(site.Pad,lane,upper);
+                    Consider(point,RidgeSite.Faces+2*lane+(upper ? 1 : 0));
                 }
                 for(int pass=0;pass<(layout.FreePlacement ? 3 : 1);pass++)
                 {
                     choices.Clear();
                     if(pass==2)
                     {
-                        for(int i=0;i<RidgeSite.Faces;i++) Consider(footprint.Approach(i));
+                        for(int i=0;i<RidgeSite.Faces;i++) Consider(footprint.Approach(i),i);
                     }
                     else for(int i=pass;i<(pass==0 ? 1 : RidgeLayout.SlotCount);i++)
                     {
                         int lane=(slot+i)%RidgeLayout.SlotCount;
-                        Consider(ReceiverPoint(site,lane,north));
-                        if(layout.FreePlacement) Consider(ReceiverPoint(site,lane,!north));
+                        Lane(lane,north);
+                        if(layout.FreePlacement) Lane(lane,!north);
                     }
                     choices.Sort((a,b) => a.Bound!=b.Bound ? a.Bound.CompareTo(b.Bound) :
                         a.X!=b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));

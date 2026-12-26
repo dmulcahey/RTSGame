@@ -259,8 +259,16 @@ namespace Crossing
         {
             if (!RidgeConvoy.Fits(CurrentPassages,kind,door.X,door.Y) || RampOccupied(kind,door.X,door.Y) ||
                 protect && Threat(host.Seat,door.X,door.Y)) return false;
-            foreach (var other in units)
+            // Historical boards also check remote target reservations, so
+            // keep the ordered scan there. A scaled exit checks bodies only.
+            var grid=PositionCandidates();
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            grid?.Targets(rows,door.X,door.Y,FaceRadius(kind,grid));
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
             {
+                EconomicBody(true);
+                var other=units[i];
                 if (other==occupant || other.Health<=0 || other.Speed<=0 || RidgeStats.Marine(other.Kind)) continue;
                 int gap = layout.WorldScale ? Scale.Gap(kind,other.Kind) : Gap(kind,other.Kind,Scale);
                 if (!layout.WorldScale && other.Seat==host.Seat &&

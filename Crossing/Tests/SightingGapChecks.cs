@@ -412,6 +412,7 @@ namespace Crossing
         {
             var index=dependencies.Knowledge!;
             index.IndependentPoints=independent;
+            var path=Detection;
             var before=KnowledgeWork;
             var initial=index.Publication.Totals;
             var counters=candidates??=new CandidateGrid();
@@ -429,6 +430,10 @@ namespace Crossing
                 throw new InvalidOperationException("Continuing dense sight discarded all live witness hints.");
             long searches=done.Probes+done.HintTests-initial.Probes-initial.HintTests;
             Console.WriteLine($"Dense sight independent={independent} observer probes={searches} exact tests={rays}");
+            long points=Detection.Points-path.Points,ordered=Detection.Private-path.Private;
+            if(Detection.Shared-path.Shared!=(independent ? 0 : 1) || (independent ? points!=0 : points==0) ||
+                points+ordered!=after.Tests-before.Tests)
+                throw new InvalidOperationException("Unattributed private or shared visibility work");
             if(index.SharedPoints==independent || after.Full!=before.Full || after.Local-before.Local!=SeatCount)
                 throw new InvalidOperationException("Dense movement did not exercise the selected local path.");
             if(!independent && (index.Grid.PointVisitBytes==0 ||
@@ -455,6 +460,31 @@ namespace Crossing
                 u.Y=y;
             }
             PrepareKnowledge();
+        }
+
+        internal void ScanExploration()
+        {
+            PrepareKnowledge();
+            foreach(var viewer in sightings!) viewer!.Survey.ScanAll=true;
+        }
+
+        private sealed partial class SurveyMemory
+        {
+            internal void PlantFull() => Array.Fill(filled,uint.MaxValue);
+            internal int ProofBytes => filled.Length*sizeof(uint);
+        }
+
+        internal void PlantSurveyProof(int seat) => sightings![seat]!.Survey.PlantFull();
+        internal int SurveyProofBytes(int seat) => sightings![seat]!.Survey.ProofBytes;
+
+        internal void RetireSurveyWall(int id)
+        {
+            using var edit=new Scenario.Edit(this);
+            var wall=Find(id)!;
+            if(wall.Kind!=Hull.Depot) throw new InvalidOperationException("Missing intervening wall");
+            wall.Health=0;
+            if(units.RetireDead()!=1) throw new InvalidOperationException("Wrong intervening casualty");
+            RefreshBuildings();
         }
 
         internal void CheckKnowledgeRows()
@@ -748,7 +778,23 @@ namespace Crossing
             }
             Require(found,"No undiscovered exploration control");
             var checkpoint=game.CaptureKnowledge();
+            var other=ObservationBytes(game.View(1));
+            // Deliberately contaminate a private branch with a bogus full
+            // strip. Detection must continue and the coverage oracle must
+            // catch the planted omission at this exact sample.
+            var stale=game.CaptureCheckpoint().Restore();
+            stale.RestoreKnowledge(checkpoint);
+            Require(SameSurveyCut(stale.View(0),game.View(0)),"Unmatched stale survey control");
+            stale.PlantSurveyProof(0);
+            stale.KnowledgePose(observer.Id,x,y);
+            var invalid=stale.View(0);
+            Require(RidgeVision.Current(invalid,x,y) && !invalid.Exploration!.Explored(x,y),
+                "Planted saturated strip did not suppress an uncharted sample");
             game.KnowledgePose(observer.Id,x,y);
+            Require(game.Exploration(0)!.Explored(x,y) && !SameSurveyCut(game.View(0),invalid),
+                "Stale strip survived independent coverage comparison");
+            Require(!game.KnowsActor(1,observer.Id) && other.SequenceEqual(ObservationBytes(game.View(1))),
+                "Hidden exploration changed the other bank’s private report");
             var local=game.KnowledgeWork;
             game.CheckKnowledgeRows();
             Require(local.Full==quiet.Full && local.Local>quiet.Local && local.Tests>quiet.Tests &&
@@ -822,6 +868,7 @@ namespace Crossing
             {
                 var before=game.KnowledgeWork;
                 var index=game.KnowledgeIndexWork;
+                var cost=game.Detection;
                 long skipped=game.SkippedSightGrants;
                 game.NudgeEye(rank);
                 if(game==remap) game.StageIdentityRemap();
@@ -833,6 +880,13 @@ namespace Crossing
                 string path=game==dirty ? "dirty" : game==remap ? "remap" : "direct";
                 skipped=game.SkippedSightGrants-skipped;
                 int rows=game.ActorMembership.Field;
+                var end=game.Detection;
+                long unchanged=end.Unchanged-cost.Unchanged;
+                Require(end.Full-cost.Full==(game==direct ? 1 : 0) &&
+                    end.Remap-cost.Remap==(game==remap ? 1 : 0) && end.Dirty-cost.Dirty==(game==dirty ? 1 : 0) &&
+                    end.Changes-cost.Changes==(game==direct ? 0 : 1) && end.Points==cost.Points &&
+                    end.Private-cost.Private==tests && (game==direct ? unchanged==0 : unchanged>0),
+                    $"Unattributed private work on {path}, unchanged={unchanged}");
                 Console.WriteLine($"Sight {path} visits={visits} tests={tests} origins={origins} rows={rows} skippedGrants={skipped}");
                 Require(origins==(game==dirty ? 1 : game.ActorMembership.Field) &&
                     after.Full-before.Full==(game==direct ? seats : 0) &&
@@ -1111,8 +1165,223 @@ namespace Crossing
             Require(allocator.Store.Live==0,"Dense sight retained a native lease.");
         }
 
+        // Stage a dense march on a previously explored lane. Live Admin
+        // optics shrink the visible area without deleting any history.
+        private static void SurveySaturation()
+        {
+            int field=GridField("sightPercent");
+            var sight=RidgeConfig.WorldSetting(field);
+            var rules=CapacityRules(("fog",1),("sightPercent",sight.Max),("weatherTicks",0));
+            var game=CapacityGame(rules);
+            using var capture=Scenario.Record(game,seed:68231);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            Require(game.StageMarchingLines(Duel.IndexedRoster,true)==Duel.IndexedRoster,"Incomplete survey formation");
+            var original=game.View(0).Exploration!;
+            Scenario.Order(game,0,new Directive(Maneuver.Tune,field,sight.Min,game.ConfigRevision));
+            var start=capture.Capture();
+            var scan=start.Fork(game.Tick);
+            scan.ScanExploration();
+            var a=game.ExplorationCost(0);
+            var b=scan.ExplorationCost(0);
+            // Three live cuts exercise repeated coverage and cross-column
+            // reuse against the same origins with strip skipping disabled.
+            for(int tick=0;tick<3;tick++)
+            {
+                game.Step();
+                scan.Step();
+                game.CheckKnowledgeRows();
+                Require(game.SaveState().SequenceEqual(scan.SaveState()),"Saturated survey changed gameplay");
+                for(int seat=0;seat<game.SeatCount;seat++)
+                {
+                    var actual=game.View(seat);
+                    var reference=scan.View(seat);
+                    Require(SameSurveyCut(actual,reference),"Saturated survey lost a private update");
+                }
+            }
+            var live=game.ExplorationCost(0);
+            var direct=scan.ExplorationCost(0);
+            long cost=live.ProofReads-a.ProofReads+live.ProofWrites-a.ProofWrites;
+            long skipped=live.Skipped-a.Skipped,words=live.Words-a.Words,plain=direct.Words-b.Words;
+            Console.WriteLine($"Survey saturated bytes={game.SurveyProofBytes(0)} sources={live.Sources-a.Sources} rows={live.Rows-a.Rows} " +
+                $"skipped={skipped} proofReads={live.ProofReads-a.ProofReads} proofWrites={live.ProofWrites-a.ProofWrites} " +
+                $"words={words}/{plain} rays={live.Rays-a.Rays} writes={live.Writes-a.Writes}");
+            Require(live.Sources-a.Sources==direct.Sources-b.Sources && live.Rows-a.Rows==direct.Rows-b.Rows &&
+                skipped>0 && direct.Skipped==b.Skipped && words+skipped<=plain && words+cost<plain &&
+                live.Rays-a.Rays==direct.Rays-b.Rays && live.Writes==a.Writes && direct.Writes==b.Writes &&
+                original.SameCoverage(game.Exploration(0)),"Warm coverage repeated full scans or skipped new exposure");
+            CapacityReplay(capture,game);
+            SurveyBoundaries(start);
+        }
+
+        private static bool SameSurveyCut(DuelView a,DuelView b) =>
+            a.Exploration!.SameCoverage(b.Exploration) &&
+            a.Exploration.Buildings.SequenceEqual(b.Exploration!.Buildings) &&
+            ObservationBytes(a).SequenceEqual(ObservationBytes(b));
+
+        // Observe immediately after each production building observation.
+        // Keep these extra inspection cuts on separate forks of the replay.
+        private static void SurveyBoundaries(RecordedMatch start)
+        {
+            var live=start.Fork(start.EndTick);
+            var full=start.Fork(start.EndTick);
+            full.ScanExploration();
+            var cuts=new Queue<(RidgePhase Phase,DuelView Report)>();
+            int matched=0;
+            void Read(Duel game,RidgePhase phase)
+            {
+                if(phase is not (RidgePhase.Allocation or RidgePhase.Standing)) return;
+                if(game==full) game.CheckUnpublished(scan:true);
+                else game.PrepareKnowledge();
+                game.CheckKnowledgeRows();
+                for(int seat=0;seat<game.SeatCount;seat++)
+                {
+                    var row=game.View(seat);
+                    if(game==live) cuts.Enqueue((phase,row));
+                    else
+                    {
+                        var prior=cuts.Dequeue();
+                        Require(phase==prior.Phase && SameSurveyCut(prior.Report,row),
+                            $"Private survey changed at {phase} for seat {seat}");
+                        matched++;
+                    }
+                }
+            }
+            live.PhaseChanged+=phase=>Read(live,phase);
+            full.PhaseChanged+=phase=>Read(full,phase);
+            live.Step(); full.Step();
+            Require(matched==2*live.SeatCount && cuts.Count==0 &&
+                live.SaveState().SequenceEqual(full.SaveState()),"Missing or divergent observation boundary");
+        }
+
+        // Both endpoints stay still. Inserting and retiring an intervening
+        // structure must re-evaluate live rays even on fully explored land.
+        private static void SurveyWall()
+        {
+            var game=ScaleBattle(CapacityRules(("fog",1)));
+            int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
+            var lot=ScaleLot(game,Hull.Depot,gap);
+            var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
+            var b=lot.ToWorld(lot.LocalHalfX+gap,0);
+            game.StageScaleActor(0,Hull.Scout,a);
+            int target=game.StageScaleActor(1,Hull.Worker,b);
+            var before=game.View(0);
+            Require(RidgeConvoy.Fits(before.Layout,Hull.Scout,a.X,a.Y) &&
+                RidgeConvoy.Fits(before.Layout,Hull.Worker,b.X,b.Y),"Obstructed survey endpoints");
+            Require(before.ReportedContact(target)!=null && before.Exploration!.Explored(b.X,b.Y),
+                "Missing open survey lane");
+            var initial=game.Detection;
+            int wall=game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+            var closed=game.View(0);
+            game.CheckKnowledgeRows();
+            Require(!game.KnowsActor(0,target) && closed.Exploration!.Explored(b.X,b.Y) &&
+                !closed.Layout.FireLine(a.X,a.Y,b.X,b.Y),"Inserted wall lost history or exposed a target");
+            var rays=new RidgeMap.SurveyRays();
+            int blocked=0,clear=0;
+            foreach(int dy in new[]{0,lot.LocalHalfY-1,lot.LocalHalfY,lot.LocalHalfY+1})
+            {
+                var left=lot.ToWorld(-lot.LocalHalfX-gap,dy);
+                var right=lot.ToWorld(lot.LocalHalfX+gap,dy);
+                rays.Begin(closed.Layout,left.X,left.Y,right.X-left.X);
+                bool expected=closed.Layout.FireLine(left.X,left.Y,right.X,right.Y);
+                Require(rays.FireLine(right.X,right.Y)==expected,"Survey skipped a grazing wall");
+                if(expected) clear++; else blocked++;
+            }
+            rays.Clear();
+            game.RetireSurveyWall(wall);
+            var open=game.View(0);
+            game.CheckKnowledgeRows();
+            Require(blocked>0 && clear>0 && game.Detection.Full>=initial.Full+2 &&
+                game.KnowsActor(0,target) && !open.ReportedContact(target)!.SameSighting(before.ReportedContact(target)!) &&
+                closed.ReportedContact(target)==null,"Retired wall kept a stale ray or cue");
+            Console.WriteLine($"Survey wall blocked={blocked} clear={clear} live rebuilds={game.Detection.Full-initial.Full}");
+        }
+
+        // Stage two nonoverlapping allied scanners. Remove one contributor,
+        // then let the donor withdraw. The surviving enemy stays concealed.
+        private static void SurveyContributors()
+        {
+            const int viewer=0,donor=1,enemy=2;
+            var game=MatchFixtures.Create(3,teamSize:2,sight:true);
+            using var capture=Scenario.Record(game,watch:true);
+            CommitRoster(game);
+            game.StageScaleDuel();
+            int bank=game.BankOf(donor);
+            var rules=game.Config;
+            int first=game.AtScreen(bank,donor,Hull.Scout,rules.ScanRadius,0);
+            game.AtScreen(bank,donor,Hull.Scout,rules.EdgeDepth+rules.CloseDetect,0);
+            int target=game.AtScreen(bank,enemy,Hull.Scout,rules.EdgeDepth,0);
+            var held=game.View(viewer);
+            var packet=SeatPacket(held);
+            var marker=Actor(game,viewer,target);
+            Require(marker.Sighting>0 && Actor(game,enemy,target).Concealed,"Missing borrowed detection control");
+            var a=game.Detection;
+            game.LoseEyes(game.EyeRank(first));
+            var retained=game.View(viewer);
+            game.CheckKnowledgeRows();
+            Require(game.Detection.Remap==a.Remap+1 && game.Detection.Full==a.Full &&
+                marker.SameSighting(retained.ReportedContact(target)!),"Losing one witness erased the other");
+            int cursor=capture.InputCount;
+            Scenario.Order(game,donor,new Directive(Maneuver.Concede));
+            var lost=game.View(viewer);
+            Require(!game.CanSeeThrough(viewer,donor) && !game.KnowsActor(viewer,target) &&
+                game.KnowsActor(enemy,target) && lost.ReportedContact(target)==null &&
+                packet.SequenceEqual(SeatPacket(held)),"Retired donor leaked a sighting or rewrote a held cut");
+            var match=capture.Capture();
+            match.Verify();
+            var rewind=match.Fork(game.Tick,cursor);
+            var end=match.Fork(game.Tick);
+            Require(SameSurveyCut(retained,rewind.View(viewer)) && SameSurveyCut(lost,end.View(viewer)) &&
+                end.SaveState().SequenceEqual(game.SaveState()),"Same-tick seek crossed revocation");
+        }
+
+        // Poisoning and post-paint failure stay in unrecorded branches.
+        // A retry must discard the worker's private summary with its draft,
+        // even when another observer already filled part of the same strip.
+        private static void SurveyRetry()
+        {
+            var game=MatchFixtures.Create(3,teamSize:2,sight:true);
+            CommitRoster(game);
+            game.StageSensorReserve();
+            // Replay restores the private timeline alongside actor state.
+            // A raw state checkpoint alone cannot recover prior exploration.
+            var knowledge=game.CaptureKnowledge();
+            var direct=game.CaptureCheckpoint().Restore();
+            direct.RestoreKnowledge(knowledge);
+            direct.ScanExploration();
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Require(SameSurveyCut(game.View(seat),direct.View(seat)),$"Unmatched retry origin for seat {seat}");
+            var held=game.View(0);
+            int attempts=game.SurveyAttempts(0);
+            var before=game.ExplorationCost(0);
+            game.SurveyFault(0,1);
+            using(RidgePreparation.Control(game.SeatCount,reverse:true))
+                game.KnowledgePose(0,RidgeExploration.Cell,0);
+            direct.KnowledgePose(0,RidgeExploration.Cell,0);
+            direct.CheckUnpublished(scan:true);
+            var work=game.ExplorationCost(0);
+            Require(work.Discarded==before.Discarded+1 && game.SurveyAttempts(0)-attempts==2 &&
+                work.Writes>before.Writes && !held.Exploration!.SameCoverage(game.Exploration(0)) &&
+                game.SaveState().SequenceEqual(direct.SaveState()),"Survey draft was not discarded and rebuilt");
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                var actual=game.View(seat);
+                var reference=direct.View(seat);
+                Require(SameSurveyCut(actual,reference),$"Discarded coverage reached seat {seat}, "+
+                    $"land={actual.Exploration!.SameCoverage(reference.Exploration)}, " +
+                    $"marks={actual.Exploration.Buildings.SequenceEqual(reference.Exploration!.Buildings)}, " +
+                    $"report={ObservationBytes(actual).SequenceEqual(ObservationBytes(reference))}");
+            }
+            Console.WriteLine($"Survey retry attempts={game.SurveyAttempts(0)-attempts} discarded={work.Discarded-before.Discarded} " +
+                $"writes={work.Writes-before.Writes}");
+        }
+
         internal static void SightingGapChecks()
         {
+            SurveySaturation();
+            SurveyWall();
+            SurveyContributors();
+            Scenario.Isolated(SurveyRetry);
             StationarySightings();
             IndependentKnowledge();
             DenseKnowledge();

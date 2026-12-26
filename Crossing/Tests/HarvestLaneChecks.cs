@@ -54,10 +54,178 @@ namespace Crossing
             sourceRows+=sources;
         }
 
+        [ThreadStatic] private static int staticHits,staticReads,doorVisits,lotVisits,collectorVisits;
+        partial void EconomicBody(bool door)
+        {
+            if(door) doorVisits++;
+            else lotVisits++;
+        }
+        partial void ApproachRead(bool reused)
+        {
+            if(reused) staticHits++;
+            else staticReads++;
+        }
+        partial void HarvestVisit() => collectorVisits++;
+        [ThreadStatic] private static int landingVisits;
+        partial void LandingVisit() => landingVisits++;
+
         internal void BeginSupplyChecks(bool scan)
         {
             UseCandidateScans(scan,false);
-            standRows=sourceRows=0;
+            standRows=sourceRows=staticHits=staticReads=doorVisits=lotVisits=collectorVisits=0;
+        }
+
+        internal (int Collectors,int Hits,int Reads) SupplySelection => (collectorVisits,staticHits,staticReads);
+
+        // Deliberately staged clearance and stale-read controls. Actual door
+        // release, foundation commitment and reservations retain their own
+        // exact predicates. Only the candidate rows may shrink.
+        internal void CheckEconomicBodies(RidgeSite lot)
+        {
+            var site=units.ForSeat(0).Producers.First();
+            var worker=units.ForSeat(0).Actors.First(u=>u.Kind==Hull.Worker);
+            var rival=units.ForSeat(1).Producers.First();
+            var far=(rival.MapX,rival.MapY);
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(1,Hull.Worker,far);
+            var blocker=RidgeAdd(1,Hull.Worker,far);
+            worker.PlannedKind=lot.Kind;
+            worker.PlannedX=lot.X;
+            worker.PlannedY=lot.Y;
+            worker.PlannedHeading=lot.Heading;
+            BeginSupplyChecks(true);
+            var door=Enumerable.Range(0,SiteExitCount).Select(i=>SiteExit(site,i))
+                .First(p=>GroundDoorOpen(site,site,Hull.Worker,p,false));
+            bool Door() => GroundDoorOpen(site,site,Hull.Worker,door,false);
+            void Open(bool scan)
+            {
+                BeginSupplyChecks(scan);
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+                using var visits=new OrderReads(this);
+#endif
+                if(!WorksClear(lot) || !CanCommitSite(worker) || !Door())
+                    throw new InvalidOperationException("Empty paid bay or service door rejected");
+                Console.WriteLine($"BODY scan={scan} actors={units.Count} foundation={lotVisits} exit={doorVisits}");
+                if(scan ? lotVisits!=2*units.Count || doorVisits!=units.Count :
+                    lotVisits>=2*units.Count || doorVisits>=units.Count)
+                    throw new InvalidOperationException("Missing indexed or full clearance path");
+#if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
+                long cold=visits.Rows;
+                if(!WorksClear(lot) || !CanCommitSite(worker) || !Door())
+                    throw new InvalidOperationException("Reused clearance changed an empty bay");
+                long warm=visits.Rows-cold;
+                Console.WriteLine($"BODY scan={scan} cold={cold} warm={warm}");
+                if(scan ? warm!=cold : warm>=units.Count || cold>=3*units.Count)
+                    throw new InvalidOperationException("Candidate setup repeated an ordered field scan");
+#endif
+            }
+            Open(true);
+            Open(false);
+            // Round just inside then exactly to the separation threshold.
+            blocker.X=door.X+Gap(worker,blocker)-0.25;
+            blocker.Y=door.Y;
+            if(Door()) throw new InvalidOperationException("Rounded centre hid a fractional overlap");
+            blocker.X+=0.25;
+            if(!Door()) throw new InvalidOperationException("Exact separation retained an obsolete blocker");
+            blocker.X=lot.X;
+            blocker.Y=lot.Y;
+            if(WorksClear(lot) || CanCommitSite(worker))
+                throw new InvalidOperationException("A late occupant escaped the foundation recheck");
+            blocker.Health=0;
+            if(!WorksClear(lot) || !CanCommitSite(worker))
+                throw new InvalidOperationException("A casualty continued to hold a paid lot");
+            int slot=blocker.Key.Slot;
+            if(units.RetireDead()!=1 || RidgeAdd(1,Hull.Worker,door).Key.Slot!=slot || Door())
+                throw new InvalidOperationException("Same-count replacement did not reoccupy the door");
+
+            var board=TravelFor(0);
+            var host=SiteOf(site);
+            int index=Enumerable.Range(0,RidgeSite.Faces).First(i=>
+            {
+                var p=host.Approach(i);
+                return !board.Blocked(p.X,p.Y) && board.Visible(p.X,p.Y,host.X,host.Y);
+            });
+            var stand=host.Approach(index);
+            var row=AccessFor(board,host)!;
+            bool Clear(Frontage? access,RidgeMap map) => StandClear(access,map,host,index,stand.X,stand.Y);
+            var wall=new RidgeSite(true,blocker.Id,0,Hull.Tower,stand.X,stand.Y,scale:Scale);
+            var blocked=board.WithSites(board.Structures.Append(wall).ToArray(),board.Supports);
+            // A deliberately stale row would accept the sealed face. A real
+            // map lookup must reject it, then permit a reversal immediately.
+            if(!Clear(row,board) || !Clear(row,blocked) || Clear(null,blocked) ||
+                Clear(AccessFor(blocked,host),blocked) || !Clear(AccessFor(board,host),board))
+                throw new InvalidOperationException("Blocked face escaped stale-map detection");
+            var turned=new RidgeSite(true,host.Id,host.Seat,host.Kind,host.X,host.Y,
+                (host.Heading+1)%RidgeHeading.Turn,Scale,host.Bank);
+            var retained=AccessFor(board,host);
+            if(retained!=AccessFor(board,host) || retained==AccessFor(board,turned) ||
+                retained==AccessFor(board,host)) throw new InvalidOperationException("Stale rotation or spurious rebuild");
+        }
+
+        // Check the scratch index against the authoritative actor list
+        // after issue, restore and same-tick cancellation or retry.
+        internal void VerifyBridgeCrews(int expected)
+        {
+            units.ForSeat(0);
+            var crews=units.BridgeCrews!;
+            if(crews.Count!=expected || !crews.SequenceEqual(units.Where(u=>u.State==Work.Engineer)))
+                throw new InvalidOperationException("Bridge crew membership diverged from live roster");
+        }
+
+        // Staged at a single tick. A crew arriving at the bank, stopping
+        // and restarting must be visible to a competing foundation at once.
+        internal void CheckWorkingBridge()
+        {
+            if(!CurrentPassages.FreeBanks) throw new InvalidOperationException("Missing free banks");
+            var early=units.ForSeat(0).Actors.First(u=>u.Kind==Hull.Worker);
+            var late=units.ForSeat(1).Actors.First(u=>u.Kind==Hull.Worker);
+            var site=new RidgeSite(true,0,0,Hull.Depot,OriginX,layout.MainY,scale:Scale);
+            void Assign(Unit u)
+            {
+                u.State=Work.Engineer;
+                u.Span=2;
+                u.SpanSite=u.SpanFarY=site.Y;
+                u.ConstructionTicks=u.WorkTicks=2;
+            }
+            bool Occupied(bool scan,int expected)
+            {
+                UseCandidateScans(scan,false);
+                landingVisits=0;
+                bool blocked=MeetsActiveBridge(site);
+                if(landingVisits!=expected)
+                    throw new InvalidOperationException($"Wrong landing work {landingVisits} vs {expected}");
+                return blocked;
+            }
+            Assign(late);
+            Assign(early);
+            VerifyBridgeCrews(2);
+            if(Occupied(false,2) || Occupied(true,units.Count))
+                throw new InvalidOperationException("Travel reserved a bridge landing");
+            late.WorkTicks--;
+            if(!Occupied(false,2) || !Occupied(true,units.Hot.Rank(late.Row)+1))
+                throw new InvalidOperationException("Active crew lost its landing or order");
+            early.WorkTicks--;
+            if(!Occupied(false,1)) throw new InvalidOperationException("Earlier crew did not precede rival");
+            LeaveEngineering(early);
+            LeaveEngineering(late);
+            VerifyBridgeCrews(0);
+            if(Occupied(false,0)) throw new InvalidOperationException("Released landing still occupied");
+            Assign(early);
+            early.WorkTicks--;
+            var held=units.BridgeCrews!;
+            held.Clear();
+            if(Occupied(false,0) || !Occupied(true,units.Hot.Rank(early.Row)+1))
+                throw new InvalidOperationException("Missing bridge control did not diverge");
+            held.Add(early);
+            if(!units.Remove(early) || held.Count!=0 || Occupied(false,units.Count))
+                throw new InvalidOperationException("Removed engineer still held a landing");
+            units.Add(early);
+            if(!Occupied(false,units.Count)) throw new InvalidOperationException("Cold replacement ignored");
+            VerifyBridgeCrews(1);
+            if(!Occupied(false,1)) throw new InvalidOperationException("Regrouped replacement ignored");
+            early.Health=0;
+            if(Occupied(false,1) || units.RetireDead()!=1 || held.Count!=0 || Occupied(false,units.Count))
+                throw new InvalidOperationException("Dead crew retained a bridge landing");
+            VerifyBridgeCrews(0);
         }
 
         internal (int Receivers,int Stands) SupplyWork => (sourceRows,standRows);
@@ -476,7 +644,8 @@ namespace Crossing
             int rig=Own(game,1,Hull.Thimble).Id;
             var ready=setup.Capture();
             ready.Verify();
-            byte[] Delivery(bool scan,out (int Receivers,int Stands) visited)
+            byte[] Delivery(bool scan,out (int Receivers,int Stands) visited,
+                out (int Collectors,int Hits,int Reads) work)
             {
                 var branch=ready.Fork(game.Tick,ready.InputCount);
                 using var recording=Scenario.Record(branch,Duel.Rate,1);
@@ -492,6 +661,7 @@ namespace Crossing
                 Require(mined==branch.Config.Load(false) && paid==mined+released &&
                     final.Stock-initial.Stock==paid && Actor(branch,0,worker).Cargo==0,
                     "The recorded home delivery changed stock, cargo or extraction");
+                Until(branch,20*Duel.Rate,()=>branch.View(0).Delivered>final.Delivered,"Missing repeat delivery");
                 Order(branch,0,Maneuver.Stop,worker);
                 var east=branch.View(1);
                 int seam=HomeNode(east.HomePad);
@@ -503,11 +673,15 @@ namespace Crossing
                     east.Remaining[seam]-delivered.Remaining[seam]==received && Actor(branch,1,rig).Cargo==0,
                     "The Thimble credited an incorrect delivery");
                 visited=branch.SupplyWork;
+                work=branch.SupplySelection;
                 CapacityReplay(recording,branch);
                 return recording.Capture().Encode();
             }
-            var control=Delivery(true,out var full);
-            var indexed=Delivery(false,out var scoped);
+            var control=Delivery(true,out var full,out var all);
+            var indexed=Delivery(false,out var scoped,out var selected);
+            Console.WriteLine($"HARVEST collectors/hits/reads scan={all} indexed={selected}");
+            Require(selected.Collectors>0 && selected.Collectors<all.Collectors && all.Hits==0 &&
+                selected.Hits>0 && selected.Reads<all.Reads,"Industrial sleep or approach reuse missing");
             Console.WriteLine($"SUPPLY receivers/stands scan={full} indexed={scoped}");
             Require(control.SequenceEqual(indexed) && scoped.Receivers>0 && scoped.Receivers<full.Receivers &&
                 scoped.Stands>0 && scoped.Stands<full.Stands,
@@ -531,9 +705,92 @@ namespace Crossing
             Require(Dispatch(true).SequenceEqual(Dispatch(false)),"Changed ammunition dispatch after cancellation");
         }
 
+        // Repeated paid dispatch to the identical lot reuses only terrain.
+        // Verify the charge, refund, repeat payment and exact final build.
+        private static void PaidSite()
+        {
+            var game=CapacityGame(CapacityRules(("startAlloy",2000),("Depot.ticks",30)),solo:false);
+            using var setup=Scenario.Record(game,seed:IndustrialSeed);
+            CapacityStart(game);
+            int crew=Own(game,0,Hull.Worker).Id;
+            var lot=LotPoint(game,0,crew,Hull.Depot,1);
+            var ready=setup.Capture();
+            ready.Verify();
+            byte[] Build(bool scan)
+            {
+                var branch=ready.Fork(game.Tick,ready.InputCount);
+                using var journal=Scenario.Record(branch,Duel.Rate,1);
+                branch.BeginSupplyChecks(scan);
+                int stock=branch.View(0).Stock;
+                int paid=stock-branch.Config.Price(Hull.Depot);
+                var place=new Directive(Maneuver.PlaceDepot,crew,lot.X,lot.Y);
+                Scenario.Order(branch,0,place);
+                Require(branch.View(0).Stock==paid && Actor(branch,0,crew).Placement,"Missing paid claim");
+                Order(branch,0,Maneuver.Stop,crew);
+                Require(branch.View(0).Stock==stock && !Actor(branch,0,crew).Placement,"Wrong uncommitted refund");
+                Scenario.Order(branch,0,place);
+                Require(branch.View(0).Stock==paid && (branch.SupplySelection.Hits>0)==!scan,
+                    "A repeated dispatch lost its fee or approach");
+                Until(branch,60*Duel.Rate,()=>branch.View(0).Units.Any(c=>c.Seat==0 && c.Kind==Hull.Depot &&
+                    At(c,lot) && c.BuildTicks==0),"No committed depot");
+                Require(branch.View(0).Stock==paid && Actor(branch,0,crew).State==Work.Idle,
+                    "The delivered foundation lost escrow or retained its builder");
+                CapacityReplay(journal,branch);
+                return journal.Capture().Encode();
+            }
+            Require(Build(true).SequenceEqual(Build(false)),"Paid dispatch or construction replay changed");
+        }
+
+        private static void PaidBridgeRetry()
+        {
+            var survey=RidgeMap.Generate(IndustrialSeed,false).WithFrontier(true,true).WithWilds().AtScale();
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,survey,worldScale:true);
+            using var capture=Scenario.Record(game,seed:IndustrialSeed);
+            CapacityStart(game);
+            var before=game.View(0);
+            int crew=Own(game,0,Hull.Worker).Id;
+            int span=RidgeBridgePermit.NextSpan(before);
+            int paid=before.Stock-game.Config.BridgePrice(before.Own,true);
+            const int west=SouthY-156347;
+            var order=RidgeBridgePermit.Place(crew,span,west,west+10501);
+            game.VerifyBridgeCrews(0);
+            Scenario.Order(game,0,order);
+            game.VerifyBridgeCrews(1);
+            Require(game.View(0).Stock==paid,"Bridge approach did not take escrow");
+            var journal=capture.Capture();
+            journal.Verify();
+            var fork=journal.Fork(game.Tick,journal.InputCount);
+            using var retry=Scenario.Record(fork);
+            fork.VerifyBridgeCrews(1);
+            Order(fork,0,Maneuver.Stop,crew);
+            fork.VerifyBridgeCrews(0);
+            Require(fork.View(0).Stock==before.Stock,"Paid approach did not refund");
+            Scenario.Order(fork,0,order);
+            fork.VerifyBridgeCrews(1);
+            game.VerifyBridgeCrews(1);
+            Require(fork.View(0).Stock==paid,"Retry charged twice");
+            Advance(fork,1);
+            CapacityReplay(retry,fork).VerifyBridgeCrews(1);
+        }
+
         internal static void HarvestLaneChecks()
         {
             ResourceGeometry();
+            PaidBridgeRetry();
+            PaidSite();
+            Scenario.Isolated(()=>
+            {
+                var field=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+                CapacityStart(field);
+                field.CheckEconomicBodies(ScaleLot(field,Hull.Depot,field.Scale.Gap(Hull.Heavy,Hull.Worker),
+                    heading:137,seat:0));
+            });
+            Scenario.Isolated(()=>
+            {
+                var crossing=IndustrialStart(1,Side.FarShore);
+                IndustrialReady(crossing,0,false);
+                crossing.CheckWorkingBridge();
+            });
             Scenario.Isolated(SupplyCompetition);
             RecordedSupply();
             Scenario.Isolated(()=>CapacityGame(solo:false).CheckSupplyVolume());

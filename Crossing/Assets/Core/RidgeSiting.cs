@@ -498,12 +498,12 @@ namespace Crossing
 
         // Alternate work positions change only the worker's approach. A
         // moving unit never reserves its future destination against the crew.
-        private int FaceRadius(Unit worker,CandidateGrid? grid)
+        private int FaceRadius(Hull kind,CandidateGrid? grid)
         {
             int radius=0;
             if(grid!=null)
-                for(Hull kind=0;kind<=RidgeDesigns.Last;kind++)
-                    if(!RidgeStats.Marine(kind)) radius=Math.Max(radius,Scale.Gap(worker.Kind,kind));
+                for(Hull other=0;other<=RidgeDesigns.Last;other++)
+                    if(!RidgeStats.Marine(other)) radius=Math.Max(radius,Scale.Gap(kind,other));
             return radius;
         }
 
@@ -511,7 +511,7 @@ namespace Crossing
         {
             var grid=PositionCandidates();
             Span<uint> rows=stackalloc uint[grid?.Words??0];
-            return OccupiedFace(worker,worker.TargetX,worker.TargetY,grid,rows,FaceRadius(worker,grid));
+            return OccupiedFace(worker,worker.TargetX,worker.TargetY,grid,rows,FaceRadius(worker.Kind,grid));
         }
 
         private bool OccupiedFace(Unit worker,int x,int y,CandidateGrid? grid,Span<uint> rows,int radius)
@@ -543,8 +543,8 @@ namespace Crossing
             // grid once and reuse selection storage for the whole frontage.
             var grid=PositionCandidates();
             Span<uint> rows=stackalloc uint[grid?.Words??0];
-            int radius=FaceRadius(worker,grid);
-            foreach(var p in RidgeSiting.WorkFaces(map,site))
+            int radius=FaceRadius(worker.Kind,grid);
+            foreach(var p in ConstructionFaces(map,site))
             {
                 if(layout.WorldScale ? !OccupiedFace(worker,p.X,p.Y,grid,rows,radius) : !Assigned(worker,p.X,p.Y))
                     faces.Add((p.X,p.Y,Distance2(worker,p.X,p.Y)));
@@ -593,10 +593,17 @@ namespace Crossing
         {
             var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,worker.PlannedHeading,BankOf(worker.Seat));
             if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site) || PadReserved(site)) return false;
-            foreach(var actor in units)
+            var grid=site.Kind==Hull.Dock ? null : PositionCandidates();
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            var scan=SiteBodies(site,grid,rows);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                EconomicBody(false);
+                var actor=units[i];
                 if(actor.Health>0 && (layout.WorldScale ?
                     OnFootprint(layout,site,sides[actor.Seat],actor.Kind,actor.MapX,actor.MapY,
                         actor.Heading,actor.FaceX,actor.FaceY) : OccupiesSite(site,actor.Kind,actor.X,actor.Y))) return false;
+            }
             foreach(var wreck in wrecks) if(site.Contains(wreck.X,wreck.Y)) return false;
             return true;
         }

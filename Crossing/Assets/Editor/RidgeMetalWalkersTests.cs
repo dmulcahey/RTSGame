@@ -153,11 +153,16 @@ namespace Crossing.Editor
                 var x = new float[] { 0,32,6,38,16 };
                 var coordinates = new float[2];
                 bool hold = false, retained = false;
+                Material? paint = null;
                 float fraction=.5f, seconds=0, previousSeconds=0;
                 DuelView? previousReport=null;
                 company.InspectMetal = (draw,mesh,rows,visible,commands,index,count) =>
                 {
-                    if (hold && index == 0) held.Enqueue(company.HoldMetalInspection());
+                    if (index == 0)
+                    {
+                        paint=draw.material;
+                        if (hold) held.Enqueue(company.HoldMetalInspection());
+                    }
                     bool reflection = draw.camera == mirror;
                     bool caster = draw.shadowCastingMode == ShadowCastingMode.ShadowsOnly;
                     Check((reflection || draw.camera == main) && draw.material.IsKeywordEnabled(RidgeMetalMaterials.Keyword),
@@ -306,9 +311,24 @@ namespace Crossing.Editor
                 Present(true,repeat:true);
                 Check(company.Metal.RepeatedInversesReused==full.RepeatedInversesReused,
                     "A busy frame supplied a stale inverse after recovery.");
+                // Keep one older viewer's reader through successive cuts. In
+                // this synchronous Editor probe, the final release destroys
+                // the real indirect material immediately. A global barrier
+                // would retain every subsequent copy behind that one reader.
+                var older=paint;
                 company.ReclaimMetal();
-                while (held.Count != 0) held.Dequeue()(false);
-                Check(company.Metal.Pending == 0 && company.Metal.NativeMirrors==company.Metal.ReleasedMirrors,
+                while (held.Count > 1) held.Dequeue()(false);
+                Check(older && held.Count==1,"A cut destroyed material still in use.");
+                for (int i=0;i<2;i++)
+                {
+                    Present(true,repeat:true);
+                    Check(paint && paint!=older,"A new submission borrowed a retired material.");
+                    company.ReclaimMetal();
+                    Check(!paint && older && company.Metal.Pending==1,
+                        "An unrelated old reader pinned a completed material generation.");
+                }
+                held.Dequeue()(false);
+                Check(!older && company.Metal.Pending == 0 && company.Metal.NativeMirrors==company.Metal.ReleasedMirrors,
                     "A released holder still owns graphics or native storage.");
                 var reclaimed=company.Metal;
                 Present(true,repeat:true);

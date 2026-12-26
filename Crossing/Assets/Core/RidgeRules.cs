@@ -982,10 +982,11 @@ namespace Crossing
             return Contact.Observe(Scale,common,pad,actor.FiringAt,actor.Detail.Observed(actor.Kind),previous,owner);
         }
 
-        private static ReportRows<Directive> ReportOrders(Queue<Directive>? queue,ReportRows<Directive>? prior)
+        private static Contact.InspectionRows<Directive> ReportOrders(Queue<Directive>? queue,
+            Contact.InspectionRows<Directive> prior,bool publication)
         {
-            if(queue==null || queue.Count==0) return Array.Empty<Directive>();
-            if(prior!=null && prior.Length==queue.Count)
+            if(queue==null || queue.Count==0) return default;
+            if(prior.Length==queue.Count)
             {
                 int i=0;
                 foreach(var order in queue)
@@ -998,20 +999,23 @@ namespace Crossing
                 }
                 if(i==prior.Length) return prior;
             }
-            return queue.ToArray();
+            if(publication && queue.Count==1) return new Contact.InspectionRows<Directive>(queue.Peek());
+            var values=queue.ToArray();
+            return publication ? new Contact.InspectionRows<Directive>(values) :
+                new Contact.InspectionRows<Directive>((ReportRows<Directive>)values);
         }
 
         private Contact OwnerRow(Unit u,Contact common,Contact? previous,bool planning=false,SurveyCost? cost=null,
-            bool deferCrew=false,Contact? template=null)
+            bool publication=false,Contact? template=null)
         {
             var c=Contact.OwnerValues.Empty;
-            ReportRows<Directive> orders=Array.Empty<Directive>();
+            Contact.InspectionRows<Directive> orders=default;
             var detail=new Contact.Exposure { Detail=u.Detail, Pad=u.Pad };
             if(RidgeFabrication.Product(u.Kind)!=default) ObserveAssembly(u,ref detail,u.Seat);
             if(layout.WorldScale)
             {
                 c.Flags=u.Flags;
-                if(!planning) orders=ReportOrders(u.Orders,previous?.Orders);
+                if(!planning) orders=ReportOrders(u.Orders,previous?.OrderInputs??default,publication);
                 c.GridMode=u.GridMode;
                 c.Lab=u.Lab;
                 detail.PlannedHeading=u.PlannedHeading;
@@ -1052,10 +1056,10 @@ namespace Crossing
             c.Scrap=u.Scrap;
             c.Cargo = u.Cargo;
             c.CargoKind = u.CargoKind;
-            var jobs=TrainingView(u,ref c,previous?.Jobs);
+            var jobs=TrainingView(u,ref c,previous?.JobInputs??default,publication);
             if(RidgeStats.Mobile(u.Kind))
             {
-                if(deferCrew && u.Crew==null) c.InitialCrew=true;
+                if(publication && u.Crew==null) c.InitialCrew=true;
                 else c.Crew=CrewStatus(u);
             }
             c.RallyX = u.RallyX;
@@ -1284,7 +1288,7 @@ namespace Crossing
         {
             var common=CommonRow(actor,old,cost,owner);
             var row=owner ? OwnerRow(actor,common,old?.HasOwnerFacts==true ? old : null,
-                planning,cost,deferCrew:!planning,template:template) : common;
+                planning,cost,publication:!planning,template:template) : common;
             // Include intermediate templates, before grid and target edits.
             if(common!=old) created++;
             if(row!=common && row!=old) created++;
@@ -1318,7 +1322,7 @@ namespace Crossing
                     if(old!=null && Source.SharesPrivate(old)) return;
                     if(template!=null && Source.SharesPrivate(template)) work.SharedOwners++;
                     else work.OwnerAllocations++;
-                    if(Source.UsesInitialCrew && Source.Orders.Length==0)
+                    if(Source.UsesInitialCrew && Source.OrderInputs.Length==0)
                         (templates??=new Contact?[game.SeatCount])[actor.Seat]=Source;
                 }
             }

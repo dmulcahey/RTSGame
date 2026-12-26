@@ -554,6 +554,91 @@ namespace Crossing
                 new RouteBatch.Lane())?.Prepared ?? 0;
         }
 
+        // Staged closed report. Disconnected orders still owe individual
+        // goal and installation checks, but cannot earn a field or displace
+        // nearby reachable detours in the writer's destination histogram.
+        internal static void DisconnectedDemand()
+        {
+            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
+            var commit=new Directive(Maneuver.Commit,1);
+            Require(game.Apply(0,commit) && game.Apply(1,commit),"Closed march admission");
+            var map=game.TravelFor(1).WithPassages(0);
+            game.reports[1]=map;
+            const int start=26000,y=7000;
+            int reach=map.Margin-map.Scale.Wall(Hull.Worker)-1;
+            int local=OriginX+reach,remote=OriginX-reach;
+            int nodes=game.MarchGraphSize(1,local,y);
+            Require(map.FreeSpans && nodes>Battlefield.SmallGraph,$"Closed march geometry {nodes}, {map.FreeSpans}");
+            const int nearGoals=2,farGoals=nearGoals+1;
+            for(int i=0;i<farGoals;i++)
+                Require(RidgeConvoy.Clear(map,Hull.Worker,remote,y+i,remote,y+i),
+                    "Opposite bank endpoints must be legal");
+            Directive Order(int x,int offset,int index)
+            {
+                int unit=game.StageScaleActor(1,Hull.Worker,(start,y+index));
+                return new Directive(Maneuver.March,unit,x,y+offset,flags:OrderFlags.Direct);
+            }
+            int size=RidgeFormation.RegionalMinimum/nearGoals;
+            for(int i=0;i<nearGoals;i++)
+            {
+                Battlefield.ColdRoutes();
+                long before=Battlefield.ForwardRows;
+                var path=FieldRoute(start,y+i,local,y+i,map);
+                long scans=Battlefield.ForwardRows-before;
+                Require(path?.Count>1 && scans>0,$"Missing closed detour {local},{y+i}, turns={path?.Count}, scans={scans}");
+                size=Math.Max(size,1+(int)(((long)nodes*nodes+scans-1)/scans));
+            }
+            // Groups visit their latest member first. Place the priced
+            // starts last and keep every approach distinct within a group.
+            var near=Enumerable.Range(0,size*nearGoals).Select(i=>
+                Order(local,i%nearGoals,(size-1-i/nearGoals)*nearGoals+i%nearGoals)).ToArray();
+            var far=Enumerable.Range(0,RidgeFormation.RegionalMinimum).Select(i=>Order(remote,i%farGoals,i)).ToArray();
+            var mixed=far.Concat(near).ToArray();
+            var original=game.PreparedMarchWork;
+            // Stop at actual admission. Fail on stalled integration and
+            // bound retries by the number of turns in this staged graph.
+            for(int i=0;i<nodes && !game.Navigation.Tables.Any(t=>t?.Earned==true);i++)
+            {
+                long guides=game.PreparedMarchWork.Guides;
+                game.BeginPreparedMarch(1,near);
+                game.EndPreparedMarch();
+                Require(game.PreparedMarchWork.Guides>guides,"Closed detour warm-up stalled");
+            }
+            var warm=game.PreparedMarchWork;
+            Require(game.Navigation.Tables.Any(t=>t?.Earned==true) && warm.Guides>original.Guides &&
+                warm.SharedBuilds==original.SharedBuilds,$"Missing earned demand {nodes} points, {size} members, {warm.Guides} guides");
+            game.BeginPreparedMarch(1,far);
+            game.EndPreparedMarch();
+            var prior=game.PreparedMarchWork;
+            game.BeginPreparedMarch(1,mixed);
+            try
+            {
+                var work=game.PreparedMarchWork;
+                Console.WriteLine($"Closed march {prior.Disconnected-warm.Disconnected} denied, "+
+                    $"{prior.PortalTests-warm.PortalTests} unused tests, {work.SharedGoals-prior.SharedGoals} selected, "+
+                    $"{work.SharedSamples-prior.SharedSamples}/{near.Length} sampled");
+                Require(prior.Disconnected-warm.Disconnected==far.Length && work.Disconnected-prior.Disconnected==far.Length &&
+                    prior.PortalTests==warm.PortalTests && prior.SharedBuilds==warm.SharedBuilds &&
+                    prior.SharedGoals==warm.SharedGoals && prior.NoPath-warm.NoPath==far.Length &&
+                    work.SharedGoals-prior.SharedGoals==nearGoals && work.SharedSamples-prior.SharedSamples==near.Length &&
+                    work.SharedBuilds-prior.SharedBuilds==1 && work.NoPath-prior.NoPath==far.Length,
+                    "Disconnected leaders built a field or displaced eligible detours");
+                foreach(var order in mixed)
+                {
+                    var unit=game.Find(order.Unit)!;
+                    Battlefield.ColdRoutes();
+                    var path=FieldRoute(unit.X,unit.Y,order.X,order.Y,map);
+                    Require((path!=null)==(order.X==local) && game.Apply(1,order)==(path!=null) &&
+                        (path==null || game.DeliveredTurns(order.Unit).SequenceEqual(path)),
+                        "Closed group changed an order decision or ordered turns");
+                }
+                Require(game.PreparedMarchWork.Used-prior.Used==mixed.Length,
+                    "Closed march bypassed installation or individual denials");
+            }
+            finally { game.EndPreparedMarch(); }
+        }
+
         internal void CheckMarchSurface(int first,int second,int x,int y,int edge,bool fits)
         {
             var saved=reports[0];
@@ -899,6 +984,7 @@ internal static class SharedRouteChecks
         {
             Scenario.Isolated(()=>GuideEligibility(map));
             Scenario.Isolated(()=>ForeignDirectory(map));
+            Scenario.Isolated(PortalPrices);
             Scenario.Isolated(PricedExits);
             Batches(map);
             Sectors(map);
@@ -912,6 +998,7 @@ internal static class SharedRouteChecks
             Scenario.Isolated(DuelChecks.RecordedScoutMarch);
             Scenario.Isolated(DuelChecks.PreparedMarchOrders);
             Scenario.Isolated(MarchGroups);
+            Scenario.Isolated(Duel.DisconnectedDemand);
             Scenario.Isolated(DuelChecks.MarchRevisions);
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
             DuelChecks.BerthOrders();
@@ -1466,6 +1553,167 @@ internal static class SharedRouteChecks
         Console.WriteLine($"Directed fields {checks} independent comparisons, open/closed/reopened costs 6/22/6");
     }
 
+    // Deliberately staged, asymmetric weighted graph. Floyd-Warshall
+    // admits only static turns as interior vertices. Every priced sink is
+    // an endpoint; another order's goal must never become a shortcut.
+    private static void PortalPrices()
+    {
+        var board=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var graph=new Battlefield.PortalGraph();
+        int x=OriginX-board.Margin,y=board.Top,step=1<<RidgeTileRanges.Shift;
+        const int n=10,limit=Battlefield.CornerRows.Limit;
+        var points=Enumerable.Range(0,n).Select(i=>new Battlefield.Turn(x+i*step/3,y+i,i)).ToArray();
+        var tiles=StageDirectory(board,points);
+        var foreign=StageDirectory(board,points);
+        var goals=Enumerable.Range(n,4).Select(i=>new Battlefield.Turn(x+i,y+2,i)).ToArray();
+        int size=n+goals.Length;
+        var price=new double[size,size];
+        double Cost(Battlefield.Turn a,Battlefield.Turn b)=>price[a.Row,b.Row];
+        var expected=new double[size,size];
+        int compared=0,tightened=0,changed=0;
+        void Build()
+        {
+            graph.Reset();
+            var work=new Battlefield.PortalGraph.Work();
+            Require(graph.Compile(game,tiles,Cost,ref work) && work.Tests==(n-1)*(n-2),
+                "Missing static directed portal graph");
+            Array.Copy(price,expected,price.Length);
+            for(int i=1;i<size;i++) expected[i,i]=0;
+            for(int k=1;k<n;k++)
+            for(int i=1;i<size;i++)
+            for(int j=1;j<size;j++)
+                expected[i,j]=Math.Min(expected[i,j],expected[i,k]+expected[k,j]);
+        }
+        double Compare(int owner,params int[] indexes)
+        {
+            var requested=indexes.Select(i=>goals[i]).ToArray();
+            var work=new Battlefield.PortalGraph.Work();
+            graph.Prepare(game,owner,tiles,requested,Cost,ref work);
+            changed+=work.Invalidated;
+            double result=0;
+            for(int g=0;g<requested.Length;g++)
+            {
+                var goal=requested[g];
+                var sample=graph.Read(owner,g,goal.X,goal.Y,tiles.Points);
+                Require(sample.Distance.Length==n && sample.Next[0]==Battlefield.AtGoal &&
+                    graph.Read(owner^1,g,goal.X,goal.Y,tiles.Points).Distance.IsEmpty &&
+                    graph.Read(owner,g,goal.X+1,goal.Y,tiles.Points).Distance.IsEmpty &&
+                    graph.Read(owner,g,goal.X,goal.Y,foreign.Points).Distance.IsEmpty,
+                    "Portal field accepted a foreign command, target or graph");
+                for(int i=1;i<n;i++)
+                {
+                    double nearest=double.PositiveInfinity;
+                    foreach(var end in requested) nearest=Math.Min(nearest,expected[i,end.Row]);
+                    double bound=sample.Bound(i);
+                    Require(sample.Distance[i]==nearest && bound>=nearest && bound<=expected[i,goal.Row],
+                        $"Portal price or directed landmark at case {compared}, {i}->{goal.Row}: "+
+                        $"{sample.Distance[i]}/{bound} expected {nearest}..{expected[i,goal.Row]}");
+                    if(bound>nearest) tightened++;
+                    if(double.IsPositiveInfinity(nearest))
+                    {
+                        Require(sample.Next[i]==Battlefield.NoExit,"Unreachable portal retained a successor");
+                        continue;
+                    }
+                    int steps=0;
+                    for(int a=i;;)
+                    {
+                        int next=sample.Next[a];
+                        Require(++steps<n && next>0,"Cyclic or unpriced portal successor");
+                        if(next>=limit)
+                        {
+                            int sink=next-limit;
+                            Require(sink<requested.Length && sample.Distance[a]==price[a,requested[sink].Row],
+                                "Removed endpoint retained a terminal dependency");
+                            break;
+                        }
+                        Require(next<n && sample.Distance[a]==price[a,next]+sample.Distance[next],
+                            "Successor skipped the directed forward price");
+                        a=next;
+                    }
+                }
+                result=sample.Distance[1];
+                compared++;
+            }
+            graph.Close();
+            Require(graph.Read(owner,0,requested[0].X,requested[0].Y,tiles.Points).Distance.IsEmpty,
+                "A closed portal lease still served a consumer");
+            return result;
+        }
+
+        using var lease=new Battlefield.RouteStorage.Lease(game.Navigation);
+        for(int a=0;a<size;a++)
+        for(int b=0;b<size;b++) price[a,b]=double.PositiveInfinity;
+        price[1,2]=2; price[1,3]=5; price[2,1]=9; price[3,1]=8;
+        price[2,n]=20; price[3,n]=1; price[2,n+1]=1; price[3,n+1]=20;
+        price[4,2]=1; price[4,5]=price[5,4]=0;
+        price[6,7]=price[7,6]=0; // isolated zero-cost cycle
+        price[8,1]=1; price[9,8]=1;
+        Build();
+        Require(Compare(0,0,1)==3 && Compare(0,0,2)==6 && changed>=5 &&
+            Compare(0,0,1)==3 && tightened>0,"Removed or cheaper endpoint did not propagate upstream");
+        // A terminal can be reached cheaply and still have a cheap
+        // outbound edge in the physical map. It cannot be an interior
+        // turn. Using 12 - 0 as a lower bound for this cost-5 leg is wrong.
+        price[2,1]=12; price[n,1]=0; price[2,n]=5;
+        Build();
+        Compare(0,0,1);
+        var allocator=new Duel.GridAllocator();
+        using(game.OwnActorColumns(allocator))
+        {
+            Require(Compare(0,0,1)==3 && Compare(1,0,2)==6,"Seat transfer or storage handoff lost a field");
+            int issued=allocator.Issued;
+            var random=new Random(68231);
+            for(int trial=0;trial<32;trial++)
+            {
+                for(int i=1;i<size;i++)
+                for(int j=1;j<size;j++)
+                    price[i,j]=random.Next(4)==0 ? random.Next(7) : double.PositiveInfinity;
+                Build();
+                Compare(0,0,1);
+                Compare(0,0,1,2);
+                Compare(0,3,1,2);
+                Compare(0,3,1);
+                Compare(0,3,1);
+                Compare(1,3,0);
+            }
+            Require(allocator.Issued==issued+1,"A stable graph or repeated endpoint count grew storage");
+            var full=new Battlefield.PortalGraph.Work();
+            tiles.Clear();
+            tiles.Bind(null,board,n);
+            try
+            {
+                graph.Prepare(game,0,tiles,goals,Cost,ref full);
+                throw new Exception("A recycled column accepted a stale graph revision");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Invalid shared portal demand.") { }
+            graph.Reset();
+            try
+            {
+                graph.Compile(game,tiles,(_,_)=>double.MaxValue,ref full);
+                throw new Exception("An overflowing path entered portal integration");
+            }
+            catch(ArgumentOutOfRangeException e) when(e.ParamName=="price") { }
+            full=default;
+            graph.Reset();
+            const int capacity=Battlefield.PortalGraph.EdgeLimit;
+            int count=(int)Math.Ceiling(Math.Sqrt(capacity+1))+2;
+            var crowded=StageDirectory(board,Enumerable.Range(0,count).Select(i=>
+                new Battlefield.Turn(x+i,y+i,i)).ToArray());
+            int seen=0;
+            Require(graph.Compile(game,crowded,(_,_)=>++seen<=capacity ? 1 : double.PositiveInfinity,ref full) &&
+                full.Arcs==capacity,"Last packed directed edge was lost");
+            graph.Reset();
+            full=default;
+            Require(!graph.Compile(game,crowded,(_,_)=>1,ref full) && graph.Overflow && !graph.Ready &&
+                full.Tests==capacity+1,"First unrepresentable edge retained a truncated graph");
+        }
+        Require(allocator.Live==0,"Portal ranges or retired landmark storage leaked");
+        Console.WriteLine($"Multi-goal graph {compared} directed comparisons, {tightened} tighter bounds, "+
+            $"{changed} invalidated turns");
+    }
+
+
     private static void MarchGroups()
     {
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
@@ -1508,7 +1756,8 @@ internal static class SharedRouteChecks
             Require((expected[i]!=null)==(i<moving),"Map edge failed to distinguish a blocked march");
         }
         nodes=game.MarchGraphSize(1,target,y);
-        (long Guides,long Guided,long Scans,long Turns,long NoPath)? reference=null;
+        (long Scans,long Turns,long NoPath)? reference=null;
+        (long Guides,long Guided)? individual=null;
         long? tiledRows=null;
         var lease=new Duel.GridAllocator();
         using(game.OwnActorColumns(lease))
@@ -1560,12 +1809,39 @@ internal static class SharedRouteChecks
                         Console.WriteLine($"Serial clearance tests/hits goals={goals}/{hits} approaches={edges}/{reused}");
                     // On the first parallel cut only the writer can build
                     // the directory, after its lanes return real demand.
+                    long multi=work.SharedSamples-before.SharedSamples;
                     long dense=delta.Guides*nodes*(nodes-1);
-                    Require(delta.Guides==2 && delta.Guided>=delta.Guides &&
-                        delta.Rows>=delta.Guides*(nodes-1) && delta.Rows<=dense &&
-                        delta.Scans>0 && delta.Turns==expected.Sum(path=>path?.Count??0) &&
+                    Require(delta.Scans>0 && delta.Turns==expected.Sum(path=>path?.Count??0) &&
                         delta.NoPath==blocked && work.Overflows==before.Overflows,
                         $"Incomplete march accounting {delta} on {nodes} nodes");
+                    if(multi>0)
+                    {
+                        long builds=work.SharedBuilds-before.SharedBuilds;
+                        long reuse=work.SharedReuses-before.SharedReuses;
+                        long links=work.PortalArcs-before.PortalArcs;
+                        long reads=work.SharedEdges-before.SharedEdges;
+                        long seeds=work.SharedSeeds-before.SharedSeeds;
+                        Require(work.SharedGoals-before.SharedGoals==2 && builds+reuse==1 &&
+                            work.LandmarkHits>before.LandmarkHits && work.PortalProbes>before.PortalProbes &&
+                            work.UnsharedGroups-before.UnsharedGroups==1 && delta.Guides==builds && delta.Guided==multi && multi==moving-1 && delta.Rows==0 &&
+                            work.SharedRepairs==before.SharedRepairs && work.PortalOverflow==before.PortalOverflow,
+                            $"Expected one compatible set for {moving-1} starts, got {multi} samples and {delta}");
+                        if(builds>0)
+                        {
+                            Require(links>0 && work.CrossTile>before.CrossTile && work.LandmarkEdges>before.LandmarkEdges &&
+                                reads>0 && seeds>0 && work.SharedRelaxed>before.SharedRelaxed,
+                                "Shared destinations bypassed directed portals or the landmark");
+                            Console.WriteLine($"Portal graph {work.PortalTests-before.PortalTests} tests, {links} arcs, "+
+                                $"{work.CrossTile-before.CrossTile} across tiles, {work.LandmarkEdges-before.LandmarkEdges} landmark visits, "+
+                                $"{seeds} terminal tests, {reads} integration visits, {multi} samples, "+
+                                $"{work.LandmarkHits-before.LandmarkHits} tighter bounds, {delta.Scans} scans");
+                        }
+                        else Require(links==0 && reads==0 && seeds==0 && work.PortalTests==before.PortalTests &&
+                            work.LandmarkEdges==before.LandmarkEdges,"Unchanged goals or graph repeated integration work");
+                    }
+                    else Require(delta.Guides==2 && delta.Guided>=delta.Guides &&
+                        delta.Rows>=delta.Guides*(nodes-1) && delta.Rows<=dense,
+                        $"Missing individual guide accounting {delta}");
                     long aliased=scheduled ? expected[0]!.Count : 0;
                     Require(work.Aliases-before.Aliases==(scheduled ? 1 : 0) &&
                         work.Stored-before.Stored==delta.Turns-aliased &&
@@ -1573,10 +1849,15 @@ internal static class SharedRouteChecks
                         "Live ranges overlapped, grew unnecessarily or copied a repeated start");
                     if(scheduled && batch.ShortArena)
                         Require(batch.ArenaSize==delta.Turns-aliased,"Overflow missed the exact reservation");
-                    var same=(delta.Guides,delta.Guided,delta.Scans,delta.Turns,delta.NoPath);
+                    if(multi==0)
+                    {
+                        individual??=(delta.Guides,delta.Guided);
+                        Require(individual.Value==(delta.Guides,delta.Guided),"Cold group changed guide work");
+                    }
+                    var same=(delta.Scans,delta.Turns,delta.NoPath);
                     reference??=same;
                     Require(reference.Value==same,$"Joined march work {same} differs from {reference}");
-                    if(!scheduled || !batch.ShortArena)
+                    if(multi==0 && (!scheduled || !batch.ShortArena))
                     {
                         tiledRows??=delta.Rows;
                         Require(delta.Rows==tiledRows && delta.Rows<dense,
@@ -1634,7 +1915,10 @@ internal static class SharedRouteChecks
             if(eligible) Require(game.Navigation.Tables.Any(t=>t?.Tiles is { } tiles && !tiles.Ranges.IsEmpty),
                 "Repeated marches missed the shared tile directory");
             Compare(1);
+            for(int i=0;i<2 && game.PreparedMarchWork.SharedBuilds==0;i++) Compare(1);
             Compare(2,true);
+            Require(game.PreparedMarchWork.SharedBuilds==1 && game.PreparedMarchWork.SharedReuses>0 &&
+                individual.HasValue && tiledRows.HasValue,"Missing warm and cold route controls");
             if(eligible)
             {
                 bool injected=false;
@@ -1680,6 +1964,88 @@ internal static class SharedRouteChecks
             Require(activeTurns.SequenceEqual(game.DeliveredTurns(orders[0].Unit)) &&
                 expected[2]!.SequenceEqual(game.DeliveredTurns(orders[2].Unit)),
                 "Reusing march scratch changed a live actor or a shared start");
+            // Replace one endpoint in the warmed compatible set. Keep
+            // installation ordered and compare every full path independently.
+            foreach(int offset in new[]{2,0})
+            {
+                var changed=orders.ToArray();
+                var paths=expected.ToArray();
+                for(int i=1;i<moving;i+=2)
+                {
+                    changed[i]=new Directive(Maneuver.March,orders[i].Unit,target,y+1+offset);
+                    int sy=y+(moving-2-i/2*2)+i%2;
+                    Battlefield.ColdRoutes();
+                    paths[i]=Duel.FieldRoute(start,sy,changed[i].X,changed[i].Y,board);
+                }
+                foreach(var order in orders.AsSpan(0,moving))
+                    Require(game.Apply(1,new Directive(Maneuver.Stop,order.Unit)),"Reset changed goals");
+                var prior=game.PreparedMarchWork;
+                game.BeginPreparedMarch(1,changed);
+                try
+                {
+                    var work=game.PreparedMarchWork;
+                    Require(work.SharedRepairs-prior.SharedRepairs==1 && work.SharedBuilds-prior.SharedBuilds==1 &&
+                        work.PortalTests==prior.PortalTests && work.SharedSamples-prior.SharedSamples==moving-1 &&
+                        work.LandmarkEdges==prior.LandmarkEdges && work.SharedSeeds>prior.SharedSeeds,
+                        "Changing one slot rebuilt the graph or skipped its dependencies");
+                    Console.WriteLine($"Changed slot {offset} invalidated {work.Invalidated-prior.Invalidated}, "+
+                        $"{work.SharedEdges-prior.SharedEdges} edge visits, {work.SharedSeeds-prior.SharedSeeds} terminal tests");
+                    for(int i=0;i<moving;i++)
+                        Require(paths[i]!=null && game.Apply(1,changed[i]) &&
+                            game.DeliveredTurns(changed[i].Unit).SequenceEqual(paths[i]!),
+                            $"Repaired march changed at slot {offset} actor {i}");
+                }
+                finally { game.EndPreparedMarch(); }
+            }
+
+            // One repeated endpoint and many one-off goals both bypass
+            // the multi-goal preparation. No choices or orders are committed.
+            foreach(bool unique in new[]{false,true})
+            {
+                var hints=new Directive[moving];
+                for(int i=0;i<moving;i++)
+                    hints[i]=new Directive(Maneuver.March,orders[i].Unit,target,y+(unique ? i : 0));
+                var prior=game.PreparedMarchWork;
+                game.BeginPreparedMarch(1,hints);
+                game.EndPreparedMarch();
+                var work=game.PreparedMarchWork;
+                Require(work.SharedGoals==prior.SharedGoals && work.SharedSamples==prior.SharedSamples &&
+                    work.Groups-prior.Groups==(unique ? 0 : 1) &&
+                    (unique ? work.Prepared==prior.Prepared : work.Guided>prior.Guided),
+                    "Single or unique objectives entered multi-goal integration");
+                Console.WriteLine($"Goals {(unique ? moving : 1)} builds={work.Guides-prior.Guides} "+
+                    $"uses={work.Guided-prior.Guided} rows={work.ReverseRows-prior.ReverseRows}");
+            }
+
+            // A legal detour in a different tile comes first. The two
+            // compatible endpoints must still reuse their warmed field.
+            {
+                int other=target-(1<<RidgeTileRanges.Shift);
+                var mixed=new Directive[count];
+                for(int i=0;i<blocked;i++)
+                    mixed[i]=new Directive(Maneuver.March,orders[moving+i].Unit,other,y);
+                Array.Copy(orders,0,mixed,blocked,moving);
+                Require(Duel.FieldRoute(start,y-1,other,y,board)?.Count>1,"Missing isolated detour");
+                var prior=game.PreparedMarchWork;
+                game.BeginPreparedMarch(1,mixed);
+                game.EndPreparedMarch();
+                var work=game.PreparedMarchWork;
+                Require(work.SharedGoals-prior.SharedGoals==2 && work.SharedReuses-prior.SharedReuses==1 &&
+                    work.SharedSamples-prior.SharedSamples==moving-1 && work.UnsharedGroups-prior.UnsharedGroups==1,
+                    "An unrelated leading goal vetoed the compatible tile");
+            }
+
+            // Recycle the real graph slot under the normal writer lease.
+            // Neither its prior demand nor an open field may survive.
+            using(var held=new Battlefield.RouteStorage.Lease(game.Navigation))
+            {
+                var table=game.Navigation.Tables.First(t=>t?.Network?.Ready==true);
+                long retired=game.PreparedMarchWork.PortalEvictions;
+                for(int i=1;i<=Battlefield.CornerRows.Tables;i++)
+                    Battlefield.CornerRows.Get(game,board,Array.Empty<(int,int,int,int)>(),i,i);
+                Require(!table.Network!.Ready && !table.Tiles!.Ready && !table.Earned &&
+                    game.PreparedMarchWork.PortalEvictions>retired,"Recycled table kept stale route work");
+            }
         }
         Require(lease.Live==0,"March ranges survived allocator retirement");
         try

@@ -427,11 +427,14 @@ namespace Crossing
             }
             double nearest = double.PositiveInfinity;
             (int X, int Y) best = default;
-            void Consider(int x, int y)
+            Frontage? access=null;
+            void Consider(int x,int y,int face=-1)
             {
                 double d = Distance2(worker, x, y);
-                if (d >= nearest || known.Blocked(x, y) ||
-                    !known.Visible(x, y, tx, ty) || Assigned(worker, x, y)) return;
+                if(d>=nearest) return;
+                if(access==null ? known.Blocked(x,y) || !known.Visible(x,y,tx,ty) :
+                    !StandClear(access,known,access.Site,face,x,y)) return;
+                if(Assigned(worker,x,y)) return;
                 if (layout.FreePlacement)
                 {
                     var route=FieldRoute(worker,x,y);
@@ -457,10 +460,11 @@ namespace Crossing
             else if (layout.FreePlacement)
             {
                 var site=SiteOf(target);
+                access=AccessFor(known,site);
                 for(int i=0;i<RidgeSite.Faces;i++)
                 {
                     var p=site.Approach(i);
-                    Consider(p.X,p.Y);
+                    Consider(p.X,p.Y,i);
                 }
             }
             else

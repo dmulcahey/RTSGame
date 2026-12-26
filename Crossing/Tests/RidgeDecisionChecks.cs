@@ -25,7 +25,23 @@ namespace Crossing
         internal void CheckPressure(DuelView view,Contact[] guns,Contact[] army) =>
             RidgeOpponent.CheckPressure(this,view,guns,army);
         internal void ForcePressureScan() =>
-            controllerScratch.Single.Threat.ForceScan=controllerScratch.Single.Support.ForceScan=true;
+            controllerScratch.Single.Threat.ForceScan=controllerScratch.Single.Support.ForceScan=
+                controllerScratch.Single.Pickup.ForceScan=controllerScratch.Single.Repair.ForceScan=true;
+        internal int CheckThreatSight(int seat,(int X,int Y) point) =>
+            RidgeOpponent.CheckThreatSight(this,seat,point);
+        internal void CheckClinicCuts(int seat,int id,int health) =>
+            RidgeOpponent.CheckClinicCuts(this,seat,id,health);
+        internal int RepairBuilds => controllerScratch.Single.Repair.Rebuilds;
+        internal int AuditedAssignments(int seat)
+        {
+            RidgeOpponent.waveMembers=0;
+            RidgeOpponent.auditRoles=true;
+            try { ThinkSelectedControllers(new[]{seat}); }
+            finally { RidgeOpponent.auditRoles=false; }
+            return RidgeOpponent.waveMembers;
+        }
+
+        internal int PickupBuilds => controllerScratch.Single.Pickup.Rebuilds;
         internal int PressureBuilds => controllerScratch.Single.Threat.Rebuilds;
 
         internal bool PressureStand(int actor,int x,int y) => RidgeOpen(Find(actor)!,x,y);
@@ -48,10 +64,11 @@ namespace Crossing
             var available=guards.Where(c=>c.Id!=serviced).ToArray();
             int hostile=report.Units.Count(c=>report.Hostile(c.Seat) && c.BuildTicks==0 && report.Config.Damage(c.Kind)>0);
             if(hostile<CandidateGrid.MinRoster || available.Length<CandidateGrid.MinRoster ||
+                scratch.Guards.Length==0 || scratch.Guards.Length>=available.Length ||
                 scratch.Threat.Rebuilds==0 || scratch.Threat.Added!=hostile ||
                 scratch.Support.Rebuilds==0 || scratch.Support.Added!=available.Length || scratch.Support.Refined==0)
                 throw new Exception($"Missing service pressure activation: guns={hostile}/{scratch.Threat.Added}, " +
-                    $"guards={available.Length}/{scratch.Support.Added}, exact={scratch.Support.Refined}");
+                    $"guards={available.Length}/{scratch.Support.Added}, screen={scratch.Guards.Length}, exact={scratch.Support.Refined}");
             bool Near(Contact c)
             {
                 long dx=(long)c.X-gun.X,dy=(long)c.Y-gun.Y,r=RidgeAdvance.Sight(report,c.Kind);
@@ -92,7 +109,7 @@ namespace Crossing
         }
 
         internal static void CheckAlertReport(DuelView view) => RidgeOpponent.CheckAlertReport(view);
-        internal static void CheckPickupSlots(DuelView view) => RidgeOpponent.CheckPickupSlots(view);
+        internal void CheckPickupSlots(DuelView view) => RidgeOpponent.CheckPickupSlots(this,view);
         internal static void CheckWatch(DuelView view,Contact site,Contact[] enemies) =>
             RidgeOpponent.CheckWatch(view,site,enemies);
 
@@ -182,18 +199,95 @@ namespace Crossing
 
         private sealed partial class RidgeOpponent
         {
+            static partial void CheckLanes(DuelView view,int[] assigned,int total,int alloy,int home,int reserve,int mine)
+            {
+                if(!auditRoles) return;
+                int ore=view.Layout.FreePlacement ?
+                    Enumerable.Range(0,assigned.Length).Where(i=>!RidgeLayout.IsRare(view.Layout.Site(i).Type)).Sum(i=>assigned[i]) :
+                    assigned[home]+assigned[reserve]+assigned[mine];
+                if(assigned.Any(n=>n<0) || total!=assigned.Sum() || ore!=alloy)
+                    throw new Exception("Committed lane counts changed the hauling objective");
+            }
+
+            [ThreadStatic] internal static bool auditRoles;
+            [ThreadStatic] internal static int waveMembers;
+            static partial void CheckWave(DuelView view,Contact[] army,ReadOnlySpan<byte> roles,int screen,
+                bool threatened,(int X,int Y) fallback,Contact? site,bool incoming,bool advancing)
+            {
+                if(!auditRoles) return;
+                int bank=view.BankOf(view.Seat);
+                bool Here(Contact c) => HomeBank(bank,c.X);
+                bool Eligible(Contact c) => c.Kind==Hull.Patrol &&
+                    (Here(c) || view.Layout.FreePlacement && site!=null && !Here(site));
+                if(threatened) screen=Math.Max(screen,Math.Min(screen+2,(army.Count(Eligible)+1)/2));
+                var guards=army.Where(Eligible).OrderBy(c=>Distance(c,fallback.X,fallback.Y)).ThenBy(c=>c.Id)
+                    .Take(screen).Select(c=>c.Id).ToHashSet();
+                for(int i=0;i<army.Length;i++)
+                {
+                    var c=army[i];
+                    bool lead=c.Kind==Hull.Lead && army.Length>=3 && incoming;
+                    bool defend=lead || guards.Contains(c.Id) || !advancing && Here(c);
+                    if((roles[i]==WaveObjective.Lead)!=lead || (roles[i]!=WaveObjective.Attack)!=defend)
+                        throw new Exception($"Wrong objective for unit {c.Id} at rank {i}");
+                }
+                waveMembers+=army.Length;
+            }
+
             [ThreadStatic] private static int alertSurfaces;
             static partial void AlertSurface() => alertSurfaces++;
             [ThreadStatic] private static int pickupSurveys;
             static partial void SurveyPickup() => pickupSurveys++;
+
+            // Reuse one live seat's scratch as a patrol is disclosed and
+            // then concealed. The oracle never reads indexed gun membership.
+            internal static int CheckThreatSight(Duel game,int seat,(int X,int Y) point)
+            {
+                var view=game.View(seat);
+                using var plan=new Decision(view,null);
+                var field=game.controllerScratch.Single.Threat;
+                field.Reserve(game,plan.Guns.Length);
+                var query=new PressureQuery(true,field);
+                int before=field.Refined;
+                int expected=view.Units.Count(c=>view.Hostile(c.Seat) && c.BuildTicks==0 &&
+                    view.Config.Damage(c.Kind)>0 && RidgeTargeting.PointLine(c,point.X,point.Y).Square<=
+                    Squared(view.Config.Reach(c.Kind)+view.Config.Speed(c.Kind,view.FactionOf(c.Seat))*ChaseSeconds));
+                for(int i=0;i<3;i++)
+                    if(query.Count(view,plan.Guns,point.X,point.Y)!=expected)
+                        throw new Exception("Threat survived a visibility change");
+                if(before==field.Refined) throw new Exception("Missing indexed visibility change");
+                return expected;
+            }
+
+            internal static void CheckClinicCuts(Duel game,int seat,int id,int health)
+            {
+                var ai=new RidgeOpponent();
+                var columns=new Columns();
+                void Check(bool expected)
+                {
+                    var view=game.View(seat);
+                    using var plan=new Decision(view,null);
+                    var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider,columns,new PlanWriter(game));
+                    if(supply.CheckPatients()!=expected) throw new Exception("Missing staged clinic interruption");
+                }
+                Check(true);
+                int writes=columns.Repair.Added;
+                Check(true);
+                if(writes==0 || writes!=columns.Repair.Added) throw new Exception("Clinic pressure failed to warm");
+                game.DamagePost(id,health);
+                Check(false);
+                game.DamagePost(id,health-1);
+                Check(true);
+                if(columns.Repair.Removed==0 || columns.Repair.Added==writes)
+                    throw new Exception("Interrupted clinic never changed patient membership");
+            }
 
             // Staged pressure envelopes isolate the broad phase. The oracle
             // recomputes every contribution from the report and its effective
             // rules. Keep this when changing firing surfaces or group filters.
             internal static void CheckPressure(Duel game,DuelView view,Contact[] guns,Contact[] army)
             {
-                var attack=new PressureField();
-                var support=new PressureField();
+                var attack=new InfluenceField();
+                var support=new InfluenceField();
                 int n=CandidateGrid.MinRoster;
                 attack.Reserve(game,guns.Length);
                 support.Reserve(game,army.Length);
@@ -283,6 +377,20 @@ namespace Crossing
 
             private sealed partial class SupplyMap
             {
+                internal bool CheckPatients()
+                {
+                    bool last=false;
+                    foreach(var clinic in view.Units.Where(c=>c.Seat==view.Seat && c.Kind==Hull.Clinic))
+                    {
+                        last=view.Units.Any(c=>c.Seat==view.Seat && c!=clinic && c.Health<c.Maximum &&
+                            c.BuildTicks==0 && RidgeActions.CivicReach(view.Layout,clinic.Kind,clinic.X,clinic.Y,
+                            c.Kind,c.X,c.Y,view.Config.RelaySight) && c.Crew.Members>=CrewInfo.Complement(c.Kind));
+                        if(NeedsRepair(clinic)!=last) throw new Exception("Clinic objective omitted or kept a patient");
+                    }
+                    if(repairField==null) throw new Exception("Clinic patient oracle never exercised indexed queries");
+                    return last;
+                }
+
                 // No receivers and only local alloy are open here. Reuse
                 // one ranking across accepted, full and reopened sites.
                 internal void CheckRanks(Contact worker)
@@ -293,6 +401,8 @@ namespace Crossing
                     for(int id=0;id<assigned.Length;id++)
                         if(map.Site(id).Seat!=view.BankOf(view.Seat) || RidgeLayout.IsRare(map.Site(id).Type))
                             assigned[id]=RidgeLayout.SlotCount;
+                    int Alloy() => Enumerable.Range(0,assigned.Length).Where(i=>!RidgeLayout.IsRare(map.Site(i).Type))
+                        .Sum(i=>assigned[i]);
                     int[] order=seams.Where(id=>assigned[id]==0)
                         .OrderBy(id=>Math.Sqrt(Distance(worker,map.Site(id).X,map.Site(id).Y))+2.0*local)
                         .ThenBy(id=>id).ToArray();
@@ -300,13 +410,13 @@ namespace Crossing
                     foreach(int full in new[]{0,1,order.Length,0})
                     {
                         for(int i=0;i<order.Length;i++) assigned[order[i]]=i<full ? RidgeLayout.SlotCount : 0;
-                        int used=Rank(worker,assigned,AlloyHands(assigned),slots);
+                        int used=Rank(worker,assigned,Alloy(),assigned.Sum(),slots);
                         if(!order.Skip(full).SequenceEqual(slots.Take(used).Select(entry=>entry.Id)))
                             throw new Exception($"Wrong haul fallback after filling {full} sites");
                     }
                     try
                     {
-                        Rank(worker,assigned,AlloyHands(assigned),slots.AsSpan(0,order.Length-1));
+                        Rank(worker,assigned,Alloy(),assigned.Sum(),slots.AsSpan(0,order.Length-1));
                         throw new Exception("Short supply ranking accepted");
                     }
                     catch(IndexOutOfRangeException) { }
@@ -315,7 +425,7 @@ namespace Crossing
 
             // At one tick, replace the same seat's report across the cache
             // threshold. Compare every reservation count with the direct rule.
-            internal static void CheckPickupSlots(DuelView view)
+            internal static void CheckPickupSlots(Duel game,DuelView view)
             {
                 var map=view.Layout;
                 int node=RidgeLayout.HomeNode(view.HomePad);
@@ -327,6 +437,7 @@ namespace Crossing
                 foreach(int count in new[]{CandidateGrid.MinRoster-1,CandidateGrid.MinRoster})
                 {
                     var ai=new RidgeOpponent();
+                    var columns=new Columns();
                     var team=Enumerable.Range(1,count).Select(id=>new Contact(map.Scale) {
                         Id=id,Seat=view.Seat,Kind=Hull.Worker,Health=1,TargetX=far.X,TargetY=far.Y }).ToArray();
                     var a=team[0]; var b=team[^1];
@@ -337,7 +448,7 @@ namespace Crossing
                     {
                         using var plan=new Decision(view,(_,_)=>false);
                         ai.ObservePickups(plan.Team);
-                        var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider);
+                        var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider,columns,new PlanWriter(game));
                         supply.CheckRanks(a);
                         if(ai.pickups.Values.Count(p=>p.Node==node)!=claims)
                             throw new Exception("Wrong number of retained pickup claims");
@@ -376,6 +487,30 @@ namespace Crossing
                     b.State=Work.Return;
                     (b.TargetX,b.TargetY)=far;
                     Check(0); // A different seam's remembered pickup still blocks by position.
+                    var field=columns.Pickup;
+                    if(count<CandidateGrid.MinRoster)
+                    {
+                        if(field.Rebuilds!=0) throw new Exception("Indexed sparse pickup reservations");
+                        continue;
+                    }
+                    b.NodeId=-1;
+                    b.State=Work.Idle;
+                    Check(0);
+                    int writes=field.Added,removed=field.Removed,visits=field.Refined,builds=field.Rebuilds;
+                    Check(0);
+                    var point=open[^1];
+                    if(writes==0 || field.Added!=writes || field.At(point.X,point.Y).Next()!=-1)
+                        throw new Exception("Missing warm empty pickup control");
+                    (b.TargetX,b.TargetY)=point;
+                    Check(0);
+                    if(field.Added!=writes+1 || field.Removed!=removed+1 || field.Refined==visits)
+                        throw new Exception("Changed pickup target escaped local refinement");
+                    foreach(var other in team) (other.TargetX,other.TargetY)=point;
+                    Check(0);
+                    foreach(var other in team) (other.TargetX,other.TargetY)=far;
+                    Check(0);
+                    if(field.Rebuilds!=builds+2) throw new Exception("Bulk pickup changes retained stale blockers");
+                    Console.WriteLine($"Pickup seat={view.Seat}, sparse bypass, warm reuse, dirty=1, bulk={count}, exact reservations");
                 }
             }
 
@@ -680,7 +815,7 @@ namespace Crossing
             using var expected=Scenario.Record(direct);
             foreach(var branch in new[]{indexed,direct})
             {
-                branch.ThinkSelectedControllers(new[]{0});
+                Require(branch.AuditedAssignments(0)>=Duel.IndexedRoster,"No dense group assignments");
                 branch.Step();
             }
             var a=actual.Capture();
@@ -689,10 +824,11 @@ namespace Crossing
             b.Verify();
             int attempts=a.Inputs.Count(i=>i.Origin==InputOrigin.Controller);
             Require(attempts>0 && indexed.PressureBuilds>0 && direct.PressureBuilds==0 &&
+                indexed.PickupBuilds>0 && direct.PickupBuilds==0 &&
                 a.Encode().SequenceEqual(b.Encode()) && indexed.SaveState().SequenceEqual(direct.SaveState()),
                 $"Pressure paths diverged or missing activation, builds={indexed.PressureBuilds}/{direct.PressureBuilds}, inputs={a.InputCount}");
             Console.WriteLine($"PASS staged fresh pressure actors={game.SeatCount*capacity}, attempts={attempts}, " +
-                $"inputs={a.InputCount}, indexed threat builds={indexed.PressureBuilds}, direct archive identical");
+                $"inputs={a.InputCount}, indexed threat builds={indexed.PressureBuilds}, pickups={indexed.PickupBuilds}, direct archive identical");
         }
 
         // Stage a concealed patrol and occupied deposits around the same
@@ -749,7 +885,15 @@ namespace Crossing
             var moved=source.Fork(game.Tick);
             var disclosed=source.Fork(game.Tick);
             moved.StageReach(hidden,remote[^1]);
-            disclosed.StageReach(hidden,Open(home.X,home.Y,legal:(x,y)=>disclosed.PressureStand(hidden,x,y)).First());
+            var shown=Open(home.X,home.Y,legal:(x,y)=>disclosed.PressureStand(hidden,x,y)).First();
+            disclosed.StageReach(hidden,shown);
+            var changed=source.Fork(game.Tick);
+            int beforeSight=changed.CheckThreatSight(seat,shown);
+            changed.StageReach(hidden,shown);
+            Require(changed.CheckThreatSight(seat,shown)==beforeSight+1,"Missing revealed patrol");
+            changed.StageReach(hidden,remote[0]);
+            Require(changed.View(seat).ReportedContact(hidden)==null &&
+                changed.CheckThreatSight(seat,shown)==beforeSight,"Hidden patrol retained threat pressure");
             var old=Actor(first,other,hidden);
             var now=Actor(moved,other,hidden);
             Require(cfg.Fog && (old.X,old.Y)!=(now.X,now.Y) &&
@@ -761,13 +905,14 @@ namespace Crossing
                 var before=branch.View(seat);
                 byte[] report=SeatPacket(before);
                 using var recording=Scenario.Record(branch);
-                branch.ThinkSelectedControllers(new[]{seat});
+                int assigned=branch.AuditedAssignments(seat);
                 var match=recording.Capture();
                 match.Verify();
                 var inputs=match.Inputs.Where(i=>i.Seat==seat).ToArray();
                 Require(inputs.Any(i=>i.Origin==InputOrigin.Controller && i.Accepted &&
                     i.Order.Action==Maneuver.Resupply && i.Order.X==empty),"Missing accepted pressure service order");
                 var counts=branch.CheckServicePressure(before,empty);
+                Require(assigned==counts.Guards,"Serviced gun retained an army assignment");
                 return (report,SeatPacket(branch.View(seat)),inputs,branch.OpponentBytes(seat),
                     counts.Guns,counts.Guards,counts.Nearby);
             }
@@ -784,8 +929,84 @@ namespace Crossing
                 $"support at service={a.Nearby+1}->{a.Nearby}, concealed orders and memory identical");
         }
 
+        // Deliberate damage fixture. Train the same clinic operators with
+        // legal service orders, then let fresh controllers choose the shift.
+        private static void ClinicAssignments()
+        {
+            const int seat=0;
+            int n=Duel.IndexedRoster;
+            var cfg=CapacityRules(("capacity",n+RidgeCapacity.InitialMobile*2),
+                ("thinkTicks",RidgeConfig.WorldSetting(GridField("thinkTicks")).Min),
+                ("repairTicks",RidgeConfig.WorldSetting(GridField("repairTicks")).Min),
+                ("basePower",RidgeConfig.WorldSetting(GridField("basePower")).Max));
+            var game=CapacityGame(cfg,solo:false);
+            CapacityStart(game);
+            var ground=game.View(seat).Layout;
+            System.Collections.Generic.IEnumerable<(int X,int Y)> Points(int direction,int gap)
+            {
+                for(int offset=2*cfg.RelaySight;offset<ground.Margin-gap;offset+=gap)
+                for(int y=ground.Top+gap;y<ground.Bottom-gap;y+=gap)
+                    yield return (RidgeLayout.OriginX+direction*offset,y);
+            }
+            int last=0,operatorId=0;
+            var terrain=ground;
+            // Two quiet full passes precede the active clinic. Require
+            // non-overlapping service areas and free operator access.
+            var sites=new System.Collections.Generic.List<(int X,int Y)>();
+            foreach(var point in Points(-1,RidgeSite.Access))
+            {
+                if(sites.Any(p=>Math.Abs(p.X-point.X)<3*cfg.RelaySight && Math.Abs(p.Y-point.Y)<3*cfg.RelaySight))
+                    continue;
+                var lot=new RidgeSite(true,0,seat,Hull.Clinic,point.X,point.Y,scale:game.Scale);
+                var stand=lot.Approach(0);
+                if(!terrain.Fits(lot) || !game.OpenProjectStand(Hull.Worker,stand.X,stand.Y)) continue;
+                last=game.StageScaleActor(seat,Hull.Clinic,point);
+                operatorId=game.StageLandmarkActor(seat,Hull.Worker,stand.X,stand.Y);
+                CivicAction(game,seat,last,FieldOp.Service,operatorId);
+                sites.Add(point);
+                terrain=game.View(seat).Layout;
+                if(sites.Count==3) break;
+            }
+            Advance(game,cfg.ThinkTicks);
+            var clinics=game.View(seat).Units.Where(c=>c.Seat==seat && c.Kind==Hull.Clinic).ToArray();
+            Require(cfg.PlanDue(game.Tick) && clinics.Length==3 &&
+                clinics.All(c=>c.Detail.Deployed && c.Detail.Mode==FieldOp.Treat),"Clinic operators did not settle");
+            int step=game.Scale.Gap(Hull.Worker,Hull.Worker)+RidgeLayout.Clearance;
+            int health=Actor(game,seat,operatorId).Maximum;
+            int remote=0;
+            foreach(var p in Points(1,step))
+            {
+                if(!game.OpenProjectStand(Hull.Worker,p.X,p.Y)) continue;
+                int id=game.StageLandmarkActor(seat,Hull.Worker,p.X,p.Y);
+                game.DamagePost(id,health-1);
+                if(++remote==n) break;
+            }
+            Require(remote==n,"Incomplete remote patient cohort");
+            game.DamagePost(operatorId,health-1);
+            using var setup=Scenario.Record(game);
+            var source=setup.Capture();
+            source.Verify();
+            var indexed=source.Fork(game.Tick);
+            var direct=source.Fork(game.Tick);
+            direct.ForcePressureScan();
+            using var actual=Scenario.Record(indexed);
+            using var expected=Scenario.Record(direct);
+            foreach(var branch in new[]{indexed,direct}) branch.ThinkSelectedControllers(new[]{seat});
+            var a=actual.Capture();
+            var b=expected.Capture();
+            a.Verify(); b.Verify();
+            source.Fork(game.Tick).CheckClinicCuts(seat,operatorId,health);
+            Require(indexed.RepairBuilds>0 && direct.RepairBuilds==0 &&
+                a.Inputs.Any(row=>row.Accepted && row.Order.Action==Maneuver.Operate && row.Order.Unit==last &&
+                    row.Order.X==(int)FieldOp.Repair) && a.Encode().SequenceEqual(b.Encode()) &&
+                indexed.SaveState().SequenceEqual(direct.SaveState()),
+                $"Clinic choice diverged or absent, builds={indexed.RepairBuilds}/{direct.RepairBuilds}, inputs={a.InputCount}");
+            Console.WriteLine($"PASS fresh clinic assignments, damaged={n+1}, indexed={indexed.RepairBuilds}, direct archive identical");
+        }
+
         internal static void RidgeDecisionChecks()
         {
+            ClinicAssignments();
             PressurePrivacy();
             PressureOrders();
             var cfg=CapacityRules(("startAlloy",1200),("fog",1),("thinkTicks",30),("reactionTicks",15));
@@ -804,7 +1025,7 @@ namespace Crossing
                 int home=Own(d,seat,Hull.Base).Id;
                 int rival=Own(d,other,Hull.Base).Id;
                 FireSearchChecks(cfg,seat);
-                Duel.CheckPickupSlots(d.View(seat));
+                d.CheckPickupSlots(d.View(seat));
                 var report=d.View(seat);
                 Duel.CheckAlertReport(report);
                 var packet=SeatPacket(report);

@@ -1154,7 +1154,7 @@ namespace Crossing
                             ObserveMotion(actor,i,x,y);
                             fastest=Math.Max(fastest,actor.Speed);
                         }
-                        var classification=game.FiringClass(actor);
+                        var classification=FiringClass(game,actor,i);
                         classifications[i]=classification;
                         if((classification&AimClass.PreparedGun)!=0) PreparedGuns++;
                         if((classification&AimClass.Point)!=0) points[i>>5]|=1u<<(i&31);

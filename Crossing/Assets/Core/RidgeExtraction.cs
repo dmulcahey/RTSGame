@@ -463,24 +463,47 @@ namespace Crossing
             if(u.NodeId<0 || !layout.Active(Config,u.NodeId) || remaining[u.NodeId]==0) ReleaseTask(u);
         }
 
+        partial void HarvestVisit();
+
+        private void HarvestActor(Unit u)
+        {
+            HarvestVisit();
+            if(u.Detail.Mode==FieldOp.Transfer)
+            {
+                var partner=Find(u.Detail.Partner);
+                if(partner==null || partner.Health<=0 || partner.Detail.Partner!=u.Id ||
+                    partner.Detail.Mode!=FieldOp.Transfer)
+                {
+                    BreakTransfer(u);
+                    if(u.Kind==Hull.Thimble && u.Cargo==0) { RidgeStop(u); ReleaseTask(u); }
+                }
+                else if(u.Kind==Hull.Sifter && u.Cargo>0) { HarvestTransfer(u,partner); return; }
+            }
+            if(u.Returning && u.Cargo>0) HarvestReceipt(u);
+            else if(u.State==Work.Gather && u.NodeId>=0 && u.Cargo==0) HarvestPickup(u);
+        }
+
         private void HarvestStep(int seat)
         {
-            foreach(var u in units.ForSeat(seat).Industrial)
+            var collectors=units.ForSeat(seat).Industrial;
+            if(collectors.Count==0) return;
+#if CROSSING_CHECKS
+            if(dueWork.Scan || candidates?.Blockers==false)
             {
-                if(u.Detail.Mode==FieldOp.Transfer)
-                {
-                    var partner=Find(u.Detail.Partner);
-                    if(partner==null || partner.Health<=0 || partner.Detail.Partner!=u.Id ||
-                        partner.Detail.Mode!=FieldOp.Transfer)
-                    {
-                        BreakTransfer(u);
-                        if(u.Kind==Hull.Thimble && u.Cargo==0) { RidgeStop(u); ReleaseTask(u); }
-                    }
-                    else if(u.Kind==Hull.Sifter && u.Cargo>0) { HarvestTransfer(u,partner); continue; }
-                }
-                if(u.Returning && u.Cargo>0) HarvestReceipt(u);
-                else if(u.State==Work.Gather && u.NodeId>=0 && u.Cargo==0) HarvestPickup(u);
+                foreach(var actor in collectors) HarvestActor(actor);
+                return;
             }
+#endif
+            var active=dueWork.Select(this,RidgePhase.Economy,seat,harvest:true);
+            // Do not walk a long almost-empty mask for an isolated pair
+            // in a large army. Both sources retain the same roster order.
+            if(active.Empty) return;
+            if(collectors.Count<=CandidateWords(units.Count))
+            {
+                foreach(var actor in collectors) HarvestActor(actor);
+                return;
+            }
+            for(int i=active.Next();i>=0;i=active.Next()) HarvestActor(units[i]);
         }
     }
 }

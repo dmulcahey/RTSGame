@@ -669,14 +669,6 @@ namespace Crossing
             AimClass.Live | (unit.Damage>0 && unit.BuildTicks==0 ? AimClass.Armed : 0) |
             (RidgeBody.IsPoint(unit.Kind) ? AimClass.Point : 0);
 
-        private AimClass FiringClass(Unit actor)
-        {
-            var type=ClassifyAim(actor);
-            const AimClass weapon=AimClass.Point|AimClass.Armed;
-            return (type&weapon)==weapon && (actor.AttackId>0 || actor.Fire!=FirePolicy.Hold) &&
-                InPlay(actor.Seat) && HasRound(actor) ? type|AimClass.PreparedGun : type;
-        }
-
         private bool ShotPermitted(Unit u,Unit other,RidgeShotLine shot,MapSight eyes,bool potential=false)
         {
             if (!CurrentPassages.FireLine(shot.X,shot.Y,shot.TX,shot.TY)) return false;
@@ -782,7 +774,39 @@ namespace Crossing
         private sealed partial class CandidateGrid
         {
             internal FiringStamp FiringInputs { get; private set; }
-            private void StampFiringRows(Duel game) => FiringInputs=new FiringStamp(game);
+            // Bind volley membership to the post-travel grid, even when
+            // too few weapons qualify for parallel target selection.
+            private readonly PhaseList<int> volley=new(ColumnUse.Combat);
+            private readonly PhaseColumn<uint> wounded=new(ColumnUse.Impacts,bits:true);
+            internal ReadOnlySpan<int> Volley => volley.Rows;
+            internal ReadOnlySpan<uint> Wounded => wounded.Span.Slice(0,CandidateWords(positionCount));
+
+            private void StampFiringRows(Duel game)
+            {
+                FiringInputs=new FiringStamp(game);
+                int n=game.units.Count,words=CandidateWords(n);
+                volley.Begin(game,n);
+                int capacity=words>wounded.Length ? Math.Max(words,wounded.Length*2) : wounded.Length;
+                wounded.Reserve(game,capacity).Slice(0,words).Clear();
+            }
+
+            private AimClass FiringClass(Duel game,Unit actor,int slot)
+            {
+                var type=ClassifyAim(actor);
+                // Held, empty and cooling guns still advance their timers.
+                // A retired weapon may also have a firing cue to clear.
+                if((type&AimClass.Armed)!=0 || actor.FiringAt!=-1) volley.Add(slot);
+                // A restored cut can carry damage into combat even when
+                // the victim has no weapon and takes no fresh hit.
+                if(actor.Pending!=0) MarkWounded(slot);
+                const AimClass weapon=AimClass.Point|AimClass.Armed;
+                return (type&weapon)==weapon && (actor.AttackId>0 || actor.Fire!=FirePolicy.Hold) &&
+                    game.InPlay(actor.Seat) && HasRound(actor) ? type|AimClass.PreparedGun : type;
+            }
+
+            // Prior damage and new hits share one bit per victim. The
+            // ordered writer drains each marked rank once after the volley.
+            internal void MarkWounded(int slot) => wounded[slot>>5]|=1u<<(slot&31);
         }
 
         // An indexed volley reads a fixed set of rounded poses. Workers
@@ -874,8 +898,6 @@ namespace Crossing
             private readonly PhaseColumn<uint> scratch=new(ColumnUse.Combat,bits:true);
             private readonly PhaseList<Surface> surfaces=new(ColumnUse.Combat);
             private readonly PhaseList<Request> work=new(ColumnUse.Combat);
-            private readonly PhaseList<int> volley=new(ColumnUse.Combat);
-            internal ReadOnlySpan<int> Volley => volley.Rows;
             internal FocusLines? Directed { get; private set; }
             private int lanes,blocks;
             private CandidateGrid grid=null!;
@@ -928,7 +950,6 @@ namespace Crossing
                 var results=picks.Reserve(game,capacity).Slice(0,n);
                 work.Begin(game,index.PreparedGuns);
                 surfaces.Begin(game,index.FiringParts);
-                volley.Begin(game,n);
                 var xs=index.X;
                 var ys=index.Y;
                 var types=index.AimTypes;
@@ -936,13 +957,9 @@ namespace Crossing
                 tick=game.Tick;
                 revision=game.Revision; terrain=game.CurrentPassages;
                 config=game.Config; Directed=game.focusLines?.ForCombat(game);
-                var previous=game.units.Hot.FiringAt;
                 for(int i=0;i<n;i++)
                 {
                     var actor=game.units[i];
-                    // Include every weapon, even held, empty or cooling,
-                    // and every stale firing cue needing its ordered reset.
-                    if((types[i]&AimClass.Armed)!=0 || previous[actor.Row]!=-1) volley.Add(i);
                     int start=surfaces.Count;
                     if(types[i]!=AimClass.Dead && (types[i]&AimClass.Point)==0)
                     {
@@ -1062,7 +1079,7 @@ namespace Crossing
 
             // Validate the entire read-only interval once. After the writer
             // resumes, SameOrder and live disclosure guard individual picks.
-            internal bool Current(Duel game) => terrain!=null && game.Revision==revision &&
+            internal bool Current(Duel game) => terrain!=null && game.candidates==grid && game.Revision==revision &&
                 cut.Current(game) && ReferenceEquals(game.Config,config) && game.CurrentPassages==terrain &&
                 game.units.Count==count && grid.Ready(game,RidgePhase.Combat);
 
@@ -1083,7 +1100,6 @@ namespace Crossing
                 cut=default;
                 lanes=blocks=0;
                 work.Clear();
-                volley.Clear();
                 surfaces.Clear();
             }
         }
@@ -1111,27 +1127,35 @@ namespace Crossing
             finally { impacts?.Release(); engagements?.Release(); focusLines?.Release(); }
         }
 
+        partial void VisitingVolley(int slot,bool prepared);
+        partial void ReviewingDamage(int slot);
+
         private void ResolveVolley(Engagements? prepared)
         {
             int oldestWreck=0;
-            // Acquire both output columns before the first order, cooldown,
-            // round, salvage, pending damage or credit can be changed.
+            var index=candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
+            if(prepared!=null ? !prepared.Current(this) :
+                index!=null && !index.FiringInputs.Current(this))
+                throw new InvalidOperationException("Stale volley inputs.");
+            var active=index==null ? default : index.Volley;
+            int count=index==null ? units.Count : active.Length;
+            // Acquire both columns before mutating authoritative state. The
+            // compact ordinal has the same order as its full roster rank.
             ImpactBatch? shots=null;
-            if(units.Count!=0)
+            if(count!=0)
             {
                 shots=impacts??=new ImpactBatch(this);
-                shots.Begin(units.Count,BattleEvent.HistoryLimit(layout.WorldScale));
+                if(index==null) shots.Begin(units.Count,BattleEvent.HistoryLimit(layout.WorldScale));
+                else shots.Begin(units.Count,BattleEvent.HistoryLimit(layout.WorldScale),count);
             }
             // A sensor query can run inside the ordered target scan. Keep
             // its selection separate so a failed detection cannot lose a hit.
-            var grid = Config.Fog && candidates?.Sensors==true && candidates.Ready(this,RidgePhase.Combat)
-                ? candidates : null;
+            var grid=Config.Fog && index?.Sensors==true ? index : null;
             var eyes = new MapSight(grid,stackalloc uint[grid?.Words ?? 0]);
-            var active=prepared==null ? default : prepared.Volley;
-            int count=prepared==null ? units.Count : active.Length;
             for (int i=0;i<count;i++)
             {
-                int slot=prepared==null ? i : active[i];
+                int slot=index==null ? i : active[i];
+                VisitingVolley(slot,prepared!=null);
                 var u=units[slot];
                 u.FiringAt = -1;
                 if (u.Health <= 0 || u.BuildTicks != 0 || u.Damage == 0 || !InPlay(u.Seat)) continue;
@@ -1147,8 +1171,9 @@ namespace Crossing
                 SpendRound(u);
                 RidgeShotLine line;
                 int raw;
+                int targetSlot=index==null ? -1 : units.Hot.Rank(target.Row);
                 if(prepared!=null && prepared.Selection(slot,out var pick) && pick.Raw>0 &&
-                    pick.Target==units.Hot.Rank(target.Row) && prepared.SameOrder(slot,u))
+                    pick.Target==targetSlot && prepared.SameOrder(slot,u))
                 {
                     line=pick.Shot;
                     raw=pick.Raw;
@@ -1161,30 +1186,52 @@ namespace Crossing
                 int damage = PostDamage(target, Protection(u,target,raw,line));
                 bool lethal = target.Pending < target.Health && target.Pending + damage >= target.Health;
                 target.Pending += damage;
+                index?.MarkWounded(targetSlot);
                 if (lethal) GridSalvage(u,target,eyes,ref oldestWreck);
                 if (lethal && RidgeStats.Mobile(u.Kind)) RidgeCredit(u);
                 u.Cooldown = u.Period;
-                shots!.Put(slot,RidgeShot(u,target,damage,lethal,eyes,line));
+                shots!.Put(i,RidgeShot(u,target,damage,lethal,eyes,line));
             }
             shots?.Commit(this);
 
             // Every actor alive at the start of the volley can fire. One lethal
             // cue per victim, even when multiple shots land on that same tick.
-            for(int i=0;i<units.Count;i++)
+            if(index==null)
             {
-                int row=units.Hot.RosterRow(i);
-                if(units.Hot.Pending[row]==0) continue;
-                var u=units.Hot.At(row);
-                // A hit breaks planted equipment even when repairs have put
-                // the chassis above the health it had on deployment.
-                if (u.Pending > 0 && u.Detail.Deployed && u.Kind is Hull.Cradle or Hull.Bailiff)
-                    CivicRelease(u);
-                u.Health -= u.Pending;
-                if(u.Health>0 && u.Pending>0 && RidgeStats.Mobile(u.Kind)) CrewDamage(u);
-                u.Pending = 0;
+                for(int i=0;i<units.Count;i++)
+                {
+                    ReviewingDamage(i);
+                    int row=units.Hot.RosterRow(i);
+                    if(units.Hot.Pending[row]!=0) ApplyVolleyDamage(units.Hot.At(row));
+                }
+            }
+            else
+            {
+                var wounded=index.Wounded;
+                for(int word=0;word<wounded.Length;word++)
+                {
+                    uint bits=wounded[word];
+                    while(bits!=0)
+                    {
+                        int slot=(word<<5)+RidgeBits.TakeBit(ref bits);
+                        ReviewingDamage(slot);
+                        ApplyVolleyDamage(units[slot]);
+                    }
+                }
             }
 
             RidgeReviewFire(false,prepared==null ? focusLines : prepared.Directed);
+        }
+
+        private void ApplyVolleyDamage(Unit u)
+        {
+            // A hit breaks planted equipment even when repairs have put
+            // the chassis above the health it had on deployment.
+            if (u.Pending > 0 && u.Detail.Deployed && u.Kind is Hull.Cradle or Hull.Bailiff)
+                CivicRelease(u);
+            u.Health -= u.Pending;
+            if(u.Health>0 && u.Pending>0 && RidgeStats.Mobile(u.Kind)) CrewDamage(u);
+            u.Pending = 0;
         }
 
         // Clear focus after a death or lost scout. A paused tune can also

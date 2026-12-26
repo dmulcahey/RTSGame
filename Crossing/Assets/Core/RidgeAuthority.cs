@@ -293,6 +293,19 @@ namespace Crossing
         // overlapping changed footprints is admitted once per query.
         internal (long Touched,long Scanned,long Candidates,long Pruned) KnowledgeRegions =>
             dependencies.Knowledge?.Grid.Regions??default;
+
+        // Keep the writer's physical work separate from per-viewer repair
+        // and private exploration. A discarded survey still consumed rays.
+        internal struct DetectionWork
+        {
+            internal long Full,Remap,Dirty,Changes,Shared,Points,Private,Unchanged;
+        }
+        internal struct ExplorationWork
+        {
+            internal long Sources,Rows,Skipped,Words,ProofReads,ProofWrites,Rays,Writes,Discarded;
+        }
+        internal DetectionWork Detection => dependencies.Knowledge?.Cost??default;
+        internal ExplorationWork ExplorationCost(int seat) => sightings![seat]!.Survey.Cost;
 #endif
 
         private readonly struct EyeState
@@ -545,6 +558,9 @@ namespace Crossing
                             var actor=game.units[i];
                             if(!eye.Alive || !RidgeBody.IsPoint(actor.Kind) || game.Concealed(actor)) continue;
                             index.Work.Tests++;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            index.Cost.Points++;
+#endif
                             mask|=1u<<(i&31);
                             ref readonly var window=ref cut.Windows[i];
                             CoverCell(game,cut,window.C,window.R,viewers,inputs,index.Generation);
@@ -1222,6 +1238,9 @@ namespace Crossing
             internal (long Visits,long Tests,long Full,long Local) Work;
             internal long OriginRefreshes,BucketInsertions;
             internal bool SharedPoints;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            internal DetectionWork Cost;
+#endif
 #if CROSSING_CHECKS
             internal long SkippedGrants;
             internal bool IndependentPoints;
@@ -1442,6 +1461,11 @@ namespace Crossing
                 using var queryScope=Publication.MeasureQueries();
                 bool roster=membership!=game.units.MembershipVersion;
                 bool full=Full(game);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(full) Cost.Full++;
+                else if(roster) Cost.Remap++;
+                else Cost.Dirty++;
+#endif
                 Generation=checked(Generation+1);
                 StampedOwners=game.ActiveMask;
                 var hot=game.units.Hot;
@@ -1495,6 +1519,10 @@ namespace Crossing
                     active.Length>=CandidateGrid.MinRoster;
 #if CROSSING_CHECKS
                 SharedPoints&=!IndependentPoints;
+#endif
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                Cost.Changes+=active.Length;
+                if(SharedPoints) Cost.Shared++;
 #endif
                 if(SharedPoints) Grid.PlanPoints(game,this,inputs,active,rim);
                 Sightings.UpdateSeats(game,eyes,this,inputs,active,rim,full);
@@ -2051,6 +2079,13 @@ namespace Crossing
                 if(present && !point)
                 {
                     index.Work.Tests++;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    index.Cost.Private++;
+                    // StampedOwners excludes even a heading or concealment
+                    // change that did not advance the exposure stamp.
+                    if(!full && eye.Exposure!=index.Generation && (index.StampedOwners&(1<<eye.Seat))!=0)
+                        index.Cost.Unchanged++;
+#endif
                     if(retained && seen.Observer!=0 && (primed[page]&bit)!=0)
                         eyes.Grid?.ResumeHint(actor.Id,seen.Observer);
                     present=game.Disclosed(seat,actor,eyes,i);
@@ -2110,6 +2145,17 @@ namespace Crossing
             // Frozen exploration planes are retained by arbitrary readers,
             // including readers outliving the match's native storage lease.
             private uint[] cells=Array.Empty<uint>();
+            // One bit per column in four adjacent sample rows. A hit can
+            // retire four horizontal scans. The extra map plane is at most
+            // one quarter of the survey, rounded up by one strip and word.
+            private const int StripHeight=4;
+            private uint[] filled=Array.Empty<uint>();
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            internal ExplorationWork Cost;
+#endif
+#if CROSSING_CHECKS
+            internal bool ScanAll;
+#endif
             internal RidgeExploration? Frozen { get; private set; }
 
             // Remember only structures in previously authorized cuts. A
@@ -2133,6 +2179,7 @@ namespace Crossing
                 if(!land.Matches(layout,seat)) throw new InvalidOperationException("Exploration belongs to another survey.");
                 Frozen=land;
                 cells=land.CloneWords();
+                filled=Array.Empty<uint>();
                 last=tick;
                 marks=land.Buildings.ToArray();
                 foreach(var mark in marks) known.Add(mark.Id,mark);
@@ -2148,6 +2195,7 @@ namespace Crossing
                     previousShop=previousRelay=null;
                     Frozen=null;
                     cells=Array.Empty<uint>();
+                    filled=Array.Empty<uint>();
                     last=-1;
                     return;
                 }
@@ -2169,9 +2217,11 @@ namespace Crossing
                 {
                     ForgetSites();
                     cells=new uint[CandidateWords(checked(width*height))];
+                    filled=Array.Empty<uint>();
                     Frozen=null;
                     reray=true;
                 }
+                if(filled.Length==0) filled=new uint[CandidateWords(checked((height+StripHeight-1)/StripHeight*width))];
                 if(reray || full) { previousShop=previousRelay=null; changed=true; }
             }
 
@@ -2194,7 +2244,20 @@ namespace Crossing
                 finally { rays.Clear(); }
             }
 
-            internal void Discard() => draft=null;
+            internal void Discard()
+            {
+                // Successful commit installed the draft, including its
+                // coverage. A failed worker may have proved a strip only
+                // in its discarded copy. Never reuse that proof on retry.
+                if(draft!=null && draft!=cells)
+                {
+                    Array.Clear(filled,0,filled.Length);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Cost.Discarded++;
+#endif
+                }
+                draft=null;
+            }
 
             internal void Commit(int seat)
             {
@@ -2311,6 +2374,9 @@ namespace Crossing
                     Frozen=null;
                 }
                 plane[word]|=bit;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                Cost.Writes++;
+#endif
             }
 
             private void FixedSource(RidgeConfig rules,RidgeVision.Source origin,ref RidgeVision.Source? previous)
@@ -2320,6 +2386,49 @@ namespace Crossing
                 Source(rules,origin);
             }
 
+            private static uint WordMask(int word,int start,int end)
+            {
+                uint mask=uint.MaxValue;
+                if(word==start>>5) mask<<=start&31;
+                if(word==end>>5) mask&=uint.MaxValue>>(31-(end&31));
+                return mask;
+            }
+
+            private bool Saturated(int start,int end)
+            {
+#if CROSSING_CHECKS
+                if(ScanAll) return false;
+#endif
+                for(int k=start>>5;k<=end>>5;k++)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Cost.ProofReads++;
+#endif
+                    if((~filled[k]&WordMask(k,start,end))!=0) return false;
+                }
+                return true;
+            }
+
+            private void MarkSaturated(int start,int end)
+            {
+#if CROSSING_CHECKS
+                if(ScanAll) return;
+#endif
+                for(int k=start>>5;k<=end>>5;k++)
+                {
+                    uint prior=filled[k];
+                    uint next=prior|WordMask(k,start,end);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Cost.ProofReads++;
+#endif
+                    if(next==prior) continue;
+                    filled[k]=next;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Cost.ProofWrites++;
+#endif
+                }
+            }
+
             private void Source(RidgeConfig rules,RidgeVision.Source origin)
             {
                 var range=origin.Range(rules);
@@ -2327,28 +2436,56 @@ namespace Crossing
                 int ox=origin.X,oy=origin.Y,bound=range.Limit;
                 int x0=Math.Max(0,(ox-left-bound)/cell),x1=Math.Min(width-1,(ox-left+bound)/cell);
                 int z0=Math.Max(0,(bottom-oy-bound)/cell),z1=Math.Min(height-1,(bottom-oy+bound)/cell);
-                if(x1<x0) return;
+                if(x1<x0 || z1<z0) return;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                Cost.Sources++;
+                Cost.Rows+=z1-z0+1;
+#endif
                 bool started=false;
-                for(int j=z0;j<=z1;j++)
+                for(int j=z0;j<=z1;)
                 {
-                    int y=bottom-j*cell-cell/2;
-                    long dy=y-oy;
-                    int start=j*width+x0,end=j*width+x1;
-                    for(int k=start>>5;k<=end>>5;k++)
+                    int strip=j/StripHeight;
+                    int limit=Math.Min((strip+1)*StripHeight,height);
+                    int stop=Math.Min(limit,z1+1);
+                    int row=strip*width;
+                    bool complete=j==strip*StripHeight && stop==limit;
+                    if(Saturated(row+x0,row+x1))
                     {
-                        uint pending=~(draft??cells)[k];
-                        if(k==start>>5) pending&=uint.MaxValue<<(start&31);
-                        if(k==end>>5) pending&=uint.MaxValue>>(31-(end&31));
-                        while(pending!=0)
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        Cost.Skipped+=stop-j;
+#endif
+                        j=stop;
+                        continue;
+                    }
+                    for(;j<stop;j++)
+                    {
+                        int y=bottom-j*cell-cell/2;
+                        long dy=y-oy;
+                        int start=j*width+x0,end=j*width+x1;
+                        for(int k=start>>5;k<=end>>5;k++)
                         {
-                            int spot=(k<<5)+RidgeBits.TakeBit(ref pending);
-                            int x=left+(spot-j*width)*cell+cell/2;
-                            long dx=x-ox;
-                            if(!range.Contains(map!,ox,oy,x,y,dx*dx+dy*dy)) continue;
-                            if(!started) { rays.Begin(map!,ox,oy,bound); started=true; }
-                            if(rays.FireLine(x,y)) Record(spot);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            Cost.Words++;
+#endif
+                            uint pending=~(draft??cells)[k]&WordMask(k,start,end);
+                            if(pending!=0) complete=false;
+                            while(pending!=0)
+                            {
+                                int spot=(k<<5)+RidgeBits.TakeBit(ref pending);
+                                int x=left+(spot-j*width)*cell+cell/2;
+                                long dx=x-ox;
+                                if(!range.Contains(map!,ox,oy,x,y,dx*dx+dy*dy)) continue;
+                                if(!started) { rays.Begin(map!,ox,oy,bound); started=true; }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                                Cost.Rays++;
+#endif
+                                if(rays.FireLine(x,y)) Record(spot);
+                            }
                         }
                     }
+                    // Outside-radius or obstructed samples are still
+                    // holes, even when no ray authorized a new write.
+                    if(complete) MarkSaturated(row+x0,row+x1);
                 }
             }
         }

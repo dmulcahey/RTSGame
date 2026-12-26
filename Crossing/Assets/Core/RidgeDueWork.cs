@@ -40,7 +40,7 @@ namespace Crossing
                 committed=false;
                 scheduled=0;
                 words=CandidateWords(game.units.Count);
-                int length=checked(words*(FarGroups+game.SeatCount));
+                int length=checked(words*(FarGroups+2*game.SeatCount));
                 bits.Reserve(game,length).Clear();
                 count=0;
                 tick=game.Tick;
@@ -58,8 +58,9 @@ namespace Crossing
 
             private ulong Classify(Duel game,Unit u,int row,Span<uint> output)
             {
-                // One group per seat plus Work and Standing. The ulong has
-                // room for every seat admitted by the int active mask.
+                // Work and Standing, then one Far and one harvest group per
+                // seat. The summary is only an empty-group shortcut. A bit
+                // alias could only add a scan of a separate, empty mask.
                 ulong ready=0;
                 int page=row>>5;
                 uint bit=1u<<(row&31);
@@ -89,6 +90,17 @@ namespace Crossing
                 {
                     output[StandingGroup*words+page]|=bit;
                     ready|=1UL<<StandingGroup;
+                }
+
+                // Only commands can initiate industrial work. Include both
+                // ends of a transfer even when one is empty or still moving.
+                // The handoff can change a later partner's action this tick.
+                if(RidgeDesigns.Industrial(u.Kind) &&
+                    (u.Detail.Mode==FieldOp.Transfer || u.Returning || u.State==Work.Gather))
+                {
+                    int group=FarGroups+game.SeatCount+u.Seat;
+                    output[group*words+page]|=bit;
+                    ready|=1UL<<group;
                 }
 
                 // FarStep owns precise cooling, availability and operation
@@ -152,7 +164,7 @@ namespace Crossing
 #endif
             }
 
-            internal Rows Select(Duel game,RidgePhase phase,int seat=0)
+            internal Rows Select(Duel game,RidgePhase phase,int seat=0,bool harvest=false)
             {
                 // Usually the casualty pass already supplied the mask. A
                 // mutation between that pass and the first actual consumer
@@ -163,7 +175,7 @@ namespace Crossing
                 {
                     RidgePhase.Work => WorkGroup,
                     RidgePhase.Standing => StandingGroup,
-                    RidgePhase.Economy when game.Player(seat) => FarGroups+seat,
+                    RidgePhase.Economy when game.Player(seat) => FarGroups+seat+(harvest ? game.SeatCount : 0),
                     _ => throw new ArgumentOutOfRangeException(nameof(phase))
                 };
                 return new Rows(bits.Span,group*words,(scheduled&(1UL<<group))==0 ? 0 : words);
@@ -184,6 +196,7 @@ namespace Crossing
                     pending=0;
                 }
 
+                internal bool Empty => words==0;
                 internal int Next()
                 {
                     while(pending==0)

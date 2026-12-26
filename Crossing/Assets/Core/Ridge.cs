@@ -148,6 +148,10 @@ namespace Crossing
             // Prepared includes negative answers. NoPath is the subset
             // with zero turns, distinct from an unprepared overflow.
             public long Scheduled,Retries,Overflows,NoPath,Aliases,Refills,Stored;
+            public long PortalTests,PortalArcs,CrossTile,PortalOverflow,LandmarkEdges,LandmarkHits;
+            public long PortalProbes,PortalEvictions,UnsharedGroups;
+            public long SharedGoals,SharedBuilds,SharedReuses,SharedRepairs,SharedSamples;
+            public long Invalidated,SharedSeeds,SharedEdges,SharedRelaxed;
             public int Peak;
         }
         public MarchWork PreparedMarchWork => Navigation.Marches.Work;
@@ -162,7 +166,7 @@ namespace Crossing
             private enum Plan : byte { Pending, Serial, Joined }
             private struct Request
             {
-                internal int Slot,X,Y,Next,GroupSize,Offset,Count;
+                internal int Slot,X,Y,Next,GroupSize,Offset,Count,Terminal;
                 internal Plan Preparation;
                 internal sbyte Endpoint;
                 internal ulong Generation;
@@ -181,6 +185,8 @@ namespace Crossing
             private Lane[] lanes=Array.Empty<Lane>();
             private readonly PhaseColumn<int> heads=new(ColumnUse.Routing);
             private RidgeMap.ClearanceLayer? surface;
+            private readonly RouteColumn<Battlefield.Turn> goals=new();
+            private Battlefield.PortalGraph? shared;
             private readonly Action<int,int> solve;
             private readonly Action discard;
             private int width,committed,cursor;
@@ -193,6 +199,21 @@ namespace Crossing
             {
                 internal readonly Stack<(int X,int Y)> Working=new();
                 internal Battlefield.CornerRows? Graph;
+                internal Battlefield.PortalGraph? Shared;
+                internal int Owner,Terminal;
+                internal long Demand;
+                internal void Tightened()
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.LandmarkHits++;
+#endif
+                }
+                internal void Sampled()
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.Guided++; Work.SharedSamples++;
+#endif
+                }
                 internal readonly Battlefield.SharedDestination Goal=new(retain:false);
                 internal readonly Battlefield.SectorField Field=new();
                 internal readonly RouteColumn<Battlefield.Corner> Search=new();
@@ -256,6 +277,8 @@ namespace Crossing
                 internal void Reset()
                 {
                     Working.Clear();
+                    Shared=null;
+                    Demand=0;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Work=default;
 #endif
@@ -315,6 +338,9 @@ namespace Crossing
                 Work.Guided+=work.Guided;
                 Work.Scans+=work.Scans;
                 Work.ReverseRows+=work.ReverseRows;
+                Work.SharedSamples+=work.SharedSamples;
+                Work.LandmarkHits+=work.LandmarkHits;
+                Work.UnsharedGroups+=work.UnsharedGroups;
                 Work.NoPath+=work.NoPath;
                 Work.Turns+=work.Turns;
                 Work.Aliases+=work.Aliases;
@@ -339,10 +365,105 @@ namespace Crossing
                 return capacity;
             }
 
+            // One field at a time on the writer. Spatially adjacent
+            // endpoints share only a lower bound. Install, goal legality and
+            // the ordered approach remain individual to each original group.
+            private bool Share(Duel game,Battlefield.CornerRows graph,RidgeMap.ClearanceLayer geometry,
+                ReadOnlySpan<int> blocks)
+            {
+                if(!graph.Earned || graph.Tiles is not {Ready:true} directory ||
+                    graph.Network?.Overflow==true || blocks.Length>graph.Prepared) return false;
+                var map=layer!;
+                int wall=geometry.HalfX;
+                var portals=map.LandPortals(geometry.Boxes,wall,wall,geometry);
+                // Materialize the tile with the most compatible endpoints.
+                // An unrelated first request cannot veto a later set. Bins
+                // count at most one request per prepared turn.
+                var raster=new Battlefield.TurnTiles.Raster(map);
+                var bins=game.Navigation.TileScratch.Bins.Reserve(game,raster.Cells);
+                bins.Clear();
+                int best=0,tile=-1;
+                var rows=requests.Span;
+                foreach(int head in blocks)
+                {
+                    ref var row=ref rows[head];
+                    // Match Route's installed land certificate. This only
+                    // excludes a vote. Every order still enters Group.
+                    if(portals!=null)
+                    {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        Work.PortalProbes++;
+#endif
+                        if(portals.Disconnected(map,row.SX,row.SY,row.X,row.Y)) continue;
+                    }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.PortalProbes++;
+#endif
+                    if(!Battlefield.Clear(geometry.Boxes,row.X,row.Y,row.X,row.Y,survey:map,
+                        halfX:wall,halfY:wall,index:geometry.Index)) continue;
+                    // A direct leader cannot establish need for a shared
+                    // detour. Other members keep the ordinary route path.
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.PortalProbes++;
+#endif
+                    if(Battlefield.Clear(geometry.Boxes,row.SX,row.SY,row.X,row.Y,survey:map,
+                        halfX:wall,halfY:wall,index:geometry.Index)) continue;
+                    int cell=raster.Cell(row.X,row.Y);
+                    row.Terminal=cell+1;
+                    if(++bins[cell]>best) { best=bins[cell]; tile=cell; }
+                }
+                if(best<2) return false;
+                var selected=goals.Reserve(game,best);
+                int count=0;
+                foreach(int head in blocks)
+                {
+                    ref var row=ref rows[head];
+                    if(row.Terminal!=tile+1) { row.Terminal=0; continue; }
+                    selected[count++]=new Battlefield.Turn(row.X,row.Y,-1);
+                    row.Terminal=count;
+                }
+                var network=graph.Network??=new Battlefield.PortalGraph();
+                double Cost(Battlefield.Turn a,Battlefield.Turn b)
+                {
+                    bool clear=a.Row>=0 && b.Row>=0 ?
+                        graph.Allows(game,map,geometry.Index,a.Row,b.Row,a.X,a.Y,b.X,b.Y) :
+                        Battlefield.Clear(geometry.Boxes,a.X,a.Y,b.X,b.Y,survey:map,
+                            halfX:wall,halfY:wall,index:geometry.Index);
+                    return clear ? Battlefield.Length((double)a.X-b.X,(double)a.Y-b.Y) : double.PositiveInfinity;
+                }
+                var work=new Battlefield.PortalGraph.Work();
+                if(!network.Ready && !network.Compile(game,directory,Cost,ref work))
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.PortalTests+=work.Tests;
+                    Work.PortalOverflow++;
+#endif
+                    return false;
+                }
+                network.Prepare(game,seat,directory,selected.Slice(0,count),Cost,ref work);
+                shared=network;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                Work.PortalTests+=work.Tests;
+                Work.PortalArcs+=work.Arcs;
+                Work.CrossTile+=work.Crossings;
+                Work.LandmarkEdges+=work.LandmarkEdges;
+                Work.SharedGoals+=work.Goals;
+                Work.Guides+=1-work.Reused;
+                Work.SharedBuilds+=1-work.Reused;
+                Work.SharedReuses+=work.Reused;
+                Work.SharedRepairs+=work.Repairs;
+                Work.Invalidated+=work.Invalidated;
+                Work.SharedSeeds+=work.SeedTests;
+                Work.SharedEdges+=work.Visits+work.Boundary+work.Dependencies;
+                Work.SharedRelaxed+=work.Relaxed;
+#endif
+                return true;
+            }
+
             // Authorize a layer and bind all native columns once on the
             // writer. Never split a common goal across lanes. Sparse or
             // uncacheable groups keep the original packed serial path.
-            private void Schedule(Duel game,int first,int count,ref int used)
+            private void Schedule(Duel game,int first,int count,bool parallel,ref int used)
             {
                 int wall=layer!.Scale.Wall(requests[first].Kind);
                 var blocks=heads.Reserve(game,groups.Count);
@@ -357,11 +478,35 @@ namespace Crossing
                 }
                 // Use the existing regional cutoff on the aggregate, not
                 // each goal. An opening typically has many small goals.
-                int wanted=RidgePreparation.Lanes(n);
-                if(wanted<2 || total<RidgeFormation.RegionalMinimum) return;
-                using var lease=new Battlefield.RouteStorage.Lease(game.Navigation);
+                if(n<2 || total<RidgeFormation.RegionalMinimum) return;
+                int wanted=parallel ? RidgePreparation.Lanes(n) : 1;
                 ref readonly var r=ref requests[first];
                 var geometry=layer.ConvoyWalls(r.Kind);
+                if(wanted<2)
+                {
+                    // A warmed layer can also serve the serial resolver.
+                    // Leave unique and unearned layers on their normal path.
+                    bool eligible=false;
+                    foreach(var candidate in game.Navigation.Tables)
+                        if(candidate?.Eligible(layer,wall)==true) { eligible=true; break; }
+                    if(!eligible) return;
+                    using(var held=new Battlefield.RouteStorage.Lease(game.Navigation))
+                    {
+                        var prior=Battlefield.MarchGraph(game,layer,geometry,r.X,r.Y,serial);
+                        if(prior==null || !Share(game,prior,geometry,blocks.Slice(0,n))) return;
+                    }
+                    try
+                    {
+                        foreach(int head in blocks.Slice(0,n))
+                        {
+                            Group(serial,head,geometry,game,ref used);
+                            requests[head].Preparation=Plan.Joined;
+                        }
+                    }
+                    finally { shared!.Close(); shared=null; serial.Shared=null; }
+                    return;
+                }
+                using var lease=new Battlefield.RouteStorage.Lease(game.Navigation);
                 var graph=Battlefield.MarchGraph(game,layer,geometry,r.X,r.Y,serial);
                 if(graph==null) return;
                 committed=cursor=used;
@@ -373,6 +518,7 @@ namespace Crossing
                 width=wanted;
                 try
                 {
+                    Share(game,graph,geometry,blocks.Slice(0,n));
                     for(int i=0;i<width;i++)
                     {
                         var lane=lanes[i]??=new Lane();
@@ -399,6 +545,7 @@ namespace Crossing
                     for(int i=0;i<width;i++)
                     {
                         graph.SectorSeen|=lanes[i].Field.Integrated;
+                        graph.Charge(lanes[i].Demand);
                         Collect(lanes[i]);
                     }
                     foreach(int head in blocks.Slice(0,n)) requests[head].Preparation=Plan.Joined;
@@ -410,6 +557,8 @@ namespace Crossing
                 {
                     for(int i=0;i<width;i++)
                         if(lanes[i] is { } lane) { lane.Graph=null; lane.Reset(); }
+                    shared?.Close();
+                    shared=null;
                     surface=null;
                     width=0;
                 }
@@ -449,6 +598,9 @@ namespace Crossing
                 int wall=geometry.HalfX;
                 if(writer!=null) lane.ReserveApproaches(writer);
                 lane.BeginGroup();
+                lane.Owner=seat;
+                lane.Terminal=rows[head].Terminal-1;
+                lane.Shared=lane.Terminal>=0 ? shared : null;
                 lane.Remaining=rows[head].GroupSize;
                 lane.Forward=lane.Samples=0;
                 if(writer==null)
@@ -458,6 +610,7 @@ namespace Crossing
                 }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 lane.Work.Groups++;
+                if(lane.Shared==null) lane.Work.UnsharedGroups++;
 #endif
                 // A common goal, authorized layer and resolved clearance
                 // are fixed here. Alias immutable completed ranges for
@@ -593,14 +746,15 @@ namespace Crossing
                     serial.Reset();
                     // Group by resolved clearance within this seat. Finish
                     // parallel cuts before appending any serial remainder.
-                    if(count>=RidgeFormation.RegionalMinimum && RidgePreparation.Lanes(groups.Count)>1 &&
-                       !game.CandidateKernel.Serial && count<=int.MaxValue/TurnStride)
+                    if(count>=RidgeFormation.RegionalMinimum && groups.Count>1)
                     {
+                        bool parallel=RidgePreparation.Lanes(groups.Count)>1 &&
+                            !game.CandidateKernel.Serial && count<=int.MaxValue/TurnStride;
                         foreach(var group in groups)
                         {
                             ref readonly var head=ref rows[group.Value];
                             if(head.GroupSize>=2 && head.Preparation==Plan.Pending)
-                                Schedule(game,group.Value,count,ref used);
+                                Schedule(game,group.Value,count,parallel,ref used);
                         }
                     }
                     foreach(var group in groups)

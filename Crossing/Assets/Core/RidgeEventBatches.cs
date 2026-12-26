@@ -219,11 +219,11 @@ namespace Crossing
             }
         }
 
-        // One local slot per potential shooter. A logical partition owns
+        // One slot per shooter in canonical order. A logical partition owns
         // one occupancy word and its corresponding range exclusively. The
         // ordered writer can also fill these ranges synchronously. Damage
         // and deaths remain authoritative simulation writes, outside this log.
-        private sealed class ImpactBatch
+        private sealed partial class ImpactBatch
         {
             private readonly PhaseColumn<uint> ready=new(ColumnUse.Impacts,bits:true);
             private readonly PhaseColumn<Impact> records=new(ColumnUse.Impacts);
@@ -231,16 +231,17 @@ namespace Crossing
             private readonly Duel owner;
             private int tick;
             internal ImpactBatch(Duel game) { owner=game; }
-            internal void Begin(int actors,int reserve)
+            internal void Begin(int actors,int reserve,int? shooters=null)
             {
-                if(count!=0 || actors<=0 || actors>reserve)
+                int slots=shooters??actors;
+                if(count!=0 || slots<=0 || slots>actors || actors>reserve)
                     throw new InvalidOperationException("Invalid volley range.");
-                int length=records.Length<actors ? Math.Min(reserve,Math.Max(actors,records.Length*2)) : records.Length;
+                int length=records.Length<slots ? Math.Min(reserve,Math.Max(slots,records.Length*2)) : records.Length;
                 records.Reserve(owner,length);
                 // Publish the live range only after both backing stores
                 // succeeded. No allocator is trusted to return zeroed bits.
-                ready.Reserve(owner,CandidateWords(length)).Slice(0,CandidateWords(actors)).Clear();
-                count=actors;
+                ready.Reserve(owner,CandidateWords(length)).Slice(0,CandidateWords(slots)).Clear();
+                count=slots;
                 tick=owner.Tick;
             }
             internal void Put(int slot,in Impact hit)

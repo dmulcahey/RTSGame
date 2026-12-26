@@ -148,7 +148,6 @@ namespace Crossing
             private NativeArray<RidgeWalkerCompute.Input> inputs;
             private NativeArray<RidgeMetalPose> packed;
             internal NativeBitArray Selected;
-            private RidgeMetalMaterials? materials;
             private readonly MaterialPropertyBlock props = new();
             private int retained;
             private ulong lastSubmitted;
@@ -306,7 +305,7 @@ namespace Crossing
 #endif
                 if (!uploaded) return Refused(company);
 
-                var paints = materials ??= new RidgeMetalMaterials();
+                var paints = owner.BorrowMaterials();
                 int first = 0;
                 void Lens(View view,bool reflection)
                 {
@@ -413,10 +412,7 @@ namespace Crossing
                 selected=0;
                 AllSelected=false;
                 props.Clear();
-                var held = materials;
-                materials = null;
-                if (held == null) owner.Clear();
-                else owner.Clear(held.Dispose);
+                owner.Clear();
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 cameras = default;
 #endif

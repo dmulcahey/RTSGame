@@ -301,7 +301,7 @@ namespace Crossing
         internal void Close()
         {
             if(published) return;
-            Jobs.Close(projected);
+            storedJobs.Close(projected);
             facts?.Orders.Close(projected);
             body.Frozen=true;
             published=true;
@@ -386,8 +386,98 @@ namespace Crossing
         public byte Bay { get => storedBay; set { RequireWriter(); storedBay=value; } }
         private byte storedFabricated;
         public byte Fabricated { get => storedFabricated; set { RequireWriter(); storedFabricated=value; } }
-        private ReportRows<Job> storedJobs=Array.Empty<Job>();
-        public ReportRows<Job> Jobs { get => storedJobs; set { RequireWriter(); storedJobs=value; } }
+        // Publication owns a copy of each mutable queue. Pin its only item
+        // by value, or an exact array for a longer queue. Every retained
+        // copy opens the same sealed report. Neither shape can retain a Unit,
+        // training ticket or queue. Direct writers keep their normal copy fence.
+        internal struct InspectionRows<T> where T:unmanaged
+        {
+            // A single pinned input never needs its own array, including
+            // after a reader opens the report. Multi-row arrays transfer
+            // directly into ReportRows. No writer can change either source.
+            private sealed class Single : ReportRows<T>
+            {
+                private readonly T item;
+                internal Single(T item) : base(1) => this.item=item;
+                internal override T At(int index) => index==0 ? item : throw new IndexOutOfRangeException();
+            }
+            // A new clock, pose or private edit may replace the containing
+            // contact while keeping this queue. The lock and publication
+            // slot must therefore travel together, including across forks.
+            private sealed class Pin
+            {
+                internal volatile object Value;
+                internal Pin(object input) => Value=input;
+                internal ReportRows<T> Open()
+                {
+                    if(Value is ReportRows<T> ready) return ready;
+                    lock(this)
+                    {
+                        if(Value is ReportRows<T> opened) return opened;
+                        ReportRows<T> rows=Value is T[] values ? (ReportRows<T>)values : new Single((T)Value);
+                        rows.Close(true);
+#if CROSSING_CHECKS
+                        Materialized+=rows.Length;
+#endif
+                        Value=rows;
+                        return rows;
+                    }
+                }
+            }
+
+            // Cold contacts share the Pin. Once read, each can point straight
+            // to its sealed rows. Empty queues need no pin or private array.
+            private volatile object? storage;
+            private object? Current => storage is Pin pin ? pin.Value : storage;
+            internal InspectionRows(T item)
+            {
+                storage=new Pin(item);
+#if CROSSING_CHECKS
+                Pinned++;
+#endif
+            }
+            internal InspectionRows(T[] owned)
+            {
+                storage=new Pin(owned);
+#if CROSSING_CHECKS
+                Pinned+=owned.Length;
+#endif
+            }
+            internal InspectionRows(ReportRows<T> rows) => storage=rows;
+            internal int Length => Current switch
+            {
+                null=>0, T[] values=>values.Length, ReportRows<T> rows=>rows.Length, _=>1
+            };
+            internal T this[int index] => Current switch
+            {
+                T[] values=>values[index], ReportRows<T> rows=>rows[index],
+                T item when index==0=>item, _=>throw new ArgumentOutOfRangeException(nameof(index))
+            };
+            internal bool Shares(InspectionRows<T> other) => ReferenceEquals(Current,other.Current);
+            internal void Close(bool owned) => (Current as ReportRows<T>)?.Close(owned);
+            internal ReportRows<T> Read()
+            {
+                var input=storage;
+                if(input==null) return Array.Empty<T>();
+                if(input is ReportRows<T> ready) return ready;
+                var rows=((Pin)input).Open();
+                storage=rows;
+                return rows;
+            }
+#if CROSSING_CHECKS
+            [ThreadStatic] internal static int Pinned,Materialized;
+            internal bool Pending => storage is Pin pin && !(pin.Value is ReportRows<T>);
+#endif
+        }
+
+        private InspectionRows<Job> storedJobs;
+        internal InspectionRows<Job> JobInputs => storedJobs;
+        internal InspectionRows<Directive> OrderInputs => facts?.Orders ?? default;
+        public ReportRows<Job> Jobs
+        {
+            get => storedJobs.Read();
+            set { RequireWriter(); storedJobs=new InspectionRows<Job>(value); }
+        }
 
         // Enemy and allied sight never carry the private payload. Only the
         // owner and a privileged local observer may share it. Fork before a
@@ -403,7 +493,7 @@ namespace Crossing
             internal int Maintain, EscortId, Speed, Reach, Damage, Period, BoardingId;
             internal int WreckId, Scrap, Rounds, AmmoPack, ResupplyId, JammerId;
             internal bool Placement, HasRally, RouteHeld, Capturing, Concealed, Jamming, HoldPost;
-            internal bool BlockedExit, Evacuating, InitialCrew;
+            internal bool BlockedExit, Evacuating, InitialCrew, QuotedJob;
             internal Hull PlannedKind, Next, Product;
             internal Work State;
             internal Duty Duty;
@@ -416,6 +506,15 @@ namespace Crossing
             {
                 NodeId=-1,AttackId=-1,RepairId=-1,RallyNode=-1,Span=-1,AimSite=-1
             };
+
+            internal void Quote(in Job job)
+            {
+                QuotedJob=false;
+                Next=job.Kind;
+                QueueTotal=job.Duration;
+                PaidAlloy=job.Alloy;
+                PaidRare=job.Rare;
+            }
 
             internal bool Same(in OwnerValues other) =>
                 Flags==other.Flags && GridMode==other.GridMode && GridHeld==other.GridHeld && NodeId==other.NodeId &&
@@ -433,7 +532,7 @@ namespace Crossing
                 Jamming==other.Jamming && HoldPost==other.HoldPost && BlockedExit==other.BlockedExit &&
                 Evacuating==other.Evacuating && PlannedKind==other.PlannedKind && Next==other.Next &&
                 Product==other.Product && State==other.State && Duty==other.Duty &&
-                InitialCrew==other.InitialCrew && Crew.Lineage==other.Crew.Lineage &&
+                InitialCrew==other.InitialCrew && QuotedJob==other.QuotedJob && Crew.Lineage==other.Crew.Lineage &&
                 Crew.Members==other.Crew.Members && Crew.Originals==other.Crew.Originals &&
                 Crew.Replacements==other.Crew.Replacements && Crew.Credits==other.Crew.Credits &&
                 Crew.Honours==other.Crew.Honours && Crew.Rank==other.Crew.Rank && Lab.Id==other.Lab.Id &&
@@ -445,9 +544,9 @@ namespace Crossing
         {
             internal OwnerValues Values=OwnerValues.Empty;
             internal RidgeConfig? ActorStats;
-            internal ReportRows<Directive> Orders=Array.Empty<Directive>();
+            internal InspectionRows<Directive> Orders;
 
-            internal bool Same(in OwnerValues values,RidgeConfig? stats,ReportRows<Directive> orders) =>
+            internal bool Same(in OwnerValues values,RidgeConfig? stats,InspectionRows<Directive> orders) =>
                 ActorStats==stats && Values.Same(values) && Equal(Orders,orders);
             internal OwnerFacts Fork() => (OwnerFacts)MemberwiseClone();
         }
@@ -467,37 +566,34 @@ namespace Crossing
             copy.facts=facts?.Fork();
             // Detach the snapshot before an editor can change ID, hull or rank.
             if(UsesInitialCrew) copy.Crew=Crew;
+            if(copy.facts?.Values.QuotedJob==true) copy.facts.Values.Quote(storedJobs[0]);
             return copy;
         }
 
         // Only logical queue changes invalidate a private view. Padding
         // can vary across producers, storage backends and repeated reads.
-        private static bool Equal(ReportRows<Directive> a,ReportRows<Directive> b)
+        private static bool Equal(InspectionRows<Directive> left,InspectionRows<Directive> right)
         {
-            if(ReferenceEquals(a,b)) return true;
-            var left=a.Values;
-            var right=b.Values;
+            if(left.Shares(right)) return true;
             if(left.Length!=right.Length) return false;
             for(int i=0;i<left.Length;i++)
             {
-                ref readonly var x=ref left[i];
-                ref readonly var y=ref right[i];
+                var x=left[i];
+                var y=right[i];
                 if(x.Action!=y.Action || x.Unit!=y.Unit || x.X!=y.X || x.Y!=y.Y ||
                    x.Heading!=y.Heading || x.Flags!=y.Flags || x.X2!=y.X2 || x.Y2!=y.Y2) return false;
             }
             return true;
         }
 
-        private static bool Equal(ReportRows<Job> a,ReportRows<Job> b)
+        private static bool Equal(InspectionRows<Job> left,InspectionRows<Job> right)
         {
-            if(ReferenceEquals(a,b)) return true;
-            var left=a.Values;
-            var right=b.Values;
+            if(left.Shares(right)) return true;
             if(left.Length!=right.Length) return false;
             for(int i=0;i<left.Length;i++)
             {
-                ref readonly var x=ref left[i];
-                ref readonly var y=ref right[i];
+                var x=left[i];
+                var y=right[i];
                 if(x.Id!=y.Id || x.Duration!=y.Duration || x.Alloy!=y.Alloy || x.Rare!=y.Rare ||
                    x.DeployTicks!=y.DeployTicks || x.DonorId!=y.DonorId || x.Kind!=y.Kind ||
                    x.Returning!=y.Returning) return false;
@@ -589,12 +685,12 @@ namespace Crossing
         }
         internal bool SharesPrivate(Contact other) => ReferenceEquals(facts,other.facts);
         internal Contact ForOwner(in Exposure value,in OwnerValues input,RidgeConfig? stats,
-            ReportRows<Directive> orders,ReportRows<Job> jobs,Contact? prior,Contact? template)
+            InspectionRows<Directive> orders,InspectionRows<Job> jobs,Contact? prior,Contact? template)
         {
             var previous=prior?.facts;
             bool same=previous!=null && previous.Same(input,stats,orders);
             if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
-                prior.Matches(value) && Equal(jobs,prior.Jobs)) return prior;
+                prior.Matches(value) && Equal(jobs,prior.storedJobs)) return prior;
             var row=Expose(value,transfer:true);
             // A template can supply only identical sealed private values.
             // A new attachment always owns its own body, exposure and row.
@@ -603,7 +699,7 @@ namespace Crossing
                 template.Seat==Seat && template.Kind==Kind && template.facts?.Same(input,stats,orders)==true)
                 shared=template.facts;
             row.facts=shared ?? new OwnerFacts { Values=input, ActorStats=stats, Orders=orders };
-            row.Jobs=jobs;
+            row.storedJobs=jobs;
             return row;
         }
 
@@ -616,7 +712,7 @@ namespace Crossing
                 previous.facts!=null && previous.facts.Same(facts.Values,facts.ActorStats,facts.Orders));
             if(same && Scale==previous!.Scale && (SharesPresentation(previous) || body.Data.Same(previous.body.Data)) &&
                 SameExposure(previous) && Sighting==previous.Sighting && SeenFrom==previous.SeenFrom &&
-                SeenAfter==previous.SeenAfter && Equal(Jobs,previous.Jobs)) return previous;
+                SeenAfter==previous.SeenAfter && Equal(storedJobs,previous.storedJobs)) return previous;
             if(projected) return this;
             return Fork();
         }
@@ -639,10 +735,22 @@ namespace Crossing
         public int WorkTicks { get => facts?.Values.WorkTicks ?? 0; set => Owner.Values.WorkTicks=value; }
         public int DeployTicks { get => facts?.Values.DeployTicks ?? 0; set => Owner.Values.DeployTicks=value; }
         public int Veteran { get => facts?.Values.Veteran ?? 0; set => Owner.Values.Veteran=value; }
-        public int QueueTotal { get => facts?.Values.QueueTotal ?? 0; set => Owner.Values.QueueTotal=value; }
+        public int QueueTotal
+        {
+            get => facts?.Values.QuotedJob==true ? storedJobs[0].Duration : facts?.Values.QueueTotal ?? 0;
+            set => Owner.Values.QueueTotal=value;
+        }
         public int BuildTotal { get => facts?.Values.BuildTotal ?? 0; set => Owner.Values.BuildTotal=value; }
-        public int PaidAlloy { get => facts?.Values.PaidAlloy ?? 0; set => Owner.Values.PaidAlloy=value; }
-        public int PaidRare { get => facts?.Values.PaidRare ?? 0; set => Owner.Values.PaidRare=value; }
+        public int PaidAlloy
+        {
+            get => facts?.Values.QuotedJob==true ? storedJobs[0].Alloy : facts?.Values.PaidAlloy ?? 0;
+            set => Owner.Values.PaidAlloy=value;
+        }
+        public int PaidRare
+        {
+            get => facts?.Values.QuotedJob==true ? storedJobs[0].Rare : facts?.Values.PaidRare ?? 0;
+            set => Owner.Values.PaidRare=value;
+        }
         public int FoundationId { get => facts?.Values.FoundationId ?? 0; set => Owner.Values.FoundationId=value; }
         public int Maintain { get => facts?.Values.Maintain ?? 0; set => Owner.Values.Maintain=value; }
         public int EscortId { get => facts?.Values.EscortId ?? 0; set => Owner.Values.EscortId=value; }
@@ -667,7 +775,11 @@ namespace Crossing
         public bool BlockedExit { get => facts?.Values.BlockedExit ?? false; set => Owner.Values.BlockedExit=value; }
         public bool Evacuating { get => facts?.Values.Evacuating ?? false; set => Owner.Values.Evacuating=value; }
         public Hull PlannedKind { get => facts?.Values.PlannedKind ?? default; set => Owner.Values.PlannedKind=value; }
-        public Hull Next { get => facts?.Values.Next ?? default; set => Owner.Values.Next=value; }
+        public Hull Next
+        {
+            get => facts?.Values.QuotedJob==true ? storedJobs[0].Kind : facts?.Values.Next ?? default;
+            set => Owner.Values.Next=value;
+        }
         public Hull Product { get => facts?.Values.Product ?? default; set => Owner.Values.Product=value; }
         public Work State { get => facts?.Values.State ?? default; set => Owner.Values.State=value; }
         public Duty Duty { get => facts?.Values.Duty ?? default; set => Owner.Values.Duty=value; }
@@ -698,7 +810,11 @@ namespace Crossing
         public FirePolicy Fire { get => facts?.Values.Fire ?? default; set => Owner.Values.Fire=value; }
         public Standby Standby { get => facts?.Values.Standby ?? default; set => Owner.Values.Standby=value; }
         public RidgeConfig? ActorStats { get => facts?.ActorStats; set => Owner.ActorStats=value; }
-        public ReportRows<Directive> Orders { get => facts?.Orders ?? Array.Empty<Directive>(); set => Owner.Orders=value; }
+        public ReportRows<Directive> Orders
+        {
+            get => facts==null ? Array.Empty<Directive>() : facts.Orders.Read();
+            set => Owner.Orders=new InspectionRows<Directive>(value);
+        }
     }
 
     // Serial is local to one seat. A hidden shooter is represented by Source = -1

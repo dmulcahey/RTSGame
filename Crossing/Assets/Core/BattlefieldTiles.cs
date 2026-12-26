@@ -24,6 +24,23 @@ namespace Crossing
             }
             private Scratch? preview;
 
+            // Shared by turn compilation and the writer's goal histogram.
+            // Both admit only exact positions inside the survey.
+            internal readonly struct Raster
+            {
+                private readonly int left,top,stride;
+                internal readonly int Cells;
+                internal Raster(RidgeMap map)
+                {
+                    left=RidgeLayout.OriginX-map.Margin;
+                    top=map.Top;
+                    stride=1+((2*map.Margin)>>RidgeTileRanges.Shift);
+                    Cells=checked(stride*(1+((map.Bottom-top)>>RidgeTileRanges.Shift)));
+                }
+                internal int Cell(int x,int y)=>((y-top)>>RidgeTileRanges.Shift)*stride+
+                    ((x-left)>>RidgeTileRanges.Shift);
+            }
+
             // The owning graph keeps its column wrapper across native
             // handoff and clears the directory before replacing any turns.
             // Resolve its current span at use, never retain a native address.
@@ -39,7 +56,14 @@ namespace Crossing
             internal bool Ready=>occupied!=0;
             internal ReadOnlySpan<Range> Ranges=>occupied==0 ? default : ranges.Span.Slice(0,occupied+1);
             internal ReadOnlySpan<ushort> Ids=>occupied==0 ? default : ids.Span.Slice(0,ranges.Span[occupied].First);
-            internal void Clear()=>occupied=0;
+            internal long Revision { get; private set; }
+            internal void Clear()
+            {
+                occupied=0;
+                // A recycled column can have the same address and length.
+                // Its effective map, permissions or cost cut changed.
+                Revision=checked(Revision+1);
+            }
 
             // Only the writer binds storage. The first native bind after
             // opening preserves the initialized prefix, including the end.
@@ -57,16 +81,14 @@ namespace Crossing
 
                 // Use the public survey's half-open tile convention. Even
                 // the widest coastal chart needs only a few KiB of counts.
-                int left=RidgeLayout.OriginX-map.Margin,top=map.Top;
-                int stride=1+((2*map.Margin)>>RidgeTileRanges.Shift);
-                int cells=checked(stride*(1+((map.Bottom-top)>>RidgeTileRanges.Shift)));
+                var raster=new Raster(map);
+                int cells=raster.Cells;
                 var scratch=game?.Navigation.TileScratch ?? (preview??=new Scratch());
                 var bins=scratch.Bins.Reserve(game,cells);
                 var mask=scratch.Mask.Reserve(game,(cells+31)>>5);
                 bins.Clear();
                 mask.Clear();
-                int Cell(Turn p)=>((p.Y-top)>>RidgeTileRanges.Shift)*stride+
-                    ((p.X-left)>>RidgeTileRanges.Shift);
+                int Cell(Turn p)=>raster.Cell(p.X,p.Y);
                 int count=0;
                 for(int i=1;i<points.Length;i++)
                 {
@@ -277,6 +299,370 @@ namespace Crossing
             }
             FlowBuilt(work);
             return work;
+        }
+
+        // One immutable clearance cut, one bounded tile graph and one
+        // compatible goal set. The writer changes goals between joins.
+        // A portal is a legal directed visibility edge across tile bounds.
+        // The same exact forward price serves both adjacency orders.
+        internal sealed class PortalGraph
+        {
+            internal delegate double Price(Turn source,Turn target);
+            internal struct Work
+            {
+                internal int Tests,Arcs,Crossings,Components,LandmarkEdges;
+                internal int Goals,Reused,Invalidated,SeedTests,Repairs,Visits,Relaxed,Boundary,Dependencies,Settled;
+            }
+
+            private struct Vertex
+            {
+                internal int Out,In,Tile,Component;
+            }
+            private struct Arc
+            {
+                internal ushort From,To,Reverse;
+            }
+            private struct Sink
+            {
+                internal Turn Goal;
+                internal double FromAnchor,TerminalPotential;
+                internal bool Retained;
+            }
+
+            // Match the existing per-table allowance for directed edge
+            // bits. The three ushort columns share a packed arc and store
+            // one double per legal edge. Never truncate the last range.
+            internal const int EdgeLimit=CornerRows.Limit*CornerRows.Limit/4/(3*sizeof(ushort)+sizeof(double));
+            private readonly Duel.RouteColumn<Vertex> vertices=new();
+            private readonly Duel.RouteColumn<Arc> arcs=new();
+            private readonly Duel.RouteColumn<double> prices=new();
+            private readonly Duel.RouteColumn<Sink> sinks=new();
+            private readonly Duel.RouteColumn<double> distances=new();
+            private readonly Duel.RouteColumn<ushort> directions=new();
+            private TurnTiles? tiles;
+            private int n,edges,targets,seat,anchorComponent;
+            private long revision;
+            private bool full,open;
+            internal bool Ready=>tiles!=null;
+            internal bool Overflow=>full;
+            private double CheckedPrice(double price)
+            {
+                if(!double.IsPositiveInfinity(price) && (!(price>=0) || price*n>PrecisionLimit))
+                    throw new ArgumentOutOfRangeException(nameof(price));
+                return price;
+            }
+
+            internal void Close()=>open=false;
+            internal void Reset()
+            {
+                if(open) throw new InvalidOperationException("A route batch still owns this graph.");
+                tiles=null;
+                n=edges=targets=0;
+                full=false;
+            }
+
+            private static int Root(Span<PendingTurn> nodes,int id)
+            {
+                while(nodes[id].Position!=id)
+                {
+                    nodes[id].Position=nodes[nodes[id].Position].Position;
+                    id=nodes[id].Position;
+                }
+                return id;
+            }
+
+            internal bool Compile(Duel game,TurnTiles directory,Price price,ref Work work)
+            {
+                if(open || Ready || full || !directory.Ready)
+                    throw new InvalidOperationException("Unexpected portal graph binding.");
+                var points=directory.Points;
+                n=points.Length;
+                int capacity=Math.Min(EdgeLimit,(n-1)*(n-2));
+                var links=arcs.Reserve(game,capacity);
+                var weights=prices.Reserve(game,capacity);
+                var nodes=vertices.Reserve(game,n+1);
+                var slots=Scratch(game);
+                var ranges=directory.Ranges;
+                var ids=directory.Ids;
+                nodes.Clear();
+                work.Components=n-1;
+                for(int t=0;t<ranges.Length-1;t++)
+                for(int k=ranges[t].First;k<ranges[t+1].First;k++)
+                {
+                    int i=ids[k];
+                    nodes[i].Tile=t;
+                    slots[i].Position=i;
+                }
+                edges=0;
+                for(int i=1;i<n;i++)
+                {
+                    nodes[i].Out=edges;
+                    foreach(int j in ids)
+                    {
+                        if(i==j) continue;
+                        work.Tests++;
+                        double weight=CheckedPrice(price(points[i],points[j]));
+                        if(double.IsPositiveInfinity(weight)) continue;
+                        if(edges==capacity)
+                        {
+                            full=true;
+                            return false;
+                        }
+                        links[edges]=new Arc { From=(ushort)i, To=(ushort)j };
+                        weights[edges++]=weight;
+                        nodes[j].In++;
+                        if(nodes[i].Tile!=nodes[j].Tile) work.Crossings++;
+                        int a=Root(slots,i),b=Root(slots,j);
+                        if(a!=b) { slots[b].Position=a; work.Components--; }
+                    }
+                }
+                // Prefix then scatter stable source IDs into incoming
+                // ranges. Weak components never authorize directed travel.
+                int end=0;
+                for(int i=1;i<n;i++)
+                {
+                    int count=nodes[i].In;
+                    nodes[i].Component=Root(slots,i);
+                    nodes[i].In=slots[i].Tile=end;
+                    end+=count;
+                }
+                nodes[n].Out=nodes[n].In=edges;
+                for(int k=0;k<edges;k++)
+                {
+                    int position=slots[links[k].To].Tile++;
+                    links[position].Reverse=(ushort)k;
+                }
+                work.Arcs=edges;
+                var fields=distances.Reserve(game,3*n);
+                directions.Reserve(game,n);
+                // An extremal turn of the first occupied tile provides a
+                // pair of directed landmark bounds for later destinations.
+                int anchor=ids[0];
+                anchorComponent=nodes[anchor].Component;
+                for(int k=1;k<=2;k++)
+                {
+                    var field=fields.Slice(k*n,n);
+                    field.Fill(double.PositiveInfinity);
+                    field[anchor]=0;
+                    slots.Clear();
+                    var queue=new Frontier(slots,field);
+                    queue.Decrease(anchor);
+                    Walk(ref queue,field,default,forward:k==1,ref work);
+                }
+                tiles=directory;
+                revision=directory.Revision;
+                return true;
+            }
+
+            private Span<PendingTurn> Scratch(Duel game)=>
+                System.Runtime.InteropServices.MemoryMarshal.Cast<Corner,PendingTurn>(
+                    game.Navigation.Search.Reserve(game,n)).Slice(0,n);
+
+            private void Walk(ref Frontier queue,Span<double> field,Span<ushort> next,bool forward,ref Work work)
+            {
+                var nodes=vertices.Span;
+                var links=arcs.Span;
+                var weights=prices.Span;
+                for(int i=queue.Take();i>=0;i=queue.Take())
+                {
+                    int first=forward ? nodes[i].Out : nodes[i].In;
+                    int end=forward ? nodes[i+1].Out : nodes[i+1].In;
+                    if(next.IsEmpty) work.LandmarkEdges+=end-first;
+                    else { work.Settled++; work.Visits+=end-first; }
+                    for(int p=first;p<end;p++)
+                    {
+                        int index=forward ? p : links[p].Reverse;
+                        int j=forward ? links[index].To : links[index].From;
+                        double cost=field[i]+weights[index];
+                        if(cost>=field[j]) continue;
+                        field[j]=cost;
+                        if(!next.IsEmpty) { next[j]=(ushort)i; work.Relaxed++; }
+                        queue.Decrease(j);
+                    }
+                }
+            }
+
+            // Remove only predecessors whose chosen successor depended on
+            // a retired sink. Other labels still have a legal witness. Seed
+            // invalidated vertices from all surviving boundary edges before
+            // propagating newly cheaper routes through incoming ranges.
+            private void Invalidate(Span<PendingTurn> slots,ReadOnlySpan<Sink> goals,
+                Span<double> field,Span<ushort> next,ref Work work)
+            {
+                int count=0;
+                for(int i=1;i<n;i++)
+                {
+                    int step=next[i];
+                    if(step<CornerRows.Limit || step==NoExit) continue;
+                    int target=step-CornerRows.Limit;
+                    if(target<goals.Length && goals[target].Retained) continue;
+                    slots[count++].Heap=i;
+                }
+                var links=arcs.Span;
+                var nodes=vertices.Span;
+                for(int k=0;k<count;k++)
+                {
+                    int i=slots[k].Heap;
+                    next[i]=NoExit;
+                    field[i]=double.PositiveInfinity;
+                    slots[i].Tile=1;
+                    work.Dependencies+=nodes[i+1].In-nodes[i].In;
+                    for(int p=nodes[i].In;p<nodes[i+1].In;p++)
+                    {
+                        int j=links[links[p].Reverse].From;
+                        if(next[j]==i) slots[count++].Heap=j;
+                    }
+                }
+                work.Invalidated=count;
+            }
+
+            internal void Prepare(Duel game,int owner,TurnTiles directory,ReadOnlySpan<Turn> requested,
+                Price price,ref Work work)
+            {
+                if(open || tiles!=directory || !directory.Ready || directory.Revision!=revision ||
+                    requested.Length<2 || requested.Length>n)
+                    throw new InvalidOperationException("Invalid shared portal demand.");
+                // A directory, cut or seat change can invalidate every
+                // dependency. A mere slot change leaves the static arcs.
+                int previous=owner==seat ? targets : 0;
+                targets=0;
+                var goals=sinks.Reserve(game,Math.Max(previous,requested.Length),previous).Slice(0,requested.Length);
+                bool same=previous==requested.Length;
+                for(int g=0;g<goals.Length;g++)
+                {
+                    var point=requested[g];
+                    bool retained=g<previous && goals[g].Goal.X==point.X && goals[g].Goal.Y==point.Y &&
+                        goals[g].Goal.Row==point.Row;
+                    if(!retained)
+                    {
+                        goals[g]=new Sink { Goal=point, FromAnchor=double.PositiveInfinity };
+                        same=false;
+                    }
+                    goals[g].Retained=retained;
+                }
+                // Preserve the entire initialized prefix on native handoff.
+                vertices.Reserve(game,n+1,n+1);
+                arcs.Reserve(game,edges,edges);
+                prices.Reserve(game,edges,edges);
+                var fields=distances.Reserve(game,3*n,3*n);
+                var next=directions.Reserve(game,n,previous==0 ? 0 : n);
+                work.Goals=goals.Length;
+                if(same) work.Reused=1;
+                else
+                {
+                    var field=fields.Slice(0,n);
+                    var slots=Scratch(game);
+                    slots.Clear();
+                    if(previous==0)
+                    {
+                        field.Fill(double.PositiveInfinity);
+                        field[0]=0;
+                        next.Fill(NoExit);
+                        next[0]=AtGoal;
+                    }
+                    else
+                    {
+                        work.Repairs++;
+                        Invalidate(slots,goals,field,next,ref work);
+                    }
+                    var nodes=vertices.Span;
+                    var links=arcs.Span;
+                    var weights=prices.Span;
+                    var points=directory.Points;
+                    var queue=new Frontier(slots,field);
+                    for(int i=1;i<n;i++)
+                    {
+                        bool invalid=slots[i].Tile!=0;
+                        if(invalid)
+                        {
+                            for(int p=nodes[i].Out;p<nodes[i+1].Out;p++)
+                            {
+                                int j=links[p].To;
+                                work.Boundary++;
+                                if(slots[j].Tile!=0) continue;
+                                double cost=weights[p]+field[j];
+                                if(cost<field[i]) { field[i]=cost; next[i]=(ushort)j; }
+                            }
+                        }
+                        double prior=field[i];
+                        for(int g=0;g<goals.Length;g++)
+                        {
+                            ref var goal=ref goals[g];
+                            if(!invalid && goal.Retained) continue;
+                            double direct=CheckedPrice(price(points[i],goal.Goal));
+                            work.SeedTests++;
+                            if(direct<field[i])
+                            {
+                                field[i]=direct;
+                                next[i]=(ushort)(CornerRows.Limit+g);
+                            }
+                            if(goal.Retained || double.IsPositiveInfinity(direct)) continue;
+                            if(nodes[i].Component!=anchorComponent)
+                            {
+                                goal.TerminalPotential=double.PositiveInfinity;
+                                continue;
+                            }
+                            goal.FromAnchor=Math.Min(goal.FromAnchor,fields[n+i]+direct);
+                            // A dynamic terminal is never an interior vertex.
+                            // Extend the static reverse potential D(v)=d(v,L)
+                            // across every legal edge v->g. D(g)>=D(v)-c(v,g)
+                            // gives D(u)-D(g)<=d(u,g) by telescoping. A legal
+                            // predecessor with no path to L disables this term.
+                            goal.TerminalPotential=Math.Max(goal.TerminalPotential,fields[2*n+i]-direct);
+                        }
+                        if((invalid || field[i]<prior) && !double.IsPositiveInfinity(field[i]))
+                        {
+                            queue.Decrease(i);
+                            work.Relaxed++;
+                        }
+                    }
+                    Walk(ref queue,field,next,forward:false,ref work);
+                }
+                targets=goals.Length;
+                seat=owner;
+                open=true;
+            }
+
+            internal readonly ref struct Sample
+            {
+                internal readonly ReadOnlySpan<double> Distance;
+                internal readonly ReadOnlySpan<ushort> Next;
+                private readonly ReadOnlySpan<double> from,to;
+                private readonly double outbound,returning,error;
+                internal Sample(PortalGraph graph,int goal)
+                {
+                    int count=graph.n;
+                    var fields=graph.distances.Span;
+                    var sink=graph.sinks.Span[goal];
+                    Distance=fields.Slice(0,count);
+                    Next=graph.directions.Span.Slice(0,count);
+                    from=fields.Slice(count,count);
+                    to=fields.Slice(2*count,count);
+                    outbound=sink.FromAnchor;
+                    returning=sink.TerminalPotential;
+                    // Each path has at most P edges below 2^38 mm. Budget
+                    // one ulp per sum on both paths and the subtraction.
+                    error=(2*count+1)*(PrecisionLimit/(double)(1L<<52));
+                }
+                internal double Bound(int i)
+                {
+                    double bound=Distance[i];
+                    if(i==0) return bound;
+                    if(!double.IsPositiveInfinity(outbound))
+                        bound=Math.Max(bound,outbound-from[i]-error);
+                    if(!double.IsPositiveInfinity(returning) && !double.IsPositiveInfinity(to[i]))
+                        bound=Math.Max(bound,to[i]-returning-error);
+                    return bound;
+                }
+            }
+
+            internal Sample Read(int owner,int slot,int x,int y,ReadOnlySpan<Turn> points)
+            {
+                if(!open || seat!=owner || (uint)slot>=(uint)targets ||
+                    tiles!.Revision!=revision || tiles.Points!=points) return default;
+                var goal=sinks.Span[slot].Goal;
+                return goal.X==x && goal.Y==y ? new Sample(this,slot) : default;
+            }
         }
 
         static partial void TileBuild(int points,int occupied);

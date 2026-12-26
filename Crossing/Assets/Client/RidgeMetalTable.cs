@@ -21,6 +21,7 @@ namespace Crossing
         private readonly Completion method=RidgePlantSubmission.DeviceCompletion;
         private readonly Page?[] pages=new Page?[Math.Max(1,QualitySettings.maxQueuedFrames)+1];
         private Page? active;
+        private RidgeMetalMaterials? materials;
         private int columns;
         private DuelView? activeReport;
         private ulong serial,session,sequence;
@@ -104,6 +105,14 @@ namespace Crossing
 
         internal void Bind(GraphicsBuffer buffer) => active!.Source=buffer;
 
+        // All lenses and families submitted on a page borrow one set. Record
+        // it before dispatch so an interrupted submission is also covered.
+        internal RidgeMetalMaterials BorrowMaterials()
+        {
+            var page=active ?? throw new InvalidOperationException("No active walker submission.");
+            return page.Materials=materials ??= new RidgeMetalMaterials();
+        }
+
         internal Action<bool> HoldReadback()
         {
             var page=active ?? throw new InvalidOperationException("No active walker submission.");
@@ -163,16 +172,22 @@ namespace Crossing
         {
             if (active!=null) End();
             ResetInputs?.Invoke();
-            // Include earlier, already detached generations in this owner's
-            // last-reader barrier. New submissions cannot extend that barrier.
-            int pending=1;
+            // Owner disposal spans all pages. Each material set must wait
+            // only for its own borrowers, including any already retiring
+            // after a fault. A stalled older set cannot pin later cuts.
+            var held=materials;
+            materials=null;
+            int pending=1,borrowers=1;
             void Done() { if (--pending==0) release?.Invoke(); }
+            void Drop() { if (--borrowers==0) held!.Dispose(); }
             foreach (var page in pages)
             {
                 if (page==null || page.Released) continue;
+                if (held!=null && page.Materials==held) { borrowers++; page.OnReleased+=Drop; }
                 if (release!=null) { pending++; page.OnReleased+=Done; }
                 page.Retire();
             }
+            if (held!=null) Drop();
             Done();
         }
 
@@ -206,6 +221,7 @@ namespace Crossing
             internal readonly RidgePlantSubmission.Consumption Readers;
             private bool signalled;
             internal readonly IDisposable?[] Storage;
+            internal RidgeMetalMaterials? Materials;
             internal GraphicsBuffer? Source;
             internal int? Frame;
             internal bool Retiring,Released;
@@ -263,6 +279,7 @@ namespace Crossing
                     }
                 signalled=false;
                 Frame=null;
+                Materials=null;
                 Source=null;
                 return true;
             }
@@ -327,6 +344,7 @@ namespace Crossing
 #endif
                 foreach (var item in Storage) item?.Dispose();
                 Array.Clear(Storage,0,Storage.Length);
+                Materials=null;
                 Source=null;
                 Released=true;
                 var release=OnReleased;

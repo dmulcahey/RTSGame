@@ -247,6 +247,7 @@ namespace Crossing
         {
             PublicationLeases();
             RecordedOwnerDetails();
+            RecordedInspections();
             RetiredOwnerDetails();
             foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
@@ -389,6 +390,193 @@ namespace Crossing
                     "Restored owner details were stale or visible to another seat");
             }
             Console.WriteLine($"owner recording={ScenarioFiles.Hash(raw)} before={ScenarioFiles.Hash(before)} after={ScenarioFiles.Hash(after)}");
+        }
+
+        // Paid work and queued routes can change between two publications
+        // without a tick. Keep the first inspection cold through cancellation,
+        // revocation, and a branch at exactly the original input cursor.
+        private static void RecordedInspections()
+        {
+            const int owner=0,ally=1,epoch=1;
+            var game=MatchFixtures.Create(RidgeCapacity.Participants,teamSize:2,sight:true);
+            using var record=Scenario.Record(game,watch:true);
+            CommitRoster(game);
+            var start=game.View(owner);
+            var worker=start.Units.First(c=>c.Seat==owner && c.Kind==Hull.Worker);
+            int baseId=start.Units.First(c=>c.Seat==owner && c.Kind==Hull.Base).Id;
+            int id=worker.Id;
+            var march=new Directive(Maneuver.March,id,worker.X+2100,worker.Y,183,OrderFlags.Direct|OrderFlags.Exact);
+            var leg=new Directive(Maneuver.March,id,worker.X,worker.Y,3599,OrderFlags.Cautious|OrderFlags.Append);
+            Require(game.Apply(owner,march) && game.Apply(owner,leg),"Missing inspection route");
+            Require(game.Apply(owner,new Directive(Maneuver.Train,baseId,(int)Hull.Worker),out var paid) && paid.Ticket>0,
+                "Missing paid inspection job");
+            int at=record.InputCount;
+            var played=SeatPacket(game.WatchReport(owner));
+            var publish=game.NetworkPublisher();
+            var pinnedOrders=Contact.InspectionRows<Directive>.Pinned;
+            var pinnedJobs=Contact.InspectionRows<Job>.Pinned;
+            var orders=Contact.InspectionRows<Directive>.Materialized;
+            var jobs=Contact.InspectionRows<Job>.Materialized;
+            void Work(int commands,int tickets)
+            {
+                Require(Contact.InspectionRows<Directive>.Materialized-orders==commands &&
+                    Contact.InspectionRows<Job>.Materialized-jobs==tickets,
+                    $"Unexpected inspection projection, expected {commands} orders and {tickets} jobs");
+            }
+            var once=publish(1<<owner);
+            var pending=once.View(owner);
+            var repeat=publish(1<<owner);
+            var wait=repeat.View(owner);
+            Require(Contact.InspectionRows<Directive>.Pinned==pinnedOrders+1 &&
+                Contact.InspectionRows<Job>.Pinned==pinnedJobs+1,
+                "An unchanged cut copied its inspection inputs twice");
+            var direct=game.View(owner).WithEvents(Array.Empty<BattleEvent>());
+            var before=SeatPacket(direct);
+            using var relay=new DuelTransport.ReportBody();
+            var none=Array.Empty<(long,RidgeOrderResult)>();
+            var events=Array.Empty<BattleEvent>();
+            byte[] Packet(DuelView view,long number)
+            {
+                using var raw=new System.IO.MemoryStream();
+                using var writer=new System.IO.BinaryWriter(raw);
+                DuelTransport.WriteReport(writer,epoch,number,view,events,0,none);
+                return raw.ToArray();
+            }
+            void Deliver(Duel.WorldGeneration world,DuelView expected)
+            {
+                using var bytes=new System.IO.MemoryStream();
+                var report=world.View(owner);
+                var image=relay.Build(epoch,world.Number,report,events,0,none,world.Number);
+                image.WriteTo(bytes);
+                Require(Packet(expected,world.Number).SequenceEqual(bytes.ToArray()),
+                    "Relay inspection bytes drifted from the direct seat");
+            }
+            var watch=game.LivePublisher();
+            var held=watch(ally);
+            var otherView=held.View(ally);
+            Require(otherView.ReportedContact(id) is {HasOwnerFacts:false} seen && seen.Orders.Length==0 &&
+                otherView.ReportedContact(baseId) is {HasOwnerFacts:false} producer && producer.Jobs.Length==0,
+                "An ally opened or inherited owner inspection inputs");
+            Require(game.Apply(owner,leg),"Second queued route was rejected");
+            Order(game,owner,Maneuver.Train,baseId,(int)Hull.Worker);
+            var both=publish(1<<owner);
+            var doubled=both.View(owner);
+            var doubleView=game.View(owner).WithEvents(events);
+            var doublePacket=SeatPacket(doubleView);
+            Order(game,owner,Maneuver.CancelJob,baseId,paid.Ticket);
+            Order(game,owner,Maneuver.Stop,id);
+            var trimmed=publish(1<<owner);
+            var last=game.View(owner).WithEvents(events);
+            var revoked=publish(1<<ally);
+            var foreign=revoked.View(ally);
+            Require(foreign.ReportedContact(id) is {HasOwnerFacts:false} outsider && outsider.Orders.Length==0 &&
+                foreign.ReportedContact(baseId) is {HasOwnerFacts:false} other && other.Jobs.Length==0 &&
+                last.ReportedContact(baseId)!.Jobs.Single().Id!=paid.Ticket && last.ReportedContact(id)!.Orders.Length==0,
+                "Retired plans or paid work survived cancellation and revocation");
+            var site=pending.ReportedContact(baseId)!;
+            var unit=pending.ReportedContact(id)!;
+            Require(site.Queued==1 && site.Next==Hull.Worker && site.PaidAlloy==direct.ReportedContact(baseId)!.PaidAlloy &&
+                pending.WatchCounts==wait.WatchCounts,"A held quote changed with the live queue");
+            Work(0,0);
+            Require(site.JobInputs.Pending && unit.OrderInputs.Pending &&
+                doubled.ReportedContact(baseId)!.JobInputs.Pending && doubled.ReportedContact(id)!.OrderInputs.Pending,
+                "An unopened queue or a quoted total forced an inspection");
+            Deliver(once,direct);
+            Work(1,1);
+            Deliver(repeat,direct);
+            Work(1,1);
+            int idle=relay.Visited;
+            Require(idle==0 && relay.SharedBytes>0,"A quiet relay encoded held inspection rows");
+            Deliver(both,doubleView);
+            Work(3,3);
+            Deliver(trimmed,last);
+            Work(3,4);
+            Require(!site.JobInputs.Pending && !unit.OrderInputs.Pending && site.Jobs==wait.ReportedContact(baseId)!.Jobs &&
+                unit.Orders==wait.ReportedContact(id)!.Orders && site.Jobs.ToArray().Single().Id==paid.Ticket,
+                "Inspection activation was lost or repeated on the same retained queue");
+            RequireReadOnly(()=>site.Jobs[0]=default);
+            RequireReadOnly(()=>unit.Orders[0]=default);
+            var detached=site.Fork();
+            detached.Jobs=Array.Empty<Job>();
+            Require(detached.QueueTotal==site.QueueTotal && detached.PaidAlloy==site.PaidAlloy &&
+                detached.Next==site.Next,"Editing a detached queue rewrote its paid quote");
+            bool denied=false;
+            try { revoked.View(owner); } catch(InvalidOperationException) { denied=true; }
+            Require(denied && site.Jobs.Single().Id==paid.Ticket && unit.Orders.Single().Heading==leg.Heading &&
+                before.SequenceEqual(SeatPacket(wait)) && doublePacket.SequenceEqual(SeatPacket(doubled)),
+                "A replaced queue changed an old packet or reopened a revoked seat");
+            Work(3,4);
+            Console.WriteLine($"inspection relay orders={Contact.InspectionRows<Directive>.Materialized-orders} "+
+                $"jobs={Contact.InspectionRows<Job>.Materialized-jobs} idle={idle}");
+            // Watch skipped the longer queue. Its new one-ticket cut must
+            // reject the earlier single ticket despite matching lengths.
+            var revision=watch(owner).View(owner);
+            Require(revision.ReportedContact(baseId)!.Jobs.Single().Id==last.ReportedContact(baseId)!.Jobs.Single().Id &&
+                revision.ReportedContact(id)!.Orders.Length==0,
+                "An equal-length replacement kept the prior paid ticket");
+            var slow=held.View(owner);
+            Require(slow.ReportedContact(baseId)!.JobInputs.Pending && slow.ReportedContact(id)!.OrderInputs.Pending,
+                "A relay or foreign viewer opened another publisher's inspection");
+            Parallel.For(0,game.SeatCount,i=>
+            {
+                var view=held.View(i%2==0 ? owner : RidgeWatch.All);
+                Require(view.ReportedContact(id)!.Orders==slow.ReportedContact(id)!.Orders &&
+                    view.ReportedContact(baseId)!.Jobs==slow.ReportedContact(baseId)!.Jobs &&
+                    view.ReportedContact(baseId)!.Jobs.Single().Id==paid.Ticket,
+                    "Concurrent readers published different versions of a private queue");
+            });
+            Require(played.SequenceEqual(SeatPacket(slow)),"Slow Watch reader saw a cancellation too early");
+            var raw=record.Capture().Encode();
+            var history=RecordedMatch.Decode(raw,game.Scale,game.Config);
+            history.Verify();
+            var replay=new RidgeWatch(history);
+            replay.Seek(game.Tick,at);
+            var earlier=replay.Observe(owner);
+            var fork=history.Fork(game.Tick,at);
+            Order(fork,owner,Maneuver.CancelJob,baseId,paid.Ticket);
+            replay.Seek(game.Tick,record.InputCount);
+            Require(!history.Staged && fork.View(owner).ReportedContact(baseId)!.Queued==0 &&
+                played.SequenceEqual(SeatPacket(earlier)) && played.SequenceEqual(SeatPacket(slow)) &&
+                SeatPacket(replay.Observe(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))),
+                "Branch, seek or grant loss changed a held inspection");
+            RetainedQueues(history.Fork(game.Tick,at),owner,baseId);
+            Console.WriteLine($"inspection recording={ScenarioFiles.Hash(raw)} one={ScenarioFiles.Hash(before)} two={ScenarioFiles.Hash(doublePacket)}");
+        }
+
+        // A changing clock or stance replaces the contact, not the paid
+        // ticket or the route. Open both retained queues only after the cut.
+        private static void RetainedQueues(Duel game,int seat,int producer)
+        {
+            var guard=game.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol);
+            int id=guard.Id;
+            Scenario.Order(game,seat,new Directive(Maneuver.March,id,guard.X+2100,guard.Y,flags:OrderFlags.Direct));
+            Scenario.Order(game,seat,new Directive(Maneuver.March,id,guard.X,guard.Y,flags:OrderFlags.Append));
+            var publish=game.NetworkPublisher();
+            byte[] Direct() => SeatPacket(game.View(seat).WithEvents(Array.Empty<BattleEvent>()));
+            var before=Direct();
+            var first=publish(1<<seat).View(seat);
+            var prior=first.ReportedContact(producer)!;
+            var moving=first.ReportedContact(id)!;
+            Order(game,seat,Maneuver.Stance,id,(int)FirePolicy.Hold);
+            game.Step();
+            var after=Direct();
+            var second=publish(1<<seat).View(seat);
+            var next=second.ReportedContact(producer)!;
+            var changed=second.ReportedContact(id)!;
+            Require(prior!=next && prior.QueueTicks>next.QueueTicks && next.QueueTicks>0 &&
+                moving.Fire!=changed.Fire && !moving.SharesPrivate(changed) &&
+                prior.JobInputs.Pending && next.JobInputs.Pending &&
+                moving.OrderInputs.Pending && changed.OrderInputs.Pending,
+                "Missing cold queue, production clock or private stance transition");
+            int jobs=Contact.InspectionRows<Job>.Materialized,orders=Contact.InspectionRows<Directive>.Materialized;
+            bool paid=prior.Jobs==next.Jobs;
+            bool route=changed.Orders==moving.Orders;
+            jobs=Contact.InspectionRows<Job>.Materialized-jobs;
+            orders=Contact.InspectionRows<Directive>.Materialized-orders;
+            Require(paid && route && jobs==1 && orders==1,
+                $"Repeated inspection of retained inputs, jobs={jobs} same={paid} orders={orders} same={route}");
+            Require(before.SequenceEqual(SeatPacket(first)) && after.SequenceEqual(SeatPacket(second)),
+                "A shared inspection replaced its contact's clock or stance");
         }
 
         // Focused staging forces a retirement with a reused external ID.

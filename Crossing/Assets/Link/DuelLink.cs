@@ -229,10 +229,11 @@ namespace Crossing
             if (own || assembly) WriteHeading(w,c.PlannedHeading);
             if (assembly) { w.Write(c.PlannedX); w.Write(c.PlannedY); }
             if (!own) return;
-            if (c.Orders.Length>DirectiveCodec.QueueLimit) throw new InvalidDataException("Order queue too long.");
+            var orders=c.Orders;
+            if (orders.Length>DirectiveCodec.QueueLimit) throw new InvalidDataException("Order queue too long.");
             w.Write((byte)c.Flags);
-            w.Write((byte)c.Orders.Length);
-            foreach (var d in c.Orders) DirectiveCodec.Write(w,d);
+            w.Write((byte)orders.Length);
+            foreach (var d in orders) DirectiveCodec.Write(w,d);
             w.Write(c.GridMode);
             w.Write(c.Lab.Id);
             if(c.Lab.Id!=0)
@@ -312,10 +313,11 @@ namespace Crossing
         {
             if(actor.Seat!=v.Seat) return;
             if(RidgeStats.Mobile(actor.Kind)) WriteCrew(w,actor.Crew);
-            if(actor.Jobs.Length!=actor.Queued) throw new InvalidDataException();
+            var jobs=actor.Jobs;
+            if(jobs.Length!=actor.Queued) throw new InvalidDataException();
             if(actor.Queued==0) return;
             w.Write(actor.DeployTicks);
-            foreach(var j in actor.Jobs) WriteJob(w,j);
+            foreach(var j in jobs) WriteJob(w,j);
         }
 
         // Only owner contacts appear here. Job IDs belong to one side and

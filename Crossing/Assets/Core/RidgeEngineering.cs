@@ -305,14 +305,24 @@ namespace Crossing
 
         // Only the physical installation can hold a lot. A worker en route
         // has a refundable ticket. Traffic can still block either approach.
+        partial void LandingVisit();
         private bool MeetsActiveBridge(RidgeSite site)
         {
             if (!CurrentPassages.FreeBanks) return false;
-            foreach (var u in units)
-                if (u.State==Work.Engineer && u.Health>0 && u.Span>=2 &&
+            bool Occupied(Unit u)
+            {
+                LandingVisit();
+                return u.State==Work.Engineer && u.Health>0 && u.Span>=2 &&
                     u.WorkTicks<u.ConstructionTicks && (layout.FreeSpans ?
-                        RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,site) : RidgeMap.MeetsLanding(u.SpanSite,site)))
-                    return true;
+                        RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,site) : RidgeMap.MeetsLanding(u.SpanSite,site));
+            }
+            // A removal invalidates every group. Retain the direct test
+            // until normal roster preparation has re-established order.
+            if(candidates?.Blockers!=false && units.BridgeCrews is { } crews)
+            {
+                foreach(var u in crews) if(Occupied(u)) return true;
+            }
+            else foreach(var u in units) if(Occupied(u)) return true;
             return false;
         }
 

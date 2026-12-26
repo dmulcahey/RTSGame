@@ -120,19 +120,49 @@ namespace Crossing
                 internal PickupSlot[]? Slots;
             }
 
+            private static bool Obstruct(ref PickupSlot lane,Contact actor)
+            {
+                if(lane.Only==actor) return false;
+                if(lane.Only!=null) return lane.Closed=true;
+                lane.Only=actor;
+                return false;
+            }
+
             // A returning pickup and a march target can block the same slot.
             // One distinct blocker leaves it open to that worker alone. For a
             // direct query skip the worker and stop at the first obstruction.
-            private PickupSlot InspectPickup(Decision plan,int node,int slot,Contact? skip)
+            private PickupSlot InspectPickup(Decision plan,int node,int slot,Contact? skip,
+                InfluenceField? field,ref long visited)
             {
                 SurveyPickup();
                 var map=plan.View.Layout;
                 var point=map.PickupAt(node,slot);
                 var lane=new PickupSlot { Known=true, Closed=map.Blocked(point.X,point.Y) };
                 if(lane.Closed) return lane;
+                if(field!=null)
+                {
+                    var local=field.At(point.X,point.Y);
+                    for(int i=local.Next();i>=0;i=local.Next())
+                    {
+#if CROSSING_CHECKS
+                        field.Refined++;
+#endif
+                        var other=plan.Team[i];
+                        if(TargetOverlap(Hull.Worker,point.X,point.Y,other.Kind,other.TargetX,other.TargetY,map.Scale) &&
+                            Obstruct(ref lane,other)) return lane;
+                    }
+                    // A returning worker's reserved pickup can be far from
+                    // its new destination, even across a seam boundary.
+                    foreach(var claim in pickups)
+                        if(PickupsOverlap(point,claim.Value.Point,map.Scale) &&
+                            plan.Own(claim.Key) is Contact other && other.State==Work.Return &&
+                            Obstruct(ref lane,other)) break;
+                    return lane;
+                }
                 var kind=skip?.Kind ?? Hull.Worker;
                 foreach(var other in plan.Team)
                 {
+                    visited++;
                     if(other==skip || other==lane.Only) continue;
                     if(TargetOverlap(kind,point.X,point.Y,other.Kind,other.TargetX,other.TargetY,map.Scale) ||
                         other.State==Work.Return && pickups.TryGetValue(other.Id,out var claim) &&
@@ -195,6 +225,10 @@ namespace Crossing
                 private readonly DuelView view;
                 private readonly Contact[] ours, safe;
                 private PickupNode[]? pickupNodes;
+                private readonly PlanWriter writer;
+                private readonly Columns? columns;
+                private long pickupTests;
+                private InfluenceField? pickupField;
                 private readonly List<int> seams = new List<int>();
                 private readonly double[] haul;
                 private readonly int local;
@@ -229,8 +263,13 @@ namespace Crossing
 
                     for(int i=0;i<SlotCount;i++)
                     {
-                        var lane=slots==null ? memory.InspectPickup(plan,node,i,worker) : slots[i];
-                        if(!lane.Known) slots![i]=lane=memory.InspectPickup(plan,node,i,null);
+                        var lane=slots==null ? memory.InspectPickup(plan,node,i,worker,null,ref pickupTests) : slots[i];
+                        if(!lane.Known)
+                        {
+                            if(pickupField==null && pickupTests>=2L*ours.Length)
+                                pickupField=writer.Prepare(columns?.Pickup,view,ours,Influence.Pickup);
+                            slots![i]=lane=memory.InspectPickup(plan,node,i,null,pickupField,ref pickupTests);
+                        }
                         if(lane.Closed || lane.Only!=null && lane.Only!=worker) continue;
                         if(assigned<=0) return true;
                         assigned--;
@@ -239,8 +278,10 @@ namespace Crossing
                 }
 
                 internal SupplyMap(Decision plan, bool[] exhausted, Func<int,int,bool> overrunAt,
-                    Dictionary<Hull,int> retry)
+                    Dictionary<Hull,int> retry,Columns? columns,PlanWriter writer)
                 {
+                    this.columns=columns;
+                    this.writer=writer;
                     reconsider=retry;
                     this.plan=plan;
                     view=plan.View;
@@ -317,19 +358,9 @@ namespace Crossing
                 internal int Priority(Contact works) => works == Front ? 0 : works == Rear ? 1 :
                     works.Kind == Hull.Base ? 2 : 3;
 
-                internal int AlloyHands(int[] assigned)
-                {
-                    int result=0;
-                    for (int i=0;i<assigned.Length;++i)
-                        if (assigned[i]>0 && !IsRare(view.Layout.Site(i).Type)) result+=assigned[i];
-                    return result;
-                }
-
-                internal int Rank(Contact worker,int[] assigned,int oreHands,Span<SupplyRank> choices)
+                internal int Rank(Contact worker,int[] assigned,int oreHands,int total,Span<SupplyRank> choices)
                 {
                     if (worker.Placement || worker.AmmoPack!=0 || worker.Scrap!=0 || worker.Duty!=Duty.Off) return 0;
-                    int total=0;
-                    foreach(int count in assigned) total=checked(total+count);
                     int rareHands=total-oreHands;
                     bool seekRare=oreHands>=3 && rareHands<Math.Max(1,Mills);
                     // Prefer a short walk and a clear return, then permit longer

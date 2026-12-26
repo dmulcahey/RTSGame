@@ -227,9 +227,8 @@ namespace Crossing
                                 Dislodge(actor,seen,apply);
                                 break;
                             case Hull.Workshop:
-                                foreach (var patient in ours)
-                                    if (patient.Health<patient.Maximum &&
-                                        Treat(actor,FieldOp.Service,patient,apply)) break;
+                                foreach (var patient in plan.Damaged)
+                                    if (Treat(actor,FieldOp.Service,patient,apply)) break;
                                 break;
                             case Hull.Procession:
                                 if (actor.Detail.Mode==FieldOp.None)
@@ -255,6 +254,39 @@ namespace Crossing
                     }
                 }
 
+                private long repairTests;
+                private InfluenceField? repairField;
+
+                private bool NeedsRepair(Contact clinic)
+                {
+                    var damaged=plan.Damaged;
+                    if(repairField==null && repairTests>=2L*damaged.Length)
+                        repairField=writer.Prepare(columns?.Repair,view,damaged,Influence.Repair);
+                    bool EligiblePatient(Contact c) => c!=clinic && c.BuildTicks==0 &&
+                        RidgeActions.CivicReach(view.Layout,clinic.Kind,clinic.X,clinic.Y,c.Kind,c.X,c.Y,
+                            view.Config.RelaySight) && c.Crew.Members>=CrewInfo.Complement(c.Kind);
+                    if(repairField==null)
+                    {
+                        foreach(var c in damaged)
+                        {
+                            repairTests++;
+                            if(EligiblePatient(c)) return true;
+                        }
+                    }
+                    else
+                    {
+                        var local=repairField.At(clinic.X,clinic.Y);
+                        for(int i=local.Next();i>=0;i=local.Next())
+                        {
+#if CROSSING_CHECKS
+                            repairField.Refined++;
+#endif
+                            if(EligiblePatient(damaged[i])) return true;
+                        }
+                    }
+                    return false;
+                }
+
                 private Contact? Staff(Contact clinic,Contact[] workers,Func<int,Directive,bool> apply)
                 {
                     if (clinic.Detail.Mode!=FieldOp.None)
@@ -262,10 +294,7 @@ namespace Crossing
                         if (workers.Length<2) Operate(view,clinic,FieldOp.StandDown,0,apply);
                         else if (clinic.Detail.Deployed)
                         {
-                            bool repair=ours.Any(c=>c!=clinic && c.Health<c.Maximum && c.BuildTicks==0 &&
-                                RidgeActions.CivicReach(view.Layout,clinic.Kind,clinic.X,clinic.Y,c.Kind,c.X,c.Y,
-                                    view.Config.RelaySight) && c.Crew.Members>=CrewInfo.Complement(c.Kind));
-                            var shift=repair ? FieldOp.Repair : FieldOp.Treat;
+                            var shift=NeedsRepair(clinic) ? FieldOp.Repair : FieldOp.Treat;
                             if (clinic.Detail.Mode!=shift) Operate(view,clinic,shift,0,apply);
                         }
                         return null;
@@ -307,7 +336,7 @@ namespace Crossing
                     foreach (var host in ours.Where(c=>c.Kind is Hull.Depot or Hull.Base && !c.HoldPost &&
                         view.Residents.Any(r=>r.Host==c.Id && !r.Leaving) && (c.BlockedExit || plan.UnderFire(c.X,c.Y))))
                         if (Operate(view,actor,FieldOp.Evacuate,host.Id,apply) || Approach(actor,ReportedSite(view,host),apply)) return;
-                    foreach (var patient in ours.Where(c=>RidgeActions.RescueHull(c.Kind) && FreeForDuty(c) && c.Health<c.Maximum &&
+                    foreach (var patient in plan.Damaged.Where(c=>RidgeActions.RescueHull(c.Kind) && FreeForDuty(c) &&
                         c.State==Work.Idle && c.Detail.Mode==FieldOp.None && !plan.UnderFire(c.X,c.Y))
                         .OrderBy(c=>Distance(actor,c.X,c.Y)))
                     {

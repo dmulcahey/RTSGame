@@ -849,6 +849,7 @@ namespace Crossing
                 ref var current=ref data.State.Span[row];
                 if(current==value) return;
                 if(current==Work.Build || value==Work.Build) MarkBuilding(row,value);
+                if(current==Work.Engineer || value==Work.Engineer) owner.EngineeringChanged(actor,value);
                 bool salvage=current==Work.Salvage || value==Work.Salvage;
                 current=value;
                 if(salvage) owner.DestinationChanged(actor);

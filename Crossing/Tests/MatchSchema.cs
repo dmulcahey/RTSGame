@@ -222,18 +222,19 @@ namespace Crossing
                         stored=typeof(Queue<BattleEvent>[]);
                     }
                     // The archive still encodes the ordered List<Unit> contract.
-                    // Its ID, seat and travel indexes are local. Any other field
+                    // ID, seat, crew and travel indexes are local. Any other field
                     // or a change to the row type must still trip drift.
                     if (type == typeof(Duel) && field.Name == "units" && stored.DeclaringType == type && stored.Name == "ActorRoster")
                     {
                         var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
-                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "sites" or "grouped" or
+                            .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "sites" or "bridgeCrews" or "grouped" or
                                 "Hot" or "Reservations" or "Services" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
                         var row=stored.GetProperty("Item")?.PropertyType;
                         var links=type.GetNestedType("LaneReservations",BindingFlags.NonPublic);
                         if(links==null || stored.GetField("Reservations",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=links ||
                             stored.GetField("Services",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=links ||
                             rows.Length!=0 || row==null || row.Name!="Unit" || row.DeclaringType!=type ||
+                            stored.GetField("bridgeCrews",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=typeof(List<>).MakeGenericType(row) ||
                             stored.GetField("Hot",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType.Name!="ActorColumns")
                             throw new InvalidOperationException("Review the actor roster persistence contract.");
                         stored=typeof(List<>).MakeGenericType(row);

@@ -313,6 +313,15 @@ namespace Crossing
             internal SectorField? Field;
             internal TurnTiles? Tiles { get; private set; }
             internal bool SectorSeen;
+            internal PortalGraph? Network;
+            private long demand;
+
+            // One dense discovery and two directed landmark sweeps.
+            // Charge only completed integration visits to this exact cut.
+            internal void Charge(long work)=>demand=Math.Min(3L*Limit*Limit,demand+work);
+            internal bool Earned=>Prepared>SmallGraph && demand>=3L*Prepared*(Prepared-1);
+            internal bool Eligible(RidgeMap map,int wall)=>Earned && Network?.Overflow!=true &&
+                halfX==wall && halfY==wall && owner.TryGetTarget(out var saved) && saved==map;
 
             // A single sector costs one linear pass. Arm only on a real
             // integration. Parallel lanes return demand at the join, so a
@@ -359,6 +368,11 @@ namespace Crossing
                     table.halfX=hx; table.halfY=hy;
                     table.walls=null;
                     table.Prepared=0;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    if(game!=null && table.Network?.Ready==true) game.Navigation.Marches.Work.PortalEvictions++;
+#endif
+                    table.Network?.Reset();
+                    table.demand=0;
                     table.SectorSeen=false;
                     table.Tiles?.Clear();
                     // Invalidate the old corridor but retain its match-owned mask.
@@ -442,7 +456,8 @@ namespace Crossing
         internal const int CornerPad=8;
         internal const int SmallGraph=32;
         private const double Discount=255.0/256;
-        private static double Length(double dx,double dy) => Math.Sqrt(dx*dx+dy*dy);
+        private const long PrecisionLimit=1L<<38;
+        internal static double Length(double dx,double dy) => Math.Sqrt(dx*dx+dy*dy);
         private static double LocalLimit(double dx,double dy) => Length(dx,dy)*1.5+1;
 
         // The same clearance graph serves a squad even when each member
@@ -798,7 +813,7 @@ namespace Crossing
             if(prime!=null) return null;
             extent=Math.Max(extent,Math.Max(Math.Abs(x),Math.Abs(y)));
             extent=Math.Max(extent,Math.Max(Math.Abs((double)tx),Math.Abs((double)ty)));
-            bool estimate=4*extent*points.Length<=(1L<<38);
+            bool estimate=4*extent*points.Length<=PrecisionLimit;
             using var search=frozen!=null ? new SearchRows<Corner>(batch!.Search.Span.Slice(0,points.Length)) :
                 new SearchRows<Corner>(game,game?.Navigation.Search,points.Length);
             var nodes=search.Items;
@@ -810,6 +825,7 @@ namespace Crossing
             // Admit integration against its conservative dense ceiling.
             // One-off journeys and short local routes keep the straight-line
             // estimate. The same graph limit bounds heap, tile and flow data.
+            PortalGraph.Sample region=default;
             ReadOnlySpan<double> guide=default;
             ReadOnlySpan<ushort> successors=default;
             if(cache!=null && estimate && points.Length>SmallGraph &&
@@ -825,7 +841,15 @@ namespace Crossing
                 // A miss on the estimate only changes work, never eligibility.
                 long projected=batch==null || batch.Samples==0 ? 0 :
                     batch.Forward*batch.Remaining/batch.Samples;
-                if(shared.Guided || shared.Scans>=points.Length*points.Length ||
+                if(batch!=null && batch.Shared!=null && prepared!=0 && batch.Shared==cache.Network)
+                    region=batch.Shared.Read(batch.Owner,batch.Terminal,tx,ty,points);
+                if(!region.Distance.IsEmpty)
+                {
+                    guide=region.Distance;
+                    successors=region.Next;
+                    batch!.Sampled();
+                }
+                else if(shared.Guided || shared.Scans>=points.Length*points.Length ||
                     projected>=points.Length*points.Length)
                 {
                     bool build=!shared.Guided;
@@ -852,6 +876,11 @@ namespace Crossing
                         }
                         var work=IntegrateTurns(points,new Turn(tx,ty,-1),tiles,nodes,cost,next,Edge);
                         visits=work.Visits;
+                        if(batch!=null && walls.Length==fixedWalls)
+                        {
+                            if(frozen!=null) batch.Demand+=work.Visits+work.Bounds;
+                            else cache.Charge(work.Visits+work.Bounds);
+                        }
                         shared.Guided=true;
                     }
                     RouteGuided(build);
@@ -913,7 +942,9 @@ namespace Crossing
                     if(!guide.IsEmpty)
                     {
                         if(successors[i]==NoExit) continue;
-                        remaining=Math.Max(remaining,guide[i]*Discount);
+                        double price=region.Distance.IsEmpty ? guide[i] : region.Bound(i);
+                        if(price>guide[i] && price*Discount>remaining) batch!.Tightened();
+                        remaining=Math.Max(remaining,price*Discount);
                     }
                     if (remaining>=bound) continue;
                     if (limited && i>0)

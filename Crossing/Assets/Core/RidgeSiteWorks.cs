@@ -20,14 +20,37 @@ namespace Crossing
         }
         private readonly ShopTrip?[] shopTrips;
 
+        partial void EconomicBody(bool door);
+
+        // The grid supplies rounded centres only. A rotated mobile box or
+        // marine capsule fits inside the largest installed sweep, plus the
+        // same two millimetres of rounding as RidgeBody.Bound. Keep dock
+        // anchors on the full scan because their dry and wet centres differ.
+        private CandidateRows SiteBodies(RidgeSite site,CandidateGrid? grid,Span<uint> rows)
+        {
+            if(grid!=null)
+            {
+                long radius=(long)Math.Max(site.HalfX,site.HalfY)+Scale.MaximumBodyExtent+2;
+                grid.Targets(rows,site.X,site.Y,(int)Math.Min(radius,int.MaxValue));
+            }
+            return new CandidateRows(rows,units.Count);
+        }
+
         // No private obstacles enter order acceptance. A hidden unit is an
         // obstruction only on physical contact, never a remote placement probe.
         private bool WorksClear(RidgeSite lot,int skip=0,bool knownOnly=false)
         {
-            foreach(var u in units)
+            var grid=lot.WorldScale ? PositionCandidates() : null;
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            var scan=SiteBodies(lot,grid,rows);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                EconomicBody(false);
+                var u=units[i];
                 if(u.Id!=skip && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
                     (lot.WorldScale ? IndustryOverlap(lot,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading) :
                         RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)) && (!knownOnly || RidgeVisible(lot.Seat,u))) return false;
+            }
             foreach(var w in wrecks)
                 if(lot.Contains(w.X,w.Y) && (!knownOnly || RidgeVisible(lot.Seat,w.X,w.Y))) return false;
             return true;
@@ -67,12 +90,19 @@ namespace Crossing
         private void AssignWorksFace(Unit crew,RidgeSite lot,(int X,int Y) door)
         {
             var known=TravelFor(crew.Seat);
+            var grid=PositionCandidates();
+            int radius=FaceRadius(crew.Kind,grid);
             bool Try((int X,int Y) p)
             {
                 if(!known.Contains(p.X,p.Y) || known.Blocked(p.X,p.Y) ||
                     lot.Distance(p.X,p.Y)>CampusReport.StandOff+1) return false;
-                foreach(var u in units)
+                Span<uint> rows=stackalloc uint[grid?.Words??0];
+                grid?.Targets(rows,p.X,p.Y,radius);
+                var scan=new CandidateRows(rows,units.Count);
+                for(int i=scan.Next();i>=0;i=scan.Next())
                 {
+                    EconomicBody(false);
+                    var u=units[i];
                     if(u==crew || u.Health<=0 || !RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind)) continue;
                     int gap=Scale.Gap(crew.Kind,u.Kind);
                     if(Distance2(u,p.X,p.Y)<(long)gap*gap && (u.Seat==crew.Seat || RidgeVisible(crew.Seat,u))) return false;
