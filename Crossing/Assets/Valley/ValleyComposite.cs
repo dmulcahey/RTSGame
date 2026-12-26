@@ -15,6 +15,7 @@ namespace Crossing
     internal static class ValleyComposite
     {
         internal enum Mode { Reference, Detail, Mip1 }
+        private static readonly int MipBias=Shader.PropertyToID("_GlobalMipBias");
 
         internal static Mode Select(string[] args,CopyTextureSupport support)
         {
@@ -166,9 +167,16 @@ namespace Crossing
                 bake.SetViewport(new Rect(0,0,a.width,a.height));
                 bake.DisableScissorRect();
                 bake.ClearRenderTarget(true,true,Color.clear);
+                // URP scales explicit gradients by exp2(camera bias). Before
+                // the first camera this multiplier is zero. The public atlas
+                // has its own texel pitch even after a scaled viewer frame.
+                // Keep the override and restoration in the same GPU stream.
+                var viewerBias=Shader.GetGlobalVector(MipBias);
+                bake.SetGlobalVector(MipBias,new Vector4(0,1,0,0));
                 foreach (var tile in ridges)
                     if (tile.area.Overlaps(plan.Area))
                         bake.DrawMesh(tile.surface.sharedMesh,Matrix4x4.identity,stone,0,pass);
+                bake.SetGlobalVector(MipBias,viewerBias);
                 bake.GenerateMips(a);
                 bake.GenerateMips(b);
                 if (plan.FirstMip!=0)

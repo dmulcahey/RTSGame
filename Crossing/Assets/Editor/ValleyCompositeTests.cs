@@ -303,8 +303,29 @@ namespace Crossing.Editor
                     Debug.Log($"Survey {map.Code} pipeline={RenderPipelineManager.currentPipeline?.GetType().Name} " +
                         $"supported={stone.shader.isSupported} enabled={stone.GetShaderPassEnabled("CrossingParcelSurvey")} " +
                         $"extent={extent} depth={depth} rim={stone.GetVector("_LandscapeRim")}");
-                    var control=ReferenceCoverage(map,stone,pass,ridges);
-                    Compose(Mode.Reference);
+                    // The unscaled immediate path is the reference. A first
+                    // survey can run before any camera or after a scaled one.
+                    // Neither input may change a texel or lose the viewer bias.
+                    int bias=Shader.PropertyToID("_GlobalMipBias");
+                    var priorBias=Shader.GetGlobalVector(bias);
+                    void FromViewer(Mode mode,Vector4 value)
+                    {
+                        try
+                        {
+                            Shader.SetGlobalVector(bias,value);
+                            Compose(mode);
+                            Check(Shader.GetGlobalVector(bias).Equals(value),"Survey overwrote the viewer mip bias.");
+                        }
+                        finally { Shader.SetGlobalVector(bias,priorBias); }
+                    }
+                    byte[] control;
+                    try
+                    {
+                        Shader.SetGlobalVector(bias,new Vector4(0,1,0,0));
+                        control=ReferenceCoverage(map,stone,pass,ridges);
+                    }
+                    finally { Shader.SetGlobalVector(bias,priorBias); }
+                    FromViewer(Mode.Reference,Vector4.zero);
                     Check(stone.GetFloat("_ParcelLod")==.5f && tint!.mipmapCount==11,"Missing native survey.");
                     Check(tint!.depth==0 && relief!.depth==0,"Resident survey retained a depth attachment.");
                     var drawn=Read(tint!,0);
@@ -317,6 +338,7 @@ namespace Crossing.Editor
                         if (drawn[i]==255) covered++;
                     }
                     Debug.Log($"Ground {map.Code} immediate and command masks match, covered={covered}");
+                    Check(drawn.SequenceEqual(control),"First survey inherited an uninitialized camera mip bias.");
                     var source=Enumerable.Range(1,10).Select(m=>(color:Read(tint!,m),slope:Read(relief!,m))).ToArray();
                     byte Coverage(int x,int z) => source[0].color[(z*512+x)*4+3];
                     Debug.Log($"Ground {map.Code} pass={pass} precompiled={ready} format={tint!.graphicsFormat} " +
@@ -363,7 +385,7 @@ namespace Crossing.Editor
                     int count=owned.Count;
                     for (int repeat=0;repeat<2;repeat++)
                     {
-                        Compose(Mode.Mip1);
+                        FromViewer(Mode.Mip1,repeat==0 ? new Vector4(-1,.5f,0,0) : new Vector4(1,2,0,0));
                         Check(owned.Count==count && stone.GetFloat("_ParcelLod")==1 &&
                             tint!.width==512 && tint.height==405 && tint.mipmapCount==10 &&
                             relief!.mipmapCount==10 && tint.depth==0 && relief.depth==0,
