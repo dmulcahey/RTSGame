@@ -107,10 +107,32 @@ namespace Crossing
             Require(recent.GetProperty("seats")[last].GetProperty("seat").GetInt32() == last &&
                 recent.GetProperty("ActiveMask").GetInt32() == game.ActiveMask, "Recent report lost a participant");
             var work = Query(true, "replay", path, "--work-from", "1", "--seat", "3");
-            Require(work.GetProperty("outputs").GetProperty("final").GetString() == source.FinalFingerprint,
+            Require(work.GetProperty("outputs").GetProperty("final").GetString() == source.FinalFingerprint &&
+                work.GetProperty("seek").GetProperty("suffix").GetProperty("ticks").GetInt32() == 1 &&
+                work.GetProperty("windowMarks").GetInt32() == 1,
                 "Last-seat workload failed to reach the recording endpoint");
+            // One bounded CLI query distinguishes a decoded opening from
+            // its warm fork without treating a public checkpoint as a load.
+            var endpoint = Query(true, "replay", path, "--work-from", "2", "--seat", "3", "--sample-forks", "1");
+            var cold = endpoint.GetProperty("seek");
+            var warm = endpoint.GetProperty("allocations").GetProperty("seeks")[0];
+            var expectedView = ScenarioFiles.Hash(System.Security.Cryptography.SHA256.HashData(SeatPacket(game.View(last))));
+            Require(endpoint.GetProperty("outputs").GetProperty("views").GetString() == expectedView &&
+                endpoint.GetProperty("catchupTicks").GetInt32() == game.Tick &&
+                endpoint.GetProperty("catchupInputs").GetInt32() == source.InputCount &&
+                cold.GetProperty("loadedTick").GetInt32() == source.StartTick &&
+                cold.GetProperty("loadedApplied").GetInt32() == 0 &&
+                cold.GetProperty("checkpointTick").GetInt32() == game.Tick &&
+                cold.GetProperty("checkpointApplied").GetInt32() == source.InputCount &&
+                cold.GetProperty("validation").GetProperty("marks").GetInt32() == source.FingerprintCount &&
+                warm.GetProperty("loadedTick").GetInt32() == game.Tick &&
+                warm.GetProperty("loadedApplied").GetInt32() == source.InputCount &&
+                warm.GetProperty("validation").GetProperty("marks").GetInt32() == 1 &&
+                warm.GetProperty("validation").GetProperty("ticks").GetInt32() == 0,
+                "Cold replay or sampled fork lost a private report, checkpoint validation or actual load");
             var why = Query(true, "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "3");
-            Require(why.GetProperty("seat").GetInt32() == last && !why.TryGetProperty("observations", out _),
+            Require(why.GetProperty("seat").GetInt32() == last && !why.TryGetProperty("observations", out _) &&
+                !why.TryGetProperty("seek", out _) && !why.TryGetProperty("restoredBytes", out _),
                 "Scoped replay included private reports");
             Query(false, "replay", path, "--work-from", "1", "--seat", "4");
             Query(false, "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "4");

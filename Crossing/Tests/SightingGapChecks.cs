@@ -263,6 +263,7 @@ namespace Crossing
             return actor.Id;
         }
 
+        internal int FirstStoredDisclosure(int seat) => sightings![seat]!.Current.Active[0].Id;
         internal int EyeRank(int id) => units.Hot.Rank(Find(id)!.Row);
         internal void NudgeEye(int rank)
         {
@@ -509,6 +510,94 @@ namespace Crossing
                 "A phase column leaked or a frozen report retained borrowed storage");
         }
 
+        // Clip bytes must be independent of checkpoint reuse. The existing
+        // staged volley retires the first foreign row on its first tick.
+        // Revisit this control if compact storage stops swapping in the tail.
+        private static void WindowRankChecks(Duel source)
+        {
+            var game=Duel.RestoreState(source.SaveState(),source.Scale);
+            game.Inherit(source.StagedSource,source.SourceSeed);
+            using var journal=Scenario.Record(game,1,1,watch:true);
+            int lost=game.FirstStoredDisclosure(0);
+            game.Step();
+            int first=game.View(0).Units.First(c=>c.Seat!=0).Id;
+            Require(!game.KnowsActor(0,lost) && game.FirstStoredDisclosure(0)!=first,
+                "Volley did not disturb compact disclosure order");
+
+            CheckPrivateWindow(game,journal,"casualty",first);
+        }
+
+        // Stage an extra observer at the founding HQ, then retire that
+        // observer while the newer building remains in sight. Keep this
+        // live-before-remembered pair in the opposite order to actor IDs.
+        private static void BuildingWindowChecks(Duel source,int house,int gap)
+        {
+            var game=Duel.RestoreState(source.SaveState(),source.Scale);
+            game.Inherit(source.StagedSource,source.SourceSeed);
+            using var journal=Scenario.Record(game,1,1,watch:true);
+            var owner=game.View(1);
+            var home=new RidgeSite(RidgeHomestead.FoundingHQ(owner,1)!);
+            var near=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>home.ExitAt(i,gap))
+                .First(p=>RidgeConvoy.Fits(owner.Layout,Hull.Heavy,p.X,p.Y));
+            int eye=game.StageScaleActor(0,Hull.Heavy,near,hold:true);
+            game.Step();
+            var held=game.View(0);
+            var prior=held.Exploration!.Buildings.ToArray();
+            Require(home.Id<house && prior.Any(b=>b.Id==home.Id && b.Live) &&
+                prior.Any(b=>b.Id==house && b.Live),"Missing both live sites before withdrawal");
+
+            game.LoseEyes(game.EyeRank(eye));
+            game.Step();
+            var live=game.View(0);
+            var sites=live.Exploration!.Buildings.ToArray();
+            Require(sites.Length==2 && sites[0].Id==house && sites[0].Live && sites[1].Id==home.Id &&
+                !sites[1].Live && sites[1].Tick==held.Tick && live.ReportedContact(home.Id)==null &&
+                !game.View(1).Exploration!.Buildings.ToArray().Any(b=>b.Id==home.Id || b.Id==house),
+                "Window needs a visible site and an older remembered site exclusive to its viewer");
+            CheckPrivateWindow(game,journal,"building sight loss");
+            Require(held.Exploration.Buildings.ToArray().SequenceEqual(prior) &&
+                live.Exploration.Buildings.ToArray().SequenceEqual(sites),"Window changed held building markers");
+        }
+
+        private static void CheckPrivateWindow(Duel game,MatchRecording journal,string label,int? first=null)
+        {
+            var bytes=journal.Capture().Encode();
+            var history=RecordedMatch.Read(bytes,game.Scale);
+            int mark=history.Timeline.Checkpoints.Span[^1];
+            Require(history.Marks[mark].Tick==game.Tick && history.Timeline.Knowledge.At(mark)==null,
+                $"Missing cold {label} checkpoint");
+            var cold=history.Window(game.Tick,game.Tick).Encode();
+            Require(history.Timeline.Knowledge.At(mark)!=null &&
+                (first==null || history.Open(game.Tick).Game.FirstStoredDisclosure(0)==first),
+                $"Missing restored {label} checkpoint or disclosure order");
+            var warm=history.Window(game.Tick,game.Tick).Encode();
+            Require(cold.SequenceEqual(warm),$"Checkpoint reuse changed private window bytes after a {label}");
+
+            var clip=RecordedMatch.Read(cold,game.Scale);
+            clip.Verify();
+            var reader=clip.Open(game.Tick);
+            Require(clip.Encode().SequenceEqual(cold) && clip.FinalFingerprint==history.FinalFingerprint &&
+                history.Encode().SequenceEqual(bytes) && reader.Game.SaveState().SequenceEqual(game.SaveState()),
+                "Window changed the source or game state");
+            // Read the saved marker order before a full survey can regroup
+            // live and remembered buildings and hide an export error.
+            var opening=Duel.RestoreState(clip.Marks[0].State!,game.Scale);
+            clip.Timeline.Knowledge.At(0)!.Restore(opening,null);
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                var live=game.View(seat);
+                var replay=reader.Observe(seat);
+                var sites=live.Exploration!.Buildings.ToArray();
+                Require(SeatPacket(live).SequenceEqual(SeatPacket(replay)) &&
+                    live.Exploration.SameCoverage(replay.Exploration) &&
+                    sites.SequenceEqual(opening.Exploration(seat)!.Buildings.ToArray()) &&
+                    sites.SequenceEqual(replay.Exploration!.Buildings.ToArray()) &&
+                    live.Units.Zip(replay.Units,(a,b)=>a.SameSighting(b)).All(s=>s),
+                    $"Window changed a private report or sighting for seat {seat}");
+            }
+            Console.WriteLine($"PASS {label} window tick {game.Tick}, {cold.Length} bytes cold and restored");
+        }
+
         private static void RecycledKnowledge(Duel source)
         {
             // Use a real earlier cue. Only an explicit fixture can replace
@@ -669,6 +758,7 @@ namespace Crossing
             game.PrepareKnowledge();
             var active=game.Exploration(0)!;
             Require(game.KnowsActor(0,house),"Missing live building control");
+            BuildingWindowChecks(game,house,gap);
             int seenAt=game.Tick;
             game.KnowledgePose(eye,observer.X,observer.Y);
             Require(!game.KnowsActor(0,house) && game.Exploration(0)!.Buildings.ToArray().Any(site=>
@@ -931,6 +1021,7 @@ namespace Crossing
             RemappedSightings();
             var live=Duel.RidgeVolleyFixture(repair:true,scaled:true);
             var plain=Duel.RidgeVolleyFixture(repair:true,scaled:true);
+            WindowRankChecks(live);
             RecycledKnowledge(live);
             for(int seat=0;seat<live.SeatCount;seat++)
             {

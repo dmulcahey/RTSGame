@@ -65,17 +65,17 @@ namespace Crossing
                 MatchStream.Check(io.Number(seat)==seat && io.Number(SightMask(seat))==SightMask(seat) &&
                     io.Number(viewer.Through)==shotSerial[seat],"Wrong clip perspective or event cursor.");
                 ulong serial=io.Bits((ulong)viewer.Serial);
-                var rows=viewer.Current.Active;
+                int count=viewer.Current.Active.Length;
                 MatchStream.Check(serial<=(ulong)int.MaxValue*RidgeCapacity.Save.Contacts &&
-                    serial>=(ulong)rows.Length && io.Number(rows.Length)==rows.Length,"Wrong clip contact count.");
+                    serial>=(ulong)count && io.Number(count)==count,"Wrong clip contact count.");
                 var used=io.Reading ? new HashSet<int>() : null;
                 var stamps=io.Reading ? new HashSet<ulong>() : null;
-                foreach(var row in rows)
+                void Contact(Disclosure row)
                 {
                     int id=io.Number(row.Id);
                     ulong stamp=io.Bits((ulong)row.Serial);
                     int since=io.Number(row.Since),after=io.Number(row.After);
-                    if(!io.Reading) continue;
+                    if(!io.Reading) return;
                     MatchStream.Check(used!.Add(id) && stamp>0 && stamp<=serial && stamps!.Add(stamp) &&
                         (uint)since<=Tick && (uint)after<=viewer.Through,"Invalid clip contact continuity.");
                     if(!viewer.Current.TryGetValue(id,out var seen))
@@ -85,7 +85,31 @@ namespace Crossing
                     seen.After=after;
                     viewer.Current.Put(this,seen);
                 }
-                if(io.Reading) viewer.Serial=(long)serial;
+                if(io.Reading)
+                {
+                    // Archived contacts bind by ID regardless of original storage order.
+                    for(int i=0;i<count;i++) Contact(default);
+                    viewer.Serial=(long)serial;
+                }
+                else if(count!=0)
+                {
+                    // A local loss swaps the last disclosure into the vacated
+                    // slot. A checkpoint rebuilds in roster order. Emit the
+                    // same foreign ranks as publication without moving either.
+                    var grid=dependencies.Knowledge!.Grid;
+                    int written=0;
+                    for(int page=0;page*PublicationWidth<units.Count;page++)
+                    {
+                        ulong foreign=viewer.Members(page)&~grid.PublicationOwners(seat,page);
+                        while(foreign!=0)
+                        {
+                            int rank=page*PublicationWidth+WorldGeneration.Take(ref foreign);
+                            Contact(viewer.Current[units[rank].Id]);
+                            written++;
+                        }
+                    }
+                    MatchStream.Check(written==count,"Incomplete clip disclosure ranks.");
+                }
                 if(viewer.Explored is RidgeExploration land) WindowLand(io,seat,viewer,land);
             }
         }

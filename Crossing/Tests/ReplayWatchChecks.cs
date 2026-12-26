@@ -226,9 +226,26 @@ namespace Crossing
                 decoded.Timeline.Checkpoints.Span.SequenceEqual(offsets) &&
                 held.Checkpoints.Equals(live.Checkpoints) && live.Checkpoints.Equals(saved.Timeline.Checkpoints),
                 "Hash-only marks entered the index or a publication rebuilt it");
+            // Direct workload callers bypass CLI normalization. A poisoned
+            // opening makes a missing guard fail immediately instead of
+            // advancing indefinitely toward an unreachable endpoint.
+            var invalid=RecordedMatch.Decode(file);
+            invalid.Marks[0].Hash[0]^=1;
+            void RejectEndpoint(int from,int tick,int applied)
+            {
+                try { ReplayWork.Query(invalid,0,from,tick,applied,0); }
+                catch(ArgumentOutOfRangeException error) when(error.ParamName=="applied") { return; }
+                throw new Exception("Accepted an unreachable workload endpoint");
+            }
+            RejectEndpoint(invalid.EndTick,invalid.EndTick,invalid.InputCount+1);
+            RejectEndpoint(prior.Tick-1,prior.Tick-1,after);
+            RejectEndpoint(prior.Tick,prior.Tick+1,prior.Applied);
             var cold=decoded.Open(game.Tick);
             var warm=decoded.Open(game.Tick);
             Require(cold.RestoredTick==prior.Tick && warm.RestoredTick==prior.Tick &&
+                cold.LoadedMark==0 && warm.LoadedMark==offsets[1] &&
+                cold.VerifiedMarks==decoded.Marks.Length && warm.VerifiedMarks==decoded.Marks.Length-offsets[1] &&
+                cold.RestoredBytes==decoded.Marks[0].State!.Length && warm.RestoredBytes==decoded.Marks[offsets[1]].State!.Length &&
                 cold.Game.SaveState().SequenceEqual(game.SaveState()) &&
                 warm.Game.SaveState().SequenceEqual(game.SaveState()) &&
                 cold.Observe(0).Exploration!.SameCoverage(warm.Observe(0).Exploration),
@@ -250,10 +267,13 @@ namespace Crossing
             marks.Insert(offsets[1]+1,new MatchMark(prior.Tick,after,MatchRecording.Fingerprint(changed),changed));
             var paired=new RecordedMatch(decoded.Inputs,marks.ToArray(),gap,1,decoded.Seed,scale:decoded.Scale);
             paired.Verify();
+            var earlier=ReplayWindow.Open(paired,0,prior.Tick,prior.Applied,prior.Tick,after,out int left);
+            var later=ReplayWindow.Open(paired,0,prior.Tick,after,prior.Tick,after,out int right);
             Require(paired.Timeline.Checkpoint(prior.Tick,prior.Applied)==1 &&
                 paired.Timeline.Checkpoint(prior.Tick,after)==2 &&
-                paired.Open(prior.Tick,prior.Applied).Game.SaveState().SequenceEqual(held.Open(prior).Game.SaveState()) &&
-                paired.Open(prior.Tick,after).Game.SaveState().SequenceEqual(changed),
+                left==offsets[1] && right==left+1 && earlier.LoadedMark==left && later.LoadedMark==right &&
+                earlier.Game.SaveState().SequenceEqual(held.Open(prior).Game.SaveState()) &&
+                later.Game.SaveState().SequenceEqual(changed),
                 "Crossed the applied-input fence at a shared checkpoint tick");
 
             // Neither cold reconstruction nor a warm retry may skip a
@@ -376,6 +396,26 @@ namespace Crossing
             Refuse(contact,observer.Id,"undisclosed contact in clip");
             Refuse(contact+sizeof(int)+sizeof(ulong),mark.Tick+1,"future sighting in clip");
             RejectRecording(()=>MatchKnowledge.ReadWindow(facts,single.Marks[0],cut.Scale),"foreign opening state");
+            // The two staged poses precede the next checkpoint. A cold
+            // reader installs both fixtures to reconstruct private terrain.
+            // Counting from the selected mark would miss both replacements.
+            game.Step();
+            var staged=RecordedMatch.Read(journal.Capture().Encode());
+            var fixtures=staged.Inputs.Where(i=>i.Origin==InputOrigin.Fixture).ToArray();
+            long bytes=staged.Marks[0].State!.Length+fixtures.Sum(i=>i.Data!.LongLength);
+            JsonElement Work() => JsonSerializer.SerializeToElement(
+                ReplayWork.Query(staged,0,game.Tick,game.Tick,staged.InputCount,0));
+            var cold=Work();
+            var warm=Work();
+            Require(fixtures.Length==2 && cold.GetProperty("restores").GetInt32()==1+fixtures.Length &&
+                cold.GetProperty("restoredBytes").GetInt64()==bytes &&
+                cold.GetProperty("catchupInputs").GetInt32()==staged.InputCount &&
+                warm.GetProperty("restores").GetInt32()==1 &&
+                warm.GetProperty("restoredBytes").GetInt64()==staged.Marks[^1].State!.Length &&
+                warm.GetProperty("catchupInputs").GetInt32()==0 &&
+                cold.GetProperty("outputs").GetRawText()==warm.GetProperty("outputs").GetRawText() &&
+                cold.GetProperty("outputs").GetProperty("final").GetString()==ScenarioFiles.Hash(game.SaveState()),
+                "Cold fixture loads or warm knowledge reuse were incorrectly attributed");
             Console.WriteLine("PASS private window exploration, contact continuity, opening validation and continuation");
         }
 

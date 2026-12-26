@@ -48,9 +48,18 @@ JSON
 cat "$cases/branches/at-89/output.log"
 ```
 
-`record` starts a generated Ridge AI match. Use `--solo 1` for West with a host-controlled opponent. The game loads the same preset format as Admin. A positive tick count records both solo commitments. Use `--ticks 0` for an uncommitted start. The requested cover count applies when generating the survey. A known survey seed must agree with the recorded seed. `verify` replays the full history and checks authoritative fingerprints. `replay` restores the nearest preceding checkpoint and advances to the requested tick. Check `RestoredTick`, `Applied` and the observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
+`record` starts a generated Ridge AI match. Use `--solo 1` for West with a host-controlled opponent. The game loads the same preset format as Admin. A positive tick count records both solo commitments. Use `--ticks 0` for an uncommitted start. The requested cover count applies when generating the survey. A known survey seed must agree with the recorded seed. `verify` replays the full history and checks authoritative fingerprints. `RestoredTick` identifies the checkpoint selected by `replay`. Reconstructing a seat’s observations can start earlier. Check the resulting tick, `Applied` count and observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
 
 The five independent commands read the same recording. The two-tick window checks both the authoritative state and West’s report. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
+
+To check replay work in the same Bash session, compare `outputs` in `$cases/sampled.json` with `$cases/branches/west-window/output.log`. This example opens before the orders at tick 87 and includes every order through tick 89.
+
+```sh
+Tools/scenario.sh replay "$cases/game.rcm" --work-from 87 --at 89 --seat 0 --sample-forks 1 > "$cases/sampled.json"
+cat "$cases/sampled.json"
+```
+
+See [replay work](#investigate-a-captured-position) for the difference between a cold seek and a warm sample.
 
 The `recorded` fork retains the original decisions inside a recorded interval. For fresh decisions choose `all` or a comma-separated list of distinct seat IDs in decision order. Deployment proceeds in order. On later eligible ticks controllers read their authorized views at the same point and apply decisions in the specified order. Use `none` for no new AI orders. Paired matches also accept `west`, `east` and the paired Watch step `both`. A held clock needs a legal resume before it can advance. For a standalone fork, use a new filename in an existing private directory. Keep the parent immutable.
 
@@ -77,6 +86,12 @@ The import result’s `flight` section summarizes local diagnostic frames. With 
 For a visible actor, start at or after the last observer cut within its current sighting. Choose the recorded seat, actor ID, field and absolute applied count. Use `--from-applied` for a cut within the first tick.
 
 For `--why`, `--work-from` and position extraction, limit each window to 180 ticks and 4,096 inputs. From the last retained checkpoint at or before the opening cursor to the end, allow at most 3,600 ticks and 16,384 inputs. On refusal, shorten the window near a retained checkpoint while preserving the viewer boundary. Extraction includes the opening tick’s inputs, so check that the whole tick is in scope.
+
+Reuse a result only for the same build, rules, recording, branch, seat and exact window. Match each tick with its absolute input count. Compare `outputs` before interpreting work. Keep the report private because it includes authority digests.
+
+* `seek.loadedTick` and `seek.loadedApplied` identify the state actually loaded. `seek.validation` covers the advance to `seek.checkpointTick` and `seek.checkpointApplied`, counting the loaded mark too. This prefix can precede the checkpoint limit above.
+* `seek.suffix` covers the remaining advance to the opening. `catchupTicks` and `catchupInputs` include both parts. `windowMarks` counts subsequent mark checks. `restores` and `restoredBytes` count installed state payloads through the end, including staged fixture data. Archive decoding is separate.
+* `allocations.seeks` gives each sampled cursor after warm-up. A fresh process can repeat earlier validation. For example, reaching tick 4,100 through checkpoint 3,600 can require 4,100 ticks from a cold start or 500 with verified observations.
 
 ```bash
 Tools/scenario.sh replay "$match" --at "$tick" --applied "$applied" \

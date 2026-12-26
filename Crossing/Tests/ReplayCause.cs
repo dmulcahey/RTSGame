@@ -37,8 +37,6 @@ namespace Crossing
             if (seat < 0 || actor <= 0 || change is not ("first" or "last"))
                 throw new ArgumentException("Select a player seat, positive actor and first or last change.");
             var read = Read(field);
-            if (from < source.StartTick || from > tick || tick > source.EndTick || tick - from > 180)
-                throw new ArgumentException("Use an ordered window of at most 180 ticks in the recording.");
             if (start == -1) start = source.Position(from, true);
             try
             {
@@ -46,12 +44,7 @@ namespace Crossing
                 stop = ScenarioCommand.Position(source, tick, stop, inputs).Applied;
             }
             catch (ArgumentException) { throw new ArgumentException("Invalid query cursor."); }
-            var checkpoint = source.Marks.Last(m => m.State != null && m.Tick <= from && m.Applied <= start);
-            if (stop < start || stop - start > 4096 || tick - checkpoint.Tick > 3600 || stop - checkpoint.Applied > 16384)
-                throw new ArgumentException("Choose a shorter interval near a retained checkpoint.");
-
-            var cursor = source.Open(from, start);
-            if (!cursor.Game.Player(seat)) throw new ArgumentException("Select a seat in this recording.");
+            var cursor = ReplayWindow.Open(source, seat, from, start, tick, stop, out _);
             Contact? Visible(Duel game)
             {
                 var view = game.View(seat);

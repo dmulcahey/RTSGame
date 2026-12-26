@@ -537,14 +537,21 @@ namespace Crossing
         private readonly IActorAllocator? storage;
         internal Duel.ActorLease? Columns { get; set; }
 
-        private void Install(Duel replacement)
+        private void Install(Duel replacement,int bytes)
         {
-            RestoredWorlds++;
             if(Columns!=null) Columns.Replace(replacement);
             else if(storage!=null) Columns=replacement.OwnActorColumns(storage);
             game=replacement;
+            RestoredWorlds++;
+            RestoredBytes+=bytes;
         }
+        // Count installed state payloads (including fixture metadata) over
+        // this cursor's lifetime. A cold seek can validate a later checkpoint
+        // by advancing from LoadedMark without installing that later state.
         internal int RestoredWorlds { get; private set; }
+        internal long RestoredBytes { get; private set; }
+        internal int LoadedMark { get; private set; }
+        internal int VerifiedMarks => nextMark-LoadedMark;
         public int Tick => game.Tick;
         private int consumed;
         private Action? checkCommand;
@@ -617,7 +624,9 @@ namespace Crossing
         {
             ready = false;
             var mark=match.Marks[at];
-            Install(Duel.RestoreState(mark.State ?? throw new InvalidDataException("Missing checkpoint."), match.Scale));
+            var state=mark.State ?? throw new InvalidDataException("Missing checkpoint.");
+            Install(Duel.RestoreState(state,match.Scale),state.Length);
+            LoadedMark=at;
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
             game.Inherit(match.Staged, match.Seed);
             if(snapshot!=null) game.RestoreKnowledge(snapshot);
@@ -679,7 +688,7 @@ namespace Crossing
                             break;
                         case InputOrigin.Fixture:
                             var previous=game.CaptureKnowledge();
-                            Install(game.RestoreFixture(item,match.Scale,out var replaced));
+                            Install(game.RestoreFixture(item,match.Scale,out var replaced),item.Data!.Length);
                             game.Inherit(true, match.Seed);
                             if (Tick != item.Tick) throw Diverged("A fixture changed the simulation clock.");
                             game.RestoreKnowledge(previous,replaced);
