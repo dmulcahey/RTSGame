@@ -134,8 +134,9 @@ namespace Crossing
             // all decisions and their acceptance, with the .NET cut. DEFLATE may differ.
             var history = workload.Validate(live, journal, out var activity);
             var full = live.Observe(RidgeWatch.All);
-            var bytes = history.Encode();
-            File.WriteAllBytes(Path.Combine(Setting("OUTPUT"), $"cycle-{cycle}.rcm"), bytes);
+            var path = Path.Combine(Setting("OUTPUT"), $"cycle-{cycle}.rcm");
+            File.WriteAllBytes(path, history.Encode());
+            var bytes = workload.ReadCompletedCycle(path);
             receipts.WriteLine(FormattableString.Invariant(
                 $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{live.WorkloadDamage},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)},{ActivityRow(activity)}"));
             receipts.Flush();
@@ -187,7 +188,12 @@ namespace Crossing
                 if (replay != null || lobby || Setting("VERIFY_LIVE_ISSUES") != "0" || Setting("RECORD") != "1" ||
                     Setting("VIEW") is "west" or "east" || int.Parse(Setting("WARMUP_TICKS")) != ticks)
                     throw new InvalidDataException("A staged workload needs dedicated live cycles.");
-                workload = RidgeWatchWorkload.Read(source, int.Parse(Setting("ACTIVE")), int.Parse(Setting("SEATS")), ticks);
+                var movement=Environment.GetEnvironmentVariable("CROSSING_WATCH_MOVEMENT");
+                var proof=Environment.GetEnvironmentVariable("CROSSING_WATCH_EXPECTED_MOVEMENT");
+                if (movement!=null && movement!="1") throw new InvalidDataException("Invalid staged movement selector.");
+                workload = RidgeWatchWorkload.Read(source, int.Parse(Setting("ACTIVE")), int.Parse(Setting("SEATS")), ticks, movement=="1");
+                if (workload.MovementProof!=proof) throw new InvalidDataException("Movement reference changed.");
+                if (proof!=null) Debug.Log("Watch movement proof="+proof);
                 if (workload.SourceSha256 != Setting("SOURCE_SHA256") || workload.CanonicalHash != Setting("CANONICAL_HASH") ||
                     workload.Damage != long.Parse(Setting("EXPECTED_DAMAGE")) ||
                     ActivityRow(workload.Activity) != Setting("EXPECTED_ACTIVITY"))
@@ -317,7 +323,7 @@ namespace Crossing
                         else
                         {
                             // Open the same pre-decision checkpoint for every cycle. The
-                            // normal worker runs the computers, never a prerecorded cursor.
+                            // normal worker advances the game using fresh computers or recorded player orders.
                             watch = workload.Open(out audienceCapture);
                             board = watch.Observe(RidgeWatch.All).Layout;
                             if (watch.Playback || watch.Tick != workload.StartTick || watch.Applied != 0 ||

@@ -6,8 +6,30 @@ using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class RecordedMatch
+    {
+        // Give a short real archive a valid digest and a false size. A limit
+        // rejection or a short stream must precede allocation of that body.
+        internal static void DamageBodyLength(byte[] file,int length)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(Header-sizeof(int)),length);
+            int end=file.Length-HashLength;
+            ArchiveDigest(file,end).CopyTo(file,end);
+        }
+    }
+
     public sealed partial class Duel
     {
+        // Measure on a private copy so the first worker slot remains clear
+        // for the full formation. A raw sample is never a recording source.
+        internal int SampleWorkerBytes()
+        {
+            var sample=RestoreState(SaveState());
+            int before=sample.ActorBytes().Length;
+            sample.StorageSlots(0,Hull.Worker,1);
+            return sample.ActorBytes().Length-before;
+        }
+
         // Codec stress only. Use the same pending directive shape on every
         // mobile, without simulating the path or inventing legal deployment.
         internal void StageCapacityQueues(int count)
@@ -17,8 +39,10 @@ namespace Crossing
                 {
                     var order = new Directive(Maneuver.March, actor.Id, RidgeLayout.OriginX, 0,
                         flags: OrderFlags.Append);
-                    var orders=new Unit.PendingOrders(actor);
-                    for(int i=0;i<count;i++) orders.Enqueue(order);
+                    // Add the rejected leg to the retained queues. Do not
+                    // allocate a second full population for the negative.
+                    var orders=actor.Orders ?? new Unit.PendingOrders(actor);
+                    for(int i=orders.Count;i<count;i++) orders.Enqueue(order);
                     actor.Orders=orders;
                 }
         }
@@ -26,6 +50,73 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Explicit schema control. Count the production FIFO rows in both
+        // directions without materializing a roster or a single order payload.
+        // CheckActorOrderCodec verifies the actual bytes and detached ownership.
+        internal static void CapacityBudgets()
+        {
+            const int depth=DirectiveCodec.QueueLimit;
+            const int live=RidgeCapacity.Walkers;
+            const int row=sizeof(int)+depth*DirectiveCodec.Size;
+            long pending=(long)live*depth;
+            Require((long)live*row<Duel.StateLimit && 2L*Duel.StateLimit==RecordedMatch.MaximumBytes &&
+                RecordedMatch.MaximumBytes<RecordedMatch.FileLimit, "Missing full roster archive reserve");
+            void Last(Action<long> admit,int limit,string name)
+            {
+                admit(limit);
+                RejectRecording(()=>admit((long)limit+1),name);
+            }
+            Last(Duel.CheckStateSize,Duel.StateLimit,"oversized state");
+            Last(RecordedMatch.CheckBodySize,RecordedMatch.MaximumBytes,"oversized archive body");
+            Last(RecordedMatch.CheckFileSize,RecordedMatch.FileLimit,"oversized archive file");
+            void ShortBody(int limit)
+            {
+                using var record=CapacityGame().Record();
+                var file=record.Capture().Encode();
+                RecordedMatch.Read(file).Verify();
+                void Reject(int claim,string reason)
+                {
+                    RecordedMatch.DamageBodyLength(file,claim);
+                    long before=GC.GetAllocatedBytesForCurrentThread();
+                    try { RecordedMatch.Read(file); throw new InvalidOperationException("Accepted a false body length."); }
+                    catch(InvalidDataException error) when(error.Message==reason) { }
+                    Require(GC.GetAllocatedBytesForCurrentThread()-before<claim,"Allocated an unverified archive body");
+                }
+                Reject(limit+1,"Invalid match content size.");
+                if(limit>2*Duel.BlockLimit) Reject(limit,"Incomplete match file.");
+            }
+            Scenario.Isolated(()=>ShortBody(RecordedMatch.MaximumBytes));
+            void Counts(MatchStream stream)
+            {
+                var queue=new Queue<Directive>(Enumerable.Repeat(default(Directive),depth+1));
+                void Row() => stream.Pending(queue,static d=>d,depth);
+                RejectRecording(Row,"overlong queue");
+                queue.Dequeue();
+                for(int i=0;i<live;i++) Row();
+                Require(queue.Count==depth,"Truncated last actor queue");
+                queue.Clear();
+                queue.Enqueue(default);
+                RejectRecording(Row,"one excess aggregate order");
+                int included=checked((int)(pending-(Duel.StateLimit-Duel.BlockLimit)/row*depth));
+                stream.Count(MatchStream.CollectionBudget-included,int.MaxValue);
+                RejectRecording(()=>stream.Count(1),"spent collection budget");
+                stream.ResetRecord();
+                stream.Count(MatchStream.CollectionBudget,int.MaxValue);
+                RejectRecording(()=>stream.Count(1),"pending credit on an unrelated collection");
+                stream.ResetRecord();
+                Row();
+            }
+            using var data=new MemoryStream();
+            using(var writer=new BinaryWriter(data,System.Text.Encoding.UTF8,true))
+                Counts(new MatchStream(writer));
+            data.Position=0;
+            using var reader=new BinaryReader(data);
+            Counts(new MatchStream(reader));
+            Require(data.Position==data.Length,"Unread collection boundary");
+            Console.WriteLine($"PASS pending={pending} checkpoint={Duel.StateLimit} body={RecordedMatch.MaximumBytes} " +
+                $"file={RecordedMatch.FileLimit} rejected={depth+1} aggregate={pending+1}");
+        }
+
         internal static void MatchCapacityChecks()
         {
             Scenario.Isolated(CapacityEnvelope);
@@ -34,18 +125,11 @@ namespace Crossing
 
         private static void CapacityEnvelope()
         {
-            var game = CapacityGame(CapacityRules(("fog", 0), ("capacity", RidgeCapacity.Mobile),
-                ("queueLimit", RidgeCapacity.Queue)), solo:false);
+            var game = FullStorageGame(CapacityRules(("fog", 0), ("capacity", RidgeCapacity.Mobile),
+                ("queueLimit", RidgeCapacity.Queue)));
             CapacityStart(game);
-            int before = game.ActorBytes().Length;
-            game.CapacityFixture(0, Hull.Worker, 1);
-            int worker = game.ActorBytes().Length - before;
-            for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat)
-            {
-                var field = game.View(seat);
-                game.CapacityFixture(seat, Hull.Tower, RidgeCapacity.Sites - RidgeCapacity.SiteCount(field));
-                game.CapacityFixture(seat, Hull.Worker, RidgeCapacity.Mobile - RidgeRecruitment.From(field).Live);
-            }
+            int worker = game.SampleWorkerBytes();
+            game.FillStorage();
             game.MarkStagedFixture();
             int roster = game.ActorBytes().Length, baseline = game.SaveState().Length;
             int live = RidgeCapacity.Walkers;
@@ -55,7 +139,10 @@ namespace Crossing
                 (long)mobile * (sizeof(int) + depth * DirectiveCodec.Size);
 
             // Include one Int32 per pending queue. Check before allocation.
-            Require(worker > 0 && State(live, queue) <= Duel.StateLimit, "Invalid actor size or checkpoint budget");
+            long expected=State(live,queue);
+            long opening=RecordedMatch.BodyBytes(game.SourceSeed)+2L*RecordedMatch.MarkBytes+expected;
+            Require(worker>0 && expected<=Duel.StateLimit && opening<=RecordedMatch.MaximumBytes,
+                $"Full staged checkpoint needs {expected}/{Duel.StateLimit} bytes and {opening}/{RecordedMatch.MaximumBytes} archive bytes");
             game.StageCapacityQueues(queue);
             byte[] full = game.SaveState();
             Require(full.Length == State(live, queue) && Duel.RestoreState(full).SaveState().SequenceEqual(full),
@@ -67,6 +154,7 @@ namespace Crossing
                 Require(archive.Staged && archive.Fork(game.Tick).SaveState().SequenceEqual(full),
                     "Full roster replay drift");
             }
+            Require(game.Recording==null,"Full roster recorder retained a closed session");
             var view = game.View(0);
             using var body = new MemoryStream();
             using var writer = new BinaryWriter(body);

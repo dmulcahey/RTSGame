@@ -74,6 +74,10 @@ namespace Crossing
             catch(InvalidOperationException e) when(e.Message=="Foreign actor orders.") { }
             if(target.Orders!=held || held.Count!=DirectiveCodec.QueueLimit || !held.Peek().Same(Leg(0)))
                 throw new InvalidOperationException("A rejected replacement changed pending orders.");
+            target.Orders=null;
+            held.Clear();
+            if(held.Count!=0 || target.Orders!=null || source.Orders?.Count!=DirectiveCodec.QueueLimit)
+                throw new InvalidOperationException("Detached queue cleanup affected the source.");
         }
     }
 
@@ -193,8 +197,12 @@ namespace Crossing
             return stored;
         }
 
-        internal static void Check() =>
-            Console.WriteLine($"PASS match schema {Verify()} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
+        internal static void Check()
+        {
+            int entries=Verify();
+            DuelChecks.CapacityBudgets();
+            Console.WriteLine($"PASS match schema {entries} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
+        }
 
         // Excluding the outer cache must not silently exempt a new
         // decision-bearing member from persistence review.

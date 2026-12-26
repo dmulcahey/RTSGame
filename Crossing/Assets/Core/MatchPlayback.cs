@@ -20,7 +20,7 @@ namespace Crossing
 
     // Derived only. Never put knowledge into canonical simulation state.
     // A private clip can start mid-match, so retain its opening separately. Bound
-    // subsequent immutable checkpoints to one state budget. On eviction
+    // subsequent immutable checkpoints to one private block. On eviction
     // a reader replays from the nearest earlier retained checkpoint.
     internal sealed partial class MatchKnowledge
     {
@@ -77,13 +77,13 @@ namespace Crossing
         {
             if(At(mark)!=null) return;
             var snapshot=game.CaptureKnowledge();
-            if(mark!=0 && snapshot.Bytes>Duel.StateLimit) return;
+            if(mark!=0 && snapshot.Bytes>Duel.BlockLimit) return;
             lock(saved)
             {
                 if(saved.ContainsKey(mark)) return;
                 if(mark!=0)
                 {
-                    while(bytes+snapshot.Bytes>Duel.StateLimit) EvictOldest();
+                    while(bytes+snapshot.Bytes>Duel.BlockLimit) EvictOldest();
                     order.Enqueue(mark);
                     bytes+=snapshot.Bytes;
                 }
@@ -469,7 +469,9 @@ namespace Crossing
     // cannot distinguish an edit, a pending single step and a second edit.
     public sealed partial class RecordedMatch
     {
-        internal const int MaximumBytes = 128 * 1024 * 1024;
+        // Preserve the two checkpoint budgets shared by the opening, later
+        // marks and inputs. Archive and entry limits both apply to a history.
+        internal const int MaximumBytes = checked(2 * Duel.StateLimit);
         internal const int MaximumEntries = 1_000_000;
         internal readonly MatchInput[] Inputs;
         internal readonly MatchMark[] Marks;

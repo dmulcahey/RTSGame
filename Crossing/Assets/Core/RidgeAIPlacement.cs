@@ -132,13 +132,18 @@ namespace Crossing
             // One distinct blocker leaves it open to that worker alone. For a
             // direct query skip the worker and stop at the first obstruction.
             private PickupSlot InspectPickup(Decision plan,int node,int slot,Contact? skip,
-                InfluenceField? field,ref long visited)
+                Contact? builder,InfluenceField? field,ref long visited)
             {
                 SurveyPickup();
                 var map=plan.View.Layout;
                 var point=map.PickupAt(node,slot);
                 var lane=new PickupSlot { Known=true, Closed=map.Blocked(point.X,point.Y) };
+                // Only haulers query this survey. The dispatched builder
+                // cannot claim a lane and its previous target is obsolete.
+                if(builder!=null && AssignedTarget(map,Hull.Worker,point.X,point.Y,
+                    builder.Kind,builder.TargetX,builder.TargetY)) lane.Closed=true;
                 if(lane.Closed) return lane;
+                int moved=builder?.Id ?? 0;
                 if(field!=null)
                 {
                     var local=field.At(point.X,point.Y);
@@ -148,13 +153,13 @@ namespace Crossing
                         field.Refined++;
 #endif
                         var other=plan.Team[i];
-                        if(TargetOverlap(Hull.Worker,point.X,point.Y,other.Kind,other.TargetX,other.TargetY,map.Scale) &&
+                        if(other.Id!=moved && AssignedTarget(map,Hull.Worker,point.X,point.Y,other.Kind,other.TargetX,other.TargetY) &&
                             Obstruct(ref lane,other)) return lane;
                     }
                     // A returning worker's reserved pickup can be far from
                     // its new destination, even across a seam boundary.
                     foreach(var claim in pickups)
-                        if(PickupsOverlap(point,claim.Value.Point,map.Scale) &&
+                        if(claim.Key!=moved && PickupsOverlap(point,claim.Value.Point,map.Scale) &&
                             plan.Own(claim.Key) is Contact other && other.State==Work.Return &&
                             Obstruct(ref lane,other)) break;
                     return lane;
@@ -163,8 +168,8 @@ namespace Crossing
                 foreach(var other in plan.Team)
                 {
                     visited++;
-                    if(other==skip || other==lane.Only) continue;
-                    if(TargetOverlap(kind,point.X,point.Y,other.Kind,other.TargetX,other.TargetY,map.Scale) ||
+                    if(other==skip || other==lane.Only || other.Id==moved) continue;
+                    if(AssignedTarget(map,kind,point.X,point.Y,other.Kind,other.TargetX,other.TargetY) ||
                         other.State==Work.Return && pickups.TryGetValue(other.Id,out var claim) &&
                         PickupsOverlap(point,claim.Point,map.Scale))
                     {
@@ -239,8 +244,13 @@ namespace Crossing
                 internal readonly int Mills, Wanted;
                 internal readonly (int X, int Y) Forward;
 
-                // Only the report's claims and physical obstructions persist
-                // for this decision. Accepted orders still change assigned.
+                // One dispatch precedes all pickup surveys. Overlay its
+                // confirmed destination on the frozen owner report without
+                // changing shared rows, indexed fields or recorded memory.
+                private Contact? builder;
+                internal void ReserveBuilder(Contact worker) => builder=writer.Builder(view,worker);
+
+                // Accepted gather orders still change assigned.
                 internal bool HasPickup(RidgeOpponent memory,Contact worker,int node,int assigned)
                 {
                     PickupSlot[]? slots=null;
@@ -249,26 +259,27 @@ namespace Crossing
                         if(pickupNodes==null)
                         {
                             pickupNodes=new PickupNode[view.Layout.SiteTotal];
-                            foreach(var claim in memory.pickups.Values)
-                                if((uint)claim.Node<pickupNodes.Length) pickupNodes[claim.Node].Claims++;
+                            foreach(var claim in memory.pickups)
+                                if(claim.Key!=builder?.Id && (uint)claim.Value.Node<pickupNodes.Length)
+                                    pickupNodes[claim.Value.Node].Claims++;
                         }
                         assigned-=pickupNodes[node].Claims;
                         slots=pickupNodes[node].Slots??=new PickupSlot[SlotCount];
                     }
                     else
                     {
-                        foreach(var claim in memory.pickups.Values)
-                            if(claim.Node==node) assigned--;
+                        foreach(var claim in memory.pickups)
+                            if(claim.Key!=builder?.Id && claim.Value.Node==node) assigned--;
                     }
 
                     for(int i=0;i<SlotCount;i++)
                     {
-                        var lane=slots==null ? memory.InspectPickup(plan,node,i,worker,null,ref pickupTests) : slots[i];
+                        var lane=slots==null ? memory.InspectPickup(plan,node,i,worker,builder,null,ref pickupTests) : slots[i];
                         if(!lane.Known)
                         {
                             if(pickupField==null && pickupTests>=2L*ours.Length)
                                 pickupField=writer.Prepare(columns?.Pickup,view,ours,Influence.Pickup);
-                            slots![i]=lane=memory.InspectPickup(plan,node,i,null,pickupField,ref pickupTests);
+                            slots![i]=lane=memory.InspectPickup(plan,node,i,null,builder,pickupField,ref pickupTests);
                         }
                         if(lane.Closed || lane.Only!=null && lane.Only!=worker) continue;
                         if(assigned<=0) return true;

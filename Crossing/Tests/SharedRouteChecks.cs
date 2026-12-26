@@ -12,6 +12,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal static void GroundSweepRanks() => MarchingField(RidgeConfig.Standard,false).CheckGroundRanks();
+
         // Staged reports isolate the group key. Production scale changes
         // rebuild the match. Never mutate the live scale to emulate an edit.
         internal static void MarchRevisions()
@@ -517,6 +519,149 @@ namespace Crossing
     public sealed partial class Duel
     {
 
+        private sealed partial class CandidateGrid
+        {
+            internal long RankReads,RankContacts;
+
+            internal void CheckGroundPrefix(Duel game,TravelMeter meter)
+            {
+                var box=meter.Find<TravelBox>(routes.Span);
+                box.Short=marchCount-1;
+                try
+                {
+                    _=new TravelBlockers(game);
+                    throw new InvalidOperationException("Accepted a truncated ground cut");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                finally { box.Short=0; }
+            }
+        }
+
+        partial void CountTravelRank(CandidateGrid grid,bool contact)
+        {
+            if(contact) ++grid.RankContacts;
+            else ++grid.RankReads;
+        }
+
+        // Staged rank adversaries. Compact the final actor into the first
+        // hole, then append a new last row. Full-cell misses, equal hits,
+        // a sparse cut and a ramp all retain the direct scan's priority.
+        internal void CheckGroundRanks()
+        {
+            units.Clear(); quarters.Clear();
+            int n=RidgeCapacity.Contacts;
+            int gap=Scale.Gap(Hull.Worker,Hull.Worker);
+            int lead=Scale.Gap(Hull.Worker,Hull.Lead);
+            var mover=RidgeAdd(0,Hull.Worker,(0,0));
+            var hole=RidgeAdd(0,Hull.Worker,(gap,gap));
+            var ship=RidgeAdd(1,Hull.Ferry,(0,0));
+            while(units.Count<n-2) RidgeAdd(units.Count&1,Hull.Worker,(gap,gap));
+            var a=RidgeAdd(1,Hull.Worker,(gap,0));
+            var b=RidgeAdd(0,Hull.Lead,(lead,0));
+            Require(units.Hot.RosterRows(out int prefix).IsEmpty && prefix==n,
+                "Identity order opened a rank map");
+            Require(units.Remove(hole),"Failed to compact ground ranks");
+            var tail=RidgeAdd(1,Hull.Worker,(gap,0));
+            var meter=new TravelMeter();
+            using(var lease=OwnActorColumns(meter))
+            {
+                EnterPhase(RidgePhase.Travel);
+                var grid=candidates=new CandidateGrid();
+                grid.Build(this,RidgePhase.Travel,n);
+                var prior=units.Select(u=>(u.X,u.Y)).ToArray();
+                var hot=units.Hot;
+                var order=meter.Find(hot.RosterRows(out _));
+                order.Short=n-1;
+                try
+                {
+                    _=new TravelBlockers(this);
+                    throw new InvalidOperationException("Accepted a truncated order column");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                finally { order.Short=0; }
+                grid.CheckGroundPrefix(this,meter);
+
+                var view=new TravelBlockers(this);
+                Require(view.Rows.Length==n && view.Row(n-1)==n-1 && view.Row(n-2)==b.Row &&
+                    b.Row==1 && view.Row(n-3)==a.Row && a.Row>b.Row &&
+                    view.Kinds[n-2]==b.Kind && view.Kinds[n-1]==tail.Kind,"Wrong rank to packed row mapping");
+                try { _=view.Row(n); throw new InvalidOperationException("Read an unused order row"); }
+                catch(IndexOutOfRangeException) { }
+                try { _=view.Kinds[n]; throw new InvalidOperationException("Read an unused hull row"); }
+                catch(IndexOutOfRangeException) { }
+
+                void Check(in TravelBlockers rows,Unit? want,bool packed=true)
+                {
+                    Require(ConflictRows(mover,0,0,true,prior,null)==want &&
+                        ConflictRows(mover,0,0,true,prior,grid)==want,"Missing direct blocker control");
+                    long calls=grid.RankReads,visits=grid.TrafficWork.Visits;
+                    Require(ConflictRows(mover,0,0,true,prior,grid,blockers:in rows)==want,
+                        "Changed ground blocker or priority");
+                    long work=grid.TrafficWork.Visits-visits;
+                    Require(work>0 && grid.RankReads-calls==(packed ? work : 0),"Unexpected packed ground path");
+                }
+                Check(in view,null);
+                int opened=order.Reads;
+                long full=grid.RankReads,contacts=grid.RankContacts;
+                long allocated=GC.GetAllocatedBytesForCurrentThread();
+                var warm=new TravelBlockers(this);
+                var clear=ConflictRows(mover,0,0,true,prior,grid,blockers:in warm);
+                Require(GC.GetAllocatedBytesForCurrentThread()==allocated && clear==null &&
+                    grid.RankReads-full>0 && grid.RankContacts==contacts && order.Reads==opened+1,
+                    "Packed miss allocated, fetched an actor or reopened order storage");
+                full=grid.RankReads-full;
+                opened=order.Reads;
+                Require(ConflictRows(mover,0,0,true,prior,grid)==null && order.Reads>opened,
+                    "Compacted control failed to use the order map");
+                Console.WriteLine($"Ground ranks rows={full} scalarOrder={order.Reads-opened} borrowedOrder=1 actors=0");
+
+                a.X=tail.X=gap-.25; b.X=lead-.25;
+                Check(in view,a);
+                a.Health=0; Check(in view,b);
+                b.Speed=0; Check(in view,tail);
+                tail.X=gap;
+                prior[n-1]=(tail.X,2*gap);
+                tail.X=0; tail.Y= -2*gap;
+                grid.Moved(this,n-1,tail,prior[n-1].X,prior[n-1].Y);
+                Check(in view,tail);
+
+                ulong generation=tail.Generation;
+                Require(units.Remove(tail),"Missing last actor");
+                var replacement=RidgeAdd(0,Hull.Worker,(0,0));
+                Require(replacement.Generation!=generation && units.Count==n,"Missing same-size replacement");
+                try
+                {
+                    ConflictRows(mover,0,0,true,prior,grid,blockers:in view);
+                    throw new InvalidOperationException("Read a stale order map");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Stale travel columns.") { }
+                try
+                {
+                    _=new TravelBlockers(this);
+                    throw new InvalidOperationException("Borrowed an old hull after replacement");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Stale travel ranks.") { }
+                grid.Build(this,RidgePhase.Travel,n);
+                prior[n-1]=(0,0);
+                var rebuilt=new TravelBlockers(this);
+                Check(in rebuilt,replacement);
+                grid.Build(this,RidgePhase.Travel,CandidateGrid.MinRoster-1);
+                var sparse=new TravelBlockers(this);
+                Check(in sparse,replacement,false);
+
+                Require(units.Remove(replacement),"Missing ramp crew");
+                var room=new Quarters(ship);
+                room.Guests.Add(new Guest(replacement)); quarters.Add(room);
+                replacement.WorkTicks=1;
+                grid.Build(this,RidgePhase.Travel,n-1);
+                var ramp=new TravelBlockers(this);
+                Require(grid.Passengers==1,"Missing ramp passenger");
+                Check(in ramp,replacement,false);
+                EnterPhase(RidgePhase.Idle);
+            }
+            Require(meter.Host.Live==0,"Retained phase storage after ground test");
+        }
+
         internal void CheckBridgeStep(int[] group)
         {
             int first=(Tick+1)%units.Count;
@@ -1012,7 +1157,9 @@ internal static class SharedRouteChecks
             Scenario.Isolated(DuelChecks.RecordedScoutMarch);
             Scenario.Isolated(DuelChecks.PreparedMarchOrders);
             Scenario.Isolated(MarchGroups);
+            Scenario.Isolated(RetainedGuides);
             Scenario.Isolated(Duel.DisconnectedDemand);
+            Scenario.Isolated(DuelChecks.GroundSweepRanks);
             Scenario.Isolated(DuelChecks.MarchRevisions);
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
             DuelChecks.BerthOrders();
@@ -1899,6 +2046,193 @@ internal static class SharedRouteChecks
         var blocked=worker.Boxes.Append((target-1,y-1,target+1,y+1)).ToArray();
         Group(new RidgeMap.ClearanceLayer(board,-1,worker.HalfX,worker.HalfY,blocked),target,true);
         Group(worker,target);
+    }
+
+    // Stage one regional objective and a sealed second goal so that the
+    // actual scheduler uses separate lanes but no nearest-goal product.
+    // Every delivered path is compared to a fresh exact search.
+    private static void RetainedGuides()
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var commit=new Directive(Maneuver.Commit,1);
+        Require(game.Apply(0,commit) && game.Apply(1,commit),"Regional march admission");
+        var board=game.View(1).Layout;
+        int edge=OriginX+board.Margin,goal=edge-board.Scale.Wall(Hull.Worker)-1;
+        const int start=26000,y=7000;
+        FieldLifetime(board,goal,y);
+        if(Environment.ProcessorCount<=1 || game.CandidateKernel.Serial) return;
+        int size=RidgeFormation.RegionalMinimum;
+        var orders=new Directive[size+2];
+        var paths=new Path[size];
+        for(int i=0;i<orders.Length;i++)
+        {
+            int id=game.StageScaleActor(1,Hull.Worker,(start,y+i));
+            orders[i]=new Directive(Maneuver.March,id,i<size ? goal : edge,y);
+            if(i>=size) continue;
+            Battlefield.ColdRoutes();
+            paths[i]=Duel.FieldRoute(start,y+i,goal,y,board) ?? throw new Exception("Missing regional detour");
+        }
+        var batch=game.Navigation.Marches;
+        int nodes=game.MarchGraphSize(1,goal,y);
+        using var workers=RidgePreparation.Control(2);
+        var allocator=new Duel.GridAllocator();
+        using(game.OwnActorColumns(allocator))
+        {
+            // A failed lane and failed fallback cannot publish a field.
+            batch.OnGroup=_=>throw new InvalidOperationException("Discard staged guide");
+            try
+            {
+                game.BeginPreparedMarch(1,orders);
+                throw new Exception("Expected interrupted guide lease");
+            }
+            catch(InvalidOperationException ex) when(ex.Message=="Discard staged guide") { }
+            finally { batch.OnGroup=null; }
+            bool loaded=false;
+            // Even the first scan of every build visits all n-1 turns.
+            // Pay the graph's existing dense discovery threshold in full.
+            for(int pass=0;pass<=3*nodes+1 && !loaded;pass++)
+            {
+                var prior=game.PreparedMarchWork;
+                batch.ShortArena=pass==0;
+                try
+                {
+                    game.BeginPreparedMarch(1,orders);
+                    try
+                    {
+                        var work=game.PreparedMarchWork;
+                        long builds=work.Guides-prior.Guides,saves=work.GuideSaves-prior.GuideSaves;
+                        long loads=work.GuideLoads-prior.GuideLoads;
+                        Require(work.Scheduled-prior.Scheduled==2 && builds+loads==1 &&
+                            saves==(pass==0 ? 1 : 0) && work.GuideCopyRows-prior.GuideCopyRows==(loads+saves)*nodes &&
+                            work.SharedSamples==prior.SharedSamples && work.Guided>prior.Guided,
+                            $"Regional field admission at {pass}, builds {builds}, saves {saves}, loads {loads}");
+                        loaded=loads==1;
+                        if(loaded)
+                            Require(work.ReverseRows==prior.ReverseRows && work.ReverseTileBounds==prior.ReverseTileBounds &&
+                                work.ApproachTests>prior.ApproachTests && work.Scans>prior.Scans,
+                                "Warm field bypassed final approaches or still integrated");
+                        for(int i=0;i<size;i++)
+                            Require(game.Apply(1,orders[i]) && game.DeliveredTurns(orders[i].Unit).SequenceEqual(paths[i]),
+                                "Retained field changed an ordered march");
+                    }
+                    finally { game.EndPreparedMarch(); }
+                }
+                finally { batch.ShortArena=false; }
+                foreach(var order in orders.AsSpan(0,size))
+                    Require(game.Apply(1,new Directive(Maneuver.Stop,order.Unit)),"Reset regional march");
+            }
+            Require(loaded,"Repeated regional detour did not restore an earned guide");
+            Console.WriteLine($"Retained regional field {nodes} rows, {size} exact marches");
+        }
+        Require(allocator.Live==0,"Retained guide survived native retirement");
+    }
+
+    private sealed class ShortExitAllocator : IActorAllocator
+    {
+        internal readonly Duel.GridAllocator Store=new();
+        internal bool Short;
+        public IActorList<T> AllocateList<T>(int count) where T:unmanaged => Store.AllocateList<T>(count);
+        public IActorColumn<T> Allocate<T>(int count,bool bits=false) where T:unmanaged
+        {
+            if(Short && typeof(T)==typeof(ushort)) { Short=false; count--; }
+            return Store.Allocate<T>(count,bits);
+        }
+    }
+
+    // Stage only the earned-work marker and excess claims. The retained
+    // distances and exits come from the production directed resolver.
+    private static void FieldLifetime(RidgeMap board,int tx,int ty)
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        using var hold=new Battlefield.RouteStorage.Lease(game.Navigation);
+        var layer=board.ConvoyWalls(Hull.Worker);
+        var scratch=new Duel.RouteBatch.Lane();
+        var graph=Battlefield.MarchGraph(game,board,layer,tx,ty,scratch)!;
+        int n=graph.Prepared;
+        graph.SectorSeen=true;
+        graph.PrepareTiles(game,board,false);
+        graph.Charge(3L*n*(n-1));
+        var fields=graph.Fields=new Battlefield.GoalFields(graph);
+        var price=new double[n];
+        var exits=new ushort[n];
+        bool Clear(int a,int b,double sx,double sy,int x,int y) =>
+            Battlefield.Clear(layer.Boxes,sx,sy,x,y,survey:board,halfX:layer.HalfX,halfY:layer.HalfY,index:layer.Index);
+        Battlefield.IntegrateTurns(graph.Corners.Span.Slice(0,n),new Battlefield.Turn(tx,ty,-1),null,
+            new Battlefield.Corner[n],price,exits,Clear);
+        int last=Battlefield.GoalFields.Capacity(n);
+        Require(last>0 && last*n<=Battlefield.GoalFields.Rows && (last+1)*n>Battlefield.GoalFields.Rows &&
+            Battlefield.GoalFields.Capacity(Battlefield.SmallGraph)==0 &&
+            Battlefield.GoalFields.Capacity(Battlefield.CornerRows.Limit)>0 &&
+            Battlefield.GoalFields.Capacity(Battlefield.CornerRows.Limit+1)==0,"Unbounded retained turns");
+        fields.Begin(game,board,layer,1,last+1);
+        for(int i=1;i<last;i++) Require(fields.Claim(tx,ty+i)==i,"Unstable claim order");
+        Require(fields.Claim(tx,ty)==last && fields.Claim(tx-1,ty)==0,"Accepted a field past the last slot");
+        var points=graph.Corners.Span.Slice(0,n);
+        try
+        {
+            _=fields.Transfer(last,1,board,layer,tx,ty,points,price,exits.AsSpan(1),save:true);
+            throw new Exception("Accepted a truncated successor field");
+        }
+        catch(ArgumentException e) when(e.Message=="Incomplete retained field.") { }
+        Require(fields.Transfer(last,1,board,layer,tx,ty,points,price,exits,save:true),"Missed last field");
+        Require(!fields.Transfer(last,1,board,layer,tx,ty,points,price,exits,false),
+            "Unjoined writer exposed a new guide");
+        fields.Discard();
+        Require(!fields.Transfer(last,1,board,layer,tx,ty,points,price,exits,save:false) &&
+            fields.Transfer(last,1,board,layer,tx,ty,points,price,exits,save:true),"Retry read an unpublished field");
+        fields.Close(true);
+        var allocator=new ShortExitAllocator();
+        using(game.OwnActorColumns(allocator))
+        {
+            allocator.Short=true;
+            try
+            {
+                fields.Begin(game,board,layer,1,1);
+                throw new Exception("Accepted a short exit handoff");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.") { }
+            Require(!allocator.Short,"Missed the short exit handoff");
+            fields.Begin(game,board,layer,1,1);
+            var copy=new double[n];
+            var next=new ushort[n];
+            Require(fields.Find(tx,ty)==last && fields.Transfer(last,1,board,layer,tx,ty,points,copy,next,false) &&
+                copy.SequenceEqual(price) && next.SequenceEqual(exits),"Price or direction changed during handoff");
+            var foreign=points.ToArray();
+            foreign[n-1]=new Battlefield.Turn(tx,ty,-1);
+            var other=board.WithPassages(board.OpenMask^1);
+            Require(!fields.Transfer(last,0,board,layer,tx,ty,points,copy,next,false) &&
+                !fields.Transfer(last,1,other,layer,tx,ty,points,copy,next,false) &&
+                !fields.Transfer(last,1,board,board.ConvoyWalls(Hull.Thimble),tx,ty,points,copy,next,false) &&
+                !fields.Transfer(last,1,board,layer,tx,ty+1,points,copy,next,false) &&
+                !fields.Transfer(last,1,board,layer,tx,ty,foreign,copy,next,false),
+                "Foreign seat, passage, hull, goal or equal-sized turns reused a field");
+            fields.Close(true);
+            // Evict and recycle this exact table even though its original
+            // graph, report and goal all return unchanged.
+            for(int i=1;i<2*Battlefield.CornerRows.Tables;i++)
+                _=Battlefield.CornerRows.Get(game,board,layer.Boxes,layer.HalfX+i,layer.HalfY+i);
+            var rebound=Battlefield.MarchGraph(game,board,layer,tx,ty,scratch)!;
+            Require(rebound==graph,"Missed retained field rebinding");
+            fields.Begin(game,board,layer,1,1);
+            Require(fields.Find(tx,ty)==0,"Table eviction left an old border or deck live");
+            // Repopulate before each independent invalidation. Checking
+            // only a foreign reader during the old lease would miss a key
+            // inherited by a newly authorized writer.
+            var fresh=graph.Corners.Span.Slice(0,n);
+            Require(fields.Transfer(fields.Claim(tx,ty),1,board,layer,tx,ty,fresh,price,exits,true),
+                "Could not restore the original geometry control");
+            fields.Close(true);
+            fields.Begin(game,board,layer,0,1);
+            Require(fields.Find(tx,ty)==0,"New seat inherited a different issuer's guide");
+            Require(fields.Transfer(fields.Claim(tx,ty),0,board,layer,tx,ty,fresh,price,exits,true),
+                "Could not repopulate the new seat");
+            fields.Close(true);
+            var otherLayer=new RidgeMap.ClearanceLayer(board,-1,layer.HalfX,layer.HalfY,layer.Boxes);
+            fields.Begin(game,board,otherLayer,0,1);
+            Require(fields.Find(tx,ty)==0,"Same-width foreign clearance inherited a guide");
+            fields.Close(true);
+        }
+        Require(allocator.Store.Live==0,"Exit handoff retained native storage");
     }
 
     private static void MarchGroups()

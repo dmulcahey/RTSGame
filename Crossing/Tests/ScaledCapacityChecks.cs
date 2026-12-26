@@ -8,6 +8,13 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Retain the original staged strip, actor order and survey wherever
+        // the full bank fits. Larger storage trials need a current survey.
+        private const int StripStart = 36000, StripPitch = 1950, StripRows = 11;
+        private static int StripColumns(int count) => Math.Max(12,(count+StripRows-1)/StripRows);
+        internal static bool StripFits(RidgeMap map,int count) =>
+            StripStart + (long)(StripColumns(count)-1)*StripPitch <= map.Margin;
+
         // Only positions and the size of this test population are staged.
         // Use regular commands for admission, priority, refunds and studies.
         internal int[] CapacityFixture(int seat, Hull role, int count)
@@ -16,18 +23,99 @@ namespace Crossing
             int sign = seat == 0 ? -1 : 1;
             var ids = new int[count];
             bool mobile = RidgeStats.Mobile(role);
-            int step = mobile ? 1950 : 13500;
-            // The worker strip ends eleven rows south of its starting line.
-            int columns = mobile ? Math.Max(12, (count + 10) / 11) : 12;
+            int step = mobile ? StripPitch : 13500;
+            int columns = mobile ? StripColumns(count) : 12;
             for (int i = 0; i < count; ++i)
             {
-                int x = RidgeLayout.OriginX + sign * (36000 + step * (i % columns));
+                int x = RidgeLayout.OriginX + sign * (StripStart + step * (i % columns));
                 int y = (mobile ? layout.Bottom - 21000 : layout.Top + 7500) + step * (i / columns);
                 if (!layout.Contains(x, y)) throw new InvalidOperationException("Staged roster outside the survey");
                 ids[i] = RidgeAdd(seat, role, (x, y)).Id;
             }
             RefreshBuildings();
             return ids;
+        }
+
+        // One hull per formation. Use staggered ranks as in StageWatchRoster.
+        // Keep both armies on their own banks and reject a blocked opening
+        // or sweep on either the authoritative or the issuing seat's map.
+        private (int X,int Y)[] StagedBank(int seat,Hull kind,int count,int travel)
+        {
+            int sign=BankOf(seat)==0 ? -1 : 1;
+            int gap=Scale.Gap(kind,kind), half=gap/2;
+            int rise=(int)Math.Ceiling(Math.Sqrt((long)gap*gap-(long)half*half));
+            int start=RidgeLayout.Bank+travel;
+            var crew=units.Where(u=>RidgeStats.Mobile(u.Kind) && u.Seat==seat).ToArray();
+            var positions=new (int X,int Y)[count];
+            int next=0, rank=0;
+            for(int y=layout.Bottom; y>=layout.Top && next<count; y-=rise,++rank)
+            for(int dx=start+(rank%2)*half; dx<=layout.Margin && next<count; dx+=gap)
+            {
+                int x=RidgeLayout.OriginX+sign*dx;
+                if(!RidgeConvoy.Fits(CurrentPassages,kind,x,y) ||
+                    !ClearWatchLane(seat,kind,x,y,x-sign*travel,y)) continue;
+                bool clear=true;
+                foreach(var u in crew)
+                {
+                    long distance=Scale.Gap(u.Kind,kind);
+                    if(Distance2(u,x,y)<distance*distance) { clear=false; break; }
+                }
+                if(clear) positions[next++]=(x,y);
+            }
+            if(next!=count)
+                throw new InvalidOperationException($"Only {next}/{count} clear {kind} positions on bank {seat}.");
+            return positions;
+        }
+
+        // Verify actual actors after staging against the production travel
+        // query. A bad row offset or a missing obstacle must fail before play.
+        private void CheckStagedBanks()
+        {
+            var grid=new CandidateGrid();
+            grid.Build(this,RidgePhase.Travel);
+            foreach(var u in units)
+                if(RidgeStats.Mobile(u.Kind) && (!RidgeConvoy.Fits(CurrentPassages,u.Kind,u.MapX,u.MapY) ||
+                    ConflictRows(u,u.X,u.Y,false,default,grid)!=null))
+                    throw new InvalidOperationException($"Obstructed staged {u.Kind} {u.Id} at {u.MapX},{u.MapY}.");
+        }
+
+        private void StorageSlots(int seat,Hull kind,int count)
+        {
+            if(!layout.Extended) { CapacityFixture(seat,kind,count); return; }
+            using var edit=new Scenario.Edit(this);
+            if(kind==Hull.Worker)
+            {
+                foreach(var point in StagedBank(seat,kind,count,0)) RidgeAdd(seat,kind,point);
+                return;
+            }
+            var size=Scale.Site(kind);
+            int gap=Scale.Gap(Hull.Worker,Hull.Worker);
+            int sign=BankOf(seat)==0 ? -1 : 1;
+            var crew=units.Where(u=>u.Seat==seat && RidgeStats.Mobile(u.Kind)).ToArray();
+            // Distinct lots are a worker gap apart. Existing mobile crews
+            // must remain clear when the physical obstacles are published.
+            for(int y=layout.Bottom-size.HalfY; y>=layout.Top+size.HalfY && count>0; y-=2*size.HalfY+gap)
+            for(int dx=RidgeLayout.Bank+size.HalfX; dx<=layout.Margin-size.HalfX && count>0; dx+=2*size.HalfX+gap)
+            {
+                int x=RidgeLayout.OriginX+sign*dx;
+                var site=RidgeSiting.Site(layout,0,seat,kind,x,y,bank:BankOf(seat));
+                if(!CurrentPassages.Fits(site) || crew.Any(u=>RidgeConvoy.Blocks(site,u.Kind,u.X,u.Y))) continue;
+                RidgeAdd(seat,kind,(x,y));
+                --count;
+            }
+            if(count!=0) throw new InvalidOperationException($"Missing {count} clear {kind} lots for bank {seat}.");
+            RefreshBuildings();
+        }
+
+        internal void FillStorage()
+        {
+            for(int seat=0;seat<Capacity.PairedSeats;++seat)
+            {
+                var view=View(seat);
+                StorageSlots(seat,Hull.Tower,Capacity.Sites-Capacity.SiteCount(view));
+                StorageSlots(seat,Hull.Worker,Capacity.Mobile-RidgeRecruitment.From(view).Live);
+            }
+            if(layout.Extended) CheckStagedBanks();
         }
     }
 
@@ -65,6 +153,13 @@ namespace Crossing
         private static Duel CapacityGame(RidgeConfig? config = null, bool solo = true, RidgeMap? survey = null) =>
             new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, config, solo,
                 survey:survey ?? RidgeMap.Generate(68231, extended:false), worldScale:true);
+
+        private static Duel FullStorageGame(RidgeConfig config)
+        {
+            var survey=RidgeMap.Generate(ScenarioRules.DefaultSeed,extended:false);
+            return Duel.StripFits(survey,Capacity.Mobile) ? CapacityGame(config,solo:false,survey:survey)
+                : MarchingField(config,dense:false);
+        }
 
         private static void CapacityStart(Duel d)
         {
@@ -404,16 +499,11 @@ namespace Crossing
 
         private static void CapacityStorage()
         {
-            var d = CapacityGame(CapacityRules(("fog", 0), ("startAlloy", 2000),
-                ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue)), solo:false);
+            var d = FullStorageGame(CapacityRules(("fog", 0), ("startAlloy", 2000),
+                ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue)));
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
-            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
-            {
-                var v = d.View(seat);
-                d.CapacityFixture(seat, Hull.Tower, Capacity.Sites - Capacity.SiteCount(v));
-                d.CapacityFixture(seat, Hull.Worker, Capacity.Mobile - RidgeRecruitment.From(v).Live);
-            }
+            d.FillStorage();
             for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
             {
                 var v = ShelterPacket(d,seat);

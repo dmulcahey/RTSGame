@@ -207,7 +207,8 @@ class Comparisons(unittest.TestCase):
         self._pin(path.name, dict(request, question="Does the arm run?", objective="Find first executed frame"))
         self.assertFalse(pairs.decide(path, result)["promotable"])
 
-    def live_case(self, index, *, lobby=False, profile="fixed", opening=None, walkers=None, overrides=None):
+    def live_case(self, index, *, lobby=False, profile="fixed", opening=None, walkers=None, overrides=None,
+                  movement=False):
         # Reuse Watch's synthetic process boundary, all raw checks and the actual
         # invocation/analysis writers. Each entry is a separate measured launch.
         import test_watch
@@ -215,7 +216,10 @@ class Comparisons(unittest.TestCase):
         fixture = test_watch.WorkloadTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        fixture.reference(fixture.maximum, ticks=60)
+        if movement:
+            fixture.movement_reference(fixture.maximum)
+        else:
+            fixture.reference(fixture.maximum, ticks=60)
         args = fixture.stage("all", "--configuration", profile)
         root = fixture.folder
         if lobby:
@@ -302,6 +306,7 @@ class Comparisons(unittest.TestCase):
         arguments = ["--baseline", *map(str, paths[:2]), "--candidate", *map(str, paths[2:]), "--factor", "player"]
         screen = pairs.run(arguments)
         self.assertEqual((screen["status"], screen["scope"]), ("improvement","live"))
+        self.assertEqual(screen["workloadKind"], "active-roster")
         self.assertAlmostEqual(screen["metrics"]["msPerView.mean"]["candidate"], 1000/30)
         self.assertAlmostEqual(screen["metrics"]["workerMsPerTick.mean"]["candidate"], .4)
         rows = list(map(pairs.load, paths))
@@ -319,6 +324,31 @@ class Comparisons(unittest.TestCase):
         self.right[0].observations["interval"] = self.left[1].observations["interval"]
         with self.assertRaisesRegex(ValueError, "Overlapping"):
             pairs.compare(self.left, self.right, "player")
+
+    def test_compare_movement_only_with_the_same_proven_workload(self):
+        import watch_defaults
+        paths = [self.live_case(i, movement=True) for i in range(4)]
+        rows = list(map(pairs.load, paths))
+        left, right = rows[:2], rows[2:]
+        screen = pairs.compare(left, right, "player")
+        self.assertEqual((screen["workloadKind"], screen["functional"]), ("movement", "matched"))
+        self.assertEqual(left[0].outcomes["movement"]["distanceMm"], 400000)
+        with patch.dict(right[0].outcomes["movement"], distanceMm=399999):
+            self.assertEqual(pairs.compare(left, right, "player")["status"], "failure")
+        ai = self.live_case(3)
+        with self.assertRaisesRegex(ValueError, "Changed fixed input"):
+            pairs.compare(left, [right[0], pairs.load(ai)], "player")
+        defaults = self.live_case(1, profile="defaults", movement=True)
+        pair = watch_defaults.compare(paths[0].parent, defaults.parent)
+        self.assertEqual(pair["defaults"]["workloadKind"], "movement")
+        self.assertEqual(pair["fixed"]["movement"], left[0].outcomes["movement"])
+        with self.assertRaisesRegex(ValueError, "Different Watch input"):
+            watch_defaults.compare(self.live_case(0).parent, defaults.parent)
+        # A matching saved summary and digest cannot replace the player proof.
+        log = paths[0].parent / "unity.log"
+        log.write_text(log.read_text().replace("400,20,50", "400,20,49"))
+        with self.assertRaisesRegex(ValueError, "movement proof"):
+            pairs.load(paths[0])
 
     def test_live_walker_upload_factor_requires_measured_execution_and_no_other_override(self):
         from test_watch import walker_snapshot

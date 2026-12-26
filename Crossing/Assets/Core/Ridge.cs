@@ -151,6 +151,7 @@ namespace Crossing
             public long PortalTests,PortalArcs,CrossTile,PortalOverflow,LandmarkEdges,LandmarkHits;
             public long PortalProbes,PortalEvictions,UnsharedGroups;
             public long SharedTileBuilds,ReverseTileBounds;
+            public long GuideSaves,GuideLoads,GuideCopyRows;
             public long SharedGoals,SharedBuilds,SharedReuses,SharedRepairs,SharedSamples;
             public long Invalidated,SharedSeeds,SharedEdges,SharedRelaxed;
             public int Peak;
@@ -170,6 +171,7 @@ namespace Crossing
                 internal int Slot,X,Y,Next,GroupSize,Offset,Count,Terminal;
                 internal Plan Preparation;
                 internal sbyte Endpoint;
+                internal int Field;
                 internal ulong Generation;
                 internal Hull Kind;
                 internal OrderFlags Flags;
@@ -188,6 +190,7 @@ namespace Crossing
             private RidgeMap.ClearanceLayer? surface;
             private readonly RouteColumn<Battlefield.Turn> goals=new();
             private Battlefield.PortalGraph? shared;
+            private Battlefield.GoalFields? offered;
             private readonly Action<int,int> solve;
             private readonly Action discard;
             private int width,committed,cursor;
@@ -202,7 +205,7 @@ namespace Crossing
                 internal Battlefield.CornerRows? Graph;
                 internal Battlefield.TurnTiles.Publisher? Publisher;
                 internal Battlefield.PortalGraph? Shared;
-                internal int Owner,Terminal;
+                internal int Owner,Terminal,FieldSlot;
                 internal long Demand;
                 internal void Tightened()
                 {
@@ -344,6 +347,9 @@ namespace Crossing
                 Work.Scans+=work.Scans;
                 Work.ReverseRows+=work.ReverseRows;
                 Work.ReverseTileBounds+=work.ReverseTileBounds;
+                Work.GuideSaves+=work.GuideSaves;
+                Work.GuideLoads+=work.GuideLoads;
+                Work.GuideCopyRows+=work.GuideCopyRows;
                 Work.SharedSamples+=work.SharedSamples;
                 Work.LandmarkHits+=work.LandmarkHits;
                 Work.UnsharedGroups+=work.UnsharedGroups;
@@ -466,6 +472,37 @@ namespace Crossing
                 return true;
             }
 
+            // Reserve only for regional formations on a single
+            // objective. Smaller and multi-goal groups keep their
+            // normal admission and can never consume space from this cut.
+            private void OfferFields(Duel game,Battlefield.CornerRows graph,RidgeMap.ClearanceLayer geometry,
+                ReadOnlySpan<int> blocks)
+            {
+                if(graph.Prepared<=Battlefield.SmallGraph) return;
+                var rows=requests.Span;
+                bool Eligible(in Request r) => r.GroupSize>=RidgeFormation.RegionalMinimum &&
+                    (shared==null || r.Terminal==0);
+                int count=0;
+                foreach(int head in blocks)
+                    if(Eligible(rows[head])) count++;
+                if(count==0) return;
+                var fields=graph.Fields??=new Battlefield.GoalFields(graph);
+                fields.Begin(game,layer!,geometry,seat,count);
+                offered=fields;
+                foreach(int head in blocks)
+                {
+                    ref var row=ref rows[head];
+                    if(Eligible(row))
+                        row.Field=fields.Find(row.X,row.Y);
+                }
+                foreach(int head in blocks)
+                {
+                    ref var row=ref rows[head];
+                    if(Eligible(row) && row.Field==0)
+                        row.Field=fields.Claim(row.X,row.Y);
+                }
+            }
+
             // Authorize a layer and bind all native columns once on the
             // writer. Never split a common goal across lanes. Sparse or
             // uncacheable groups keep the original packed serial path.
@@ -522,9 +559,11 @@ namespace Crossing
                 if(lanes.Length<wanted) Array.Resize(ref lanes,wanted);
                 surface=geometry;
                 width=wanted;
+                bool complete=false;
                 try
                 {
                     Share(game,graph,geometry,blocks.Slice(0,n));
+                    OfferFields(game,graph,geometry,blocks.Slice(0,n));
                     var publisher=graph.ReserveTiles(game,layer);
                     for(int i=0;i<width;i++)
                     {
@@ -560,9 +599,12 @@ namespace Crossing
                     if(publisher!=null && graph.Tiles!.Ready) Work.SharedTileBuilds++;
                     Work.Scheduled+=n;
 #endif
+                    complete=true;
                 }
                 finally
                 {
+                    offered?.Close(complete);
+                    offered=null;
                     for(int i=0;i<width;i++)
                         if(lanes[i] is { } lane) { lane.Graph=null; lane.Publisher=null; lane.Reset(); }
                     shared?.Close();
@@ -588,6 +630,7 @@ namespace Crossing
                 // request gets a fresh count and offset on the ordered pass.
                 // Completed static clearance facts remain valid.
                 cursor=committed;
+                offered?.Discard();
                 for(int i=0;i<width;i++) lanes[i].Reset();
             }
 
@@ -607,6 +650,7 @@ namespace Crossing
                 if(writer!=null) lane.ReserveApproaches(writer);
                 lane.BeginGroup();
                 lane.Owner=seat;
+                lane.FieldSlot=writer==null ? rows[head].Field : 0;
                 lane.Terminal=rows[head].Terminal-1;
                 lane.Shared=lane.Terminal>=0 ? shared : null;
                 lane.Remaining=rows[head].GroupSize;
@@ -960,7 +1004,10 @@ namespace Crossing
             private readonly long revision;
             private readonly ulong members;
             internal readonly ReadOnlySpan<double> X,Y;
-            internal readonly ReadOnlySpan<int> Health,Speed;
+            internal readonly ReadOnlySpan<int> Health,Speed,Rows;
+            internal readonly CandidateGrid.GroundRanks Kinds;
+            private readonly int prefix;
+            internal int Row(int rank) => (uint)rank<(uint)prefix ? rank : Rows[rank];
 
             internal TravelBlockers(Duel game)
             {
@@ -970,6 +1017,8 @@ namespace Crossing
                 var hot=roster.Hot;
                 storage=hot.StorageIdentity;
                 X=hot.X; Y=hot.Y; Health=hot.Health; Speed=hot.Speed;
+                Rows=hot.RosterRows(out prefix);
+                Kinds=new CandidateGrid.GroundRanks(game);
             }
 
             internal bool Ready(Duel game,Unit mover)
@@ -983,6 +1032,7 @@ namespace Crossing
             }
         }
 
+        partial void CountTravelRank(CandidateGrid grid,bool contact);
         partial void CountTravelBorrow(CandidateGrid grid);
 
         private Unit? Conflict(Unit u,double x,double y,bool sweep=true,int marchIndex=-1,
@@ -1086,6 +1136,7 @@ namespace Crossing
             if(live) CountTravelBorrow(grid!);
             double sx=ground ? (live ? blockers.X[u.Row] : u.X) : 0;
             double sy=ground ? (live ? blockers.Y[u.Row] : u.Y) : 0;
+            bool ranked=live && blockers.Kinds.Matches(this,grid!);
             var order=new SweepRanks(first,ranks,supplement);
             for(int i=buffered ? order.Next(ref scan) : scan.Next();i>=0;i=buffered ? order.Next(ref scan) : scan.Next())
             {
@@ -1095,62 +1146,84 @@ namespace Crossing
                     if(BlocksRamp(guest,u,x,y,sweep)) return guest;
                     continue;
                 }
-                var v=units[i];
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(grid!=null) ++grid.TrafficWork.Visits;
 #endif
-                int row=v.Row;
-                if(v==u || (live ? blockers.Health[row] : v.Health)<=0 ||
-                    (live ? blockers.Speed[row] : v.Speed)<=0 || sea!=RidgeStats.Marine(v.Kind)) continue;
-                if(sea)
+                // The packed path can reject a whole run of clear ranks
+                // without chasing Unit references. Only an actual contact
+                // needs the live hull orientation or a returned actor.
+                Unit? v=null;
+                int row,r;
+                if(ranked)
                 {
-                    if(HullConflict(v,sweep?u.X:x,sweep?u.Y:y,x,y)) return v;
-                    continue;
+                    CountTravelRank(grid!,false);
+                    row=blockers.Row(i);
+                    if(row==u.Row || blockers.Health[row]<=0 || blockers.Speed[row]<=0) continue;
+                    var kind=blockers.Kinds[i];
+                    if(RidgeStats.Marine(kind)) continue;
+                    r=Scale.Gap(u.Kind,kind);
                 }
-                int r = Gap(u, v);
-                if(ground)
+                else
                 {
-                    // Earlier actors have already moved. Check the relative
-                    // segment across the same tick, including independently
-                    // rounded endpoints used for player interpolation.
-                    double vx=live ? blockers.X[row] : v.X,vy=live ? blockers.Y[row] : v.Y;
-                    var from=before.IsEmpty ? (X:vx,Y:vy) : before[i];
-                    double ax=sx-from.X,ay=sy-from.Y,bx=x-vx,by=y-vy;
-                    // The relative origin is fixed. The two endpoints can
-                    // differ by at most twice the checked reach on either
-                    // axis. Keep the independent rounding allowance too.
-                    if(clip>0 && Separated(ax,ay,bx,by,r+clip))
+                    v=units[i];
+                    row=v.Row;
+                    if(v==u || (live ? blockers.Health[row] : v.Health)<=0 ||
+                        (live ? blockers.Speed[row] : v.Speed)<=0 || sea!=RidgeStats.Marine(v.Kind)) continue;
+                    if(sea)
                     {
-                        grid!.Clip(rows,i);
+                        if(HullConflict(v,sweep?u.X:x,sweep?u.Y:y,x,y)) return v;
                         continue;
                     }
-                    if(Separated(ax,ay,bx,by,r+1)) continue;
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                    if(grid!=null) ++grid.TrafficWork.Sweeps;
-#endif
-                    double distance=RidgeFleet.SegmentDistanceSquared(0,0,ax,ay,bx,by);
-                    if(!(distance<(long)r*r))
+                    r=Gap(u,v);
+                    if(!ground)
                     {
-                        // Each relative endpoint can shift by one mm per axis.
-                        // Interpolation stays within sqrt(2) mm of the raw
-                        // segment. Two mm also cover projection roundoff on
-                        // the signed survey. Keep the direct scan unfiltered.
-                        double bound=r+2d;
-                        bool skip=grid!=null && distance>=bound*bound;
-                        CountTravelRounding(skip);
-                        if(skip || !RidgeFleet.Obstructs(0,0,Round(sx)-Round(from.X),Round(sy)-Round(from.Y),
-                            Round(x)-Round(vx),Round(y)-Round(vy),r)) continue;
+                        if(sweep && (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Large(v.Kind)))
+                        {
+                            if(RidgeFleet.Obstructs(v.X,v.Y,u.X,u.Y,x,y,r)) return v;
+                            continue;
+                        }
+                        if(Math.Abs(v.X-x)>r || Math.Abs(v.Y-y)>r) continue;
+                        if(Distance2(v,x,y)<(long)r*r) return v;
+                        continue;
                     }
-                    if(!AlignedTrafficClear(u,x,y,v,from)) return v;
-                    continue;
                 }
-                if (sweep && (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Large(v.Kind)))
+                // Earlier actors have already moved. Check the relative
+                // segment across the same tick, including independently
+                // rounded endpoints used for player interpolation.
+                double vx=live ? blockers.X[row] : v!.X,vy=live ? blockers.Y[row] : v!.Y;
+                var from=before.IsEmpty ? (X:vx,Y:vy) : before[i];
+                double ax=sx-from.X,ay=sy-from.Y,bx=x-vx,by=y-vy;
+                // The relative origin is fixed. The two endpoints can
+                // differ by at most twice the checked reach on either
+                // axis. Keep the independent rounding allowance too.
+                if(clip>0 && Separated(ax,ay,bx,by,r+clip))
                 {
-                    if (RidgeFleet.Obstructs(v.X,v.Y,u.X,u.Y,x,y,r)) return v;
+                    grid!.Clip(rows,i);
                     continue;
                 }
-                if(Math.Abs(v.X - x) > r || Math.Abs(v.Y - y) > r) continue;
-                if (Distance2(v, x, y) < (long)r * r) return v;
+                if(Separated(ax,ay,bx,by,r+1)) continue;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(grid!=null) ++grid.TrafficWork.Sweeps;
+#endif
+                double distance=RidgeFleet.SegmentDistanceSquared(0,0,ax,ay,bx,by);
+                if(!(distance<(long)r*r))
+                {
+                    // Each relative endpoint can shift by one mm per axis.
+                    // Interpolation stays within sqrt(2) mm of the raw
+                    // segment. Two mm also cover projection roundoff on
+                    // the signed survey. Keep the direct scan unfiltered.
+                    double bound=r+2d;
+                    bool skip=grid!=null && distance>=bound*bound;
+                    CountTravelRounding(skip);
+                    if(skip || !RidgeFleet.Obstructs(0,0,Round(sx)-Round(from.X),Round(sy)-Round(from.Y),
+                        Round(x)-Round(vx),Round(y)-Round(vy),r)) continue;
+                }
+                if(v==null)
+                {
+                    CountTravelRank(grid!,true);
+                    v=units.Hot.At(row);
+                }
+                if(!AlignedTrafficClear(u,x,y,v,from)) return v;
             }
             return grid==null && layout.WorldScale && !sea ? RampObstruction(u,x,y,sweep) : null;
         }
@@ -1385,6 +1458,33 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
+            // Borrow only hull identity from the sealed cut. It follows
+            // roster rank even after a packed-row swap. No position, health,
+            // mobility, heading or observer decision is frozen here.
+            internal readonly ref struct GroundRanks
+            {
+                private readonly CandidateGrid? source;
+                private readonly ReadOnlySpan<TravelBox> boxes;
+
+                internal GroundRanks(Duel game)
+                {
+                    source=null;
+                    boxes=default;
+                    var grid=game.candidates;
+                    if(grid==null || !grid.routesSealed || grid.Passengers!=0 ||
+                        !grid.Ready(game,RidgePhase.Travel)) return;
+                    if(grid.marchCount!=game.units.Count || grid.routeRoster!=game.units.MembershipVersion ||
+                        grid.routeMap!=game.CurrentPassages || grid.routeMap!.Scale!=game.Scale)
+                        throw new InvalidOperationException("Stale travel ranks.");
+                    source=grid;
+                    boxes=grid.routes.Span.Slice(0,grid.marchCount);
+                }
+
+                internal bool Matches(Duel game,CandidateGrid grid) =>
+                    grid==source && grid==game.candidates && grid.routesSealed && grid.Passengers==0;
+                internal Hull this[int rank] => boxes[rank].Kind;
+            }
+
             // Preparation writes only unowned neighbor slices. The live
             // ordered reader still decides clearance against each blocker.
             internal readonly struct MarchProof

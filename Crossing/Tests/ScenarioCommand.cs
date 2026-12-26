@@ -11,7 +11,7 @@ namespace Crossing
 {
     internal static class ScenarioCommand
     {
-        private const string Usage = @"Tools/scenario.sh verify MATCH
+        private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL]
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
                   replay MATCH --work-from T --seat ID [--at T] [--applied N | --inputs N] [--sample-forks N]
                   replay MATCH --why ACTOR --seat ID --field NAME [--change first|last]
@@ -28,11 +28,14 @@ namespace Crossing
                   record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE] [--solo 1]
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1 | --maneuvers 1]
+                  record --output FILE --movement-roster TOTAL --participants N
+--movement-roster stages two or eight human seats for two worker round trips. Keep FILE.json beside FILE.
+Repeat --movement-roster TOTAL on verify to check every stride, queued turn, player command and reference.
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
 --crossfire 1 stages damaged Heavies among opposing patrols. It requires two or more ticks and verified automatic targeting.
 --shuttle 1 queues marches on staged worker lanes before AI takes over. At least one worker must complete a return within the order queue limit.
 --maneuvers 1 spreads ranks across the survey and orders founding workers to gather. It requires a queued worker return, harvest travel on every seat and AI-directed non-worker travel.
-The staged recording includes FILE.json with the opening, actor activity, final state, AI inputs, Full observation and private packet hashes.
+The AI recording includes FILE.json with the opening, actor activity, final state, AI inputs, Full observation and private packet hashes.
 rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
 Scripts follow recorded inputs by default. An order or ai selection starts a branch. Use migrate for older scripts.
 --rules reads a copy of Admin rules.txt. The default is Standard. AI vs AI recording requires fog enabled.
@@ -142,21 +145,35 @@ All artifacts are private. Exports require new files. Successful migrations and 
                     case "record":
                     {
                         string destination = Output(a);
-                        int active = a.Number("active-roster", -1);
-                        if (active>=0)
+                        int movement=a.Number("movement-roster",-1);
+                        int active=a.Number("active-roster",-1);
+                        if(movement>=0 || active>=0)
                         {
-                            int participants = a.Number("participants", -1), steps = a.Number("ticks", -1, 1_000_000);
-                            bool crossfire = a.Number("crossfire", 0, 1) == 1;
-                            bool shuttle = a.Number("shuttle", 0, 1) == 1;
-                            bool maneuvers = a.Number("maneuvers", 0, 1) == 1;
-                            a.End();
+                            int participants=a.Number("participants",-1);
                             string reference=destination+".json";
                             if(File.Exists(reference) || Directory.Exists(reference))
                                 throw new IOException("Supply a new workload reference path.");
-                            var match=DuelChecks.ActiveRoster(active,participants,steps,crossfire,shuttle,maneuvers);
-                            var bytes=match.Encode();
-                            var workload=new RidgeWatchWorkload(bytes,active,participants,steps,out var end);
-                            var evidence=DuelChecks.WorkloadReference(workload,end);
+                            RecordedMatch match;
+                            byte[] bytes;
+                            object evidence;
+                            if(movement>=0)
+                            {
+                                if(active>=0) throw new ArgumentException("Choose one roster control.");
+                                a.End();
+                                match=DuelChecks.MovementRoster(movement,participants,out bytes,out evidence);
+                            }
+                            else
+                            {
+                                int steps=a.Number("ticks",-1,1_000_000);
+                                bool crossfire=a.Number("crossfire",0,1)==1;
+                                bool shuttle=a.Number("shuttle",0,1)==1;
+                                bool maneuvers=a.Number("maneuvers",0,1)==1;
+                                a.End();
+                                match=DuelChecks.ActiveRoster(active,participants,steps,crossfire,shuttle,maneuvers);
+                                bytes=match.Encode();
+                                var workload=new RidgeWatchWorkload(bytes,active,participants,steps,out var end);
+                                evidence=DuelChecks.WorkloadReference(workload,end);
+                            }
                             Save(destination,bytes);
                             Save(reference,Encoding.UTF8.GetBytes(Json(evidence)));
                             Console.Write(Json(Summary(match)));
@@ -215,6 +232,19 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             break;
                         }
                         var bytes = Read(file);
+                        int movement=command=="verify" ? a.Number("movement-roster",-1) : -1;
+                        if(movement>=0)
+                        {
+                            a.End();
+                            byte[] reference=Read(file+".json",Limit);
+                            using var doc=System.Text.Json.JsonDocument.Parse(reference);
+                            int seats=doc.RootElement.GetProperty("seats").GetInt32();
+                            string actual=Json(DuelChecks.MovementReference(bytes,movement,seats));
+                            if(!reference.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(actual)))
+                                throw new InvalidDataException("Movement recording and reference differ.");
+                            Console.Write(actual);
+                            break;
+                        }
                         if (command == "verify") a.End();
                         var source = OpenArchive(bytes, command == "verify");
                         if (command == "verify")

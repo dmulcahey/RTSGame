@@ -444,6 +444,14 @@ namespace Crossing
                     var enemy=new Contact(map.Scale) { Id=count+1,Seat=(1-view.Seat),
                         Kind=Hull.Worker,Health=1,TargetX=open[0].X,TargetY=open[0].Y };
                     view.Units=team.Append(enemy).ToArray();
+                    bool Claimed(Contact worker,(int X,int Y) p,Contact other)
+                    {
+                        if(!RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind)) return false;
+                        long gap=map.WorldScale ? map.Scale.Gap(worker.Kind,other.Kind) :
+                            Duel.Gap(worker.Kind,other.Kind,map.Scale);
+                        long dx=(long)p.X-other.TargetX,dy=(long)p.Y-other.TargetY;
+                        return dx*dx+dy*dy<gap*gap;
+                    }
                     void Check(int claims)
                     {
                         using var plan=new Decision(view,(_,_)=>false);
@@ -456,7 +464,7 @@ namespace Crossing
                         foreach(var worker in new[]{a,b,team[1]})
                         {
                             int free=open.Count(p=>!team.Any(other=>other!=worker &&
-                                (TargetOverlap(worker.Kind,p.X,p.Y,other.Kind,other.TargetX,other.TargetY,map.Scale) ||
+                                (Claimed(worker,p,other) ||
                                  other.State==Work.Return && ai.pickups.TryGetValue(other.Id,out var old) &&
                                  PickupsOverlap(p,old.Point,map.Scale))));
                             for(int assigned=0;assigned<=slots+claims;assigned++)
@@ -468,6 +476,23 @@ namespace Crossing
                             throw new Exception($"Unexpected {pickupSurveys} pickup surveys for {count} allies");
                     }
                     Check(0); // Only an opponent targets this spot.
+                    // The narrower centre spacing incorrectly admits the last
+                    // slot one millimetre inside a world-scale Patrol's sweep.
+                    // Exercise the direct and indexed scans on the same report.
+                    var patrol=team[^2];
+                    patrol.Kind=Hull.Patrol;
+                    int edge=map.WorldScale ? map.Scale.Gap(Hull.Worker,Hull.Patrol) :
+                        Duel.Gap(Hull.Worker,Hull.Patrol,map.Scale);
+                    patrol.TargetX=open[^1].X;
+                    patrol.TargetY=open[^1].Y+edge-1;
+                    int refined=columns.Pickup.Refined;
+                    Check(0);
+                    if(count>=CandidateGrid.MinRoster && columns.Pickup.Refined==refined)
+                        throw new Exception("Pickup boundary missed indexed refinement");
+                    patrol.TargetY++;
+                    Check(0);
+                    patrol.Kind=Hull.Worker;
+                    (patrol.TargetX,patrol.TargetY)=far;
                     (a.TargetX,a.TargetY)=open[0];
                     Check(0);
                     (b.TargetX,b.TargetY)=open[0];

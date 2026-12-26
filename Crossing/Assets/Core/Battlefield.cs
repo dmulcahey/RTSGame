@@ -303,6 +303,7 @@ namespace Crossing
             internal const int Tables=4;
             internal const int Limit=1024;
             internal SharedDestination? Destination;
+            internal GoalFields? Fields;
             // Keep the original insertion order, including duplicate tangents.
             // Four bounded tables own at most 48 KiB of point data.
             internal readonly Duel.RouteColumn<Turn> Corners=new();
@@ -323,8 +324,9 @@ namespace Crossing
             // Charge only completed integration visits to this exact cut.
             internal void Charge(long work)=>demand=Math.Min(3L*Limit*Limit,demand+work);
             internal bool Earned=>Prepared>SmallGraph && demand>=3L*Prepared*(Prepared-1);
-            internal bool Eligible(RidgeMap map,int wall)=>Earned && Network?.Overflow!=true &&
+            internal bool BoundTo(RidgeMap map,int wall) =>
                 halfX==wall && halfY==wall && owner.TryGetTarget(out var saved) && saved==map;
+            internal bool Eligible(RidgeMap map,int wall)=>Earned && Network?.Overflow!=true && BoundTo(map,wall);
 
             internal TurnTiles.Publisher? ReserveTiles(Duel game,RidgeMap map)
             {
@@ -373,6 +375,9 @@ namespace Crossing
                 {
                     // A changing survey may only be queried once. Defer the
                     // copies and row work until the same owner asks again.
+                    // A changed border may alter a route on the other
+                    // bank. Retire all products of the old ordered graph.
+                    table.Fields?.Forget();
                     table.owner.SetTarget(map);
                     table.halfX=hx; table.halfY=hy;
                     table.walls=null;
@@ -516,6 +521,135 @@ namespace Crossing
                 // pair on first contact and integrate it on the next visit.
                 count=0;
                 return default;
+            }
+        }
+
+        // One immutable corner binding, one issuer. The writer claims all
+        // existing keys before handing distinct empty slots to workers.
+        // A slot written on this cut becomes readable only after the join.
+        internal sealed class GoalFields
+        {
+            private enum State { Empty, Ready, Reading, Writing, Written }
+            private struct Entry
+            {
+                internal int X,Y;
+                internal State Status;
+            }
+
+            // Give these three columns together at most the existing
+            // two-bit dense edge allowance per table. Reserve the maximum
+            // header cost even when geometry changes after a high-water mark.
+            private const int Bytes=CornerRows.Limit*CornerRows.Limit/4;
+            private const int Header=3*sizeof(int), Row=sizeof(double)+sizeof(ushort);
+            private const int Headers=Bytes/((SmallGraph+1)*Row+Header);
+            internal const int Rows=(Bytes-Headers*Header)/Row;
+            internal static int Capacity(int n) => n>SmallGraph && n<=CornerRows.Limit ? Rows/n : 0;
+            private readonly CornerRows table;
+            private readonly Duel.RouteColumn<Entry> keys=new();
+            private readonly Duel.RouteColumn<double> prices=new();
+            private readonly Duel.RouteColumn<ushort> exits=new();
+            private WeakReference<RidgeMap.ClearanceLayer>? last;
+            private RidgeMap.ClearanceLayer? layer;
+            private RidgeMap? map;
+            private int owner,count,slots,cursor;
+            private bool earned;
+
+            internal GoalFields(CornerRows graph) => table=graph;
+
+            internal void Forget()
+            {
+                if(layer!=null) throw new InvalidOperationException("A march still owns the destination fields.");
+                slots=0;
+            }
+
+            internal void Begin(Duel game,RidgeMap board,RidgeMap.ClearanceLayer surface,
+                int seat,int groups)
+            {
+                int n=table.Prepared;
+                if(layer!=null) throw new InvalidOperationException("Overlapping destination fields.");
+                if(surface.HalfX!=surface.HalfY || !table.BoundTo(board,surface.HalfX))
+                    throw new InvalidOperationException("Unbound march clearance.");
+                int needed=Math.Min(groups,Capacity(n));
+                if(needed<=0) throw new ArgumentOutOfRangeException(nameof(groups));
+                if(n!=count || seat!=owner || last==null || !last.TryGetTarget(out var prior) || prior!=surface)
+                    slots=0;
+                // A managed-to-native handoff can fail between columns.
+                // Keep every previously valid prefix until all three bind.
+                int size=Math.Max(slots,needed);
+                prices.Reserve(game,size*n,slots*n);
+                exits.Reserve(game,size*n,slots*n);
+                keys.Reserve(game,size,slots).Slice(slots).Clear();
+                if(last==null) last=new WeakReference<RidgeMap.ClearanceLayer>(surface);
+                else last.SetTarget(surface);
+                count=n; slots=size; owner=seat;
+                // Until the hierarchy has been paid for, charge real
+                // integrations. Reuse must not delay its admission.
+                cursor=0; earned=table.Earned && table.Tiles?.Ready==true;
+                map=board; layer=surface;
+            }
+
+            // Zero means an ordinary search. Only the writer assigns slots.
+            internal int Find(int x,int y)
+            {
+                var entries=keys.Span;
+                for(int i=0;i<slots;i++)
+                {
+                    ref var e=ref entries[i];
+                    if(e.Status!=State.Ready || e.X!=x || e.Y!=y) continue;
+                    e.Status=State.Reading;
+                    return i+1;
+                }
+                return 0;
+            }
+            internal int Claim(int x,int y)
+            {
+                var entries=keys.Span;
+                while(cursor<slots && entries[cursor].Status==State.Reading) cursor++;
+                if(cursor==slots) return 0;
+                entries[cursor]=new Entry { X=x,Y=y,Status=State.Writing };
+                return ++cursor;
+            }
+
+            // A restored price may only reach the original ordered turns
+            // of this lease. Count or slot equality alone is insufficient.
+            internal bool Transfer(int slot,int seat,RidgeMap board,RidgeMap.ClearanceLayer? surface,
+                int x,int y,ReadOnlySpan<Turn> points,Span<double> cost,Span<ushort> next,bool save)
+            {
+                if(layer==null || slot<=0 || slot>slots || seat!=owner || board!=map ||
+                    surface!=layer || points!=table.Corners.Span.Slice(0,count)) return false;
+                ref var e=ref keys.Span[slot-1];
+                if(e.X!=x || e.Y!=y) return false;
+                if(cost.Length!=count || next.Length!=count)
+                    throw new ArgumentException("Incomplete retained field.");
+                int first=(slot-1)*count;
+                if(save)
+                {
+                    if(e.Status!=State.Writing) return false;
+                    cost.CopyTo(prices.Span.Slice(first,count));
+                    next.CopyTo(exits.Span.Slice(first,count));
+                    e.Status=State.Written;
+                }
+                else
+                {
+                    if(!earned || e.Status!=State.Reading) return false;
+                    prices.Span.Slice(first,count).CopyTo(cost);
+                    exits.Span.Slice(first,count).CopyTo(next);
+                }
+                return true;
+            }
+            internal void Discard()
+            {
+                foreach(ref var e in keys.Span.Slice(0,slots))
+                    if(e.Status==State.Written) e.Status=State.Writing;
+            }
+            internal void Close(bool complete)
+            {
+                foreach(ref var e in keys.Span.Slice(0,slots))
+                {
+                    if(e.Status==State.Reading || e.Status==State.Written && complete) e.Status=State.Ready;
+                    else if(e.Status!=State.Ready) e.Status=State.Empty;
+                }
+                layer=null; map=null;
             }
         }
 
@@ -951,13 +1085,40 @@ namespace Crossing
                             }
                             tiles=cache.Tiles;
                         }
-                        var work=IntegrateTurns(points,new Turn(tx,ty,-1),tiles,nodes,cost,next,Edge);
-                        visits=work.Visits;
-                        bounds=work.Bounds;
-                        if(batch!=null && walls.Length==fixedWalls)
+                        // The usual single-goal demand gate ran first. A
+                        // fresh approach mask still tests each needed final
+                        // edge against this request's own clearance.
+                        var fields=frozen!=null && batch!.FieldSlot!=0 && land!=null &&
+                            land.Boxes==geometry && land.Index==index && land.HalfX==halfX &&
+                            land.HalfY==halfY && walls.Length==fixedWalls && piers==null && sea==null
+                            ? frozen.Fields : null;
+                        if(fields!=null && fields.Transfer(batch!.FieldSlot,batch.Owner,oriented!,land,
+                            tx,ty,points,cost,next,save:false))
                         {
-                            if(frozen!=null) batch.Demand+=work.Visits+work.Bounds;
-                            else cache.Charge(work.Visits+work.Bounds);
+                            build=false;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            batch.Work.GuideLoads++;
+                            batch.Work.GuideCopyRows+=points.Length;
+#endif
+                        }
+                        else
+                        {
+                            var work=IntegrateTurns(points,new Turn(tx,ty,-1),tiles,nodes,cost,next,Edge);
+                            visits=work.Visits;
+                            bounds=work.Bounds;
+                            if(batch!=null && walls.Length==fixedWalls)
+                            {
+                                if(frozen!=null) batch.Demand+=work.Visits+work.Bounds;
+                                else cache.Charge(work.Visits+work.Bounds);
+                            }
+                            if(fields!=null && fields.Transfer(batch!.FieldSlot,batch.Owner,oriented!,land,
+                                tx,ty,points,cost,next,save:true))
+                            {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                                batch.Work.GuideSaves++;
+                                batch.Work.GuideCopyRows+=points.Length;
+#endif
+                            }
                         }
                         shared.Guided=true;
                     }

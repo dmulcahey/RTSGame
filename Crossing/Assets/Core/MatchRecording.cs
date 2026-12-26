@@ -26,7 +26,7 @@ namespace Crossing
         internal MarchPlan(ReadOnlySpan<byte> data)
         {
             this.data=data;
-            MatchStream.Check(data.Length>=Size(2) && data.Length<=Duel.StateLimit &&
+            MatchStream.Check(data.Length>=Size(2) && data.Length<=Duel.BlockLimit &&
                 data.Length==Size(Count) && BinaryPrimitives.ReadInt32LittleEndian(data)==Tag &&
                 Attempts>0 && Attempts<=RecordedMatch.MaximumEntries,"Invalid scout plan.");
         }
@@ -462,7 +462,7 @@ namespace Crossing
                     source[anchor].Seat==item.Seat,"Invalid decision anchor.");
                 var basis=source[anchor].Data!;
                 MatchStream.Check(basis.Length>ChangeHeader && basis[0]==1 && length>data.Length &&
-                    length<=Duel.StateLimit && (uint)prefix<=basis.Length &&
+                    length<=Duel.BlockLimit && (uint)prefix<=basis.Length &&
                     (uint)suffix<=basis.Length-prefix && length-prefix-suffix==data.Length-ChangeHeader,
                     "Invalid decision change.");
                 Prefix=basis.AsMemory(0,prefix);
@@ -615,7 +615,7 @@ namespace Crossing
                 set
                 {
                     if(value==base.Capacity) return;
-                    Duel.CheckStateSize(value);
+                    MatchStream.Check(value<=Duel.BlockLimit,"Decision block too large.");
                     var old=GetBuffer();
                     int count=(int)Length;
                     base.Capacity=value;

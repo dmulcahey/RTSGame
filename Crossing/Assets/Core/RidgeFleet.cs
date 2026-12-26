@@ -23,7 +23,22 @@ namespace Crossing
             double dx=bx-ax,dy=by-ay;
             x-=ax; y-=ay;
             double step=dx*dx+dy*dy;
-            double t=step==0?0:Math.Clamp((x*dx+y*dy)/step,0,1);
+            double dot=x*dx+y*dy;
+            // Classify the nearest endpoint before projecting. Preserve
+            // (point - start) - displacement at the far end. Subtracting
+            // the endpoint directly can change a strict tangency test.
+            if(step<double.PositiveInfinity)
+            {
+                if(step==0 || dot<=0) return x*x+y*y;
+                if(dot>=step)
+                {
+                    x-=dx; y-=dy;
+                    return x*x+y*y;
+                }
+            }
+            // An interior ratio already lies in [0,1]. Non-finite
+            // squared lengths retain the original zero or NaN ratio.
+            double t=dot/step;
             x-=t*dx; y-=t*dy;
             return x*x+y*y;
         }

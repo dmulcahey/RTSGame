@@ -9,8 +9,70 @@ namespace Crossing
         internal void CheckGuardReservations(DuelView view,Contact guard,RidgeSite site,int preferred,int first) =>
             RidgeOpponent.CheckGuardReservations(view,guard,site,preferred,first);
 
+        // The planner may refresh an accepted build's destination only for
+        // its owner. Even delegated control doesn't disclose an allied target.
+        internal void CheckBuilderAccess(DuelView owner,Contact worker,bool shared)
+        {
+            var writer=new PlanWriter(this);
+            var current=View(owner.Seat).ReportedContact(worker.Id)!;
+            var reported=writer.Builder(owner,worker);
+            if(reported==null || reported.Seat!=owner.Seat || reported.State!=Work.Build ||
+                (reported.TargetX,reported.TargetY)!=(current.TargetX,current.TargetY) ||
+                default(PlanWriter).Builder(owner,worker)!=null)
+                throw new Exception("Wrong confirmed build destination");
+            var ally=View(owner.Seat+1);
+            if(ally.Controls(owner.Seat)!=shared || shared && ally.ReportedContact(worker.Id)==null ||
+                writer.Builder(ally,worker)!=null)
+                throw new Exception("Consulted a foreign builder");
+            var forged=worker.Fork();
+            forged.Seat=ally.Seat;
+            if(writer.Builder(ally,forged)!=null) throw new Exception("Trusted an unconfirmed worker owner");
+        }
+
+        internal void CheckBuilderClaims(DuelView view,Contact prior,int node,int free) =>
+            RidgeOpponent.CheckBuilderClaims(this,view,prior,node,free);
+
         private sealed partial class RidgeOpponent
         {
+            // Put the old target on an otherwise open pickup. Exercise both
+            // lookup paths and a remembered return on detached reports.
+            internal static void CheckBuilderClaims(Duel game,DuelView view,Contact prior,int node,int free)
+            {
+                var map=view.Layout;
+                var far=map.ServicePoint(1-view.BankOf(view.Seat));
+                var old=map.PickupAt(node,RidgeLayout.SlotCount-1);
+                var columns=new Columns();
+                foreach(int count in new[]{CandidateGrid.MinRoster-1,CandidateGrid.MinRoster})
+                {
+                    var ai=new RidgeOpponent();
+                    var builder=prior.Fork();
+                    builder.State=Work.Gather;
+                    builder.NodeId=node;
+                    (builder.TargetX,builder.TargetY)=old;
+                    view.Units=Enumerable.Range(1,count-1).Select(i=>new Contact(map.Scale)
+                    {
+                        Id=builder.Id+i,Seat=view.Seat,Kind=Hull.Worker,Health=1,TargetX=far.X,TargetY=far.Y
+                    }).Prepend(builder).ToArray();
+                    foreach(var state in new[]{Work.Gather,Work.Return})
+                    {
+                        builder.State=state;
+                        if(state==Work.Return) (builder.TargetX,builder.TargetY)=far;
+                        using var plan=new Decision(view,(_,_)=>false);
+                        ai.ObservePickups(plan.Team);
+                        var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider,columns,new PlanWriter(game));
+                        supply.ReserveBuilder(builder);
+                        pickupSurveys=0;
+                        var worker=plan.Workers.Last();
+                        for(int assigned=0;assigned<=RidgeLayout.SlotCount;assigned++)
+                            if(supply.HasPickup(ai,worker,node,assigned)!=(assigned<free))
+                                throw new Exception($"Old builder target or claim retained for {count} actors, {state}, {assigned}");
+                        if(ai.pickups[builder.Id]!=(node,old) ||
+                            (count>=CandidateGrid.MinRoster ? pickupSurveys!=RidgeLayout.SlotCount : pickupSurveys<=RidgeLayout.SlotCount))
+                            throw new Exception("Changed recorded claims or missed pickup reuse");
+                    }
+                }
+            }
+
             // Focused report controls for the cyclic slot order. Keep
             // another actor's private destination out of our reservations.
             internal static void CheckGuardReservations(DuelView view,Contact guard,RidgeSite site,int preferred,int first)
@@ -128,6 +190,7 @@ namespace Crossing
     {
         internal static void RosterAIOrders()
         {
+            BuilderPickupOrders();
             GuardBerthOrders();
             const int seats=RidgeCapacity.Participants;
             var opening=ActiveRoster(100,seats,2);
@@ -148,6 +211,58 @@ namespace Crossing
                 first.Memory.SequenceEqual(hidden.Memory),"Unseen movement influenced AI orders or memory");
             BotFocus(sameCloser:false,hiddenDirection:1);
             Console.WriteLine("PASS 100 active actors across eight AI seats, mixed controllers, private orders and multi-hostile focus");
+        }
+
+        // The staged eight-seat opening routes a tower builder across its
+        // home seam. Verify the actual stand, the remaining capacity and
+        // the next legal order. Revisit if deployment or site layout changes.
+        private static void BuilderPickupOrders()
+        {
+            const int seat=2;
+            var history=ActiveRoster(2*RidgeCapacity.InitialMobile,RidgeCapacity.Participants,2);
+            history.Verify();
+            var orders=history.Inputs.Select((r,i)=>(r,i)).Where(p=>p.r.Tick==history.StartTick &&
+                p.r.Origin==InputOrigin.Controller && p.r.Seat==seat).ToArray();
+            var tower=orders.Single(p=>p.r.Order.Action==Maneuver.PlaceTower);
+            var before=history.Fork(history.StartTick,tower.i).View(seat);
+            var worker=before.ReportedContact(tower.r.Order.Unit)!;
+            var game=history.Fork(history.StartTick,tower.i+1);
+            var builder=game.View(seat).ReportedContact(worker.Id)!;
+            var map=before.Layout;
+            int node=RidgeLayout.HomeNode(before.HomePad);
+            long gap=map.Scale.Gap(Hull.Worker,Hull.Worker);
+            int Free(Contact c) => Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>map.PickupAt(node,i))
+                .Count(p=>!map.Blocked(p.X,p.Y) &&
+                    (long)(p.X-c.TargetX)*(p.X-c.TargetX)+(long)(p.Y-c.TargetY)*(p.Y-c.TargetY)>=gap*gap);
+            int free=Free(builder);
+            Require(tower.r.Accepted && worker.State!=Work.Build && builder.State==Work.Build &&
+                Free(worker)==RidgeLayout.SlotCount && free>0 && free<Free(worker),
+                $"Missing tower stand across home pickups {node} {Free(worker)} {free}");
+            var gathers=orders.Where(p=>p.r.Order.Action==Maneuver.Gather && p.r.Order.X==node).ToArray();
+            Require(gathers.Length==free && gathers.All(p=>p.i>tower.i && p.r.Accepted),
+                "AI requested a pickup already occupied by its accepted builder");
+            game.CheckBuilderAccess(before,worker,false);
+            game.CheckBuilderClaims(before,worker,node,free);
+
+            // Deliberately offer a fourth pickup at the same order boundary.
+            // Only the alternative command should pass authority validation.
+            var next=orders.First(p=>p.i>gathers[^1].i && p.r.Order.Action==Maneuver.Gather);
+            var full=history.Fork(history.StartTick,next.i);
+            using(var probe=Scenario.Record(full,watch:true))
+            {
+                Require(next.r.Accepted && next.r.Order.X!=node &&
+                    !full.Apply(seat,new Directive(Maneuver.Gather,next.r.Order.Unit,node)) &&
+                    full.Apply(seat,next.r.Order),"Builder pickup changed host acceptance");
+                probe.Capture().Verify();
+            }
+            var people=MatchFixtures.People(game.SeatCount,teamSize:2,sight:true,control:true);
+            var allies=new Duel(new RidgeDeployment(new RidgeRoster(people),game.Deployment!.Map,game.Config));
+            using var shared=Scenario.Record(allies);
+            CommitRoster(allies);
+            var own=allies.View(seat);
+            Require(allies.Apply(seat,tower.r.Order),"Missing shared construction control");
+            allies.CheckBuilderAccess(own,own.ReportedContact(worker.Id)!,true);
+            shared.Capture().Verify();
         }
 
         // This opening has accepted marches onto idle workers under the

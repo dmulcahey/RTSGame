@@ -215,7 +215,7 @@ namespace Crossing
                 {
                     if(!stream.Flag(row.Orders!=null)) { row.Orders=null; return; }
                     var orders=stream.Reading ? new PendingOrders(actor) : row.Orders!;
-                    stream.Queue(orders.items,order=>
+                    stream.Pending(orders.items,order=>
                     {
                         var d=stream.Order(order);
                         MatchStream.Check(DirectiveCodec.Queued(d,actor.Id),"Invalid pending actor order.");
@@ -613,8 +613,8 @@ namespace Crossing
                 if (accepted)
                 {
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
-                    // The staged window admits only controller directives,
-                    // including when the journal resubmits them in order.
+                    // Accepted directives count once, including player orders.
+                    // Only physical displacement earns movement credit.
                     watchActivity?.Mark(decision.WatchTarget,Participation.Directed);
 #endif
                     Operation++;

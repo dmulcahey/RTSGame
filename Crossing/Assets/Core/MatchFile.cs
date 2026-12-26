@@ -28,7 +28,7 @@ namespace Crossing
             using var bytes=new MemoryStream();
             using var writer=new BinaryWriter(bytes);
             game.WindowFacts(new MatchStream(writer),opening);
-            MatchStream.Check(bytes.Length<=Duel.StateLimit,"Clip knowledge exceeds the private state budget.");
+            MatchStream.Check(bytes.Length<=Duel.BlockLimit,"Clip knowledge exceeds the private state budget.");
             return new MatchKnowledge(bytes.ToArray());
         }
 
@@ -223,11 +223,18 @@ namespace Crossing
         internal const int MarkBytes = 3 * sizeof(int) + HashLength;
         internal static int BodyBytes(int? seed) => 5 * sizeof(int) + 2 + (seed.HasValue ? sizeof(int) : 0);
         private const int Header = 8 * sizeof(int);
-        internal const int FileLimit = MaximumBytes + 1024 * 1024;
+        internal const int FileLimit = checked(MaximumBytes + 1024 * 1024);
 
-        private static byte[] Exact(BinaryReader reader, int size)
+        // Check every declared length before allocating its destination.
+        internal static void CheckBodySize(long size) =>
+            MatchStream.Check(size > 0 && size <= MaximumBytes, "Invalid match content size.");
+
+        internal static void CheckFileSize(long size) =>
+            MatchStream.Check(size > Header + HashLength && size <= FileLimit, "Invalid match length.");
+
+        private static byte[] Exact(BinaryReader reader, int size, int limit = Duel.BlockLimit)
         {
-            MatchStream.Check(size >= 0 && size <= Duel.StateLimit &&
+            MatchStream.Check(size >= 0 && size <= limit &&
                 size <= reader.BaseStream.Length - reader.BaseStream.Position, "Truncated match data.");
             byte[] bytes = reader.ReadBytes(size);
             MatchStream.Check(bytes.Length == size, "Incomplete match data.");
@@ -240,10 +247,10 @@ namespace Crossing
             if (bytes != null) writer.Write(bytes);
         }
 
-        private static byte[]? Block(BinaryReader reader)
+        private static byte[]? Block(BinaryReader reader, int limit)
         {
             int size = reader.ReadInt32();
-            return size == 0 ? null : Exact(reader, size);
+            return size == 0 ? null : Exact(reader, size, limit);
         }
 
         private void WriteBody(BinaryWriter writer)
@@ -282,7 +289,7 @@ namespace Crossing
             internal CompressedBody(DeflateStream compressed) => this.compressed = compressed;
             protected override void Append(byte[] buffer, int offset, int count, long nextLength)
             {
-                MatchStream.Check(nextLength <= MaximumBytes, "Match is too large.");
+                CheckBodySize(nextLength);
                 compressed.Write(buffer, offset, count);
             }
         }
@@ -427,7 +434,7 @@ namespace Crossing
 
         private static BinaryReader OpenEnvelope(byte[] file)
         {
-            MatchStream.Check(file.Length > Header + HashLength && file.Length <= FileLimit, "Invalid match length.");
+            CheckFileSize(file.Length);
             var reader = new BinaryReader(new MemoryStream(file, 0, file.Length - HashLength, false));
             MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
             return reader;
@@ -442,20 +449,36 @@ namespace Crossing
                 "Incompatible match. Open it with its original version of The Crossing.");
             MatchStream.Check(ArchiveDigest(file, end).SequenceEqual(file.Skip(end)), "Damaged match file.");
             int length = reader.ReadInt32();
-            MatchStream.Check(length > 0 && length <= MaximumBytes, "Invalid match content size.");
-            byte[] raw = new byte[length];
-            using (var deflate = new DeflateStream(reader.BaseStream, CompressionMode.Decompress))
+            CheckBodySize(length);
+            // A valid digest does not prove the advertised expansion. Before
+            // allocating more than the original archive budget, prove the
+            // exact body length with one pooled page. Keep small reads single-pass.
+            var source=reader.BaseStream;
+            if(length>2*Duel.BlockLimit)
             {
+                long start=source.Position;
+                var page=ArrayPool<byte>.Shared.Rent(ArchiveBuffer.PageSize);
+                try { Inflate(page,true); }
+                finally { ArrayPool<byte>.Shared.Return(page,clearArray:true); }
+                source.Position=start;
+            }
+            byte[] raw = new byte[length];
+            Inflate(raw,false);
+            return new BinaryReader(new MemoryStream(raw, false));
+
+            void Inflate(byte[] buffer,bool probe)
+            {
+                using var deflate = new DeflateStream(source, CompressionMode.Decompress,leaveOpen:true);
                 int pos = 0;
                 while (pos < length)
                 {
-                    int n = deflate.Read(raw, pos, length - pos);
+                    int offset=probe ? 0 : pos;
+                    int n = deflate.Read(buffer, offset, Math.Min(buffer.Length-offset,length-pos));
                     MatchStream.Check(n > 0, "Incomplete match file.");
                     pos += n;
                 }
                 MatchStream.Check(deflate.ReadByte() == -1, "Extra data after match.");
             }
-            return new BinaryReader(new MemoryStream(raw, false));
         }
 
         private static RecordedMatch ReadHistory(BinaryReader input, int stateVersion, bool staged,
@@ -478,7 +501,7 @@ namespace Crossing
                 int seat = io.Number();
                 var action = DirectiveCodec.Read(input, scaled);
                 bool ok = io.Flag();
-                var payload = Block(input);
+                var payload = Block(input, kind == InputOrigin.Fixture ? Duel.StateLimit : Duel.BlockLimit);
                 MatchStream.Check(tick >= prior, "Unordered input history.");
                 events[i] = new MatchInput(tick, seat, action, kind, ok, payload);
                 prior = tick;
@@ -495,7 +518,7 @@ namespace Crossing
                     (applied == 0 || events[applied - 1].Tick <= tick) &&
                     (applied == events.Length || events[applied].Tick >= tick), "Invalid checkpoint index.");
                 var hash = Exact(input, HashLength);
-                var state = Block(input);
+                var state = Block(input, Duel.StateLimit);
                 MatchStream.Check(i > 0 || state != null && applied == 0, "Incomplete opening checkpoint.");
                 if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
                     Duel.InspectCheckpoint(state, scale, i == 0 ? expectedRules : null, opening, out opening) == stateVersion,

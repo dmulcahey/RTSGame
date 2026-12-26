@@ -396,6 +396,14 @@ namespace Crossing
             internal ulong PositionVersion, VitalVersion;
             internal int Count => count;
             internal Unit At(int row) => packed[row]!;
+            // Bound the map by live rows. Before
+            // the first hole, roster rank already equals packed row.
+            internal ReadOnlySpan<int> RosterRows(out int prefix)
+            {
+                prefix=identityPrefix;
+                return prefix==count ? default : data.Order.Span.Slice(0,count);
+            }
+
             internal int RosterRow(int index) => (uint)index<(uint)identityPrefix ? index :
                 (uint)index<(uint)count ? data.Order.Span[index] : throw new ArgumentOutOfRangeException(nameof(index));
             internal int Rank(int physicalRow) => (uint)physicalRow<(uint)identityPrefix ? physicalRow :

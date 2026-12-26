@@ -465,13 +465,18 @@ namespace Crossing
             return RidgeSpan(x, y, tx, ty) < gap * gap;
         }
 
-        private bool AssignedTarget(Unit mover,Unit other,int x,int y)
+        // A pickup must clear the same mobile destinations as an issued
+        // order. The planner passes only targets from its authorized report.
+        private static bool AssignedTarget(RidgeMap map,Hull mover,int x,int y,Hull other,int tx,int ty)
         {
-            if (!RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(mover.Kind)!=RidgeStats.Marine(other.Kind))
+            if(!RidgeStats.Mobile(other) || RidgeStats.Marine(mover)!=RidgeStats.Marine(other))
                 return false;
-            long gap=Gap(mover,other);
-            return RidgeSpan(x,y,other.TargetX,other.TargetY)<gap*gap;
+            long gap=map.WorldScale ? map.Scale.Gap(mover,other) : Gap(mover,other,map.Scale);
+            return RidgeSpan(x,y,tx,ty)<gap*gap;
         }
+
+        private bool AssignedTarget(Unit mover,Unit other,int x,int y) =>
+            AssignedTarget(layout,mover.Kind,x,y,other.Kind,other.TargetX,other.TargetY);
 
         private bool Assigned(Unit mover, int x, int y, Unit? except = null,ReadOnlySpan<uint> rows=default)
         {
@@ -972,18 +977,22 @@ namespace Crossing
         private Contact.Presentation PresentationRow(Unit actor,SurveyCost? cost) =>
             new Contact.Presentation
             {
-                Id=actor.Id,Seat=actor.Seat,Kind=actor.Kind,X=actor.MapX,Y=actor.MapY,
-                FaceX=actor.FaceX,FaceY=actor.FaceY,Heading=actor.Heading,WorldScale=layout.WorldScale,
-                Faction=sides[actor.Seat],Health=actor.Health,Maximum=actor.Maximum,
-                BuildTicks=actor.BuildTicks,FieldStage=FieldStatus(actor,cost)
+                Pose=new Contact.Motion { X=actor.MapX,Y=actor.MapY,FaceX=actor.FaceX,FaceY=actor.FaceY },
+                Shape=new Contact.Appearance
+                {
+                    Id=actor.Id,Seat=actor.Seat,Kind=actor.Kind,Heading=actor.Heading,WorldScale=layout.WorldScale,
+                    Faction=sides[actor.Seat],Health=actor.Health,Maximum=actor.Maximum,
+                    BuildTicks=actor.BuildTicks,FieldStage=FieldStatus(actor,cost)
+                }
             };
 
-        private Contact CommonRow(Unit actor,Contact? previous,SurveyCost? cost=null,bool owner=false)
+        private Contact CommonRow(Unit actor,Contact? previous,SurveyCost? cost=null,bool owner=false,
+            Contact.PoseVersion? cut=null)
         {
             var common=PresentationRow(actor,cost);
             int pad=RidgeStats.Mobile(actor.Kind) ? -1 : actor.Pad;
             var posture=owner ? default : actor.Detail.Observed(actor.Kind);
-            return Contact.Observe(Scale,common,pad,actor.FiringAt,posture,previous,owner);
+            return Contact.Observe(Scale,common,pad,actor.FiringAt,posture,previous,owner,cut);
         }
 
         // No reader needs to open Orders just to verify its immutable pin.
@@ -1288,9 +1297,9 @@ namespace Crossing
         // One frozen source per requested actor within either a planning
         // cut or a publication. Only the owner may receive its private row.
         private Contact ProjectSource(Unit actor,Contact? old,bool owner,bool planning,
-            SurveyCost? cost,ref long created,Contact? template=null)
+            SurveyCost? cost,ref long created,Contact? template=null,Contact.PoseVersion? cut=null)
         {
-            var common=CommonRow(actor,old,cost,owner);
+            var common=CommonRow(actor,old,cost,owner,cut);
             var row=owner ? OwnerRow(actor,common,old?.HasOwnerFacts==true ? old : null,
                 planning,cost,publication:!planning,template:template) : common;
             // Include intermediate templates, before grid and target edits.
@@ -1312,7 +1321,7 @@ namespace Crossing
                 internal readonly ulong Attachment;
                 internal readonly Contact Source;
                 internal Actor(Duel game,Unit actor,in Actor prior,bool owner,bool presentationOnly,SurveyCost? cost,
-                    ref Contact?[]? templates,ref PublicationWork work)
+                    Contact.PoseVersion cut,ref Contact?[]? templates,ref PublicationWork work)
                 {
                     Attachment=actor.Generation;
                     var old=Attachment==prior.Attachment ? prior.Source : null;
@@ -1323,13 +1332,13 @@ namespace Crossing
                         if(actor.Kind==Hull.Procession)
                             RidgeShelter.CheckBoardingReport(actor.Kind,actor.State,actor.Path?.Count>0);
 #endif
-                        Source=old.WithPresentation(game.PresentationRow(actor,cost),actor.FiringAt);
+                        Source=old.WithPresentation(game.PresentationRow(actor,cost),actor.FiringAt,cut);
                         if(Source!=old) work.Sources++;
                         work.OwnerReuses++;
                         return;
                     }
                     var template=owner ? templates?[actor.Seat] : null;
-                    Source=game.ProjectSource(actor,old,owner,false,cost,ref work.Sources,template);
+                    Source=game.ProjectSource(actor,old,owner,false,cost,ref work.Sources,template,cut);
                     if(!owner) return;
                     work.OwnerRows++;
                     if(Source.UsesInitialCrew) work.DeferredCrews++;
@@ -2146,6 +2155,9 @@ namespace Crossing
                 // At most one sealed candidate per seat, local to this write.
                 // Neither the world nor its workspace retains the table.
                 Contact?[]? templates=null;
+                // The immutable identity is scoped to this attempt. Neither
+                // retry nor same-tick replacement can reuse a moved pose.
+                var cut=new Contact.PoseVersion();
                 int survivorCursor=0;
                 bool remap=previous!=null && previous.membership!=membership;
                 for(int p=0;p<pages.Length;p++)
@@ -2250,7 +2262,7 @@ namespace Crossing
                                 prior.Source.Concealed==game.Concealed(unit) &&
                                 prior.Source.JammerId==game.KnownJammer(unit,queries) &&
                                 prior.Source.Reach==game.LiveReach(unit,queries);
-                        var actor=new Actor(game,unit,prior,owner,presentationOnly,queries,ref templates,ref work);
+                        var actor=new Actor(game,unit,prior,owner,presentationOnly,queries,cut,ref templates,ref work);
                         if(sameSize && actor.Source==occupant.Source) continue;
                         // Deltas are positional. A shifted survivor still
                         // invalidates its destination, even on exact reuse.

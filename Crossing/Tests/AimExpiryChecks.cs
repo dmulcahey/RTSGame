@@ -10,7 +10,7 @@ namespace Crossing
         internal sealed class AimWork
         {
             internal bool Reference;
-            internal int Rows, Searches, Deferred, Cells, Links, Bytes, ProbeId, ProbeSkips;
+            internal int Rows, Searches, Deferred, Cells, Links, Merged, Mixed, Bytes, ProbeId, ProbeSkips;
         }
 
         private sealed partial class CandidateGrid
@@ -36,6 +36,13 @@ namespace Crossing
                 AimStats.Bytes=windows.Length*System.Runtime.CompilerServices.Unsafe.SizeOf<AimWindow>();
             }
 
+            partial void CountAimMerge(uint source,uint kept)
+            {
+                if(AimStats==null || kept==0) return;
+                ++AimStats.Merged;
+                if(source!=kept) ++AimStats.Mixed;
+            }
+
             partial void CountTargetWork(int cells,int links)
             {
                 if (AimStats==null || pass!=RidgePhase.Combat || revision<0) return;
@@ -58,9 +65,12 @@ namespace Crossing
         {
             using (var edit=new Scenario.Edit(this))
             {
-                int pitch=Scale.Gap(Hull.Patrol,Hull.Patrol)*2;
+                int travel=Scale.Gap(Hull.Patrol,Hull.Patrol), pitch=travel*2;
+                var lanes=new (int X,int Y)[RidgeCapacity.PairedSeats][];
+                bool full=true;
                 for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
+                    lanes[seat]=new (int X,int Y)[perSeat];
                     int left=perSeat, dir=seat==0?1:-1;
                     for(int y=layout.Bottom-pitch;y>layout.Top+pitch && left>0;y-=pitch)
                     for(int dx=layout.Margin-pitch;dx>layout.Margin/2 && left>0;dx-=pitch)
@@ -68,10 +78,20 @@ namespace Crossing
                         int x=OriginX-dir*dx;
                         if (!RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,x,y) ||
                             !RidgeConvoy.Clear(CurrentPassages,Hull.Patrol,x,y,x+dir*pitch,y)) continue;
-                        RidgeAdd(seat,Hull.Patrol,(x,y));
+                        lanes[seat][perSeat-left]=(x,y);
                         --left;
                     }
+                    if(left!=0) { full=false; break; }
                 }
+                // The outer half-bank cannot hold every installed roster.
+                // Test both banks before inserting actors. Keep the original
+                // march distance and every live order at either spacing.
+                if(!full)
+                    for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                        lanes[seat]=StagedBank(seat,Hull.Patrol,perSeat,travel);
+                for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                    foreach(var point in lanes[seat]) RidgeAdd(seat,Hull.Patrol,point);
+                if(!full) CheckStagedBanks();
             }
             int orders=0;
             foreach(var u in units.Where(u=>u.Kind==Hull.Patrol))

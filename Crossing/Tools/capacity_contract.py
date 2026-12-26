@@ -7,6 +7,7 @@ Only the system capacity field belongs to this tool in the hand-authored graph.
 
 import hashlib
 import io
+import struct
 import tokenize
 import re
 
@@ -15,14 +16,26 @@ GRAPH = 'Crossing/Assets/Resources/RidgeTrace.vfx'
 # These are binding checks. Arithmetic and the actual allocation, codec,
 # shader and last-live-slot tests are independent of this source lint.
 BINDINGS = {
+    'Crossing/Server/Program.cs': ('size>RecordedMatch.FileLimit)',),
+    'Crossing/Tests/ScenarioArchive.cs': ('SaveLimit=sizeof(int)+HeaderLimit+DigestSize+RecordedMatch.FileLimit;',
+                                           'save?MatchLibrary.SaveLimit:RecordedMatch.FileLimit);'),
+    'Crossing/Tests/ScenarioFixtures.cs': ('Duel.CheckStateSize(buffer.Length);',),
+    'Crossing/Tests/RecordingChecks.cs': ('body.Length<=MaximumBytes,', 'output.Length<=FileLimit,'),
+    'Crossing/Tests/ScenarioFiles.cs': ('int maximum=RecordedMatch.FileLimit)', 'if(file.Length>maximum)'),
     'Crossing/Server/HostCadence.cs': ('heartbeat=newlong[RidgeCapacity.Participants];',
                                         'lastReport=newint[RidgeCapacity.Participants];',
                                         'seat*Stride/duel.SeatCount'),
     'Crossing/Server/DuelHost.cs': ('bySeat=newPeer?[game.SeatCount];',),
-    'Crossing/Tests/ActiveRosterChecks.cs': ('RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default)',
-                                              '(ticks-1)/leg>DirectiveCodec.QueueLimit',
-                                              'participants!=RidgeCapacity.PairedSeats&&participants!=RidgeCapacity.Participants'),
-    'Crossing/Tests/ScenarioCommand.cs': ('RidgeMap.PairedDrawCount-1',),
+    'Crossing/Tests/ActiveRosterChecks.cs': (
+        'participants!=RidgeCapacity.PairedSeats&&participants!=RidgeCapacity.Participants)',
+        'int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);'
+        'if(active/participants<RidgeCapacity.OpeningMobiles(standard)+(computers?1:0)||'
+        'active>(long)participants*limit)',
+        'int capacity=RidgeWatchWorkload.MobileAt(active,participants,0);',
+        'var plan=game.StageMovementRoster(active);',
+        'var plan=new(int,Directive,Directive)[active];',
+        '(ticks-1)/leg>DirectiveCodec.QueueLimit)'),
+    'Crossing/Tests/ScenarioCommand.cs': ('RidgeMap.PairedDrawCount-1', '?RecordedMatch.FileLimit:Limit);'),
     'Crossing/Tests/RoleHost.cs': ('start<RidgeMap.PairedDrawCount',),
     'Crossing/Tests/ScaleOpenings.cs': ('draw<RidgeMap.PairedDrawCount','starts<RidgeMap.PairedDrawCount'),
     'Crossing/Tests/WatchParity.cs': ('RidgeMap.PairedDrawCount-1',),
@@ -30,15 +43,28 @@ BINDINGS = {
                                           'e.GetArrayLength()>RidgeCapacity.Participants',
                                           'id>=RidgeCapacity.Participants'),
     'Core/RidgeParticipants.cs': ('declarations.Length>RidgeCapacity.Participants',),
-    'Core/Duel.cs': ('(uint)deployments>=RidgeMap.PairedDrawCount',),
+    'Core/Duel.cs': ('(uint)deployments>=RidgeMap.PairedDrawCount', 'stream.Pending(orders.items,',
+                     'RidgeStats.Mobile(actor.Kind)?DirectiveCodec.QueueLimit:0);'),
     'Editor/Package.cs': ('"paired-draws.txt"', 'RidgeMap.PairedDrawCount.ToString(',),
-    'Core/RidgeWatchWorkload.cs': ('participants==RidgeCapacity.PairedSeats||participants==RidgeCapacity.Participants',
+    'Core/RidgeWatchWorkload.cs': ('size<=RecordedMatch.FileLimit,', 'CheckSaved(bytes,CanonicalHash);','participants==RidgeCapacity.PairedSeats||participants==RidgeCapacity.Participants',
                                    'extent=Math.Max(extent,checked(u.Key.Slot+1));', 'cohort=new Entry[extent];',
+                                   'var counts=new int[SeatCount];',
+                                   'counts[seat]==RidgeWatchWorkload.MobileAt(active,SeatCount,seat),',
+                                   'active/participants+(seat<active%participants?1:0);',
+                                   'game.Config.Capacity==MobileAt(active,participants,0),',
+                                   'Check(opening.Count==active,',
+                                   'InputCount==(long)active*MovementLegs&&',
+                                   'Check(row<active&&u.Kind==Hull.Worker',
+                                   'source.Input(active+row).Order;',
+                                   'for(int cut=0;cut<RidgeWatchWorkload.MovementLegs;cut++)',
+                                   'source.Input(cut*active+row);', 'Check(row==active,',
+                                   'Activity.ActorTicks==(long)active*ticks&&',
                                    '(uint)key.Slot<(uint)cohort.Length', 'private long actorTicks;'),
     'Core/RidgeDeployment.cs': ('!RidgeCapacity.Admits(roster.Count,config,Map.Scale.Profile)',),
     'Core/RidgeSites.cs': ('(uint)candidate.Seat>=RidgeCapacity.Participants',),
     'Core/RidgeDocks.cs': ('(uint)site.Seat>=RidgeCapacity.Participants',),
-    'Core/MatchLibrary.cs': ('seats<=RidgeCapacity.Participants','io.Count(0,RidgeCapacity.Participants)'),
+    'Core/MatchIssue.cs': ('size>RecordedMatch.FileLimit)',),
+    'Core/MatchLibrary.cs': ('length<=RecordedMatch.FileLimit&&','seats<=RidgeCapacity.Participants','io.Count(0,RidgeCapacity.Participants)'),
     'Link/ReportChanges.cs': ('(uint)seat>=RidgeCapacity.Participants',),
     'Core/RidgeConfig.cs': (
         '"capacity"=>new RidgeSetting(this,profile.Mobile,RidgeCapacity.InitialMobile)',
@@ -49,8 +75,32 @@ BINDINGS = {
                              'Sites(layer?.Structures,maximum)', 'io.Count(source?.Length??0,maximum)'),
     'Core/RidgeSiting.cs': ('newRidgeCapacity.SiteLimits(layout,SeatCount,Participants.Paired).WithMemory(siteBuffer.Count)',
                             'if(siteBuffer.Count>=limit)break;'),
-    'Core/MatchRecording.cs': ('RemainingEntries<=RidgeCapacity.Command.Orders||',),
-    'Core/MatchFile.cs': ('io.Count(current.Length,RidgeCapacity.Save.SiteLayerCapacity)',
+    'Core/MatchDirective.cs': ('LegacySize=1+3*sizeof(int);', 'Size=LegacySize+3*sizeof(int)+1;',
+                               'QueueLimit=byte.MaxValue;'),
+    'Core/MatchStream.cs': ('PendingLimit=checked(RidgeCapacity.Walkers*DirectiveCodec.QueueLimit);',
+                            'int extra=actorOrders?Math.Max(0,Duel.ExtraOrders-pending):0;',
+                            'n<=limit&&n-extra<=remaining&&', '(!actorOrders||n<=PendingLimit-pending),',
+                            'remaining-=Math.Max(0,n-extra);',
+                            'if(actorOrders)pending+=n;', 'Queue(values,transfer,limit,true);'),
+    'Core/MatchPlayback.cs': ('MaximumBytes=checked(2*Duel.StateLimit);',
+                              'mark!=0&&snapshot.Bytes>Duel.BlockLimit)', 'bytes+snapshot.Bytes>Duel.BlockLimit)'),
+    'Core/MatchRecording.cs': ('RemainingEntries<=RidgeCapacity.Command.Orders||',
+                               'RemainingBytes=>Math.Max(0,RecordedMatch.MaximumBytes-RecordedMatch.BodyBytes(seed)'
+                               '-RecordedMatch.MarkBytes-size);',
+                               'bytes>RecordedMatch.MaximumBytes-RecordedMatch.BodyBytes(seed)'
+                               '-spare*RecordedMatch.MarkBytes-size;',
+                               'Duel.CheckStateSize(nextLength);',
+                               'value<=Duel.BlockLimit,', 'length<=Duel.BlockLimit&&',
+                               'data.Length<=Duel.BlockLimit&&'),
+    'Core/MatchFile.cs': ('FileLimit=checked(MaximumBytes+1024*1024);',
+                          'Block(input,kind==InputOrigin.Fixture?Duel.StateLimit:Duel.BlockLimit);',
+                          'Block(input,Duel.StateLimit);', 'bytes.Length<=Duel.BlockLimit,',
+                          'int limit=Duel.BlockLimit)', 'size<=limit&&', 'Exact(reader,size,limit);',
+                          'if(checkpoint)Duel.CheckStateSize(nextLength);', 'CheckBodySize(nextLength);',
+                          'nextLength<=FileLimit,', 'output.Length<=FileLimit-HashLength,',
+                          'size<=MaximumBytes,', 'size<=FileLimit,', 'CheckBodySize(length);', 'CheckFileSize(file.Length);',
+                          'if(length>2*Duel.BlockLimit)', 'Inflate(page,true);',
+                          'io.Count(current.Length,RidgeCapacity.Save.SiteLayerCapacity)',
                           'serial<=(ulong)int.MaxValue*RidgeCapacity.Save.Contacts'),
     'Core/RidgeArmyGesture.cs': ('Math.Min(RidgeCapacity.Mobile,Math.Min(RidgeCapacity.Command.Orders,RidgeCapacity.Wire.Orders))',
                                  'int retryWindow=RidgeCapacity.Wire.Orders)'),
@@ -60,11 +110,15 @@ BINDINGS = {
     'Core/DuelTypes.cs': ('Limit=RidgeCapacity.Contacts,', 'returnroster.Count*(mobile+RidgeCapacity.Sites);',
                           'Backlog=RidgeCapacity.Wire.Contacts>RidgeCapacity.ObserverFloor'
                           '?RidgeCapacity.Wire.Contacts:RidgeCapacity.ObserverFloor;'),
-    'Core/Ridge.cs': ('words=CandidateWords(game.units.Count);','membership.Reserve(game,checked(3*words));'),
+    'Core/Ridge.cs': ('words=CandidateWords(game.units.Count);','membership.Reserve(game,checked(3*words));',
+                      'Rows=hot.RosterRows(out prefix);', 'boxes=grid.routes.Span.Slice(0,grid.marchCount);'),
     'Core/RidgeActorColumns.cs': ('OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size),CandidateWords(count),true);',
                                   'OwnerWrites=>data.OwnerWrites.Span.Slice(0,CandidateWords(count));',
                                   'Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size),CandidateWords(count),true);',
-                                  'IntentRanks=>data.Intent.Span.Slice(0,CandidateWords(count));'),
+                                  'IntentRanks=>data.Intent.Span.Slice(0,CandidateWords(count));',
+                                  'Order=Create<int>(old?.Order ?? default,size,count);',
+                                  'prefix=identityPrefix;',
+                                  'return prefix==count ? default : data.Order.Span.Slice(0,count);'),
     'Core/RidgeRoster.cs': ('int words=CandidateWords(Count),handlers=0;', 'masks[2*words+word]=land;'),
     'Core/RidgeCandidates.cs': ('ResetMasks(3*game.SeatCount);','int count=game.SeatCount*hulls*2;', 'opticsProfiles.Reserve(game,count);','FitsCandidateGrid(int count)=>(uint)count<=RidgeCapacity.Contacts;',
                                 'int capacity=routes.Length<n ? Math.Max(n,Math.Min(RidgeCapacity.Contacts,routes.Length*2)) : n;',
@@ -79,7 +133,11 @@ BINDINGS = {
     'Core/RidgeWatch.cs': ('LiveControl(Side west,RidgeMap map,int starts)=>new RidgeWatch(west,RidgeConfig.Standard,map,starts);',
                            'RulesDigest=>game.Config.Digest;', 'window=BattleEvent.ObserverWindow(layout.WorldScale,Config,Participants);',
                            'BattleEvent.Retain(log,item,window,BattleEvent.Backlog);'),
-    'Core/MatchState.cs': ('layers.Transfer(reports[seat],observed:true)', '++stale<=RidgeCapacity.Remembered',
+    'Core/MatchState.cs': ('bytes<=StateLimit,', 'CheckStateSize(checkpoint.Length);', 'BlockLimit=BlockMiB*1024*1024;',
+                           'ExtraQueues=RidgeCapacity.Walkers>IncludedQueues?RidgeCapacity.Walkers-IncludedQueues:0;',
+                           'ExtraOrders=checked(ExtraQueues*DirectiveCodec.QueueLimit);',
+                           'StateLimit=checked(BlockLimit+ExtraQueues*sizeof(int)+ExtraOrders*DirectiveCodec.Size);',
+                           'layers.Transfer(reports[seat],observed:true)', '++stale<=RidgeCapacity.Remembered',
                            'io.Count(source?.SeatCount??0,RidgeCapacity.Participants)','EventState(io,recentShots[seat],BattleEvent.HistoryLimit(ScaledMatch));',
                            'EventState(io,stream,BattleEvent.Backlog);'),
     'Link/DuelTransport.cs': (
@@ -112,7 +170,9 @@ BINDINGS = {
                          'w.Write(eventCount);', 'int count=r.ReadInt32();if((uint)count>BattleEvent.Backlog'),
     'Client/WatchDiagnostics.cs': ('watch=RidgeWatch.LiveControl(side,board,starts);','rules={watch.RulesDigest}',
                                    'int.Parse(Setting("PAIRED_DRAWS"))!=RidgeMap.PairedDrawCount',
-                                   'workload=RidgeWatchWorkload.Read(source,int.Parse(Setting("ACTIVE")),int.Parse(Setting("SEATS")),ticks);',
+                                   'workload=RidgeWatchWorkload.Read(source,int.Parse(Setting("ACTIVE")),int.Parse(Setting("SEATS")),ticks,movement=="1");',
+                                   'if(workload.MovementProof!=proof)throw',
+                                   'varbytes=workload.ReadCompletedCycle(path);',
                                    'watch=workload.Open(outaudienceCapture);',
                                    'for(intseat=0;seat<watch.SeatCount;++seat)','watch.PrivateReport(seat)',
                                    'for(intseat=0;seat<replay.SeatCount;seat++)',
@@ -191,6 +251,20 @@ def trace_graph(original, slots):
            f'{GRAPH} needs one direct particle capacity')
     blocks[i] = re.sub(rb'(?m)^  capacity: [0-9]+', f'  capacity: {slots}'.encode(), blocks[i], count=1)
     return b''.join(blocks)
+
+
+def archive_limits(walkers, included, block_mib):
+    # Independent wire arithmetic. The bindings above pin both bytes and
+    # six Int32 fields. Plans and pending actor orders have separate owners.
+    directive = struct.calcsize('<B6iB')
+    per_queue = struct.calcsize('<i') + ((1 << 8) - 1) * directive
+    block = block_mib << 20
+    demand(0 < included * per_queue < block, 'included pending queues exhaust the private block')
+    state = block + max(0, walkers - included) * per_queue
+    raw = 2 * state
+    compressed = raw + (1 << 20)
+    demand(compressed < 1 << 31, 'compressed match exceeds signed archive lengths')
+    return dict(checkpoint=state, body=raw, compressed=compressed)
 
 
 def inspect(root, capacity):
@@ -274,6 +348,9 @@ def inspect(root, capacity):
             expression = re.escape(target + 'RidgeCapacityData.' + symbol)
             demand(len(re.findall(r'(?:constint|,)' + expression + r'[,;]', body)) == 1,
                    f'{owner} must directly bind {symbol}')
+    demand('Walkers=RidgeCapacity.PairedSeats*Mobile;' in core, 'pending orders require both mobile rosters')
+    archive = archive_limits(seats * cap['mobile'], number('MatchState', 'IncludedQueues'),
+                             number('MatchState', 'BlockMiB'))
     demand(core.count('Queue=Mobile,') + core.count('Queue=Mobile;') == 2,
            'simulation and save queues must hold the full roster')
     demand(core.count('Contacts=RidgeCapacity.PairedSeats*(Mobile+Sites)') == 3,
@@ -325,7 +402,7 @@ def inspect(root, capacity):
     selectable = max(classic, cap['render']['mobile'] if cap.get('headlessTrial') else cap['mobile'])
     demand(cap['render']['apertures'] >= seats * selectable, 'renderer cannot hold a shared selection')
     burst = max(contacts(cap), contacts(cap['wire']), cap['observerFloor'])
-    limits = dict(players=seats, participants=participants, contacts=contacts(cap), orders=orders, ordersPerActor=per_actor, backlog=burst,
+    limits = dict(players=seats, participants=participants, archiveBytes=archive, contacts=contacts(cap), orders=orders, ordersPerActor=per_actor, backlog=burst,
                   apertures=cap['render']['apertures'], headless=cap.get('headlessTrial', False))
     if limits['headless']:
         # Render projections stay installed. Their compile-time #error prevents

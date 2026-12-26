@@ -650,6 +650,8 @@ def live(path):
         walkerClock=measured[-1]["residency"]["ClockFrequency"],
         render=pick(device, ("start", "end", "camera", "scenes")))
     outcomes = pick(result, ("seats", "recordings", "workload" if case["workload"] else "ordinary"))
+    if result.get("workloadKind") == "movement":
+        outcomes["movement"] = result["movement"]
     seconds = sum(row["observed"]["seconds"] for row in pacing)
     receipt = admission(folder, case, seconds, device["requestedWorkers"])
     receipt.update(summary=sha(read(path)), executions=counts, pacing=pacing,
@@ -803,7 +805,9 @@ def compare(left, right, factor, approval=None):
                   executions=[r.executed.get(factor) for r in runs],
                   gpu=[gpu_status(r.timing) for r in runs] if any(r.timing for r in runs) else [])
     if result["scope"] == "live":
+        inputs = left[0].identity["configuration"]["inputs"]
         result.update(profile=left[0].identity["profile"], presentation="untested",
+                      workloadKind=inputs.get("workloadKind", inputs["source"]),
                       basis="Post-load native CPU ms per fresh sample. From the first recorded submission to the last, "
                             "elapsed ms per fresh offscreen view and worker step ms per tick advanced. "
                             "No time before the first sample. Results apply only to this profile and workload.")

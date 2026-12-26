@@ -31,6 +31,7 @@ MIN_TIMING_TICKS = 60
 TRANSITION_POLLS = 8
 ACTIVITY_COLUMNS = ("movement", "combat", "economy", "directed", "sensing",
                     "actors", "minimum", "maximum", "steps", "actorTicks")
+MOVEMENT_COLUMNS = ("players", "legTicks", "strideMm", "arrivals", "departures", "distanceMm")
 
 
 def hitches(samples):
@@ -545,11 +546,30 @@ def check_activity(ref):
     low, high, actors = activity["minimum"], activity["maximum"], activity["actors"]
     roles = [activity[key] for key in ("movement", "combat", "economy", "directed")]
     require(steps == ref["endTick"] - ref["startTick"]
-            and activity["directed"] <= ref["controllers"]
+            and activity["directed"] <= ref.get("players", ref["controllers"])
             and activity["sensing"] <= min(ref["active"], ref["mobile"])
             and max(roles) <= actors <= min(sum(roles), ref["active"], total)
             and low <= high <= actors and low * (steps-1) + high <= total <= high * (steps-1) + low,
             "Impossible actor activity or step coverage")
+
+
+def check_movement(ref):
+    """Version 1 covers two complete round trips. The game verifies speed, lanes and every committed step."""
+    actors, activity = ref["active"], ref["activity"]
+    legs, steps = 4, activity["steps"]
+    # Never let a forged lower rate turn this measured workload into a
+    # shared short control. The game checks the exact duration at admission.
+    require(steps >= MIN_TIMING_TICKS, "Movement requires an isolated measurement interval")
+    require(ref["controller"] == "Human" and ref["winner"] == -1
+            and ref["decisions"] == ref["controllers"] == ref["moved"] == ref["events"] == ref["damage"] == 0
+            and ref["mobile"] == actors and activity["combat"] == activity["economy"] == 0
+            and all(activity[key] == actors for key in ("movement", "directed", "sensing", "actors", "minimum", "maximum"))
+            and activity["actorTicks"] == actors * steps, "Expected continuous staged human worker movement only")
+    require(3 * ref["legTicks"] == 2 * ref["rate"] and steps == legs * ref["legTicks"]
+            and ref["players"] == ref["applied"] == ref["arrivals"] == ref["departures"] == legs * actors
+            and ref["strideMm"] > 0 and type(ref["distanceMm"]) is int
+            and ref["distanceMm"] == activity["actorTicks"] * ref["strideMm"] < 2**63,
+            "Incomplete movement legs, commands or distance")
 
 
 def workload_reference(source):
@@ -560,35 +580,56 @@ def workload_reference(source):
     numbers = {"version", "active", "seats", "startTick", "endTick", "firstApplied", "applied",
                "seed", "survey", "winner", "draw", "moved", "events", "mobile", "decisions", "controllers", "rate"}
     hashes = {"openingFingerprint", "finalFingerprint", "canonicalHash", "fullHash"}
-    require(isinstance(ref, dict) and ref.keys() == numbers | hashes | {
-        "controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash", "damage", "activity"}
-        and stops.integers(ref, numbers) and ref["version"] == 3, "Invalid active-roster reference schema")
+    fields = {"controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash", "damage", "activity"}
+    movement = isinstance(ref, dict) and ref.get("kind") == "movement"
+    if movement:
+        numbers.update(MOVEMENT_COLUMNS[:-1])
+        fields.update(("kind", "distanceMm"))
+    require(isinstance(ref, dict) and ref.keys() == numbers | hashes | fields and stops.integers(ref, numbers)
+            and type(ref["damage"]) is int and ref["version"] == (1 if movement else 3),
+            "Invalid staged roster reference schema")
     count, draw = stops.case_roster(ref)
     stops.outcome(ref["winner"], count, draw)
     stops.check_packets(ref["seatsHash"], count)
     require(count in stops.participant_limits() and not ref["paired"] and ref["staged"] is True
-            and ref["controller"] == "Computer" and ref["active"] >= count and ref["rate"] > 0
-            and ref["startTick"] == 1 and ref["firstApplied"] == 0 and ref["endTick"] > ref["startTick"]
-            and ref["decisions"] >= count and ref["controllers"] >= 0
-            and ref["applied"] == ref["controllers"] + ref["decisions"]
-            and 0 < ref["moved"] <= min(ref["active"], ref["mobile"]) and ref["events"] > 0
-            # A 64-bit sum of nonnegative Int32 impacts. Repairs contribute zero.
-            and type(ref["damage"]) is int and 0 < ref["damage"] <= ref["events"] * (2**31 - 1),
-            "Expected a live staged computer roster with movement, decisions and positive combat damage")
+            and ref["active"] >= count and ref["rate"] > 0
+            and ref["startTick"] == 1 and ref["firstApplied"] == 0 and ref["endTick"] > ref["startTick"],
+            "Invalid staged opening or interval")
     check_activity(ref)
+    if movement:
+        check_movement(ref)
+    else:
+        require(ref["controller"] == "Computer" and ref["decisions"] >= count and ref["controllers"] >= 0
+                and ref["applied"] == ref["controllers"] + ref["decisions"]
+                and 0 < ref["moved"] <= min(ref["active"], ref["mobile"]) and ref["events"] > 0
+                # A 64-bit sum of nonnegative Int32 impacts. Repairs contribute zero.
+                and 0 < ref["damage"] <= ref["events"] * (2**31 - 1),
+                "Expected a live staged computer roster with movement, decisions and positive combat damage")
     require(all(stops.valid_hash(value) and value.upper() == value
                 for value in [*(ref[key] for key in hashes), *ref["seatsHash"]])
             and all(isinstance(ref[key], str) and re.fullmatch("[0-9A-F]{8}", ref[key]) for key in ("board", "rules"))
-            and ref["sourceSha256"] == digest(source), "Unbound or malformed active-roster reference")
+            and ref["sourceSha256"] == digest(source), "Unbound or malformed staged roster reference")
     return data, ref
+
+
+def workload_controls(ref):
+    controls = dict(active=ref["active"], seats=ref["seats"], source_sha256=ref["sourceSha256"],
+                    canonical_hash=ref["canonicalHash"], expected_damage=ref["damage"],
+                    expected_activity=",".join(str(ref["activity"][key]) for key in ACTIVITY_COLUMNS))
+    if ref.get("kind") == "movement":
+        controls.update(movement=True, expected_movement=",".join(str(ref[key]) for key in MOVEMENT_COLUMNS))
+    return controls
 
 
 def bind_workload(args, folder, *, prepare=False):
     source = Path(args.workload)
     require(source.is_file() and not source.is_symlink(), "Missing staged workload")
     data, reference = workload_reference(source)
-    require(stops.sha(data) == args.reference_sha256 and reference["sourceSha256"] == args.source_sha256,
-            "Staged source or reference changed")
+    controls = workload_controls(reference)
+    supplied = {k: v for k, v in vars(args).items() if k in controls or k in ("movement", "expected_movement")}
+    require(stops.sha(data) == args.reference_sha256 and stops.canonical(supplied) == stops.canonical(controls)
+            and args.warmup_ticks == args.ticks == reference["activity"]["steps"],
+            "Staged source, reference or controls changed")
     sealed = folder / "workload.json"
     if prepare:
         sealed.write_bytes(data)
@@ -796,16 +837,23 @@ def live_result(folder, args, player):
         result["workload"] = check_workload(folder, args, reference, seats, result["recordings"])
         result["activity"] = reference["activity"]
         raw.extend(["workload.json", "workload.csv"])
-        result["notes"].append("Staged live AI. Duration starts at tick 1 before any recorded decisions.")
-        result["notes"].append("Opening mobiles only. Actors count travel, fire, economy dispatch or accepted AI orders "
-                               "once per lifetime. Sensing counts final observers separately.")
+        result["workloadKind"] = reference.get("kind", "active-roster")
+        if result["workloadKind"] == "movement":
+            result["movement"] = {key: reference[key] for key in MOVEMENT_COLUMNS}
+            result["notes"].append("Staged human orders only. All opening workers travel on every step and return "
+                                   "to their starts. This does not test AI, combat or economy.")
+        else:
+            result["notes"].append("Staged live AI. Duration starts at tick 1 before any recorded decisions.")
+            result["notes"].append("Opening mobiles only. Actors count travel, fire, economy dispatch or accepted AI orders "
+                                   "once per lifetime. Sensing counts final observers separately.")
     elif args.record:
         result["ordinary"] = check_ordinary(folder, args, fields, seats, result["recordings"])
         raw.append("ordinary.csv")
     inputs = dict(board=fields["board"], rules=fields["rules"], rate=int(fields["rate"]),
                   speedTenths=args.speed, cpuTimerFrequency=int(fields["cpuTimerFrequency"]))
     if args.workload:
-        inputs.update(source="workload", seed=reference["seed"], sourceSha256=reference["sourceSha256"])
+        inputs.update(source="workload", workloadKind=result["workloadKind"],
+                      seed=reference["seed"], sourceSha256=reference["sourceSha256"])
     else:
         inputs.update(source="lobby" if args.lobby else "generated", seed=args.seed, starts=args.starts,
                       pairedDraws=args.paired_draws, rolledSeed=int(result["ordinary"][0]["rolledSeed"]) if args.record else None)
@@ -946,7 +994,8 @@ def parse_case(argv=None):
     parser.add_argument("--warmup-ticks", type=int, help="Tick window for the unmeasured first match only")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--lobby", action="store_true", help="Roll the ordinary coastal lobby survey from the seed")
-    source.add_argument("--workload", metavar="FILE.rcm", help="Run staged live AI from --active-roster with its FILE.rcm.json reference")
+    source.add_argument("--workload", metavar="FILE.rcm",
+                        help="Run a staged --active-roster or --movement-roster recording with its FILE.rcm.json reference")
     source.add_argument("--replay", metavar="FILE.rcm", help="local recording for offscreen capture")
     parser.add_argument("--verify-field-orders", action="store_true",
                         help="Include live issue controls, ordered crew March and paused camera jumps before warmup")
@@ -1005,18 +1054,15 @@ def parse_case(argv=None):
         try:
             path = Path(args.workload)
             require(path.suffix == ".rcm" and path.is_file() and not path.is_symlink(),
-                    "Choose an existing --active-roster .rcm")
+                    "Choose an existing --active-roster or --movement-roster .rcm")
             args.workload = str(path.resolve(strict=True))
             data, reference = workload_reference(Path(args.workload))
             duration = reference["endTick"] - reference["startTick"]
             require(args.ticks in (None, duration) and args.warmup_ticks in (None, duration),
                     "Each cycle including warmup must use the exact staged duration")
             args.ticks = duration
-            args.active, args.seats = reference["active"], reference["seats"]
-            args.source_sha256, args.reference_sha256 = reference["sourceSha256"], stops.sha(data)
-            args.canonical_hash = reference["canonicalHash"]
-            args.expected_damage = reference["damage"]
-            args.expected_activity = ",".join(str(reference["activity"][key]) for key in ACTIVITY_COLUMNS)
+            args.reference_sha256 = stops.sha(data)
+            vars(args).update(workload_controls(reference))
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     else:

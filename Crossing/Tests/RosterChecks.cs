@@ -433,15 +433,10 @@ namespace Crossing
             Scenario.Isolated(() => Match().RejectedCreation());
             Scenario.Isolated(() => MatchFixtures.Create(RidgeCapacity.Participants).RejectedCreation());
             Scenario.Isolated(() => Require(Match().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
-            var game = CapacityGame(CapacityRules(("fog",0)),solo:false);
-            using var history = Scenario.Record(game,2,1,seed:68231);
+            var game = FullStorageGame(CapacityRules(("fog",0)));
+            using var history = Scenario.Record(game,2,1,seed:ScenarioRules.DefaultSeed);
             CapacityStart(game);
-            for (int seat=0; seat<RidgeCapacity.PairedSeats; ++seat)
-            {
-                var view = game.View(seat);
-                game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(view));
-                game.CapacityFixture(seat,Hull.Worker,Limit.Mobile - RidgeRecruitment.From(view).Live);
-            }
+            game.FillStorage();
             Require(game.ActorMembership == (Limit.Contacts,Limit.Contacts) && game.RosterMatches(),
                 "Capacity fixture did not index every deployed actor");
             var scan = CapacityReplay(history,game);

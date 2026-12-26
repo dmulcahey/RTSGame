@@ -393,6 +393,112 @@ class ServerProcess {{
             self.assertEqual(list(missing()), [("Link/DuelTransport.cs",
                                                ["RidgeCapacity.Wire.Contacts", "RidgeCapacity.Wire.Orders"])])
 
+    def test_checkpoint_consumers_and_overflow(self):
+        # An elevated roster previously passed generation and failed only
+        # after staging thousands of actors. Exercise byte admission without
+        # allocating a body. Keep the FIFOs separate from the plan budget.
+        projections.check(self.project)
+        state = self.project/'Assets/Core/MatchState.cs'
+        original = state.read_text()
+        for key, old, short in (
+                ('one queue short', 'RidgeCapacity.Walkers - IncludedQueues',
+                 'RidgeCapacity.Walkers - IncludedQueues - 1'),
+                ('no room for included queues', 'BlockMiB = 64', 'BlockMiB = 1'),
+                ('signed body overflow', 'BlockMiB = 64', 'BlockMiB = 1024')):
+            with self.subTest(case=key):
+                self.assertIn(old, original)
+                state.write_text(original.replace(old, short))
+                with self.assertRaisesRegex(ValueError, 'Capacity contract'):
+                    projections.check(self.project)
+        state.write_text(original)
+        projections.check(self.project)
+
+    def test_archive_last_byte_reaches_every_reader(self):
+        # A prefix alone also matches a reader one byte short. Exercise the
+        # exact predicate on a warmed proof, without creating a large file.
+        projections.check(self.project)
+        for name, old in (
+                ("Assets/Core/MatchState.cs", "bytes <= StateLimit"),
+                ("Assets/Core/MatchState.cs", "CheckStateSize(checkpoint.Length);"),
+                ("Assets/Core/MatchStream.cs", "n - extra <= remaining"),
+                ("Assets/Core/MatchStream.cs", "remaining -= Math.Max(0,n-extra);"),
+                ("Assets/Core/MatchFile.cs", "Duel.CheckStateSize(nextLength);"),
+                ("Assets/Core/MatchFile.cs", "CheckBodySize(nextLength);"),
+                ("Assets/Core/MatchFile.cs", "Exact(reader, size, limit);"),
+                ("Assets/Core/MatchFile.cs", "size <= MaximumBytes"),
+                ("Assets/Core/MatchFile.cs", "size <= FileLimit"),
+                ("Assets/Core/MatchFile.cs", "nextLength<=FileLimit"),
+                ("Assets/Core/MatchFile.cs", "output.Length <= FileLimit - HashLength"),
+                ("Assets/Core/MatchFile.cs", "bytes.Length<=Duel.BlockLimit"),
+                ("Assets/Core/MatchFile.cs", "int limit = Duel.BlockLimit"),
+                ("Assets/Core/MatchFile.cs", "size <= limit &&"),
+                ("Assets/Core/MatchRecording.cs", "bytes > RecordedMatch.MaximumBytes"),
+                ("Assets/Core/MatchRecording.cs", "Math.Max(0, RecordedMatch.MaximumBytes"),
+                ("Assets/Core/MatchRecording.cs", "Duel.CheckStateSize(nextLength);"),
+                ("Assets/Core/MatchRecording.cs", "data.Length<=Duel.BlockLimit"),
+                ("Assets/Core/MatchRecording.cs", "length<=Duel.BlockLimit"),
+                ("Assets/Core/MatchIssue.cs", "size > RecordedMatch.FileLimit"),
+                ("Assets/Core/MatchLibrary.cs", "length <= RecordedMatch.FileLimit"),
+                ("Assets/Core/RidgeWatchWorkload.cs", "size<=RecordedMatch.FileLimit"),
+                ("Server/Program.cs", "size>RecordedMatch.FileLimit"),
+                ("Tests/ScenarioCommand.cs", "? RecordedMatch.FileLimit : Limit"),
+                ("Tests/ScenarioArchive.cs", "DigestSize + RecordedMatch.FileLimit"),
+                ("Tests/ScenarioArchive.cs", "save ? MatchLibrary.SaveLimit : RecordedMatch.FileLimit"),
+                ("Tests/ScenarioFixtures.cs", "Duel.CheckStateSize(buffer.Length);"),
+                ("Tests/RecordingChecks.cs", "body.Length <= MaximumBytes"),
+                ("Tests/RecordingChecks.cs", "output.Length <= FileLimit"),
+                ("Tests/ScenarioFiles.cs", "file.Length > maximum"),
+                ("Tests/ScenarioFiles.cs", "int maximum = RecordedMatch.FileLimit")):
+            with self.subTest(reader=name, binding=old):
+                path = self.project/name
+                original = path.read_text()
+                self.assertEqual(original.count(old), 1)
+                if "<=" in old or " > " in old:
+                    short = old.replace("<=", "<").replace(" > ", " >= ")
+                elif old.startswith("remaining -="):
+                    short = old[:-1] + " + 1;"
+                elif old.endswith(");"):
+                    short = old[:-2] + (" - 1);" if "Exact(" in old else " + 1);")
+                elif old.endswith(".MaximumBytes"):
+                    short = old + " - 1"
+                else:
+                    short = re.sub(r'(\w+\.(?:FileLimit|BlockLimit|SaveLimit))', r'\1 - 1', old)
+                self.assertNotEqual(old, short)
+                path.write_text(original.replace(old, short))
+                with self.assertRaisesRegex(ValueError, 'Capacity contract'):
+                    projections.check(self.project)
+                path.write_text(original)
+        projections.check(self.project)
+
+    def test_movement_plan_and_worker_share_the_last_slot(self):
+        # The movements use one plan row per mobile, with one contiguous
+        # block per leg. Check each reader on a warm proof before launching
+        # the roster. Revisit the offsets when the movement layout changes.
+        opening = self.project / "Tests/ActiveRosterChecks.cs"
+        worker = self.project / "Assets/Core/RidgeWatchWorkload.cs"
+        projections.check(self.project)
+        for path, original, mutation in (
+                (opening, "active>(long)participants*limit", "active>=(long)participants*limit"),
+                (opening, "active>(long)participants*limit", "active>(long)participants*(limit+1)"),
+                (opening, "game.StageMovementRoster(active)", "game.StageMovementRoster(active-1)"),
+                (opening, "new (int,Directive,Directive)[active]", "new (int,Directive,Directive)[active-1]"),
+                (worker, "new int[SeatCount]", "new int[SeatCount-1]"),
+                (worker, "seat<active%participants", "seat<=active%participants"),
+                (worker, "cut<RidgeWatchWorkload.MovementLegs;", "cut<RidgeWatchWorkload.MovementLegs-1;"),
+                (worker, "source.Input(active+row)", "source.Input(active+row-1)"),
+                (worker, "source.Input(cut*active+row)", "source.Input(cut*active+row-1)"),
+                (worker, "Check(row==active,", "Check(row==active-1,")):
+            with self.subTest(reader=path.name, mutation=mutation):
+                text = path.read_text()
+                self.assertEqual(text.count(original), 1)
+                path.write_text(text.replace(original, mutation))
+                try:
+                    with self.assertRaisesRegex(ValueError, "Capacity contract"):
+                        projections.check(self.project)
+                finally:
+                    path.write_text(text)
+        projections.check(self.project)
+
     def test_cached_proof_detects_disconnected_readers(self):
         before, _ = projections.check(self.project)
         base = self.project / "Assets"
@@ -415,6 +521,11 @@ class ServerProcess {{
                 ("Core/RidgeActorColumns.cs", "OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size)"),
                 ("Core/RidgeActorColumns.cs", "Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size)"),
                 ("Core/RidgeActorColumns.cs", "data.Intent.Span.Slice(0,CandidateWords(count))"),
+                ("Core/RidgeActorColumns.cs", "Order=Create<int>(old?.Order ?? default,size,count)"),
+                ("Core/RidgeActorColumns.cs", "prefix=identityPrefix"),
+                ("Core/RidgeActorColumns.cs", "prefix==count ? default : data.Order.Span.Slice(0,count)"),
+                ("Core/Ridge.cs", "Rows=hot.RosterRows"),
+                ("Core/Ridge.cs", "boxes=grid.routes.Span.Slice(0,grid.marchCount)"),
                 ("Core/RidgeCandidates.cs", "opticsProfiles.Reserve(game,count)"),
                 ("Core/RidgeCandidates.cs", "CandidateWords(capacity)"),
                 ("Core/RidgeCandidates.cs", "checked((allocatedPages+requestedPages)*PageRanks)"),
@@ -430,6 +541,13 @@ class ServerProcess {{
                 ("Client/WatchDiagnostics.cs", "RidgeWatch.LiveControl"),
                 ("Client/WatchDiagnostics.cs", "watch.RulesDigest"),
                 ("Client/WatchDiagnostics.cs", "watch.PrivateReport"),
+                ("Client/WatchDiagnostics.cs", "ticks, movement=="),
+                ("Client/WatchDiagnostics.cs", "workload.MovementProof!=proof"),
+                ("Client/WatchDiagnostics.cs", "workload.ReadCompletedCycle(path)"),
+                ("Core/RidgeWatchWorkload.cs", "CheckSaved(bytes,CanonicalHash)"),
+                ("Core/RidgeWatchWorkload.cs", "InputCount==(long)active*MovementLegs"),
+                ("Core/RidgeWatchWorkload.cs", "Check(row<active"),
+                ("Core/RidgeWatchWorkload.cs", "Activity.ActorTicks==(long)active*ticks"),
                 ("Client/WatchDiagnostics.cs", "seat < replay.SeatCount"),
                 ("Client/WatchReplayDiagnostics.cs", "player.CanObserve"),
                 ("../Tools/Atlas/inspection/WatchSequence.cs", "player.CanObserve"),
@@ -459,6 +577,15 @@ class ServerProcess {{
                 ("Link/DuelLink.cs", "stackalloc int[RidgeCapacity.Participants]"),
                 ("Core/MatchTerrain.cs", "RidgeCapacity.Save.SiteLayerCapacity"),
                 ("Core/MatchState.cs", "++stale"),
+                ("Core/MatchState.cs", "ExtraQueues * sizeof(int)"),
+                ("Core/MatchStream.cs", "PendingLimit-pending"),
+                ("Core/Duel.cs", "stream.Pending(orders.items"),
+                ("Core/MatchDirective.cs", "QueueLimit = byte.MaxValue"),
+                ("Core/MatchPlayback.cs", "2 * Duel.StateLimit"),
+                ("Core/MatchPlayback.cs", "bytes+snapshot.Bytes>Duel.BlockLimit"),
+                ("Core/MatchFile.cs", "MaximumBytes + 1024 * 1024"),
+                ("Core/MatchFile.cs", "InputOrigin.Fixture ? Duel.StateLimit : Duel.BlockLimit"),
+                ("Core/MatchRecording.cs", "value<=Duel.BlockLimit"),
                 ("Core/RidgeSiting.cs", "WithMemory(siteBuffer.Count)"),
                 ("Link/DuelLink.cs", "limits.Fits(sites.Count,count)"),
                 ("Client/RidgeShroud.cs", "RidgeCapacity.Render.SiteLayerCapacity"),

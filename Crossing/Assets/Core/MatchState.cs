@@ -11,7 +11,15 @@ namespace Crossing
         // compatibility gates. Network reports are never a source of checkpoints.
         internal const int UnscaledStateFormat = 1, StateFormat = 2;
         internal const int SimulationVersion = 1;
-        internal const int StateLimit = 64 * 1024 * 1024;
+        // The original 64 MiB envelope already admitted 1,000 mobile queues.
+        // This is a fixed accounting baseline, never a limit on current play.
+        // Only checkpoints grow. Keep plans, AI records and knowledge bounded.
+        private const int BlockMiB = 64;
+        internal const int BlockLimit = BlockMiB * 1024 * 1024;
+        private const int IncludedQueues = 1_000;
+        private const int ExtraQueues = RidgeCapacity.Walkers > IncludedQueues ? RidgeCapacity.Walkers - IncludedQueues : 0;
+        internal const int ExtraOrders = checked(ExtraQueues * DirectiveCodec.QueueLimit);
+        internal const int StateLimit = checked(BlockLimit + ExtraQueues * sizeof(int) + ExtraOrders * DirectiveCodec.Size);
         internal bool ScaledMatch => layout.WorldScale;
 
         // V1 and V2 predate explicit physical identity. Pin their actual
@@ -138,7 +146,7 @@ namespace Crossing
         }
 
         internal static void CheckStateSize(long bytes) =>
-            MatchStream.Check(bytes <= StateLimit, "Checkpoint too large.");
+            MatchStream.Check(bytes >= 0 && bytes <= StateLimit, "Checkpoint too large.");
 
         internal static Duel RestoreState(byte[] checkpoint) => RestoreState(checkpoint, RidgeScale.Default);
 

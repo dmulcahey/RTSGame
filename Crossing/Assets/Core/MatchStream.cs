@@ -12,13 +12,17 @@ namespace Crossing
     {
         private readonly BinaryReader? input;
         private readonly BinaryWriter? output;
-        private const int CollectionBudget = 8_000_000;
+        internal const int CollectionBudget = 8_000_000;
         private int remaining = CollectionBudget;
+        // Only pending directives may spend the additional checkpoint slots.
+        private const int PendingLimit = checked(RidgeCapacity.Walkers * DirectiveCodec.QueueLimit);
+        private int pending;
         // Each controller decision is a separate record, including after
         // validation throws. No collection charge or rules ID crosses it.
         internal void ResetRecord()
         {
             remaining=CollectionBudget;
+            pending=0;
             profiles.Clear();
         }
         internal bool Reading => input != null;
@@ -78,10 +82,16 @@ namespace Crossing
         }
 
         internal int Count(int size, int limit = 200_000)
+            => Count(size,limit,false);
+
+        private int Count(int size,int limit,bool actorOrders)
         {
             int n = Number(size);
-            Check(n >= 0 && n <= limit && n <= remaining, "Invalid collection size in match data.");
-            remaining -= n;
+            int extra = actorOrders ? Math.Max(0,Duel.ExtraOrders-pending) : 0;
+            Check(n >= 0 && n <= limit && n - extra <= remaining &&
+                (!actorOrders || n <= PendingLimit-pending), "Invalid collection size in match data.");
+            remaining -= Math.Max(0,n-extra);
+            if (actorOrders) pending += n;
             return n;
         }
 
@@ -155,9 +165,15 @@ namespace Crossing
             else foreach (var item in values) transfer(item);
         }
 
-        internal void Queue<T>(Queue<T> values, Func<T,T> transfer, int limit = 200_000)
+        internal void Queue<T>(Queue<T> values, Func<T,T> transfer, int limit = 200_000) =>
+            Queue(values,transfer,limit,false);
+
+        internal void Pending(Queue<Directive> values, Func<Directive,Directive> transfer, int limit) =>
+            Queue(values,transfer,limit,true);
+
+        private void Queue<T>(Queue<T> values, Func<T,T> transfer, int limit, bool actorOrders)
         {
-            int count = Count(values.Count, limit);
+            int count = Count(values.Count, limit, actorOrders);
             if (Reading)
             {
                 values.Clear();

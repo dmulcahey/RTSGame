@@ -203,6 +203,7 @@ namespace Crossing
             {
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                 if (game.Tick >= LiveStop) break;
+                if (movementOrders!=null) DispatchPlayerOrders();
 #endif
 #if CROSSING_PROBE
                 Probe.Before(game);

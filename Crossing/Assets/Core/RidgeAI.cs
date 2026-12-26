@@ -538,6 +538,17 @@ namespace Crossing
             private readonly Duel? game;
             internal PlanWriter(Duel game) => this.game=game;
 
+            // A successful build can route its owner to a different target
+            // before this same decision assigns haulers. Read only that
+            // worker's current seat report, never the proposed building centre.
+            internal Contact? Builder(DuelView view,Contact worker)
+            {
+                if(game==null || worker.Seat!=view.Seat || worker.Kind!=Hull.Worker) return null;
+                var row=game.RuleContact(view.Seat,worker.Id);
+                return row!=null && row.Seat==view.Seat && row.Kind==Hull.Worker && row.State==Work.Build ?
+                    row : null;
+            }
+
             // Grow only the seat's selected screen. Each assignment fills
             // its own prefix before reading it, so no old ranks are live.
             internal Span<GuardRank> Guards(PhaseColumn<GuardRank>? column,int count)
@@ -1462,8 +1473,12 @@ namespace Crossing
                         if (desired is Hull role && (focus.Resume != 0 || CanPay(role)))
                         {
                             builder = logistics.Dispatch(role, focus, workers, apply);
-                            if (builder != null && focus.Resume == 0) plan.Spend(role);
-                            if (builder == null && logistics.CanAssign(workers)) desired = null;
+                            if (builder != null)
+                            {
+                                logistics.ReserveBuilder(builder);
+                                if (focus.Resume == 0) plan.Spend(role);
+                            }
+                            else if (logistics.CanAssign(workers)) desired = null;
                         }
                     }
                 }

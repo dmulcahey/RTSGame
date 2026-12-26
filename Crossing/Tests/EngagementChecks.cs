@@ -26,7 +26,15 @@ namespace Crossing
             // Leave it in every unowned slot to catch both stale consumption
             // and a return to clearing the whole roster on each pass.
             private static Pick Poison => new(int.MaxValue,default,true,-1);
-            internal void PoisonPicks() => picks.Span.Fill(Poison);
+            internal int Gathered=-1;
+            partial void GatheredPose() { if(Gathered>=0) ++Gathered; }
+            internal void PoisonPicks()
+            {
+                Gathered=0;
+                picks.Span.Fill(Poison);
+                poses.Span.Fill(new Pose(-1,-1));
+            }
+            internal bool UnwrittenPose(int slot) => poses[slot].Surface<0;
             internal bool Poisoned(int slot) => picks[slot].Raw==Poison.Raw;
             internal int Interruptions;
             partial void BeginningPick(int index)
@@ -47,13 +55,13 @@ namespace Crossing
                 Span<Surface> pieces=stackalloc Surface[body.Parts];
                 for(int i=0;i<pieces.Length;i++)
                     pieces[i]=new Surface(body.Part(i),body.X,body.Y);
-                var pose=new Pose(actor,0,pieces.Length,false);
+                var pose=new[]{new Pose(0,pieces.Length)};
                 foreach(int dx in new[]{-actor.Range,0,actor.Range})
                 foreach(int dy in new[]{-actor.Range,0,actor.Range})
                 {
                     int x=body.X+dx,y=body.Y+dy;
                     var expected=RidgeBody.Point(x,y).To(body);
-                    var hit=Line(pieces,pose,x,y,body.X,body.Y);
+                    var hit=Line(pieces,pose,0,AimClass.Live,x,y,body.X,body.Y);
                     if(hit.X!=x || hit.Y!=y || hit.TX!=expected.TX || hit.TY!=expected.TY)
                         throw new InvalidOperationException("Packed firing face changed the impact position");
                     for(int i=0;i<body.Parts;i++)
@@ -769,12 +777,20 @@ namespace Crossing
             {
                 PrepareCandidates(Phase);
                 if(!batch.Prepare(this,candidates!,false)) throw new Exception("Missing producer control.");
+                int owned=0;
                 for(int i=0;i<units.Count;i++)
                 {
                     bool producer=(candidates!.Classification(i)&AimClass.PreparedGun)!=0;
+                    var actor=units[i];
+                    bool surface=actor.Health>0 && !RidgeBody.IsPoint(actor.Kind);
+                    if(surface || producer) ++owned;
+                    if(batch.UnwrittenPose(i)==(surface || producer))
+                        throw new Exception($"Incorrect firing pose ownership at rank {i}.");
                     if(batch.Poisoned(i)==producer || !producer && batch.Selection(i,out _))
                         throw new Exception($"Incorrect pick ownership at rank {i}.");
                 }
+                if(batch.Gathered!=owned || owned>=units.Count)
+                    throw new Exception($"Unexpected pose writes {batch.Gathered}/{owned}/{units.Count}.");
             }
             EnterPhase(RidgePhase.Combat);
             try
@@ -805,8 +821,83 @@ namespace Crossing
                     pick.Raw!=0 || batch.Selection(units.Hot.Rank(near.Row),out _) ||
                     batch.Selection(units.Hot.Rank(empty.Row),out _))
                     throw new Exception("Retry changed a cooling, held or empty weapon.");
+
+                // A held point can still take a hit. Its stale pose has an
+                // invalid surface and a building hull with a different multiplier.
+                gun.Cooldown=0;
+                batch.PoisonPicks();
+                Prepare();
+                int raw=VeteranBonus(gun,gun.Damage);
+                int expected=Config.Shot(gun.Kind,near.Kind,raw);
+                if(expected==Config.Shot(gun.Kind,Hull.Base,raw) ||
+                    !batch.Selection(slot,out pick) || units[pick.Target]!=near || pick.Raw!=expected)
+                    throw new Exception("A held target inherited a stale surface or damage class.");
             }
             finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
+        }
+
+        private sealed partial class CandidateGrid
+        {
+            internal void ClearObserverMasks() => BeginOwnerMasks(owner);
+        }
+
+        // Stage a previous volley and change only the stated input before
+        // the next pursuit. The ordered scan is independent of both grids.
+        internal void CheckPursuitOrigins()
+        {
+            using var edit=new Scenario.Edit(this);
+            StageSensorReserve();
+            var eye=Find(StageRosterGun(0,0))!;
+            var target=Find(StageRosterGun(3,Config.Reach(Hull.Patrol)))!;
+            var grid=candidates??=new CandidateGrid();
+            void Cut(string change,Action mutate,bool borrow,bool expected)
+            {
+                EnterPhase(RidgePhase.Combat);
+                grid.Build(this,Phase);
+                grid.VolleyOrigins(this);
+                // These real observation readers expire firing authority
+                // even when the same spatial rows remain in use.
+                EnterPhase(RidgePhase.Engineering);
+                ObservePassages();
+                EnterPhase(RidgePhase.Observation);
+                ObserveBuildings();
+                EnterPhase(RidgePhase.FinalObservation);
+                ObserveBuildings();
+                if(!grid.CommandOrigins(this))
+                    throw new Exception("The final observation did not refresh shared eyes.");
+                grid.Focus[(eye.Seat,target.Id)]=!expected;
+                long rows=grid.OriginRows;
+                int comparisons=grid.ShapeComparisons;
+                EnterPhase(RidgePhase.Idle);
+                Tick++;
+                mutate();
+                EnterPhase(RidgePhase.Pursuit);
+                CandidateGrid? focus=null;
+                bool exact=RidgeVisible(eye.Seat,target);
+                bool seen=FocusVisible(eye.Seat,target,ref focus);
+                if(exact!=expected || seen!=exact || focus==null || (focus==grid)!=borrow)
+                    throw new Exception($"Pursuit after {change}: expected={expected} ordered={exact} " +
+                        $"indexed={seen} borrowed={focus==grid}.");
+                if(borrow && (grid.OriginRows-rows!=units.Count || grid.ShapeComparisons!=comparisons ||
+                    !grid.CommandOrigins(this) || grid.LiveObserver(this,eye.Seat,units.Hot.Rank(eye.Row))!=expected))
+                    throw new Exception($"Pursuit rebuilt the roster or retained stale eyes after {change}.");
+            }
+            try
+            {
+                Cut("final observation",()=>{},true,true);
+                Cut("private audience",()=>grid.BuildSensors(this,eye.Seat),false,true);
+                Cut("booked row",()=>grid.Book(this,units.Hot.Rank(eye.Row)),false,true);
+                Cut("changed mask",grid.ClearObserverMasks,false,true);
+                Cut("lost observer",()=>eye.Health=0,true,false);
+                Cut("restored observer",()=>eye.Health=eye.Maximum,true,true);
+                Cut("reversed move",()=>{ eye.X++; eye.X--; },false,true);
+                Cut("replaced owner",()=>
+                {
+                    units.Remove(eye);
+                    units.Add(new Unit(eye.Id,target.Seat,eye.Kind,eye.MapX,eye.MapY,sides[target.Seat]));
+                },false,false);
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
         }
 
         internal void CheckScoutFocus()
@@ -1054,16 +1145,31 @@ namespace Crossing
                 owners[i].TargetY=target.MapY+Round(radius*Math.Sin(angle));
             }
             UseCandidateScans(scan,scan);
+            candidates!.Sensors=!scan;
             if(!Apply(0,new Directive(Maneuver.Attack,gun.Id,target.Id)))
                 throw new InvalidOperationException("No legal focus for the approach control.");
-            SurfaceCheck Try()
+            SurfaceCheck Try(bool shared=false)
             {
                 var previous=observingSurface;
                 var check=observingSurface=new SurfaceCheck(gun,target);
-                try { EnterPhase(RidgePhase.Pursuit); RidgePursuit(); return check; }
+                try
+                {
+                    EnterPhase(RidgePhase.Pursuit);
+                    RidgePursuit();
+                    if(shared && !candidates!.CommandOrigins(this))
+                        throw new InvalidOperationException("Bookings replaced active pursuit origins.");
+                    return check;
+                }
                 finally { observingSurface=previous; focusLines?.Release(); EnterPhase(RidgePhase.Idle); }
             }
-            var full=Try();
+            // Force the first indexed approach to consume the previous
+            // combat buckets while all destinations are contested.
+            if(!scan)
+            {
+                EnterPhase(RidgePhase.Combat);
+                candidates!.Build(this,Phase);
+            }
+            var full=Try(shared:!scan);
             if(gun.Path?.Count>0 || full.Samples!=SurfaceCheck.Spokes*SurfaceCheck.Rings.Length ||
                 full.Projections!=SurfaceCheck.Spokes || gun.AttackId!=target.Id || gun.PursueAt<=Tick)
                 throw new InvalidOperationException($"Contested approach samples={full.Samples} projections={full.Projections}.");
@@ -1121,6 +1227,70 @@ namespace Crossing
                 finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
             }
             throw new InvalidOperationException("No covered corner for the firing control");
+        }
+
+        // A deliberately crowded cell contains an entire allied word,
+        // a mixed word in the dense case and a hostile partial tail.
+        // Check the published ranks before any geometric or policy test.
+        internal void CheckHostileWords(bool dense)
+        {
+            using var edit=new Scenario.Edit(this);
+            units.Clear();
+            const int width=RidgeCandidateKernel.Width;
+            int n=CandidateGrid.MinRoster+1;
+            int x=RidgeLayout.OriginX,y=layout.MainY;
+            for(int i=0;i<n;i++)
+            {
+                int seat=i==n-1 || dense && i>width ? 2 : i%2;
+                RidgeAdd(seat,Hull.Patrol,(x,y)).Fire=FirePolicy.Free;
+            }
+            bool Ordered(int seat,ReadOnlySpan<uint> rows)
+            {
+                var scan=new CandidateRows(rows,n);
+                for(int i=0;i<n;i++)
+                    if(Hostile(seat,units[i].Seat) && scan.Next()!=i) return false;
+                return scan.Next()==-1;
+            }
+            var grid=new CandidateGrid();
+            candidates=grid;
+            var batch=new Engagements();
+            EnterPhase(RidgePhase.Combat);
+            try
+            {
+                grid.Build(this,Phase);
+                var rows=grid.Selection();
+                grid.Targets(rows,x,y,0);
+                if(Ordered(0,rows)) throw new InvalidOperationException("Accepted unfiltered combat words.");
+                grid.Targets(rows,x,y,0,grid.ExcludeNonHostile(2));
+                if(Ordered(0,rows)) throw new InvalidOperationException("Accepted another seat's hostile words.");
+                int expected=0;
+                var work=MeasureAims(false);
+                if(!batch.Prepare(this,grid,true)) throw new InvalidOperationException("Missing prepared guns.");
+                for(int i=0;i<n;i++)
+                {
+                    var gun=units[i];
+                    int prior=-1;
+                    for(int j=0;j<n;j++)
+                        if(Hostile(gun.Seat,units[j].Seat) && j/width!=prior)
+                        { prior=j/width; ++expected; }
+                    var direct=AimRows(gun,false,null);
+                    rows.Fill(uint.MaxValue);
+                    if(direct==null || AimRows(gun,false,grid,i)!=direct || !Ordered(gun.Seat,rows) ||
+                        RidgeAim(gun,index:i,prepared:batch)!=direct)
+                        throw new InvalidOperationException($"Filtered combat order changed at {i}.");
+                }
+                // Every gun queried this single cell once on each path.
+                if(work.Links!=2*n*CandidateWords(n) || work.Merged!=2*expected || work.Merged>=work.Links ||
+                    (work.Mixed>0)!=dense)
+                    throw new InvalidOperationException($"Combat word merges {work.Merged}/{work.Links}, expected {2*expected}.");
+                Console.WriteLine($"PASS staged hostile words dense={dense} links={work.Links} merged={work.Merged}");
+            }
+            finally
+            {
+                grid.AimStats=null;
+                batch.Release();
+                EnterPhase(RidgePhase.Idle);
+            }
         }
 
         internal (int Gun,int Target) StageEngagementComparison(bool reference)
@@ -1280,8 +1450,15 @@ namespace Crossing
             CompareVolley(true,false);
             int firstHit=CompareVolley(true,true);
             CompareVolley(true,true,firstHit);
+            foreach(bool dense in new[]{false,true})
+            {
+                var allied=MatchFixtures.Create(4,teamSize:2,sight:true);
+                CommitRoster(allied);
+                allied.CheckHostileWords(dense);
+            }
             Start().CheckEngagementPreparation();
             Start().CheckDirectedReview();
+            Start().CheckPursuitOrigins();
             Start().CheckReviewNetwork();
             Start().CheckPickReuse();
             Start().CheckVolleyGrowth(Start());

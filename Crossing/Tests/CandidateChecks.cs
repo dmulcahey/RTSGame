@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -728,33 +729,38 @@ namespace Crossing
             Check(false,"removed observer");
         }
 
+        // Use one bank and both banks at the same tick. The owner always
+        // reads the rows in the authoritative roster order.
+        private int CheckObserverRows(CandidateGrid grid,int? filter,int seat,bool fullDay=false)
+        {
+            if (Phase==RidgePhase.Combat)
+            {
+                grid.Build(this,Phase);
+                grid.VolleyOrigins(this);
+            }
+            else grid.BuildSensors(this,filter);
+            var mask=new uint[grid.Words];
+            grid.Targets(mask,0,0,int.MaxValue);
+            var sight=new MapSight(grid,mask);
+            var scan=new ObserverScan(this,seat,sight,fullDay);
+            int count=0;
+            foreach(var actor in units)
+            {
+                if(!CanSeeThrough(seat,actor.Seat) || actor.Health<=0 || actor.BuildTicks!=0) continue;
+                ++count;
+                if(!scan.Next(out var source,out int index) || scan.Observer(index)!=actor ||
+                   source.X!=Round(actor.X) || source.Y!=Round(actor.Y) ||
+                   source.Sight!=FieldSight(actor,fullDay))
+                    throw new InvalidOperationException("Observer columns escaped the current ordered survey");
+            }
+            if(scan.Next(out _,out _)) throw new InvalidOperationException("Stale observer row");
+            return count;
+        }
+
         internal void CheckObserverOrigins()
         {
             var grid=new CandidateGrid();
-            // Use one bank and both banks at the same tick. The owner
-            // always reads the rows in the authoritative roster order.
-            void Compare(int? filter,int seat,bool fullDay=false)
-            {
-                if (Phase==RidgePhase.Combat)
-                {
-                    grid.Build(this,Phase);
-                    grid.VolleyOrigins(this);
-                }
-                else grid.BuildSensors(this,filter);
-                var mask=new uint[grid.Words];
-                grid.Targets(mask,0,0,int.MaxValue);
-                var sight=new MapSight(grid,mask);
-                var scan=new ObserverScan(this,seat,sight,fullDay);
-                foreach(var actor in units)
-                {
-                    if(!CanSeeThrough(seat,actor.Seat) || actor.Health<=0 || actor.BuildTicks!=0) continue;
-                    if(!scan.Next(out var source,out int index) || scan.Observer(index)!=actor ||
-                       source.X!=Round(actor.X) || source.Y!=Round(actor.Y) ||
-                       source.Sight!=FieldSight(actor,fullDay))
-                        throw new InvalidOperationException("Observer columns escaped the current ordered survey");
-                }
-                if(scan.Next(out _,out _)) throw new InvalidOperationException("Stale observer row");
-            }
+            void Compare(int? filter,int seat,bool fullDay=false) => CheckObserverRows(grid,filter,seat,fullDay);
             for(int seat=0;seat<SeatCount;seat++)
             {
                 Compare(null,seat);
@@ -1002,6 +1008,7 @@ namespace Crossing
             if(grid.Alone(0) || grid.OpenGround(0) || Walkable(a,a.X,a.Y))
                 throw new InvalidOperationException("Changed walls kept stale clearance");
             physicalSpans=priorMap;
+            CheckSweepProjection();
             CheckTravelRounding();
             CheckLaneBounds(x,y,step);
             CheckFrozenClips(step);
@@ -1275,6 +1282,65 @@ namespace Crossing
         partial void CountTravelRounding(bool skipped)
         {
             if(skipped) ++RoundedSkipped; else ++RoundedExecuted;
+        }
+
+        // Staged relative sweeps. Keep the full clamped projection as a
+        // bitwise oracle, independent of the shared endpoint fast paths.
+        private void CheckSweepProjection()
+        {
+            static double Project(double x,double y,double ax,double ay,double bx,double by)
+            {
+                double dx=bx-ax,dy=by-ay;
+                x-=ax; y-=ay;
+                double step=dx*dx+dy*dy;
+                double t=step==0 ? 0 : Math.Clamp((x*dx+y*dy)/step,0,1);
+                x-=t*dx; y-=t*dy;
+                return x*x+y*y;
+            }
+
+            int probes=0;
+            foreach(int gap in new[]{Scale.Gap(Hull.Worker,Hull.Worker),layout.Marine.Separation})
+            {
+                long limit=(long)gap*gap;
+                void Probe(double x,double y,double ax,double ay,double bx,double by)
+                {
+                    double value=Project(x,y,ax,ay,bx,by);
+                    double actual=RidgeFleet.SegmentDistanceSquared(x,y,ax,ay,bx,by);
+                    if(BitConverter.DoubleToInt64Bits(actual)!=BitConverter.DoubleToInt64Bits(value) ||
+                        RidgeFleet.Obstructs(x,y,ax,ay,bx,by,gap)!=(value<limit))
+                        throw new InvalidOperationException($"Changed sweep ({x},{y}) against ({ax},{ay}) to ({bx},{by})");
+                    ++probes;
+                }
+
+                // Invalid shortcut. Directly subtracting B would collide.
+                // Reconstructing B after the long displacement rounds the
+                // same one-ULP miss back to contact, which is legal.
+                double inside=BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(gap)-1);
+                double far=RidgeLayout.MaxX;
+                if(!(inside*inside<limit) || Project(0,0,far,0,inside,0)!=limit)
+                    throw new InvalidOperationException("Missing endpoint cancellation control");
+                Probe(0,0,far,0,inside,0);
+                Probe(0,0,inside,0,far,0);
+                Probe(0,0,RidgeLayout.MinX,RidgeMap.LowestY,far,RidgeLayout.MaxY);
+                Probe(0,0,far,RidgeLayout.MaxY,RidgeLayout.MinX,RidgeMap.LowestY);
+
+                // Stationary, clamped endpoints (including exact ties),
+                // interior tangencies and points on both sides of each.
+                foreach(int sign in new[]{-1,1})
+                foreach(double r in new[]{gap-.25,gap,gap+.25})
+                {
+                    double x=RidgeLayout.OriginX,y=RidgeLayout.SouthY;
+                    double line=y+sign*r;
+                    Probe(x,y,x,line,x,line);
+                    foreach(double shift in new[]{-r,0,r,2*r,3*r})
+                    {
+                        double a=x+shift,b=a-2*r;
+                        Probe(x,y,a,line,b,line);
+                        Probe(x,y,b,line,a,line);
+                    }
+                }
+            }
+            Console.WriteLine($"Travel projection probes={probes}");
         }
 
         // Staged geometry, including deliberately overlong sweeps across the
@@ -2118,6 +2184,23 @@ namespace Crossing
             Expect(0,1);
             grid.Targets(rows,east,layout.Bottom,0);
             Expect(units.Count-1,1);
+            // Synthetic storage boundary only. This actor is alone in the
+            // final cell. Truncating the consumer by one word must lose it.
+            bool rejected=false;
+            try { grid.Targets(rows.AsSpan(0,rows.Length-1),east,layout.Bottom,0); }
+            catch(IndexOutOfRangeException) { rejected=true; }
+            if(!rejected) throw new InvalidOperationException("Undersized candidate rows accepted the final cell");
+            // Exercise every installed origin independently of how many
+            // non-overlapping patrol lanes the two combat surveys can fit.
+            var sensors=new CandidateGrid();
+            for(int seat=0;seat<SeatCount;++seat)
+            {
+                int expected=units.Count(u=>u.Seat==seat);
+                if(CheckObserverRows(sensors,null,seat)!=expected || CheckObserverRows(sensors,seat,seat)!=expected)
+                    throw new InvalidOperationException($"Incomplete full-grid observer set for seat {seat}");
+            }
+            Console.WriteLine($"Candidate storage boundary actors={units.Count} words={rows.Length} " +
+                $"short={rows.Length-1} shared and private observers");
             grid.Targets(rows,east,layout.Top,0);
             Expect(0,0);
             fine.Targets(rows,x+fine.Pitch,y+fine.Pitch,0);
@@ -2413,30 +2496,48 @@ namespace Crossing
             return orders.Length;
         }
 
-        // Staged deployments only. Every destination is a legal player order.
-        internal int StageMarchingLines(int crew, bool dense)
+        // Staged patrols. Keep the spread and dense topologies fixed across
+        // capacity profiles. The survey and the issuing seat must both permit
+        // the sweep. Alternate owners only after finding a complete lane.
+        internal const int MarchTravelMm=1300;
+        private const int SpreadPitchMm=8000, DensePitchMm=2450;
+        private int MarchGoal(int seat,int x) => x+(BankOf(seat)==0 ? MarchTravelMm : -MarchTravelMm);
+
+        private IEnumerable<(int Seat,int X,int Y)> MarchingSlots(bool dense)
         {
-            int placed=0;
-            using (var edit = new Scenario.Edit(this))
+            int pitch=dense ? DensePitchMm : SpreadPitchMm;
+            if(pitch<Scale.Gap(Hull.Patrol,Hull.Patrol))
+                throw new InvalidOperationException("Marching patrols would overlap at deployment");
+            int seat=0;
+            for(int y=layout.Bottom-4000; y>layout.Top+4000; y-=pitch)
+            for(int x=dense ? RidgeLayout.OriginX+32000 : RidgeLayout.OriginX-layout.Margin+6000;
+                x<RidgeLayout.OriginX+layout.Margin-6000; x+=pitch)
             {
-                int pitch = dense ? 2450 : 8000;
-                for (int y = layout.Bottom - 4000; y > layout.Top + 4000 && placed < crew; y -= pitch)
-                for (int x = dense ? RidgeLayout.OriginX + 32000 : RidgeLayout.OriginX - layout.Margin + 6000;
-                    x < RidgeLayout.OriginX + layout.Margin - 6000 && placed < crew; x+=pitch)
-                {
-                    int seat = placed % SeatCount;
-                    int goal=x+(BankOf(seat)==0?1:-1)*1300;
-                    if (!RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,x,y) ||
-                        !RidgeConvoy.Clear(CurrentPassages,Hull.Patrol,x,y,goal,y) ||
-                        !RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,goal,y)) continue;
-                    RidgeAdd(seat,Hull.Patrol,(x,y));
-                    ++placed;
-                }
+                int goal=MarchGoal(seat,x);
+                if(!RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,x,y) ||
+                    !ClearWatchLane(seat,Hull.Patrol,x,y,goal,y) ||
+                    !RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,goal,y)) continue;
+                yield return (seat,x,y);
+                seat=(seat+1)%SeatCount;
             }
+        }
+
+        internal int MarchingRoom(bool dense) => MarchingSlots(dense).Count();
+
+        internal int StageMarchingLines(int crew,bool dense)
+        {
+            // A partial fixture would make a truncated order stream look
+            // legal. Refuse it before changing the roster or the recording.
+            var slots=MarchingSlots(dense).Take(crew).ToArray();
+            if(slots.Length!=crew)
+                throw new ArgumentOutOfRangeException(nameof(crew),crew,
+                    $"Only {slots.Length} clear patrol lanes, dense={dense}");
+            using(var edit=new Scenario.Edit(this))
+                foreach(var slot in slots) RidgeAdd(slot.Seat,Hull.Patrol,(slot.X,slot.Y));
             int accepted=0;
             foreach(var c in units.Where(u=>u.Kind==Hull.Patrol))
             {
-                var order=new Directive(Maneuver.March,c.Id,Round(c.X)+(BankOf(c.Seat)==0?1:-1)*1300,Round(c.Y));
+                var order=new Directive(Maneuver.March,c.Id,MarchGoal(c.Seat,Round(c.X)),Round(c.Y));
                 if(Apply(c.Seat,order)) ++accepted;
             }
             return accepted;
@@ -2763,13 +2864,42 @@ namespace Crossing
             }
         }
 
+        // Fixed 1,000-mobile workload from the production ladder. Preserve
+        // the ordinary host policy, map and exact orders when storage grows.
+        // Also run the full clear lane set under the raised policy. Synthetic
+        // grid tests separately cover the last installed contact.
+        private const int ScanWorkload = 1_000;
+        private const int ScanPerSeat = ScanWorkload/Limit.PairedSeats;
+        private static readonly int[] ScanPolicies = new[] { ScanPerSeat, Limit.Mobile }.Distinct().ToArray();
+
+        private static int StageScanMarch(Duel game,bool dense)
+        {
+            int requested=game.SeatCount*game.Config.Capacity;
+            int room=game.MarchingRoom(dense);
+            int count=Math.Min(requested,room);
+            Require(count>=ScanWorkload && (requested==ScanWorkload || count>ScanWorkload),
+                $"Lost patrol lanes {count}/{requested}, dense={dense}");
+            // A deliberately impossible placement must fail before the
+            // first actor or order, even on an ordinary storage profile.
+            var before=game.SaveState();
+            bool refused=false;
+            try { game.StageMarchingLines(room+1,dense); }
+            catch(ArgumentOutOfRangeException ex) when(ex.ParamName=="crew" && ex.ActualValue is int n && n==room+1)
+            { refused=true; }
+            Require(refused && game.SaveState().SequenceEqual(before),"An oversized march altered the field");
+            int accepted=game.StageMarchingLines(count,dense);
+            Require(accepted==count,$"Incomplete patrol march {accepted}/{count}, dense={dense}");
+            Console.WriteLine($"Staged march dense={dense} policy={requested} clear={room} refused={room+1} accepted={accepted}");
+            return accepted;
+        }
+
         // The original 478 x 108 survey fits fewer than 1,000 patrols at
         // eight-metre intervals, even before terrain or buildings. Keep the
         // spacing for long-range parity and use the current playable board.
-        private static Duel MarchingField(RidgeConfig config, bool dense)
+        private static Duel MarchingField(RidgeConfig config, bool dense, int perSeat=Limit.Mobile)
         {
             var rules = config.ToArray();
-            rules[GridField("capacity")] = Limit.Mobile;
+            rules[GridField("capacity")] = perSeat;
             Require(RidgeConfig.TryCreate(rules,true,out var host),"Full formation settings");
             if (dense) return CapacityGame(host,solo:false);
             Require(RidgeMap.TryRollBoard(68231,false,host.CoverCount,null,out var board),
@@ -2826,28 +2956,27 @@ namespace Crossing
             Sample(RidgePhase.FinalObservation,reach+1,service:true);
         }
 
-        private static void SensorChecks()
+        private static void SensorFormation(RidgeConfig cfg,int perSeat)
         {
-            BuildingSensorChecks();
-            var cfg=CapacityRules(("fog",1),("weatherTicks",300),("nightSight",50),("highSight",50));
-            var ranking=CapacityGame(cfg,false);
-            CapacityStart(ranking);
-            ranking.StageScaleDuel();
-            ranking.CheckRankedFire();
-            var salvage=CapacityGame(cfg,false);
-            CapacityStart(salvage);
-            salvage.StageScaleDuel();
-            salvage.CheckSalvageSight();
-            var field=MarchingField(cfg,false);
-            CapacityStart(field);
-            field.StageScaleDuel();
-            Require(field.StageMarchingLines(Limit.Walkers,false)==Limit.Walkers,"Sensor formation truncated");
-            Duel.RestoreState(field.SaveState()).CheckObserverOrigins();
-            Duel.RestoreState(field.SaveState()).CheckGroupSight();
+            var field=MarchingField(cfg,false,perSeat);
+            byte[] opening;
+            using(var capture=Scenario.Record(field,seed:ScenarioRules.DefaultSeed))
+            {
+                CapacityStart(field);
+                field.StageScaleDuel();
+                int orders=StageScanMarch(field,false);
+                var history=capture.Capture();
+                history.Verify();
+                opening=field.SaveState();
+                Require(history.Staged && history.Inputs.Count(a=>a.Accepted && a.Order.Action==Maneuver.March)==orders &&
+                    history.Fork(field.Tick).SaveState().SequenceEqual(opening),"Sensor formation replay changed");
+            }
+            Duel.RestoreState(opening).CheckObserverOrigins();
+            Duel.RestoreState(opening).CheckGroupSight();
             // All four phases can request a private view for production,
             // crew operations or the last chance to buy a unit.
-            var directOrders=Duel.RestoreState(field.SaveState());
-            var localOrders=Duel.RestoreState(field.SaveState());
+            var directOrders=Duel.RestoreState(opening);
+            var localOrders=Duel.RestoreState(opening);
             foreach(var phase in new[]{RidgePhase.Command,RidgePhase.Standing,RidgePhase.Intents,RidgePhase.End})
                 for(int seat=0;seat<field.SeatCount;seat++)
                 {
@@ -2856,8 +2985,8 @@ namespace Crossing
                     Require(indexedOrder.Probes<plain.Probes && SeatPacket(plain.View).SequenceEqual(SeatPacket(indexedOrder.View)),
                         $"Order report {phase} seat {seat} sight checks {plain.Probes}->{indexedOrder.Probes}");
                 }
-            var ordered=Duel.RestoreState(field.SaveState());
-            var shared=Duel.RestoreState(field.SaveState());
+            var ordered=Duel.RestoreState(opening);
+            var shared=Duel.RestoreState(opening);
             var cost=ordered.DisclosureProbes(true);
             var reduced=shared.DisclosureProbes(false);
             Require(ordered.SaveState().SequenceEqual(shared.SaveState()),"Shared volley changed the field");
@@ -2873,7 +3002,7 @@ namespace Crossing
             Require(reduced.Volley<cost.Volley && reduced.Gap==0 && cost.Gap==0,
                 $"Expected fewer volley probes and no deferred disclosure probes {cost} -> {reduced}");
             Console.WriteLine($"Volley and gap sight tests {cost} -> {reduced}");
-            var reference=Duel.RestoreState(field.SaveState());
+            var reference=Duel.RestoreState(opening);
             int baseline=reference.MapProbes(RidgePhase.Engineering,true);
             int indexed=field.MapProbes(RidgePhase.Engineering,false);
             Require(indexed<baseline,$"Passage observation scanned every origin {indexed}/{baseline}");
@@ -2893,6 +3022,21 @@ namespace Crossing
                 Require(packet.SequenceEqual(SeatPacket(CompareSensors(cold,seat))),
                     "Cold sensor report mismatch");
             }
+        }
+
+        private static void SensorChecks()
+        {
+            BuildingSensorChecks();
+            var cfg=CapacityRules(("fog",1),("weatherTicks",300),("nightSight",50),("highSight",50));
+            var ranking=CapacityGame(cfg,false);
+            CapacityStart(ranking);
+            ranking.StageScaleDuel();
+            ranking.CheckRankedFire();
+            var salvage=CapacityGame(cfg,false);
+            CapacityStart(salvage);
+            salvage.StageScaleDuel();
+            salvage.CheckSalvageSight();
+            foreach(int perSeat in ScanPolicies) SensorFormation(cfg,perSeat);
 
             foreach (int gap in new[]{9500,9501})
             {
@@ -3146,7 +3290,7 @@ namespace Crossing
 
         private static void OpposingFiles()
         {
-            var game=MarchingField(RidgeConfig.Standard,true);
+            var game=MarchingField(RidgeConfig.Standard,true,ScanPerSeat);
             using var history=Scenario.Record(game,watch:true);
             CapacityStart(game);
             game.StageScaleDuel();
@@ -3226,85 +3370,123 @@ namespace Crossing
             Require(battle.View(0).Events.Any(e=>e.Source==post && e.Target==heavy) &&
                 battle.View(0).Events.Any(e=>e.Source==heavy && e.Target==post) && battle.CheckTargets(heavy,post),
                 "Cooldown or opposite-direction shot changed");
+            foreach(int perSeat in ScanPolicies)
             foreach (bool dense in new[] {false,true})
+                MarchComparison(perSeat,dense);
+            Console.WriteLine("PASS swept blockers, resized poses, rotated fire, both query switches, " +
+                "dense and long-range parity, restored continuation");
+        }
+
+        // Independent of the travel grid. Patrols alternate directions on
+        // straight, individually clear lanes. Only adjacent neighbors on a
+        // row can close below their hull gap or cross before reaching goal.
+        private static HashSet<int> BlockedMarchGoals(Duel game,Directive[] goals)
+        {
+            var starts=game.View(0).Units.Where(u=>u.Kind==Hull.Patrol).ToDictionary(u=>u.Id);
+            Require(starts.Count==goals.Length && goals.All(o=>starts.TryGetValue(o.Unit,out var u) &&
+                u.Y==o.Y && Math.Abs(o.X-u.X)==Duel.MarchTravelMm),"Missing patrol or invalid march lane");
+            var lanes=goals.OrderBy(o=>o.Y).ThenBy(o=>starts[o.Unit].X).ToArray();
+            var blocked=new HashSet<int>();
+            int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            for(int i=1;i<lanes.Length;++i)
             {
-                var game=MarchingField(CapacityRules(("fog",0),("rangePercent",dense?100:200)),dense);
-                using var capture=Scenario.Record(game,6,3,seed:68231);
-                CapacityStart(game);
-                game.StageScaleDuel();
-                for (int seat=0;seat<game.SeatCount;++seat)
-                    game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(game.View(seat)));
-                int orders=game.StageMarchingLines(Limit.Walkers,dense);
-                var initial=capture.Capture();
-                var goals=initial.Inputs.Where(a=>a.Order.Action==Maneuver.March && a.Accepted).Select(a=>a.Order).ToArray();
-                Require(orders==Limit.Walkers && goals.Select(o=>o.Unit).Distinct().Count()==Limit.Walkers &&
-                    initial.Staged && game.ActorMembership.Field==Limit.Contacts,
-                    $"Truncated formation {orders}/{Limit.Walkers} accepted or staging omitted");
-                game.CheckCombatGroups(dense);
-                var reference=initial.Fork(game.Tick);
-                var moveOnly=initial.Fork(game.Tick);
-                var fireOnly=initial.Fork(game.Tick);
-                reference.UseCandidateScans(blockers:true,shooters:true);
-                moveOnly.UseCandidateScans(blockers:false,shooters:true);
-                fireOnly.UseCandidateScans(blockers:true,shooters:false);
-                long peakBytes=0,populated=0;
-                for (int i=0;i<32;++i)
-                {
-                    game.Step(); reference.Step();
-                    using(RidgePreparation.Control(2,reverse:true)) moveOnly.Step();
-                    fireOnly.Step();
-                    var work=game.TravelNeighborhoods;
-                    peakBytes=Math.Max(peakBytes,game.BufferedTravelBytes);
-                    populated+=work.ReusedPopulated;
-                    Require(work.Equals(moveOnly.TravelNeighborhoods) && reference.TravelNeighborhoods.Used==0 &&
-                        fireOnly.TravelNeighborhoods.Used==0,"The shared index changed movement work on identical inputs");
-                    if(i==0)
-                        Require(work.Built==orders && work.Reused==0 && work.Gathered>0,
-                            "Recorded formation did not exercise cold ordered neighborhoods");
-                    if(i==1)
-                        Require(work.Built==0 && work.Reused==orders && work.Gathered==0 &&
-                            (dense ? work.ReusedPopulated>0 && work.Visits>=work.ReusedPopulated :
-                                work.ReusedPopulated==0 && work.Visits==0),
-                            "A warm formation repeated gathering or skipped live neighbors");
-                    if(i<2) Console.WriteLine($"Travel dense={dense} tick={i} built={work.Built} used={work.Used} " +
-                        $"reused={work.Reused} populated={work.ReusedPopulated} overflow={work.Overflow} " +
-                        $"prepared={work.Prepared} ordered={work.Ordered} published={work.Published} unused={work.Unused} " +
-                        $"direct={work.DirectQueries} pendingQueries={work.PendingQueries} overflowQueries={work.OverflowQueries} " +
-                        $"escapeQueries={work.EscapeQueries} changed={work.Changed} invalidated={work.Invalidated} escaped={work.Escaped} " +
-                        $"gathered={work.Gathered} visits={work.Visits} sweeps={work.Sweeps} moved={work.Moved}");
-                    if (i==0)
-                    {
-                        Require(reference.LastCandidateBuild==RidgePhase.Idle &&
-                            moveOnly.LastCandidateBuild==RidgePhase.Travel &&
-                            fireOnly.LastCandidateBuild==RidgePhase.Combat &&
-                            game.LastCandidateBuild==RidgePhase.Combat, "Expected query path was not exercised");
-                        game.CheckCandidateStorageWithoutFocus(dense);
-                    }
-                    var state=reference.SaveState();
-                    Require(game.SaveState().SequenceEqual(state) && moveOnly.SaveState().SequenceEqual(state) &&
-                        fireOnly.SaveState().SequenceEqual(state),$"Divergence on tick {game.Tick}, dense={dense}");
-                }
-                Console.WriteLine($"Travel retained dense={dense} peakBytes={peakBytes} counters={game.TravelCounterBytes} " +
-                    $"reusedNonempty={populated}");
-                // A full disclosed field lets us inspect both banks' end
-                // positions without relying on private orders in a peer view.
-                var field=game.View(0);
-                int arrived=goals.Count(o=>field.Units.Any(u=>u.Id==o.Unit && u.X==o.X && u.Y==o.Y));
-                Require(dense ? arrived<goals.Length : arrived==goals.Length,
-                    $"Unexpected arrivals {arrived}/{goals.Length}, dense={dense}");
-                var stop=CapacityReplay(capture,game);
-                // A fork may already have replayed ticks past the nearest
-                // checkpoint. Inspect a cold direct restore before any step.
-                var cold=Duel.RestoreState(stop.SaveState());
-                Require(cold.LastCandidateBuild==RidgePhase.Idle, "Restored a derived grid");
-                stop.Step(); cold.Step(); reference.Step();
-                var expected=reference.SaveState();
-                Require(stop.SaveState().SequenceEqual(expected) && cold.SaveState().SequenceEqual(expected),
-                    "Candidate reuse after restore");
-                Console.WriteLine($"Candidate continuation dense={dense} tick={reference.Tick} SHA256={ScenarioFiles.Hash(expected)}");
+                var left=lanes[i-1];
+                var right=lanes[i];
+                if(left.Y!=right.Y || right.X-left.X>=gap) continue;
+                Require(left.X>starts[left.Unit].X && right.X<starts[right.Unit].X,
+                    "Expected counter-marching neighbors");
+                blocked.Add(left.Unit);
+                blocked.Add(right.Unit);
             }
-            Console.WriteLine($"PASS swept blockers, resized poses, rotated fire, both query switches, " +
-                $"{Limit.Walkers} legal marches per field, dense and long-range parity, restored continuation");
+            return blocked;
+        }
+
+        private static void MarchComparison(int perSeat,bool dense)
+        {
+            var game=MarchingField(CapacityRules(("fog",0),("rangePercent",dense?100:200)),dense,perSeat);
+            using var capture=Scenario.Record(game,6,3,seed:68231);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            for (int seat=0;seat<game.SeatCount;++seat)
+                game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(game.View(seat)));
+            int orders=StageScanMarch(game,dense);
+            var initial=capture.Capture();
+            var goals=initial.Inputs.Where(a=>a.Order.Action==Maneuver.March && a.Accepted).Select(a=>a.Order).ToArray();
+            Require(goals.Length==orders && goals.Select(o=>o.Unit).Distinct().Count()==orders &&
+                initial.Staged && game.ActorMembership.Field==orders+game.SeatCount*Limit.Sites,
+                $"Truncated formation {goals.Length}/{orders} accepted or staging omitted");
+            game.CheckCombatGroups(dense);
+            var reference=initial.Fork(game.Tick);
+            var blocked=BlockedMarchGoals(reference,goals);
+            var moveOnly=initial.Fork(game.Tick);
+            var fireOnly=initial.Fork(game.Tick);
+            reference.UseCandidateScans(blockers:true,shooters:true);
+            moveOnly.UseCandidateScans(blockers:false,shooters:true);
+            fireOnly.UseCandidateScans(blockers:true,shooters:false);
+            long peakBytes=0,populated=0;
+            for (int i=0;i<32;++i)
+            {
+                game.Step(); reference.Step();
+                using(RidgePreparation.Control(2,reverse:true)) moveOnly.Step();
+                fireOnly.Step();
+                var work=game.TravelNeighborhoods;
+                peakBytes=Math.Max(peakBytes,game.BufferedTravelBytes);
+                populated+=work.ReusedPopulated;
+                Require(work.Equals(moveOnly.TravelNeighborhoods) && reference.TravelNeighborhoods.Used==0 &&
+                    fireOnly.TravelNeighborhoods.Used==0,"The shared index changed movement work on identical inputs");
+                if(i==0)
+                    Require(work.Built==orders && work.Reused==0 && work.Gathered>0,
+                        "Recorded formation did not exercise cold ordered neighborhoods");
+                if(i==1)
+                    Require(work.Built==0 && work.Reused==orders && work.Gathered==0 &&
+                        (dense ? work.ReusedPopulated>0 && work.Visits>=work.ReusedPopulated :
+                            work.ReusedPopulated==0 && work.Visits==0),
+                        "A warm formation repeated gathering or skipped live neighbors");
+                if(i<2) Console.WriteLine($"Travel dense={dense} tick={i} built={work.Built} used={work.Used} " +
+                    $"reused={work.Reused} populated={work.ReusedPopulated} overflow={work.Overflow} " +
+                    $"prepared={work.Prepared} ordered={work.Ordered} published={work.Published} unused={work.Unused} " +
+                    $"direct={work.DirectQueries} pendingQueries={work.PendingQueries} overflowQueries={work.OverflowQueries} " +
+                    $"escapeQueries={work.EscapeQueries} changed={work.Changed} invalidated={work.Invalidated} escaped={work.Escaped} " +
+                    $"gathered={work.Gathered} visits={work.Visits} sweeps={work.Sweeps} moved={work.Moved}");
+                if (i==0)
+                {
+                    Require(reference.LastCandidateBuild==RidgePhase.Idle &&
+                        moveOnly.LastCandidateBuild==RidgePhase.Travel &&
+                        fireOnly.LastCandidateBuild==RidgePhase.Combat &&
+                        game.LastCandidateBuild==RidgePhase.Combat, "Expected query path was not exercised");
+                    game.CheckCandidateStorageWithoutFocus(dense);
+                }
+                var state=reference.SaveState();
+                Require(game.SaveState().SequenceEqual(state) && moveOnly.SaveState().SequenceEqual(state) &&
+                    fireOnly.SaveState().SequenceEqual(state),$"Divergence on tick {game.Tick}, dense={dense}");
+            }
+            Console.WriteLine($"Travel retained dense={dense} peakBytes={peakBytes} counters={game.TravelCounterBytes} " +
+                $"reusedNonempty={populated}");
+            // A full disclosed field lets us inspect both banks' end
+            // positions without relying on private orders in a peer view.
+            var field=game.View(0);
+            var positions=field.Units.Where(u=>u.Kind==Hull.Patrol).ToDictionary(u=>u.Id,u=>(u.X,u.Y));
+            int arrived=0;
+            foreach(var goal in goals)
+            {
+                Require(positions.TryGetValue(goal.Unit,out var end),$"Missing patrol {goal.Unit} at march end");
+                bool reached=end==(goal.X,goal.Y);
+                Require(reached!=blocked.Contains(goal.Unit),$"Wrong march outcome for patrol {goal.Unit}, dense={dense}");
+                if(reached) ++arrived;
+            }
+            Require(dense ? arrived>0 && arrived<goals.Length : arrived==goals.Length,
+                $"Unexpected arrivals {arrived}/{goals.Length}, dense={dense}");
+            Console.WriteLine($"March parity dense={dense} arrivals={arrived}/{orders} sites={game.SeatCount*Limit.Sites}");
+            var stop=CapacityReplay(capture,game);
+            // A fork may already have replayed ticks past the nearest
+            // checkpoint. Inspect a cold direct restore before any step.
+            var cold=Duel.RestoreState(stop.SaveState());
+            Require(cold.LastCandidateBuild==RidgePhase.Idle, "Restored a derived grid");
+            stop.Step(); cold.Step(); reference.Step();
+            var expected=reference.SaveState();
+            Require(stop.SaveState().SequenceEqual(expected) && cold.SaveState().SequenceEqual(expected),
+                "Candidate reuse after restore");
+            Console.WriteLine($"Candidate continuation dense={dense} tick={reference.Tick} SHA256={ScenarioFiles.Hash(expected)}");
         }
     }
 }

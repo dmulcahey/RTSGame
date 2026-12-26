@@ -354,10 +354,9 @@ namespace Crossing
             u.State = Work.Idle;
         }
 
-        // Pursuit rewrites booked endpoints while it consumes sightings.
-        // Keep those cells separate from the pursuit observer positions.
-        // Final review can use the post-travel combat grid, rebuilding
-        // observer rows if its geometry or sensor ranges have changed.
+        // The last shared grid can still cover every eye before travel.
+        // Pursuit uses the other grid for mutable bookings. Final review
+        // takes a separate post-travel cut after the volley.
         private CandidateGrid? focusOrigins;
 
         // Visibility belongs to one viewer and one ordered pass. A scout
@@ -374,8 +373,13 @@ namespace Crossing
 
             if(focus==null)
             {
-                focus=focusOrigins??=new CandidateGrid();
-                if(layout.WorldScale) focus.BuildSensors(this,null);
+                if(!review && Phase==RidgePhase.Pursuit && layout.WorldScale &&
+                    candidates is { } prior && prior.PreparePursuitOrigins(this)) focus=prior;
+                else
+                {
+                    focus=focusOrigins??=new CandidateGrid();
+                    if(layout.WorldScale) focus.BuildSensors(this,null);
+                }
                 focus.Focus.Clear();
             }
             // Attackers may share a target without sharing an observer.
@@ -569,7 +573,7 @@ namespace Crossing
             if(layout.WorldScale)
             {
                 if(u.Path?.Count>0 && CoversFrom(u,CombatBody(target),u.TargetX,u.TargetY,reach,TravelFor(u.Seat))) return;
-                bookings??=PrepareBookings();
+                bookings??=PrepareBookings(focus);
                 ApproachSurface(u,target,reach,bookings);
                 return;
             }
@@ -724,8 +728,8 @@ namespace Crossing
             bool pivot=grid!=null && RidgeBody.IsPoint(u.Kind);
             bool strict=!potential && FocusRequired(u);
             Span<uint> rows=grid==null ? default : grid.Selection();
-            grid?.Targets(rows,x,y,search);
-            var scan = new CandidateRows(rows,units.Count,grid==null ? default : grid.ExcludeNonHostile(u.Seat));
+            if(grid!=null) grid.Targets(rows,x,y,search,grid.ExcludeNonHostile(u.Seat));
+            var scan = new CandidateRows(rows,units.Count);
             int first=scan.Next();
             if (first<0) grid?.EmptyAim(slot,x,y,search);
             for (int index=first; index>=0; index=scan.Next())
@@ -763,36 +767,78 @@ namespace Crossing
             return best;
         }
 
+        // A building observation can expire the volley without replacing
+        // its buckets. Bind shared geometry separately from shot authority.
+        private readonly struct OriginLayout
+        {
+            private readonly object owner;
+            private readonly ulong members,positions;
+            private readonly int rules,active;
+            private readonly RidgeMap terrain;
+            internal OriginLayout(Duel game)
+            {
+                var roster=game.units;
+                owner=roster.Hot.ReportIdentity;
+                members=roster.MembershipVersion;
+                positions=roster.Hot.PositionVersion;
+                terrain=game.CurrentPassages;
+                rules=game.ConfigRevision; active=game.ActiveMask;
+            }
+            internal bool Bound => owner!=null;
+            internal bool Current(Duel game) => game.units.Hot.ReportIdentity==owner &&
+                game.units.MembershipVersion==members && game.units.Hot.PositionVersion==positions &&
+                game.CurrentPassages==terrain && game.ConfigRevision==rules && game.ActiveMask==active;
+        }
+
         // Stamp the grid before indexing the first actor. Every change to
         // geometry, life, profile, orders or ammunition advances ReportVersion,
         // including a same-tick reversal. A rank can also be replaced in place.
         private readonly struct FiringStamp
         {
-            private readonly object owner;
-            private readonly ulong members,writes,positions,optics;
-            private readonly int rules,tick,active;
-            private readonly RidgeMap terrain;
+            internal readonly OriginLayout Layout;
+            private readonly ulong writes,optics;
+            private readonly int tick;
             internal FiringStamp(Duel game)
             {
-                var roster=game.units;
-                owner=roster.Hot.ReportIdentity;
-                members=roster.MembershipVersion;
-                writes=roster.Hot.ReportVersion;
-                positions=roster.Hot.PositionVersion; optics=game.dependencies.Optics;
-                terrain=game.CurrentPassages;
-                rules=game.ConfigRevision; tick=game.Tick; active=game.ActiveMask;
+                Layout=new OriginLayout(game);
+                writes=game.units.Hot.ReportVersion;
+                optics=game.dependencies.Optics; tick=game.Tick;
             }
 
-            internal bool SameOrigins(Duel game) => game.units.Hot.ReportIdentity==owner &&
-                game.units.MembershipVersion==members && game.units.Hot.PositionVersion==positions &&
-                game.dependencies.Optics==optics && game.CurrentPassages==terrain &&
-                game.ConfigRevision==rules && game.Tick==tick && game.ActiveMask==active;
+            internal bool SameOrigins(Duel game) => Layout.Current(game) &&
+                game.dependencies.Optics==optics && game.Tick==tick;
             internal bool Current(Duel game) => SameOrigins(game) && game.units.Hot.ReportVersion==writes;
         }
 
         private sealed partial class CandidateGrid
         {
             internal FiringStamp FiringInputs { get; private set; }
+            private OriginLayout sharedLayout;
+
+            // Post-seal additions are allowed for travel and bookings.
+            // They cannot leave a shared combat or sensor cut reusable.
+            private void ReopenOrigins()
+            {
+                if(!sharedLayout.Bound) return;
+                sharedLayout=default;
+                indexedOrigins=-1;
+                revision=sensorRevision=preparedRevision=-1;
+            }
+
+            // Only a completed shared index can lend its buckets and owner
+            // masks. The next tick may have different weather, power or
+            // completed foundations. Refresh every eye before any query.
+            internal bool PreparePursuitOrigins(Duel game)
+            {
+                if(audience.HasValue || indexedOrigins!=game.units.Count ||
+                    originRoster!=game.Participants || originActive!=game.ActiveMask ||
+                    !sharedLayout.Current(game)) return false;
+                Enroll(game);
+                revision=sensorRevision=preparedRevision=-1;
+                sharedLayout=default;
+                FillOrigins(game,null,false,refreshEligibility:true);
+                return true;
+            }
 
             // Only ResolveVolley can lend these post-travel buckets. Every
             // footprint contains the observer centre. LiveObserver rejects
@@ -858,11 +904,16 @@ namespace Crossing
                 internal readonly FirePolicy Policy;
                 internal readonly Hull Kind;
 
-                internal Pose(Unit actor,int surface,int parts,bool gun)
+                internal Pose(int surface,int parts)
                 {
                     this=default;
-                    Kind=actor.Kind; Surface=surface; Parts=parts;
-                    if(!gun) return;
+                    Surface=surface; Parts=parts;
+                }
+
+                internal Pose(Unit actor)
+                {
+                    this=default;
+                    Kind=actor.Kind;
                     range=actor.Range;
                     attack=actor.AttackId; Policy=actor.Fire;
                     damage=actor.Damage; veteran=actor.Veteran;
@@ -892,9 +943,12 @@ namespace Crossing
                 }
             }
 
-            private static RidgeShotLine Line(ReadOnlySpan<Surface> bodies,in Pose target,int x,int y,int tx,int ty)
+            private static RidgeShotLine Line(ReadOnlySpan<Surface> bodies,ReadOnlySpan<Pose> poses,
+                int slot,AimClass type,int x,int y,int tx,int ty)
             {
-                if(target.Parts==0) return new RidgeShotLine(x,y,tx,ty);
+                // A point may have no pose in this cut, even as a live target.
+                if((type&AimClass.Point)!=0) return new RidgeShotLine(x,y,tx,ty);
+                ref readonly var target=ref poses[slot];
                 var best=bodies[target.Surface].Project(x,y,tx,ty);
                 for(int i=1;i<target.Parts;i++)
                 {
@@ -992,20 +1046,34 @@ namespace Crossing
                 revision=game.Revision; terrain=game.CurrentPassages;
                 config=game.Config; Directed=game.focusLines?.ForCombat(game);
                 var orders=Directed==null ? default : Directed.Orders;
-                int at=0;
-                for(int i=0;i<n;i++)
+                // The grid already owns point coordinates and hulls. Gather
+                // only live surface targets and the disjoint point guns.
+                // Complementing point words also admits dead and tail bits.
+                var points=index.FiringParts==0 ? default : index.Points;
+                for(int word=0;word<points.Length;word++)
                 {
-                    var actor=game.units[i];
-                    int start=surfaces.Count;
-                    if(types[i]!=AimClass.Dead && (types[i]&AimClass.Point)==0)
+                    uint bodies=~points[word];
+                    while(bodies!=0)
                     {
+                        int i=(word<<5)+RidgeBits.TakeBit(ref bodies);
+                        if(i>=n) break;
+                        if(types[i]==AimClass.Dead) continue;
+                        var actor=game.units[i];
+                        int start=surfaces.Count;
                         var body=RidgeBody.From(actor.Kind,xs[i],ys[i],actor.Heading,actor.FaceX,actor.FaceY,
                             game.sides[actor.Seat],game.Scale);
                         for(int k=0;k<body.Parts;k++) surfaces.Add(new Surface(body.Part(k),xs[i],ys[i]));
+                        pose[i]=new Pose(start,surfaces.Count-start);
+                        GatheredPose();
                     }
-                    bool gun=(types[i]&AimClass.PreparedGun)!=0;
-                    pose[i]=new Pose(actor,start,surfaces.Count-start,gun);
-                    if(!gun) continue;
+                }
+                int at=0;
+                foreach(int i in index.Volley)
+                {
+                    if((types[i]&AimClass.PreparedGun)==0) continue;
+                    var actor=game.units[i];
+                    pose[i]=new Pose(actor);
+                    GatheredPose();
                     int reach=game.LiveReach(actor);
                     int focus=-1;
                     if(actor.AttackId>0)
@@ -1039,6 +1107,7 @@ namespace Crossing
                         grid.EmptyAim(job.Slot,xs[job.Slot],ys[job.Slot],job.Reach);
             }
 
+            partial void GatheredPose();
             partial void BeginningPick(int index);
 
             private void Discard()
@@ -1072,17 +1141,16 @@ namespace Crossing
                     if(job.Focus>=0)
                     {
                         int target=job.Focus;
-                        var line=Line(bodies,pose[target],x,y,xs[target],ys[target]);
+                        var line=Line(bodies,pose,target,types[target],x,y,xs[target],ys[target]);
                         // Keep a rejected rank, distinct from an empty arc.
                         // Only the writer can decide whether to retarget.
                         results[job.Slot]=line.Square<=SquaredReach(job.Reach) ?
                             Contribution(job,pose,target,line) : new Pick(target,line,false,0);
                         continue;
                     }
-                    grid.Targets(rows,x,y,job.Search);
+                    grid.Targets(rows,x,y,job.Search,grid.ExcludeNonHostile(grid.FiringSeat(job.Slot)));
                     var bounds=new CandidateWindow(grid,x,y,job.Search,true);
-                    var exclude=grid.ExcludeNonHostile(grid.FiringSeat(job.Slot));
-                    var scan=new CandidateRows(rows,types.Length,exclude,bounds);
+                    var scan=new CandidateRows(rows,types.Length,window:bounds);
                     int slot=scan.Next(),best=-1;
                     bool empty=slot<0 && !scan.OccupiedCells,danger=false;
                     long nearest=long.MaxValue;
@@ -1093,7 +1161,7 @@ namespace Crossing
                         if(type==AimClass.Dead) continue;
                         bool armed=(type&AimClass.Armed)!=0;
                         if(!armed && (danger || pose[job.Slot].Policy==FirePolicy.ArmedOnly)) continue;
-                        var shot=Line(bodies,pose[slot],x,y,xs[slot],ys[slot]);
+                        var shot=Line(bodies,pose,slot,type,x,y,xs[slot],ys[slot]);
                         long d=shot.Square;
                         if(d>SquaredReach(job.Search) || best>=0 &&
                             !Outranks(armed,d,ids[slot],danger,nearest,ids[best])) continue;
@@ -1112,7 +1180,7 @@ namespace Crossing
             {
                 bool clear=(job.Focus>=0 ? Directed?.Known(job.Slot,tick,terrain!,hit) : null) ??
                     terrain!.FireLine(hit.X,hit.Y,hit.TX,hit.TY);
-                int raw=clear && job.Damage!=0 ? config.Shot(pose[job.Slot].Kind,pose[target].Kind,job.Damage) : 0;
+                int raw=clear && job.Damage!=0 ? config.Shot(pose[job.Slot].Kind,grid.FiringKind(target),job.Damage) : 0;
                 return new Pick(target,hit,clear,raw);
             }
 

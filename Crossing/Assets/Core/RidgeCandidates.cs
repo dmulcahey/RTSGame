@@ -225,6 +225,7 @@ namespace Crossing
                 kernel=game.CandidateKernel;
                 revision = sensorRevision = -1;
                 originStamp=default;
+                sharedLayout=default;
                 indexedOrigins=-1;
                 var map = game.layout;
                 left = RidgeLayout.OriginX-map.Margin;
@@ -296,6 +297,8 @@ namespace Crossing
                 private readonly Hull kind;
                 private readonly byte ownerAndEligibility;
                 internal int Seat => ownerAndEligibility>>1;
+                internal bool Eligible => (ownerAndEligibility&1)!=0;
+                internal Hull Kind => kind;
 
                 private static int Encode(Unit actor) => actor.Seat*2+(ObserverEligible(actor) ? 1 : 0);
                 internal OriginTraits(Unit actor)
@@ -415,6 +418,7 @@ namespace Crossing
                     return;
                 }
                 preparedRevision=-1;
+                sharedLayout=default;
                 if(!seat.HasValue && CoversOrigins(game))
                 {
                     revision=-1;
@@ -430,6 +434,7 @@ namespace Crossing
                     SealRanges();
                 }
                 RememberSensors(game);
+                if(!seat.HasValue && game.candidates==this) sharedLayout=new OriginLayout(game);
             }
 
             // Only the origin columns survive a redirect. Concealment,
@@ -457,6 +462,7 @@ namespace Crossing
             internal ReadOnlySpan<int> Ids => originIds.Span.Slice(0,positionCount);
             internal ReadOnlySpan<AimClass> AimTypes => targets.Span.Slice(0,positionCount);
             internal int FiringSeat(int i) => originTraits[i].Seat;
+            internal Hull FiringKind(int i) => originTraits[i].Kind;
             internal AimClass Classification(int i) => targets[i];
             internal RidgeShotLine Line(int x,int y,int i) => new RidgeShotLine(x,y,sensorX[i],sensorY[i]);
 
@@ -488,7 +494,7 @@ namespace Crossing
             // A negative key is reserved for an ineligible observer.
             private readonly PhaseColumn<int> opticsProfiles=new(ColumnUse.Spatial);
             partial void CountOriginWalk(int count);
-            private void FillOrigins(Duel game,int? seat,bool index)
+            private void FillOrigins(Duel game,int? seat,bool index,bool refreshEligibility=false)
             {
                 CountOriginWalk(game.units.Count);
                 audience=seat;
@@ -517,7 +523,10 @@ namespace Crossing
                         int x=Column(sensorX[i]),y=Row(sensorY[i]);
                         Mark(i,x,y,x,y);
                     }
-                    if (!ObserverEligible(o) || !game.InPlay(o.Seat))
+                    bool eligible=ObserverEligible(o);
+                    if(refreshEligibility && originTraits[i].Eligible!=eligible)
+                        originTraits[i]=new OriginTraits(o);
+                    if (!eligible || !game.InPlay(o.Seat))
                     {
                         // Foundations are valid targets but never observers.
                         sensorKeys[i]=-1;
@@ -640,6 +649,7 @@ namespace Crossing
             partial void ConfigureExpiry(int count,ref bool enabled);
             partial void CountExpiry(int id,bool skipped);
             partial void CountTargetWork(int cells,int links);
+            partial void CountAimMerge(uint source,uint kept);
 
             // Recheck all physical assumptions inside the grid build before
             // any skip. Adjacent steps may differ by one rounding unit. A
@@ -712,6 +722,7 @@ namespace Crossing
 
             private void ResetMasks(int groups)
             {
+                ReopenOrigins();
                 int length=groups*(Words-summary);
                 int n=excluded.Length;
                 excluded.Reserve(owner,length>n ? Math.Max(length,n*2) : length).Slice(0,length).Clear();
@@ -1280,6 +1291,7 @@ namespace Crossing
                     routesSealed=true;
                 }
                 if (observe) step=(fastest+Rate-1)/Rate+1;
+                if(!travel && game.candidates==this) sharedLayout=FiringInputs.Layout;
                 pass = phase;
                 revision = game.Revision;
             }
@@ -1359,6 +1371,7 @@ namespace Crossing
                 ++TrafficWork.Moved;
 #endif
                 if(routesSealed && routes[index].Contains(u.X,u.Y)) return;
+                ReopenOrigins();
                 int r=Pad(game.Scale,u.Kind);
                 int a=Column(Math.Min(x,u.X)-r), b=Column(Math.Max(x,u.X)+r);
                 int first=Row(Math.Min(y,u.Y)-r), last=Row(Math.Max(y,u.Y)+r);
@@ -1383,11 +1396,17 @@ namespace Crossing
             internal void BuildBookings(Duel game)
             {
                 Reset(game,true);
-                for(int i=0;i<game.units.Count;i++) Book(game,i);
+                for(int i=0;i<game.units.Count;i++) AddBooking(game,i);
                 SealRanges();
             }
 
             internal void Book(Duel game,int index)
+            {
+                ReopenOrigins();
+                AddBooking(game,index);
+            }
+
+            private void AddBooking(Duel game,int index)
             {
                 var u=game.units[index];
                 if(!RidgeStats.Mobile(u.Kind)) return;
@@ -1468,8 +1487,8 @@ namespace Crossing
                 Query(rows,u.X-dx-pad,u.Y-dy-pad,u.X+dx+pad,u.Y+dy+pad);
             }
 
-            internal void Targets(Span<uint> rows,int x,int y,int search) =>
-                Query(rows,(double)x-search,(double)y-search,(double)x+search,(double)y+search);
+            internal void Targets(Span<uint> rows,int x,int y,int search,ReadOnlySpan<uint> omit=default) =>
+                Query(rows,Bounds((double)x-search,(double)y-search,(double)x+search,(double)y+search),omit);
 
             // Clear only the outermost level. First touch overwrites stale
             // summary and data words, later links merge into the same rows.
@@ -1499,17 +1518,17 @@ namespace Crossing
             private void Query(Span<uint> rows,double x0,double y0,double x1,double y1) =>
                 Query(rows,Bounds(x0,y0,x1,y1));
 
-            private void Query(Span<uint> rows,(int L,int T,int R,int B) cells)
+            private void Query(Span<uint> rows,(int L,int T,int R,int B) cells,ReadOnlySpan<uint> omit=default)
             {
                 rows.Slice(0,roots==0 ? summary : roots).Clear();
                 var (a,first,b,last)=cells;
-                ReadCells(rows,heads,width,a,first,b,last);
+                ReadCells(rows,heads,width,a,first,b,last,omit);
                 if(hasCoarse)
-                    ReadCells(rows,coarse,coarseWidth,a>>TierShift,first>>TierShift,b>>TierShift,last>>TierShift);
+                    ReadCells(rows,coarse,coarseWidth,a>>TierShift,first>>TierShift,b>>TierShift,last>>TierShift,omit);
                 if (wideCount==0) return;
                 foreach (var box in wide.Span.Slice(0,wideCount))
                     if (box.Left<=b && box.Right>=a && box.Top<=last && box.Bottom>=first)
-                        Include(rows,box.Index>>5,1u<<(box.Index&31));
+                        IncludeTarget(rows,box.Index>>5,1u<<(box.Index&31),omit);
             }
 
             // Prefix each cell by its number of occupied words. Reuse Next
@@ -1568,7 +1587,23 @@ namespace Crossing
                 return entries.Slice(first,next<0 ? -next-first : 1);
             }
 
-            private void ReadCells(Span<uint> rows,CellHeads cells,int stride,int a,int first,int b,int last)
+            // Removing the same owners from every link commutes with the
+            // union across cells. Skip empty writes to both summary levels.
+            // Keep occupied hostile cells even for later range misses.
+            private void IncludeTarget(Span<uint> rows,int word,uint bits,ReadOnlySpan<uint> omit)
+            {
+                if(!omit.IsEmpty)
+                {
+                    uint kept=bits&~omit[word];
+                    CountAimMerge(bits,kept);
+                    if(kept==0) return;
+                    bits=kept;
+                }
+                Include(rows,word,bits);
+            }
+
+            private void ReadCells(Span<uint> rows,CellHeads cells,int stride,int a,int first,int b,int last,
+                ReadOnlySpan<uint> omit=default)
             {
                 CountTargetWork((b-a+1)*(last-first+1),0);
                 ReadOnlySpan<ushort> narrow=cells.Short==null ? default : cells.Short.Span;
@@ -1582,7 +1617,7 @@ namespace Crossing
                     {
                         var range=Range(entries,ref p);
                         CountTargetWork(0,range.Length);
-                        foreach(ref readonly var link in range) Include(rows,link.Word,link.Bits);
+                        foreach(ref readonly var link in range) IncludeTarget(rows,link.Word,link.Bits,omit);
                     }
                 }
             }
@@ -1875,11 +1910,14 @@ namespace Crossing
             return grid;
         }
 
-        private CandidateGrid? PrepareBookings()
+        private CandidateGrid? PrepareBookings(CandidateGrid? focus)
         {
             if(units.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(units.Count) ||
                 candidates?.Blockers==false) return null;
-            var grid=candidates??=new CandidateGrid();
+            // Bookings are mutable until the last pursuit order. Never
+            // reset the grid that is still serving live disclosures.
+            var grid=focus!=null && focus==candidates ? (focusOrigins??=new CandidateGrid()) :
+                (candidates??=new CandidateGrid());
             grid.BuildBookings(this);
             return grid;
         }

@@ -100,6 +100,10 @@ DL30 checks the physical revision, profile version, mobile and site capacities a
 
 Run `Tools/python.sh -B Tools/scale.py check --json` from `Crossing` before a build. Review `limits` and the named `readers`. Workspace creation, command-line builds and compilation preflight check these relationships automatically. A previously successful check is reused only if the reader files and generated outputs still match.
 
+Read `limits.archiveBytes` for the checkpoint, raw body and compressed file ceilings in bytes. The original 64 MiB checkpoint budget includes 1,000 full mobile queues. Each additional installed mobile reserves a four-byte count and 255 pending directives of 26 bytes each. The raw archive allows two checkpoint budgets in total for states, marks and inputs. Its compressed envelope allows another 1 MiB. Plans, controller records, clip knowledge and the cache for later observer checkpoints keep their separate bounds. Only pending directives can spend the additional collection allowance.
+
+Run `Tools/check.sh targeted ROSTER_SCHEMA` to check the byte and collection boundaries before allocating a full roster. Then run `Tools/check.sh targeted SCALE SCENARIOS` in the ordinary and private trial copies. `SCALE` exercises live order admission through the 255th pending leg and rejects the 256th. `SCENARIOS` stages every mobile queue at maximum depth for checkpoint, replay and owner-only recovery checks. That stress case starts from a staged position. At 50,384 mobiles its 12,847,920 pending orders exceed the separate one-million-entry history limit shared by inputs and marks.
+
 [The verifier](capacity_contract.py) checks host controls, the live diagnostic preset, saved queues and plans, peer admission, report and wire reserves, preview and draw storage, shader apertures and tracer storage against the same profile. The contract checks classic roster storage, the opening minimum and the full width of roster counts in both directions. Register new readers alongside the nearest binding. A coincidentally equal literal is still a disconnected reader. Add a failure to [the preflight tests](test_compile.py) and an actual boundary exercise in the owning suite. Include the last valid slot, overflow, reset, restoration and a smaller live policy where applicable.
 
 Reported bridge shelter has room for `RidgeMap.MaxPassages × ValleyCollapse.Sections` rows. Each installed panel can have a distinct pose. Adjacent panels with the same pose orientation and scale share a row. Each row uses two RGBA float texels for the center, half-width, axis and half-length. The current viewer’s visible row count bounds both light and rain. Public survey captures clear both bindings.
@@ -129,6 +133,23 @@ Read `activity` alongside the tick interval and command counts. Each of the four
 * `directed` counts actors receiving accepted AI directives. `decisions` counts controller decisions separately.
 * `actors` counts the union of those four overlapping categories. `minimum` and `maximum` bound the distinct actors doing that work per tick. Divide `actorTicks` by `steps` for the mean.
 * `sensing` counts surviving opening observers at the final committed sight update. Sight alone adds nothing to `actors`. For full play, verify sustained activity alongside actual progress of 30 simulation ticks per second at 1×. A roster, short burst or reduced update rate cannot establish this.
+
+For a separate staged movement check, use a fresh private filename and run both commands from the verified copy’s `Crossing` directory.
+
+```sh
+Tools/scenario.sh record --movement-roster 100 --participants 8 --output "$cases/movement.rcm"
+Tools/scenario.sh verify "$cases/movement.rcm" --movement-roster 100
+```
+
+Repeat with two seats and a different filename. For each admitted rung, substitute its total in both commands. The control deploys human seats in bank teams without shared sight or control, retains their headquarters and stages workers on clear mainland lanes. At standard speed each worker travels 50 mm per tick across four 20-tick legs. Player orders queue each return halfway out and renew after the first round trip. The second command checks every stride and the original `.rcm.json` reference. Plain `verify` checks the archive alone.
+
+The movement reference uses version 1 with `kind` set to `movement`. Keep it separate from the version 3 AI reference. Check these totals for the requested population.
+
+* `players` counts accepted player commands, four per worker. `activity.directed` counts distinct recipients. An accepted order alone cannot pass the stride check.
+* `activity.minimum` and `activity.actorTicks / activity.steps` must each equal the population.
+* `arrivals`, `departures` and `distanceMm` must include four arrivals, four departures and 4,000 mm of travel per worker. Every worker ends at its starting point, so `moved` is zero.
+
+Retain the mixed AI, combat, sensing and economy checks. The worker control alone cannot establish sustained mixed play or 1× performance.
 
 For a controlled test of repeated worker movement, run `Tools/scenario.sh record --active-roster 512 --participants 8 --ticks 61 --shuttle 1 --output "$cases/shuttle.rcm"` from the same directory. Repeat without `--shuttle 1` using a fresh output path. The normal opening orders one short march per staged actor. The shuttle opening also queues alternating returns on staged workers’ reserved lanes. It sizes each queue from speed, lane length and duration. Missing worker lanes, too few ticks for a round trip and queues beyond the actor limit fail generation. Keep crossfire separate.
 

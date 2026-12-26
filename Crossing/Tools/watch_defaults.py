@@ -381,6 +381,18 @@ def replay_scenes(text, size, *, folder=None, config=None):
 def observe(folder, args, fields):
     run, extras = launched(folder, args)
     text = read(folder / "unity.log").decode(errors="replace")
+    # Require the player's independent check of the recorded interval even
+    # when a retained case and invocation agree with one another.
+    admission = [s for s in text.splitlines() if s.startswith(("Watch movement", "Watch validated"))]
+    movement = {k: v for k, v in run["environment"].items()
+                if k in ("CROSSING_WATCH_MOVEMENT", "CROSSING_WATCH_EXPECTED_MOVEMENT")}
+    if args.workload and getattr(args, "movement", False):
+        require(movement == {"CROSSING_WATCH_MOVEMENT": "1", "CROSSING_WATCH_EXPECTED_MOVEMENT": args.expected_movement}
+                and len(admission) == 2 and admission[0] == f"Watch movement proof={args.expected_movement}"
+                and admission[1].startswith("Watch validated "), "Missing, repeated or inconsistent Watch movement proof")
+    else:
+        require(not movement and not any(s.startswith("Watch movement") for s in admission),
+                "Unexpected Watch movement controls or proof")
     defaults = args.configuration == "defaults"
     selected, differences, policy = profile(text, defaults)
     require(0 < policy["pairedDraws"] < 2**31 and (args.workload or
@@ -809,11 +821,13 @@ def compare(fixed, defaults):
     def common(request):
         return {k: v for k, v in request.items() if k not in ("configuration", "output", "timeout", "workload")}
     require(common(left) == common(right) and bool(left["workload"]) == bool(right["workload"]) and
+            a.get("workloadKind") == b.get("workloadKind") and
             a["playerSha256"] == b["playerSha256"] and a["harness"] == b["harness"]
             and a["player"] == b["player"] and a["device"]["requestedWorkers"] == b["device"]["requestedWorkers"]
             and feature_evidence.fixed(a["features"]) == feature_evidence.fixed(b["features"]),
             "Different Watch input, executable, host, workers or output mode")
     require(a["seats"] == b["seats"] and a.get("workload") == b.get("workload")
+            and a.get("movement") == b.get("movement")
             and a.get("ordinary") == b.get("ordinary")
             and a.get("recordings") == b.get("recordings"), "Different simulation outcome")
     x, y = (result["configurationComparison"] for result in (a, b))
@@ -829,7 +843,8 @@ def compare(fixed, defaults):
     comparison = dict(local=settings, observed=observed,
                       variableOutcomes=["sceneScale", "controllerSamples", "audioSignal", "executionCounts"])
     def report(result, folder):
-        keys = ("device", "features", "cycles", "functional", "memory", "notes", "configurationComparison")
+        keys = ("device", "features", "cycles", "functional", "memory", "notes", "configurationComparison",
+                "workloadKind", "movement", "activity")
         return dict({k: result[k] for k in keys if k in result}, summarySha256=sha(read(folder / "summary.json")))
     device = b["device"]
     counts = device["workload"]["samples"]

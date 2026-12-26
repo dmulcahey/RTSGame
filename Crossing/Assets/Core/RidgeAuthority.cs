@@ -325,9 +325,7 @@ namespace Crossing
             internal bool Emitter => (conditions&2)!=0;
             internal bool Alive => (conditions&4)!=0;
             internal readonly ulong Life,Exposure;
-            internal EyeState(Duel game,Unit u,ulong generation,EyeState previous)
-                : this(u,u.MapX,u.MapY,ObserverEligible(u) && game.InPlay(u.Seat) ?
-                    game.FieldSensor(u).Key : -1,generation,previous) { }
+            internal bool Deployed => (conditions&8)!=0;
 
             internal EyeState(Unit u,int x,int y,int key,ulong generation=0,EyeState previous=default)
             {
@@ -339,7 +337,7 @@ namespace Crossing
                 Heading=u.Heading;
                 FX=u.FaceX; FY=u.FaceY;
                 conditions=(byte)((u.Kind==Hull.Scout && Stationary(u) ? 1 : 0) |
-                    (u.Emitting ? 2 : 0) | (u.Health>0 ? 4 : 0));
+                    (u.Emitting ? 2 : 0) | (u.Health>0 ? 4 : 0) | (u.FieldDeployed ? 8 : 0));
                 Exposure=Life!=previous.Life || X!=previous.X || Y!=previous.Y || SensorKey!=previous.SensorKey
                     ? generation : previous.Exposure;
             }
@@ -396,14 +394,43 @@ namespace Crossing
                 x+reach>=L && x-reach<=R && y+reach>=T && y-reach<=B;
         }
 
+        // The journal feeds only footprint selection. Keep the two centres
+        // and their actual profiles, without copying two full actor records.
+        private readonly struct SightEnd
+        {
+            internal readonly int X,Y,SensorKey;
+            internal SightEnd(in EyeState eye)
+            {
+                X=eye.X; Y=eye.Y;
+                // The default eye is absent. Zero is a real sensor key.
+                SensorKey=eye.Life!=0 ? eye.SensorKey : -1;
+            }
+        }
+
         private readonly struct SightChange
         {
             // A departure retains its old owner and footprint only. Its
             // rank can already belong to a survivor in the current grid.
             internal readonly int Rank;
-            internal readonly EyeState Before,After;
-            internal SightChange(int rank,EyeState before,EyeState after)
-            { Rank=rank; Before=before; After=after; }
+            internal readonly SightEnd Before,After;
+            internal readonly byte Seat;
+            [Flags] private enum Delta : byte { Alive=1, Optics=2, OldEmitter=4, NewEmitter=8 }
+            private readonly Delta changed;
+            internal bool AliveChanged => (changed&Delta.Alive)!=0;
+            internal bool OpticsChanged => (changed&Delta.Optics)!=0;
+            internal bool WasEmitting => (changed&Delta.OldEmitter)!=0;
+            internal bool Emitting => (changed&Delta.NewEmitter)!=0;
+
+            internal SightChange(int rank,in EyeState before,in EyeState after)
+            {
+                Rank=rank;
+                Before=new SightEnd(before);
+                After=new SightEnd(after);
+                Seat=rank<0 ? before.Seat : after.Seat;
+                changed=(before.Alive!=after.Alive ? Delta.Alive : 0) |
+                    (before.Optics(after) ? Delta.Optics : 0) |
+                    (before.Emitter ? Delta.OldEmitter : 0) | (after.Emitter ? Delta.NewEmitter : 0);
+            }
         }
 
         private sealed partial class CandidateGrid
@@ -453,8 +480,8 @@ namespace Crossing
             // reject distant clusters before opening any individual ray.
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal (long Touched,long Scanned,long Candidates,long Pruned) Regions;
-            internal long PointClearBytes,PointFullClearBytes,PointVisitBytes;
-            internal long FootprintProbes,FootprintArea,Contained,DeferredEyes;
+            internal long PointClearBytes,PointFullClearBytes,PointVisitBytes,PointSelectedBytes;
+            internal long FootprintProbes,FootprintArea,Contained,DeferredEyes,JoinedFootprints;
             internal long PriorPoints,PriorOwners,TileReads;
 #if CROSSING_CHECKS
             internal long TileOmitted;
@@ -537,6 +564,7 @@ namespace Crossing
             private struct PointWork
             {
                 internal int PaintOwners;
+                internal uint ChangedSeats;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 internal int PaintCount,PriorPoints,PriorOwners,TileReads;
 #if CROSSING_CHECKS
@@ -705,25 +733,32 @@ namespace Crossing
                 // contribute to the same summary or root, so publish those
                 // two levels in ascending block order after the join.
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                PointVisitBytes+=(long)pass.SelectedWords*seats*sizeof(uint);
+                PointSelectedBytes+=(long)pass.SelectedWords*seats*sizeof(uint);
 #endif
                 for(int block=0;block<batches.Length;block++)
                 {
                     var range=batches[block];
                     int first=range.Start>>5,group=first>>5;
-                    for(int start=0;start<changesBySeat.Length;start+=Words)
+                    ref readonly var cost=ref pass.Work[block];
+                    // Header words were cleared for every seat. Open only
+                    // seats that wrote a payload bit in this completed block.
+                    uint pending=cost.ChangedSeats;
+                    while(pending!=0)
                     {
+                        int start=RidgeBits.TakeBit(ref pending)*Words;
                         uint mask=range.Words,live=0;
                         while(mask!=0)
                         {
                             int i=RidgeBits.TakeBit(ref mask);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                            PointVisitBytes+=sizeof(uint);
+#endif
                             if(changesBySeat[start+summary+first+i]!=0) live|=1u<<i;
                         }
                         if(live==0) continue;
                         changesBySeat[start+roots+group]|=live<<(first&31);
                         if(roots!=0) changesBySeat[start+(group>>5)]|=1u<<(group&31);
                     }
-                    ref readonly var cost=ref pass.Work[block];
                     pass.PaintOwners|=cost.PaintOwners;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     DeferredEyes+=cost.PaintCount;
@@ -914,7 +949,9 @@ namespace Crossing
                         }
                         while(affected!=0)
                         {
-                            int start=RidgeBits.TakeBit(ref affected)*Words;
+                            int viewer=RidgeBits.TakeBit(ref affected);
+                            work.ChangedSeats|=1u<<viewer;
+                            int start=viewer*Words;
                             changesBySeat[start+summary+word]|=bit;
                         }
                     }
@@ -1358,7 +1395,10 @@ namespace Crossing
                 FinishOwnerMasks(game);
             }
 
-            internal bool ChangeEye(Duel game,int index,Unit u,in EyeState eye)
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            internal long KeptOrigins;
+#endif
+            internal bool ChangeEye(Duel game,int index,Unit u,in EyeState before,in EyeState eye)
             {
                 int old=Row(sensorY[index])*width+Column(sensorX[index]);
                 int cell=Row(eye.Y)*width+Column(eye.X);
@@ -1387,9 +1427,23 @@ namespace Crossing
                         heads[cell]=reuse;
                     }
                 }
-                IndexOrigin(u,index,false);
-                sensorKeys[index]=eye.SensorKey;
-                if(eye.SensorKey>=0) sight=Math.Max(sight,game.Config.SensorAt(eye.SensorKey).Range.Limit);
+                // Only dirty, membership-stable cuts reach this writer.
+                // A continuing positive key certifies eligibility as well as
+                // the previous range. Neither identity nor owner can change.
+                if(eye.SensorKey>=0 && before.SensorKey==eye.SensorKey)
+                {
+                    if(before.X!=eye.X) sensorX[index]=eye.X;
+                    if(before.Y!=eye.Y) sensorY[index]=eye.Y;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    KeptOrigins++;
+#endif
+                }
+                else
+                {
+                    IndexOrigin(u,index,false);
+                    sensorKeys[index]=eye.SensorKey;
+                    if(eye.SensorKey>=0) sight=Math.Max(sight,game.Config.SensorAt(eye.SensorKey).Range.Limit);
+                }
                 return old!=cell;
             }
 
@@ -1402,8 +1456,26 @@ namespace Crossing
                 return rows;
             }
 
-            private void Affected(Span<uint> rows,Span<Footprint> cells,in EyeState eye,int reach) =>
+            private void Affected(Span<uint> rows,Span<Footprint> cells,in SightEnd eye,int reach) =>
                 Affected(rows,cells,eye.X-reach,eye.Y-reach,eye.X+reach,eye.Y+reach);
+
+            private void Affected(Span<uint> rows,Span<Footprint> cells,in SightEnd a,in SightEnd b,int reach)
+            {
+                // Equal ranges on the same axis have a rectangular union
+                // exactly when their projections overlap. Never bridge a gap
+                // or fill the missing corners of a diagonal pair.
+                if((a.X==b.X || a.Y==b.Y) && Math.Abs((long)b.X-a.X)+Math.Abs((long)b.Y-a.Y)<=2L*reach)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    JoinedFootprints++;
+#endif
+                    Affected(rows,cells,Math.Min(a.X,b.X)-reach,Math.Min(a.Y,b.Y)-reach,
+                        Math.Max(a.X,b.X)+reach,Math.Max(a.Y,b.Y)+reach);
+                    return;
+                }
+                Affected(rows,cells,a,reach);
+                Affected(rows,cells,b,reach);
+            }
 
             private void Affected(Span<uint> rows,Span<Footprint> cells,int left,int top,int right,int bottom)
             {
@@ -1463,20 +1535,26 @@ namespace Crossing
                 foreach(ref readonly var change in changes)
                 {
                     int i=change.Rank;
-                    var a=change.Before;
-                    var b=change.After;
-                    if(i>=0 && (a.Alive!=b.Alive || game.Config.Fog)) Include(rows,i>>5,1u<<(i&31));
-                    if(!game.Config.Fog || !a.Optics(b)) continue;
-                    if(!seat.HasValue || game.CanSeeThrough(seat.Value,i<0 ? a.Seat : b.Seat))
+                    if(i>=0 && (change.AliveChanged || game.Config.Fog)) Include(rows,i>>5,1u<<(i&31));
+                    if(!game.Config.Fog || !change.OpticsChanged) continue;
+                    ref readonly var a=ref change.Before;
+                    ref readonly var b=ref change.After;
+                    if(!seat.HasValue || game.CanSeeThrough(seat.Value,change.Seat))
                     {
-                        if(a.Life!=0 && a.SensorKey>=0) Affected(rows,cells,a,game.Config.SensorAt(a.SensorKey).Range.Limit+rim);
-                        if(b.Life!=0 && b.SensorKey>=0) Affected(rows,cells,b,game.Config.SensorAt(b.SensorKey).Range.Limit+rim);
+                        if(a.SensorKey>=0 && a.SensorKey==b.SensorKey)
+                            Affected(rows,cells,a,b,game.Config.SensorAt(a.SensorKey).Range.Limit+rim);
+                        else
+                        {
+                            if(a.SensorKey>=0) Affected(rows,cells,a,game.Config.SensorAt(a.SensorKey).Range.Limit+rim);
+                            if(b.SensorKey>=0) Affected(rows,cells,b,game.Config.SensorAt(b.SensorKey).Range.Limit+rim);
+                        }
                     }
                     // A jammer can hide a scout through a second observer.
                     // Bound both legs, then apply the real line and scan.
+                    if(!change.WasEmitting && !change.Emitting) continue;
                     int reach=game.Config.JamRadius+Math.Max(game.Config.ScanRadius,game.Config.CloseDetect);
-                    if(a.Emitter) Affected(rows,cells,a,reach);
-                    if(b.Emitter) Affected(rows,cells,b,reach);
+                    if(change.WasEmitting) Affected(rows,cells,a,reach);
+                    if(change.Emitting) Affected(rows,cells,b,reach);
                 }
                 return rows;
             }
@@ -1500,6 +1578,9 @@ namespace Crossing
             internal ulong Generation { get; private set; }
             internal (long Visits,long Tests,long Full,long Local) Work;
             internal long OriginRefreshes,BucketInsertions;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            internal long KeptProfiles;
+#endif
             internal bool SharedPoints;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal DetectionWork Cost;
@@ -1726,6 +1807,22 @@ namespace Crossing
                 held=count;
             }
 
+            // Full has compared light, observation rules, active seats, study
+            // and network links. Membership fixes the owner and hull. A live
+            // key then needs only the actor's eligibility and deployment.
+            private int DirtyKey(Duel game,Unit actor,in EyeState before)
+            {
+                if(!ObserverEligible(actor)) return -1;
+                if(before.SensorKey>=0 && before.Deployed==actor.FieldDeployed)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    KeptProfiles++;
+#endif
+                    return before.SensorKey;
+                }
+                return game.InPlay(actor.Seat) ? game.FieldSensor(actor).Key : -1;
+            }
+
             internal void Refresh(Duel game)
             {
                 using var queryScope=Publication.MeasureQueries();
@@ -1771,12 +1868,14 @@ namespace Crossing
                             if(row>=count) continue;
                             int i=hot.Rank(row);
                             var actor=game.units[i];
-                            var after=new EyeState(game,actor,Generation,inputs[i]);
+                            ref var before=ref inputs[i];
+                            int key=DirtyKey(game,actor,before);
+                            var after=new EyeState(actor,actor.MapX,actor.MapY,key,Generation,before);
                             Work.Visits++;
-                            if(!inputs[i].Changed(after)) continue;
-                            Record(i,inputs[i],after);
-                            inputs[i]=after;
-                            if(Grid.ChangeEye(game,i,actor,after)) BucketInsertions++;
+                            if(!before.Changed(after)) continue;
+                            Record(i,before,after);
+                            if(Grid.ChangeEye(game,i,actor,before,after)) BucketInsertions++;
+                            before=after;
                             OriginRefreshes++;
                         }
                     }

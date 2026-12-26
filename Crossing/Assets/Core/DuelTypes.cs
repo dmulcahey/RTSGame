@@ -302,24 +302,80 @@ namespace Crossing
     {
         // Exactly the values visible to everyone who saw this actor.
         // No target ID, owner projection, sighting or pointer to a roster.
-        internal struct Presentation
+        internal struct Appearance
         {
-            internal int Id, Seat, X, Y, Health, Maximum, Heading, FaceX, FaceY, BuildTicks, FieldStage;
+            internal int Id, Seat, Health, Maximum, Heading, BuildTicks, FieldStage;
             internal Hull Kind;
             internal bool WorldScale;
             internal Side? Faction;
-            internal bool Same(in Presentation other) =>
-                Id==other.Id && Seat==other.Seat && X==other.X && Y==other.Y &&
-                Health==other.Health && Maximum==other.Maximum && Heading==other.Heading &&
-                FaceX==other.FaceX && FaceY==other.FaceY && BuildTicks==other.BuildTicks &&
-                FieldStage==other.FieldStage && Kind==other.Kind && WorldScale==other.WorldScale &&
-                Faction==other.Faction;
+            internal bool Same(in Appearance other) =>
+                Id==other.Id && Seat==other.Seat && Health==other.Health && Maximum==other.Maximum &&
+                Heading==other.Heading && BuildTicks==other.BuildTicks && FieldStage==other.FieldStage &&
+                Kind==other.Kind && WorldScale==other.WorldScale && Faction==other.Faction;
+        }
+
+        internal struct Motion
+        {
+            internal int X,Y,FaceX,FaceY;
+            internal bool Same(in Motion other) =>
+                X==other.X && Y==other.Y && FaceX==other.FaceX && FaceY==other.FaceY;
+        }
+
+        internal struct Presentation
+        {
+            internal Appearance Shape;
+            internal Motion Pose;
         }
 
         private sealed class Body
         {
-            internal Presentation Data;
+            internal RidgeScaleSnapshot Scale;
+            internal Appearance Data;
             internal bool Frozen;
+            internal Body(RidgeScaleSnapshot scale) => Scale=scale;
+        }
+
+        // One opaque identity per publication, independent of the game clock.
+        // No contact holds a publisher, page or prior observer through it.
+        internal sealed class PoseVersion { }
+
+        private struct Picture
+        {
+            internal Body Body;
+            internal Motion Pose;
+            private PoseVersion? version;
+
+            internal Picture(RidgeScaleSnapshot scale,in Presentation value,Contact? prior,PoseVersion? cut)
+            {
+                Pose=value.Pose;
+                if(prior!=null && prior.Scale==scale && prior.picture.Body.Data.Same(value.Shape))
+                {
+                    ref readonly var old=ref prior.picture;
+                    bool held=Pose.Same(old.Pose);
+                    // Preserve the exact presentation identity for an unchanged
+                    // pose. A move and return, even within one tick, is fresh.
+                    if(held || cut!=null && cut!=old.version)
+                    {
+                        Body=old.Body;
+                        version=held ? old.version : cut;
+                        return;
+                    }
+                }
+                Body=new Body(scale) { Data=value.Shape,Frozen=true };
+                version=null;
+            }
+
+            internal bool Shares(in Picture other) =>
+                Body==other.Body && version==other.version && Pose.Same(other.Pose);
+            internal bool Same(in Picture other) => Shares(other) ||
+                Pose.Same(other.Pose) && Body.Data.Same(other.Body.Data);
+
+            internal void Detach()
+            {
+                if(!Body.Frozen) return;
+                Body=new Body(Body.Scale) { Data=Body.Data };
+                version=null;
+            }
         }
 
         // Direct edits (including packet decoding) own a writable body.
@@ -333,55 +389,71 @@ namespace Crossing
         internal void Close(bool ownsInspection=false)
         {
             if(published) return;
-            storedJobs.Close(projected || ownsInspection);
+            if(annotation!=null)
+            {
+                annotation.Jobs.Close(projected || ownsInspection);
+                if(!annotation.Frozen) annotation.Frozen=true;
+            }
             facts?.Orders.Close(projected || ownsInspection);
-            body.Frozen=true;
+            picture.Body.Frozen=true;
             published=true;
         }
 
-        private static readonly Body Blank=new Body { Frozen=true };
-        private Body body=Blank;
-        private ref Presentation Write
+        private static readonly Body Blank=new Body(RidgeScale.Default) { Frozen=true };
+        private Picture picture=new Picture { Body=Blank };
+        private ref Appearance Write
         {
             get
             {
                 RequireWriter();
-                if(body.Frozen) body=new Body { Data=body.Data };
-                return ref body.Data;
+                picture.Detach();
+                return ref picture.Body.Data;
+            }
+        }
+        private ref Motion Move
+        {
+            get
+            {
+                RequireWriter();
+                picture.Detach();
+                return ref picture.Pose;
             }
         }
 
         // The publisher proved that only public presentation can differ.
         // Preserve the sealed, unredacted private input and its inspection pins.
         // Redaction still runs independently on each authorized selection.
-        internal Contact WithPresentation(in Presentation current,int firing)
+        internal Contact WithPresentation(in Presentation current,int firing,PoseVersion cut)
         {
-            if(!published || facts==null || current.Id!=Id || current.Seat!=Seat || current.Kind!=Kind)
+            if(!published || facts==null || current.Shape.Id!=Id || current.Shape.Seat!=Seat || current.Shape.Kind!=Kind)
                 throw new InvalidOperationException("Invalid owner presentation basis.");
-            bool same=body.Data.Same(current);
-            if(same && firing==FiringAt) return this;
+            var update=new Picture(Scale,current,this,cut);
+            if(update.Shares(picture) && firing==FiringAt) return this;
             var next=(Contact)MemberwiseClone();
-            if(!same) next.body=new Body { Data=current,Frozen=true };
+            next.picture=update;
             next.storedFiringAt=firing;
             return next;
         }
 
-        internal bool SharesPresentation(Contact other) => ReferenceEquals(body,other.body);
-        public int Id { get => body.Data.Id; set => Write.Id=value; }
-        public int Seat { get => body.Data.Seat; set => Write.Seat=value; }
-        public int X { get => body.Data.X; set => Write.X=value; }
-        public int Y { get => body.Data.Y; set => Write.Y=value; }
-        public int Health { get => body.Data.Health; set => Write.Health=value; }
-        public int Maximum { get => body.Data.Maximum; set => Write.Maximum=value; }
-        public int Heading { get => body.Data.Heading; set => Write.Heading=value; }
-        public int FaceX { get => body.Data.FaceX; set => Write.FaceX=value; }
-        public int FaceY { get => body.Data.FaceY; set => Write.FaceY=value; }
-        public int BuildTicks { get => body.Data.BuildTicks; set => Write.BuildTicks=value; }
-        public int FieldStage { get => body.Data.FieldStage; set => Write.FieldStage=value; }
-        public Hull Kind { get => body.Data.Kind; set => Write.Kind=value; }
-        public bool WorldScale { get => body.Data.WorldScale; set => Write.WorldScale=value; }
+        internal bool SharesPresentation(Contact other) => picture.Shares(other.picture);
+#if CROSSING_CHECKS
+        internal bool SharesBody(Contact other) => picture.Body==other.picture.Body;
+#endif
+        public int Id { get => picture.Body.Data.Id; set => Write.Id=value; }
+        public int Seat { get => picture.Body.Data.Seat; set => Write.Seat=value; }
+        public int X { get => picture.Pose.X; set => Move.X=value; }
+        public int Y { get => picture.Pose.Y; set => Move.Y=value; }
+        public int Health { get => picture.Body.Data.Health; set => Write.Health=value; }
+        public int Maximum { get => picture.Body.Data.Maximum; set => Write.Maximum=value; }
+        public int Heading { get => picture.Body.Data.Heading; set => Write.Heading=value; }
+        public int FaceX { get => picture.Pose.FaceX; set => Move.FaceX=value; }
+        public int FaceY { get => picture.Pose.FaceY; set => Move.FaceY=value; }
+        public int BuildTicks { get => picture.Body.Data.BuildTicks; set => Write.BuildTicks=value; }
+        public int FieldStage { get => picture.Body.Data.FieldStage; set => Write.FieldStage=value; }
+        public Hull Kind { get => picture.Body.Data.Kind; set => Write.Kind=value; }
+        public bool WorldScale { get => picture.Body.Data.WorldScale; set => Write.WorldScale=value; }
         // Derived from the public seat assignment, never a separate wire value.
-        public Side? Faction { get => body.Data.Faction; set => Write.Faction=value; }
+        public Side? Faction { get => picture.Body.Data.Faction; set => Write.Faction=value; }
 
         internal struct Exposure
         {
@@ -403,13 +475,71 @@ namespace Crossing
             }
         }
 
-        private FieldSnapshot? storedDetail;
+        // A pose-only replacement needs none of the per-view sighting,
+        // plan, field or training data copied into its shell. Unmarked rows
+        // use null. A shared annotation never owns a contact or a generation.
+        private sealed class Annotation
+        {
+            internal bool Frozen;
+            internal FieldSnapshot? Detail;
+            internal InspectionRows<Job> Jobs;
+            internal long Sighting;
+            internal int SeenFrom,SeenAfter,PlannedX,PlannedY,PlannedHeading;
+            internal byte Bay,Fabricated;
+
+            internal Annotation Detach()
+            {
+                var result=(Annotation)MemberwiseClone();
+                result.Frozen=false;
+                return result;
+            }
+
+            // Only the previous row of this audience can supply a mark.
+            // Neither identity nor a matching pose authorizes a private job.
+            internal static Annotation? Capture(in Exposure value,Annotation? prior,
+                InspectionRows<Job> jobs=default,long serial=0,int since=0,int after=0)
+            {
+                var detail=FieldSnapshot.Capture(value.Detail,prior?.Detail);
+                if(detail==null && serial==0 && since==0 && after==0 && value.Bay==0 &&
+                    value.Fabricated==0 && value.PlannedX==0 && value.PlannedY==0 &&
+                    value.PlannedHeading==0 && jobs.Length==0) return null;
+                if(prior!=null && prior.Frozen && prior.Detail==detail && prior.Sighting==serial &&
+                    prior.SeenFrom==since && prior.SeenAfter==after && prior.Bay==value.Bay &&
+                    prior.Fabricated==value.Fabricated && prior.PlannedX==value.PlannedX &&
+                    prior.PlannedY==value.PlannedY && prior.PlannedHeading==value.PlannedHeading &&
+                    prior.Jobs.Shares(jobs)) return prior;
+                return new Annotation
+                {
+                    Detail=detail, Jobs=jobs, Sighting=serial, SeenFrom=since, SeenAfter=after,
+                    Bay=value.Bay, Fabricated=value.Fabricated, PlannedX=value.PlannedX,
+                    PlannedY=value.PlannedY, PlannedHeading=value.PlannedHeading
+                };
+            }
+        }
+
+        private Annotation? annotation;
+        private Annotation EditAnnotation()
+        {
+            // Callers check write authority even for an unchanged/default value.
+            if(annotation==null) annotation=new Annotation();
+            else if(annotation.Frozen) annotation=annotation.Detach();
+            return annotation;
+        }
+
+        private FieldSnapshot? storedDetail => annotation?.Detail;
         public FieldDetail Detail
         {
             get => storedDetail==null ? default : storedDetail.Value;
-            set { RequireWriter(); storedDetail=FieldSnapshot.Capture(value,storedDetail); }
+            set
+            {
+                RequireWriter();
+                var captured=FieldSnapshot.Capture(value,storedDetail);
+                if(captured!=storedDetail) EditAnnotation().Detail=captured;
+            }
         }
 #if CROSSING_CHECKS
+        internal bool HasAnnotation => annotation!=null;
+        internal bool SharesAnnotation(Contact other) => ReferenceEquals(annotation,other.annotation);
         internal bool SharesDetail(Contact other) => ReferenceEquals(storedDetail,other.storedDetail);
 #endif
         private int storedTargetX;
@@ -420,12 +550,21 @@ namespace Crossing
         public int FiringAt { get => storedFiringAt; set { RequireWriter(); storedFiringAt=value; } }
         // These identify a continuous observation in one viewing session.
         // Owners and a local all-seats observer keep identity across ticks.
-        private long storedSighting;
-        public long Sighting { get => storedSighting; set { RequireWriter(); storedSighting=value; } }
-        private int storedSeenFrom;
-        public int SeenFrom { get => storedSeenFrom; set { RequireWriter(); storedSeenFrom=value; } }
-        private int storedSeenAfter;
-        public int SeenAfter { get => storedSeenAfter; set { RequireWriter(); storedSeenAfter=value; } }
+        public long Sighting
+        {
+            get => annotation?.Sighting ?? 0;
+            set { RequireWriter(); if(value!=Sighting) EditAnnotation().Sighting=value; }
+        }
+        public int SeenFrom
+        {
+            get => annotation?.SeenFrom ?? 0;
+            set { RequireWriter(); if(value!=SeenFrom) EditAnnotation().SeenFrom=value; }
+        }
+        public int SeenAfter
+        {
+            get => annotation?.SeenAfter ?? 0;
+            set { RequireWriter(); if(value!=SeenAfter) EditAnnotation().SeenAfter=value; }
+        }
         // A combat tick may be followed by a pause, loss and reacquisition
         // before delivery. The viewer's serial distinguishes that earlier hit.
         public bool InSighting(in BattleEvent shot) =>
@@ -434,25 +573,53 @@ namespace Crossing
             Seat == other.Seat && Kind == other.Kind && Sighting == other.Sighting &&
             SeenFrom == other.SeenFrom && SeenAfter == other.SeenAfter;
         // Detached reports retain the immutable dimensions used to create them.
-        private RidgeScaleSnapshot scale;
-        public RidgeScaleSnapshot Scale { get => scale; internal set { RequireWriter(); scale=value; } }
-        public Contact() : this(RidgeScale.Default) { }
-        public Contact(RidgeScaleSnapshot scale) =>
-            this.scale = scale ?? throw new System.ArgumentNullException(nameof(scale));
+        public RidgeScaleSnapshot Scale
+        {
+            get => picture.Body.Scale;
+            internal set
+            {
+                RequireWriter();
+                if(value==Scale) return;
+                picture.Detach();
+                picture.Body.Scale=value;
+            }
+        }
+        public Contact() { }
+        public Contact(RidgeScaleSnapshot scale)
+        {
+            if(scale==null) throw new ArgumentNullException(nameof(scale));
+            if(scale!=Blank.Scale) picture.Body=new Body(scale);
+        }
+        private Contact(in Picture shared) => picture=shared;
         private int storedPad=-1;
         public int Pad { get => storedPad; set { RequireWriter(); storedPad=value; } }
         // A visible assembly has a bay and a coarse construction stage.
         // Plans for an uncommitted foundation are private.
-        private int storedPlannedX;
-        public int PlannedX { get => storedPlannedX; set { RequireWriter(); storedPlannedX=value; } }
-        private int storedPlannedY;
-        public int PlannedY { get => storedPlannedY; set { RequireWriter(); storedPlannedY=value; } }
-        private int storedPlannedHeading;
-        public int PlannedHeading { get => storedPlannedHeading; set { RequireWriter(); storedPlannedHeading=value; } }
-        private byte storedBay;
-        public byte Bay { get => storedBay; set { RequireWriter(); storedBay=value; } }
-        private byte storedFabricated;
-        public byte Fabricated { get => storedFabricated; set { RequireWriter(); storedFabricated=value; } }
+        public int PlannedX
+        {
+            get => annotation?.PlannedX ?? 0;
+            set { RequireWriter(); if(value!=PlannedX) EditAnnotation().PlannedX=value; }
+        }
+        public int PlannedY
+        {
+            get => annotation?.PlannedY ?? 0;
+            set { RequireWriter(); if(value!=PlannedY) EditAnnotation().PlannedY=value; }
+        }
+        public int PlannedHeading
+        {
+            get => annotation?.PlannedHeading ?? 0;
+            set { RequireWriter(); if(value!=PlannedHeading) EditAnnotation().PlannedHeading=value; }
+        }
+        public byte Bay
+        {
+            get => annotation?.Bay ?? 0;
+            set { RequireWriter(); if(value!=Bay) EditAnnotation().Bay=value; }
+        }
+        public byte Fabricated
+        {
+            get => annotation?.Fabricated ?? 0;
+            set { RequireWriter(); if(value!=Fabricated) EditAnnotation().Fabricated=value; }
+        }
         // Each inspection pins immutable input. A single row fits by value.
         // Longer orders can share a bounded suffix after the actor consumes
         // a leg. No pin retains the Unit, queue, ticket or previous contact.
@@ -589,13 +756,18 @@ namespace Crossing
 #endif
         }
 
-        private InspectionRows<Job> storedJobs;
+        private InspectionRows<Job> storedJobs => annotation?.Jobs ?? default;
         internal InspectionRows<Job> JobInputs => storedJobs;
         internal InspectionRows<Directive> OrderInputs => facts?.Orders ?? default;
         public ReportRows<Job> Jobs
         {
-            get => storedJobs.Read();
-            set { RequireWriter(); storedJobs=new InspectionRows<Job>(value); }
+            get => annotation==null ? (ReportRows<Job>)Array.Empty<Job>() : annotation.Jobs.Read();
+            set
+            {
+                RequireWriter();
+                if(annotation!=null || value!=(ReportRows<Job>)Array.Empty<Job>())
+                    EditAnnotation().Jobs=new InspectionRows<Job>(value);
+            }
         }
 
         // Enemy and allied sight never carry the private payload. Only the
@@ -679,7 +851,8 @@ namespace Crossing
         internal bool UsesInitialCrew => facts?.Values.InitialCrew==true;
         internal Contact Fork()
         {
-            if(!body.Frozen) body.Frozen=true;
+            if(!picture.Body.Frozen) picture.Body.Frozen=true;
+            if(annotation!=null && !annotation.Frozen) annotation.Frozen=true;
             var copy=(Contact)MemberwiseClone();
             copy.published=false;
             copy.facts=facts?.Fork();
@@ -738,37 +911,37 @@ namespace Crossing
             FiringAt==other.FiringAt;
 
         private bool projected;
-        private Contact Expose(in Exposure value,Contact? prior=null,bool transfer=false)
+        private Contact Expose(in Exposure value,Contact? prior=null,bool transfer=false,
+            InspectionRows<Job> jobs=default,long serial=0,int since=0,int after=0)
         {
             // Only a newly observed template, still owned exclusively by
             // this writer, can be completed in place. Never modify a prior
             // owner's sealed row or transfer its facts to another viewer.
             var row=transfer && projected && !published && facts==null ? this :
-                new Contact(Scale) { projected=true, body=this.body, FiringAt=this.FiringAt };
-            row.storedDetail=FieldSnapshot.Capture(value.Detail,prior?.storedDetail);
+                new Contact(picture) { projected=true, FiringAt=this.FiringAt };
+            row.annotation=Annotation.Capture(value,prior?.annotation,jobs,serial,since,after);
             row.Pad=value.Pad;
             row.TargetX=value.TargetX; row.TargetY=value.TargetY;
-            row.Bay=value.Bay; row.Fabricated=value.Fabricated;
-            row.PlannedX=value.PlannedX; row.PlannedY=value.PlannedY; row.PlannedHeading=value.PlannedHeading;
             return row;
         }
 
         // The template is writer-private. A target must still pass the
         // receiving selection's membership test before this row can escape.
         internal static Contact Observe(RidgeScaleSnapshot scale,in Presentation common,
-            int pad,int firing,in FieldDetail posture,Contact? prior,bool owner)
+            int pad,int firing,in FieldDetail posture,Contact? prior,bool owner,PoseVersion? cut)
         {
-            bool reuse=prior!=null && prior.Scale==scale && prior.body.Data.Same(common);
+            var update=new Picture(scale,common,prior,cut);
+            bool reuse=prior!=null && update.Shares(prior.picture);
             if(reuse && prior!.FiringAt==firing && prior.HasOwnerFacts==owner &&
                 (owner || prior.Pad==pad && SameDetail(prior.Detail,posture)))
                 return prior;
-            return new Contact(scale)
+            return new Contact(update)
             {
-                projected=true, body=reuse ? prior!.body : new Body { Data=common,Frozen=true },
-                FiringAt=firing,Pad=pad,TargetX=common.X,TargetY=common.Y,
+                projected=true,FiringAt=firing,Pad=pad,TargetX=common.Pose.X,TargetY=common.Pose.Y,
                 // ForOwner installs the exact private value. A public row
                 // may reuse only a previously observed posture.
-                storedDetail=owner ? null : FieldSnapshot.Capture(posture,prior?.facts==null ? prior?.storedDetail : null)
+                annotation=owner ? null : Annotation.Capture(new Exposure { Detail=posture },
+                    prior?.facts==null ? prior?.annotation : null)
             };
         }
 
@@ -788,18 +961,15 @@ namespace Crossing
         }
         internal Contact Assembly(in Exposure value) => !HasOwnerFacts && Matches(value) ? this : Expose(value);
 
-        // The only source shared across audiences is the public body.
+        // The only source shared across audiences is the public picture.
         // Never put an owner's contact or a fork of it in a foreign slot.
         internal Contact Foreign(in Exposure value,Contact? prior,long serial,int since,int after)
         {
             if(prior!=null && !prior.HasOwnerFacts && prior.Sighting==serial &&
                 prior.SeenFrom==since && prior.SeenAfter==after && SharesPresentation(prior) &&
                 prior.FiringAt==FiringAt && prior.Matches(value)) return prior;
-            var row=Expose(value,prior?.HasOwnerFacts==false ? prior : null);
-            row.Sighting=serial;
-            row.SeenFrom=since;
-            row.SeenAfter=after;
-            return row;
+            return Expose(value,prior?.HasOwnerFacts==false ? prior : null,
+                serial:serial,since:since,after:after);
         }
         internal bool SharesPrivate(Contact other) => ReferenceEquals(facts,other.facts);
         internal Contact ForOwner(in Exposure value,in OwnerValues input,RidgeConfig? stats,
@@ -809,7 +979,7 @@ namespace Crossing
             bool same=previous!=null && previous.Same(input,stats,orders);
             if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
                 prior.Matches(value) && Equal(jobs,prior.storedJobs)) return prior;
-            var row=Expose(value,prior,transfer:true);
+            var row=Expose(value,prior,transfer:true,jobs:jobs);
             // A template can supply only identical sealed private values.
             // A new attachment always owns its own body, exposure and row.
             var shared=same ? previous : null;
@@ -817,7 +987,6 @@ namespace Crossing
                 template.Seat==Seat && template.Kind==Kind && template.facts?.Same(input,stats,orders)==true)
                 shared=template.facts;
             row.facts=shared ?? new OwnerFacts { Values=input, ActorStats=stats, Orders=orders };
-            row.storedJobs=jobs;
             return row;
         }
 
@@ -828,7 +997,7 @@ namespace Crossing
             if(ReferenceEquals(this,previous)) return this;
             bool same=previous!=null && (facts==null ? previous.facts==null :
                 previous.facts!=null && previous.facts.Same(facts.Values,facts.ActorStats,facts.Orders));
-            if(same && Scale==previous!.Scale && (SharesPresentation(previous) || body.Data.Same(previous.body.Data)) &&
+            if(same && Scale==previous!.Scale && picture.Same(previous.picture) &&
                 SameExposure(previous) && Sighting==previous.Sighting && SeenFrom==previous.SeenFrom &&
                 SeenAfter==previous.SeenAfter && Equal(storedJobs,previous.storedJobs)) return previous;
             if(projected) return this;

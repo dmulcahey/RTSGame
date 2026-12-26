@@ -120,9 +120,11 @@ namespace Crossing
 
         // Restoring the survey validates its recorded starts. A generic
         // fixture edit can still move the actual actors away from them.
-        // Check the authoritative bodies before advancing a single AI tick.
-        internal void CheckWatchOpening(int active)
+        // Check the authoritative bodies before advancing the first workload tick.
+        internal void CheckWatchOpening(int active,RidgeController controller=RidgeController.Computer)
         {
+            Check(controller is RidgeController.Human or RidgeController.Computer,
+                "Unknown staged workload controller.");
             var deployment=Deployment ?? throw new InvalidDataException("Expected a roster deployment.");
             var counts=new int[SeatCount];
             for(int seat=0;seat<SeatCount;seat++)
@@ -150,9 +152,61 @@ namespace Crossing
                 counts[u.Seat]++;
             }
             for(int seat=0;seat<SeatCount;seat++)
-                Check(InPlay(seat) && Participants[seat].Controller==RidgeController.Computer &&
+                Check(InPlay(seat) && Participants[seat].Controller==controller &&
                     counts[seat]==RidgeWatchWorkload.MobileAt(active,SeatCount,seat),
                     $"Invalid controller or opening population for seat {seat}.");
+        }
+
+        // Admission runs once, off the timed path. A directed order can count
+        // toward participation even when its recipient never leaves the origin.
+        // Independently verify each physical stride before accepting that history.
+        internal void CheckMovementRows(RecordedMatch source,int active,int stride,int elapsed)
+        {
+            const int leg=RidgeWatchWorkload.MovementLegTicks;
+            int phase=elapsed%(2*leg);
+            int row=0;
+            foreach(var u in units)
+            {
+                if(!RidgeStats.Mobile(u.Kind)) continue;
+                Check(row<active && u.Kind==Hull.Worker && u.Health==u.Maximum && u.Stalled==0 &&
+                    u.Speed==stride*Rate,"Invalid formation worker.");
+                int dx=BankOf(u.Seat)==0 ? -stride : stride;
+                var home=source.Input(active+row).Order;
+                if(elapsed==0)
+                {
+                    Check(u.State==Work.Idle && !(u.Orders?.Count>0) && u.X==home.X && u.Y==home.Y,
+                        "Movement origin differs from the worker's return point.");
+                    int turn=checked(home.X+dx*leg);
+                    var hq=Deployment!.Home(u.Seat).Site;
+                    Check(RidgeConvoy.Fits(CurrentPassages,u.Kind,turn,home.Y) &&
+                        !(layout.Coast is { } sea && (sea.Island(home.X,home.Y) || sea.Island(turn,home.Y) ||
+                            sea.Disconnected(home.X,home.Y,hq.X,hq.Y))) &&
+                        ClearWatchLane(u.Seat,u.Kind,home.X,home.Y,turn,home.Y) &&
+                        ClearWatchLane(u.Seat,u.Kind,turn,home.Y,home.X,home.Y),
+                        "Blocked movement lane.");
+                    for(int cut=0;cut<RidgeWatchWorkload.MovementLegs;cut++)
+                    {
+                        bool back=(cut&1)!=0;
+                        var flags=back ? OrderFlags.Direct|OrderFlags.Append : OrderFlags.Direct;
+                        int due=Tick+(cut/2)*(2*leg)+(back ? leg/2 : 0);
+                        var order=new Directive(Maneuver.March,u.Id,back ? home.X : turn,home.Y,flags:flags);
+                        var input=source.Input(cut*active+row);
+                        Check(input.Origin==InputOrigin.Player && input.Tick==due && input.Seat==u.Seat &&
+                            input.Accepted && input.Data==null && input.Order.Same(order),
+                            "Wrong player, order, timing or admission in the movement formation.");
+                    }
+                }
+                else
+                {
+                    int steps=Math.Min(phase,2*leg-phase);
+                    Check(home.Unit==u.Id && u.X==home.X+steps*dx && u.Y==home.Y &&
+                        u.State==(phase==0 ? Work.Idle : Work.Move) &&
+                        (u.Orders?.Count??0)==(phase>leg/2 && phase<leg ? 1 : 0),
+                        "Movement formation stalled, changed order or failed to renew.");
+                }
+                row++;
+            }
+            Check(row==active,"Incomplete movement formation.");
         }
 
         internal bool ClearWatchLane(int seat,Hull kind,int x,int y,int targetX,int targetY) =>
@@ -162,6 +216,23 @@ namespace Crossing
 
     public sealed partial class RidgeWatch
     {
+        // This immutable command source stays on the sole live writer. A reader
+        // receives only the journal prefix published by the normal Watch batch.
+        private MatchTimeline? movementOrders;
+        internal static RidgeWatch MovementControl(Duel game,MatchTimeline commands) =>
+            new RidgeWatch(game) { movementOrders=commands };
+
+        private void DispatchPlayerOrders()
+        {
+            var source=movementOrders!;
+            var journal=game.Recording ?? throw new InvalidDataException("Missing movement journal.");
+            int next=journal.InputCount;
+            Check(next==source.Position(game.Tick,true),"Movement cursor slipped.");
+            int through=source.Position(game.Tick);
+            while(next<through) source.Dispatch(game,ref next,through,default);
+            Check(journal.InputCount==through,"Incomplete movement command cut.");
+        }
+
         public long WorkloadDamage => !Playback && advancing==null ? game.WatchDamage :
             throw new InvalidOperationException("Wait for the final live Watch publication.");
         public RidgeWatchActivity WorkloadActivity => !Playback && advancing==null ? game.WatchActivity :
@@ -241,7 +312,22 @@ namespace Crossing
         public long Damage { get; }
         public RidgeWatchActivity Activity { get; }
         public int Decisions { get; }
-        public int Controllers => InputCount-Decisions;
+        public int Controllers => InputCount-Decisions-Players;
+        public int Players { get; }
+        // The fixed diagnostic covers two complete outbound/return journeys.
+        // Each return is queued halfway through the preceding outbound leg.
+        public const int MovementLegTicks=2*Duel.Rate/3;
+        public const int MovementLegs=4;
+        public string? MovementProof { get; }
+        internal static int MovementStrideMm(Duel game)
+        {
+            int speed=game.Config.Speed(Hull.Worker,game.Participants[0].Faction);
+            Check(speed>0 && speed%Duel.Rate==0,"Movement needs an integral worker stride.");
+            for(int seat=1;seat<game.SeatCount;seat++)
+                Check(speed==game.Config.Speed(Hull.Worker,game.Participants[seat].Faction),
+                    "Movement needs equal worker speeds.");
+            return speed/Duel.Rate;
+        }
         public int Seed { get; }
         public int Survey { get; }
         public int Winner { get; }
@@ -255,21 +341,32 @@ namespace Crossing
         public string OpeningFingerprint => RecordedMatch.Hex(source.Marks[0].Hash);
         public string FinalFingerprint => source.FinalFingerprint;
 
-        public static RidgeWatchWorkload Read(string path,int active,int participants,int ticks)
+        public static RidgeWatchWorkload Read(string path,int active,int participants,int ticks,bool movement=false)
+        {
+            var bytes=ReadBytes(path);
+            return movement ? Movement(bytes,active,participants,ticks,out _) : Read(bytes,active,participants,ticks);
+        }
+
+        private static byte[] ReadBytes(string path)
         {
             using var reader=new BinaryReader(File.OpenRead(path));
             long size=reader.BaseStream.Length;
             Check(size>0 && size<=RecordedMatch.FileLimit,"Invalid workload file length.");
             var bytes=reader.ReadBytes((int)size);
             Check(bytes.Length==size && reader.BaseStream.ReadByte()==-1,"Workload length changed while reading.");
-            return Read(bytes,active,participants,ticks);
+            return bytes;
         }
 
         public static RidgeWatchWorkload Read(byte[] source,int active,int participants,int ticks) =>
             new RidgeWatchWorkload(source,active,participants,ticks,out _);
 
+        internal static RidgeWatchWorkload Movement(byte[] bytes,int active,int participants,int ticks,
+            out Duel end,Action<Duel,int>? observe=null) =>
+            new RidgeWatchWorkload(bytes,active,participants,ticks,out end,true,observe);
+
         // The reference writer can consume the fully verified cursor directly.
-        internal RidgeWatchWorkload(byte[] bytes,int active,int participants,int ticks,out Duel end)
+        internal RidgeWatchWorkload(byte[] bytes,int active,int participants,int ticks,out Duel end,
+            bool movement=false,Action<Duel,int>? observe=null)
         {
             Check(active>0 && (participants==RidgeCapacity.PairedSeats || participants==RidgeCapacity.Participants)
                 && ticks>0,"Missing or invalid workload counts.");
@@ -278,7 +375,7 @@ namespace Crossing
                 EndTick-StartTick==ticks,"Expected a complete staged Watch cut from tick one.");
             Seed=source.Seed ?? throw new InvalidDataException("Missing workload seed.");
             // The default fork already includes that tick's orders. Verification
-            // and live execution both start before the very first AI decision.
+            // and live execution both start before the first order or decision.
             var cursor=source.Open(StartTick,0);
             var game=cursor.Game;
             SeatCount=game.SeatCount;
@@ -287,7 +384,7 @@ namespace Crossing
                 game.Map==Arena.Ridge && !game.Solo && game.Winner==RidgeOutcome.Playing &&
                 game.Config.Capacity==MobileAt(active,participants,0),
                 "Wrong deployment, capacity or Watch audience.");
-            game.CheckWatchOpening(active);
+            game.CheckWatchOpening(active,movement ? RidgeController.Human : RidgeController.Computer);
             Board=game.BoardCode;
             Rules=game.Config.Digest;
             Controller=game.Participants[0].Controller.ToString();
@@ -301,30 +398,62 @@ namespace Crossing
                     "Invalid mobile in workload opening.");
             }
             Check(opening.Count==active,"Incomplete Full opening roster.");
-            var decided=new bool[SeatCount];
-            foreach(var input in source.Inputs)
+            if(movement)
             {
-                Check((uint)input.Seat<SeatCount && input.Tick<EndTick &&
-                    (input.Origin is InputOrigin.Decision or InputOrigin.Controller),
-                    "Expected only AI inputs before the final tick.");
-                if(input.Origin!=InputOrigin.Decision) continue;
-                Decisions++;
-                if(input.Tick==StartTick) decided[input.Seat]=true;
+                Check(active>=SeatCount && ticks==MovementLegs*MovementLegTicks &&
+                    InputCount==(long)active*MovementLegs && source.SnapshotEvery==2*MovementLegTicks &&
+                    source.FingerprintEvery==MovementLegTicks,"Incomplete movement workload.");
+                int stride=MovementStrideMm(game);
+                Players=InputCount;
+                for(int seat=0;seat<SeatCount;seat++)
+                {
+                    var p=game.Participants[seat];
+                    Check(p.Team==p.Bank && p.Control==0 && p.Sight==0 && p.Neutral==0,
+                        "Movement requires bank teams without grants.");
+                }
+                game.StartWatchActivity();
+                for(int elapsed=0;elapsed<=ticks;elapsed++)
+                {
+                    int at=StartTick+elapsed;
+                    if(elapsed!=0) cursor.Advance(at,source.Position(at,beforeOrders:true));
+                    game.CheckMovementRows(source,active,stride,elapsed);
+                    observe?.Invoke(game,elapsed);
+                }
+                long distance=checked((long)active*ticks*stride);
+                MovementProof=FormattableString.Invariant($"{Players},{MovementLegTicks},{stride},{Players},{Players},{distance}");
             }
-            for(int seat=0;seat<SeatCount;seat++)
-                Check(decided[seat],$"Missing opening AI decision for seat {seat}.");
-
-            // As in RecordedMatch.Verify, traverse every input and checkpoint.
-            game.StartWatchActivity();
-            cursor.Advance(EndTick,InputCount);
+            else
+            {
+                var decided=new bool[SeatCount];
+                foreach(var input in source.Inputs)
+                {
+                    Check((uint)input.Seat<SeatCount && input.Tick<EndTick &&
+                        (input.Origin is InputOrigin.Decision or InputOrigin.Controller),
+                        "Expected only AI inputs before the final tick.");
+                    if(input.Origin!=InputOrigin.Decision) continue;
+                    Decisions++;
+                    if(input.Tick==StartTick) decided[input.Seat]=true;
+                }
+                for(int seat=0;seat<SeatCount;seat++)
+                    Check(decided[seat],$"Missing opening AI decision for seat {seat}.");
+                game.StartWatchActivity();
+                cursor.Advance(EndTick,InputCount);
+            }
             end=cursor.Game;
             Activity=end.WatchActivity;
             Check(Activity.Steps==ticks,"Incomplete staged activity interval.");
             Winner=end.Winner;
             var last=end.WatchReport(RidgeWatch.All);
             Damage=end.WatchDamage;
-            Check(Moved(last)>0 && EventDelta(last)>0 && Damage>0,
-                "The workload must include movement and positive combat damage.");
+            if(movement)
+                Check(Winner==RidgeOutcome.Playing && Moved(last)==0 && EventDelta(last)==0 && Damage==0 &&
+                    Activity.Movement==active && Activity.Directed==active && Activity.Sensing==active &&
+                    Activity.Minimum==active && Activity.Maximum==active && Activity.Actors==active &&
+                    Activity.ActorTicks==(long)active*ticks && Activity.Combat==0 && Activity.Economy==0,
+                    "Movement requires every worker on every step without combat or economic actions.");
+            else
+                Check(Moved(last)>0 && EventDelta(last)>0 && Damage>0,
+                    "The workload must include movement and positive combat damage.");
             SourceSha256=RecordedMatch.Hex(MatchRecording.Fingerprint(bytes)).ToLowerInvariant();
             CanonicalHash=source.WorkloadHash();
         }
@@ -333,10 +462,8 @@ namespace Crossing
         {
             var game=source.Fork(StartTick,0);
             game.StartWatchActivity();
-            var watch=new RidgeWatch(game);
-#if CROSSING_DIAGNOSTICS
+            var watch=Players>0 ? RidgeWatch.MovementControl(game,source.Timeline) : new RidgeWatch(game);
             watch.LiveStop=EndTick;
-#endif
             journal=game.Record(source.SnapshotEvery,source.FingerprintEvery,watch:true);
             return watch;
         }
@@ -350,8 +477,26 @@ namespace Crossing
             Check(Activity.Same(activity),"Live actor activity differs from the reference.");
             Check(live.WorkloadDamage==Damage,"Live combat damage differs from the reference.");
             Check(result.FinalFingerprint==FinalFingerprint && result.WorkloadHash()==CanonicalHash,
-                "Live AI inputs or checkpoints differ from the reference.");
+                "Live workload inputs or checkpoints differ from the reference.");
             return result;
+        }
+
+        // Replay the reference once at admission. A completed file must decode
+        // to that same canonical body, including every order and checkpoint.
+        // Read from disk before issuing its receipt, outside the live clock.
+        public byte[] ReadCompletedCycle(string path)
+        {
+            var bytes=ReadBytes(path);
+            CheckSaved(bytes,CanonicalHash);
+            return bytes;
+        }
+
+        private static RecordedMatch CheckSaved(byte[] data,string expected)
+        {
+            var saved=RecordedMatch.Read(data);
+            Check(saved.StagedAtStart && expected==saved.WorkloadHash(),
+                "Saved workload differs from the captured staged journal.");
+            return saved;
         }
 
         // A failed worker may recover only its opening checkpoint or an
@@ -359,11 +504,8 @@ namespace Crossing
         // playable archive or treating a prefix as a completed workload.
         public static void VerifySaved(RecordedMatch expected,byte[] data)
         {
-            var saved=RecordedMatch.Read(data);
-            Check(expected.StagedAtStart && saved.StagedAtStart &&
-                expected.WorkloadHash()==saved.WorkloadHash(),
-                "Saved workload differs from the captured staged journal.");
-            saved.Verify();
+            Check(expected.StagedAtStart,"Expected a staged workload.");
+            CheckSaved(data,expected.WorkloadHash()).Verify();
         }
 
         private void RequireFull(DuelView full)

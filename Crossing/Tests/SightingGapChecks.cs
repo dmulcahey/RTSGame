@@ -9,6 +9,51 @@ namespace Crossing
     {
         private sealed partial class CandidateGrid
         {
+            // Compare both copies of the dirty input against the live
+            // actor. An unchanged report can hide a stale observer range.
+            internal bool CurrentEye(Duel game,int i,in EyeState row)
+            {
+                var actor=game.units[i];
+                int key=ObserverEligible(actor) && game.InPlay(actor.Seat) ? game.FieldSensor(actor).Key : -1;
+                return row.X==actor.MapX && row.Y==actor.MapY && row.SensorKey==key &&
+                    row.Life==actor.Generation && MatchesOrigin(actor,i) &&
+                    sensorX[i]==row.X && sensorY[i]==row.Y && sensorKeys[i]==key;
+            }
+
+            // Recompute the required headers from every selected payload,
+            // including the seats the writer skipped. Count a whole block
+            // for a seat if any word in that block has a transition.
+            private bool PointHeaders(int seats,out long bytes)
+            {
+                bytes=0;
+                foreach(var block in points!.Batches.Rows)
+                for(int seat=0;seat<seats;seat++)
+                {
+                    var rows=PointRows(seat);
+                    bool any=false;
+                    int count=0;
+                    uint mask=block.Words;
+                    while(mask!=0)
+                    {
+                        int i=(block.Start>>5)+RidgeBits.TakeBit(ref mask);
+                        int page=i>>5;
+                        bool used=rows[summary+i]!=0;
+                        if(used!=((rows[roots+page]&(1u<<(i&31)))!=0) ||
+                            used && roots!=0 && (rows[page>>5]&(1u<<(page&31)))==0) return false;
+                        any|=used;
+                        count++;
+                    }
+                    if(any) bytes+=(long)count*sizeof(uint);
+                }
+                return true;
+            }
+
+            internal void CheckPointHeaders(int seats,long before)
+            {
+                if(!PointHeaders(seats,out long expected) || PointVisitBytes-before!=expected)
+                    throw new InvalidOperationException("Missing point header or redundant seat scan.");
+            }
+
             // The previous mask drives revocation, even when the current
             // ray fails. Check it independently before any seat commits.
             internal bool VerifyPrior;
@@ -82,6 +127,7 @@ namespace Crossing
             {
                 BuildKnowledge(game);
                 CheckFootprintCorner(game);
+                CheckMovingFootprints(game);
                 var pass=points=new PointWorkspace();
                 int count=Words-summary;
                 if(count<=WindowGroup.WordCount) throw new Exception("Missing second point window");
@@ -115,14 +161,77 @@ namespace Crossing
                             if(rows[summary+k]!=(dense || k==0 || k==count-1 ? 0u : uint.MaxValue))
                                 throw new Exception("Lost a stale control or left a selected word dirty");
                     }
+                    // The first payload is selected even on the sparse cut.
+                    // Stage an omitted seat after the reset, then discard it.
+                    var missing=PointRows(0);
+                    missing[summary]=1;
+                    if(PointHeaders(game.SeatCount,out _))
+                        throw new InvalidOperationException("Accepted an unindexed point transition.");
+                    Console.WriteLine($"PASS omitted point header rejected dense={dense}");
                     DiscardPoints();
-                    if(pass.Valid.Span.IndexOf(uint.MaxValue)>=0 ||
+                    if(!PointHeaders(game.SeatCount,out _) || pass.Valid.Span.IndexOf(uint.MaxValue)>=0 ||
                         PointClearBytes-before!=2*expected+count*sizeof(uint))
                         throw new Exception("Failed point workers retained a witness");
                 }
                 if(PointDenseClears==0 || PointSparseClears==0 || PointClearBytes>=PointFullClearBytes)
                     throw new Exception("Point clearing did not exercise both paths");
                 Console.WriteLine($"PASS point resets cleared={PointClearBytes} prior={PointFullClearBytes}");
+            }
+
+            // Stage centres on the real grid. Compare all visited cells,
+            // including empty ones, with two independent endpoint squares.
+            // Merely checking disclosure would miss filling a gap.
+            private void CheckMovingFootprints(Duel game)
+            {
+                var pair=game.units.Where(u=>u.Seat==0 && u.Kind==Hull.Patrol && ObserverEligible(u)).Take(2).ToArray();
+                var actor=pair[0];
+                int rank=game.EyeRank(actor.Id);
+                var sensor=game.FieldSensor(actor);
+                int reach=sensor.Range.Limit;
+                int x=left+width/2*Pitch,y=top+height/2*Pitch;
+                EyeState Eye(int dx,int dy) => new EyeState(actor,x+dx,y+dy,sensor.Key);
+                var home=Eye(0,0);
+                var far=Eye(2*(reach+Pitch),0);
+                bool Has(EyeState row,int c,int r) => row.Life!=0 && row.SensorKey>=0 &&
+                    Column(row.X-reach)<=c && c<=Column(row.X+reach) && Row(row.Y-reach)<=r && r<=Row(row.Y+reach);
+                bool Same(EyeState a,EyeState b,bool grant)
+                {
+                    var cells=knowledgeCells.Span;
+                    for(int r=0;r<height;r++)
+                    for(int c=0;c<width;c++)
+                        if((cells[r*width+c].Visit==knowledgeVisit)!=(grant && (Has(a,c,r) || Has(b,c,r))))
+                            return false;
+                    return true;
+                }
+                void Check(EyeState a,EyeState b,bool merged,int viewer=0)
+                {
+                    long before=JoinedFootprints;
+                    var edit=new SightChange(b.Life==0 ? -1 : rank,a,b);
+                    KnowledgeRows(game,viewer,new[]{edit},0);
+                    if(!Same(a,b,game.CanSeeThrough(viewer,actor.Seat)) || JoinedFootprints-before!=(merged ? 1 : 0))
+                        throw new InvalidOperationException($"Wrong sight footprint ({a.X},{a.Y}) to ({b.X},{b.Y}) seat {viewer}.");
+                }
+                Check(home,Eye(2*reach,0),true);
+                Check(Eye(0,reach),home,true);
+                Check(home,Eye(Pitch,Pitch),false);
+                Check(home,far,false);
+                Check(home,default,false,1);
+                Check(default,home,false,2);
+                // Identical coordinates and profiles cannot suppress a new life.
+                var next=new EyeState(pair[1],x,y,sensor.Key);
+                Check(home,next,true);
+
+                // Deliberately drop the old centre, then bridge both squares.
+                var missing=new[]{new SightChange(rank,default,far)};
+                var rows=KnowledgeRows(game,0,missing,0);
+                if(Same(home,far,true)) throw new InvalidOperationException("Accepted missing departure.");
+                Affected(rows,knowledgeCells.Span,x-reach,y-reach,far.X+reach,y+reach);
+                if(Same(home,far,true)) throw new InvalidOperationException("Accepted a bridged gap.");
+                Check(home,far,false);
+                int bytes=System.Runtime.InteropServices.MemoryMarshal.AsBytes(missing.AsSpan()).Length;
+                int single=System.Runtime.InteropServices.MemoryMarshal.AsBytes(new[]{home}.AsSpan()).Length;
+                if(bytes>=single) throw new InvalidOperationException("Journal retained a whole eye.");
+                Console.WriteLine($"PASS exact sight union, rejected missing departure and bridged gap, journal={bytes} eye={single}");
             }
 
             // A horizontal and a vertical span have the same top left
@@ -405,6 +514,25 @@ namespace Crossing
             if(other.OriginRows==first)
                 throw new InvalidOperationException("A private reader reused another seat's origins.");
             CheckKnowledgeRows();
+
+            // Stage two dirty writes on the same life and tick. Preserve
+            // the old input as a negative control for each comparison.
+            var index=dependencies.Knowledge!;
+            var previous=index.Origins[slot];
+            long kept=index.KeptProfiles,retained=index.Grid.KeptOrigins;
+            eye.X++;
+            PrepareKnowledge();
+            if(index.Grid.CurrentEye(this,slot,previous) || !index.Grid.CurrentEye(this,slot,index.Origins[slot]) ||
+                index.KeptProfiles!=kept+1 || index.Grid.KeptOrigins!=retained+1)
+                throw new InvalidOperationException("Dirty move did not keep only the unchanged observer profile.");
+            previous=index.Origins[slot];
+            eye.FieldDeployed=!eye.FieldDeployed;
+            PrepareKnowledge();
+            if(index.Grid.CurrentEye(this,slot,previous) || !index.Grid.CurrentEye(this,slot,index.Origins[slot]) ||
+                index.KeptProfiles!=kept+1 || index.Grid.KeptOrigins!=retained+1)
+                throw new InvalidOperationException("An unchanged centre hid a changed deployment.");
+            Console.WriteLine("PASS dirty sensor retained a moving profile and rejected both stale centres and stale deployment.");
+            CheckKnowledgeRows();
         }
 
         internal void NudgeEye(int rank)
@@ -480,7 +608,9 @@ namespace Crossing
             var before=KnowledgeWork;
             var start=KnowledgeRegions;
             long area=index.Grid.FootprintArea,probes=index.Grid.FootprintProbes,contained=index.Grid.Contained;
-            long deferred=index.Grid.DeferredEyes;
+            long deferred=index.Grid.DeferredEyes,joined=index.Grid.JoinedFootprints;
+            long profiles=index.KeptProfiles,retained=index.Grid.KeptOrigins;
+            long read=index.Grid.PointVisitBytes,selected=index.Grid.PointSelectedBytes;
             long prior=index.Grid.PriorPoints,donors=index.Grid.PriorOwners,omitted=index.Grid.TileOmitted;
             index.Grid.VerifyPrior=true;
             var initial=index.Publication.Totals;
@@ -492,6 +622,16 @@ namespace Crossing
             var after=KnowledgeWork;
             var end=KnowledgeRegions;
             index.Grid.VerifyPrior=false;
+            index.Grid.CheckPointHeaders(SeatCount,read);
+            long opened=index.Grid.PointVisitBytes-read,available=index.Grid.PointSelectedBytes-selected;
+            Console.WriteLine($"Survey work {label} warm={warm} profiles={index.KeptProfiles-profiles} origins={index.Grid.KeptOrigins-retained} headerBytes={opened}/{available}");
+            if(index.Grid.JoinedFootprints-joined!=active)
+                throw new InvalidOperationException($"Repeated aligned observer footprints {label}.");
+            if(index.KeptProfiles-profiles!=active || index.Grid.KeptOrigins-retained!=active)
+                throw new InvalidOperationException($"Stable observer inputs were resolved again {label}.");
+            for(int i=0;i<units.Count;i++)
+                if(!index.Grid.CurrentEye(this,i,index.Origins[i]))
+                    throw new InvalidOperationException($"Dirty input disagrees for actor {units[i].Id} {label}.");
             if(warm && (index.Grid.PriorPoints==prior || index.Grid.PriorOwners==donors))
                 throw new InvalidOperationException($"Unexercised prior point membership {label}.");
             // With every seat observing a dense lane there need not be
@@ -546,6 +686,7 @@ namespace Crossing
             var path=Detection;
             var before=KnowledgeWork;
             var initial=index.Publication.Totals;
+            long read=index.Grid.PointVisitBytes;
             var counters=candidates??=new CandidateGrid();
             using var edit=new Scenario.Edit(this);
             foreach(var actor in units)
@@ -567,7 +708,9 @@ namespace Crossing
                 throw new InvalidOperationException("Unattributed private or shared visibility work");
             if(index.SharedPoints==independent || after.Full!=before.Full || after.Local-before.Local!=SeatCount)
                 throw new InvalidOperationException("Dense movement did not exercise the selected local path.");
-            if(!independent && (index.Grid.PointVisitBytes==0 ||
+            if(!independent) index.Grid.CheckPointHeaders(SeatCount,read);
+            if(!independent && (index.Grid.PointSelectedBytes==0 ||
+                index.Grid.PointVisitBytes>index.Grid.PointSelectedBytes ||
                 index.Grid.PointClearBytes>index.Grid.PointFullClearBytes))
                 throw new InvalidOperationException("Shared point traffic exceeded full resets.");
             CheckKnowledgeRows();

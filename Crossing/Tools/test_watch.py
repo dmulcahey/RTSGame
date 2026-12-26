@@ -906,6 +906,17 @@ class WorkloadTests(unittest.TestCase):
                         seatsHash=[f"{i:064X}" for i in range(seats)])
         self.manifest.write_text(json.dumps(self.ref))
 
+    def movement_reference(self, seats):
+        # A separate v1 fixture for the four worker legs. Leave actual speed
+        # and per-step motion verification to the game's real archive checks.
+        self.reference(seats, ticks=80)
+        self.ref.update(version=1, kind="movement", controller="Human", applied=400, players=400, decisions=0,
+                        controllers=0, moved=0, events=0, damage=0, mobile=100, legTicks=20, strideMm=50,
+                        arrivals=400, departures=400, distanceMm=400000,
+                        activity=dict(movement=100, combat=0, economy=0, directed=100, sensing=100, actors=100,
+                                      minimum=100, maximum=100, steps=80, actorTicks=8000))
+        self.manifest.write_text(json.dumps(self.ref))
+
     def reject(self, *extra):
         with redirect_stderr(io.StringIO()) as message, self.assertRaises(SystemExit):
             watch.parse_case([*self.command, *extra])
@@ -1048,6 +1059,69 @@ class WorkloadTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(self.ref))
         self.assertIn("schema", self.reject())
 
+    def test_movement_requires_all_commands_legs_and_actor_steps(self):
+        for count in (self.paired, self.maximum):
+            self.movement_reference(count)
+            args = watch.parse_case([*self.command, "--view", str(count-1)])
+            self.assertEqual((args.ticks, args.warmup_ticks, args.speed, args.seats, watch.resource_for(args)),
+                             (80, 80, 10, count, "measure"))
+        for flags in (["--no-record"], ["--view", "west"], ["--ticks", "79"], ["--warmup-ticks", "81"]):
+            self.reject(*flags)
+        for key, value in (("version", 3), ("version", True), ("kind", "active-roster"), ("controller", "Computer"),
+                           ("staged", False), ("paired", True), ("firstApplied", 1), ("winner", 0), ("moved", 1),
+                           ("events", 1), ("damage", 1), ("damage", False), ("controllers", 1), ("decisions", 1),
+                           ("mobile", 101), ("applied", 399), ("players", 399), ("players", 400.0), ("arrivals", 399),
+                           ("departures", 401), ("arrivals", 400.0), ("distanceMm", 399999), ("distanceMm", 400000.0),
+                           ("strideMm", 49), ("legTicks", 19), ("rate", 31), ("extra", 0), ("sourceSha256", "0"*64)):
+            with self.subTest(key=key, value=value):
+                self.manifest.write_text(json.dumps(dict(self.ref, **{key: value})))
+                self.reject()
+        for key in ("kind", "damage", "activity", "players", "legTicks", "strideMm", "arrivals", "departures", "distanceMm"):
+            with self.subTest(missing=key):
+                self.manifest.write_text(json.dumps({k: v for k, v in self.ref.items() if k != key}))
+                self.assertIn("schema", self.reject())
+        for change in (dict(movement=99), dict(directed=99), dict(sensing=99), dict(combat=1), dict(economy=1),
+                       dict(minimum=99, actorTicks=7999)):
+            with self.subTest(change=change):
+                self.manifest.write_text(json.dumps(dict(self.ref, activity=dict(self.ref["activity"], **change))))
+                self.assertIn("movement", self.reject())
+        # Complete aggregate counts for just three legs, or for shorter legs,
+        # must not be paid as a full interval even if the distances add up.
+        for legs, duration in ((3, 20), (4, 19), (5, 16)):
+            steps, orders = legs*duration, legs*100
+            short = dict(self.ref, endTick=1+steps, legTicks=duration, players=orders, applied=orders,
+                         arrivals=orders, departures=orders, distanceMm=steps*5000,
+                         activity=dict(self.ref["activity"], steps=steps, actorTicks=100*steps))
+            self.manifest.write_text(json.dumps(short))
+            self.assertIn("movement legs", self.reject())
+        # Halving the declared rate and all its dependents preserves every
+        # arithmetic relation. It must still fail before player admission.
+        shortened = dict(self.ref, rate=15, endTick=41, legTicks=10, distanceMm=200000,
+                         activity=dict(self.ref["activity"], steps=40, actorTicks=4000))
+        self.manifest.write_text(json.dumps(shortened))
+        self.assertIn("isolated", self.reject())
+
+    def test_movement_dry_run_binds_only_the_requested_human_controls(self):
+        self.movement_reference(self.maximum)
+        self.enterContext(patch.object(watch, "ROOT", self.folder.parent / "project"))
+        with patch("sys.argv", ["watch.py", *self.command, "--dry-run"]), patch.object(watch, "capture") as run, \
+                patch.object(watch, "check_player") as player, redirect_stdout(io.StringIO()):
+            watch.main()
+        run.assert_not_called()
+        player.assert_not_called()
+        config = watch_defaults.load(self.folder / "case.json")
+        env = watch.player_environment(self.folder, config)
+        self.assertEqual(env["CROSSING_WATCH_MOVEMENT"], "1")
+        self.assertEqual(env["CROSSING_WATCH_EXPECTED_MOVEMENT"], "400,20,50,400,400,400000")
+        self.assertEqual(env["CROSSING_WATCH_EXPECTED_ACTIVITY"], "100,0,0,100,100,100,100,100,80,8000")
+        self.assertEqual(env["CROSSING_WATCH_EXPECTED_DAMAGE"], "0")
+        args = watch.parse_case(self.command)
+        self.assertEqual(watch.bind_workload(args, self.folder), self.ref)
+        for key, value in (("movement", False), ("movement", 1), ("expected_movement", "400,20,50,400,400,399999"),
+                           ("expected_activity", ""), ("ticks", 79)):
+            with self.subTest(key=key), patch.object(args, key, value), self.assertRaisesRegex(ValueError, "controls"):
+                watch.bind_workload(args, self.folder)
+
     def test_workload_dry_run_pins_source_and_reference_without_a_player(self):
         # The dispatcher may keep its per-test TMPDIR under the real checkout.
         # Exercise the same boundary between a fixture project and its outputs.
@@ -1066,7 +1140,10 @@ class WorkloadTests(unittest.TestCase):
         player.assert_not_called()
         args = watch.parse_case(self.command)
         config = json.loads((self.folder / "case.json").read_text())
-        env = watch.player_environment(self.folder, config)
+        with patch.dict(os.environ, CROSSING_WATCH_MOVEMENT="1", CROSSING_WATCH_EXPECTED_MOVEMENT="stale"):
+            env = watch.player_environment(self.folder, config)
+        self.assertNotIn("CROSSING_WATCH_MOVEMENT", env)
+        self.assertNotIn("CROSSING_WATCH_EXPECTED_MOVEMENT", env)
         self.assertEqual(env["CROSSING_WATCH_WORKLOAD"], str(self.source.resolve()))
         self.assertEqual(env["CROSSING_WATCH_SOURCE_SHA256"], watch.digest(self.source))
         self.assertEqual(env["CROSSING_WATCH_CANONICAL_HASH"], self.ref["canonicalHash"])
@@ -1091,6 +1168,14 @@ class WorkloadTests(unittest.TestCase):
                                            "active", "startTick", "firstApplied", "openingFingerprint", "sourceSha256")}
         fields.update(pov=pov, lobby=False, speedTenths=10, warmupTicks=args.ticks)
         self.features = live_capture(folder, args, " ".join(f"{k}={v}" for k, v in fields.items()))
+        if ref.get("kind") == "movement":
+            with (folder / "unity.log").open("a") as log:
+                log.write("Watch movement proof=400,20,50,400,400,400000\n")
+                log.write(f"Watch validated hash={ref['sourceSha256']} canonical={ref['canonicalHash']} "
+                          f"start={ref['openingFingerprint']} ticks=5000000 frequency=10000000\n")
+                for cycle in range(args.cycles + 1):
+                    log.write(f"Watch costs cycle={cycle} opening={ref['openingFingerprint']} "
+                              "restoreAndSetup=2500000 live=40000000 verifyAndSave=1000000\n")
         states = ["cycle,tick,winner,seat,hash"]
         receipts = ["cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,"
                     "moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256,"
@@ -1103,9 +1188,13 @@ class WorkloadTests(unittest.TestCase):
             path = folder / f"cycle-{cycle}.rcm"
             path.write_bytes(b"synthetic archive compressed by another runtime")
             states.extend(f"{cycle},{end},-1,{seat},{packet}" for seat, packet in enumerate(ref["seatsHash"]))
-            receipts.append(f"{cycle},1,{end},{ref['applied']},-1,{pov},10,True,Computer,{args.seats},1,80,{args.seats},{ref['damage']},99,"
-                            f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)},"
-                            f"80,2,10,1,99,85,80,85,{args.ticks},{80*args.ticks+5}")
+            if ref.get("kind") == "movement":
+                counters, activity = "Human,0,0,0,0,0,100", "100,0,0,100,100,100,100,100,80,8000"
+            else:
+                counters = f"Computer,{args.seats},1,80,{args.seats},{ref['damage']},99"
+                activity = f"80,2,10,1,99,85,80,85,{args.ticks},{80*args.ticks+5}"
+            receipts.append(f"{cycle},1,{end},{ref['applied']},-1,{pov},10,True,{counters},"
+                            f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)},{activity}")
             memory.extend(f"{cycle},{stage},{tick},100,200,20,0"
                           for stage, tick in (("open", 1), ("active", end), ("idle", 0)))
             for tick in range(1, end+1):
@@ -1116,11 +1205,53 @@ class WorkloadTests(unittest.TestCase):
             (folder / (name + ".csv")).write_text("\n".join(data) + "\n")
         return args
 
+    def test_movement_needs_exact_player_proof_and_both_replayed_cycles(self):
+        self.movement_reference(self.maximum)
+        args = self.stage(str(self.maximum-1))
+        check = lambda: watch.live_result(self.folder, args, "player")
+        result = check()
+        self.assertEqual(result["workloadKind"], "movement")
+        self.assertEqual(result["movement"], dict(players=400, legTicks=20, strideMm=50, arrivals=400,
+                                                  departures=400, distanceMm=400000))
+        self.assertEqual([row["moved"] for row in result["workload"]], ["0", "0"])
+        self.assertEqual(result["activity"]["actorTicks"], 8000)
+        self.assertEqual(result["workloadClock"]["status"], "measured")
+        log = self.folder / "unity.log"
+        original = log.read_text()
+        proof = "Watch movement proof=400,20,50,400,400,400000\n"
+        self.assertIn(proof, original)
+        for bad in ("", proof*2, proof.replace("400000", "399999"), proof.replace("proof=", "proof=0"),
+                    proof.replace("20,50", "50,20"), proof.rstrip()+" extra\n"):
+            log.write_text(original.replace(proof, bad))
+            with self.assertRaisesRegex(ValueError, "movement proof"):
+                check()
+        log.write_text(original.replace(proof, "") + proof)
+        with self.assertRaisesRegex(ValueError, "movement proof"):
+            check()
+        log.write_text(original)
+        path = self.folder / "workload.csv"
+        lines = path.read_text().splitlines()
+        for cycle in (0, 1):
+            for before, after in (("Human", "Computer"), (",8000", ",7999"), ("400,-1", "399,-1")):
+                modified = lines.copy()
+                modified[cycle+1] = modified[cycle+1].replace(before, after)
+                path.write_text("\n".join(modified))
+                with self.assertRaisesRegex(ValueError, f"Cycle {cycle}"):
+                    check()
+
     def test_short_workload_requires_exact_packets_and_controls_including_warmup(self):
         args = self.stage(str(self.maximum-1))
         check = lambda: watch.live_result(self.folder, args, "player")
         valid = check()
         self.assertTrue(valid["functional"])
+        self.assertEqual(valid["workloadKind"], "active-roster")
+        self.assertNotIn("movement", valid)
+        log = self.folder / "unity.log"
+        original = log.read_text()
+        log.write_text(original + "Watch movement proof=400,20,50,400,400,400000\n")
+        with self.assertRaisesRegex(ValueError, "Unexpected Watch movement"):
+            check()
+        log.write_text(original)
         self.assertEqual(valid["activity"], self.ref["activity"])
         self.assertNotIn("cycles", valid)
         self.assertEqual(valid["workload"][-1]["endTick"], str(1+args.ticks))

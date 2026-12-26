@@ -487,6 +487,9 @@ namespace Crossing
                 $"sources={sources} selected={selected} pageBytes={pageBytes} ownerMask={game.OwnerMaskBytes} "+
                 $"recording={ScenarioFiles.Hash(raw)} "+
                 $"packets={ScenarioFiles.Hash(held.SelectMany(p=>p.Packet).ToArray())}");
+            Require(first.Units.Any(old=>last.ReportedContact(old.Id) is Contact row &&
+                (row.X!=old.X || row.Y!=old.Y) && row.SharesBody(old) && !row.SharesPresentation(old)),
+                "A recorded move rebuilt all stable public bodies or used an obsolete pose");
             Require(moved>0 && reused>=moved && reads+reused==normalized,
                 "pose-only updates rebuilt every private owner input");
         }
@@ -1249,6 +1252,142 @@ namespace Crossing
             }
         }
 
+        // Staged public values isolate the identity fence used by sparse
+        // selections. A moved pose may share its actor's stable body, never
+        // the prior presentation, even after a reversal or a competing cut.
+        private static void MotionIdentity()
+        {
+            var start=new Contact.Presentation
+            {
+                Shape=new Contact.Appearance { Id=1,Seat=0,Kind=Hull.Worker,Health=5,Maximum=8 },
+                Pose=new Contact.Motion { X=6,Y=7,FaceX=9,FaceY=10 }
+            };
+            Contact Owner(Contact.Presentation data,Contact? basis=null)
+            {
+                var row=Contact.Observe(RidgeScale.Default,data,-1,-1,default,basis,true,new Contact.PoseVersion());
+                row=row.ForOwner(default,Contact.OwnerValues.Empty,null,default,default,basis,null);
+                row.Close();
+                return row;
+            }
+            var initial=Owner(start);
+            var witness=initial.Foreign(initial.Visible,null,1,2,3);
+            witness.Close();
+            void Probe(Contact.Presentation next)
+            {
+                var held=initial.WithPresentation(next,-1,new Contact.PoseVersion());
+                var another=Owner(next,initial);
+                var restored=held.WithPresentation(start,-1,new Contact.PoseVersion());
+                var foreign=held.Foreign(held.Visible,witness,1,2,3);
+                foreign.Close();
+                Require(held.SharesBody(initial) && another.SharesBody(held) &&
+                    !held.SharesPresentation(initial) && !another.SharesPresentation(held) &&
+                    !restored.SharesPresentation(initial) && restored.SharesBody(initial) &&
+                    held.WithPresentation(next,-1,new Contact.PoseVersion())==held &&
+                    foreign!=witness && foreign.SharesPresentation(held) && !foreign.HasOwnerFacts &&
+                    foreign.X==next.Pose.X && foreign.Y==next.Pose.Y &&
+                    foreign.FaceX==next.Pose.FaceX && foreign.FaceY==next.Pose.FaceY,
+                    "An old, independent or reversed pose shared presentation identity");
+                SameFullRow(held,another);
+                SameFullRow(initial,restored);
+            }
+            var value=start; value.Pose.X++; Probe(value);
+            value=start; value.Pose.Y++; Probe(value);
+            value=start; value.Pose.FaceX++; Probe(value);
+            value=start; value.Pose.FaceY++; Probe(value);
+            value=start; value.Shape.Health--;
+            var wounded=Owner(value,initial);
+            Require(!initial.SharesBody(wounded) && wounded.Health==4 && initial.Health==5 &&
+                !initial.SharesBody(Owner(start)),"A changed or reattached row kept its predecessor's body");
+            var edit=initial.Fork();
+            edit.FaceX++;
+            Require(!edit.SharesBody(initial) && initial.FaceX==9 && edit.FaceX==10 && witness.FaceX==9,
+                "A writable pose changed a retained observation");
+            var scale=RidgeScale.Default;
+            var resized=scale.With(new RidgeScaleEdit("CU-Base",width:scale.Get("CU-Base").Width+2));
+            var scaled=initial.Fork();
+            scaled.Scale=resized;
+            var detached=new Contact(resized);
+            Require(initial.Scale==scale && witness.Scale==scale && scaled.Scale==resized &&
+                detached.Scale==resized && scaled.Id==initial.Id && !scaled.SharesBody(initial),
+                "A scale edit crossed the public presentation fence");
+            RequireReadOnly(()=>initial.Scale=resized);
+            RequireReadOnly(()=>initial.X++);
+            RequireReadOnly(()=>witness.FaceY++);
+        }
+
+        // Staged value controls for the optional contact fields. These marks
+        // belong to one sighting, and only the owner may retain a paid job.
+        // Exercise each stale-input case even if a replay has no assemblies.
+        private static void AnnotationIdentity()
+        {
+            var blank=new Contact { Id=1,Kind=Hull.Worker,Jobs=Array.Empty<Job>() };
+            blank.Close();
+            Require(!blank.HasAnnotation,"Blank contact allocated optional data");
+            RequireReadOnly(()=>blank.Sighting=0);
+            RequireReadOnly(()=>blank.PlannedHeading=0);
+            RequireReadOnly(()=>blank.Detail=default);
+            RequireReadOnly(()=>blank.Jobs=Array.Empty<Job>());
+            var mark=new Contact.Exposure
+            {
+                Pad=-1,Bay=1,Fabricated=2,PlannedX=3,PlannedY=4,PlannedHeading=5,
+                Detail=new FieldDetail { SurveyY=6 }
+            };
+            var held=blank.Foreign(mark,null,7,8,9);
+            held.Close();
+            var moved=blank.Fork();
+            moved.X++;
+            moved.Close();
+            var fresh=moved.Foreign(mark,held,7,8,9);
+            fresh.Close();
+            Require(fresh!=held && fresh.HasAnnotation && fresh.SharesAnnotation(held) &&
+                held.X!=fresh.X,"Continuous sighting copied or changed a held pose");
+
+            void Reject(Contact.Exposure input,long serial=7,int since=8,int after=9)
+            {
+                var row=moved.Foreign(input,held,serial,since,after);
+                row.Close();
+                Require(!row.SharesAnnotation(held) && row.Sighting==serial &&
+                    row.SeenFrom==since && row.SeenAfter==after && row.Bay==input.Bay &&
+                    row.Fabricated==input.Fabricated && row.PlannedX==input.PlannedX &&
+                    row.PlannedY==input.PlannedY && row.PlannedHeading==input.PlannedHeading &&
+                    row.Detail.Equals(input.Detail),"Stale annotation crossed an edit");
+            }
+            Reject(mark,serial:10); Reject(mark,since:10); Reject(mark,after:10);
+            var changed=mark; changed.Bay=0; Reject(changed);
+            changed=mark; changed.Fabricated=0; Reject(changed);
+            changed=mark; changed.PlannedX=0; Reject(changed);
+            changed=mark; changed.PlannedY=0; Reject(changed);
+            changed=mark; changed.PlannedHeading=0; Reject(changed);
+            changed=mark; changed.Detail=default; Reject(changed);
+            Require(!moved.Foreign(default,held,0,0,0).HasAnnotation,"Expired annotation retained");
+
+            var jobs=new Contact.InspectionRows<Job>(new Job { Id=1 });
+            var paid=blank.ForOwner(mark,Contact.OwnerValues.Empty,null,default,jobs,null,null);
+            paid.Close();
+            var other=new Contact.InspectionRows<Job>(new Job { Id=2 });
+            var next=moved.ForOwner(mark,Contact.OwnerValues.Empty,null,default,other,paid,null);
+            next.Close();
+            var observer=next.Foreign(mark,paid,7,8,9);
+            observer.Close();
+            Require(paid.JobInputs.Pending && next.JobInputs.Pending && !paid.SharesAnnotation(next) &&
+                observer.Jobs.Length==0 && !observer.HasOwnerFacts,"Job retained outside its grant");
+            Parallel.For(0,8,i=>
+            {
+                var edit=paid.Fork();
+                edit.Jobs=Array.Empty<Job>();
+                edit.PlannedX=i;
+                Require(edit.Jobs.Length==0 && edit.PlannedX==i && paid.Jobs.Single().Id==1 &&
+                    paid.PlannedX==mark.PlannedX && next.Jobs.Single().Id==2,"Fork changed retained data");
+            });
+            var writer=held.Fork();
+            writer.SeenAfter++;
+            var snapshot=writer.Fork();
+            writer.Sighting++;
+            snapshot.Bay=0;
+            Require(writer.Bay==1 && snapshot.Sighting==7 && snapshot.SeenAfter==10 &&
+                held.SeenAfter==9 && held.Bay==1,"Writable annotations escaped a fork");
+        }
+
         // Staged report rows isolate home readiness, rank replacement and
         // the removed suffix. Deployment and head counts are independent
         // of pose, but must move with the seat and role.
@@ -1413,6 +1552,8 @@ namespace Crossing
             QueueIdentity<Directive>(values=>new Contact { Orders=values });
             QueueIdentity<Job>(values=>new Contact { Jobs=values });
             DetailIdentity();
+            AnnotationIdentity();
+            MotionIdentity();
             SelectionHomes();
             SelectionRanges();
             OrderWindows();
