@@ -142,17 +142,28 @@ namespace Crossing
                     var parked=typeof(Duel).GetNestedType("ValuesRow",BindingFlags.NonPublic)!;
                     var fields=parked.GetFields(local);
                     var storage=hot.GetNestedType("Storage",BindingFlags.NonPublic)!;
-                    // Rebuilt membership and dirty words never encode a second
-                    // mutable copy of the serialized state.
+                    // Membership, dirty words and both directions of the packed
+                    // permutation are rebuilt from the archived roster order.
                     var words=new[]{"Knowledge","Report","Building","Escort"};
-                    var arrays=storage.GetFields(local).Where(f=>f.Name!="owned" && !words.Contains(f.Name)).ToArray();
+                    var maps=new[]{"Order","Rank"};
                     var column=hot.GetNestedType("Column`1",BindingFlags.NonPublic)!;
                     foreach(var name in words)
                         if(storage.GetField(name,local)?.FieldType!=column.MakeGenericType(typeof(uint)))
                             throw new InvalidOperationException($"Missing resident {name} words.");
-                    foreach(var array in arrays)
-                        if(!fields.Any(f=>f.Name==array.Name))
-                            throw new InvalidOperationException($"Unmapped live actor column {array.Name}.");
+                    foreach(var name in maps)
+                        if(storage.GetField(name,local) is not { IsInitOnly:true } map ||
+                            map.FieldType!=column.MakeGenericType(typeof(int)))
+                            throw new InvalidOperationException($"Invalid derived actor map {name}.");
+                    void CheckColumn(string name)
+                    {
+                        if(name!="owned" && !words.Contains(name) && !maps.Contains(name) &&
+                            !fields.Any(f=>f.Name==name))
+                            throw new InvalidOperationException($"Unmapped live actor column {name}.");
+                    }
+                    foreach(var array in storage.GetFields(local|BindingFlags.Public)) CheckColumn(array.Name);
+                    // A similar name must still require a persistence decision.
+                    try { CheckColumn("PreviousRank"); throw new Exception("Unknown actor column accepted."); }
+                    catch(InvalidOperationException e) when(e.Message=="Unmapped live actor column PreviousRank.") { }
                     foreach(var field in fields)
                     {
                         var property=type.GetProperty(field.Name,local);

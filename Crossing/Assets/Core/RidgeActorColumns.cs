@@ -389,16 +389,17 @@ namespace Crossing
 
             private Unit?[] slots=Array.Empty<Unit?>(), packed=Array.Empty<Unit?>();
             private int[] free=Array.Empty<int>();
-            // order maps gameplay rank to packed storage. rank maps back,
-            // so filling a hole only changes one other actor's row.
-            private int[] order=Array.Empty<int>(), rank=Array.Empty<int>();
-            private int firstFree=-1, count;
+            // Before the first hole both directions are identity. Skip native
+            // span acquisition there without caching a pointer across a grow.
+            private int firstFree=-1, count, identityPrefix;
             private ulong issued;
             internal ulong PositionVersion, VitalVersion;
             internal int Count => count;
             internal Unit At(int row) => packed[row]!;
-            internal int RosterRow(int index) => (uint)index<(uint)count ? order[index] :
-                throw new ArgumentOutOfRangeException(nameof(index));
+            internal int RosterRow(int index) => (uint)index<(uint)identityPrefix ? index :
+                (uint)index<(uint)count ? data.Order.Span[index] : throw new ArgumentOutOfRangeException(nameof(index));
+            internal int Rank(int physicalRow) => (uint)physicalRow<(uint)identityPrefix ? physicalRow :
+                (uint)physicalRow<(uint)count ? data.Rank.Span[physicalRow] : throw new ArgumentOutOfRangeException(nameof(physicalRow));
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             private int Live(Unit actor)
@@ -423,6 +424,9 @@ namespace Crossing
             private sealed class Storage : IDisposable
             {
                 private readonly List<IDisposable>? owned;
+                // Order maps gameplay rank to a packed row. Rank maps back.
+                // Both describe the same live prefix, including after a swap.
+                internal readonly Column<int> Order, Rank;
                 internal readonly Column<double> X, Y;
                 internal readonly Column<int> Heading, Maximum, Damage;
                 internal readonly Column<int> Speed, Range, Period;
@@ -461,6 +465,8 @@ namespace Crossing
                     }
                     try
                     {
+                        Order=Create<int>(old?.Order ?? default,size,count);
+                        Rank=Create<int>(old?.Rank ?? default,size,count);
                         X=Create<double>(old?.X ?? default,size,count);
                         Y=Create<double>(old?.Y ?? default,size,count);
                         Heading=Create<int>(old?.Heading ?? default,size,count);
@@ -638,8 +644,6 @@ namespace Crossing
             internal ulong ReportVersion { get; private set; }
             internal ulong ClearedReportVersion { get; private set; }
             internal ReadOnlySpan<uint> ReportDirty => data.Report.Span.Slice(0,CandidateWords(count));
-            internal int Rank(int physicalRow) => (uint)physicalRow<(uint)count ? rank[physicalRow] :
-                throw new ArgumentOutOfRangeException(nameof(physicalRow));
             internal void ClearReportDirty()
             {
                 reportGroups.Clear(this,data.Report.Span.Slice(0,CandidateWords(count)));
@@ -675,6 +679,7 @@ namespace Crossing
             internal void Close()
             {
                 closed=true;
+                identityPrefix=0;
                 if(phases!=null)
                 {
                     foreach(var buffer in phases) buffer.Dispose();
@@ -884,8 +889,6 @@ namespace Crossing
                 // directory array can leave spare capacity, never live rows.
                 Array.Resize(ref slots,n);
                 Array.Resize(ref free,n);
-                Array.Resize(ref order,n);
-                Array.Resize(ref rank,n);
                 var replacement=new Storage(n,count,data,allocator);
                 try { Array.Resize(ref packed,n); }
                 catch { replacement.Dispose(); throw; }
@@ -906,7 +909,8 @@ namespace Crossing
                 }
                 var key=new ActorKey(this,slot,checked(++issued));
                 actor.Attach(key,count);
-                rank[count]=order[count]=count;
+                data.Rank.Span[count]=data.Order.Span[count]=count;
+                if(identityPrefix==count) identityPrefix++;
                 slots[slot]=packed[count++]=actor;
                 DirtyReport(count-1);
             }
@@ -921,8 +925,10 @@ namespace Crossing
 
             internal void Remove(Unit actor)
             {
+                var order=data.Order.Span.Slice(0,count);
+                var rank=data.Rank.Span.Slice(0,count);
                 int index=rank[Live(actor)];
-                Release(actor,true);
+                Release(actor,true,order,rank);
                 for(int i=index;i<count;++i)
                 {
                     int row=order[i+1];
@@ -934,13 +940,16 @@ namespace Crossing
             internal int Compact(Predicate<Unit>? match)
             {
                 int original=count,kept=0;
+                var order=data.Order.Span.Slice(0,original);
+                var rank=data.Rank.Span.Slice(0,original);
+                var health=match==null ? Health : default;
                 for(int i=0;i<original;++i)
                 {
                     int row=order[i];
                     var actor=packed[row]!;
-                    if(match==null ? data.Health.Span[row]<=0 : match(actor))
+                    if(match==null ? health[row]<=0 : match(actor))
                     {
-                        Release(actor,match!=null);
+                        Release(actor,match!=null,order,rank);
                         continue;
                     }
                     if(i!=kept)
@@ -955,10 +964,12 @@ namespace Crossing
 
             internal void Clear()
             {
-                while(count>0) Release(packed[count-1]!,true);
+                var order=data.Order.Span.Slice(0,count);
+                var rank=data.Rank.Span.Slice(0,count);
+                while(count>0) Release(packed[count-1]!,true,order,rank);
             }
 
-            private void Release(Unit actor,bool retain)
+            private void Release(Unit actor,bool retain,Span<int> order,Span<int> rank)
             {
                 var key=actor.Key;
                 int row=actor.Row;
@@ -970,6 +981,7 @@ namespace Crossing
                 slots[key.Slot]=null;
                 free[key.Slot]=firstFree;
                 firstFree=key.Slot;
+                identityPrefix=Math.Min(identityPrefix,row);
                 int last=--count;
                 if(last!=row)
                 {

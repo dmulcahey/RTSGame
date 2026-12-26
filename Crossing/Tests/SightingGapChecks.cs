@@ -265,6 +265,34 @@ namespace Crossing
 
         internal int FirstStoredDisclosure(int seat) => sightings![seat]!.Current.Active[0].Id;
         internal int EyeRank(int id) => units.Hot.Rank(Find(id)!.Row);
+        // Exercise a roster version change without replacing an identity.
+        internal void StageIdentityRemap() => units.MembershipVersion++;
+        internal long SkippedSightGrants => dependencies.Knowledge!.SkippedGrants;
+
+        // Stage a casualty before retirement. An unfinished depot has no
+        // sensor on either side of death, so exposure alone cannot prove
+        // its membership unchanged for the owner or a borrowing viewer.
+        internal void CheckFoundationLoss(int id,int viewer)
+        {
+            StageLinkLoss(id);
+            PrepareKnowledge();
+            var actor=Find(id)!;
+            var index=dependencies.Knowledge!;
+            int rank=EyeRank(id);
+            var before=index.Origins[rank];
+            long full=KnowledgeWork.Full;
+            if(before.SensorKey>=0 || !KnowsActor(actor.Seat,id) || !KnowsActor(viewer,id))
+                throw new InvalidOperationException("Missing granted foundation.");
+            using var edit=new Scenario.Edit(this);
+            actor.Health=0;
+            PrepareKnowledge();
+            if(index.Origins[rank].Exposure!=before.Exposure || KnowledgeWork.Full!=full)
+                throw new InvalidOperationException("Expected a local casualty with unchanged exposure.");
+            if(KnowsActor(actor.Seat,id) || KnowsActor(viewer,id))
+                throw new InvalidOperationException("Lost foundation retained by a direct grant.");
+            CheckKnowledgeRows();
+        }
+
         internal void NudgeEye(int rank)
         {
             using var edit=new Scenario.Edit(this);
@@ -769,6 +797,84 @@ namespace Crossing
             Console.WriteLine($"PASS knowledge work (visits, tests, full, local) start={old} quiet={quiet} local={local} dense={dense}");
         }
 
+        // A concentrated column contains stationary, sight-sharing actors
+        // and a forward opponent. Only one observer moves. Stage the
+        // same change in an unchanged roster, a forced identity remap and a
+        // direct rebuild without the grid. Version changes are test inputs.
+        private static void StationarySightings()
+        {
+            const int seats=RidgeCapacity.Participants,viewer=2,owner=0;
+            (Duel Game,int Eye) Setup()
+            {
+                var people=MatchFixtures.People(seats);
+                var p=people[viewer];
+                people[viewer]=new RidgeParticipant(p.Id,people[owner].Team,p.Faction,p.Controller,p.Bank,sight:1<<owner);
+                var game=MatchFixtures.Open(new RidgeRoster(people));
+                CommitRoster(game);
+                var pair=game.StageDensity(game.DensityLanes(false),RidgeCapacity.PairedSeats,false);
+                return (game,pair.Eye);
+            }
+            var (dirty,eye)=Setup();
+            var remap=Setup().Game;
+            var direct=Setup().Game;
+            int rank=dirty.EyeRank(eye);
+            var mark=dirty.KnownSighting(viewer,eye);
+            Require(mark.Serial>0 && dirty.CanSeeThrough(viewer,owner),"Missing granted observer control.");
+            foreach(var game in new[]{dirty,remap,direct})
+            {
+                var before=game.KnowledgeWork;
+                var index=game.KnowledgeIndexWork;
+                long skipped=game.SkippedSightGrants;
+                game.NudgeEye(rank);
+                if(game==remap) game.StageIdentityRemap();
+                if(game==direct) game.CheckUnpublished(scan:true);
+                else game.PrepareKnowledge();
+                var after=game.KnowledgeWork;
+                long origins=game.KnowledgeIndexWork.Origins-index.Origins;
+                long visits=after.Visits-before.Visits,tests=after.Tests-before.Tests;
+                string path=game==dirty ? "dirty" : game==remap ? "remap" : "direct";
+                skipped=game.SkippedSightGrants-skipped;
+                int rows=game.ActorMembership.Field;
+                Console.WriteLine($"Sight {path} visits={visits} tests={tests} origins={origins} rows={rows} skippedGrants={skipped}");
+                Require(origins==(game==dirty ? 1 : game.ActorMembership.Field) &&
+                    after.Full-before.Full==(game==direct ? seats : 0) &&
+                    after.Local-before.Local==(game==direct ? 0 : seats),"Wrong sight path "+path);
+                // All targets here are alive. Charge the eye read even
+                // when it skips disclosure. Rebuilds also gather the full
+                // roster, and an identity remap probes its surviving tail.
+                long preparation=origins+(game==dirty ? 0 : rows)+(game==remap ? 1 : 0);
+                Require(visits==preparation+tests+skipped,
+                    $"Unaccounted sight candidates on {path}, visits {visits}, preparation {preparation}, tests {tests}, skipped {skipped}.");
+                // StageDensity supplies one site per seat and equal mobile
+                // columns. Only donors' viewers can see a changed footprint.
+                // Charge every other possible target plus the moving eye for
+                // every seat. Rechecking the whole column fails this bound.
+                int column=(rows-seats)/RidgeCapacity.PairedSeats;
+                int recipients=Enumerable.Range(0,seats).Count(s=>game.CanSeeThrough(s,owner));
+                Require(game==direct ? tests==(long)rows*seats && skipped==0 :
+                    skipped>0 && tests>=seats && tests<=seats+recipients*(rows-column),
+                    $"Repeated or missing grant work on {path}, tests {tests}, skipped {skipped}.");
+                game.CheckKnowledgeRows();
+                Require(game.KnownSighting(viewer,eye)==mark,"Unchanged donor cue restarted.");
+            }
+            foreach(var game in new[]{dirty,remap})
+            {
+                Require(game.SaveState().SequenceEqual(direct.SaveState()),"Sight cut changed authority.");
+                for(int seat=0;seat<seats;seat++)
+                {
+                    var actual=game.View(seat);
+                    var expected=direct.View(seat);
+                    Require(SeatPacket(actual).SequenceEqual(SeatPacket(expected)) &&
+                        actual.Exploration!.SameCoverage(expected.Exploration) &&
+                        actual.Units.Zip(expected.Units,(a,b)=>a.SameSighting(b)).All(x=>x),
+                        $"Stationary sight cut differs for seat {seat}.");
+                }
+            }
+            var site=ScaleLot(dirty,Hull.Depot,dirty.Scale.Gap(Hull.Heavy,Hull.Worker),seat:owner);
+            int depot=dirty.StageScaleActor(owner,Hull.Depot,(site.X,site.Y));
+            dirty.CheckFoundationLoss(depot,viewer);
+        }
+
         private static void RemappedSightings()
         {
             const int seats=RidgeCapacity.Participants,width=Duel.PublicationWidth;
@@ -1009,6 +1115,7 @@ namespace Crossing
 
         internal static void SightingGapChecks()
         {
+            StationarySightings();
             IndependentKnowledge();
             DenseKnowledge();
             MatchedSightDensity();

@@ -166,16 +166,44 @@ namespace Crossing
             Require(discarded==1 && replayed==blocks && actual.SequenceEqual(output) &&
                 RidgePreparation.Last.Retried && !RidgePreparation.Last.Failed,"Failed preparation did not recover");
 
-            int attempts=0;
+            // Deliberate partial writes on both attempts. The nested range
+            // retires its own draft on its owner. Only the joined writer
+            // can clear the outer rows, preserving an earlier committed row.
+            int attempts=0,rollbacks=0,draft=0;
+            int[] rows={actual[0],0,0};
             var fault=new InvalidOperationException("Persistent worker fault");
             try
             {
-                RidgePreparation.Run(2,i=>{ if(i==0) { Interlocked.Increment(ref attempts); throw fault; } },()=>{ });
+                RidgePreparation.Run(rows.Length-1,i=>
+                {
+                    rows[i+1]=i+1;
+                    if(i==0) return;
+                    attempts++;
+                    int owner=Environment.CurrentManagedThreadId;
+                    RidgePreparation.Run(2,j=>
+                    {
+                        draft++;
+                        if(j==1) throw fault;
+                    },()=>
+                    {
+                        Require(owner==Environment.CurrentManagedThreadId && draft==2,"Missing nested partial write");
+                        draft=0;
+                    });
+                },()=>
+                {
+                    Require(writer==Environment.CurrentManagedThreadId && RidgePreparation.InRange &&
+                        draft==0 && rows[^1]!=0 && attempts==++rollbacks,"Incorrect rollback owner or order");
+                    Array.Clear(rows,1,rows.Length-1);
+                });
                 throw new InvalidOperationException("Persistent worker failure accepted");
             }
             catch(InvalidOperationException e) when(ReferenceEquals(e,fault)) { }
+            Require(rows[0]==output[0] && rows[1]==0 && rows[2]==0 && draft==0 && rollbacks==2,
+                "Failed ordered retry retained partial output or changed a committed row");
             var total=Duel.PreparationSnapshot().Since(initial);
-            Require(attempts==2 && !RidgePreparation.InRange && total.Batches==4 && total.Nested==blocks &&
+            var failed=RidgePreparation.Last;
+            Require(attempts==2 && !RidgePreparation.InRange && failed.Retried && failed.Failed &&
+                failed.Completed<failed.Blocks && failed.Nested==2 && total.Batches==4 && total.Nested==blocks+2 &&
                 total.Retries==2 && total.Failures==1,"Retry, ownership or telemetry drift");
             // A separate producer while all helper permits are held must
             // make progress on its own thread. It is not a nested callback.
@@ -205,9 +233,60 @@ namespace Crossing
             Console.WriteLine($"PASS preparation {total}");
         }
 
+        private static void PreparationCancellation()
+        {
+            // Inject after a write. Only Parallel.For may add an exception
+            // wrapper. A fatal cause anywhere in a group forbids recovery.
+            static bool Cleanup(Exception cause,int width,bool fatal=false,bool retry=false)
+            {
+                using var limit=RidgePreparation.Control(width);
+                int writer=Environment.CurrentManagedThreadId,attempts=0,discards=0;
+                var rows=new int[2];
+                Exception? observed=null;
+                try
+                {
+                    RidgePreparation.Run(rows.Length,i=>
+                    {
+                        rows[i]++;
+                        if(i!=0) return;
+                        attempts++;
+                        if(retry && attempts==1) throw new InvalidOperationException("Force ordered retry");
+                        throw cause;
+                    },()=>
+                    {
+                        Require(writer==Environment.CurrentManagedThreadId && RidgePreparation.InRange &&
+                            rows[0]==1,"Cancellation rollback lost its owner or partial write");
+                        discards++;
+                        Array.Clear(rows,0,rows.Length);
+                    });
+                }
+                catch(Exception e) { observed=e; }
+                var sample=RidgePreparation.Last;
+                bool propagated=retry || sample.Lanes==1 ? ReferenceEquals(observed,cause) :
+                    observed is AggregateException group && group.InnerExceptions.Count==1 &&
+                    ReferenceEquals(group.InnerExceptions[0],cause);
+                int retries=retry ? 1 : 0;
+                Require(propagated && attempts==1+retries && sample.Failed && sample.Retried==retry &&
+                    !RidgePreparation.InRange,"Cancellation or fatal failure was retried, replaced or suppressed");
+                return fatal ? discards==retries : rows.All(row=>row==0) && discards==attempts;
+            }
+            bool direct=Cleanup(new OperationCanceledException(),1);
+            bool wrapped=Cleanup(new InvalidOperationException("Wrapped cancellation",new OperationCanceledException()),1);
+            bool group=Cleanup(new AggregateException(new InvalidOperationException(),new OperationCanceledException()),1);
+            bool parallel=Cleanup(new OperationCanceledException(),2);
+            bool ordered=Cleanup(new OperationCanceledException(),2,retry:true);
+            var mixed=new AggregateException(new OperationCanceledException(),new OutOfMemoryException());
+            bool fatal=Cleanup(mixed,1,fatal:true);
+            bool fatalRetry=Cleanup(mixed,1,fatal:true,retry:true);
+            Require(direct && wrapped && group && parallel && ordered && fatal && fatalRetry,
+                $"Rollback policy direct={direct} wrapped={wrapped} aggregate={group} parallel={parallel} "+
+                $"ordered={ordered} fatal={fatal} fatalRetry={fatalRetry}");
+        }
+
         internal static void DueWorkChecks()
         {
             PreparationGraph();
+            PreparationCancellation();
             // Two producers enter on the same tick. A stale count would
             // double-pay. Per-producer rebuilding would mask that bug.
             for(int seat=0;seat<2;seat++)

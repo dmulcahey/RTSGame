@@ -1223,6 +1223,7 @@ namespace Crossing
             internal long OriginRefreshes,BucketInsertions;
             internal bool SharedPoints;
 #if CROSSING_CHECKS
+            internal long SkippedGrants;
             internal bool IndependentPoints;
 #endif
             // Snapshots can outlive all actors and their native lease. Keep
@@ -1373,6 +1374,17 @@ namespace Crossing
                 for(int i=0;i<blocks;i++) rim=Math.Max(rim,maxima[i]);
             }
 
+            // Exposure tracks life, movement and sensor changes. If any
+            // surviving target changes without advancing that stamp (e.g.
+            // a rotated site), keep its owner's whole grant on the exact
+            // path. Removed ranks retire before the surviving cut is read.
+            internal int StampedOwners;
+            private void Record(int rank,in EyeState before,in EyeState after)
+            {
+                if(after.Exposure!=Generation) StampedOwners&=~(1<<after.Seat);
+                journal.Add(new SightChange(rank,before,after));
+            }
+
             // ActorColumns appends increasing lifetimes, and compaction
             // keeps survivors in order even when physical rows move. Merge
             // the two ordered prefixes in place, always reading ahead of
@@ -1415,7 +1427,7 @@ namespace Crossing
                         throw new InvalidOperationException("Observer attachment order changed.");
                     previous=actor.Generation;
                     var after=new EyeState(actor,x[i],y[i],keys[i],Generation,before);
-                    if(before.Changed(after)) journal.Add(new SightChange(i,before,after));
+                    if(before.Changed(after)) Record(i,before,after);
                     rows[i]=after;
                     rim=Math.Max(rim,RidgeBody.Bound(actor.Kind,game.Scale));
                 }
@@ -1431,6 +1443,7 @@ namespace Crossing
                 bool roster=membership!=game.units.MembershipVersion;
                 bool full=Full(game);
                 Generation=checked(Generation+1);
+                StampedOwners=game.ActiveMask;
                 var hot=game.units.Hot;
                 int count=game.units.Count;
                 if(full || !roster) journal.Begin(game,count);
@@ -1466,7 +1479,7 @@ namespace Crossing
                             var after=new EyeState(game,actor,Generation,inputs[i]);
                             Work.Visits++;
                             if(!inputs[i].Changed(after)) continue;
-                            journal.Add(new SightChange(i,inputs[i],after));
+                            Record(i,inputs[i],after);
                             inputs[i]=after;
                             if(Grid.ChangeEye(game,i,actor,after)) BucketInsertions++;
                             OriginRefreshes++;
@@ -1972,7 +1985,26 @@ namespace Crossing
                         var rows=index.SharedPoints ? index.Grid.PointRows(seat) :
                             index.Grid.KnowledgeRows(game,seat,changes,rim);
                         var selection=new CandidateRows(rows,game.units.Count);
-                        for(int i=selection.Next();i>=0;i=selection.Next()) Include(game,index,eyes,i,false,revisions,selected,inputs[i]);
+                        // A footprint can reach many unchanged friendly
+                        // rows. Their grant is independent of other eyes,
+                        // concealment and jamming. A grant or survey reset
+                        // already took the full path above.
+                        int direct=grants&index.StampedOwners;
+                        for(int i=selection.Next();i>=0;i=selection.Next())
+                        {
+                            ref readonly var eye=ref inputs[i];
+                            if(eye.Exposure!=index.Generation && (direct&(1<<eye.Seat))!=0)
+                            {
+                                // The candidate was read even though it
+                                // needs no disclosure or history update.
+                                index.Work.Visits++;
+#if CROSSING_CHECKS
+                                index.SkippedGrants++;
+#endif
+                                continue;
+                            }
+                            Include(game,index,eyes,i,false,revisions,selected,eye);
+                        }
                     }
                     Survey.Finish(game,seat,eyes,Current);
                 }

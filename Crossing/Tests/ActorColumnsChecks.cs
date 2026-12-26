@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Crossing
@@ -89,6 +90,17 @@ namespace Crossing
                 roster.Add(Worker(1));
                 CheckRows(true,true);
                 CheckRows(false,false,0);
+                // After a clear, remove an interior actor. Earlier rows stay
+                // in order while later ranks and the moved tail must remap.
+                for(int i=1;i<width;i++) roster.Add(Worker(i+1));
+                var actors=roster.ToArray();
+                int cut=actors.Length/2;
+                Check(roster.Remove(actors[cut]),"interior actor missing");
+                for(int i=0;i<roster.Count;i++)
+                {
+                    var expected=actors[i<cut ? i : i+1];
+                    Check(roster[i]==expected && hot.Rank(expected.Row)==i,"interior rank after clear");
+                }
                 Console.WriteLine($"PASS dirty word coverage bound={bind} visited={hot.DirtyBytesVisited} cleared={hot.DirtyBytesCleared}");
             }
             finally { hot.Close(); }
@@ -144,6 +156,102 @@ namespace Crossing
             if(allocator.Store.Live!=0) throw new Exception("Retired phase list still allocated.");
             try { rows.Begin(this,first); throw new Exception("Retired phase list reused."); }
             catch(ObjectDisposedException) { }
+        }
+
+        // Identify the two leased maps by their contents, independent of
+        // allocation order. A short replacement must leave both maps live.
+        private sealed class RankAllocator : IActorAllocator
+        {
+            internal readonly GridAllocator Store=new();
+            internal readonly List<IActorColumn<int>> Columns=new();
+            internal int ShortAt=-1;
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
+                Store.AllocateList<T>(capacity);
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
+            {
+                if(typeof(T)==typeof(int) && Columns.Count==ShortAt) length--;
+                var column=Store.Allocate<T>(length,bits);
+                if(column is IActorColumn<int> integers) Columns.Add(integers);
+                return column;
+            }
+        }
+
+        private void CheckRankLease(Unit[] retained)
+        {
+            var hot=units.Hot;
+            var storage=new RankAllocator();
+            var order=retained.Select(actor=>actor.Row).ToArray();
+            var rank=new int[order.Length];
+            for(int i=0;i<order.Length;i++) rank[order[i]]=i;
+            if(order.SequenceEqual(rank)) throw new Exception("Expected distinct rank maps.");
+            var keys=retained.Select(actor=>actor.Key).ToArray();
+            var membership=units.MembershipVersion;
+            void Verify()
+            {
+                if(units.MembershipVersion!=membership || !units.SequenceEqual(retained))
+                    throw new Exception("Storage changed roster membership.");
+                for(int i=0;i<order.Length;i++)
+                    if(hot.RosterRow(i)!=order[i] || hot.Rank(i)!=rank[i] || hot.Resolve(keys[i])!=retained[i])
+                        throw new Exception("Storage changed rank or generation.");
+                try { hot.RosterRow(order.Length); throw new Exception("Spare rank visible."); }
+                catch(ArgumentOutOfRangeException) { }
+                try { hot.Rank(order.Length); throw new Exception("Spare row visible."); }
+                catch(ArgumentOutOfRangeException) { }
+            }
+            int Map(int[] expected)
+            {
+                int slot=storage.Columns.FindIndex(c=>c.Span.Slice(0,expected.Length).SequenceEqual(expected));
+                if(slot<0) throw new Exception("Ordered actor maps bypassed leased storage.");
+                return slot;
+            }
+            storage.Store.ShortMask=true;
+            try { using var failed=OwnActorColumns(storage); throw new Exception("Accepted a short initial store."); }
+            catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
+            if(storage.Store.Live!=0) throw new Exception("Failed attachment leaked columns.");
+            Verify();
+            storage.Columns.Clear();
+            using(var lease=OwnActorColumns(storage))
+            {
+                Verify();
+                int forward=Map(order),inverse=Map(rank);
+                var old=storage.Columns[forward];
+                int size=old.Span.Length,issued=storage.Store.Issued,live=storage.Store.Live;
+                if(size<=order.Length || storage.Columns[inverse].Span.Length!=size)
+                    throw new Exception("Expected equal actor maps with spare rows.");
+                // A transient marker outside the live prefix must not migrate.
+                old.Span[order.Length]=storage.Columns[inverse].Span[rank.Length]=-1;
+                hot.Reserve(size);
+                if(storage.Store.Issued!=issued) throw new Exception("Warm reservation replaced actor maps.");
+                storage.Columns.Clear();
+                storage.ShortAt=Math.Max(forward,inverse);
+                try { hot.Reserve(size+1); throw new Exception("Accepted a short actor map."); }
+                catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
+                if(storage.Store.Live!=live || !old.Span.Slice(0,order.Length).SequenceEqual(order))
+                    throw new Exception("Failed growth leaked or retired actor maps.");
+                Verify();
+                storage.Columns.Clear();
+                storage.ShortAt=-1;
+                hot.Reserve(size+1);
+                Verify();
+                var newOrder=storage.Columns[Map(order)];
+                var newRank=storage.Columns[Map(rank)];
+                if(storage.Store.Live!=live || newOrder.Span.Length<=size || newRank.Span.Length!=newOrder.Span.Length ||
+                    newOrder.Span[order.Length]==-1 || newRank.Span[rank.Length]==-1)
+                    throw new Exception("Incomplete actor map growth or spare prefix copied.");
+                try { _=old.Span.Length; throw new Exception("Superseded actor map still live."); }
+                catch(ObjectDisposedException) { }
+                var first=retained[0];
+                if(!units.Remove(first) || hot.Resolve(keys[0])!=null) throw new Exception("Old actor key survived.");
+                units.Add(first);
+                var changed=retained.Skip(1).Append(first).ToArray();
+                if(!units.SequenceEqual(changed) || hot.Resolve(keys[0])!=null ||
+                    hot.Resolve(first.Key)!=first) throw new Exception("Lease lost order or reused a stale key.");
+                for(int i=0;i<changed.Length;i++)
+                    if(newOrder.Span[i]!=changed[i].Row || newRank.Span[changed[i].Row]!=i)
+                        throw new Exception("Roster mutations bypassed leased maps.");
+            }
+            if(storage.Store.Live!=0 || hot.Resolve(keys[1])!=null)
+                throw new Exception("Retired actor maps or keys still live.");
         }
 
         internal void CheckActorColumns()
@@ -262,6 +370,7 @@ namespace Crossing
             units.RemoveAll(_=>atRank++%3==0);
             Check(units.SequenceEqual(retained),"bulk retirement reordered survivors");
             Verify();
+            CheckRankLease(retained);
         }
     }
 

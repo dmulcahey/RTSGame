@@ -174,16 +174,23 @@ namespace Crossing
 #endif
                 // The enclosing transaction owns rollback and the single
                 // ordered retry. An inner failure must not multiply retries.
-                try
-                {
-                    for(int i=0;i<blocks;i++)
-                        if(one!=null) one(i); else split!(0,i);
-                }
-                catch { discard(); throw; }
+                Ordered(blocks,one,split,discard,nested:true);
                 return;
             }
             var batch=writer??=new Batch();
             batch.Execute(blocks,Math.Min(lanes,Lanes(blocks)),one,split,discard,site);
+        }
+
+        // Nested scopes always release their local scratch on unwind.
+        // The writer must skip recovery for fatal causes on either attempt.
+        private static void Ordered(int blocks,Action<int>? one,Action<int,int>? split,Action discard,bool nested)
+        {
+            try
+            {
+                for(int i=0;i<blocks;i++)
+                    if(one!=null) one(i); else split!(0,i);
+            }
+            catch(Exception error) when(nested || CanDiscard(error,out _)) { discard(); throw; }
         }
 
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -254,16 +261,16 @@ namespace Crossing
 #endif
                         }
                     }
-                    catch(Exception error) when(Recoverable(error))
+                    catch(Exception error) when(CanDiscard(error,out bool cancelled))
                     {
                         // All admitted lanes have joined. No failed partial
                         // result is read, even when only one worker faulted.
                         discard();
+                        if(cancelled) throw;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                         sample.Retried=true;
 #endif
-                        for(int i=0;i<count;i++)
-                            if(single!=null) single(i); else ranges!(0,i);
+                        Ordered(count,single,ranges,discard,nested:false);
                     }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     sample.Failed=false;
@@ -332,19 +339,25 @@ namespace Crossing
             }
         }
 
-        private static bool Recoverable(Exception error)
+        // Cancellation still owns partial output but must never retry.
+        // Inspect every cause before cleanup so a fatal sibling takes priority.
+        private static bool CanDiscard(Exception error,out bool cancelled)
         {
+            cancelled=false;
             if(error is OutOfMemoryException or StackOverflowException or AccessViolationException or
                 System.Runtime.InteropServices.SEHException or System.Threading.ThreadAbortException or
-                AppDomainUnloadedException or BadImageFormatException or InvalidProgramException or
-                OperationCanceledException) return false;
+                AppDomainUnloadedException or BadImageFormatException or InvalidProgramException) return false;
             if(error is AggregateException group)
             {
                 foreach(var cause in group.InnerExceptions)
-                    if(!Recoverable(cause)) return false;
-                return true;
+                {
+                    if(!CanDiscard(cause,out bool innerCancelled)) return false;
+                    cancelled|=innerCancelled;
+                }
             }
-            return error.InnerException==null || Recoverable(error.InnerException);
+            else if(error.InnerException!=null && !CanDiscard(error.InnerException,out cancelled)) return false;
+            if(error is OperationCanceledException) cancelled=true;
+            return true;
         }
     }
 }

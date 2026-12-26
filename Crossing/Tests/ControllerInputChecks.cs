@@ -95,7 +95,7 @@ namespace Crossing
                 {
                     var item=work[seat]!;
                     if(item.Plan!=null || item.Reactions!=0 || item.Ready || !item.Scratch.Roles.Retired)
-                        throw new Exception("Partial controller retained a result before retry");
+                        throw new Exception("Failed controller preparation retained a result");
                 }
                 Discards++;
             }
@@ -131,7 +131,7 @@ namespace Crossing
             var held=new ControllerInput[SeatCount];
             var visits=new int[SeatCount];
             var picks=new int[SeatCount];
-            int failures=0;
+            int failures=0,priorFailures=0;
             const string fault="Injected controller failure";
             void Clean()
             {
@@ -183,8 +183,10 @@ namespace Crossing
                     try { ThinkControllers(true,reverse); throw new Exception("A failed retry reached settlement"); }
                     catch(InvalidOperationException e) when(e.Message==fault) { }
                     Clean();
-                    if(visits[^1]!=2 || batch.Discards!=1) throw new Exception("Expected one ordered controller retry");
+                    if(visits[^1]!=failures || batch.Discards!=failures)
+                        throw new Exception("Expected rollback of both failed controller attempts");
                     Array.Clear(visits,0,visits.Length);
+                    priorFailures=failures;
                     failures=1;
                 }
                 ThinkControllers(true,reverse);
@@ -206,7 +208,7 @@ namespace Crossing
                 var sample=batch.Schedule;
                 if(sample.Nested!=0 || sample.Blocks!=SeatCount || sample.Requested!=RidgePreparation.Lanes(SeatCount) ||
                     sample.Lanes<1 || sample.Lanes>workers || sample.Failed || sample.Retried!=fail ||
-                    !batch.Retired || ReportConstructions!=before || batch.Discards!=(fail ? 2 : 0) ||
+                    !batch.Retired || ReportConstructions!=before || batch.Discards!=priorFailures+failures ||
                     visits.Any(n=>n<1 || n>1+failures) || visits[^1]!=1+failures || picks.Sum()==0)
                     throw new Exception("Controller batch was skipped, repeated or retained");
                 Console.WriteLine($"Controller blocks={sample.Blocks} lanes={sample.Lanes} threads={sample.Threads} " +
