@@ -55,7 +55,10 @@ namespace Crossing
     {
         private const Side CU = Side.Custodians, FS = Side.FarShore;
         public const Hull Last = Hull.Mover;
-        public static readonly RidgeDesign[] All =
+        // The compiled roles and configuration rows share this installed
+        // order. Expose the entries without handing out the backing array.
+        public static ReadOnlySpan<RidgeDesign> All => installed;
+        private static readonly RidgeDesign[] installed =
         {
             new RidgeDesign(Hull.Hall, CU, "Transit hall", 560, 160, 390, limit:4),
             new RidgeDesign(Hull.Clinic, CU, "Clinic", 400, 130, 330, limit:4),
@@ -77,7 +80,7 @@ namespace Crossing
         };
 
         public static bool Added(Hull k) => k >= Hull.Hall && k <= Last;
-        public static RidgeDesign Get(Hull k) => Added(k) ? All[(int)k - (int)Hull.Hall] :
+        public static RidgeDesign Get(Hull k) => Added(k) ? installed[(int)k - (int)Hull.Hall] :
             throw new ArgumentOutOfRangeException(nameof(k));
         public static bool Qualifies(Hull k) => k is Hull.Base or Hull.Depot or Hull.Tower;
         public static bool Building(Hull k) => Qualifies(k) || k == Hull.Dock || Added(k) && Get(k).Limit > 0;

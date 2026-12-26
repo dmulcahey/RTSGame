@@ -106,8 +106,9 @@ namespace Crossing
             const int west=SouthY-156347,east=west+10501;
             var steel=empty.WithGround(4,2,west,0,farY:east);
             var cable=empty.WithGround(4,2,west,0,true,east);
-            foreach (var design in RidgeDesigns.All.Where(d=>d.Speed>0))
+            foreach (var design in RidgeDesigns.All)
             {
+                if (design.Speed<=0) continue;
                 var offset=RidgeConvoy.Door(host,design.Kind,0);
                 Require(Math.Abs(host.Distance(offset.X,offset.Y)-RidgeScale.Service(design.Kind))<1 &&
                     !RidgeConvoy.Blocks(host,design.Kind,offset.X,offset.Y),

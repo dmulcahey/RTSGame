@@ -1357,8 +1357,14 @@ namespace Crossing
 
         // Both the individual marker and the survey count use the same name
         // as Operations. Keep the single G for an actual guard.
-        private static readonly string[] CrewBadges=System.Array.ConvertAll(
-            RidgeDesigns.All,design=>design.Name.Substring(0,2));
+        private static readonly string[] CrewBadges=BuildCrewBadges();
+        private static string[] BuildCrewBadges()
+        {
+            var designs=RidgeDesigns.All;
+            var badges=new string[designs.Length];
+            for(int i=0;i<designs.Length;i++) badges[i]=designs[i].Name.Substring(0,2);
+            return badges;
+        }
         private static string RoleLetter(Hull kind) => RidgeDesigns.Added(kind)
             ? CrewBadges[(int)kind-(int)Hull.Hall]
             : kind switch { Hull.Worker=>"W", Hull.Scout=>"S", Hull.Heavy=>"H", Hull.Cutter=>"C",

@@ -89,8 +89,10 @@ namespace Crossing
                 c.OuterLimit == Capacity.Outer && Capacity.Outer > 2 &&
                 c.BuildingLimit(Hull.Base) == Capacity.Sites && c.BuildingLimit(Hull.Dock) == Capacity.Sites &&
                 c.BuildingLimit(Hull.Tower) == Capacity.Sites && c.BuildingLimit(Hull.Depot) == Capacity.Sites &&
-                RidgeDesigns.All.Where(d => d.Limit > 0).All(d => c.BuildingLimit(d.Kind) == Capacity.Sites) &&
                 RidgeAdvance.SetupExclusions(c) == "", "Starting allowances changed");
+            foreach (var design in RidgeDesigns.All)
+                if (design.Limit > 0)
+                    Require(c.BuildingLimit(design.Kind) == Capacity.Sites, $"Starting allowance changed for {design.Kind}");
             Require(CapacityGame().Config.Equals(c) && CapacityGame(old).Config.Equals(old) &&
                 old.Capacity == 50 && old.QueueLimit == 5 && old.OuterLimit == 2 &&
                 old.BuildingLimit(Hull.Tower) == 6 && old.BuildingLimit(Hull.Crane) == 2,

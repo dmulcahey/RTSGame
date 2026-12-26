@@ -286,8 +286,13 @@ namespace Crossing
                     !start.Units.Any(c=>RidgeDesigns.Added(c.Kind)),"Expected an ordinary economic opening");
             }
             internal bool Complete=>BranchesComplete && (planner!=null || CatalogueComplete);
-            private bool CatalogueComplete=>supports==2 && RidgeDesigns.All.Where(d=>d.Side==side).All(d=>
-                orders.Contains(d.Kind) && arrived.ContainsKey(d.Kind)) &&
+            private bool AllDesignsArrived()
+            {
+                foreach (var design in RidgeDesigns.All)
+                    if (design.Side==side && (!orders.Contains(design.Kind) || !arrived.ContainsKey(design.Kind))) return false;
+                return true;
+            }
+            private bool CatalogueComplete=>supports==2 && AllDesignsArrived() &&
                 (side==Side.Custodians ? actions.ContainsKey("clinic") && actions.ContainsKey("ward") &&
                     actions.ContainsKey("sluice receipt") && actions.ContainsKey("service") :
                     actions.ContainsKey("survey") && actions.ContainsKey("transfer receipt") &&

@@ -448,10 +448,15 @@ namespace Crossing
 
         private void DrawOperations(DuelView v,Contact? first)
         {
+            static bool TrainsCrews(Side side,Hull producer)
+            {
+                if (!RidgeEconomy.Trainer(producer)) return false;
+                foreach (var design in RidgeDesigns.All)
+                    if (design.Side==side && RidgeDesigns.CanProduce(producer,design.Kind)) return true;
+                return false;
+            }
             string cue=ChoosingOperationTarget ? "Pick target" : first?.Kind==Hull.Worker && v.Layout.FreePlacement ?
-                "Faction sites" : first!=null && RidgeEconomy.Trainer(first.Kind) &&
-                Array.Exists(RidgeDesigns.All,d=>d.Side==v.Own && RidgeDesigns.CanProduce(first.Kind,d.Kind)) ?
-                "Train crews" : "";
+                "Faction sites" : first!=null && TrainsCrews(v.Own,first.Kind) ? "Train crews" : "";
             CommandTab(CommandTool.Operations,Shortcut(RidgeKey.Operations),"Operations",ToggleOperations,operationsOpen,cue);
             if (!operationsOpen) return;
             var actor=RidgeSelection.Find(v,operationActor);

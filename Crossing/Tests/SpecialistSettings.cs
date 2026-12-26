@@ -19,6 +19,10 @@ namespace Crossing
     {
         public static void SpecialistSettings()
         {
+            // A writable array lets a caller replace a hull after its roles
+            // and rule slots have been compiled. Guard the public signature.
+            Require(typeof(RidgeDesigns).GetProperty(nameof(RidgeDesigns.All)) is { CanWrite: false } catalogue &&
+                catalogue.PropertyType == typeof(ReadOnlySpan<RidgeDesign>), "Writable installed specialist catalogue");
             var stock = RidgeConfig.Default;
             var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
             Require(RidgeConfig.Version == 16 && fields.Length == 296 && fields.Count(f => f.Live) == 286 &&
