@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -12,8 +13,37 @@ namespace Crossing
         {
             internal bool Direct;
             internal int Tiled,Masked,GroundFallback,LotFallback,Ground,Lot;
+            internal int Edges,EdgeFallback,AllEdges,Portals,RiverScans;
             internal PlacementSample() => placement=this;
             public void Dispose() => placement=null;
+        }
+
+        partial void FrontageIndex(ref Battlefield.WallIndex? index)
+        {
+            if(placement is { Direct:true }) index=null;
+        }
+
+        partial void FrontageWall(bool indexed)
+        {
+            if(placement is not { } cost) return;
+            if(cost.Direct)
+            {
+                if(indexed) throw new InvalidOperationException("A direct frontage scan still used the index");
+                cost.AllEdges++;
+            }
+            else if(indexed) cost.Edges++;
+            else cost.EdgeFallback++;
+        }
+
+        partial void FrontageRiver(ref BridgePortals? portals)
+        {
+            if(placement is not { } cost) return;
+            if(cost.Direct)
+            {
+                portals=null;
+                cost.RiverScans++;
+            }
+            else if(portals!=null) cost.Portals++;
         }
 
         partial void PlacementRanges(ref RidgeTileRanges? tiles,ref Battlefield.WallIndex? lots)
@@ -84,9 +114,9 @@ namespace Crossing
                 occupied.SiteObstaclesClear(point) && moved.TerrainTiles==occupied.TerrainTiles,
                 "Last footprint failed to move independently of the held map");
 
-            int probes=0;
+            int probes=0,frontages=0;
             using var work=new RidgeMap.PlacementSample();
-            void Compare(RidgeMap map)
+            void Compare(RidgeMap map,bool edgesOnly=false)
             {
                 var terrain=map.Terrain();
                 var lots=map.Footprints(0);
@@ -118,6 +148,29 @@ namespace Crossing
                         throw new InvalidOperationException($"Placement mismatch on {map.Code} at {site.X},{site.Y}, heading {site.Heading}");
                     probes++;
                 }
+                // A filtered edge must yield every original candidate
+                // in order. Include off-chart clipping, rotated walls,
+                // held snapshots and the two directions of a deck.
+                void Edge(int x,int y,int bearing)
+                {
+                    var site=new RidgeSite(map.WorldScale,-1,0,Hull.Base,x,y,bearing,map.Scale);
+                    var fast=map.ExposedFrontage(site).ToArray();
+                    work.Direct=true;
+                    bool same=map.ExposedFrontage(site).SequenceEqual(fast);
+                    work.Direct=false;
+                    Require(same,$"Frontage changed on {map.Code} at {x},{y}, heading {bearing}");
+                    frontages++;
+                }
+                foreach(int angle in new[]{0,1,437,900,1799,2781})
+                {
+                    foreach(var lot in map.Structures) Edge(lot.X-lot.HalfX,lot.Y,angle);
+                    Edge(OriginX-map.Margin,map.Bottom,angle);
+                    Edge(OriginX,map.MainY,angle);
+                    Edge(OriginX-Bank,map.MainY,angle);
+                    Edge(OriginX+Bank,map.BypassY,angle);
+                    Edge(grove.X,grove.Y,angle);
+                }
+                if(edgesOnly) return;
                 for(int y=map.Top;y<=map.Bottom;y+=pitch)
                 for(int x=OriginX-map.Margin;x<=OriginX+map.Margin;x+=pitch)
                 {
@@ -140,6 +193,15 @@ namespace Crossing
             for(int i=0;i<chart.GroveCount;i++) all|=1UL<<RidgeFeature.Grove(bank,i);
             var open=cleared.WithClearings(all);
             Compare(open);
+            Compare(closed,edgesOnly:true);
+            Compare(occupied,edgesOnly:true);
+            // Even a small survey can have enough movement walls to
+            // index. Force the unindexed path for every direct comparison.
+            string visits=$"frontage {frontages} ordered cases, walls {work.Edges}+{work.EdgeFallback}/{work.AllEdges}, "+
+                $"bridge projections {work.Portals}/{work.RiverScans}";
+            Require(work.Edges>0 && work.Edges+work.EdgeFallback<work.AllEdges &&
+                work.Portals>0 && work.Portals==work.RiverScans,"Missing candidate reuse in "+visits);
+            Console.WriteLine("PASS "+visits);
             Require(open.TerrainTiles==free.TerrainTiles && open.WithClearings(0).TerrainRows.SequenceEqual(free.TerrainRows),
                 "Dense clearing or restore rebuilt tiles or changed terrain order");
             Require(work.Tiled>0 && work.GroundFallback>0 && work.Tiled+work.GroundFallback<work.Ground &&

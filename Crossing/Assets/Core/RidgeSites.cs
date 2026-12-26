@@ -441,10 +441,33 @@ namespace Crossing
             return new Rows<RidgeSite>(result);
         }
 
+        partial void FrontageIndex(ref Battlefield.WallIndex? index);
+        partial void FrontageWall(bool indexed);
+        partial void FrontageRiver(ref BridgePortals? portals);
+
+        // A bridge can leave a single service position. Project the same
+        // ordered centre and lane limits used by pedestrian route search.
+        private void BridgeCuts((int X,int Y) a,double dx,double dy,double begin,double end,List<double> cuts)
+        {
+            var portals=CompilePortals(Clearance);
+            FrontageRiver(ref portals);
+            void Project((int X,int Y) p)
+            {
+                double t=((p.X-a.X)*dx+(p.Y-a.Y)*dy)/(dx*dx+dy*dy);
+                if(t>begin && t<end) cuts.Add(t);
+            }
+            if(portals!=null)
+                foreach(var p in portals.Corners) Project(p);
+            else
+                foreach(var p in RiverCorners(Clearance,Clearance)) Project(p);
+        }
+
         // Cut the stand line at the actual movement walls. A graph corner
         // or a fixed grid of nominal doors can miss a narrow working gap.
         internal IEnumerable<(int X,int Y)> ExposedFrontage(RidgeSite site)
         {
+            var index=movementIndex;
+            FrontageIndex(ref index);
             var cuts=new List<double>();
             for (int side=0;side<4;side++)
             {
@@ -453,14 +476,19 @@ namespace Crossing
                 int offset=((across ? site.LocalHalfY : site.LocalHalfX)+site.ServiceOffset)*(side%2==0 ? -1 : 1);
                 (int X,int Y) At(int t)=>across ? site.ToWorld(t,offset) : site.ToWorld(offset,t);
                 var a=At(-half); var b=At(half);
-                double dx=b.X-a.X,dy=b.Y-a.Y;
+                double dx=(double)b.X-a.X,dy=(double)b.Y-a.Y;
                 cuts.Clear();
                 double begin=0,end=1;
                 if (!Battlefield.Clip(a.X,dx,OriginX-Margin,OriginX+Margin,ref begin,ref end) ||
                     !Battlefield.Clip(a.Y,dy,Top,Bottom,ref begin,ref end)) continue;
                 cuts.Add(begin); cuts.Add(end);
-                for (int i=0;i<walls.Length;i++)
+                // Closed broad boxes include the same half-millimetre
+                // margin as Clip. Keep the original order and refine each
+                // candidate against its actual rotated wall.
+                var rows=index==null ? default : new Battlefield.WallIndex.Rows(index,a.X,a.Y,b.X,b.Y);
+                for(int i=index==null ? 0 : rows.Next();i<walls.Length;i=index==null ? i+1 : rows.Next())
                 {
+                    FrontageWall(index!=null);
                     var w=walls[i];
                     double first=begin,last=end;
                     if (!Battlefield.Clip(a.X,dx,w.L,w.R,ref first,ref last) ||
@@ -487,14 +515,8 @@ namespace Crossing
                     }
                     cuts.Add(first); cuts.Add(last);
                 }
-                // At the water line a real deck can leave a single service
-                // position. Include its centre and both lane limits.
-                if (!RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance))
-                    foreach (var p in RiverCorners(Clearance,Clearance))
-                    {
-                        double t=((p.X-a.X)*dx+(p.Y-a.Y)*dy)/(dx*dx+dy*dy);
-                        if (t>begin && t<end) cuts.Add(t);
-                    }
+                if(!RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance))
+                    BridgeCuts(a,dx,dy,begin,end,cuts);
                 cuts.Sort();
                 int previous=int.MinValue;
                 for (int j=0;j<cuts.Count*2-1;j++)
