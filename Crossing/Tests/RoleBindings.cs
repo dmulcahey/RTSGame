@@ -98,15 +98,19 @@ namespace Crossing
             Console.WriteLine("PASS Ridge 144 role fields, both factions, typed scope, v11-v16 catalogues and v1-v16 preset fingerprints");
         }
 
-        // Other checks have already warmed the presets. A first read of
-        // a slot must not construct them with partially initialized keys.
         // Load the same assembly with fresh static fields in this process.
+        private static void WithColdRules(string name, Action<System.Reflection.Assembly> test)
+        {
+            var cold=new System.Runtime.Loader.AssemblyLoadContext(name,isCollectible:true);
+            try { test(cold.LoadFromAssemblyPath(typeof(RidgeConfig).Assembly.Location)); }
+            finally { cold.Unload(); }
+        }
+
+        // A first slot read must not construct presets with partially initialized keys.
         private static void CheckColdPresets()
         {
-            var cold=new System.Runtime.Loader.AssemblyLoadContext("cold rule slots",isCollectible:true);
-            try
+            WithColdRules("cold rule slots",assembly=>
             {
-                var assembly=cold.LoadFromAssemblyPath(typeof(RidgeConfig).Assembly.Location);
                 var rules=assembly.GetType(typeof(RidgeConfig).FullName!,throwOnError:true)!;
                 var fog=rules.GetProperty(nameof(RidgeConfig.FogIndex),
                     System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
@@ -119,8 +123,31 @@ namespace Crossing
                     int expected=(basis[GridField("gatherTicks")]*basis[GridField("gatherPercent")]+50)/100;
                     Require(ticks==expected,$"Cold {key} gathering terms were bound before the slots");
                 }
-            }
-            finally { cold.Unload(); }
+            });
+
+            foreach(string first in new[]{nameof(RidgeStats.Mobile),nameof(RidgeConvoy.Large),nameof(RidgeScale.Gap)})
+                WithColdRules(first,assembly=>
+                {
+                    var probe=assembly.GetType(typeof(DuelChecks).FullName!,throwOnError:true)!
+                        .GetMethod(nameof(ColdMovement),System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!
+                        .CreateDelegate<Func<string,int>>();
+                    Require(probe(first)==RidgeScale.Gap(Hull.Mover,Hull.Worker),$"Cold {first} movement or clearance");
+                });
+        }
+
+        // The catalogue reads the default scale. The scale's deferred gap
+        // table in turn reads the installed convoy roles.
+        private static int ColdMovement(string first)
+        {
+            bool ready=first switch
+            {
+                nameof(RidgeStats.Mobile)=>RidgeStats.Mobile(Hull.Mover),
+                nameof(RidgeConvoy.Large)=>RidgeConvoy.Large(Hull.Mover),
+                nameof(RidgeScale.Gap)=>RidgeScale.Gap(Hull.Mover,Hull.Worker)>0,
+                _=>throw new ArgumentException(nameof(first))
+            };
+            return ready && RidgeStats.Mobile(Hull.Lead) && RidgeConvoy.Large(Hull.Mover)
+                ? RidgeScale.Gap(Hull.Mover,Hull.Worker) : -1;
         }
 
         // Matchup, protection and extraction terms must follow the exact

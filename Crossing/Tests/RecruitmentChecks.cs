@@ -60,6 +60,15 @@ namespace Crossing
                 Require(RidgeStanding.Armed(role) == armed && RidgeStanding.Recruit(role) == recruit &&
                     RidgeStanding.Producer(role) == Offers(role, Hull.Worker) && RidgeEconomy.Trainer(role) == trainer,
                     $"Unexpected standing or training role for {role}");
+
+                // Every recruit and the untrainable lead can move. Mobile
+                // rejects unknown hulls, but Large is a total predicate.
+                bool? mobile;
+                try { mobile = RidgeStats.Mobile(role); }
+                catch (ArgumentOutOfRangeException error) when (error.ParamName == "k") { mobile = null; }
+                bool? expectedMobile = Enum.IsDefined(role) ? recruit || role == Hull.Lead : null;
+                Require(mobile == expectedMobile && RidgeConvoy.Large(role) == (recruit && role > Hull.Ferry),
+                    $"Unexpected movement or convoy eligibility for {role}");
             }
         }
 

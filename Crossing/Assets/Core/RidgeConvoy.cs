@@ -16,7 +16,7 @@ namespace Crossing
         internal static int TurningRadius(int width,int depth) =>
             (int)Math.Ceiling(Math.Sqrt((long)width * width + (long)depth * depth) / 2) + Rounding;
 
-        public static bool Large(Hull kind) => RidgeDesigns.Added(kind) && RidgeDesigns.Get(kind).Speed > 0;
+        public static bool Large(Hull kind) => RidgeDesigns.Added(kind) && RidgeStats.Mobile(kind);
         public static int Radius(Hull kind) => RidgeScale.Default.Radius(kind);
 
         // Keep the usual site allowance on the worker, and test the exposed

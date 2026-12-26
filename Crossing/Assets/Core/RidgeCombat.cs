@@ -33,7 +33,7 @@ namespace Crossing
         public static int Damage(Hull kind) => For(kind).Damage;
         public static int Period(Hull kind) => For(kind).Period;
         public static int Speed(Hull kind) => For(kind).Speed;
-        public static bool Mobile(Hull kind) => Speed(kind) > 0;
+        public static bool Mobile(Hull kind) => RidgeDesigns.Roles.Mobile(kind);
         public static bool Marine(Hull kind) => kind is Hull.Skimmer or Hull.Cutter or Hull.Ferry;
         public static int Sight(Hull kind) => kind switch
         {

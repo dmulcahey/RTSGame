@@ -99,7 +99,7 @@ namespace Crossing
         };
 
         [Flags]
-        internal enum Role : byte { Recruit = 1, Armed = 2, Trainer = 4, WorkerProducer = 8 }
+        internal enum Role : byte { Recruit = 1, Armed = 2, Trainer = 4, WorkerProducer = 8, Mobile = 16 }
 
         // Only installed hull facts. No match settings, faction permission,
         // research or site state may enter this table. The nested initializer
@@ -116,6 +116,9 @@ namespace Crossing
                 {
                     var kind = (Hull)i;
                     if (RidgeStats.Damage(kind) > 0) roles[i] |= Role.Armed;
+                    if (RidgeStats.Speed(kind) > 0) roles[i] |= Role.Mobile;
+                    // Scale construction calls Marine and TurningRadius before
+                    // the catalogue is ready. Keep those independent of Roles.
                     bool marine = RidgeStats.Marine(kind);
                     bool specialist = Added(kind);
                     bool recruit = specialist ? !Building(kind) :
@@ -137,6 +140,11 @@ namespace Crossing
 
             internal static bool Has(Hull kind, Role role) =>
                 kind <= Last && (roles[(int)kind] & role) != 0;
+
+            // Like Speed, Mobile requires a known hull. Other predicates
+            // deliberately return false for unrecognized wire values.
+            internal static bool Mobile(Hull k) => k <= Last ? (roles[(int)k] & Role.Mobile) != 0 :
+                throw new ArgumentOutOfRangeException(nameof(k));
 
             internal static bool CanTrain(Hull producer, Hull kind) =>
                 producer <= Last && kind <= Last &&
