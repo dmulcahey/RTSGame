@@ -20,10 +20,15 @@ namespace Crossing
         private string matchName="",libraryNote="",lastSave="";
         private Task<MatchEntry[]>? listing;
         private Task<RidgeWatch>? opening;
+        // Only the desk thread changes this gate. A revoked read may outlive
+        // the desk, but owns no native actor lease until a playback is adopted.
+        private static Task readRetired=Task.CompletedTask;
+        private bool listRequested;
         private string? preferredMatch;
         private bool CanSaveMatch => view is {Solo:true,Winner:-1,Tick:>0} && session?.CanSave==true &&
             adminPending==null && !adminNaming && watch==null;
-        private bool LibraryBusy => listing!=null || opening!=null;
+        private bool Listing => listRequested || listing!=null;
+        private bool LibraryBusy => Listing || opening!=null;
         private MatchEntry? Highlighted => matchIndex>=0 && matchIndex<matches.Length ? matches[matchIndex] : null;
 
         private void NameMatch()
@@ -54,6 +59,11 @@ namespace Crossing
             continuedFrom=playingEntry=null;
             matchName=lastSave=libraryNote="";
             matches=Array.Empty<MatchEntry>();
+            // Revoke publication immediately. Observe obsolete faults without
+            // holding up play or joining a read at quit like a pending save.
+            if(((Task?)listing ?? opening) is Task read)
+                readRetired=read.ContinueWith(static old=>{ _=old.Exception; },TaskScheduler.Default);
+            listRequested=false;
             listing=null;
             opening=null;
             preferredMatch=null;
@@ -62,20 +72,15 @@ namespace Crossing
 
         private void OpenLibrary(string? selectedId=null)
         {
-            if(library==null || session!=null || watch!=null || LibraryBusy) return;
+            if(library==null || session!=null || watch!=null || opening!=null) return;
             boardOpen=false;
             libraryOpen=true;
             painted=Sheet.None;
             preferredMatch=selectedId;
             libraryNote="";
-            var local=library;
-            // The match just left may still be writing its final replay.
-            var wait=retiring;
-            listing=Task.Run(async () =>
-            {
-                if(wait!=null) await wait.ConfigureAwait(false);
-                return local.List();
-            });
+            // Reopens keep only the latest selection, never another worker
+            // waiting on the same read or the previous host's final replay.
+            if(listing==null) listRequested=true;
         }
 
         private void PollLibrary()
@@ -88,6 +93,13 @@ namespace Crossing
             if(!libraryOpen) return;
             try
             {
+                if(listRequested)
+                {
+                    if(!readRetired.IsCompleted || retiring!=null) return;
+                    listRequested=false;
+                    listing=Task.Run(library!.List);
+                    return;
+                }
                 if(listing?.IsCompleted==true)
                 {
                     var completed=listing;
@@ -273,7 +285,7 @@ namespace Crossing
             ui.Button(new Rect(x+815,y+17,130,43),"Refresh",()=>OpenLibrary(Highlighted?.Id),enabled:!LibraryBusy);
             ui.Button(new Rect(x+959,y+17,151,43),"Lobby   /   Esc",CloseLibrary);
             ui.Fill(new Rect(x,y+91,1110,1),Hair);
-            if(listing==null && matches.Length>0)
+            if(!Listing && matches.Length>0)
             {
                 int page=matchIndex/PageSize,startIndex=page*PageSize;
                 for(int i=0;i<PageSize && startIndex+i<matches.Length;i++)
@@ -306,9 +318,9 @@ namespace Crossing
             else
             {
                 const TextAnchor centre=TextAnchor.MiddleCenter;
-                ui.Text(new Rect(x,y+231,1110,50),listing!=null ? "Opening your matches…" :
+                ui.Text(new Rect(x,y+231,1110,50),Listing ? "Opening your matches…" :
                     libraryNote.Length>0 ? "Library unavailable" : "Your matches will appear here",26,White,true,centre);
-                if(listing==null && libraryNote.Length==0)
+                if(!Listing && libraryNote.Length==0)
                     ui.Text(new Rect(x,y+300,1110,88),
                         $"In solo play, {Shortcut(RidgeKey.Save)} makes a quick save. To name a save, press {Shortcut(RidgeKey.Admin)} and choose Name save…\n"+
                         "Finished solo games, hosted matches and AI games you watch to the end are added automatically.",

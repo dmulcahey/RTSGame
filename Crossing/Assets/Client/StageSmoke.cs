@@ -3,6 +3,7 @@ using System;
 using System.Collections;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -97,14 +98,82 @@ namespace Crossing
         {
             Leave();
             var stop=retiring ?? throw new InvalidOperationException("No retiring stage session");
+            // Hold the writer fence even if this host has already finished.
+            // Never yield with the gate held. Quit joins retiring on this thread.
+            var gate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                Retire(gate.Task);
+                OpenLibrary(id);
+                PollLibrary();
+                RequireStage(readRetired.IsCompleted && retiring is {IsCompleted:false} &&
+                    libraryOpen && listRequested && listing==null && opening==null && matches.Length==0,
+                    "library started before host retirement");
+            }
+            finally { gate.TrySetResult(true); }
             while (!stop.IsCompleted) yield return null;
             stop.GetAwaiter().GetResult();
-            FinishRetiring();
             retiredHosts++;
-            OpenLibrary(id);
             while (LibraryBusy) yield return null;
-            RequireStage(matches.Length==1 && Highlighted?.CanResume==true &&
+            RequireStage(retiring==null && matches.Length==1 && Highlighted?.CanResume==true &&
                 (id==null || Highlighted.Id==id),"save list "+libraryNote);
+        }
+
+        // Stage only the handoff after a real private read. A late completion
+        // must never publish a replay, an error or a selection into a new menu.
+        private static async Task<T> HoldRead<T>(Task<T> source,Task release)
+        {
+            var value=await source.ConfigureAwait(false);
+            await release.ConfigureAwait(false);
+            return value;
+        }
+
+        private IEnumerable StageLibraryPressure(string id)
+        {
+            foreach(var outcome in new[]{TaskStatus.RanToCompletion,TaskStatus.Faulted,TaskStatus.Canceled})
+            {
+                var release=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Task source,held;
+                if(outcome==TaskStatus.Canceled)
+                {
+                    OpenLibrary(id);
+                    PollLibrary();
+                    var list=listing ?? throw new InvalidOperationException("Missing refresh");
+                    source=list;
+                    held=listing=HoldRead(list,release.Task);
+                }
+                else
+                {
+                    ReviewMatch(Highlighted!);
+                    var read=opening ?? throw new InvalidOperationException("Missing replay read");
+                    source=read;
+                    held=opening=HoldRead(read,release.Task);
+                }
+                CloseLibrary();
+                var drain=readRetired;
+                RequireStage(!libraryOpen && !LibraryBusy && !drain.IsCompleted,"immediate read revocation");
+                while(!source.IsCompleted) yield return null;
+                source.GetAwaiter().GetResult();
+                // Closing while waiting must not queue another read or a
+                // chain of waiters. Keep only the final requested selection.
+                for(int i=0;i<3;i++)
+                {
+                    OpenLibrary();
+                    PollLibrary();
+                    RequireStage(LibraryBusy && listing==null && opening==null && readRetired==drain &&
+                        !drain.IsCompleted && watch==null,"single held reader");
+                    CloseLibrary();
+                }
+                OpenLibrary();
+                OpenLibrary(id);
+                if(outcome==TaskStatus.Canceled) release.SetCanceled();
+                else if(outcome==TaskStatus.Faulted) release.SetException(new InvalidDataException("Staged late read"));
+                else release.SetResult(true);
+                while(LibraryBusy) yield return null;
+                RequireStage(held.Status==outcome && drain.Status==TaskStatus.RanToCompletion &&
+                    libraryOpen && watch==null && actorOwner.Storage==null && libraryNote.Length==0 &&
+                    preferredMatch==id && Highlighted?.Id==id,"read recovery "+outcome);
+            }
         }
 
         private IEnumerator StageMatch()
@@ -175,6 +244,7 @@ namespace Crossing
             RequireStage(view.Paused && view.Tick==tick && view.KeepAlloy==reserve && view.Layout.Code==survey.Code,
                 "saved position");
             foreach (var step in StageReturn(entry.Id)) yield return step;
+            foreach (var step in StageLibraryPressure(entry.Id)) yield return step;
             ReviewMatch(Highlighted!);
             while (LibraryBusy) yield return null;
             RequireStage(watch is {Playback:true,Tick:0},"replay opening "+libraryNote);
