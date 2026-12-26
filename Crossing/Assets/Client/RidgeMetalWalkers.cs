@@ -92,7 +92,7 @@ namespace Crossing
             public long Direct, Mirror, ShadowOnly, MirrorShadowOnly, Motion, MainRendered, MirrorRendered;
             public long BytesCopied, BytesUploaded, BytesRead, DirtyRanges, Busy, Readbacks, Pending, Waits, Fences, Errors;
             public long ConstantWrites, Witnesses;
-            public long NativeSelections, NativeMirrors, ReleasedMirrors, NativeRows, NativeDirtyRows;
+            public long NativeSelections, IndexedRows, NativeMirrors, ReleasedMirrors, NativeRows, NativeDirtyRows;
             public long DensePublishes, SparsePublishes, StablePublishes;
             public long DenseSplits, DenseInteriorBytes;
             public string UploadStrategy;
@@ -232,6 +232,7 @@ namespace Crossing
                 AllSelected=selected==selectionCount;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.NativeSelections += company.projection.Count;
+                data.IndexedRows += company.rows.IndexedRows;
                 if (retainedSelection) data.RetainedSelections+=company.projection.Count;
                 if (company.retained) data.RetainedPoses+=company.projection.Count;
                 if (company.repeatedReport) data.RepeatedSelections += company.projection.Count;

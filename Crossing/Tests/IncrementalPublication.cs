@@ -134,6 +134,20 @@ namespace Crossing
             if(next.View(actor.Seat).ReportedContact(id)!.Orders.Single().Heading!=1 ||
                 first.ReportedContact(id)!.Orders.Single().Heading!=0)
                 throw new InvalidOperationException("A retained queue bypassed publication or changed history");
+
+            // Deliberately mutate only the flags of the tail in a retained
+            // two-leg queue. No setter or dirty marker can reveal this edit.
+            queue.Enqueue(Leg(0));
+            var pair=publish().View(actor.Seat).ReportedContact(id)!;
+            queue.Clear();
+            queue.Enqueue(Leg(1));
+            queue.Enqueue(new Directive(Maneuver.March,id,actor.MapX,actor.MapY,
+                flags:OrderFlags.Append|OrderFlags.Cautious));
+            var changed=publish().View(actor.Seat).ReportedContact(id)!;
+            if(!pair.OrderInputs.Pending || !changed.OrderInputs.Pending || changed.SharesPrivate(pair) ||
+                changed.Orders[1].Flags!=(OrderFlags.Append|OrderFlags.Cautious) ||
+                pair.Orders[1].Flags!=OrderFlags.Append || changed.Orders[0].Heading!=1)
+                throw new InvalidOperationException("A same-length queue hid a flag edit or changed its predecessor");
         }
 
         // Put a whole page after a visible row so a single retirement
@@ -281,8 +295,31 @@ namespace Crossing
             Require(next.Idle<=next.Length,"Idle publication storage grew beyond one generation");
         }
 
+        // The codec defines the logical representation. Deliberately flip
+        // one bit of each byte, including reserved or invalid values. The
+        // publication comparison must reject each without executing it.
+        private static void DirectiveIdentity()
+        {
+            using var stream=new System.IO.MemoryStream();
+            using var writer=new System.IO.BinaryWriter(stream);
+            var order=new Directive(Maneuver.March,1,flags:OrderFlags.Append);
+            DirectiveCodec.Write(writer,order);
+            var bytes=stream.ToArray();
+            using var input=new System.IO.MemoryStream(bytes);
+            using var reader=new System.IO.BinaryReader(input);
+            Require(order.Same(DirectiveCodec.Read(reader)),"Identical directive did not survive the codec");
+            for(int i=0;i<bytes.Length;i++)
+            {
+                input.Position=0;
+                bytes[i]^=1;
+                Require(!order.Same(DirectiveCodec.Read(reader)),$"Publication ignored directive byte {i}");
+                bytes[i]^=1;
+            }
+        }
+
         internal static void WorldPublication()
         {
+            DirectiveIdentity();
             PublicationLeases();
             RecordedPoseChanges();
             RecordedOwnerDetails();
@@ -529,11 +566,20 @@ namespace Crossing
             var pending=once.View(owner);
             var repeat=publish(1<<owner);
             var wait=repeat.View(owner);
+            // Only the queued worker can bypass recapture. The paid ticket
+            // remains mutable, even when the producer clock has not advanced.
+            Require(repeat.Workload.OwnerReuses==1 && repeat.Workload.OwnerRows==1 &&
+                pending.ReportedContact(id)==wait.ReportedContact(id),
+                "Unchanged route rebuilt private owner inputs or skipped the producer");
             Require(Contact.InspectionRows<Directive>.Pinned==pinnedOrders+1 &&
                 Contact.InspectionRows<Job>.Pinned==pinnedJobs+1,
                 "An unchanged cut copied its inspection inputs twice");
             var direct=game.View(owner).WithEvents(Array.Empty<BattleEvent>());
             var before=SeatPacket(direct);
+            var restored=Duel.RestoreState(game.SaveState(),game.Scale).View(owner).WithEvents(Array.Empty<BattleEvent>());
+            var saved=restored.ReportedContact(id)!;
+            Require(saved.Flags==march.Flags && saved.Orders.Single().Flags==leg.Flags &&
+                SeatPacket(restored).SequenceEqual(before),"Persisted active or pending order changed");
             using var relay=new DuelTransport.ReportBody();
             var none=Array.Empty<(long,RidgeOrderResult)>();
             var events=Array.Empty<BattleEvent>();
@@ -881,6 +927,18 @@ namespace Crossing
                 !whole.ReportedContact(first)!.SharesPresentation(full.ReportedContact(first)!) &&
                 SeatPacket(filtered).SequenceEqual(SeatPacket(game.WatchReport(observer))),
                 "Rank shift rebuilt surviving sources or reused a recycled actor");
+            // A nonempty private detail survives a pure pose change and
+            // an in-place queue edit. Neither may pin it on a foreign row.
+            game.StageProjection(tail,true,prior.Heading==0 ? 1 : 0);
+            var moved=read(observer).View(RidgeWatch.All).ReportedContact(tail)!;
+            game.StageProjection(tail,false,0);
+            var queued=read(observer);
+            var revised=queued.View(owner).ReportedContact(tail)!;
+            Require(prior!=moved && moved!=revised && moved.SharesDetail(prior) && revised.SharesDetail(moved) &&
+                prior.Orders.Single().Heading==1 && revised.Orders.Single().Heading==0 &&
+                revised.Detail.Charge==7 && queued.View(observer).ReportedContact(tail)!.Detail.Charge==0 &&
+                SeatPacket(queued.View(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))),
+                "A private detail changed, escaped or was repinned during a pose or order edit");
             game.StageObservedTransfer(observer,tail);
             var changed=read(observer);
             var incoming=changed.View(observer).ReportedContact(tail)!;
@@ -1141,6 +1199,62 @@ namespace Crossing
             }
         }
 
+        // Deliberate value controls. Every logical detail byte must survive
+        // pinning, including data absent from ordinary movement recordings.
+        private static void DetailIdentity()
+        {
+            var blank=new Contact();
+            blank.Close();
+            var detail=new FieldDetail[1];
+            var bytes=System.Runtime.InteropServices.MemoryMarshal.AsBytes(detail.AsSpan());
+            for(int i=0;i<bytes.Length;i++)
+            {
+                bytes[i]=1;
+                var held=blank.Fork();
+                held.Detail=detail[0];
+                held.Close();
+                var edit=held.Fork();
+                edit.Detail=detail[0];
+                Require(edit.SharesDetail(held) && held.Detail.Equals(detail[0]) &&
+                    held.SharesDetail(blank)==detail[0].Equals(default(FieldDetail)),
+                    $"Incomplete field pin at byte {i}");
+                edit.Detail=default;
+                Require(edit.SharesDetail(blank) && held.Detail.Equals(detail[0]),
+                    $"Field edit reached a retained reader at byte {i}");
+                bytes[i]=0;
+            }
+        }
+
+        // Staged report rows isolate home readiness, rank replacement and
+        // the removed suffix. Deployment and head counts are independent
+        // of pose, but must move with the seat and role.
+        private static void SelectionHomes()
+        {
+            static Contact Home(int id,int seat,int health=1,int build=0) =>
+                new Contact { Id=id,Seat=seat,Kind=Hull.Base,Health=health,BuildTicks=build };
+            var rows=new[]{Home(1,0),Home(2,0),Home(3,1),new Contact { Id=4,Kind=Hull.Worker },
+                new Contact { Id=5,Seat=1,Kind=Hull.Patrol }};
+            var first=new DuelView.ContactRows(null,rows,rows.Length,0);
+            var changes=new[]{Home(1,0,build:1),Home(3,1,health:0)};
+            var cut=new DuelView.ContactRows(first,changes,rows.Length,0,new[]{0,2},changes.Length);
+            var tally=cut.Counts(0,true);
+            Require(tally.Owner.Home(cut)==cut[1] && tally.Second.Home(cut)==null &&
+                tally.Owner.Total==(0,1,2) && tally.Second.Total==(1,0,0),
+                "Readiness change retained a dead or unfinished headquarters");
+            var replacement=new[]{Home(1,0),Home(6,0),Home(3,1),new Contact { Id=4,Seat=1,Kind=Hull.Worker }};
+            var restored=new DuelView.ContactRows(cut,replacement,replacement.Length,0);
+            tally=restored.Counts(0,true);
+            Require(tally.Owner.Home(restored)==restored[0] && tally.Second.Home(restored)==restored[2] &&
+                tally.Owner.Total==(0,0,2) && tally.Second.Total==(0,1,0) &&
+                first.Counts(0,true).Second.Home(first)==first[2] && cut.Counts(0,true).Owner.Home(cut)==cut[1],
+                "Replacement or removed suffix corrupted a current or retained Watch tally");
+            long updates=WatchTally.DiagnosticUpdates;
+            var last=new DuelView.ContactRows(restored,new[]{Home(7,0),restored[1],restored[2],restored[3]},restored.Count,0);
+            Require(last.Counts(0,true).Owner.Home(last)==last[0] && last[0].Id==7 &&
+                last.ChangesFrom(restored).Affected==1 && WatchTally.DiagnosticUpdates==updates,
+                "Equivalent replacement lost the new home or rewrote its contribution");
+        }
+
         private static void SelectionRanges()
         {
             const int page=sizeof(ulong)*8, count=2*page+3;
@@ -1149,7 +1263,10 @@ namespace Crossing
             var first=new DuelView.ContactRows(null,rows,count,0);
             int[] positions={0,page-1,page,page*2+1};
             var edits=positions.Select(i=>Entry(i,1)).ToArray();
+            long updates=WatchTally.DiagnosticUpdates;
             var next=new DuelView.ContactRows(first,edits,count,0,positions,positions.Length);
+            Require(WatchTally.DiagnosticUpdates==updates && next.Counts(0,true).Owner.Total.Workers==count,
+                "A pose change rewrote unchanged Watch contributions");
             var sparse=next.ChangesFrom(first);
             Require(!sparse.Dense && sparse.Affected==positions.Length &&
                 sparse.MoveNext() && sparse.Current==(0,1) &&
@@ -1186,6 +1303,8 @@ namespace Crossing
         {
             QueueIdentity<Directive>(values=>new Contact { Orders=values });
             QueueIdentity<Job>(values=>new Contact { Jobs=values });
+            DetailIdentity();
+            SelectionHomes();
             SelectionRanges();
             const int seats=RidgeCapacity.Participants,owner=3,recipient=5;
             var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);

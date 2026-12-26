@@ -785,13 +785,30 @@ namespace Crossing
                     Kind=u.Kind;
                     flags=moves ? Moving : (byte)0;
                     Traffic=0;
-                    // Enclose the continuous origin and integer endpoint.
-                    // Limit growth on both axes, including on long diagonals.
+                    // Round outward only where the continuous centre needs
+                    // it. Integer bounds contain both raw and rounded poses.
+                    // A step leaving this interval invalidates nearby lists.
                     var (tx,ty)=moves && u.Path?.Count>0 ? u.Path.Peek() : (x,y);
-                    L=Math.Max(x-distance,Math.Min(x,tx)-1);
-                    width=checked((ushort)(Math.Min(x+distance,Math.Max(x,tx)+1)-L));
-                    T=Math.Max(y-distance,Math.Min(y,ty)-1);
-                    height=checked((ushort)(Math.Min(y+distance,Math.Max(y,ty)+1)-T));
+                    L=Math.Max(x-distance,Math.Min(sx<x ? x-1 : x,tx));
+                    width=checked((ushort)(Math.Min(x+distance,Math.Max(sx>x ? x+1 : x,tx))-L));
+                    T=Math.Max(y-distance,Math.Min(sy<y ? y-1 : y,ty));
+                    height=checked((ushort)(Math.Min(y+distance,Math.Max(sy>y ? y+1 : y,ty))-T));
+                }
+
+                internal bool Separate(in TravelBox other,int gap)
+                {
+                    int dx=Math.Max(L-other.R,other.L-R);
+                    if(dx>gap+1) return true;
+                    int dy=Math.Max(T-other.B,other.T-B);
+                    if(dy>gap+1) return true;
+                    // Each positive component bounds BOTH relative endpoints.
+                    // Keep it only if the larger magnitude is at most twice
+                    // the smaller. Then the sweep's endpoint subtraction is
+                    // exact (Sterbenz), so clamped projection cannot undershoot
+                    // this bound. Integer squared survey distances are exact.
+                    if(dx<width+other.width) dx=0;
+                    if(dy<height+other.height) dy=0;
+                    return (long)dx*dx+(long)dy*dy>=(long)gap*gap;
                 }
 
                 internal bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
@@ -977,9 +994,6 @@ namespace Crossing
                 return box.Terrain==Clearance.Clear;
             }
 
-            private static bool SeparateBoxes(in TravelBox box,in TravelBox other,int gap) =>
-                box.L>other.R+gap || box.R+gap<other.L || box.T>other.B+gap || box.B+gap<other.T;
-
             private static ushort Singleton(int rank) => (uint)rank<=ushort.MaxValue-Single ?
                 (ushort)(Single+rank) : Pending;
 
@@ -1002,7 +1016,7 @@ namespace Crossing
                     ++visited;
 #endif
                     ref readonly var other=ref routes[i];
-                    if(SeparateBoxes(box,other,scale.Gap(box.Kind,other.Kind)+1)) continue;
+                    if(box.Separate(in other,scale.Gap(box.Kind,other.Kind))) continue;
                     if(count==NeighborSlots) return Overflow;
                     if(count==0) first=i;
                     else if(!ranks.IsEmpty) ranks[count]=i;

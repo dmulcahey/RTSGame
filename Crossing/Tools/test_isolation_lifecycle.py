@@ -1,16 +1,18 @@
 """Offline scheduler controls. Use private locks, fake sensors and disposable directories.
 
-Run before workspace retirement tests. These checks cost one short Python child
+Run before workspace retirement tests. These checks use short child processes
 and exercise actual queue/lock semantics. Revisit when scheduler admission,
 guard inheritance or workspace attachment ownership changes.
 """
-from contextlib import ExitStack, nullcontext, redirect_stderr
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr
+import errno
 import fcntl
 import io
 import json
 import os
 from pathlib import Path
 import pickle
+import signal
 import subprocess
 import sys
 import tempfile
@@ -101,6 +103,118 @@ class SchedulerLifecycle(unittest.TestCase):
         self.hooks.release.assert_called_once_with(self.token, 0)
         self.outside()
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin process-group exit semantics')
+    def test_exited_helper_after_leader_is_reaped_keeps_the_lease_until_absent(self):
+        # An exiting spawn helper can remain in the group after communicate().
+        # Hold a real helper unreaped until cleanup checks it. The separate
+        # child must be untouched. Revisit if Darwin's group semantics change.
+        with subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, process_group=0) as peer, \
+                subprocess.Popen(['/bin/cat'], stdin=subprocess.PIPE, process_group=0) as leader, \
+                subprocess.Popen(['/usr/bin/true'], process_group=leader.pid) as helper:
+            self.assertEqual(os.waitid(os.P_PID, helper.pid, os.WEXITED | os.WNOWAIT).si_status, 0)
+            leader.communicate(timeout=3)
+            self.assertEqual(leader.returncode, 0)
+            def reap(_):
+                self.hooks.release.assert_not_called()
+                with isolation._open() as lock, self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(helper.wait(timeout=3), 0)
+            with isolation.slot('light', project=self.project), patch.object(isolation.time, 'sleep', side_effect=reap):
+                isolation._terminate(leader.pid, leader)
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(leader.pid, 0)
+            self.assertIsNone(peer.poll())
+            peer.communicate(timeout=3)
+            self.assertEqual(peer.returncode, 0)
+        self.hooks.release.assert_called_once_with(self.token, 0)
+        self.outside()
+
+    def test_process_group_refusal_requires_proof_of_exit(self):
+        # Never escalate a denied signal. A live leader, live group, lost
+        # inspection, persistent denial or different permission error fails.
+        denied = PermissionError(errno.EPERM, 'denied')
+        other = PermissionError(errno.EACCES, 'different denial')
+        lost = OSError(errno.EIO, 'probe failed')
+        for leader, outcomes, failure in (
+                (None, [denied], denied),
+                (0, [denied, None], denied),
+                (0, [denied, denied], denied),
+                (0, [denied, lost], lost),
+                (0, [other], other)):
+            process = SimpleNamespace(poll=lambda: leader, wait=lambda: leader)
+            with self.subTest(leader=leader, outcomes=outcomes), \
+                    patch.object(isolation.os, 'killpg', side_effect=outcomes) as send, \
+                    patch.object(isolation.time, 'monotonic', side_effect=[0, 3]), \
+                    patch.object(isolation.time, 'sleep'):
+                with self.assertRaises(type(failure)) as caught:
+                    isolation._terminate(123, process)
+                self.assertIs(caught.exception, failure)
+                self.assertEqual([c.args for c in send.call_args_list],
+                                 [(123, signal.SIGTERM)] + ([(123, 0)] if len(outcomes) == 2 else []))
+
+    def test_early_signal_refusal_retires_guard_and_preserves_the_result(self):
+        # Never strand the guard's duplicate lock. An absent group preserves
+        # the command's result. A live group must fail even a successful job.
+        absent = ProcessLookupError(errno.ESRCH, 'gone')
+        for code, probe, status in ((0, None, 1), (7, absent, 7), (0, absent, 0)):
+            self.hooks.release.reset_mock()
+            result = self.assertRaises(PermissionError) if probe is None else nullcontext()
+            with self.subTest(code=code, probe=probe), ExitStack() as patches:
+                with result, isolation.slot('light', project=self.project) as receipt:
+                    with isolation.process([sys.executable, '-IB', '-c', f'raise SystemExit({code})']) as child:
+                        receipt['result'] = child.wait(timeout=3)
+                        self.assertEqual(receipt['result'], code)
+                        patches.enter_context(patch.object(isolation.os, 'killpg', side_effect=[
+                            PermissionError(errno.EPERM, 'denied'), probe]))
+                self.hooks.release.assert_called_once_with(self.token, status)
+                self.outside()
+
+    def test_interruption_during_drain_keeps_guard_until_helper_exits(self):
+        # Hold the helper on a pipe, not a timing guess. It inherits ignored
+        # TERM and only exits after the cancellation handler has returned.
+        code = ('import os, signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                'os._exit(0) if os.fork() else os.read(0, 1)')
+        # Detached runners can inherit SIG_IGN. Exercise Python's default
+        # Ctrl-C handling here and restore the runner's actual disposition.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        sleep = isolation.time.sleep
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            self.hooks.release.reset_mock()
+            resumed = False
+            def interrupt(delay):
+                nonlocal resumed
+                if not resumed:
+                    signal.getsignal(sig)(sig, None)
+                    self.hooks.release.assert_not_called()
+                    child.stdin.close()
+                    resumed = True
+                sleep(delay)
+            error = KeyboardInterrupt if sig == signal.SIGINT else SystemExit
+            with self.subTest(sig=sig), ExitStack() as patches:
+                original = signal.getsignal(sig)
+                with self.assertRaises(error) as caught, isolation.slot('light', project=self.project):
+                    with isolation.process([sys.executable, '-IB', '-c', code], stdin=subprocess.PIPE) as child:
+                        self.assertEqual(child.wait(timeout=3), 0)
+                        patches.enter_context(patch.object(isolation.time, 'sleep', side_effect=interrupt))
+                self.assertTrue(resumed)
+                self.assertEqual(signal.getsignal(sig), original)
+                if sig != signal.SIGINT:
+                    self.assertEqual(caught.exception.code, 128 + sig)
+                self.hooks.release.assert_called_once_with(self.token, 128 + sig)
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(child.pid, 0)
+                self.outside()
+
+    def test_still_signalable_after_final_deadline_is_not_success(self):
+        with patch.object(isolation.os, 'killpg') as send, \
+                patch.object(isolation.time, 'monotonic', side_effect=[0, 3, 3, 6]), \
+                self.assertRaises(OSError) as failure:
+            isolation._terminate(123)
+        self.assertEqual(failure.exception.errno, errno.EBUSY)
+        self.assertEqual([c.args for c in send.call_args_list],
+                         [(123, signal.SIGTERM), (123, 0), (123, signal.SIGKILL), (123, 0)])
+
     def test_failed_cancelled_and_unmanaged(self):
         for error, status in ((ValueError(), 1), (KeyboardInterrupt(), 130), (SystemExit(143), 143)):
             with self.assertRaises(type(error)), isolation.slot('managed', project=self.project):
@@ -159,12 +273,13 @@ class SchedulerLifecycle(unittest.TestCase):
     def test_scenario_keeps_source_while_queued_between_slots_and_during_external_execution(self):
         import scenario
         dest, blocked, state = self.competing_retirement('scenario')
+        @contextmanager
         def prepare():
             blocked()
             with isolation.slot('managed', project=dest / 'Crossing'):
                 blocked()
+                yield dest / 'Checks.dll', {}
             blocked()
-            return dest / 'Checks.dll', {}
         def invoke(*_):
             blocked()
             admit = isolation._admit

@@ -788,24 +788,68 @@ namespace Crossing
                 private readonly bool priorSurvey;
                 private readonly Dictionary<(Hull,int,int),(bool Occupied,int Reserved)> slots=new();
                 private readonly List<(Hull Kind,int X,int Y)> claims=new();
+                private readonly Dictionary<int,List<Contact>> nearby=new();
+                private readonly int clearance;
 
-                internal GuardBerths(DuelView view,bool priorSurvey)
+                internal GuardBerths(DuelView view,bool priorSurvey,Columns? scratch)
                 {
                     this.view=view;
                     this.priorSurvey=priorSurvey;
+                    var scale=view.Layout.Scale;
+                    if(scratch!=null && ReferenceEquals(scratch.BerthGap.Scale,scale))
+                    {
+                        clearance=scratch.BerthGap.Gap;
+                        return;
+                    }
+                    // As in lane reservations, bound mixed pairs using
+                    // the current game's spacing table.
+                    for(Hull a=0;a<=RidgeDesigns.Last;a++)
+                    {
+                        if(!RidgeStats.Mobile(a) || RidgeStats.Marine(a)) continue;
+                        for(Hull b=0;b<=a;b++)
+                            if(RidgeStats.Mobile(b) && !RidgeStats.Marine(b))
+                                clearance=Math.Max(clearance,scale.Gap(a,b));
+                    }
+                    if(scratch!=null) scratch.BerthGap=(scale,clearance);
                 }
 
                 private bool Overlaps(Hull kind,(int X,int Y) p,Hull other,int x,int y) =>
                     RidgeSpan(p.X,p.Y,x,y)<Squared(view.Layout.Scale.Gap(kind,other));
 
-                private (bool Occupied,int Reserved) Inspect(Hull kind,(int X,int Y) p)
+                // Keep only this survey's contacts. Bound all rotated
+                // stations from the actual site, then test exact gaps
+                // below. Only our own destinations are known.
+                private List<Contact> Candidates(in RidgeSite site)
+                {
+                    if(nearby.TryGetValue(site.Id,out var rows)) return rows;
+                    rows=new List<Contact>();
+                    int x=site.X,y=site.Y;
+                    long radius=0;
+                    for(int i=0;i<BerthCount;i++)
+                    {
+                        var p=site.Muster(i);
+                        radius=Math.Max(radius,Math.Max(Math.Abs((long)p.X-x),Math.Abs((long)p.Y-y)));
+                    }
+                    long bound=radius+clearance;
+                    bool Near(int px,int py) => Math.Abs((long)px-x)<bound && Math.Abs((long)py-y)<bound;
+                    foreach(var c in view.Units)
+                    {
+                        if(!RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
+                        if(Near(c.X,c.Y) ||
+                            c.Seat==view.Seat && c.State==Work.Move && Near(c.TargetX,c.TargetY))
+                            rows.Add(c);
+                    }
+                    nearby.Add(site.Id,rows);
+                    return rows;
+                }
+
+                private (bool Occupied,int Reserved) Inspect(in RidgeSite site,Hull kind,(int X,int Y) p)
                 {
                     if(!RidgeConvoy.Fits(view.Layout,kind,p.X,p.Y)) return (true,-1);
                     bool occupied=false;
                     int reserved=0;
-                    foreach(var c in view.Units)
+                    foreach(var c in Candidates(site))
                     {
-                        if(!RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
                         bool here=Overlaps(kind,p,c.Kind,c.X,c.Y);
                         // A nearby shuttle is traffic, not a claim on a
                         // legal station. Give new substitutes full clearance
@@ -821,10 +865,10 @@ namespace Crossing
                     return (occupied,reserved);
                 }
 
-                private bool Available(Contact guard,(int X,int Y) p,bool substitute)
+                private bool Available(in RidgeSite site,Contact guard,(int X,int Y) p,bool substitute)
                 {
                     var key=(guard.Kind,p.X,p.Y);
-                    if(!slots.TryGetValue(key,out var slot)) slots[key]=slot=Inspect(guard.Kind,p);
+                    if(!slots.TryGetValue(key,out var slot)) slots[key]=slot=Inspect(site,guard.Kind,p);
                     if(slot.Reserved!=0 && slot.Reserved!=guard.Id || substitute && slot.Occupied) return false;
                     foreach(var prior in claims)
                     {
@@ -845,7 +889,7 @@ namespace Crossing
                         if(view.Layout.Blocked(p.X,p.Y)) continue;
                         // Keep the original first open centre when legal.
                         // Only new substitutes must avoid passing traffic.
-                        if(!view.Layout.WorldScale || Available(guard,p,substitute))
+                        if(!view.Layout.WorldScale || Available(site,guard,p,substitute))
                         {
                             point=p;
                             return true;
@@ -858,7 +902,7 @@ namespace Crossing
                         if(!substitute && (settled || guard.State==Work.Move || guard.Detail.Deployed))
                         {
                             for(int i=0;i<BerthCount;i++)
-                                if(site.Muster(i)==current && Available(guard,current,false))
+                                if(site.Muster(i)==current && Available(site,guard,current,false))
                                 {
                                     point=current;
                                     return true;

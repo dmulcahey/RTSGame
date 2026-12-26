@@ -22,11 +22,15 @@ namespace Crossing
         private readonly RidgeRigParts parts = new();
         private Workers? workers;
         private RidgeMotion.ReportGroups? groups;
-        private Dictionary<int, Fitting> live = new(Limit), next = new(Limit);
+        private readonly Dictionary<int, Fitting> live = new(Limit);
+        // Keep publication order for both the common same-slot lookup and
+        // retirement. A consumed slot cannot authorize a second binding.
+        private List<Fitting?> prior = new(Limit), next = new(Limit);
         private DuelView? report;
         private RidgePresentationFrame frame;
         private float time;
         private int retired;
+        private bool readable;
         internal bool CanRetain { get; private set; }
         private RidgeScaleSnapshot scale = RidgeScale.Default;
 
@@ -77,6 +81,14 @@ namespace Crossing
         {
             if(view!=null && current.Frame.Report!=null && !ReferenceEquals(view,current.Frame.Report))
                 throw new InvalidOperationException("Equipment and pose require the same report.");
+            // A failed company submission may have skipped Draw. No part
+            // of that sample can reach the lobby, a retry or a new gauge.
+            bool interrupted = next.Count!=0 || (report!=null && !readable);
+            if (interrupted)
+            {
+                Retire(prior);
+                Retire(next);
+            }
             if (view != null && scale.PhysicalRevision != view.Layout.Scale.PhysicalRevision)
             {
                 Draw(); // Retire against the outgoing pools before replacing their fits.
@@ -91,7 +103,8 @@ namespace Crossing
                 ReferenceEquals(view,current.Frame.Report) && current.Frame.Follows(frame) &&
                 current.Frame.Delta==0 && current.Frame.Seconds==frame.Seconds &&
                 retired==view.EffectsThrough && !current.HasFerry && view.Residents.Length==0 &&
-                next.Count==0 && live.Count==current.Company.Count;
+                !interrupted && live.Count==current.Company.Count;
+            readable = CanRetain;
             groups = current;
             // The only sample without an actor can fall between two reads
             // of a held tick. Retire its state when the reader missed a frame.
@@ -130,7 +143,7 @@ namespace Crossing
                 bool rare = amount > 0 && unit.CargoKind == 1;
                 fitting.Load(amount, rare, reports ? unit.AmmoPack : 0);
             }
-            var deck = fitting.Pose(unit.Id, position, heading, distance, weight, time);
+            var deck = fitting.Pose(position, heading, distance, weight, time);
             bool clamped = unit.Kind==Hull.Scout && unit.WorldScale && groups!.Restrained(unit.Id);
             if (clamped) fitting.Reset();
             fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface);
@@ -145,7 +158,7 @@ namespace Crossing
             // A berth carries identity and role. Stores and weapon state are
             // stowed until the server returns a field contact on disembarkation.
             var fitting = Bind(passenger,worldScale);
-            var deck = fitting.Pose(passenger.Id, position, heading, distance, weight, time);
+            var deck = fitting.Pose(position, heading, distance, weight, time);
             fitting.Posture(false,position,heading,time,surface);
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
             return deck;
@@ -153,26 +166,31 @@ namespace Crossing
 
         private Fitting Bind(in RidgeActorKey key,bool worldScale)
         {
-            // Most actors keep their fitting. Misses and role changes are
-            // the only paths that need the pool for this gauge.
-            Fitting fitting;
-            if (live.Remove(key.Id, out var prior))
+            int row=next.Count;
+            var fitting = row<prior.Count ? prior[row] : null;
+            if (fitting==null || fitting.Key.Id!=key.Id) live.TryGetValue(key.Id,out fitting);
+            if (fitting!=null)
             {
-                if (prior.Kind==key.Kind && prior.Faction==key.Faction && prior.Fit.Scaled==worldScale)
-                    fitting = prior;
-                else
+                int old=fitting.Row;
+                if (old>=prior.Count || prior[old]!=fitting)
+                    throw new ArgumentException("Duplicate walker in the presented roster.",nameof(key));
+                prior[old]=null;
+                if (fitting.Kind!=key.Kind || fitting.Faction!=key.Faction || fitting.Fit.Scaled!=worldScale)
                 {
-                    PoolFor(prior.Kind,prior.Faction,prior.Fit.Scaled).Release(prior);
-                    fitting = PoolFor(key.Kind,key.Faction,worldScale).Get();
+                    // A failed replacement must not leave a pooled alias.
+                    live.Remove(key.Id);
+                    PoolFor(fitting.Kind,fitting.Faction,fitting.Fit.Scaled).Release(fitting);
+                    fitting=null;
                 }
             }
-            else fitting = PoolFor(key.Kind,key.Faction,worldScale).Get();
-            if (!fitting.Key.Equals(key))
+            if (fitting==null)
             {
-                fitting.Reset();
-                fitting.Key=key;
+                fitting=PoolFor(key.Kind,key.Faction,worldScale).Get();
+                live[key.Id]=fitting;
             }
-            next.Add(key.Id, fitting);
+            if (!fitting.Key.Equals(key)) fitting.Rebind(key);
+            fitting.Row=row;
+            next.Add(fitting);
             return fitting;
         }
 
@@ -184,7 +202,7 @@ namespace Crossing
         // Reuse the building picker so both follow the visible LOD and recoil.
         private readonly Dictionary<Mesh,RidgeIndustry.PickMesh> mountedMeshes=new();
         private Fitting? CurrentFitting(DuelView view,Contact unit) =>
-            report!=null && RidgeSelection.CanReadPose(report,view,unit) &&
+            readable && next.Count==0 && report!=null && RidgeSelection.CanReadPose(report,view,unit) &&
             live.TryGetValue(unit.Id,out var item) && item.Key.Equals(new RidgeActorKey(view,unit)) &&
             item.Deck.gameObject.activeInHierarchy ? item : null;
 
@@ -256,19 +274,32 @@ namespace Crossing
             return new UnityEngine.Pose(rim, socket.rotation);
         }
 
+        private void Retire(List<Fitting?> order)
+        {
+            foreach (var gone in order)
+            {
+                if (gone==null) continue;
+                live.Remove(gone.Key.Id);
+                PoolFor(gone.Kind,gone.Faction,gone.Fit.Scaled).Release(gone);
+            }
+            order.Clear();
+        }
+
         public void Draw()
         {
             // Only continuously observed IDs can keep a fitting. Retire all
             // other renderers and their shadows before either camera draws.
-            foreach (var gone in live.Values) PoolFor(gone.Kind,gone.Faction,gone.Fit.Scaled).Release(gone);
-            live.Clear();
-            (live, next) = (next, live);
+            if (live.Count!=next.Count) Retire(prior);
+            else prior.Clear();
+            (prior,next)=(next,prior);
+            readable = report!=null;
         }
 
         public void Dispose()
         {
             root.gameObject.SetActive(false);
             live.Clear();
+            prior.Clear();
             next.Clear();
             foreach (var pool in pools.Values) pool.Dispose();
             pools.Clear();
@@ -344,7 +375,12 @@ namespace Crossing
             private Transform? alloy, rare, secondAlloy, secondRare, pack, support;
             private (int amount, bool rare, int rounds) displayed;
             internal readonly Transform Deck;
-            internal RidgeActorKey Key;
+            internal RidgeActorKey Key { get; private set; }
+            internal int Row;
+            private readonly float cycle;
+            private readonly Vector3 socketArm;
+            private float seed;
+            private bool active;
             internal readonly RidgeCombatMount? Weapon;
             internal RidgeIndustry.PickKit? Picking;
             internal Transform? Coupling => Kind == Hull.Worker ? pack : Weapon?.Magazine;
@@ -368,6 +404,8 @@ namespace Crossing
                 Fit = fit;
                 Kind = kind;
                 Faction = faction;
+                cycle = RidgeCompany.Armoured(kind,faction) ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle;
+                socketArm = Socket(kind,faction) - Pivot;
                 Deck = new GameObject(kind == Hull.Worker ? "Load coupling" :
                     kind == Hull.Scout ? "Survey coupling" : "Weapon coupling")
                     { layer = MovingLayer }.transform;
@@ -446,7 +484,13 @@ namespace Crossing
                     return;
                 }
                 if (Kind is not (Hull.Patrol or Hull.Heavy)) return;
-                if (deployed) support ??= Support(surface);
+                if (deployed && support==null)
+                {
+                    support=Support(surface);
+                    // The picker snapshots the attached renderers, including
+                    // inactive ones. Only the first deployment adds children.
+                    Picking=null;
+                }
                 if (support == null) return;
                 if (support.gameObject.activeSelf != deployed) support.gameObject.SetActive(deployed);
                 // Planted supports stay on their feet through deck vibration.
@@ -685,13 +729,19 @@ namespace Crossing
                 return Deck.position + frame * Vector3.Scale(pitchRotation*local,Fit.Body);
             }
 
-            internal Vector4 Pose(int id, Vector3 position, Quaternion heading, float travel,
+            internal void Rebind(in RidgeActorKey key)
+            {
+                Reset();
+                Key=key;
+                seed=Mathf.Repeat((key.Id - 1) * .618034f, 1f);
+            }
+
+            internal Vector4 Pose(Vector3 position, Quaternion heading, float travel,
                                   float motion, float seconds)
             {
                 // Like WalkerFactory.AprilMount, follow WalkerPose.hlsl's rigid
                 // deck. The instanced walkers also have a per-serial gait seed.
-                float seed = Mathf.Repeat((id - 1) * .618034f, 1f);
-                float phase = Mathf.Repeat(travel / Fit.Stride / (RidgeCompany.Armoured(Kind,Faction) ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle) + seed, 1f) * (2 * Mathf.PI);
+                float phase = Mathf.Repeat(travel / Fit.Stride / cycle + seed, 1f) * (2 * Mathf.PI);
                 float idle = Mathf.Sin(1.69f * seconds + 2 * Mathf.PI * seed);
                 float weight = Mathf.Clamp01(motion);
                 float bounce = Mathf.Lerp(.0017f * idle, .0033f * Mathf.Cos(2 * phase - .27f), weight);
@@ -700,11 +750,17 @@ namespace Crossing
                 var tilt = Quaternion.AngleAxis(pitch * Mathf.Rad2Deg, Vector3.right);
                 frame = heading;
                 pitchRotation = tilt;
-                var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * (Socket(Kind,Faction) - Pivot);
+                var socket = Pivot + new Vector3(sway, bounce, 0) + tilt * socketArm;
                 Deck.SetPositionAndRotation(position + heading * Vector3.Scale(socket,Fit.Body),
                     heading * (Fit.Body.y==Fit.Body.z ? tilt : Fit.DeckTilt(pitch)));
                 if (Kind==Hull.Worker) AdvanceHandoff(seconds);
-                if (!Deck.gameObject.activeSelf) Deck.gameObject.SetActive(true);
+                // Only this pool activates or hides the deck. Activate after
+                // placing it, once per checkout, even on a key-only rebind.
+                if (!active)
+                {
+                    Deck.gameObject.SetActive(true);
+                    active=true;
+                }
                 // Reuse the socket's rotation about local X before scaling. The
                 // two YZ coefficients are cos(pitch) and sin(pitch).
                 return new Vector4(1 - 2 * tilt.x * tilt.x, 2 * tilt.x * tilt.w, bounce, sway);
@@ -722,6 +778,7 @@ namespace Crossing
             internal void Hide()
             {
                 Deck.gameObject.SetActive(false);
+                active=false;
                 Key = default;
                 Reset();
             }

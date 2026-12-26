@@ -38,6 +38,12 @@ namespace Crossing
         // is available to orders with two anchors, such as a span or a drop.
         public readonly int Heading, X2, Y2;
         public readonly OrderFlags Flags;
+
+        // Compare every encoded field. Struct padding is not a game value.
+        internal bool Same(in Directive other) =>
+            Action==other.Action && Unit==other.Unit && X==other.X && Y==other.Y &&
+            Heading==other.Heading && Flags==other.Flags && X2==other.X2 && Y2==other.Y2;
+
         public Directive(Maneuver action, int unit = 0, int x = 0, int y = 0,
             int heading = 0, OrderFlags flags = OrderFlags.None, int x2 = 0, int y2 = 0)
         {
@@ -384,8 +390,28 @@ namespace Crossing
             internal byte Bay,Fabricated;
         }
 
-        private FieldDetail storedDetail;
-        public FieldDetail Detail { get => storedDetail; set { RequireWriter(); storedDetail=value; } }
+        // Most contacts have no field operation. A pose replacement and a
+        // writable fork can share this value without retaining a prior row.
+        private sealed class FieldSnapshot
+        {
+            internal readonly FieldDetail Value;
+            private FieldSnapshot(in FieldDetail value) => Value=value;
+            internal static FieldSnapshot? Capture(in FieldDetail value,FieldSnapshot? prior)
+            {
+                if(prior!=null && SameDetail(value,prior.Value)) return prior;
+                return SameDetail(value,default) ? null : new FieldSnapshot(value);
+            }
+        }
+
+        private FieldSnapshot? storedDetail;
+        public FieldDetail Detail
+        {
+            get => storedDetail==null ? default : storedDetail.Value;
+            set { RequireWriter(); storedDetail=FieldSnapshot.Capture(value,storedDetail); }
+        }
+#if CROSSING_CHECKS
+        internal bool SharesDetail(Contact other) => ReferenceEquals(storedDetail,other.storedDetail);
+#endif
         private int storedTargetX;
         public int TargetX { get => storedTargetX; set { RequireWriter(); storedTargetX=value; } }
         private int storedTargetY;
@@ -618,12 +644,7 @@ namespace Crossing
             if(left.Shares(right)) return true;
             if(left.Length!=right.Length) return false;
             for(int i=0;i<left.Length;i++)
-            {
-                var x=left[i];
-                var y=right[i];
-                if(x.Action!=y.Action || x.Unit!=y.Unit || x.X!=y.X || x.Y!=y.Y ||
-                   x.Heading!=y.Heading || x.Flags!=y.Flags || x.X2!=y.X2 || x.Y2!=y.Y2) return false;
-            }
+                if(!left[i].Same(right[i])) return false;
             return true;
         }
 
@@ -665,14 +686,15 @@ namespace Crossing
             FiringAt==other.FiringAt;
 
         private bool projected;
-        private Contact Expose(in Exposure value,bool transfer=false)
+        private Contact Expose(in Exposure value,Contact? prior=null,bool transfer=false)
         {
             // Only a newly observed template, still owned exclusively by
             // this writer, can be completed in place. Never modify a prior
             // owner's sealed row or transfer its facts to another viewer.
             var row=transfer && projected && !published && facts==null ? this :
                 new Contact(Scale) { projected=true, body=this.body, FiringAt=this.FiringAt };
-            row.Detail=value.Detail; row.Pad=value.Pad;
+            row.storedDetail=FieldSnapshot.Capture(value.Detail,prior?.storedDetail);
+            row.Pad=value.Pad;
             row.TargetX=value.TargetX; row.TargetY=value.TargetY;
             row.Bay=value.Bay; row.Fabricated=value.Fabricated;
             row.PlannedX=value.PlannedX; row.PlannedY=value.PlannedY; row.PlannedHeading=value.PlannedHeading;
@@ -685,13 +707,16 @@ namespace Crossing
             int pad,int firing,in FieldDetail posture,Contact? prior,bool owner)
         {
             bool reuse=prior!=null && prior.Scale==scale && prior.body.Data.Same(common);
-            if(reuse && prior!.FiringAt==firing && (prior.HasOwnerFacts ? owner :
-                prior.Pad==pad && SameDetail(prior.Detail,posture)))
+            if(reuse && prior!.FiringAt==firing && prior.HasOwnerFacts==owner &&
+                (owner || prior.Pad==pad && SameDetail(prior.Detail,posture)))
                 return prior;
             return new Contact(scale)
             {
                 projected=true, body=reuse ? prior!.body : new Body { Data=common,Frozen=true },
-                FiringAt=firing,Pad=pad,TargetX=common.X,TargetY=common.Y,Detail=posture
+                FiringAt=firing,Pad=pad,TargetX=common.X,TargetY=common.Y,
+                // ForOwner installs the exact private value. A public row
+                // may reuse only a previously observed posture.
+                storedDetail=owner ? null : FieldSnapshot.Capture(posture,prior?.facts==null ? prior?.storedDetail : null)
             };
         }
 
@@ -718,7 +743,7 @@ namespace Crossing
             if(prior!=null && !prior.HasOwnerFacts && prior.Sighting==serial &&
                 prior.SeenFrom==since && prior.SeenAfter==after && SharesPresentation(prior) &&
                 prior.FiringAt==FiringAt && prior.Matches(value)) return prior;
-            var row=Expose(value);
+            var row=Expose(value,prior?.HasOwnerFacts==false ? prior : null);
             row.Sighting=serial;
             row.SeenFrom=since;
             row.SeenAfter=after;
@@ -732,7 +757,7 @@ namespace Crossing
             bool same=previous!=null && previous.Same(input,stats,orders);
             if(same && SharesPresentation(prior!) && prior!.FiringAt==FiringAt &&
                 prior.Matches(value) && Equal(jobs,prior.storedJobs)) return prior;
-            var row=Expose(value,transfer:true);
+            var row=Expose(value,prior,transfer:true);
             // A template can supply only identical sealed private values.
             // A new attachment always owns its own body, exposure and row.
             var shared=same ? previous : null;
@@ -1227,6 +1252,7 @@ namespace Crossing
                         CopiedBytes+=IntPtr.Size;
                         changes[page]|=1UL<<k;
                         changed++;
+                        tally.Replace(seat,previous,current,i,seat==0);
                         if(previous==null || previous.Id!=current.Id)
                         {
                             if(positions!=null) throw new InvalidOperationException("Sparse membership changed.");
@@ -1236,14 +1262,10 @@ namespace Crossing
                     if(rows==oldPage) pages.Share(page,prior!.pages!);
                 }
                 if(positions!=null && cursor!=updates) throw new InvalidOperationException("Change outside selection.");
-                // Retire every displaced or removed contribution before
-                // installing its successor. Positions are viewer-local.
-                foreach(var range in ChangesFrom(prior))
-                    for(int i=range.Start;i<range.End;i++)
-                    {
-                        if(prior!=null && i<prior.Count) tally.Update(seat,prior.At(i),i,-1,seat==0);
-                        if(i<count) tally.Update(seat,At(i),i,1,seat==0);
-                    }
+                // Replacements were applied in viewer rank while sealing.
+                // Only a removed suffix has no corresponding selected row.
+                if(prior?.pages!=null)
+                    for(int i=count;i<prior.Count;i++) tally.Update(seat,prior.At(i),i,-1,seat==0);
                 tally.Resolve(this,seat);
                 counts=tally;
                 // Dense redaction may have indexed the writer's pooled

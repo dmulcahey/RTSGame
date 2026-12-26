@@ -10,6 +10,7 @@ SAMPLER(sampler_CrossingReflection);
 TEXTURE2D(_RidgeClouds);
 SAMPLER(sampler_RidgeClouds);
 float4 _ValleySun;
+float4 _RiverAirOrigin; // Active Ridge mirror eye XYZ and its mean plane Y.
 
 float RidgeClearDay()
 {
@@ -81,12 +82,30 @@ float3 LowlandPerspective(float3 color, float depth, float altitude, float3 view
     return lerp(color, fog, haze * haze * (1 - .82 * saturate(view.y)));
 }
 
+float2 ValleyAirColumn(float3 eye, float3 positionWS)
+{
+    float depth = length(positionWS - eye);
+    float altitude = max(0, eye.y);
+    // The virtual eye is below the plane. Intersect the actual segment,
+    // including grazing rays, without dividing by the ray's near-zero slope.
+    // The clip bias may expose a narrow band *below* the plane: no air there.
+    float plane = _RiverAirOrigin.w;
+    if (eye.y < plane && all(eye == _RiverAirOrigin.xyz))
+    {
+        float above = max(0,positionWS.y - plane);
+        depth *= above / (above + (plane - eye.y));
+        altitude = max(0,plane);
+    }
+    return float2(depth,altitude);
+}
+
 float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float ridge)
 {
     // Haze belongs to the low river valley. Preserve the overhead command
     // camera's contrast even when a large army needs a very wide field of view.
-    float depth = length(positionWS - _WorldSpaceCameraPos);
-    float altitude = max(0, _WorldSpaceCameraPos.y);
+    float2 columnInAir = ValleyAirColumn(_WorldSpaceCameraPos,positionWS);
+    float depth = columnInAir.x;
+    float altitude = columnInAir.y;
     float3 result = color;
     if (ridge > .5)
     {

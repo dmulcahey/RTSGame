@@ -35,6 +35,24 @@ internal static partial class Checks
 
     public static void Main(string[] args)
     {
+        // The dispatcher needs this guard before scheduling any managed
+        // fixture. Return the frozen catalogue in this same process.
+        if (args.Length == 1 && args[0] == "--admit-schema")
+        {
+            try
+            {
+                Console.Write(ScenarioFiles.Json(new
+                {
+                    entries = MatchSchema.Verify(), suites = Suites.Select(s => s.Description)
+                }));
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error.Message);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
         if (args.Length == 6 && args[0] == "--storage-pressure")
         {
             Environment.ExitCode = SaveHostChecks.HeldHost(args[1..]);

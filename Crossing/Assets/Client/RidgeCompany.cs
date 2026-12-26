@@ -113,6 +113,8 @@ namespace Crossing
         internal struct PassDiagnostics
         {
             internal int Calls, Instances, ShadowOnlyCalls, ShadowOnlyInstances, MotionInstances, PropertyRows;
+            // CPU grouping only. A hit avoids one dictionary lookup.
+            internal int CellLookups, CellHits;
             internal long TransformBytes, PropertyBytes;
             internal long SubmittedBytes => TransformBytes + PropertyBytes;
 
@@ -490,9 +492,9 @@ namespace Crossing
             return default;
         }
 
-        // A stable report usually arrives in the same order. Reordering or
-        // adding a row builds one reverse index for both cameras. An ordinal
-        // alone never identifies a contact. Report IDs also include riders.
+        // Casualties compact a roster in order. Walk the prior rows once,
+        // indexing only IDs skipped on the way to a surviving actor. A
+        // reorder can still find any skipped row for both camera histories.
         internal sealed class Continuity
         {
             internal struct Row
@@ -505,17 +507,18 @@ namespace Crossing
             private Row[] previous = new Row[Capacity];
             internal Row[] Current = new Row[Capacity];
             private readonly Dictionary<int,int> moved = new(Capacity);
-            private int count, priorCount;
+            private int count, priorCount, cursor;
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             internal int RetiredRows => Math.Max(0,priorCount - count);
+            internal int IndexedRows => moved.Count;
 #endif
             internal bool SameSlot(int index) => index < priorCount &&
                 previous[index].Actor.Equals(Current[index].Actor);
 
             internal void Clear()
             {
-                count = priorCount = 0;
+                count = priorCount = cursor = 0;
                 moved.Clear();
             }
 
@@ -523,7 +526,7 @@ namespace Crossing
             {
                 (previous,Current) = (Current,previous);
                 priorCount = count;
-                count = 0;
+                count = cursor = 0;
                 moved.Clear();
             }
 
@@ -531,21 +534,29 @@ namespace Crossing
             {
                 if(count!=0 || priorCount!=length) return false;
                 Array.Copy(previous,Current,length);
-                count=length;
+                count=cursor=length;
                 return true;
+            }
+
+            private int FindPrior(int id)
+            {
+                if(cursor<priorCount && previous[cursor].Actor.Id==id) return cursor++;
+                if(moved.Count!=0 && moved.TryGetValue(id,out int earlier)) return earlier;
+                while(cursor<priorCount)
+                {
+                    int index=cursor++;
+                    int skipped=previous[index].Actor.Id;
+                    if(skipped==id) return index;
+                    moved.Add(skipped,index);
+                }
+                return priorCount;
             }
 
             internal int Add(in RidgeActorKey actor, Chassis body, out Row last)
             {
                 int index = count;
                 if (index == Capacity) throw new InvalidOperationException("Company exceeds the authorized roster.");
-                int slot = index;
-                if (priorCount > 0 && (index >= priorCount || previous[index].Actor.Id != actor.Id))
-                {
-                    if (moved.Count == 0)
-                        for (int i = 0; i < priorCount; i++) moved.Add(previous[i].Actor.Id,i);
-                    if (!moved.TryGetValue(actor.Id,out slot)) slot = priorCount;
-                }
+                int slot = FindPrior(actor.Id);
                 ref var row = ref Current[index];
                 row = new Row { Actor = actor, Body = body,
                     Direct = -1, Mirror = -1, Motion = -1 };
@@ -613,6 +624,10 @@ namespace Crossing
 
             private readonly Dictionary<(int x, int z, Side side, int lod, bool shadow, Chassis body), int> cells =
                 new Dictionary<(int, int, Side, int, bool, Chassis), int>(Capacity);
+            // Dense ranks alternate bodies. Only reuse a slot from this lens
+            // and grouping pass, after the full current cell key matches.
+            private readonly ((int x,int z,Side side,int lod,bool shadow,Chassis body) key,int slot)[] recent =
+                new ((int,int,Side,int,bool,Chassis),int)[(int)MeshFamily.Count];
             private readonly (int head, int count)[] chains = new (int,int)[Capacity];
             private readonly Payload?[] payloads = new Payload[Limit+1];
 
@@ -670,6 +685,7 @@ namespace Crossing
 
             internal void ResetGroups()
             {
+                Array.Clear(recent,0,recent.Length);
                 cells.Clear();
                 detail.Clear();
             }
@@ -740,12 +756,30 @@ namespace Crossing
                 Remember(index,lod);
                 if (company.metal != null && company.metal.Active && company.metal.Selected.IsSet(index)) return;
                 var cell = (x, z, faction, lod, shadow, walker.Body);
-                if (!cells.TryGetValue(cell,out int slot))
+                ref var last = ref recent[(int)walker.Body.Family];
+                // An empty entry has a null chassis and cannot match a walker.
+                bool hit = last.key == cell;
+                int slot;
+                if (hit) slot = last.slot;
+                else
                 {
-                    slot = cells.Count;
-                    cells.Add(cell,slot);
-                    chains[slot] = (-1,0);
+                    if (!cells.TryGetValue(cell,out slot))
+                    {
+                        slot = cells.Count;
+                        cells.Add(cell,slot);
+                        chains[slot] = (-1,0);
+                    }
+                    last = (cell,slot);
                 }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if (company.audit != null)
+                {
+                    ref var totals = ref company.audit.Data;
+                    ref var pass = ref (mirror ? ref totals.Mirror : ref totals.Direct);
+                    if (hit) pass.CellHits++;
+                    else pass.CellLookups++;
+                }
+#endif
                 ref var chain = ref chains[slot];
                 next[index] = chain.head;
                 chain = (index,chain.count + 1);
@@ -834,7 +868,6 @@ namespace Crossing
                         cursor = next[i];
                         remaining--;
                         ref Walker walker = ref instances[i];
-                        data.Poses[n] = walker.Pose;
                         serial[n] = walker.Serial;
                         if (shared) data.Deck[n] = walker.Deck;
                         data.Stride[n] = walker.Stride;
@@ -850,6 +883,7 @@ namespace Crossing
                             // primary draw and cannot publish a history slot.
                             rows.Current[i].Motion = i;
                         }
+                        else data.Poses[n] = walker.Pose;
                         n++;
                     }
                     if (n == 0) continue;

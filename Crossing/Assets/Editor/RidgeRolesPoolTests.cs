@@ -29,7 +29,7 @@ namespace Crossing.Editor
                     roles.Draw();
                 }
 
-                // Warm the fitting, both alternating dictionaries and both lookups in Bind.
+                // Warm the fitting, its ID lookup and both publication orders.
                 Hold();
                 Hold();
                 Hold();
@@ -41,6 +41,199 @@ namespace Crossing.Editor
                     for (int i=0;i<32;i++) Hold();
                 },Is.Not.AllocatingGCMemory());
                 Assert.That(roles.DamagePoint(report,worker).HasValue);
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
+        // Staged render-reader control. A full draw batch moves through
+        // both lookup paths, a lost slot, pool reuse and a viewer reversal.
+        [Test]
+        public void ReorderedFittingsStayWithThePresentedWorker()
+        {
+            var owner = new GameObject("Dense fitting order");
+            try
+            {
+                using var roles = new RidgeRoles(owner.transform);
+                var groups = new RidgeMotion.ReportGroups();
+                int count = RidgeCapacity.Render.DrawBatch;
+                var workers = new Contact[count];
+                var decks = new Vector4[count];
+                var marks = new Vector3?[count];
+                for (int i=0;i<count;i++)
+                    workers[i]=new Contact { Id=count+i,Kind=Hull.Worker,Sighting=1,Health=1,Maximum=1,
+                        WorldScale=true,AmmoPack=i==0 ? 1 : 0 };
+                var report = new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=workers }.PairedView();
+                Vector4 Add(int i) => roles.Add(workers[i],Side.Custodians,Vector3.right*i,
+                    Quaternion.identity,i,1);
+                void Present(bool reverse=false,bool cold=false)
+                {
+                    roles.Begin(report,groups);
+                    for (int row=0;row<count;row++)
+                    {
+                        int i=reverse ? count-1-row : row;
+                        var deck=Add(i);
+                        if (cold) decks[i]=deck;
+                        else Assert.AreEqual(decks[i],deck,"Serial gait changed at "+i);
+                    }
+                    // The pending order must reject a second binding even
+                    // when the original contact changed slots.
+                    Assert.Throws<ArgumentException>(() => Add(0));
+                    Assert.IsFalse(roles.DamagePoint(report,workers[0]).HasValue,"Read a partial sample");
+                    roles.Draw();
+                    for (int i=0;i<count;i++)
+                    {
+                        var mark=roles.DamagePoint(report,workers[i]);
+                        Assert.IsTrue(mark.HasValue);
+                        if (cold) marks[i]=mark;
+                        else Assert.AreEqual(marks[i],mark,"Equipment moved to a different worker at "+i);
+                    }
+                    int active=Array.FindAll(owner.GetComponentsInChildren<LODGroup>(),
+                        group => group.name=="QuayReel" && group.transform.parent.name=="Load").Length;
+                    Assert.AreEqual(report.Seat==0 ? 1 : 0,active);
+                    Assert.AreEqual(report.Seat==0,roles.SupplySocket(report,workers[0]).HasValue);
+                }
+                Present(cold:true);
+                Present();
+                report.SwitchPairedViewer(1);
+                Present(reverse:true);
+                report.SwitchPairedViewer(0);
+                Present();
+                roles.Begin(report,groups);
+                for (int i=1;i<count;i++) Add(i);
+                roles.Draw();
+                Assert.IsFalse(roles.DamagePoint(report,workers[0]).HasValue);
+                Assert.IsFalse(roles.SupplySocket(report,workers[0]).HasValue);
+                Present();
+                // Releasing in report order and checking out in the same
+                // order forces the shared pool to change serials.
+                roles.Begin(null,groups);
+                Present();
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
+        [Test]
+        public void InterruptedEquipmentCannotReachARetryOrTheLobby()
+        {
+            var owner = new GameObject("Interrupted fitting");
+            try
+            {
+                using var roles = new RidgeRoles(owner.transform);
+                var groups = new RidgeMotion.ReportGroups();
+                var a = new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,AmmoPack=1 };
+                var b = new Contact { Id=2,Kind=Hull.Worker,Health=1,Maximum=1,AmmoPack=1 };
+                var report = new DuelView { Units=new[]{a,b} }.PairedView();
+                void Add(Contact worker) => roles.Add(worker,report.Own,Vector3.zero,Quaternion.identity,0,0);
+                int Active() => Array.FindAll(owner.GetComponentsInChildren<Transform>(),
+                    item => item.name=="Load coupling").Length;
+                roles.Begin(report,groups);
+                Add(a); Add(b);
+                roles.Draw();
+                Assert.AreEqual(2,Active());
+                roles.Begin(report,groups);
+                Assert.IsFalse(roles.DamagePoint(report,a).HasValue,"Exposed the previous sample before binding");
+                Add(a);
+                // Simulate a failed submission. B is still outstanding in
+                // the prior order and A is in the incomplete new one.
+                roles.Begin(report,groups);
+                Assert.AreEqual(0,Active(),"Partial equipment survived a retry");
+                Add(a);
+                roles.Draw();
+                Assert.AreEqual(1,Active());
+                Assert.IsTrue(roles.SupplySocket(report,a).HasValue);
+                // Deliberately invalid passenger. Reject the replacement
+                // without retaining an ID pointing into the worker pool.
+                roles.Begin(report,groups);
+                var invalid=new RidgeActorKey(a.Id,0,report.Own,Hull.Lead,1,3,1);
+                Assert.Throws<ArgumentOutOfRangeException>(() =>
+                    roles.Aboard(invalid,Vector3.zero,Quaternion.identity,0,0));
+                roles.Begin(null,groups);
+                roles.Begin(report,groups);
+                Add(a);
+                roles.Draw();
+                Assert.IsTrue(roles.SupplySocket(report,a).HasValue);
+                roles.Begin(report,groups);
+                Add(a);
+                roles.Begin(null,groups);
+                Assert.AreEqual(0,Active(),"Partial equipment survived a return to the lobby");
+                Assert.IsFalse(roles.SupplySocket(report,a).HasValue);
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
+        [Test]
+        public void UnstartedReplacementCannotRetainThePriorReel()
+        {
+            var owner = new GameObject("Unbound sample");
+            try
+            {
+                using var roles = new RidgeRoles(owner.transform);
+                var groups = new RidgeMotion.ReportGroups();
+                var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+                DuelView Published(int rounds) => DuelView.EditorAudience(roster,0,new[]{
+                    new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,AmmoPack=rounds } });
+                ulong sequence=0;
+                void Begin(DuelView view)
+                {
+                    groups.Clear();
+                    groups.Add(view,view.Units[0],true);
+                    groups.Frame=new RidgePresentationFrame(view,++sequence,1,0,0);
+                    roles.Begin(view,groups);
+                }
+                void Show(DuelView view)
+                {
+                    roles.Add(view.Units[0],view.Own,Vector3.zero,Quaternion.identity,0,0);
+                    roles.Draw();
+                }
+                var a=Published(1);
+                var b=Published(0);
+                Begin(a); Show(a);
+                Assert.IsTrue(roles.SupplySocket(a,a.Units[0]).HasValue);
+                Begin(b); // Interrupted before the first Add.
+                Begin(b);
+                Assert.IsFalse(roles.CanRetain);
+                Assert.IsFalse(roles.SupplySocket(b,b.Units[0]).HasValue);
+                Show(b);
+                Begin(b);
+                Assert.IsTrue(roles.CanRetain);
+                Assert.IsTrue(roles.DamagePoint(b,b.Units[0]).HasValue);
+                Assert.IsFalse(roles.SupplySocket(b,b.Units[0]).HasValue);
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
+        [Test]
+        public void FirstDeploymentAddsThePatrolScreensToPicking()
+        {
+            var owner = new GameObject("Guard picking");
+            try
+            {
+                using var roles = new RidgeRoles(owner.transform);
+                var groups = new RidgeMotion.ReportGroups();
+                var guard = new Contact { Id=1,Kind=Hull.Patrol,Health=1,Maximum=1,WorldScale=true };
+                var report = new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=new[]{guard} }.PairedView();
+                var camera=new GameObject("Guard probe").AddComponent<Camera>();
+                camera.enabled=false;
+                camera.transform.SetParent(owner.transform,false);
+                camera.orthographic=true;
+                camera.orthographicSize=.1f;
+                RidgeIndustry.PickKit Present(bool deployed)
+                {
+                    guard.Detail=new FieldDetail { Deployed=deployed };
+                    roles.Begin(report,groups);
+                    roles.Add(guard,report.Own,Vector3.zero,Quaternion.identity,0,0);
+                    roles.Draw();
+                    return roles.GuardParts(report,guard) ?? throw new InvalidOperationException("Missing guard");
+                }
+                var stowed=Present(false);
+                // Omission control. Only the newly mounted screens may project.
+                foreach(var part in owner.GetComponentsInChildren<MeshRenderer>(true)) part.enabled=false;
+                Assert.IsFalse(stowed.Project(camera,1).HasValue);
+                var planted=Present(true);
+                Assert.IsTrue(planted.Project(camera,2).HasValue);
+                Assert.IsFalse(Present(false).Project(camera,3).HasValue);
+                Assert.AreSame(planted,Present(true));
+                Assert.IsTrue(planted.Project(camera,4).HasValue);
             }
             finally { Object.DestroyImmediate(owner); }
         }

@@ -888,7 +888,7 @@ namespace Crossing
                 float rise=Smooth(-96,bed,p);
                 float cut=Smooth(bed-8-11*fold,Mathf.Min(end-3,bed+10+6*head),p);
                 float foot=(3+11*head+9*ledge)*rise;
-                return Mathf.Lerp(foot,RidgeCoast.Water*.001f-19,cut);
+                return Mathf.Lerp(foot,ValleyFall.Water-19,cut);
             }
             float start=8*Mathf.Floor(z*.125f);
             return Mathf.Lerp(Profile(start),Profile(start+8),(z-start)*.125f);
@@ -981,7 +981,7 @@ namespace Crossing
                     float bay = flank + mouth*(EstuaryFade+inlet+sea*.16f);
                     bay += mouth*(.4f+Smooth(150,450,sea))*(88*(shelf-.5f)+32*(detail-.5f));
                     float headland = Smooth(-24,46,r-bay);
-                    float drowned = RidgeCoast.Water*.001f-19;
+                    float drowned = ValleyFall.Water-19;
                     h = Mathf.Lerp(h,Mathf.Lerp(drowned,h,headland),Smooth(72,163,sea));
                 }
                 else if (throat>=0)
@@ -1016,7 +1016,7 @@ namespace Crossing
                     float cut=Smooth(shore-17,shore+18+24*fold,r);
                     float lee=(.5f+headland)*Smooth(0,39,r-publicEdge);
                     float rock=13*ridge+7*(shelf-.5f)+8*(detail-.4f);
-                    float cliff=Mathf.Lerp(RidgeCoast.Water*.001f-16,
+                    float cliff=Mathf.Lerp(ValleyFall.Water-16,
                         Mathf.Max(h,1.5f)+rock*lee,cut);
                     h=Mathf.Lerp(h,cliff,intoSea*(1-Smooth(shore+25,shore+98,r)));
                     // The discovered service ward has a fixed public sill,
@@ -1985,7 +1985,7 @@ namespace Crossing
                     // Follow the adjacent wet cut up the rock. A negative
                     // setback denotes rock, never a dry road receiver.
                     return Rock.Add(p,n,Color.Lerp(new Color(.59f,.55f,.47f,0)*light,color,.38f),
-                        new Vector4(-1,0,p.y-RidgeCoast.Water*.001f,21));
+                        new Vector4(-1,0,p.y-ValleyFall.Water,21));
                 }
                 void Ring(Vector3[] points, Vector3[]? below, Vector3[]? above, float exposure)
                 {
@@ -3100,7 +3100,7 @@ namespace Crossing
                         float r=Mathf.Abs(X(i));
                         if (z>=apronEnd-10 || r<seam-35) continue;
                         var p=Plant(i,j,new Vector3(side*Pitch*Draw(),0,Pitch*Draw()));
-                        if (p.y<RidgeCoast.Water*.001f+.32f) continue;
+                        if (p.y<ValleyFall.Water+.32f) continue;
                         float run=Mathf.Abs(Vertex(i+1,j).y-Vertex(i,j).y);
                         float lift=Mathf.Abs(Vertex(i,j+1).y-Vertex(i,j).y);
                         float grade=Mathf.Max(run,lift)/Pitch;

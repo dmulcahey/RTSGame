@@ -529,7 +529,7 @@ namespace Crossing
                     // dock renderer culls, this remains a closed excavation.
                     if(polygon.Count<3)continue;
                     inside.Clear();
-                    const float water=RidgeCoast.Water*.001f;
+                    const float water=ValleyFall.Water;
                     foreach(var (index,point) in polygon)
                     {
                         var lowered=m.positions[index]-Vector3.up*.94f;

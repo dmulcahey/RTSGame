@@ -654,7 +654,8 @@ namespace Crossing.Editor
         {
             const string path="Assets/Editor/DeckLightTest.compute";
             var shader=UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>(path);
-            Check(shader && shader.HasKernel("Probe"),"Missing deck light probe.");
+            if (shader == null || !shader.HasKernel("Probe"))
+                throw new InvalidOperationException("Missing deck light probe.");
             int kernel=shader.FindKernel("Probe");
             using var sample=new ComputeBuffer(1,2*sizeof(float));
             var result=new Vector2[1];

@@ -15,6 +15,7 @@ float4 _ArcadeFrame[2];  // Signed inverse world dimensions, centre Y
 
 float ArcadeSky(float3 world,float3 n)
 {
+    float visible=1;
     [unroll] for(int i=0;i<2;i++)
     {
         float4 frame=_ArcadeFrame[i];
@@ -30,10 +31,11 @@ float ArcadeSky(float3 world,float3 n)
             // bounds the loss, including on downward-facing surfaces.
             float2 horizontal=(field.ba*255-128)/127;
             float loss=.5*(field.r+field.g*local.y+dot(horizontal,local.xz));
-            return 1-clamp(loss,0,.5+.5*local.y);
+            visible=1-clamp(loss,0,.5+.5*local.y);
+            break;
         }
     }
-    return 1;
+    return visible;
 }
 
 // Two point-loaded texels per continuous run. Count, highest edge and
@@ -53,121 +55,132 @@ bool NearDeck(float3 p)
 float3 DeckForm(float4x3 corners,float3 n)
 {
     float4 side=mul(corners,n);
-    if (all(side>=0)) return PolygonFormFactor(corners,float3(0,0,1),4);
-    if (all(side<=0)) return 0;
-
-    // Rotate to the first front vertex after an outside vertex. A convex
-    // panel has one contiguous run of one, two or three front vertices.
-    float4x3 q=corners;
-    if (side.y>0 && side.x<=0)
+    float3 form=0;
+    if (all(side>=0)) form=PolygonFormFactor(corners,float3(0,0,1),4);
+    else if (any(side>0))
     {
-        q=float4x3(corners[1],corners[2],corners[3],corners[0]);
-        side=side.yzwx;
+        // Rotate to the first front vertex after an outside vertex. A convex
+        // panel has one contiguous run of one, two or three front vertices.
+        float4x3 q=corners;
+        if (side.y>0 && side.x<=0)
+        {
+            q=float4x3(corners[1],corners[2],corners[3],corners[0]);
+            side=side.yzwx;
+        }
+        else if (side.z>0 && side.y<=0)
+        {
+            q=float4x3(corners[2],corners[3],corners[0],corners[1]);
+            side=side.zwxy;
+        }
+        else if (side.w>0 && side.z<=0)
+        {
+            q=float4x3(corners[3],corners[0],corners[1],corners[2]);
+            side=side.wxyz;
+        }
+        // Intersections are directions, normalized in PolygonFormFactor.
+        float3 start=side.x*q[3]-side.w*q[0];
+        if (side.y<=0)
+        {
+            float3 end=side.x*q[1]-side.y*q[0];
+            form=PolygonFormFactor(float4x3(start,q[0],end,start),start,3);
+        }
+        else if (side.z<=0)
+        {
+            float3 end=side.y*q[2]-side.z*q[1];
+            form=PolygonFormFactor(float4x3(start,q[0],q[1],end),start,4);
+        }
+        else
+        {
+            float3 last=side.z*q[3]-side.w*q[2];
+            form=PolygonFormFactor(float4x3(start,q[0],q[1],q[2]),last,5);
+        }
     }
-    else if (side.z>0 && side.y<=0)
-    {
-        q=float4x3(corners[2],corners[3],corners[0],corners[1]);
-        side=side.zwxy;
-    }
-    else if (side.w>0 && side.z<=0)
-    {
-        q=float4x3(corners[3],corners[0],corners[1],corners[2]);
-        side=side.wxyz;
-    }
-    // Intersections are directions, normalized in PolygonFormFactor.
-    float3 start=side.x*q[3]-side.w*q[0];
-    if (side.y<=0)
-    {
-        float3 end=side.x*q[1]-side.y*q[0];
-        return PolygonFormFactor(float4x3(start,q[0],end,start),start,3);
-    }
-    if (side.z<=0)
-    {
-        float3 end=side.y*q[2]-side.z*q[1];
-        return PolygonFormFactor(float4x3(start,q[0],q[1],end),start,4);
-    }
-    float3 last=side.z*q[3]-side.w*q[2];
-    return PolygonFormFactor(float4x3(start,q[0],q[1],q[2]),last,5);
+    return form;
 }
 
 // A moving leaf and its adjacent fixed bed can hide the same directions
 // from below. Project the leaf onto the bed from the receiver. Along its
 // length t, the projected distance from the hinge is k*t/(h+rise*t).
 // Clip that interval and the lateral edges before removing the overlap.
-float DeckOverlap(int row,float3 p,float3 hinge,float3 axis,float3 lateral,float width,float3 n)
+void DeckOverlap(int row,float3 p,float3 hinge,float3 axis,float3 lateral,float width,float3 n,out float overlap)
 {
+    overlap=0;
     float bank=sign(axis.y);
     float3 along=bank*float3(lateral.z,0,-lateral.x);
     float3 lift=axis*(2*bank);
     float h=hinge.y;
     float k=dot(lift*h-hinge*lift.y,along);
     int next=row+(k<0 ? -1 : 1)*(bank<0 ? -1 : 1);
-    if (next<0 || next>=(int)_DeckBounds.x) return 0;
+    if (next<0 || next>=(int)_DeckBounds.x) return;
     float4 bed=LOAD_TEXTURE2D(_DeckRoofs,int2(0,next));
     float4 span=LOAD_TEXTURE2D(_DeckRoofs,int2(1,next));
     float3 offset=bed.xyz-p-hinge;
     if (abs(offset.y)>.001 || abs(dot(offset,lateral))>.001 || abs(bed.w-width)>.001 ||
-        abs(abs(dot(span.xyz,along))-span.w)>.001) return 0;
+        abs(abs(dot(span.xyz,along))-span.w)>.001) return;
     float centre=dot(offset,along)*sign(k);
     float a=max(0,centre-span.w), b=centre+span.w;
     float farEdge=abs(k)/(h+lift.y);
-    if (b<=a || a>=farEdge) return 0;
+    if (b<=a || a>=farEdge) return;
     float lo=a*h/(abs(k)-a*lift.y);
     float hi=b>=farEdge ? 1 : b*h/(abs(k)-b*lift.y);
     float z=dot(hinge,lateral);
     float2 sideCut=max(0,float2(z,-z)-width)*lift.y/h;
     float slope=sideCut.x+sideCut.y;
     if (slope>2*width) hi=min(hi,2*width/slope);
-    if (hi<=lo) return 0;
+    if (hi<=lo) return;
     float3 start=hinge+lift*lo, end=hinge+lift*hi;
     float4x3 clipped=float4x3(start-lateral*(width-sideCut.x*lo),start+lateral*(width-sideCut.y*lo),
                              end+lateral*(width-sideCut.y*hi),end-lateral*(width-sideCut.x*hi));
     float3 d=bed.xyz-p;
     float edge=max(abs(dot(d,along))-span.w,abs(z)-width);
     float weight=1-smoothstep(width,2*width,edge);
-    return abs(dot(DeckForm(clipped,n),n))*weight;
+    overlap=abs(dot(DeckForm(clipped,n),n))*weight;
 }
 
 // Use URP's projected solid angle. U is the longitudinal half-axis, V is
 // the perpendicular half-width. The winding points toward the upper sky.
 float DeckLight(float3 p, float3 n)
 {
-    UNITY_BRANCH if (!NearDeck(p)) return 1;
-    float loss = 0;
-    [loop] for (int i=0;i<(int)_DeckBounds.x;i++)
+    float loss=0;
+    UNITY_BRANCH if (NearDeck(p))
     {
-        float4 bed=LOAD_TEXTURE2D(_DeckRoofs,int2(0,i));
-        float3 d=bed.xyz-p;
-        // Most visible points are on or above the road itself.
-        if (d.y<=0 && bed.y>=_DeckBounds.y) continue;
-        float4 extent=LOAD_TEXTURE2D(_DeckRoofs,int2(1,i));
-        float3 u=extent.xyz;
-        if (abs(d.z)>abs(u.z)+3*bed.w) continue;
-        float3 right=u/extent.w;
-        float3 across=normalize(float3(-u.z,0,u.x));
-        // Only the part above the horizon can hide sky. A replacement
-        // leaf pivots about its hinge. Avoid projecting an edge through p.
-        float side=dot(cross(across,right),d);
-        if (d.y+abs(u.y)<=0 || abs(side)<=.001) continue;
-        float edge=max(abs(dot(d,right))-extent.w,abs(dot(d,across))-bed.w);
-        if (edge>=2*bed.w) continue;
-        if (d.y<abs(u.y))
+        [loop] for (int i=0;i<(int)_DeckBounds.x;i++)
         {
-            float visible=saturate(.5+.5*d.y/abs(u.y));
-            d+=sign(u.y)*u*(1-visible);
-            u*=visible;
+            float4 bed=LOAD_TEXTURE2D(_DeckRoofs,int2(0,i));
+            float3 d=bed.xyz-p;
+            // Most visible points are on or above the road itself.
+            if (d.y<=0 && bed.y>=_DeckBounds.y) continue;
+            float4 extent=LOAD_TEXTURE2D(_DeckRoofs,int2(1,i));
+            float3 u=extent.xyz;
+            if (abs(d.z)>abs(u.z)+3*bed.w) continue;
+            float3 right=u/extent.w;
+            float3 across=normalize(float3(-u.z,0,u.x));
+            // Only the part above the horizon can hide sky. A replacement
+            // leaf pivots about its hinge. Avoid projecting an edge through p.
+            float side=dot(cross(across,right),d);
+            if (d.y+abs(u.y)<=0 || abs(side)<=.001) continue;
+            float edge=max(abs(dot(d,right))-extent.w,abs(dot(d,across))-bed.w);
+            if (edge>=2*bed.w) continue;
+            if (d.y<abs(u.y))
+            {
+                float visible=saturate(.5+.5*d.y/abs(u.y));
+                d+=sign(u.y)*u*(1-visible);
+                u*=visible;
+            }
+            float3 v=across*bed.w;
+            float4x3 corners=float4x3(d-u-v,d-u+v,d+u+v,d+u-v);
+            // Both faces of a raised metal leaf block the sky.
+            float3 f=sign(side)*DeckForm(corners,n);
+            float blocked=max(0,dot(f,n));
+            UNITY_BRANCH if (u.y!=0 && d.y>abs(u.y)+.001 && blocked>0)
+            {
+                float3 hinge=d-sign(u.y)*u;
+                float overlap;
+                DeckOverlap(i,p,hinge,u,across,bed.w,n,overlap);
+                blocked=max(0,blocked-overlap);
+            }
+            loss+=blocked*(1-smoothstep(bed.w,2*bed.w,edge));
         }
-        float3 v=across*bed.w;
-        float4x3 corners=float4x3(d-u-v,d-u+v,d+u+v,d+u-v);
-        // Both faces of a raised metal leaf block the sky.
-        float3 f=sign(side)*DeckForm(corners,n);
-        float blocked=max(0,dot(f,n));
-        UNITY_BRANCH if (u.y!=0 && d.y>abs(u.y)+.001 && blocked>0)
-        {
-            float3 hinge=d-sign(u.y)*u;
-            blocked=max(0,blocked-DeckOverlap(i,p,hinge,u,across,bed.w,n));
-        }
-        loss+=blocked*(1-smoothstep(bed.w,2*bed.w,edge));
     }
     return 1-clamp(loss,0,.5+.5*n.y);
 }
@@ -181,25 +194,27 @@ float RidgeSkyFill(float3 world,float3 n)
 static const float2 RainLean = float2(.071,-.032);
 float DeckRain(float3 world,float2 fade)
 {
-    UNITY_BRANCH if (!NearDeck(world)) return 1;
-    float3 sky=float3(RainLean.x,1,RainLean.y);
     float open=1;
-    [loop] for(int i=0;i<(int)_DeckBounds.x;i++)
+    UNITY_BRANCH if (NearDeck(world))
     {
-        float4 bed=LOAD_TEXTURE2D(_DeckRoofs,int2(0,i));
-        float4 extent=LOAD_TEXTURE2D(_DeckRoofs,int2(1,i));
-        float3 u=extent.xyz/extent.w;
-        float3 v=normalize(float3(-u.z,0,u.x));
-        float3 up=cross(v,u);
-        float3 d=bed.xyz-world;
-        // A real deck is horizontal. A repair leaf remains below vertical.
-        float incidence=dot(up,sky);
-        if (incidence<=0) continue;
-        float height=dot(up,d)/incidence;
-        if (height<=0) continue;
-        d-=sky*height;
-        float gap=max(abs(dot(d,u))-extent.w,abs(dot(d,v))-bed.w);
-        open=min(open,smoothstep(fade.x,fade.y,gap));
+        float3 sky=float3(RainLean.x,1,RainLean.y);
+        [loop] for(int i=0;i<(int)_DeckBounds.x;i++)
+        {
+            float4 bed=LOAD_TEXTURE2D(_DeckRoofs,int2(0,i));
+            float4 extent=LOAD_TEXTURE2D(_DeckRoofs,int2(1,i));
+            float3 u=extent.xyz/extent.w;
+            float3 v=normalize(float3(-u.z,0,u.x));
+            float3 up=cross(v,u);
+            float3 d=bed.xyz-world;
+            // A real deck is horizontal. A repair leaf remains below vertical.
+            float incidence=dot(up,sky);
+            if (incidence<=0) continue;
+            float height=dot(up,d)/incidence;
+            if (height<=0) continue;
+            d-=sky*height;
+            float gap=max(abs(dot(d,u))-extent.w,abs(dot(d,v))-bed.w);
+            open=min(open,smoothstep(fade.x,fade.y,gap));
+        }
     }
     return open;
 }

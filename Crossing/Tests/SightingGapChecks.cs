@@ -67,6 +67,7 @@ namespace Crossing
             internal void CheckPointClears(Duel game)
             {
                 BuildKnowledge(game);
+                CheckFootprintCorner(game);
                 var pass=points=new PointWorkspace();
                 int count=Words-summary;
                 if(count<=WindowGroup.WordCount) throw new Exception("Missing second point window");
@@ -108,6 +109,38 @@ namespace Crossing
                 if(PointDenseClears==0 || PointSparseClears==0 || PointClearBytes>=PointFullClearBytes)
                     throw new Exception("Point clearing did not exercise both paths");
                 Console.WriteLine($"PASS point resets cleared={PointClearBytes} prior={PointFullClearBytes}");
+            }
+
+            // A horizontal and a vertical span have the same top left
+            // corner. Combining their extents would falsely certify the
+            // occupied diagonal. Recheck after the visit stamp wraps.
+            private void CheckFootprintCorner(Duel game)
+            {
+                int rank=0;
+                while(rank<positionCount && (Column(X[rank])==0 || Row(Y[rank])==0)) rank++;
+                if(rank==positionCount) throw new Exception("Missing interior sight cell");
+                int x=left+Column(X[rank])*Pitch,y=top+Row(Y[rank])*Pitch;
+                for(int cut=0;cut<2;cut++)
+                {
+                    if(cut!=0) knowledgeVisit=int.MaxValue;
+                    var rows=KnowledgeRows(game,null,ReadOnlySpan<SightChange>.Empty,0);
+                    var cells=knowledgeCells.Span;
+                    Affected(rows,cells,x-Pitch,y-Pitch,x,y-Pitch);
+                    Affected(rows,cells,x-Pitch,y-Pitch,x-Pitch,y);
+                    if(ContainsRank(rows,rank)) throw new Exception("Corner included before the square");
+                    Affected(rows,cells,x-Pitch,y-Pitch,x,y);
+                    if(!ContainsRank(rows,rank)) throw new Exception("Overlapping sight spans skipped a live corner");
+                    long before=Contained;
+                    Affected(rows,cells,x-Pitch,y-Pitch,x,y);
+                    if(Contained!=before+1) throw new Exception("Repeated square was scanned twice");
+                }
+
+                bool ContainsRank(ReadOnlySpan<uint> rows,int target)
+                {
+                    var set=new CandidateRows(rows,positionCount);
+                    for(int i=set.Next();i>=0;i=set.Next()) if(i==target) return true;
+                    return false;
+                }
             }
 
             // Inspect the real geometric proof without suggesting an observer.
@@ -374,6 +407,8 @@ namespace Crossing
             var index=dependencies.Knowledge!;
             var before=KnowledgeWork;
             var start=KnowledgeRegions;
+            long area=index.Grid.FootprintArea,probes=index.Grid.FootprintProbes,contained=index.Grid.Contained;
+            long deferred=index.Grid.DeferredEyes;
             var initial=index.Publication.Totals;
             long origins=KnowledgeIndexWork.Origins;
             using var edit=new Scenario.Edit(this);
@@ -393,10 +428,16 @@ namespace Crossing
                 (warm ? hints<=0 : scanned==0 || candidates==0 || rays==0))
                 throw new InvalidOperationException($"Unmatched sight cut {label} warm={warm}, rows={tests}, cells={touched}, bins={scanned}, candidates={candidates}, hints={hints}, rays={rays}.");
             CheckKnowledgeRows();
+            area=index.Grid.FootprintArea-area;
+            probes=index.Grid.FootprintProbes-probes;
+            contained=index.Grid.Contained-contained;
+            deferred=index.Grid.DeferredEyes-deferred;
+            if(contained<=0 || probes>=area || deferred!=(CandidateKernel.Serial ? 0 : active))
+                throw new InvalidOperationException($"Unproven dense footprint or own survey {probes}/{area}, contained={contained}, deferred={deferred}/{active}.");
             if(warm && hints>=active && SeatCount>RidgeCapacity.PairedSeats &&
                 pruned==0 && scanned>0 && candidates==0)
                 throw new InvalidOperationException("Redundant scan after warm localized sight lookup.");
-            Console.WriteLine($"EX03 {label} active={active} warm={warm} visits={after.Visits-before.Visits} tests={tests} cells={touched} bins={scanned} pointCandidates={candidates} pruned={pruned} allCandidates={q.Candidates-initial.Candidates} hints={hints} rays={rays}");
+            Console.WriteLine($"EX03 {label} active={active} warm={warm} visits={after.Visits-before.Visits} tests={tests} cells={touched} bins={scanned} pointCandidates={candidates} pruned={pruned} allCandidates={q.Candidates-initial.Candidates} hints={hints} rays={rays} footprint={probes}/{area} deferred={deferred}");
             return touched;
         }
 
@@ -480,11 +521,31 @@ namespace Crossing
         private sealed partial class SurveyMemory
         {
             internal void PlantFull() => Array.Fill(filled,uint.MaxValue);
-            internal int ProofBytes => filled.Length*sizeof(uint);
+            internal int ProofBytes => (filled.Length+solid.Length)*sizeof(uint);
+
+            // Independent per-sample membership oracle for the compiled
+            // terrain masks. Do not infer sight from movement clearance.
+            internal void CheckTerrainSamples(RidgeMap layer)
+            {
+                const int pitch=RidgeExploration.Cell;
+                for(int row=0;row<height;row++)
+                for(int column=0;column<width;column++)
+                {
+                    int x=left+column*pitch+pitch/2,y=bottom-row*pitch-pitch/2;
+                    bool blocked=false;
+                    foreach(var wall in layer.TerrainRows)
+                        if(wall.L<=x && x<=wall.R && wall.T<=y && y<=wall.B) { blocked=true; break; }
+                    int i=row*width+column;
+                    if(blocked!=((solid[i>>5]&(1u<<(i&31)))!=0))
+                        throw new Exception($"Wrong survey terrain endpoint {x},{y}");
+                }
+            }
         }
 
         internal void PlantSurveyProof(int seat) => sightings![seat]!.Survey.PlantFull();
         internal int SurveyProofBytes(int seat) => sightings![seat]!.Survey.ProofBytes;
+        internal void CheckTerrainSamples(int seat) =>
+            sightings![seat]!.Survey.CheckTerrainSamples(View(seat).Layout);
 
         // Isolate the production observation between a pose write and
         // the next publication. No physical wall changes on this cut.
@@ -1232,11 +1293,57 @@ namespace Crossing
                 $"skipped={skipped} proofReads={live.ProofReads-a.ProofReads} proofWrites={live.ProofWrites-a.ProofWrites} " +
                 $"words={words}/{plain} rays={live.Rays-a.Rays} writes={live.Writes-a.Writes}");
             Require(live.Sources-a.Sources==direct.Sources-b.Sources && live.Rows-a.Rows==direct.Rows-b.Rows &&
-                skipped>0 && direct.Skipped==b.Skipped && words+skipped<=plain && words+cost<plain &&
-                live.Rays-a.Rays==direct.Rays-b.Rays && live.Writes==a.Writes && direct.Writes==b.Writes &&
+                // Each remaining scan reads both coverage and solid words.
+                skipped>0 && direct.Skipped==b.Skipped && words+skipped<=plain && 2*words+cost<plain &&
+                live.Rays-a.Rays<=direct.Rays-b.Rays && live.Writes==a.Writes && direct.Writes==b.Writes &&
                 original.SameCoverage(game.Exploration(0)),"Warm coverage repeated full scans or skipped new exposure");
             CapacityReplay(capture,game);
             SurveyBoundaries(start);
+        }
+
+        // A staged patrol uses the checked dry approach from OpenGrove.
+        // The real clearing command must retire both endpoint and strip
+        // proofs for its observer, while the other seat retains its woods.
+        private static void SurveyClearing()
+        {
+            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var game=FreeStart(map);
+            var scan=FreeStart(map);
+            scan.ScanExploration();
+            const int index=3;
+            int id=RidgeFeature.Grove(0,index);
+            var tree=map.Grove(0,index);
+            int Stage(Duel d) => d.SpanFixture(0,Hull.Patrol,0,tree.X-RidgeLayout.OriginX,
+                tree.Y-tree.Depth-2600-map.MainY);
+            var initial=game.ExplorationCost(0);
+            var prior=scan.ExplorationCost(0);
+            int patrol=Stage(game);
+            Require(Stage(scan)==patrol,"Mismatched clearing witness");
+            var held=game.View(0);
+            game.CheckTerrainSamples(0);
+            Require(SameSurveyCut(held,scan.View(0)) && !held.Exploration!.Explored(tree.X,tree.Y),
+                "A terrain endpoint was disclosed before clearing");
+            long rays=game.ExplorationCost(0).Rays-initial.Rays;
+            long all=scan.ExplorationCost(0).Rays-prior.Rays;
+            Require(rays<all,$"Clearing control exercised no blocked samples {rays}/{all}");
+            Order(game,0,Maneuver.ClearSite,patrol,id);
+            Order(scan,0,Maneuver.ClearSite,patrol,id);
+            int budget=Duel.Rate*60;
+            while(!game.View(0).Layout.Cleared(id) && budget-->0)
+            {
+                game.Step();
+                scan.Step();
+            }
+            var cleared=game.View(0);
+            Require(cleared.Layout.Cleared(id) && cleared.Exploration!.Explored(tree.X,tree.Y) &&
+                !held.Exploration!.Explored(tree.X,tree.Y) && !game.View(1).Layout.Cleared(id),
+                "Clearing left a stale terrain proof or changed an earlier or private report");
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                Require(SameSurveyCut(game.View(seat),scan.View(seat)),"Clearing differs from the full survey");
+                game.CheckTerrainSamples(seat);
+            }
+            Console.WriteLine($"Survey clearing rays={rays}/{all} retired private terrain proof");
         }
 
         private static bool SameSurveyCut(DuelView a,DuelView b) =>
@@ -1533,6 +1640,7 @@ namespace Crossing
         internal static void SightingGapChecks()
         {
             SurveySaturation();
+            SurveyClearing();
             Require(SurveyWall(false)==SurveyWall(true),"A distant reserve amplified local wall repair");
             SurveyRelocation();
             SurveyDiscovery();

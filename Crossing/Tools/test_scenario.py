@@ -292,14 +292,41 @@ class Batches(unittest.TestCase):
              patch.object(scenario, "inputs", return_value=source), patch.object(scenario.managed, "sdk"), \
              patch.object(scenario.isolation, "slot", return_value=nullcontext()):
             runner.save(stamp, dict(source=source, outputs=scenario.siblings(dll)))
-            self.assertEqual(scenario.prepare(True)[1]["builds"], 0)
+            with scenario.prepare(True) as (_, build):
+                self.assertEqual(build["builds"], 0)
             source["profile"]["DefineConstants"] = "ALTERNATE"
-            with self.assertRaises(ValueError):
-                scenario.prepare(True)
+            with self.assertRaisesRegex(ValueError, "stale"), scenario.prepare(True):
+                self.fail("Accepted a changed build profile")
             source["profile"].pop("DefineConstants")
             dll.with_suffix(".deps.json").write_text("tampered")
-            with self.assertRaises(ValueError):
-                scenario.prepare(True)
+            with self.assertRaisesRegex(ValueError, "stale"), scenario.prepare(True):
+                self.fail("Accepted a changed dependency")
+
+    def test_checks_build_seals_restored_inputs_and_refuses_late_changes(self):
+        dll = self.root / "bin/Checks.dll"
+        dll.parent.mkdir()
+        for ext in (".dll", ".deps.json", ".runtimeconfig.json"):
+            dll.with_suffix(ext).write_bytes(b"fixture")
+        def state(option):
+            return dict(profile=dict(TargetPath=str(dll), RuntimeHostConfigurationOption=option))
+        stamp = self.root / "obj/scenario-build.json"
+        for final in ("changed", "restored"):
+            with self.subTest(final=final), patch.object(scenario, "TESTS", self.root), \
+                    patch.object(scenario, "PROJECT", self.root), \
+                    patch.object(scenario.isolation, "slot", return_value=nullcontext()), \
+                    patch.object(scenario.runner, "command") as build, \
+                    patch.object(scenario, "inputs", side_effect=[state("cold"), state("restored"), state(final)]) as read:
+                if final == "changed":
+                    with self.assertRaisesRegex(ValueError, "changed during build"), scenario.prepare():
+                        self.fail("Accepted a changed profile")
+                    self.assertFalse(stamp.exists())
+                else:
+                    with scenario.prepare() as (_, receipt):
+                        self.assertEqual(receipt["source"], state("restored"))
+                    self.assertEqual(runner.read(stamp)["source"], state("restored"))
+                self.assertEqual([c.kwargs for c in read.call_args_list], [{}, {"restore": True}, {}])
+                build.assert_called_once()
+                self.assertIn("--no-restore", build.call_args.args[0])
 
     def test_native_host_requires_source_and_executable(self):
         source = {"versions": {"sdk": "one"}, "files": {"Core.cs": "original"}}

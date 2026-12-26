@@ -1036,7 +1036,7 @@ namespace Crossing
             float distance = -ray.origin.y / Mathf.Min(ray.direction.y, -.001f);
             if (shelfMap?.Coast is { } coast && ray.direction.y<-.001f)
             {
-                float plane=(RidgeCoast.Water*.001f-ray.origin.y)/ray.direction.y;
+                float plane=(ValleyFall.Water-ray.origin.y)/ray.direction.y;
                 var point=RayPoint(ray, plane);
                 int sx=RidgeLayout.OriginX+Mathf.RoundToInt(point.x*1000);
                 int sy=shelfMap.MainY-Mathf.RoundToInt(point.z*1000);

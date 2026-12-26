@@ -243,7 +243,7 @@ namespace Crossing
                 {
                     int y = top - zs[row];
                     int index = row * width + col;
-                    positions[index] = new Vector3(worldX, RidgeCoast.Water * .001f,
+                    positions[index] = new Vector3(worldX, ValleyFall.Water,
                         (station + zs[row]) * .001f);
                     bool outside = x < coast.Left || x > coast.Right || y < coast.Top || y>coast.Bottom;
                     bool offshore = outside && (map.Flanks || y < coast.Top || Math.Abs(xs[col]) > ValleyTerrain.EstuaryFlank);

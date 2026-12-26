@@ -37,13 +37,15 @@ namespace Crossing
             {
                 var view=plan.View;
                 var map=view.Layout;
-                if (!plan.UnderFire(scout.X,scout.Y))
                 for (int i=0;i<view.Passages.Length;i++)
                 {
                     if (!RidgeBridgePermit.IsField(i) || !map.Open(i) || !view.Passages[i].Seen ||
                         Distance(scout,OriginX,map.SpanY(i))>Squared(RidgeTactics.Sight(view,scout,OriginX,map.SpanY(i))) ||
                         !map.FireLine(scout.X,scout.Y,OriginX,map.SpanY(i)) ||
                         !seen.Any(c=>OnDeck(c,map,i))) continue;
+                    // Exposure is independent of the crossing. Check it
+                    // once, only when the scout could take a watch.
+                    if (plan.UnderFire(scout.X,scout.Y)) break;
                     if (scout.Detail.Deployed) return true;
                     if (scout.State==Work.Move) return apply(view.Seat,new Directive(Maneuver.Stop,scout.Id));
                     return Operate(view,scout,FieldOp.Service,0,apply);

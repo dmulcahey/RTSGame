@@ -315,6 +315,7 @@ namespace Crossing
             // physical hot row. A detached and reattached ID has a new Life.
             internal readonly int X,Y,SensorKey,Heading,FX,FY,Id;
             internal readonly byte Seat;
+            internal readonly Hull Kind;
             private readonly byte conditions;
             internal bool Scanner => (conditions&1)!=0;
             internal bool Emitter => (conditions&2)!=0;
@@ -328,6 +329,7 @@ namespace Crossing
             {
                 Id=u.Id;
                 Seat=checked((byte)u.Seat);
+                Kind=u.Kind;
                 Life=u.Generation;
                 X=x; Y=y; SensorKey=key;
                 Heading=u.Heading;
@@ -408,6 +410,7 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal (long Touched,long Scanned,long Candidates,long Pruned) Regions;
             internal long PointClearBytes,PointFullClearBytes,PointVisitBytes;
+            internal long FootprintProbes,FootprintArea,Contained,DeferredEyes;
             internal int PointDenseClears,PointSparseClears;
 #endif
             private struct EyeGroup
@@ -476,7 +479,9 @@ namespace Crossing
 
             private struct PointWork
             {
+                internal int PaintOwners;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                internal int PaintCount;
                 internal QueryWork Queries;
                 internal long Pruned,Scanned,Candidates;
 #endif
@@ -499,9 +504,10 @@ namespace Crossing
                 internal int Used;
                 internal Action<int>? Resolve;
                 internal Action? Reset;
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 internal readonly PhaseColumn<PointWork> Work=new(ColumnUse.Knowledge);
-#endif
+                internal readonly PhaseColumn<uint> Paint=new(ColumnUse.Knowledge,bits:true);
+                internal int PaintOwners;
+                internal bool Collect;
                 // A nonnegative mask indexes only initialized witness slots.
                 // Never a grant or a retained contact. BuildKnowledge resets all rays.
                 internal int Rows,SelectedWords;
@@ -544,7 +550,11 @@ namespace Crossing
             private PointWorkspace? points;
             internal Span<uint> PointRows(int seat) => points!.Updates.Span.Slice(seat*Words,Words);
             // Enrollment may replace discardable scratch without a copy.
-            internal void DropPointHints() { if(points!=null) points.Rows=0; }
+            internal void DropPointHints()
+            {
+                if(points!=null) points.Rows=0;
+                knowledgeVisit=0;
+            }
             internal bool ResolvedPoint(int i) => points!.Detected[i]>=0;
 
             internal void PlanPoints(Duel game,KnowledgeIndex index,ReadOnlySpan<EyeState> inputs,
@@ -602,8 +612,8 @@ namespace Crossing
                             int i=(word<<5)+RidgeBits.TakeBit(ref bits);
                             index.Work.Visits++;
                             ref readonly var eye=ref inputs[i];
-                            var actor=game.units[i];
-                            if(!eye.Alive || !RidgeBody.IsPoint(actor.Kind) || game.Concealed(actor)) continue;
+                            if(!eye.Alive || !RidgeBody.IsPoint(eye.Kind) ||
+                                eye.Kind==Hull.Scout && game.Concealed(game.units[i])) continue;
                             index.Work.Tests++;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                             index.Cost.Points++;
@@ -616,9 +626,10 @@ namespace Crossing
                         pass.SelectedWords++;
                     }
                 }
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 pass.Work.Reserve(game,batches.Length);
-#endif
+                pass.Collect=!game.CandidateKernel.Serial;
+                pass.PaintOwners=0;
+                if(pass.Collect) pass.Paint.Reserve(game,eligible.Length);
                 ClearPointRows(pass);
                 if(batches.Length==1) ResolvePoints(0);
                 else if(batches.Length>1)
@@ -646,8 +657,10 @@ namespace Crossing
                         changesBySeat[start+roots+group]|=live<<(first&31);
                         if(roots!=0) changesBySeat[start+(group>>5)]|=1u<<(group&31);
                     }
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     ref readonly var cost=ref pass.Work[block];
+                    pass.PaintOwners|=cost.PaintOwners;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    DeferredEyes+=cost.PaintCount;
                     Regions.Scanned+=cost.Scanned;
                     Regions.Pruned+=cost.Pruned;
                     Regions.Candidates+=cost.Candidates;
@@ -750,7 +763,7 @@ namespace Crossing
                 {
                     int word=(range.Start>>5)+RidgeBits.TakeBit(ref words);
                     uint bits=selection[summary+word],mask=eligible[word];
-                    uint known=valid[word];
+                    uint known=valid[word],paint=0;
                     while(bits!=0)
                     {
                         int i=(word<<5)+RidgeBits.TakeBit(ref bits);
@@ -779,12 +792,27 @@ namespace Crossing
                             // A stationary hidden point cannot be disclosed by an
                             // unchanged origin. Changed permissions, terrain or
                             // rules already force the affected viewer to rebuild.
-                            int revisit=eye.Exposure==index.Generation || eye.SensorKey<0 || game.units[i].Kind==Hull.Scout
+                            int revisit=eye.Exposure==index.Generation || eye.SensorKey<0 || eye.Kind==Hull.Scout
                                 ? game.ActiveMask : previous;
                             int visible=PointViewers(game,cut,i,eye.X,eye.Y,direct,viewers,prior,
                                 inputs,revisit,prior==0 ? 0 : checkedAt[i],out physical[i],ref work);
                             checkedAt[i]=index.Generation;
                             affected=(uint)((previous^visible)|(eye.Exposure==index.Generation ? direct : 0));
+                            // Only the owner's continuing point can bypass the
+                            // ordered disclosure writer. It has no cue or site
+                            // transition. Other grants and newly visible rows
+                            // still take their ordinary ordered path.
+                            int own=1<<eye.Seat;
+                            if(pass.Collect && eye.Exposure==index.Generation && eye.SensorKey>=0 &&
+                                (previous&direct&own)!=0 && !game.sightings![eye.Seat]!.Survey.Remembers(eye.Id))
+                            {
+                                paint|=bit;
+                                work.PaintOwners|=own;
+                                affected&=~(uint)own;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                                work.PaintCount++;
+#endif
+                            }
                         }
                         while(affected!=0)
                         {
@@ -793,11 +821,46 @@ namespace Crossing
                         }
                     }
                     if((mask&~known)!=0) valid[word]=known|mask;
+                    // Every selected word is assigned, including on retry.
+                    // Unselected words are unreachable from this batch list.
+                    if(pass.Collect) pass.Paint[word]=paint;
                 }
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 pass.Work[block]=work;
-#endif
                 AfterPointBlock(block);
+            }
+
+            internal bool HasPaint(int seat) => (points!.PaintOwners&(1<<seat))!=0;
+
+            // Restore the same increasing rank order as the former single
+            // collection. A worker sees only its own continuing sources and
+            // the ordered writer's other authorized rows.
+            internal void PaintSurvey(SurveyMemory survey,RidgeConfig rules,int seat,
+                ReadOnlySpan<EyeState> inputs,ReadOnlySpan<int> ranks)
+            {
+                int cursor=0;
+                if(HasPaint(seat))
+                {
+                    var own=Exclusions(seat,OwnerRows.Own);
+                    var pass=points!;
+                    var paint=pass.Paint.Span;
+                    foreach(var range in pass.Batches.Rows)
+                    {
+                        uint words=range.Words;
+                        while(words!=0)
+                        {
+                            int word=(range.Start>>5)+RidgeBits.TakeBit(ref words);
+                            uint bits=paint[word]&own[word];
+                            while(bits!=0)
+                            {
+                                int rank=(word<<5)+RidgeBits.TakeBit(ref bits);
+                                while(cursor<ranks.Length && ranks[cursor]<rank)
+                                    survey.Observer(rules,seat,inputs[ranks[cursor++]]);
+                                survey.Observer(rules,seat,inputs[rank]);
+                            }
+                        }
+                    }
+                }
+                while(cursor<ranks.Length) survey.Observer(rules,seat,inputs[ranks[cursor++]]);
             }
 
             private int GroupEyes(Duel game,int cell,Span<CellEyes> bins,Span<int> slots,
@@ -1167,7 +1230,14 @@ namespace Crossing
             // The long-lived knowledge index owns ordinary linked cells.
             // Reuse removed links, keeping one entry at most per actor.
             private int spare,knowledgeVisit;
-            private readonly PhaseColumn<int> knowledgeCells=new(ColumnUse.Knowledge);
+            // The first cell of a completed rectangle also certifies its
+            // lower-right corner. Never combine the maxima of different
+            // rectangles: their common corner can still be a hole.
+            private struct Footprint
+            {
+                internal int Visit,Right,Bottom;
+            }
+            private readonly PhaseColumn<Footprint> knowledgeCells=new(ColumnUse.Knowledge);
             internal ReadOnlySpan<int> KnowledgeSensors => sensorKeys.Span.Slice(0,positionCount);
             internal void BuildKnowledge(Duel game)
             {
@@ -1223,24 +1293,41 @@ namespace Crossing
                 return rows;
             }
 
-            private void Affected(Span<uint> rows,Span<int> cells,in EyeState eye,int reach) =>
+            private void Affected(Span<uint> rows,Span<Footprint> cells,in EyeState eye,int reach) =>
                 Affected(rows,cells,eye.X-reach,eye.Y-reach,eye.X+reach,eye.Y+reach);
 
-            private void Affected(Span<uint> rows,Span<int> cells,int left,int top,int right,int bottom)
+            private void Affected(Span<uint> rows,Span<Footprint> cells,int left,int top,int right,int bottom)
             {
                 int first=Row(top),last=Row(bottom);
                 int a=Column(left),b=Column(right);
+                ref var origin=ref cells[first*width+a];
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                FootprintArea+=(long)(last-first+1)*(b-a+1);
+                FootprintProbes++;
+#endif
+                if(origin.Visit==knowledgeVisit && origin.Right>=b && origin.Bottom>=last)
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Contained++;
+#endif
+                    return;
+                }
                 for(int r=first;r<=last;r++)
                 for(int c=a;c<=b;c++)
                 {
-                    int cell=r*width+c;
-                    if(cells[cell]==knowledgeVisit) continue;
-                    cells[cell]=knowledgeVisit;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    FootprintProbes++;
+#endif
+                    ref var cell=ref cells[r*width+c];
+                    if(cell.Visit==knowledgeVisit) continue;
+                    cell=new Footprint { Visit=knowledgeVisit, Right=b, Bottom=last };
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Regions.Touched++;
 #endif
                     ReadCells(rows,heads,width,c,r,c,r);
                 }
+                origin.Right=b;
+                origin.Bottom=last;
             }
 
             internal void ResetKnowledgeHints()
@@ -1254,8 +1341,14 @@ namespace Crossing
             {
                 var rows=Selection();
                 rows.Slice(0,roots==0 ? summary : roots).Clear();
-                var cells=knowledgeCells.Reserve(game,checked(width*height));
-                if(knowledgeVisit==int.MaxValue) { cells.Clear(); knowledgeVisit=0; }
+                int length=checked(width*height);
+                bool fresh=knowledgeCells.Length<length;
+                var cells=knowledgeCells.Reserve(game,length);
+                if(fresh || knowledgeVisit==0 || knowledgeVisit==int.MaxValue)
+                {
+                    cells.Clear();
+                    knowledgeVisit=0;
+                }
                 knowledgeVisit++;
                 if(walls.Any) Affected(rows,cells,walls.L,walls.T,walls.R,walls.B);
                 foreach(ref readonly var change in changes)
@@ -1354,7 +1447,7 @@ namespace Crossing
             private Action? discardSeats;
             private RidgeConfig? paintRules;
 
-            private void PaintSeat(int seat) => owners[seat]!.Paint(paintRules!,origins.Span);
+            private void PaintSeat(int seat) => owners[seat]!.Paint(paintRules!,origins.Span,Grid);
 
             private void DiscardSeats()
             {
@@ -2023,7 +2116,7 @@ namespace Crossing
                     {
                         var viewer=row!;
                         viewer.Update(game,eyes,index,inputs,changes,rim,full,collect);
-                        if(collect && viewer.moved.Count!=0) busy++;
+                        if(collect && viewer.PendingPaint(index.Grid)) busy++;
                     }
                     if(busy!=0) index.PaintSeats(game.Config,busy);
                 }
@@ -2048,9 +2141,12 @@ namespace Crossing
             }
 
             // Only this seat's authorized ranks can contribute to its draft.
-            internal void Paint(RidgeConfig rules,ReadOnlySpan<EyeState> inputs)
+            private bool PendingPaint(CandidateGrid grid) =>
+                Survey.Collect!=null && (moved.Count!=0 || grid.HasPaint(seat));
+
+            internal void Paint(RidgeConfig rules,ReadOnlySpan<EyeState> inputs,CandidateGrid grid)
             {
-                if(moved.Count!=0) Survey.Paint(rules,seat,inputs,moved.Rows);
+                if(PendingPaint(grid)) Survey.Paint(rules,seat,inputs,moved.Rows,grid);
             }
 
             private void Update(Duel game,MapSight eyes,KnowledgeIndex index,ReadOnlySpan<EyeState> inputs,
@@ -2238,6 +2334,10 @@ namespace Crossing
             // one quarter of the survey, rounded up by one strip and word.
             private const int StripHeight=4;
             private uint[] filled=Array.Empty<uint>();
+            // A strictly private derived plane, never a published sight or
+            // history bit. A terrain endpoint fails Battlefield.Clear from
+            // every origin. Building facade and dock exceptions are separate.
+            private uint[] solid=Array.Empty<uint>();
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal ExplorationWork Cost;
 #endif
@@ -2284,7 +2384,7 @@ namespace Crossing
                     previousShop=previousRelay=null;
                     Frozen=null;
                     cells=Array.Empty<uint>();
-                    filled=Array.Empty<uint>();
+                    filled=solid=Array.Empty<uint>();
                     last=-1;
                     return;
                 }
@@ -2310,7 +2410,34 @@ namespace Crossing
                     reray=true;
                 }
                 if(filled.Length==0) filled=new uint[CandidateWords(checked((height+StripHeight-1)/StripHeight*width))];
+                if(prior==null || replacement || prior.TerrainRows!=map.TerrainRows || solid.Length!=cells.Length)
+                    TerrainSamples(map);
                 if(reray || full || blockers.Any) { previousShop=previousRelay=null; changed=true; }
+            }
+
+            // Rebuild only on the seat's actual terrain. A clearing can
+            // reopen an entire strip, including cells with no live observer.
+            private void TerrainSamples(RidgeMap layer)
+            {
+                if(solid.Length!=cells.Length) solid=new uint[cells.Length];
+                else Array.Clear(solid,0,solid.Length);
+                Array.Clear(filled,0,filled.Length);
+                const int pitch=RidgeExploration.Cell;
+                int x=left+pitch/2,y=bottom-pitch/2;
+                foreach(var box in layer.TerrainRows)
+                {
+                    if(box.R<x || box.T>y) continue;
+                    int first=Math.Max(0,(box.L-x+pitch-1)/pitch);
+                    int last=Math.Min(width-1,(box.R-x)/pitch);
+                    if(first>last) continue;
+                    int top=Math.Max(0,(y-box.B+pitch-1)/pitch);
+                    int stop=Math.Min(height-1,(y-box.T)/pitch);
+                    for(int j=top;j<=stop;j++)
+                    {
+                        int start=j*width+first,end=j*width+last;
+                        for(int k=start>>5;k<=end>>5;k++) solid[k]|=WordMask(k,start,end);
+                    }
+                }
             }
 
             // Exploration only grows. Repaint the stationary sources whose
@@ -2344,13 +2471,14 @@ namespace Crossing
             // Building centres, fixed facilities and eyes only set bits.
             // Taking the union in two passes preserves the exact coverage.
             // Workers borrow the writer's plane until the first new cell.
-            internal void Paint(RidgeConfig rules,int seat,ReadOnlySpan<EyeState> inputs,ReadOnlySpan<int> ranks)
+            internal void Paint(RidgeConfig rules,int seat,ReadOnlySpan<EyeState> inputs,ReadOnlySpan<int> ranks,
+                CandidateGrid grid)
             {
                 if(draft!=null) throw new InvalidOperationException("Unretired survey draft.");
                 draft=cells;
                 try
                 {
-                    foreach(int rank in ranks) Observer(rules,seat,inputs[rank]);
+                    grid.PaintSurvey(this,rules,seat,inputs,ranks);
                     Painted();
                 }
                 finally { rays.Clear(); }
@@ -2378,7 +2506,11 @@ namespace Crossing
                 cells=draft;
             }
 
-            private void Observer(RidgeConfig rules,int seat,in EyeState eye)
+            // ResolvePoints borrows the prior dictionary read-only before
+            // any viewer begins this cut. Reused IDs keep normal retirement.
+            internal bool Remembers(int id) => known.Count!=0 && known.ContainsKey(id);
+
+            internal void Observer(RidgeConfig rules,int seat,in EyeState eye)
             {
                 // Same authorized optics as RidgeVision.Observers.
                 // A shared contact supplies no private fitting details.
@@ -2579,7 +2711,11 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                             Cost.Words++;
 #endif
-                            uint pending=~(draft??cells)[k]&WordMask(k,start,end);
+                            uint blocked=solid[k];
+#if CROSSING_CHECKS
+                            if(ScanAll) blocked=0;
+#endif
+                            uint pending=~((draft??cells)[k]|blocked)&WordMask(k,start,end);
                             if(pending!=0) complete=false;
                             while(pending!=0)
                             {

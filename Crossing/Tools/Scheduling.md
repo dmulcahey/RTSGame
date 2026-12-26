@@ -58,7 +58,13 @@ benchmark/run-comparison.sh --calibrate --help
 
 When another reservation temporarily prevents the workspace from growing, eligible functional jobs wait without holding the scheduler lock. The blocked interval counts toward the same queue deadline. A zero wait reports the conflict immediately. A storage shortfall that would persist after the other reservation ends still requires intervention.
 
-The [dispatcher](checks.py) runs the applicable checks from `ADMISSION` within the selected inventory first. These cover compilation, schema, capacity, scratch storage and ownership. Both phases share the frozen Checks build. The default scorecard worker is verified again before measurement. Inspect `summary.json` and the failing job log before retrying. A partial batch may include a receipt without a completion seal.
+The [dispatcher](checks.py) runs selected checks from `ADMISSION` first. These cover compilation, schema, capacity, scratch storage and ownership. Both phases share the frozen Checks build. The default scorecard worker is verified again before measurement. Inspect `summary.json` and the failing job log before retrying. A partial batch may include a receipt without a completion seal.
+
+If a managed suite needs to run and you omitted `ROSTER_SCHEMA`, the dispatcher verifies the match schema once before starting the batch. This prerequisite shares the managed preparation slot and adds no suite result. On failure, read `blocker` in `summary.json`. Select `ROSTER_SCHEMA` explicitly for its own log and result.
+
+For managed suites, `--reuse` reevaluates the SDK build inputs even in the same sealed workspace. An unchanged build can reuse results without recompiling. Changed compiler settings or runtime outputs require fresh suite results. A rejected build configuration blocks reuse.
+
+If dispatch stops before completion, read `blocker` and `missing` in the private `summary.json`. Check `dispatch.log` in the same directory for the worker traceback when available. Keep that file private.
 
 Each outer reservation prints one `MERIDIAN_JOB` JSON record on stderr. Keep it with the run log. `queue_s` is admission time, `run_s` is execution time, and `per_min` counts that workload's recent successful completions. The record also identifies the limit, thread budget, pressure observation and result. A queue expiry reports the last blocking reason. The process-group timeout starts after admission. Retry a failed stage in its own fresh output directory. A cancelled or dead owner releases capacity. Never delete a live lock or another job's files.
 

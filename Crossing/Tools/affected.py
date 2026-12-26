@@ -217,7 +217,9 @@ def dependencies(plan, seal, build):
         if kind == "suite":
             if kind not in cache:
                 sdk = scenario.managed.toolchain.resolve("scenario", PROJECT)
-                cache[kind] = [compiler_inputs(build["source"]), sdk["versions"], scenario.harness()]
+                # The frozen runtime includes the app host and JSON runtime
+                # settings even when the managed assembly is unchanged.
+                cache[kind] = [compiler_inputs(build["source"]), build["outputs"], sdk["versions"], scenario.harness()]
             # These selectors take no external seed or fixture arguments:
             # scenario.run_case resets switches, and seeds live in Checks sources.
             args = ["suite", key]
@@ -313,8 +315,9 @@ def reuse(folder, plan):
             run[key] = "previous failure"
             continue
         if (old["inputs"] != current["inputs"] or old["kind"] != current["kind"] or
-                (current["kind"] == "suite" and previous["workspace"] == plan["workspace"]
-                 and previous["build"] != plan["build"])):
+                (current["kind"] == "suite" and
+                 (previous["assembly"] != plan["assembly"] or
+                  previous["workspace"] == plan["workspace"] and previous["build"] != plan["build"]))):
             run[key] = "inputs changed"
             continue
         source = rows[key].get("origin", identity)
@@ -324,7 +327,8 @@ def reuse(folder, plan):
         original, summary, results, sealed = originals[root]
         raw = results[key]
         if (sealed != source or "origin" in raw or raw["status"] or raw["log"] != rows[key]["log"]
-                or original["dependencies"][key]["inputs"] != current["inputs"]):
+                or original["dependencies"][key]["inputs"] != current["inputs"]
+                or current["kind"] == "suite" and original["assembly"] != plan["assembly"]):
             raise ValueError(f"Changed original evidence for {key}")
         path = Path(raw["evidence"])
         if (not path.is_relative_to(root) or path.resolve() != path or digest(path) != raw["log"]):

@@ -123,6 +123,75 @@ class PublicReflectionInputs(unittest.TestCase):
                 self.check_order(bad)
 
 
+    # A copied water elevation can agree today and drift on a new survey.
+    # Check the few CPU-to-material boundaries before the Metal air probe.
+    # Revisit with the river owner if the planar mirror or mesh inputs change.
+    def test_shared_water_plane(self):
+        assets = PROJECT / 'Assets'
+        terms = {
+            'Valley/ValleyFall.cs': ('const float Water = RidgeCoast.Water * .001f;',),
+            'Valley/RiverBanks.cs': ('new Vector3(cross,ValleyFall.Water,down)',),
+            'Valley/ValleySea.cs': ('new Vector3(worldX,ValleyFall.Water,',),
+            'Client/RiverMirror.cs': ('new Vector3(0,ValleyFall.Water,4)', 'new Vector3(0,ValleyFall.Water,0)',
+                                      'new Vector4(mirror.x,mirror.y,mirror.z,ValleyFall.Water)',
+                                      '2 * ValleyFall.Water - origin.y'),
+            'Client/RidgeShroud.cs': ('mist.SetFloat("_WaterLevel",ValleyFall.Water);',),
+            'Valley/Resources/Valley/RidgeShroud.shader': ('(eye.y - _WaterLevel)/(eye.y - world.y)',),
+            'Client/RidgeFleetView.cs': ('const float Water = ValleyFall.Water;', 'spray.SetFloat("_Waterline",Water);'),
+            'Resources/RidgeWhitewater.shader': ('world.y-_Waterline',),
+        }
+        for name, bindings in terms.items():
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', (assets / name).read_text(), flags=re.S)
+            required = [''.join(term.split()) for term in bindings]
+            def check(text):
+                if any(text.count(term) != 1 for term in required):
+                    raise ValueError(f'Missing or repeated water plane binding in {name}')
+            with self.subTest(file=name):
+                check(code)
+                for term in required:
+                    with self.assertRaisesRegex(ValueError, 'water plane'):
+                        check(code.replace(term, ''))
+                if name == 'Valley/ValleyFall.cs':
+                    for stale in ('-4f', 'RidgeCoast.Water*.01f'):
+                        with self.assertRaisesRegex(ValueError, 'water plane'):
+                            check(code.replace('RidgeCoast.Water*.001f', stale))
+
+    # The Metal probe exercises the same segment function, but cannot detect
+    # an omitted production hook. Check this small call chain before a player
+    # build. Revisit when URP camera ownership or the shared air path changes.
+    @staticmethod
+    def mirror_air(rig, mirror, atmosphere):
+        def code(text):
+            return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+        source = code(rig)
+        for event, method, bind in (('beginCameraRendering', 'BeginRendering', 'Begin'),
+                                    ('endCameraRendering', 'EndRendering', 'End')):
+            body = source.partition('void' + method + '(')[2].partition('privatevoid')[0]
+            if (source.count(f'RenderPipelineManager.{event}+={method};') != 1 or
+                    source.count(f'RenderPipelineManager.{event}-={method};') != 1 or
+                    body.count(f'mirrorAir.{bind}(camera);') != 1):
+                raise ValueError(f'Missing or repeated reflected air hook {event}')
+        air = code(atmosphere).partition('float3AerialPerspective(')[2]
+        if ('Shader.PropertyToID("_RiverAirOrigin")' not in code(mirror) or
+                'float4_RiverAirOrigin;' not in code(atmosphere) or
+                air.count('ValleyAirColumn(_WorldSpaceCameraPos,positionWS)') != 1 or
+                'floatdepth=columnInAir.x;' not in air or 'floataltitude=columnInAir.y;' not in air):
+            raise ValueError('Missing reflected air segment in the material')
+
+    def test_mirror_air(self):
+        assets = PROJECT / 'Assets'
+        files = [(assets / name).read_text() for name in (
+            'Client/ViewRig.cs', 'Client/RiverMirror.cs', 'Valley/Resources/Valley/Atmosphere.hlsl')]
+        self.mirror_air(*files)
+        for index, lost in ((0, 'mirrorAir.Begin(camera);'), (0, 'mirrorAir.End(camera);'),
+                            (0, 'endCameraRendering += EndRendering;'), (1, '_RiverAirOrigin'),
+                            (2, 'ValleyAirColumn(_WorldSpaceCameraPos,positionWS)'),
+                            (2, 'columnInAir.x')):
+            changed = files.copy()
+            changed[index] = changed[index].replace(lost, '/*' + lost + '*/')
+            with self.subTest(lost=lost), self.assertRaisesRegex(ValueError, 'reflected air'):
+                self.mirror_air(*changed)
+
     # Cheap source check for this fixed sky cube and the live Patina binding.
     # The two walker LOD paths and the rider must share public sky loss.
     # Revisit the order if the diffuse cube becomes a local capture. The

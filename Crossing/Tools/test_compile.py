@@ -231,7 +231,7 @@ class ServerProcess {{
         tools = preflight.toolchain.resolve("scenario")
         spec = self.project / "Tests/Checks.csproj"
         spec.parent.mkdir(exist_ok=True)
-        spec.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+        spec.write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
                         '<TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>')
         env = dict(os.environ, DOTNET_CLI_HOME=str(self.project), DOTNET_NOLOGO="1",
                    DOTNET_ROOT=tools["paths"]["dotnet_root"])
@@ -241,10 +241,85 @@ class ServerProcess {{
         clean = evaluate()
         self.assertEqual(clean, evaluate())
         self.assertNotEqual(clean["profile"], evaluate(DebugType="none")["profile"])
+        # The SDK turns properties into runtime items without touching a
+        # source file. Verify value-only changes and optional template edits
+        # with this same evaluation when upgrading the SDK.
+        off = evaluate(ServerGarbageCollection="false", RollForward="Minor")
+        on = evaluate(ServerGarbageCollection="true", RollForward="LatestMajor",
+                      UserProfileRuntimeStorePath="private-probe-path")
+        self.assertEqual(off["files"], on["files"])
+        for name in ("RuntimeHostConfigurationOption", "AdditionalProbingPath", "RollForward"):
+            self.assertNotEqual(off["profile"][name], on["profile"][name], name)
+        self.assertNotIn("private-probe-path", json.dumps(on))
+        template = spec.parent / "runtimeconfig.template.json"
+        self.assertNotIn(str(template), json.dumps(clean))
+        template.write_text("{}")
+        first = evaluate()
+        template.write_text('{"configProperties":{"System.GC.Server":true}}')
+        second = evaluate()
+        key = "Tests/runtimeconfig.template.json"
+        self.assertNotIn(key, clean["files"])
+        self.assertNotEqual(first["files"][key], second["files"][key])
+        self.assertEqual(second["files"][key], projections.digest(template))
         for key, value in (("Optimize", "false"), ("CheckForOverflowUnderflow", "true"),
                            ("Deterministic", "false")):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 evaluate(**{key: value})
+
+    def test_native_aot_restore_returns_effective_inputs_without_compiling(self):
+        # The SDK imports Native AOT runtime defaults through NuGet props.
+        # Exercise a real clean restore in a private tree, without compiling
+        # or publishing a host. Revisit if the SDK changes how it imports them.
+        tools = preflight.toolchain.resolve("scenario")
+        spec = self.project / "Server/CrossingServer.csproj"
+        spec.parent.mkdir(exist_ok=True)
+        shutil.copyfile(preflight.PROJECT / "Server/CrossingServer.csproj", spec)
+        env = dict(os.environ, DOTNET_CLI_HOME=str(self.project), DOTNET_NOLOGO="1",
+                   DOTNET_ROOT=tools["paths"]["dotnet_root"])
+        def evaluate(folder, restore=False):
+            with patch.object(projections, "check", return_value=({"outputs": {}}, None)):
+                return preflight.dotnet.inputs(self.project, spec, "Release", tools, env, folder,
+                                               restore=restore, properties=preflight.dotnet.host_properties(self.project))
+        stage = self.project / "stage"
+        cold = evaluate(stage)
+        restored = evaluate(stage, restore=True)
+        self.assertNotEqual(cold["profile"]["RuntimeHostConfigurationOption"],
+                            restored["profile"]["RuntimeHostConfigurationOption"])
+        self.assertEqual(restored, evaluate(stage))
+        self.assertFalse(list(stage.rglob("*.dll")))
+        # Publication changes temporary folders. Verification must read the
+        # same imports without depending on the old stage or restoring again.
+        fresh = evaluate(self.project / "later")
+        self.assertNotEqual(restored["profile"].pop("TargetPath"), fresh["profile"].pop("TargetPath"))
+        self.assertEqual(restored, fresh)
+
+    def test_managed_admission_still_rejects_drift_after_restore(self):
+        output = self.project / "build"
+        dll = output / "artifacts/bin/server.dll"
+        dll.parent.mkdir(parents=True)
+        def state(option):
+            return dict(profile=dict(TargetPath=str(dll), RuntimeHostConfigurationOption=option), files={})
+        def compile_once(command, project, log, env):
+            self.assertIn("--no-restore", command)
+            dll.write_bytes(b"fixture")
+            log.write_text("Compilation request received\nBuild succeeded.\n")
+            return 0
+        tools = dict(paths=dict(dotnet_root="sdk", dotnet="dotnet"), versions={"sdk": "fixture"})
+        stamp = output / "managed.json"
+        for last in ("restored", "changed"):
+            with self.subTest(last=last), patch.object(preflight.toolchain, "resolve", return_value=tools), \
+                    patch.object(preflight.dotnet, "inputs",
+                                 side_effect=[state("cold"), state("restored"), state(last)]) as evaluate, \
+                    patch.object(preflight, "run", side_effect=compile_once) as compile_job:
+                if last == "changed":
+                    with self.assertRaisesRegex(ValueError, "inputs changed"):
+                        preflight.managed(self.project, "server", output, {}, "Release")
+                    self.assertFalse(stamp.exists())
+                else:
+                    preflight.managed(self.project, "server", output, {}, "Release")
+                    self.assertEqual(json.loads(stamp.read_bytes())["source"], state("restored"))
+                self.assertEqual([call.kwargs["restore"] for call in evaluate.call_args_list], [False, True, False])
+                compile_job.assert_called_once()
 
     def test_only_dedicated_plant_output_assembly_uses_unsafe(self):
         original = preflight.plant_commands(preflight.PROJECT/'Assets')

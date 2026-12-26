@@ -45,6 +45,7 @@ namespace Crossing
 
         private sealed partial class CandidateGrid
         {
+            internal long BorrowedQueries;
             internal static int RowBudget => NeighborSlots;
             internal int Slots => neighbors.Length;
             internal int SweepPad(Hull kind) => Pad(owner.Scale,kind);
@@ -991,12 +992,272 @@ namespace Crossing
                 throw new InvalidOperationException("Changed walls kept stale clearance");
             physicalSpans=priorMap;
             CheckTravelRounding();
+            CheckLaneBounds(x,y,step);
             CheckSweepMasks(y,step);
             CheckHeldTravel(x,y,step);
             CheckBufferedTravel(x,y,step);
         }
 
+        // Staged relative motion only. Each pair has a single closest
+        // corner. Test both signs, the exact axis tangent, a staggered miss
+        // and the first millimetre inside. Compare with unpruned sweeps.
+        private void CheckLaneBounds(int x,int y,int step)
+        {
+            units.Clear();
+            quarters.Clear();
+            var a=RidgeAdd(0,Hull.Worker,(x,y));
+            var b=RidgeAdd(1,Hull.Worker,(x,y));
+            int gap=Gap(a,b),dx=gap/2;
+            int dy=(int)Math.Ceiling(Math.Sqrt((long)gap*gap-(long)dx*dx));
+            int stride=Math.Min(step,dx/2);
+            if(stride<=0 || dy>=gap) throw new InvalidOperationException("Missing staggered travel envelope");
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(0,Hull.Worker,(x,y+4*gap));
+            a.SetPath(new()); b.SetPath(new());
+
+            void Lane(int sign,int run,int offset,int rise,bool clear,bool skip)
+            {
+                var grid=candidates=new CandidateGrid();
+                int end=x+sign*run;
+                b.X=end+sign*offset; b.Y=y+sign*rise;
+                a.Path!.Clear(); a.Path.Push((end,y));
+                b.Path!.Clear(); b.Path.Push((b.MapX+sign*run,b.MapY));
+                var prior=units.Select(u=>(u.X,u.Y)).ToArray();
+                void Check(Unit? expected)
+                {
+                    if(ConflictRows(a,end,y,true,prior,grid,0)!=expected ||
+                        ConflictRows(a,end,y,true,prior,null)!=expected)
+                        throw new InvalidOperationException($"Lane contact changed at {offset},{rise} sign={sign}");
+                }
+                void Build() => grid.Build(this,RidgePhase.Travel,units.Count);
+                Build(); Check(clear ? null : b);
+                Build(); Check(clear ? null : b);
+                var w=TravelNeighborhoods;
+                if(w.Reused!=1 || w.Visits!=(skip?0:1) || w.Sweeps!=w.Visits || grid.Alone(0)!=skip)
+                    throw new InvalidOperationException($"Wrong lane proof at {offset},{rise} step={run} sign={sign}");
+                if(!skip || rise!=0) return;
+
+                // A sub-millimetre departure can block a tangent even when
+                // the rounded centre and the occupied grid cells do not move.
+                b.X-=sign*.25;
+                grid.Moved(this,1,b,prior[1].X,prior[1].Y);
+                Check(b);
+                w=TravelNeighborhoods;
+                if(grid.Alone(0) || w.Escaped!=1 || w.EscapeQueries!=1)
+                    throw new InvalidOperationException("A fractional departure kept a stale tangent proof");
+                prior[1]=(b.X,b.Y);
+                Build(); Check(b);
+                if(grid.Alone(0) || TravelNeighborhoods.Changed!=1)
+                    throw new InvalidOperationException("A fractional origin was rounded inward");
+            }
+            foreach(int sign in new[]{1,-1})
+            {
+                Lane(sign,stride,gap,0,true,true);
+                Lane(sign,stride,dx,dy,true,true);
+                Lane(sign,stride,dx,dy-1,false,false);
+                // The x separation cannot certify a projection when the
+                // combined interval is wider. Keep the exact sweep.
+                Lane(sign,dx,dx,dy,true,false);
+            }
+        }
+
         // Test-only counters. Keep the unindexed scan as the full oracle.
+        // Scoped to this grid. A restore or scan-mode change starts cold.
+        internal long TravelBorrowed => candidates?.BorrowedQueries ?? 0;
+        partial void CountTravelBorrow(CandidateGrid grid) => grid.BorrowedQueries++;
+
+        // Count actual host span acquisitions. Locate the four live columns
+        // by overlap, independent of actor schema and allocation order.
+        private sealed class TravelMeter : IActorAllocator
+        {
+            internal readonly GridAllocator Host=new();
+            private readonly System.Collections.Generic.List<object> issued=new();
+            public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged => Host.AllocateList<T>(capacity);
+            public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
+            {
+                var block=new Block<T>(Host.Allocate<T>(length,bits));
+                issued.Add(block);
+                return block;
+            }
+
+            internal sealed class Block<T> : IActorColumn<T> where T:unmanaged
+            {
+                private readonly IActorColumn<T> inner;
+                internal int Reads,Short;
+                internal Block(IActorColumn<T> inner) => this.inner=inner;
+                public Span<T> Span
+                {
+                    get { Reads++; return Short>0 ? inner.Span.Slice(0,Short) : inner.Span; }
+                }
+                public void Dispose() => inner.Dispose();
+            }
+
+            internal Block<T> Find<T>(ReadOnlySpan<T> live) where T:unmanaged
+            {
+                foreach(var item in issued)
+                    if(item is Block<T> block && live.Overlaps(block.Span)) return block;
+                throw new InvalidOperationException("Unmetered actor column");
+            }
+        }
+
+        // Isolated staged contacts. Force two ties into reverse physical
+        // order, with one obstacle in each of the last rank and last row.
+        internal void CheckTravelBorrow()
+        {
+            var restored=RestoreState(SaveState());
+            units.Clear();
+            quarters.Clear();
+            int gap=Scale.Gap(Hull.Worker,Hull.Worker);
+            var actor=RidgeAdd(0,Hull.Worker,(0,0));
+            var spare=RidgeAdd(1,Hull.Worker,(0,0));
+            int count=CandidateGrid.MinRoster+1;
+            while(units.Count<count-1) RidgeAdd(1,Hull.Worker,(gap,gap));
+            var first=RidgeAdd(1,Hull.Worker,(gap,0));
+            var last=RidgeAdd(1,Hull.Worker,(gap,0));
+            if(!units.Remove(spare) || units.Count!=count || first.Row!=count-1 || last.Row!=1 ||
+                units[count-2]!=first || units[count-1]!=last)
+                throw new InvalidOperationException("Missing compacted blocker pair");
+            var meter=new TravelMeter();
+            using(var lease=OwnActorColumns(meter))
+            {
+                EnterPhase(RidgePhase.Travel);
+                restored.EnterPhase(RidgePhase.Travel);
+                var grid=candidates=new CandidateGrid();
+                grid.Build(this,RidgePhase.Travel);
+                var hot=units.Hot;
+                var x=meter.Find(hot.X); var y=meter.Find(hot.Y);
+                var health=meter.Find(hot.Health); var speed=meter.Find(hot.Speed);
+                int Reads() => x.Reads+y.Reads+health.Reads+speed.Reads;
+                int capacity=x.Span.Length;
+                x.Short=count-1;
+                try
+                {
+                    _=new TravelBlockers(this);
+                    throw new InvalidOperationException("Short blocker column accepted");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                finally { x.Short=0; }
+
+                var before=units.Select(v=>(v.X,v.Y)).ToArray();
+                var warm=new TravelBlockers(this);
+                if(warm.X.Length!=count || warm.Y.Length!=count || warm.Health.Length!=count || warm.Speed.Length!=count)
+                    throw new InvalidOperationException("Borrow escaped the live prefix");
+                if(ConflictRows(actor,0,0,true,before,grid)!=null ||
+                    ConflictRows(actor,0,0,true,before,grid,blockers:in warm)!=null)
+                    throw new InvalidOperationException("A tangent blocked the warmup");
+                const int attempts=8;
+                int start=Reads();
+                long visits=grid.TrafficWork.Visits;
+                for(int i=0;i<attempts;i++)
+                    if(ConflictRows(actor,0,0,true,before,grid)!=null)
+                        throw new InvalidOperationException("Unexpected scalar obstruction");
+                int scalar=Reads()-start;
+                visits=grid.TrafficWork.Visits-visits;
+                start=Reads();
+                long allocated=GC.GetAllocatedBytesForCurrentThread();
+                var live=new TravelBlockers(this);
+                int opened=Reads()-start;
+                long visited=grid.TrafficWork.Visits;
+                for(int i=0;i<attempts;i++)
+                    if(ConflictRows(actor,0,0,true,before,grid,blockers:in live)!=null)
+                        throw new InvalidOperationException("Unexpected borrowed obstruction");
+                int borrowed=Reads()-start;
+                if(GC.GetAllocatedBytesForCurrentThread()!=allocated || opened!=4 ||
+                    visits!=attempts*count || visits!=grid.TrafficWork.Visits-visited ||
+                    scalar-borrowed+opened<4*(visits-attempts) || borrowed>opened+4*attempts)
+                    throw new InvalidOperationException($"Travel reads scalar={scalar} borrowed={borrowed} visits={visits}");
+                Console.WriteLine($"Travel span acquisitions scalar={scalar} borrowed={borrowed} opened={opened} visits={visits}");
+
+                void Check(in TravelBlockers view,Unit? expected,bool swept=true)
+                {
+                    var origins=swept ? before.AsSpan() : default;
+                    if(ConflictRows(actor,0,0,true,origins,grid,blockers:in view)!=expected ||
+                        ConflictRows(actor,0,0,true,origins,null)!=expected)
+                        throw new InvalidOperationException("Stale or reordered live blocker");
+                }
+                static void Reject(Duel game,Unit mover,in TravelBlockers view)
+                {
+                    try
+                    {
+                        game.ConflictRows(mover,0,0,true,default,new CandidateGrid(),blockers:in view);
+                        throw new InvalidOperationException("Expired travel borrow accepted");
+                    }
+                    catch(InvalidOperationException e) when(e.Message=="Stale travel columns.") { }
+                }
+
+                int hp=first.Health;
+                first.X=last.X=gap-.25;
+                Check(in live,first);
+                first.Health=0;
+                Check(in live,last);
+                last.Speed=0;
+                Check(in live,null);
+                first.Health=hp;
+                first.X=0; first.Y=2*gap;
+                before[count-2]=(first.X,first.Y);
+                grid.Build(this,RidgePhase.Travel);
+                first.Y= -2*gap;
+                grid.Moved(this,count-2,first,0,2*gap);
+                Check(in live,first);
+                Check(in live,null,swept:false);
+                if(TravelBorrowed==0 || restored.TravelBorrowed!=0)
+                    throw new InvalidOperationException("Missing active or cold travel grid");
+                Reject(restored,actor,in live);
+                hot.Reserve(capacity+1);
+                Reject(this,actor,in live);
+                var grown=new TravelBlockers(this);
+                Check(in grown,first);
+                ulong generation=last.Generation;
+                units.Remove(last);
+                var next=RidgeAdd(1,Hull.Worker,(gap,gap));
+                if(units.Count!=count || next.Generation==generation)
+                    throw new InvalidOperationException("Missing same-count replacement");
+                Reject(this,actor,in grown);
+                var replaced=new TravelBlockers(this);
+                grid.Build(this,RidgePhase.Travel);
+                Check(in replaced,first);
+                EnterPhase(RidgePhase.Idle);
+                EnterPhase(RidgePhase.Travel);
+                Reject(this,actor,in replaced);
+                EnterPhase(RidgePhase.Idle);
+                UseCandidateScans(blockers:true,shooters:true);
+                if(TravelBorrowed!=0) throw new InvalidOperationException("Replacement retained a travel counter");
+                restored.EnterPhase(RidgePhase.Idle);
+            }
+            if(meter.Host.Live!=0) throw new InvalidOperationException("Retained travel storage");
+        }
+
+        // On a restored sight checkpoint, stage only the rival's earlier
+        // position. Its long sweep crosses the patrol with both endpoints
+        // clear. A physical hit cannot require or grant a disclosure.
+        internal void CheckTravelDisclosure(int patrol,int rival,bool visible)
+        {
+            var mover=Find(patrol)!;
+            var other=Find(rival)!;
+            int seat=mover.Seat,rank=units.Hot.Rank(other.Row);
+            double dx=mover.X-other.X,dy=mover.Y-other.Y;
+            double fraction=(Gap(mover,other)+1)/Math.Sqrt(dx*dx+dy*dy);
+            if(!(fraction>0 && fraction<1) || (View(seat).ReportedContact(rival)!=null)!=visible)
+                throw new InvalidOperationException("Missing separated sight control");
+            var before=units.Select(u=>(u.X,u.Y)).ToArray();
+            before[rank]=(mover.X+dx*fraction,mover.Y+dy*fraction);
+            EnterPhase(RidgePhase.Travel);
+            try
+            {
+                var grid=new CandidateGrid();
+                grid.Build(this,RidgePhase.Travel);
+                grid.Moved(this,rank,other,before[rank].X,before[rank].Y);
+                var live=new TravelBlockers(this);
+                if(ConflictRows(mover,mover.X,mover.Y,true,default,grid,blockers:in live)!=null ||
+                    ConflictRows(mover,mover.X,mover.Y,true,before,grid,blockers:in live)!=other ||
+                    ConflictRows(mover,mover.X,mover.Y,true,before,null)!=other ||
+                    grid.BorrowedQueries!=2 || RidgeVisible(seat,other)!=visible)
+                    throw new InvalidOperationException("Disclosure changed physical traffic");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+            if(KnowsActor(seat,rival)!=visible || (View(seat).ReportedContact(rival)!=null)!=visible)
+                throw new InvalidOperationException("A physical sweep changed disclosure");
+        }
+
         internal long RoundedExecuted,RoundedSkipped;
         partial void CountTravelRounding(bool skipped)
         {
@@ -2694,9 +2955,11 @@ namespace Crossing
             }
             Duel.NeighborhoodWork Advance(bool grant,bool visible)
             {
+                long queries=game.TravelBorrowed;
                 game.Step(); direct.Step();
                 var w=game.TravelNeighborhoods;
                 Require(w.Moved>0 && direct.TravelBuilds==0,"Missing indexed and direct movement controls");
+                Require(game.TravelBorrowed>queries && direct.TravelBorrowed==0,"Travel sight missed live and direct controls");
                 for(int seat=0;seat<game.SeatCount;++seat)
                 {
                     if(!game.InPlay(seat)) continue;
@@ -2729,6 +2992,7 @@ namespace Crossing
                 Require(w.ReusedPopulated>0 && w.Visits>=w.ReusedPopulated && w.Built==0 && w.Gathered==0 &&
                     w.Fallback==0,$"Unexpected travel work on tick {game.Tick}, moved={w.Moved} " +
                     $"built={w.Built} populated={w.ReusedPopulated} gathered={w.Gathered}");
+                Scenario.Isolated(()=>Duel.RestoreState(game.SaveState()).CheckTravelDisclosure(patrol,target,visible));
                 return w.ReusedPopulated;
             }
 
@@ -2782,6 +3046,8 @@ namespace Crossing
             }
             Require(hits>attempts && changed>0 && clipped>0 && sweeps>0 && passed<attempts && attempts<=blocked,
                 "Opposing files never exercised both tangents and a fresh sweep");
+            Require(game.TravelBorrowed>0 && direct.TravelBorrowed==0,"Opposing files missed live and direct controls");
+            Console.WriteLine($"Borrowed travel queries={game.TravelBorrowed} direct={direct.TravelBorrowed}");
             Require(game.RoundedSkipped>0 && game.RoundedExecuted>0 && direct.RoundedSkipped==0 && direct.RoundedExecuted>0,
                 "Missing filtered and unfiltered rounded collision paths");
             Console.WriteLine($"Rounded sweeps skipped={game.RoundedSkipped} kept={game.RoundedExecuted} direct={direct.RoundedExecuted}");
@@ -2801,6 +3067,7 @@ namespace Crossing
                 CapacityGame().CheckCandidateCells();
                 CapacityGame().CheckBookingChanges();
                 MarchingField(RidgeConfig.Standard,false).CheckMarchBounds();
+                MarchingField(RidgeConfig.Standard,false).CheckTravelBorrow();
                 MarchingField(RidgeConfig.Standard,false).CheckRotatingTravel();
                 MarchingField(RidgeConfig.Standard,false).CheckTravelMembership();
                 MarchingField(RidgeConfig.Standard,false).CheckRampRows();

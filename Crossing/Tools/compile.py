@@ -255,11 +255,14 @@ def managed(project, target, output, env, profile):
     spec = project/MANAGED[target]
     artifacts = output/'artifacts'
     env = dict(env, DOTNET_ROOT=tools['paths']['dotnet_root'])
-    def state():
-        return dotnet.inputs(project, spec, profile, tools, env, artifacts)
+    def state(*, restore=False):
+        return dotnet.inputs(project, spec, profile, tools, env, artifacts, restore=restore)
     def binaries():
         return fingerprints(sorted(p for p in (artifacts/'bin').rglob('*') if p.is_file()))
-    before = state()
+    # Check configuration and references before allowing restore. Its SDK
+    # imports supply effective settings that must match after compilation.
+    state()
+    before = state(restore=True)
     previous = {}
     try:
         record = toolchain.read(stamp)
@@ -278,7 +281,7 @@ def managed(project, target, output, env, profile):
     # an older timestamp must still cause a real compiler invocation.
     stamp.unlink(missing_ok=True)
     command = [tools['paths']['dotnet'], 'build', spec, '-c', profile,
-               '--artifacts-path', artifacts, '--disable-build-servers', '-p:NuGetAudit=false',
+               '--artifacts-path', artifacts, '--no-restore', '--disable-build-servers', '-p:NuGetAudit=false',
                '-p:UseSharedCompilation=false', '-v:n']
     if reasons:
         command.append('-t:Rebuild')

@@ -1,6 +1,6 @@
 """Dispatch contracts with disposable external modules and the real test loader."""
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import subprocess
 import sys
@@ -36,6 +36,45 @@ class Dispatch(unittest.TestCase):
 
     def choose(self, *argv):
         return checks.select(checks.options(argv), {"network": ["A", "B"]}, self.items)
+
+    # A child can pass its checks and fail while releasing its lease.
+    # Keep this cheap control while dispatch shortens worker exceptions.
+    def test_blocked_dispatch_preserves_private_worker_trace(self):
+        selected = ["Tools/test_fixture.py"]
+        for collision in (False, True):
+            out = self.root / ("collision" if collision else "blocked")
+            opts = checks.options(["targeted", *selected, "--out", str(out)])
+            log = out / "dispatch.log"
+
+            def interrupted(*args):
+                if collision:
+                    log.write_text("existing")
+                cause = PermissionError("lease cleanup")
+                cause.add_note("Traceback from private worker")
+                raise cause
+
+            with patch.object(checks, "execute_plan", interrupted), self.assertRaisesRegex(PermissionError, "lease cleanup"):
+                checks.dispatch(opts, dict(inventory=self.items, selected=selected))
+            summary = checks.runner.read(out / "summary.json")
+            self.assertFalse(summary["complete"])
+            self.assertEqual(summary["missing"], selected)
+            self.assertEqual(summary["blocker"], "PermissionError lease cleanup")
+            if collision:
+                self.assertEqual(log.read_text(), "existing")
+            else:
+                self.assertIn("in interrupted", log.read_text())
+                self.assertIn("Traceback from private worker", log.read_text())
+                self.assertNotIn("private worker", json.dumps(summary))
+
+    def test_cli_keeps_unexpected_worker_stacks_private(self):
+        problem = RuntimeError("lease cleanup\nprivate tool output")
+        problem.add_note("private worker stack")
+        with patch.object(checks, "main", side_effect=problem):
+            self.assertEqual(checks.cli([]), "Checks failed. RuntimeError lease cleanup")
+        self.assertEqual(len(checks.blocker(RuntimeError("x" * 512))), 320)
+        for signal in (KeyboardInterrupt(), SystemExit(2)):
+            with patch.object(checks, "main", side_effect=signal), self.assertRaises(type(signal)):
+                checks.cli([])
 
     def test_read_the_live_selectors(self):
         self.assertEqual(self.choose("targeted", "A"), ["A"])
@@ -110,6 +149,7 @@ class Dispatch(unittest.TestCase):
                 return checks.dispatch(opts, spec)
         opts = checks.options(["targeted", "--jobs", "1", "--out", str(partial)])
         self.assertEqual(run(opts, plan, []), 0)
+        self.assertFalse((partial / "dispatch.log").exists())
         prior = checks.affected.reference(partial, plan)
         full = dict(plan, profile="full", selected=list(inventory), baseline=prior)
         out = self.root / "full"
@@ -367,6 +407,76 @@ while not (Path(root) / other).is_file():
         run.assert_called_once()
         self.assertEqual(checks.runner.read(out / "summary.json")["missing"], plan["selected"])
 
+    def test_implicit_schema_admission_uses_one_frozen_catalogue_before_any_jobs(self):
+        # Scoped suites can add state through partial Duel. Exercise the real
+        # dispatch boundary with a tiny DLL stand-in and no SDK or native host.
+        dll = self.root / "bin/Checks.dll"
+        dll.parent.mkdir()
+        for ext in (".dll", ".deps.json", ".runtimeconfig.json"):
+            dll.with_suffix(ext).write_bytes(b"fixture")
+        build = dict(outputs={str(p.relative_to(self.root)): checks.scenario.digest(p) for p in dll.parent.iterdir()},
+                     source=dict(profile=dict(TargetPath=str(dll))))
+        (self.root / "obj").mkdir()
+        checks.atomic(self.root / "obj/scenario-build.json", build)
+        active = []
+        @contextmanager
+        def slot(resource, wait):
+            active.append((resource, wait))
+            try:
+                yield {}
+            finally:
+                active.pop()
+        policy = dict(key="A", host=False, execution="managed", recording="Managed", capabilities=["network"])
+        payload = dict(entries=1, suites=[policy])
+        for mode in ("drift", "no-proof", "valid", "native", "reused"):
+            selected = ["B"] if mode == "native" else ["A", "B"]
+            order = ["ROSTER_SCHEMA", *selected] if mode == "reused" else selected
+            out = self.root / mode
+            plan = dict(inventory={**self.items, "ROSTER_SCHEMA": dict(provider="managed")},
+                        selected=order, assembly=checks.scenario.digest(dll), build=checks.build_id(build))
+            if mode == "reused":
+                plan["reuse"] = dict(matches={"ROSTER_SCHEMA": dict(status=0, decision="reused",
+                                                                   evidence="prior", origin={"path": "prior"})})
+            opts = checks.options(["targeted", *order, "--allow-native", "1", "--out", str(out)])
+            def command(argv, **kwargs):
+                self.assertEqual(active, [("managed", opts.wait)])
+                self.assertNotEqual(argv[1], dll)
+                self.assertEqual(argv[1].read_bytes(), dll.read_bytes())
+                if mode in ("native", "reused"):
+                    self.assertEqual(argv[2:], ["scenario", "list", "--json"])
+                    data = [policy]
+                else:
+                    self.assertEqual(argv[2:], ["--admit-schema"])
+                    data = [policy] if mode == "no-proof" else payload
+                return subprocess.CompletedProcess(argv, int(mode == "drift"), json.dumps(data).encode(),
+                                                   b"Match schema drift")
+            def ready(*_):
+                self.assertEqual(active, [])
+                raise ValueError("ready")
+            with self.subTest(mode=mode), patch("builtins.print"), \
+                    patch.object(checks.scenario, "PROJECT", self.root), \
+                    patch.object(checks.scenario, "TESTS", self.root), patch.object(checks.scenario.managed, "sdk"), \
+                    patch.object(checks.scenario, "inputs", return_value=build["source"]) as inputs, \
+                    patch.object(checks.isolation, "slot", side_effect=slot) as reservation, \
+                    patch.object(checks.scenario, "harness"), patch.object(checks.scenario.projections, "check"), \
+                    patch.object(checks.isolation, "require_counter_access"), \
+                    patch.object(checks.isolation, "output_producer", return_value=nullcontext({})), \
+                    patch.object(checks.runner, "command", side_effect=command) as launch, \
+                    patch.object(checks.scenario, "cohort", side_effect=ready) as cohort:
+                reason = {"drift": "prerequisite failed. Match schema drift", "no-proof": "Missing match schema"}
+                with self.assertRaisesRegex(ValueError, reason.get(mode, "ready")):
+                    checks.dispatch(opts, plan)
+                reservation.assert_called_once_with("managed", opts.wait)
+                inputs.assert_called_once()
+                self.assertEqual(active, [])
+                launch.assert_called_once()
+                self.assertEqual(cohort.call_count, int(mode not in reason))
+                summary = checks.runner.read(out / "summary.json")
+                self.assertEqual(summary["missing"], selected)
+                self.assertEqual((summary["requested"], summary["executed"]), (len(order), 0))
+                self.assertIn(reason.get(mode, "ready"), summary["blocker"])
+                self.assertFalse((out / "suites/receipt.json").exists())
+
     def test_guard_failure_withholds_regressions_and_success_preserves_order(self):
         # Full regression used to finish before even scanning stackalloc.
         # Keep the launcher coupled to the existing owners, not copies of
@@ -387,7 +497,8 @@ while not (Path(root) / other).is_file():
             attempted = []
             opts = checks.options(["integration", "--jobs", "1", "--allow-native", "1", "--out", str(out),
                                    "--wait", "2700", "--timeout", "13"])
-            def batch(argv, *, schedule):
+            def batch(argv, *, schedule, registry):
+                self.assertIs(registry, checks.discovery.suites)
                 self.assertIn("--no-build", argv)
                 for option, value in (("--wait", 2700), ("--timeout", 13), ("--jobs", 1)):
                     self.assertEqual(float(argv[argv.index(option) + 1]), value)
@@ -454,7 +565,8 @@ while not (Path(root) / other).is_file():
                         inventory={**{k: dict(provider="managed") for k in suites},
                                    provider: dict(provider="diagnostic" if missing_worker else "shell")})
             opts = checks.options(["targeted", "--jobs", "1", "--out", str(out)])
-            def batch(argv, *, schedule):
+            def batch(argv, *, schedule, registry):
+                self.assertIs(registry, checks.discovery.suites)
                 folder.mkdir()
                 rows = [dict(key=k, args=["suite", k], inputs={}) for k in suites]
                 state = dict(jobs=1, results=[], complete=False, workload=checks.scenario.workload(rows))
@@ -536,7 +648,7 @@ while not (Path(root) / other).is_file():
         frozen = self.root / "build.json"
         build = dict(source=dict(profile="Release", files={"source.cs": "current"}), outputs={"Checks.dll": "fixture"})
         checks.atomic(frozen, build)
-        batch = checks.Suites(["A", "B"], self.root, [], "fixture", checks.build_id(build))
+        batch = checks.Suites(["A", "B"], self.root, [], "fixture", checks.build_id(build), True)
         a, b = [dict(key=k, args=["suite", k], status=0) for k in batch.keys]
         receipt = dict(complete=True, assembly=batch.assembly, results=[a, b], failures=0,
                        builds=0, build=checks.scenario.digest(frozen))
@@ -637,45 +749,44 @@ class Reuse(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     checks.options([profile, "--reuse", str(self.root)])
 
-    def test_same_seal_can_validate_build_without_reserving_a_compiler(self):
-        project = self.root/"Crossing"
-        binary = project/"Tests/bin/Checks.dll"
-        stamp = project/"Tests/obj/scenario-build.json"
-        binary.parent.mkdir(parents=True)
-        stamp.parent.mkdir(parents=True)
-        binary.write_bytes(b"checked")
-        compiler = self.root/"sdk"
-        compiler.write_bytes(b"sdk")
-        checksum = checks.scenario.digest
-        build = dict(source=dict(profile=dict(TargetPath=str(binary)),
-                                 files={"../sdk": checksum(compiler), "Tests/Test.cs": "source"}),
-                     outputs={"Tests/bin/Checks.dll": checksum(binary)})
-        checks.atomic(stamp, build)
-        opts = checks.options(["targeted", "BOARD_LIBRARY"])
-        deps = {"BOARD_LIBRARY": dict(kind="suite", inputs="validated")}
-        plan = dict(workspace="seal", assembly=checksum(binary), build=checks.build_id(build),
-                    dependencies=deps, timeout=opts.timeout)
-        seal = dict(files={"Crossing/Tests/Test.cs": "source"})
-        rows = dict(BOARD_LIBRARY=dict(status=0))
-        def validated(identity="seal"):
-            return checks.retained_build(opts, (identity, seal), (plan, {}, rows, {}), {})
-        with patch.object(checks, "PROJECT", project), \
-                patch.object(checks.scenario, "siblings", return_value=build["outputs"]), \
-                patch.object(checks.scenario.managed, "sdk", return_value={"paths": dict(dotnet=compiler, csc=compiler)}), \
+    def test_same_seal_reuse_requires_evaluated_inputs_before_catalogue_or_receipts(self):
+        # Environment properties can change MSBuild on the same seal. Keep
+        # one evaluation and skip discovery only on an exact build hit.
+        key = "BOARD_LIBRARY"
+        dll = self.root / "Checks.dll"
+        dll.write_bytes(b"fixture")
+        identity = checks.scenario.digest(dll)
+        build = dict(source=dict(profile={"DefineConstants": "initial"}), outputs={dll.name: identity}, builds=0)
+        deps = {key: dict(kind="suite", inputs="verified")}
+        opts = checks.options(["targeted", key, "--reuse", str(self.root), "--wait", "27"])
+        previous = dict(workspace="seal", assembly=identity, build=checks.build_id(build),
+                        inventory={key: dict(provider="managed")}, capabilities={}, dependencies=deps, timeout=opts.timeout)
+        rows = {key: dict(status=0)}
+        with patch.object(checks.affected, "prior_run", return_value=(previous, {}, rows, {})), \
+                patch.object(checks.affected, "verified_source", return_value=("seal", {})), \
                 patch.object(checks.affected, "dependencies", return_value=deps), \
-                patch.object(checks.scenario.projections, "check") as gate, patch.object(checks.isolation, "slot") as slot:
-            self.assertEqual(validated(), build)
+                patch.object(checks.affected, "reuse") as reuse, \
+                patch.object(checks.scenario.projections, "check") as gate, \
+                patch.object(checks.scenario, "prepare", return_value=nullcontext((dll, build))) as prepare, \
+                patch.object(checks.discovery, "suites", return_value=({key: dict(execution="managed")}, {})) as discover, \
+                patch.object(checks, "dispatch", side_effect=lambda opts, plan: plan):
+            self.assertEqual(checks._dispatch(opts)["inventoryScope"], "verified-build")
+            prepare.assert_called_once_with(wait=27)
             gate.assert_called_once()
-            self.assertIsNone(validated("other"))
-            rows["BOARD_LIBRARY"]["status"] = 1
-            self.assertIsNone(validated())
-            rows["BOARD_LIBRARY"]["status"] = 0
-            compiler.write_bytes(b"updated")
-            self.assertIsNone(validated())
-            compiler.write_bytes(b"sdk")
-            binary.write_bytes(b"unexpected")
-            self.assertIsNone(validated())
-            slot.assert_not_called()
+            discover.assert_not_called()
+            reuse.assert_called_once()
+            for change in (dict(source=dict(profile={"DefineConstants": "changed"})),
+                           dict(outputs={dll.name: "different"}), dict(builds=1)):
+                prepare.return_value = nullcontext((dll, dict(build, **change)))
+                self.assertEqual(checks._dispatch(opts)["inventoryScope"], "all")
+                discover.assert_called_once_with(dll)
+                discover.reset_mock()
+            reuse.reset_mock()
+            prepare.side_effect = ValueError("Unexpected Release CheckForOverflowUnderflow")
+            with self.assertRaisesRegex(ValueError, "CheckForOverflowUnderflow"):
+                checks._dispatch(opts)
+            discover.assert_not_called()
+            reuse.assert_not_called()
 
     def test_changed_dependencies_are_scoped_by_consumer(self):
         managed = "SCENARIOS"
@@ -689,13 +800,14 @@ class Reuse(unittest.TestCase):
                      "scorecard": dict(provider="diagnostic"), "NETWORK": dict(provider="native"),
                      "CONTENTION_1": dict(provider="managed", recording="Managed", host=False)}
         plan = dict(inventory=inventory, selected=list(inventory), timeout=30)
-        def keys(change=None, flag="initial", compiler="sdk"):
+        def keys(change=None, flag="initial", compiler="sdk", runtime="original"):
             files = dict.fromkeys((shader, config, "Crossing/" + render, "Crossing/" + source, "README.md", verifier,
                                    "Crossing/Tools/scenario.py", "Crossing/Native/Plugin.c"), "source")
             if change:
                 files[change] = "changed"
             profile = dict(TargetPath=str(checks.PROJECT / "Tests/bin/Checks.dll"), NETCoreSdkVersion=compiler)
-            build = dict(source=dict(profile=profile, files={source: files["Crossing/" + source]}))
+            build = dict(source=dict(profile=profile, files={source: files["Crossing/" + source]}),
+                         outputs={"Tests/bin/Checks.dll": "same", "Tests/bin/Checks.runtimeconfig.json": runtime})
             with patch.object(checks.scenario, "harness", return_value={}), \
                     patch.object(checks.affected, "environment", return_value=flag), \
                     patch.object(checks.scenario.managed.toolchain, "resolve", return_value={"versions": {}}):
@@ -703,6 +815,9 @@ class Reuse(unittest.TestCase):
         previous = keys()
         self.assertEqual(set(previous), {managed, render, "skill-shell"})
         self.assertEqual(previous, keys())
+        changed_runtime = keys(runtime="changed")
+        self.assertNotEqual(previous[managed]["inputs"], changed_runtime[managed]["inputs"])
+        self.assertEqual(previous[render], changed_runtime[render])
         docs = keys("README.md")
         self.assertNotEqual(previous["skill-shell"], docs["skill-shell"])
         self.assertEqual(previous[managed], docs[managed])
@@ -790,6 +905,8 @@ class Reuse(unittest.TestCase):
         for version, expected in (("before", "reused"), ("after", "reprocessed")):
             matched = checks.affected.reuse(self.root, plan(version))["matches"][key]
             self.assertEqual(matched["decision"], expected)
+        changed = dict(plan("before"), workspace="other", assembly="different")
+        self.assertEqual(checks.affected.reuse(self.root, changed)["run"], {key: "inputs changed"})
         batch = checks.runner.read(receipt)
         row["native"] = True
         checks.atomic(receipt, dict(batch, results=[row]))

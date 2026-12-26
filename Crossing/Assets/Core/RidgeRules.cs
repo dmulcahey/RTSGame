@@ -982,26 +982,26 @@ namespace Crossing
         {
             var common=PresentationRow(actor,cost);
             int pad=RidgeStats.Mobile(actor.Kind) ? -1 : actor.Pad;
-            return Contact.Observe(Scale,common,pad,actor.FiringAt,actor.Detail.Observed(actor.Kind),previous,owner);
+            var posture=owner ? default : actor.Detail.Observed(actor.Kind);
+            return Contact.Observe(Scale,common,pad,actor.FiringAt,posture,previous,owner);
+        }
+
+        // No reader needs to open Orders just to verify its immutable pin.
+        // Compare the full leg, including flags and both secondary coordinates.
+        private static bool SameOrders(Queue<Directive> queue,Contact.InspectionRows<Directive> prior)
+        {
+            if(prior.Length!=queue.Count) return false;
+            int i=0;
+            foreach(var order in queue)
+                if(!order.Same(prior[i++])) return false;
+            return true;
         }
 
         private static Contact.InspectionRows<Directive> ReportOrders(Queue<Directive>? queue,
             Contact.InspectionRows<Directive> prior,bool publication)
         {
             if(queue==null || queue.Count==0) return default;
-            if(prior.Length==queue.Count)
-            {
-                int i=0;
-                foreach(var order in queue)
-                {
-                    var old=prior[i];
-                    if(order.Unit!=old.Unit || order.Action!=old.Action || order.Flags!=old.Flags ||
-                        order.X!=old.X || order.Y!=old.Y || order.Heading!=old.Heading ||
-                        order.X2!=old.X2 || order.Y2!=old.Y2) break;
-                    i++;
-                }
-                if(i==prior.Length) return prior;
-            }
+            if(SameOrders(queue,prior)) return prior;
             if(publication && queue.Count==1) return new Contact.InspectionRows<Directive>(queue.Peek());
             var values=queue.ToArray();
             return publication ? new Contact.InspectionRows<Directive>(values) :
@@ -1080,7 +1080,7 @@ namespace Crossing
 
         private Contact DescribeActor(Unit actor,int seat)
         {
-            var common=CommonRow(actor,null);
+            var common=CommonRow(actor,null,owner:actor.Seat==seat);
             if(actor.Seat==seat) return OwnerRow(actor,common,null);
             return RidgeFabrication.Product(actor.Kind)==default ? common : ViewAssembly(actor,seat,common);
         }
@@ -2240,8 +2240,14 @@ namespace Crossing
                         // Open queues, rooms and veteran records can change in
                         // place. Never promote a foreign or previously absent row.
                         bool presentationOnly=patch && owner && (priorMask.Owners&bit)!=0 &&
-                            ((mask.Nested|mask.Dependent|priorMask.Nested)&bit)==0 &&
-                            (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0;
+                            (mask.Dependent&bit)==0 && (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0;
+                        // A route can be edited in place. Keep checking it on
+                        // every cut, but only rebuild the rest of the owner
+                        // inputs if a leg changed or another dependency is live.
+                        if(presentationOnly && ((mask.Nested|priorMask.Nested)&bit)!=0)
+                            presentationOnly=unit.Orders is { } orders && unit.Room==null && unit.Crew==null &&
+                                unit.Training.Count==0 && prior.Attachment==unit.Generation &&
+                                SameOrders(orders,prior.Source.OrderInputs);
                         var actor=new Actor(game,unit,prior,owner,presentationOnly,queries,ref templates,ref work);
                         if(sameSize && actor.Source==occupant.Source) continue;
                         // Deltas are positional. A shifted survivor still

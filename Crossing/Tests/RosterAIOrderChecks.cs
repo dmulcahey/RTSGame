@@ -30,11 +30,12 @@ namespace Crossing
                         RidgeSpan(p.X,p.Y,t.X,t.Y)>=Squared(view.Layout.Scale.Gap(guard.Kind,guard.Kind)));
                 var other=site.Muster(preferred+1);
                 var second=Patrol(view.Seat,other,other);
+                var scratch=new Columns();
                 bool priorSurvey=false;
                 GuardBerths Plan(params Contact[] blockers)
                 {
                     view.Units=new[]{producer,guard,second}.Concat(blockers).ToArray();
-                    return new GuardBerths(view,priorSurvey);
+                    return new GuardBerths(view,priorSurvey,scratch);
                 }
                 void Check(GuardBerths seats,Contact unit,(int X,int Y)? expected,bool accept=true,int? start=null)
                 {
@@ -49,11 +50,32 @@ namespace Crossing
                     });
                     if(count!=(expected.HasValue ? 1 : 0)) throw new Exception("Missing or repeated guard order");
                 }
+                // Reuse the same scratch across physical scale changes.
+                // Exhaust the ground pairs independently, including both
+                // orders, to reject a stale clearance in either direction.
+                var map=view.Layout;
+                var hulls=Enum.GetValues(typeof(Hull)).Cast<Hull>()
+                    .Where(h=>RidgeStats.Mobile(h) && !RidgeStats.Marine(h)).ToArray();
+                int Width(RidgeMap m) => hulls.Max(a=>hulls.Max(b=>m.Scale.Gap(a,b)));
+                var wider=map.Survey.WithScale(map.Scale.With(new RidgeScaleEdit("CU-Procession",width:2*map.Scale.Get("CU-Procession").Width)));
+                if(Width(wider)<=Width(map)) throw new Exception("Missing expanded ground clearance control");
+                foreach(var survey in new[]{map,wider,map})
+                {
+                    view.Layout=survey;
+                    _=Plan();
+                    if(scratch.BerthGap.Gap!=Width(survey))
+                        throw new Exception("Stale station clearance after physical scale change");
+                }
                 var shared=Plan();
                 Check(shared,guard,p,accept:false);
                 Check(shared,second,p);
                 Check(shared,guard,q);
                 Check(Plan(Patrol(view.Seat,home,p)),guard,q);
+                // A distant unit can still reserve a station. The same
+                // hidden enemy destination must never reserve it for us.
+                var far=(RidgeLayout.OriginX,p.Y);
+                Check(Plan(Patrol(view.Seat,far,p)),guard,q);
+                Check(Plan(Patrol(foe,far,p)),guard,p);
                 Check(Plan(Patrol(foe,p,home)),guard,q);
                 Check(Plan(Patrol(foe,home,p)),guard,p);
                 Check(Plan(Patrol(view.Seat,p,home)),guard,p,start:first);
@@ -108,7 +130,9 @@ namespace Crossing
         {
             GuardBerthOrders();
             const int seats=RidgeCapacity.Participants;
-            CheckControllerOrders(ActiveRoster(100,seats,2),allBots:true);
+            var opening=ActiveRoster(100,seats,2);
+            CheckControllerOrders(opening,allBots:true);
+            OccupiedOpening(opening);
             var mixed=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(seats,mixed:true)));
             using(var history=Scenario.Record(mixed,watch:true))
             {
@@ -124,6 +148,29 @@ namespace Crossing
                 first.Memory.SequenceEqual(hidden.Memory),"Unseen movement influenced AI orders or memory");
             BotFocus(sameCloser:false,hiddenDirection:1);
             Console.WriteLine("PASS 100 active actors across eight AI seats, mixed controllers, private orders and multi-hostile focus");
+        }
+
+        // This opening has accepted marches onto idle workers under the
+        // old rule. Use the initial report, before boarding or gathering
+        // changes those workers' orders. The second guard must also avoid
+        // the first guard's accepted destination.
+        private static void OccupiedOpening(RecordedMatch match)
+        {
+            var before=match.Fork(match.StartTick,0);
+            foreach(var (seat,start,preferred,expected) in new[]{(6,8,1,6),(6,12,3,7),(7,8,1,6)})
+            {
+                var view=before.View(seat);
+                var site=before.Deployment!.Home(seat).Site;
+                var guard=view.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Patrol &&
+                    (c.X,c.Y)==site.Muster(start));
+                var target=site.Muster(expected);
+                var order=match.Inputs.Single(i=>i.Tick==match.StartTick && i.Seat==seat &&
+                    i.Origin==InputOrigin.Controller && i.Order.Unit==guard.Id && i.Order.Action==Maneuver.March);
+                Require(view.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Worker && c.State==Work.Idle &&
+                        (c.X,c.Y)==site.Muster(preferred)) &&
+                    !view.Units.Any(c=>(c.X,c.Y)==target) && order.Accepted && (order.Order.X,order.Order.Y)==target,
+                    $"Seat {seat} guard {guard.Id} should avoid occupied berth {preferred} and take {expected}");
+            }
         }
 
         // Fresh planning regression on the mixed eight-seat survey. A

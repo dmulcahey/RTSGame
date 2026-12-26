@@ -10,7 +10,7 @@ namespace Crossing
     // shoreline is useful for routing, never permission to light a dock.
     internal sealed partial class RidgeFleetView : IDisposable
     {
-        internal const float Water = RidgeCoast.Water * .001f;
+        internal const float Water = ValleyFall.Water;
         private const float Deck = (RidgeCoast.BankHeight-RidgeCoast.Water) * .001f;
         private const int LiveLayer = 8;
         private readonly Transform root;

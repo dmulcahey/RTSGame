@@ -250,7 +250,7 @@ namespace Crossing
             var wash=new Landscape(new ValleyMesh(),map.Dress(1)+9329,true,strand);
             float X(int x)=>(x-RidgeLayout.OriginX)*.001f;
             float Z(int y)=>(map.MainY-y)*.001f;
-            const float water=RidgeCoast.Water*.001f;
+            const float water=ValleyFall.Water;
             const float bench=RidgeMap.ShelfRise*.001f;
             const float lip=RidgeCoast.BankHeight*.001f;
             float flankLimit=(map.Flanks ? map.Margin : EstuaryFlank)*.001f;
@@ -626,7 +626,7 @@ namespace Crossing
             // and their debris run continuously down to the last return.
             public Vector3[,] Inlet(Vector3 a,Vector3 toe,Vector3 btm,int side)
             {
-                const float water=RidgeCoast.Water*.001f;
+                const float water=ValleyFall.Water;
                 const float reach=TalusReach*.001f;
                 const int rows=12;
                 int slope=Mathf.CeilToInt((toe.z-a.z)/StrandStep);

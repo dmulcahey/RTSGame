@@ -31,7 +31,7 @@ namespace Crossing
             {
                 if(c.Kind==Hull.Worker) Total.Workers+=amount;
                 else if(RidgeStats.Mobile(c.Kind)) Total.Deployed+=amount;
-                else if(c.Kind==Hull.Base && c.Health>0 && c.BuildTicks==0)
+                else if(ReadyHome(c))
                 {
                     if(amount<0 && home==index+1) home=-home;
                     if(amount>0 && (home==0 || index+1<=System.Math.Abs(home))) home=index+1;
@@ -45,14 +45,35 @@ namespace Crossing
                 for(int i=start;i<rows.Length;i++)
                 {
                     var c=rows[i];
-                    if(c.Seat==seat && c.Kind==Hull.Base && c.Health>0 && c.BuildTicks==0)
+                    if(c.Seat==seat && ReadyHome(c))
                     { home=i+1; break; }
                 }
             }
         }
         internal Row Owner, Second;
+        private static bool ReadyHome(Contact c) => c.Kind==Hull.Base && c.Health>0 && c.BuildTicks==0;
+
+        // Only the seat, role and readiness at this rank contribute. Home
+        // stores a rank, so an equivalent replacement resolves to the new
+        // contact even if its identity, pose or private details changed.
+        internal void Replace(int seat,Contact? before,Contact after,int index,bool full)
+        {
+            if(before!=null)
+            {
+                if(before.Seat==after.Seat && before.Kind==after.Kind && ReadyHome(before)==ReadyHome(after))
+                    return;
+                Update(seat,before,index,-1,full);
+            }
+            Update(seat,after,index,1,full);
+        }
+#if CROSSING_CHECKS
+        [System.ThreadStatic] internal static long DiagnosticUpdates;
+#endif
         internal void Update(int seat,Contact c,int index,int amount,bool full)
         {
+#if CROSSING_CHECKS
+            DiagnosticUpdates++;
+#endif
             if(c.Seat==seat) Owner.Update(c,index,amount);
             else
             {

@@ -8,7 +8,9 @@ namespace Crossing
     // Both views can seek backwards and pause without stepping the game world.
     internal sealed class ValleyFall
     {
-        public const float Water = -4;
+        // The simulation surveys the mean surface in millimetres. All Valley
+        // geometry, camera planes, effects and shader bindings use metres.
+        public const float Water = RidgeCoast.Water * .001f;
         private const int Hz = 60;
         private const int Steps = 264; // 4.4 seconds of known event time.
         private const int Decks = ValleyCollapse.Sections;

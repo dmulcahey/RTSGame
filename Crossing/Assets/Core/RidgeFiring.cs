@@ -278,6 +278,12 @@ namespace Crossing
             return origin.To(target).Within(known,reach);
         }
 
+        // One ordered demand owns the rays. A retry, another attacker or
+        // a changed target starts cold. Neither claims nor cover are cached.
+        private const int SurfaceSpokes=16;
+        partial void ProjectedSurface(Unit gun);
+        partial void SampledSurface(Unit gun,int ring,int x,int y);
+
         // Search from the near wall itself, then sample each side. A long
         // Hall can expose a clear wall even though its pivot is behind cover.
         // Project back onto both real bodies before committing a route.
@@ -298,16 +304,26 @@ namespace Crossing
             int pitch=Math.Max(2200,reach/4);
             int clearance=Gap(u,target);
             int extent=RidgeBody.BearingProbe(target.Kind,Scale)+outer;
+            Span<(int X,int Y,double DX,double DY)> rays=stackalloc (int,int,double,double)[SurfaceSpokes];
             for(int ring=outer;ring>0;ring-=inset>0 && ring==outer ? inset : pitch)
             {
                 // The last navigable position can be exactly tangent.
-                for(int slot=0;slot<16;slot++)
+                // Reaching a later ring implies the complete outer ring
+                // was visited. A first-slot success computes just one ray.
+                for(int slot=0;slot<rays.Length;slot++)
                 {
-                    int step=(slot&1)==0 ? slot/2 : -(slot+1)/2;
-                    double angle=bearing+step*Math.PI/8;
-                    double dx=Math.Cos(angle),dy=Math.Sin(angle);
-                    var p=slot==0 ? near : body.Nearest(body.X+Round(extent*dx),body.Y+Round(extent*dy));
-                    int x=p.X+Round(ring*dx),y=p.Y+Round(ring*dy);
+                    ref var ray=ref rays[slot];
+                    if(ring==outer)
+                    {
+                        int step=(slot&1)==0 ? slot/2 : -(slot+1)/2;
+                        double angle=bearing+step*Math.PI/(SurfaceSpokes/2);
+                        double dx=Math.Cos(angle),dy=Math.Sin(angle);
+                        var p=slot==0 ? near : body.Nearest(body.X+Round(extent*dx),body.Y+Round(extent*dy));
+                        ray=(p.X,p.Y,dx,dy);
+                        ProjectedSurface(u);
+                    }
+                    int x=ray.X+Round(ring*ray.DX),y=ray.Y+Round(ring*ray.DY);
+                    SampledSurface(u,ring,x,y);
                     if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&
                         RidgeSpan(body.X,body.Y,x,y)<=(long)clearance*clearance) continue;
                     if(bookings!=null)

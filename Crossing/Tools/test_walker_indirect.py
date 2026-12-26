@@ -47,6 +47,13 @@ def check(binding, pose, surface, shader, compute, dispatch, draws, company, fie
             'if (item.direct?.Near(local,item.deployed) == true || item.reflection?.Near(local,item.deployed) == true) return false;',
             'data.Support[n] = support ? company.Contact(walker,hull,mirror) : default;',
             'vectors.Record(previous!,i,n,walker,hull,data.Motion[n],data.Support[n],shared)')
+    # The inspection callback only observes properties. Check both transform
+    # owners and the real Unity call, including the no-motion busy fallback.
+    require(company, 'if (vectors != null) { vectors.Record(',
+            'else data.Poses[n] = walker.Pose;', 'data.Transforms[n].objectToWorld = walker.Pose;',
+            'data.Transforms[n].prevObjectToWorld = old.Pose;',
+            'if (vectors != null) Graphics.RenderMeshInstanced(draw,hull,0,vectors.Transforms,n);'
+            'else Graphics.RenderMeshInstanced(draw,hull,0,poses,n);')
     require(binding, 'NormalX.w=interpolation.To.x', 'NormalZ.w=interpolation.To.y',
             'NormalY.w=interpolation.Fraction', 'WorldX.w=interpolation.From.x', 'WorldZ.w=interpolation.From.y',
             'positions=RidgeWalkerCompute.PositionBase(visible.count,count)')
@@ -137,6 +144,9 @@ class WalkerIndirect(unittest.TestCase):
                 ('binding', 'valid ? previousSupport : default', 'default'),
                 ('company', 'old.Swing,old.Support', 'old.Swing,default'),
                 ('company', 'item.reflection?.Near(local,item.deployed) == true', 'false'),
+                ('company', 'else data.Poses[n] = walker.Pose;', 'data.Poses[n] = walker.Pose;'),
+                ('company', 'objectToWorld = walker.Pose;', 'objectToWorld = old.Pose;'),
+                ('company', '0,vectors.Transforms,n', '0,poses,n'),
                 ('pose', 'deck,0,row.Plant', 'deck,row.PreviousSupport,row.Plant'),
                 ('shader', 'row.PreviousDeck,row.PreviousSupport', 'row.PreviousDeck,0'),
                 ('binding', 'SetBuffer(Visible,visible)', 'SetBuffer(Visible,poses)'),

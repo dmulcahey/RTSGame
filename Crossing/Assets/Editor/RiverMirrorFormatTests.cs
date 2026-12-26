@@ -136,6 +136,145 @@ namespace Crossing.Editor
             Debug.Log("PASS river and public survey target lifetimes.");
         }
 
+        // The mirror must not attenuate a second eye-to-river segment. Exercise
+        // both prepared lenses and the production HLSL on Metal. A captured
+        // player still has to verify the material, visibility and final blend.
+        private static void VerifyReflectedAir(Camera command,Camera close,RiverMirror companion)
+        {
+            var probe = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/Editor/RiverAirTest.compute");
+            if (!probe || !probe.HasKernel("Probe")) throw new InvalidOperationException("Missing reflected air probe.");
+            int kernel = probe.FindKernel("Probe");
+            using var sample = new ComputeBuffer(1,2*sizeof(float));
+            var result = new Vector2[1];
+            probe.SetBuffer(kernel,"_AirSample",sample);
+            int id = RiverMirror.AirBinding.Id;
+            var previous = Shader.GetGlobalVector(id);
+            var eye = Shader.GetGlobalVector("_RiverEyeA");
+            var texture = Shader.GetGlobalTexture("_RiverViewA");
+            var projection = Shader.GetGlobalMatrix("_RiverProjectionA");
+            var survey = new GameObject("Survey camera at reflected eye").AddComponent<Camera>();
+            survey.enabled = false;
+            using var primary = new RiverMirror(command,"A",wideRiver:true);
+            var air = new RiverMirror.AirBinding(primary,companion);
+            // Independently convert the surveyed millimetres. A stale Unity
+            // constant would otherwise change the mirror and its own oracle.
+            const float plane = RidgeCoast.Water / 1000f;
+            void Bound(Camera? camera)
+            {
+                Vector4 expected = Vector4.zero;
+                if (camera != null)
+                {
+                    Vector3 p = camera.transform.position;
+                    expected = new Vector4(p.x,p.y,p.z,plane);
+                }
+                Require(Shader.GetGlobalVector(id).Equals(expected),"Wrong mirror camera or water plane.");
+            }
+            float Column(Camera camera,Vector3 hit,bool reflected)
+            {
+                Vector3 p = camera.transform.position;
+                probe.SetVector(id,Shader.GetGlobalVector(id));
+                probe.SetVector("_AirEye",p);
+                probe.SetVector("_AirHit",hit);
+                probe.Dispatch(kernel,1,1,1);
+                sample.GetData(result);
+                // Intersect a ray from the hit toward the virtual lens, then
+                // measure to the intersection independently of the shader.
+                Vector3 first = p;
+                if (reflected)
+                {
+                    var ray = new Ray(hit,p-hit);
+                    if (hit.y <= plane) first = hit;
+                    else if (new Plane(Vector3.up,-plane).Raycast(ray,out float t)) first = ray.GetPoint(t);
+                    else throw new InvalidOperationException("Expected a reflected ray crossing.");
+                }
+                float expected = Vector3.Distance(hit,first);
+                Require(Mathf.Abs(result[0].x-expected) <= .0001f + expected*2e-6f &&
+                    Mathf.Abs(result[0].y-Mathf.Max(0,first.y)) < .0001f,
+                    $"Wrong air segment. Expected {expected} m from {first.y}, got {result[0]}.");
+                return result[0].x;
+            }
+            try
+            {
+                Shader.SetGlobalVector(id,Vector4.zero);
+                command.transform.position = new Vector3(1,plane+18,-45);
+                command.transform.LookAt(Vector3.up*plane);
+                command.cullingMask &= ViewRig.ViewerMask(true);
+                command.enabled = true;
+                primary.Prepare();
+                Camera a = primary.Lens, b = companion.Lens;
+                survey.transform.position = a.transform.position;
+                Vector3 shore = new Vector3(0,plane,80), summit = new Vector3(4,plane+12,120);
+                air.Begin(command);
+                Bound(null);
+                Column(command,shore,false);
+                air.End(command);
+                air.Begin(a);
+                Bound(a);
+                Require(Column(a,shore,true) == 0,"A contact reflected through air twice.");
+                Column(a,shore-Vector3.up*.01f,true);
+                Column(a,summit,true);
+                Column(a,new Vector3(0,plane+1f/1024,3500),true);
+                Column(a,new Vector3(0,a.transform.position.y,100),true);
+                Column(b,summit,false); // A stale origin must not clip B.
+                air.Begin(b);
+                Bound(b);
+                Column(b,summit,true);
+                air.End(b);
+                Bound(a);
+                try
+                {
+                    air.Begin(survey);
+                    try
+                    {
+                        Bound(null);
+                        Require(Column(survey,shore,false) > 100,"Missing full-distance omission control.");
+                        throw new OperationCanceledException("Injected survey failure.");
+                    }
+                    finally { air.End(survey); }
+                }
+                catch (OperationCanceledException) { Bound(a); }
+                air.Begin(survey);
+                command.transform.position += Vector3.right;
+                air.End(survey);
+                Bound(null); // Stale viewer after a nested capture.
+                air.End(a);
+                primary.Prepare();
+                air.Begin(a);
+                Bound(a);
+                air.Clear(); // Aborted callback sequence or scene retirement.
+                Bound(null);
+                close.enabled = false;
+                air.Begin(b);
+                Bound(null);
+                air.End(b);
+                close.enabled = true;
+                using (var replacement = new RiverMirror(close,"B",wideRiver:true))
+                {
+                    replacement.Prepare();
+                    air.Begin(b);
+                    Bound(null); // Same eye, different owner of the published return.
+                    air.End(b);
+                }
+                companion.Prepare();
+                air.Begin(b);
+                Bound(b);
+                air.End(b);
+                Bound(null);
+                Debug.Log("PASS mirrored air paths, stale ownership, nested survey and restoration.");
+            }
+            finally
+            {
+                air.Clear();
+                command.enabled = false;
+                close.enabled = true;
+                Object.DestroyImmediate(survey.gameObject);
+                Shader.SetGlobalVector(id,previous);
+                Shader.SetGlobalVector("_RiverEyeA",eye);
+                Shader.SetGlobalTexture("_RiverViewA",texture);
+                Shader.SetGlobalMatrix("_RiverProjectionA",projection);
+            }
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen Metal")]
 #endif
@@ -199,6 +338,7 @@ namespace Crossing.Editor
                     var target = mirror.Lens.targetTexture ?? throw new InvalidOperationException("No mirror target at first use.");
                     Require(mirror.Lens.enabled && target.IsCreated() && Shader.GetGlobalTexture(view) == target,
                         "First use failed to bind the reflected target.");
+                    VerifyReflectedAir(command,lens,mirror);
                     Matrix4x4 published = Shader.GetGlobalMatrix(projection);
                     Matrix4x4 expected = RiverMirror.ProjectedView(mirror.Lens.projectionMatrix, mirror.Lens.worldToCameraMatrix);
                     for (int i = 0; i < 16; ++i)

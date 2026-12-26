@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 from datetime import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -821,24 +822,50 @@ def _window(wait, experiment):
             _check("calibration-end-preview", False)
 
 
+def _darwin_eperm(error):
+    # XNU killpg1 can find the group but skip every member during reaping.
+    return sys.platform == 'darwin' and error.errno == errno.EPERM
+
+
+def _group_gone(group, process, denied):
+    deadline = time.monotonic() + 2
+    while True:
+        if process is not None:
+            process.poll()
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError as error:
+            if not _darwin_eperm(error) or time.monotonic() >= deadline:
+                raise
+        else:
+            if denied is not None:
+                raise denied  # Still signalable. The original refusal was real.
+            if time.monotonic() >= deadline:
+                return False
+        time.sleep(.04)
+
+
 def _terminate(group, process=None):
     # Address only the private session we created. A shell may have already
     # exited while a grandchild is still working or ignoring TERM.
     for sig in (signal.SIGTERM, signal.SIGKILL):
+        denied = None
         try:
             os.killpg(group, sig)
-            deadline = time.monotonic() + 2
-            while time.monotonic() < deadline:
-                time.sleep(.04)
-                if process is not None:
-                    process.poll()
-                try:
-                    os.killpg(group, 0)
-                except PermissionError:
-                    # Darwin can report EPERM between exit and zombie reaping.
-                    continue
         except ProcessLookupError:
             break
+        except PermissionError as error:
+            if not _darwin_eperm(error) or (process is not None and process.poll() is None):
+                raise
+            # A reaped leader is insufficient. Only ESRCH for the entire
+            # group can clear this refusal. Never escalate a denied signal.
+            denied = error
+        if _group_gone(group, process, denied):
+            break
+    else:
+        raise OSError(errno.EBUSY, 'Owned process group still active after SIGKILL')
     if process is not None:
         process.wait()
 
@@ -872,26 +899,15 @@ def _watch(process):
     return child, writer
 
 
-@contextmanager
-def process(argv, **options):
-    """Own a private group and keep its reservation until all its children exit."""
-    if not argv:
-        raise SystemExit('Expected a command')
-    previous = {}
-    def interrupted(signum, _):
-        raise SystemExit(128 + signum)
-
-    child = subprocess.Popen(argv, start_new_session=True, **options)
-    guard = None
+def _retire_process(child, guard):
     try:
-        guard = _watch(child)
-        if threading.current_thread() is threading.main_thread():
-            for sig in (signal.SIGTERM, signal.SIGHUP):
-                previous[sig] = signal.signal(sig, interrupted)
-        yield child
+        _terminate(child.pid, child)
     finally:
         try:
-            _terminate(child.pid, child)
+            child.__exit__(None, None, None)
+        finally:
+            # Even refused cleanup must retire the sentinel and its
+            # duplicate locks before the scheduler releases the lease.
             if guard:
                 sentinel, writer = guard
                 try:
@@ -899,10 +915,48 @@ def process(argv, **options):
                 finally:
                     os.close(writer)
                     os.waitpid(sentinel, 0)
+
+
+@contextmanager
+def process(argv, **options):
+    """Own a private group and keep its reservation until all its children exit."""
+    if not argv:
+        raise SystemExit('Expected a command')
+    previous = {}
+    retiring = False
+    pending = None
+
+    def interrupted(signum, _):
+        nonlocal pending
+        if retiring:
+            # Finish the current signal/probe sequence under the lease. A
+            # second termination attempt could retry a denied signal.
+            pending = pending or signum
+        elif signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        else:
+            raise SystemExit(128 + signum)
+
+    child = subprocess.Popen(argv, start_new_session=True, **options)
+    guard = None
+    try:
+        guard = _watch(child)
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                if sig == signal.SIGINT and signal.getsignal(sig) is not signal.default_int_handler:
+                    continue
+                previous[sig] = signal.signal(sig, interrupted)
+        yield child
+    finally:
+        retiring = True
+        try:
+            _retire_process(child, guard)
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-            child.__exit__(None, None, None)
+        if pending is not None:
+            retiring = False
+            interrupted(pending, None)
 
 
 def command(argv, *, timeout=None, check=False, **options):

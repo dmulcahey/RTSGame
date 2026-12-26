@@ -939,6 +939,7 @@ namespace Crossing
                 internal readonly InfluenceField Threat=new(),Support=new(),Pickup=new(),Repair=new();
                 internal readonly PhaseColumn<SupplyRank> Supply=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<GuardRank> Guards=new(ColumnUse.Planning);
+                internal (RidgeScaleSnapshot? Scale,int Gap) BerthGap;
                 internal readonly PhaseColumn<Pick> Picks=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<byte> Tags=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<uint> Areas=new(ColumnUse.Planning,bits:true);
@@ -1828,7 +1829,7 @@ namespace Crossing
                     bool blocked=false;
                     if(defend && free)
                     {
-                        berths??=new GuardBerths(view,priorSurvey);
+                        berths??=new GuardBerths(view,priorSurvey,scratch);
                         berths.Assign(unit,guard ? baseWorks ?? wave.Site : wave.Site,i,apply);
                         continue;
                     }

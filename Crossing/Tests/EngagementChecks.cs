@@ -955,6 +955,80 @@ namespace Crossing
             finally { grid.Probes=-1; EnterPhase(RidgePhase.Idle); }
         }
 
+        // The approach writer runs synchronously. Observe only this
+        // staged pair, keeping counters outside saved match state.
+        private sealed class SurfaceCheck
+        {
+            // Baseline trace in millimetres for the standard patrol on
+            // the central span. Review when that fixture or its rules change.
+            internal const int Spokes=16;
+            internal static readonly int[] Rings={9000,8500,6250,4000,1750};
+            internal readonly Unit Gun,Target;
+            internal int Samples,Projections;
+            internal SurfaceCheck(Unit gun,Unit target) { Gun=gun; Target=target; }
+        }
+        [ThreadStatic] private static SurfaceCheck? observingSurface;
+        partial void ProjectedSurface(Unit gun)
+        {
+            if(observingSurface is { } check && check.Gun==gun) ++check.Projections;
+        }
+        partial void SampledSurface(Unit gun,int ring,int x,int y)
+        {
+            if(observingSurface is not { } check || check.Gun!=gun) return;
+            // Point target due east. Derive each expected endpoint in
+            // near, clockwise, counterclockwise order without the template.
+            int pass=check.Samples/SurfaceCheck.Spokes;
+            if(pass>=SurfaceCheck.Rings.Length || ring!=SurfaceCheck.Rings[pass])
+                throw new InvalidOperationException($"Unexpected approach ring {pass} at {ring} mm.");
+            int slot=check.Samples++%SurfaceCheck.Spokes;
+            double angle=Math.PI+(slot%2==0 ? slot/2 : -(slot+1)/2)*Math.PI/(SurfaceCheck.Spokes/2);
+            if(x!=check.Target.MapX+Round(ring*Math.Cos(angle)) ||
+                y!=check.Target.MapY+Round(ring*Math.Sin(angle)))
+                throw new InvalidOperationException("Changed ordered approach position.");
+        }
+
+        internal void CheckSurfaceSearch(bool scan)
+        {
+            using var edit=new Scenario.Edit(this);
+            // Staged destination claims cover all rings. Their physical
+            // owners stay on their own bank. Only the near claim is released.
+            StageSensorReserve();
+            int reach=Config.Reach(Hull.Patrol),gap=Scale.Gap(Hull.Patrol,Hull.Patrol);
+            var owners=units.Where(u=>u.Kind==Hull.Patrol && u.Seat==0).Take(2*SurfaceCheck.Spokes).ToArray();
+            var gun=Find(StageRosterGun(0,-reach-gap))!;
+            var target=Find(StageRosterGun(2,0))!;
+            StageRosterGun(0,gap);
+            for(int i=0;i<owners.Length;i++)
+            {
+                int radius=i<SurfaceCheck.Spokes ? reach : reach/2;
+                double angle=Math.PI+2*Math.PI*(i%SurfaceCheck.Spokes)/SurfaceCheck.Spokes;
+                owners[i].TargetX=target.MapX+Round(radius*Math.Cos(angle));
+                owners[i].TargetY=target.MapY+Round(radius*Math.Sin(angle));
+            }
+            UseCandidateScans(scan,scan);
+            if(!Apply(0,new Directive(Maneuver.Attack,gun.Id,target.Id)))
+                throw new InvalidOperationException("No legal focus for the approach control.");
+            SurfaceCheck Try()
+            {
+                var previous=observingSurface;
+                var check=observingSurface=new SurfaceCheck(gun,target);
+                try { EnterPhase(RidgePhase.Pursuit); RidgePursuit(); return check; }
+                finally { observingSurface=previous; focusLines?.Release(); EnterPhase(RidgePhase.Idle); }
+            }
+            var full=Try();
+            if(gun.Path?.Count>0 || full.Samples!=SurfaceCheck.Spokes*SurfaceCheck.Rings.Length ||
+                full.Projections!=SurfaceCheck.Spokes || gun.AttackId!=target.Id || gun.PursueAt<=Tick)
+                throw new InvalidOperationException($"Contested approach samples={full.Samples} projections={full.Projections}.");
+            RidgeStop(owners[0]);
+            target.X-=gap/3;
+            gun.PursueAt=Tick;
+            var retry=Try();
+            if(retry.Projections!=1 || retry.Samples!=1 || gun.Path?.Count is not >0 ||
+                gun.TargetX!=target.MapX-reach || gun.TargetY!=target.MapY)
+                throw new InvalidOperationException("Retry kept a stale destination, claim or target surface.");
+            Console.WriteLine($"PASS staged approach scan={scan} samples={full.Samples} projections={full.Projections} retry={retry.Projections}");
+        }
+
         internal void CheckBlockedEngagement()
         {
             using var edit=new Scenario.Edit(this);
@@ -979,6 +1053,9 @@ namespace Crossing
                 var gun=RidgeAdd(0,Hull.Patrol,(x,y));
                 var old=RidgeAdd(1,Hull.Patrol,(ox,oy));
                 var other=RidgeAdd(2,Hull.Patrol,(clear,y));
+                if(CoversFrom(gun,CombatBody(old),x,y,reach,CurrentPassages) ||
+                    !CoversFrom(gun,CombatBody(other),x,y,reach,CurrentPassages))
+                    throw new InvalidOperationException("Approach accepted a covered corner or rejected the clear lane.");
                 gun.FiringAt=old.Id;
                 EnterPhase(RidgePhase.Combat);
                 var batch=new Engagements();
@@ -1162,6 +1239,11 @@ namespace Crossing
             Start().CheckVolleyGrowth(Start());
             Start().CheckBlockedEngagement();
             Start().CheckBookingChanges();
+            var direct=Start();
+            var indexed=Start();
+            direct.CheckSurfaceSearch(true);
+            indexed.CheckSurfaceSearch(false);
+            Require(direct.SaveState().SequenceEqual(indexed.SaveState()),"Indexed approach changed ordered state.");
             var sight=Start();
             sight.StageSensorReserve();
             int eye=sight.StageRosterGun(0,0);

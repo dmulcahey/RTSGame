@@ -220,12 +220,12 @@ def inspect(root, capacity):
     # Each deck reader must reach both columns at the last visible row.
     # Checking the file once lets a correct rain loop hide a short light loop.
     weather = readers['Valley/Resources/Valley/RidgeWeather.hlsl']
-    for function, row, bound in (
-        ('DeckLight', 'i', 'for(inti=0;i<(int)_DeckBounds.x;i++)'),
-        ('DeckRain', 'i', 'for(inti=0;i<(int)_DeckBounds.x;i++)'),
-        ('DeckOverlap', 'next', 'if(next<0||next>=(int)_DeckBounds.x)return0;'),
+    for result, function, row, bound in (
+        ('float', 'DeckLight', 'i', 'for(inti=0;i<(int)_DeckBounds.x;i++)'),
+        ('float', 'DeckRain', 'i', 'for(inti=0;i<(int)_DeckBounds.x;i++)'),
+        ('void', 'DeckOverlap', 'next', 'if(next<0||next>=(int)_DeckBounds.x)return;'),
     ):
-        start = weather.partition('float' + function + '(')[2]
+        start = weather.partition(result + function + '(')[2]
         # Count only inside this function. Another reader may use the same loads.
         depth = 0
         for index, char in enumerate(start):
@@ -238,8 +238,17 @@ def inspect(root, capacity):
         else:
             raise ValueError(f'Missing RidgeWeather {function} body')
         body = start[:index]
-        for token in (bound, *(f'LOAD_TEXTURE2D(_DeckRoofs,int2({col},{row}))' for col in (0, 1))):
+        loads = [f'LOAD_TEXTURE2D(_DeckRoofs,int2({col},{row}))' for col in (0, 1)]
+        for token in (bound, *loads):
             demand(body.count(token) == 1, f'RidgeWeather {function} must bind {token}')
+        demand(all(body.index(bound) < body.index(token) for token in loads),
+               f'RidgeWeather {function} must guard both reads')
+        if function == 'DeckOverlap':
+            demand('outfloatoverlap){overlap=0;' in body[:body.index(bound)],
+                   'DeckOverlap must return zero outside the deck')
+        if function == 'DeckLight':
+            demand('DeckOverlap(i,p,hinge,u,across,bed.w,n,overlap);blocked=max(0,blocked-overlap);' in body,
+                   'DeckLight must remove the shared overlap')
 
     def number(name, field):
         values = re.findall(r'(?:constint|,)' + field + r'=([0-9_]+)[,;]', readers['Core/' + name + '.cs'])

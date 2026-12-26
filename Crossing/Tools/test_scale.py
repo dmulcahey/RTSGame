@@ -109,9 +109,30 @@ class RosterStorage(unittest.TestCase):
                 rest = re.sub(r'\.Slice\(\s*0\s*,\s*seats\s*\)', '', rest)
             return not re.search(r'\b' + name + r'\b', rest)
 
+        def fixed_surface(prefix):
+            # ApproachSurface owns one ray per direction before either loop.
+            # Keep the constant in the method's declaring scope. Another
+            # reference before the allocation could shadow that field.
+            field = re.search(
+                r'\bprivate\s+const\s+int\s+SurfaceSpokes\s*=\s*([0-9]+)\s*;'
+                r'[^{}#]*\bprivate\s+void\s+ApproachSurface\s*\([^{};]*\)\s*\{([^{}#]*)\Z', prefix)
+            return (field and 0 < int(field[1]) <= 16 and
+                    len(re.findall(r'\bSurfaceSpokes\b', prefix)) == 1 and
+                    not re.search(r'\b(?:for|foreach|while|do|stackalloc)\b', field[2]))
+
         def unsafe(source, owner=battlefield):
-            for match in re.finditer(r'\bstackalloc\s+([^;{]+?)\[([^;{]*?)\]', source):
+            if 'stackalloc' not in source:
+                return
+            source = code(source)
+            for match in re.finditer(r'\bstackalloc\b\s*([^;{]+?)\[([^;{]*?)\]', source):
                 kind, count = (''.join(part.split()) for part in match.groups())
+                # Two ints and two doubles per spoke, at most 384 payload
+                # bytes. A literal substitution must also pass this guard.
+                unnamed = re.sub(r'\b(int|double)\s+@?\w+', r'\1', match[1])
+                if ''.join(unnamed.split()) == '(int,int,double,double)':
+                    if count != 'SurfaceSpokes' or not fixed_surface(source[:match.start()]):
+                        yield match.group()
+                    continue
                 if count.isdecimal() or (kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count))):
                     continue
                 if kind == 'int' and count in {
@@ -159,6 +180,22 @@ class RosterStorage(unittest.TestCase):
                            '/* '+decl+' */', '{ '+decl+' }', decl+name+' /* edit */ = other;',
                            decl+'('+name+', other) = replacement;'):
                 self.assertTrue(list(unsafe(prefix + allocation)))
+        field = 'private const int SurfaceSpokes=16;'
+        method = 'private void ApproachSurface() { '
+        ray = 'stackalloc (int,int,double,double)[SurfaceSpokes]'
+        named = 'stackalloc (int X,int Y,double DX,double DY)[SurfaceSpokes]'
+        for valid in (ray, named, ray.replace(' ', ''), ray.replace(' ', '/* rays */')):
+            self.assertEqual([], list(unsafe(field + method + valid)), valid)
+        for bad in (field.replace('16', '17') + method + ray, field.replace('16', '0') + method + ray,
+                    field.replace('16', 'units.Count') + method + ray, '/*' + field + '*/' + method + ray,
+                    field + method + 'int SurfaceSpokes=units.Count;' + ray, field + method + 'while(more){' + ray,
+                    field + method + ray + ';' + ray, field + method + ray.replace('SurfaceSpokes', '17'),
+                    field + method + ray.replace('SurfaceSpokes', 'units.Count'),
+                    field + method + 'stackalloc(int,int,double,double)[units.Count]',
+                    field + method + 'stackalloc/* rays */(int,int,double,double)[units.Count]',
+                    field + method + named.replace('SurfaceSpokes', '17'),
+                    field + method + ray.replace('double', 'long')):
+            self.assertTrue(list(unsafe(bad)), bad)
         starts = 'stackalloc int[Battlefield.SharedDestination.Recent]'
         self.assertEqual([], list(unsafe(starts)))
         for size in ('units.Count', '1024'):
@@ -465,6 +502,23 @@ class ScaleEdits(unittest.TestCase):
                 weather.write_text(code.replace(token, token.replace('next', 'next+1')))
                 with self.assertRaisesRegex(ValueError, 'DeckOverlap'):
                     limits.inspect(self.root, current)
+        guard = 'if (next<0 || next>=(int)_DeckBounds.x) return;'
+        for name, token, value in (
+                ('DeckOverlap', 'overlap=0;', 'overlap=1;'),
+                ('DeckOverlap', 'out float overlap', 'float overlap'),
+                ('DeckLight', 'blocked-overlap', 'blocked+overlap')):
+            with self.subTest(reader=token):
+                self.assertEqual(code.count(token), 1)
+                weather.write_text(code.replace(token, value))
+                with self.assertRaisesRegex(ValueError, name):
+                    limits.inspect(self.root, current)
+        # Moving an intact check after a texture load must also fail.
+        read = 'float4 bed=LOAD_TEXTURE2D(_DeckRoofs,int2(0,next));'
+        self.assertEqual(code.count(guard), 1)
+        self.assertEqual(code.count(read), 1)
+        weather.write_text(code.replace(guard, '').replace(read, read + guard))
+        with self.assertRaisesRegex(ValueError, 'DeckOverlap'):
+            limits.inspect(self.root, current)
         weather.write_text(code)
         self.invoke("check")
 

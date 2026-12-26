@@ -189,6 +189,38 @@ namespace Crossing
                     i.Order.Unit==gun && i.Order.X==span),$"Wrong autonomous breach orders {label}");
 
             // Retain the original one-sided decision and first shot check.
+            // A deployed scout keeps the same occupied, visible field
+            // crossing only while safe. Stage a legal siege position on
+            // one fork. Both commanders see the same traffic on the deck.
+            if(!friend)
+            foreach(bool threatened in new[]{false,true})
+            {
+                var sentry=archive.Fork(before.Tick,first);
+                using var journal=Scenario.Record(sentry);
+                Order(sentry,seat,Maneuver.Operate,scout,(int)FieldOp.Service);
+                int enemy=threatened ? sentry.ReachSiege(scout) : -1;
+                var cut=sentry.View(seat);
+                var eye=Actor(sentry,seat,scout);
+                Require(eye.Detail.Deployed && cut.Passages[span].Seen && cut.Layout.Open(span) &&
+                    cut.Units.Any(u=>u.Id==left) && cut.Units.Any(u=>u.Id==right),"Missing deployed sentry control");
+                if(threatened)
+                {
+                    var hostile=cut.Units.Single(c=>c.Id==enemy);
+                    var shot=RidgeTargeting.PointLine(hostile,eye.X,eye.Y);
+                    long reach=cut.Config.Reach(hostile.Kind);
+                    Require(cut.Hostile(hostile.Seat) && shot.Square<=reach*reach &&
+                        cut.Layout.FireLine(shot.X,shot.Y,eye.X,eye.Y),"Missing direct hostile fire");
+                }
+                sentry.Think(seat);
+                Require(Actor(sentry,seat,scout).Detail.Deployed!=threatened,
+                    $"Deployed scout failed danger check {label} threatened={threatened}");
+                var result=journal.Capture();
+                result.Verify();
+                Require(result.Inputs.Count(i=>i.Origin==InputOrigin.Controller && i.Seat==seat &&
+                    i.Order.Unit==scout && i.Order.Action==Maneuver.Operate &&
+                    i.Order.X==(int)FieldOp.StandDown && i.Accepted)==(threatened ? 1 : 0),
+                    "Scout failed to issue the expected stand-down");
+            }
             var solo=archive.Fork(before.Tick,first);
             solo.Think(seat);
             Require(Actor(solo,seat,scout).Detail.Deployed && (Actor(solo,seat,gun).State==Work.Breach)!=friend,

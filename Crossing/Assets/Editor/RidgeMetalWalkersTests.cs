@@ -37,6 +37,49 @@ namespace Crossing.Editor
             Reject<ArgumentOutOfRangeException>(() => RidgeCompany.MetalVisibleRows(count,0));
         }
 
+        // A few missing contacts must not reindex the surviving suffix.
+        // Verify the original slot independently of the current slot: the
+        // two lens levels and motion belong to the full actor identity.
+        private static void RemovedActors()
+        {
+            var rows=new RidgeCompany.Continuity();
+            var body=new RidgeCompany.Chassis(false,false,"WorkerCU");
+            var original=new[]{1,2,3,4,5,6};
+            RidgeActorKey Key(int id,long sight=1)=>new(id,0,Side.Custodians,Hull.Worker,sight);
+            void Seed()
+            {
+                rows.Clear();
+                rows.Begin();
+                foreach(int id in original)
+                {
+                    int index=rows.Add(Key(id),body,out _);
+                    rows.Current[index].Direct=index%body.Policy.Count;
+                    rows.Current[index].Mirror=(index+1)%body.Policy.Count;
+                    rows.Current[index].Motion=index;
+                }
+                rows.Begin();
+            }
+            void Read(int id,bool sameSlot=false,long sight=1)
+            {
+                int i=rows.Add(Key(id,sight),body,out var prior);
+                bool continuous=id<=original.Length && sight==1;
+                Check(rows.SameSlot(i)==sameSlot &&
+                    (prior.Direct,prior.Mirror,prior.Motion)==
+                        (continuous ? ((id-1)%body.Policy.Count,id%body.Policy.Count,id-1) : (-1,-1,-1)),
+                    "Removed or moved actor inherited the wrong camera history.");
+            }
+            Seed();
+            Read(1,true); Read(3); Read(4); Read(6);
+            Check(rows.IndexedRows==2,"A removal indexed surviving walkers.");
+            Read(2); Read(5,sight:2);
+            Seed();
+            Read(7); Read(6); Read(2); Read(1); Read(4);
+            Seed();
+            foreach(int id in original) Read(id,true);
+            Read(7);
+            Check(rows.IndexedRows==0,"An appended walker reindexed the previous roster.");
+        }
+
         private static Camera Lens(float x)
         {
             var go = new GameObject("Walker indirect control");
@@ -232,6 +275,7 @@ namespace Crossing.Editor
         public static void Run()
         {
             Capacity();
+            RemovedActors();
             Check(RidgeWalkerCompute.Supported,"Metal compute required.");
             var main = Lens(0);
             var mirror = Lens(32);

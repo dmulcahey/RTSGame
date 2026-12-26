@@ -144,6 +144,8 @@ The `editor` target compiles the Editor sources twice. `Editor` checks ordinary 
 
 Clear ambient `IL2CPP_ADDITIONAL_ARGS` before launching Unity. The project sets the compilation flags. For managed builds, check the evaluated SDK settings in the receipt. The production profile requires optimization, deterministic compilation and the project’s ordinary unchecked arithmetic. A changed input invalidates reuse even when the configuration name stays the same.
 
+Managed preflight validates the project before restore, then records the effective SDK inputs after restore and checks them again after compilation. A clean server build includes the runtime options imported by Native AOT. If restore fails or the inputs change during compilation, resolve the reported error before retrying.
+
 Reuse the same output root for the same copy. The default is `Builds/Preflight`. Inspect `Release/<target>/result.json` there, or choose `--profile Debug` and inspect the corresponding profile. The compiler checks relevant inputs and outputs and rebuilds affected targets. Preserve the first compiler error and logs on failure. Fix the source or mismatched references before queuing a build. A compile receipt covers the specified configuration. Follow it with focused behavior checks and any required Editor, player and independent verification.
 
 The production `client` preflight checks emitted identifiers against the packaging list, including generic parameters. Resolve an exact, case-sensitive conflict in the source before starting IL2CPP. The diagnostic client can use the reserved identifiers. Both targets check unsupported API calls. A cached preflight still requires matching inputs and outputs. Keep the signed package checks.

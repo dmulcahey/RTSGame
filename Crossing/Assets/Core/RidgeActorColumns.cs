@@ -526,6 +526,7 @@ namespace Crossing
 
             private static readonly Storage empty=new Storage(0,0,null,null);
             private Storage data=empty;
+            internal object StorageIdentity => !closed ? data : throw new ObjectDisposedException(nameof(ActorColumns));
             private IActorAllocator? allocator;
             private bool closed;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS

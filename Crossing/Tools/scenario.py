@@ -1,5 +1,6 @@
 """Prepare one Checks build and run bounded, independent scenario commands."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -53,8 +54,8 @@ def harness():
                      ("runner.py", "batch.py", "discovery.py", "coverage_registry.py", "registry.json"))])
 
 
-def inputs():
-    return managed.inputs(PROJECT, CHECKS, "Release", managed.sdk(PROJECT))
+def inputs(*, restore=False):
+    return managed.inputs(PROJECT, CHECKS, "Release", managed.sdk(PROJECT), restore=restore)
 
 
 def siblings(assembly):
@@ -65,15 +66,18 @@ def siblings(assembly):
     return hashes(paths)
 
 
+@contextmanager
 def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
+    """Keep compilation and catalogue admission inside one managed reservation."""
     start = time.monotonic()
     obj = TESTS / "obj"
     obj.mkdir(exist_ok=True)
     stamp = obj / "scenario-build.json"
     managed.toolchain.scratch(obj)
-    managed.sdk(PROJECT)
     with isolation.slot("managed", wait), (obj / "scenario-build.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if stamp.resolve() != stamp:
+            raise ValueError("Expected a local Checks build stamp")
         source = inputs()
         dll = Path(source["profile"]["TargetPath"])
         if not dll.is_relative_to(TESTS / "bin") or dll.name != "Checks.dll":
@@ -88,14 +92,17 @@ def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
         if not reusable:
             if no_build:
                 raise ValueError("Missing or stale dependency, profile or Checks output. Remove --no-build to rebuild.")
-            runner.command(["dotnet", "build", CHECKS, "-c", "Release", "--disable-build-servers",
+            source = inputs(restore=True)
+            if Path(source["profile"]["TargetPath"]) != dll:
+                raise ValueError("Checks target changed during restore")
+            runner.command(["dotnet", "build", CHECKS, "-c", "Release", "--no-restore", "--disable-build-servers",
                             "-p:NuGetAudit=false", "-t:Rebuild", "-v:q"],
                            cwd=PROJECT, timeout=300, stdout=sys.stderr).check_returncode()
             if source != inputs():
                 raise ValueError("Checks sources changed during build")
             old = dict(source=source, outputs=siblings(dll))
             atomic(stamp, old)
-    return dll, dict(**old, builds=int(not reusable), setupSeconds=time.monotonic()-start)
+        yield dll, dict(**old, builds=int(not reusable), setupSeconds=time.monotonic()-start)
 
 
 def host_for(args, names):
@@ -488,7 +495,7 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, schedule=
     return status["results"]
 
 
-def batch(argv, *, schedule=None):
+def batch(argv, *, schedule=None, registry=discovery.suites):
     parser = argparse.ArgumentParser(prog="Tools/scenario.sh batch", description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="New private results directory")
     parser.add_argument("--plan", type=Path, help="JSON array of {key, args} scenario commands")
@@ -505,28 +512,29 @@ def batch(argv, *, schedule=None):
     if not 0 < opts.timeout <= 86400 or opts.first and not opts.retry:
         parser.error("Invalid timeout or --first without --retry")
     with isolation.output_producer("scenario-batch", opts.out) as owner:
-        owner["result"] = _batch(opts, schedule=schedule)
+        owner["result"] = _batch(opts, schedule=schedule, registry=registry)
         return owner["result"]
 
 
-def _batch(opts, *, schedule=None):
+def _batch(opts, *, schedule, registry):
     isolation.require_counter_access("native")
     start = time.monotonic()
     out = opts.out.resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    dll, build = prepare(opts.no_build, wait=opts.wait)
-    build["harness"] = harness()
-    build["catalogue"] = projections.check(PROJECT)[0]
     with tempfile.TemporaryDirectory(prefix=".runtime-", dir=out) as temporary:
         runtime = Path(temporary) / "checks"
-        for name, expected in build["outputs"].items():
-            file = PROJECT / name
-            freeze(file, runtime / file.relative_to(dll.parent), expected)
-        return run_batch(opts, start, out, dll, build, runtime / dll.name, schedule=schedule)
+        with prepare(opts.no_build, wait=opts.wait) as (dll, build):
+            build["harness"] = harness()
+            build["catalogue"] = projections.check(PROJECT)[0]
+            for name, expected in build["outputs"].items():
+                file = PROJECT / name
+                freeze(file, runtime / file.relative_to(dll.parent), expected)
+            frozen = runtime / dll.name
+            names, _ = registry(frozen)
+        return run_batch(opts, start, out, dll, build, frozen, names, schedule=schedule)
 
 
-def run_batch(opts, start, out, dll, build, frozen, *, schedule=None):
-    names, _ = discovery.suites(frozen)
+def run_batch(opts, start, out, dll, build, frozen, names, *, schedule):
     target = str(dll.relative_to(PROJECT))
     source = opts.retry or opts.compare
     parent, prior = reference(source, target, bool(opts.retry)) if source else (None, None)
@@ -608,8 +616,8 @@ def main(argv):
     with isolation.producer("scenario", PROJECT) as owner:
         if argv[0] == "suite":
             isolation.require_counter_access("native")
-        dll, _ = prepare()
-        names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
+        with prepare() as (dll, _):
+            names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
         code = invoke(dll, argv, host_for(argv, names))
         owner["result"] = code if code >= 0 else 128-code
         return owner["result"]

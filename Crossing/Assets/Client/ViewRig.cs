@@ -33,6 +33,7 @@ namespace Crossing
         private readonly Volume lens;
         private readonly Tonemapping tone;
         private readonly RiverMirror commandMirror, closeMirror;
+        private readonly RiverMirror.AirBinding mirrorAir;
         private readonly WaterDepth? waterDepth;
         private DepthOfField? depthOfField;
         private readonly ScreenSpaceAmbientOcclusionVolumeOverride? occlusion;
@@ -190,6 +191,14 @@ namespace Crossing
                 ConfigureOutput(tone, RidgeDisplay.Active, RidgeDisplay.PaperWhite,
                     RidgeDisplay.MinLuminance, RidgeDisplay.MaxLuminance);
             BeginApertures(context,camera);
+            try { mirrorAir.Begin(camera); }
+            catch { EndApertures(context,camera); throw; }
+        }
+
+        private void EndRendering(ScriptableRenderContext context,Camera camera)
+        {
+            try { mirrorAir.End(camera); }
+            finally { EndApertures(context,camera); }
         }
 
         internal static void ConfigureOutput(Tonemapping grading, bool active, float paper, float low, float peak)
@@ -275,8 +284,9 @@ namespace Crossing
             Close.GetUniversalAdditionalCameraData().volumeLayerMask = 1 | (1 << 24);
             commandMirror = new RiverMirror(Tactical, "A",renderer,landscape.WideRiver);
             closeMirror = new RiverMirror(Close, "B",renderer,landscape.WideRiver);
+            mirrorAir = new RiverMirror.AirBinding(commandMirror,closeMirror);
             RenderPipelineManager.beginCameraRendering += BeginRendering;
-            RenderPipelineManager.endCameraRendering += EndApertures;
+            RenderPipelineManager.endCameraRendering += EndRendering;
             if (landscape.WideRiver && GraphicsSettings.TryGetRenderPipelineSettings<UniversalRendererResources>(
                 out var resources) && resources.copyDepthPS)
             {
@@ -329,6 +339,8 @@ namespace Crossing
 
         public void Reflect()
         {
+            // A failed begin callback elsewhere in URP can omit the matching end.
+            mirrorAir.Clear();
             Bounds? sea = valley.SeaBounds;
             commandMirror.Prepare(sea);
             closeMirror.Prepare(sea);
@@ -369,7 +381,8 @@ namespace Crossing
         public void Dispose()
         {
             RenderPipelineManager.beginCameraRendering -= BeginRendering;
-            RenderPipelineManager.endCameraRendering -= EndApertures;
+            RenderPipelineManager.endCameraRendering -= EndRendering;
+            mirrorAir.Clear();
             apertureIndex.Dispose();
             RenderPipelineManager.beginCameraRendering -= RefreshWaterDepth;
             waterDepth?.Dispose();

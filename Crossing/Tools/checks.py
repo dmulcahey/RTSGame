@@ -12,11 +12,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import unittest
 
 import affected
 import scenario
 from scenario import PROJECT, atomic, discovery, isolation, runner
+import coverage_registry
 import submissions
 
 TOOLS = PROJECT / "Tools"
@@ -357,6 +359,21 @@ class Suites:
     argv: list
     assembly: str
     build: str
+    require_schema: bool
+
+
+def admit_suites(assembly):
+    result = runner.command(["dotnet", assembly, "--admit-schema"], timeout=30,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        reason = result.stderr.decode(errors="replace").strip() or f"exit {result.returncode}"
+        raise ValueError(f"Match schema prerequisite failed. {reason}")
+    proof = json.loads(result.stdout)
+    if not isinstance(proof, dict) or type(proof.get("entries")) is not int or proof["entries"] <= 0:
+        raise ValueError("Missing match schema prerequisite evidence")
+    catalogue = coverage_registry.selectors(proof["suites"])
+    print(f"Prerequisite match schema {proof['entries']} entries", flush=True)
+    return catalogue
 
 
 def suite_results(folder, rows):
@@ -371,7 +388,8 @@ def build_id(build):
 def execute(check, *, schedule=None):
     """Workers own their command environment. Only the parent publishes results."""
     if isinstance(check, Suites):
-        code = scenario.batch(check.argv, schedule=schedule)
+        code = scenario.batch(check.argv, schedule=schedule,
+                              registry=admit_suites if check.require_schema else discovery.suites)
         receipt = runner.read(check.folder / "receipt.json")
         rows = receipt["results"]
         frozen = check.folder / "build.json"
@@ -465,6 +483,12 @@ def summarize(out, plan, order, results, started, blocker=None):
     return int(bool(failed or missing or blocker or report.get("differentStatuses")))
 
 
+def blocker(exc):
+    # Child stacks travel as notes. Multiline tool output belongs in the log too.
+    first = str(exc)[:320].splitlines()
+    return f"{type(exc).__name__} {first[0] if first else ''}"[:320].rstrip()
+
+
 def dispatch(opts, plan):
     selected = plan["selected"]
     keys = [key for key in selected if plan["inventory"][key]["provider"] in ("managed", "native")]
@@ -499,7 +523,14 @@ def dispatch(opts, plan):
         if opts.audit_selection and affected.reference(opts.audit_selection, plan) != plan["baseline"]:
             raise ValueError("Affected run changed during full checks")
     except BaseException as exc:
-        summarize(out, plan, order, results, started, f"{type(exc).__name__} {exc}"[:320])
+        # The submitter attaches the worker traceback as an exception note.
+        # Keep both stacks private while the CLI reports the short cause.
+        try:
+            with (out / "dispatch.log").open("x", encoding="utf-8", errors="backslashreplace") as stream:
+                traceback.print_exception(exc, file=stream)
+        except OSError:
+            pass  # A failed log write must not replace the original failure.
+        summarize(out, plan, order, results, started, blocker(exc))
         raise
     return summarize(out, plan, order, results, started)
 
@@ -626,7 +657,11 @@ def execute_plan(opts, plan, out, order, keys, results):
         width = submissions.width(opts.jobs, "native")
         argv = ["--no-build", "--out", str(folder), "--allow-native", str(opts.allow_native),
                 "--timeout", str(opts.timeout), "--wait", str(opts.wait), "--jobs", str(width), *keys]
-        batch = Suites(keys, folder, argv, plan["assembly"], plan["build"])
+        # order includes verified reused results. An explicit schema suite
+        # already owns admission and its own evidence, even on a mixed retry.
+        require_schema = "ROSTER_SCHEMA" not in order and any(
+            plan["inventory"][key]["provider"] == "managed" for key in keys)
+        batch = Suites(keys, folder, argv, plan["assembly"], plan["build"], require_schema)
         try:
             rows = execute(batch, schedule=schedule)
         except BaseException as error:
@@ -650,48 +685,23 @@ def execute_plan(opts, plan, out, order, keys, results):
         raise ValueError("Mandatory checks were not dispatched")
 
 
-def retained_build(opts, source, prior, local):
-    """On a same-seal hit, verify the original build without queuing MSBuild.
-
-    A different seal, stale output or pending suite goes through normal SDK
-    evaluation. Only a verified suite receipt can supply a result.
-    """
+def retained_inventory(opts, source, prior, local, build, assembly):
+    """Only skip catalogue discovery after the SDK validates this exact build."""
     previous, _, rows, _ = prior
     suites = [k for k in opts.selectors if k not in local]
     if (source[0] != previous["workspace"] or not suites or previous["timeout"] != opts.timeout
+            or build["builds"] or build_id(build) != previous["build"] or assembly != previous["assembly"]
             or any(key not in rows or rows[key]["status"] or
                    previous["dependencies"].get(key, {}).get("kind") != "suite" for key in suites)):
         return None
     try:
-        path = PROJECT / "Tests/obj/scenario-build.json"
-        if path.resolve() != path:
-            return None
-        build = runner.read(path)
-        if build_id(build) != previous["build"]:
-            return None
-        target = Path(build["source"]["profile"]["TargetPath"])
-        if (not target.is_relative_to(PROJECT / "Tests/bin") or target.name != "Checks.dll"
-                or scenario.siblings(target) != build["outputs"] or scenario.digest(target) != previous["assembly"]):
-            return None
-        tools = scenario.managed.sdk(PROJECT)
-        files = build["source"]["files"]
-        if any(os.path.relpath(tools["paths"][k], PROJECT) not in files for k in ("dotnet", "csc")):
-            return None
-        for name, expected in files.items():
-            input_path = PROJECT / name
-            if name.startswith("../"):
-                actual = scenario.projections.digest(input_path)
-            else:
-                actual = source[1]["files"].get("Crossing/" + name)
-            if actual != expected:
-                return None
         dependencies = affected.dependencies(dict(previous, selected=suites), source[1], build)
         if any(dependencies.get(key) != previous["dependencies"][key] for key in suites):
             return None
     except (KeyError, OSError, ValueError):
         return None
     scenario.projections.check(PROJECT, cache=False)
-    return build
+    return previous
 
 
 def main(argv):
@@ -735,18 +745,22 @@ def _dispatch(opts):
         scenario.projections.check(PROJECT, cache=False)
         items, capabilities, build = local, {}, None
         plan = dict(inventoryScope="tools", assembly=None, builds=0, build=None)
-    elif opts.reuse and local and (build := retained_build(opts, source, prior, local)):
-        previous = prior[0]
-        items, capabilities = previous["inventory"], previous["capabilities"]
-        plan = dict(inventoryScope="verified-build", assembly=previous["assembly"], builds=0, build=previous["build"])
     else:
         if not opts.plan and not opts.reuse and (opts.profile != "targeted" or any(
                 k.startswith("cap:") or re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in opts.selectors)):
             isolation.require_counter_access("native")
-        dll, build = scenario.prepare(wait=opts.wait)
-        names, capabilities = discovery.suites(dll)
-        items = inventory(names)
-        plan = dict(inventoryScope="all", assembly=scenario.digest(dll), builds=build["builds"], build=build_id(build))
+        # MSBuild imports environment properties even when every sealed
+        # file is unchanged. Validate with the same SDK path as a fresh run.
+        with scenario.prepare(wait=opts.wait) as (dll, build):
+            assembly = scenario.digest(dll)
+            previous = retained_inventory(opts, source, prior, local, build, assembly) if opts.reuse and local else None
+            if previous is not None:
+                items, capabilities = previous["inventory"], previous["capabilities"]
+            else:
+                names, capabilities = discovery.suites(dll)
+                items = inventory(names)
+        plan = dict(inventoryScope="verified-build" if previous is not None else "all",
+                    assembly=assembly, builds=build["builds"], build=build_id(build))
     plan.update(profile=opts.profile, timeout=opts.timeout, wait=opts.wait, measureWait=opts.measure_wait,
                 inventory=items, capabilities=capabilities)
     if opts.changed:
@@ -774,8 +788,12 @@ def _dispatch(opts):
     return dispatch(opts, plan)
 
 
-if __name__ == "__main__":
+def cli(argv):
     try:
-        sys.exit(main(sys.argv[1:]))
-    except (ImportError, OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
-        sys.exit(f"Checks failed. {exc}")
+        return main(argv)
+    except Exception as exc:
+        return f"Checks failed. {blocker(exc)}"
+
+
+if __name__ == "__main__":
+    sys.exit(cli(sys.argv[1:]))

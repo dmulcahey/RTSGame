@@ -948,17 +948,53 @@ namespace Crossing
             (RidgeStats.Marine(u.Kind) ? RidgeFleet.Navigable(CurrentPassages,x,y,u.Seat) : RidgeConvoy.Fits(CurrentPassages,u.Kind,x,y)) &&
             Conflict(u,x,y,false)==null;
 
-        private Unit? Conflict(Unit u,double x,double y,bool sweep=true,int marchIndex=-1)
+        // Only the joined travel writer borrows these spans. Orders and
+        // origins use roster rank. Live positions and eligibility use the
+        // current packed row, including every earlier commit this tick.
+        private readonly ref struct TravelBlockers
+        {
+            private readonly ActorRoster? roster;
+            private readonly object storage;
+            private readonly long revision;
+            private readonly ulong members;
+            internal readonly ReadOnlySpan<double> X,Y;
+            internal readonly ReadOnlySpan<int> Health,Speed;
+
+            internal TravelBlockers(Duel game)
+            {
+                roster=game.units;
+                revision=game.Revision;
+                members=roster.MembershipVersion;
+                var hot=roster.Hot;
+                storage=hot.StorageIdentity;
+                X=hot.X; Y=hot.Y; Health=hot.Health; Speed=hot.Speed;
+            }
+
+            internal bool Ready(Duel game,Unit mover)
+            {
+                if(roster==null) return false;
+                if(game.Phase!=RidgePhase.Travel || game.Revision!=revision || game.units!=roster ||
+                    roster.MembershipVersion!=members || mover.Key.Owner!=roster.Hot ||
+                    storage!=roster.Hot.StorageIdentity)
+                    throw new InvalidOperationException("Stale travel columns.");
+                return true;
+            }
+        }
+
+        partial void CountTravelBorrow(CandidateGrid grid);
+
+        private Unit? Conflict(Unit u,double x,double y,bool sweep=true,int marchIndex=-1,
+            in TravelBlockers blockers=default)
         {
             var mask=default(CandidateGrid.SweepMask);
-            return Conflict(u,x,y,ref mask,default,marchIndex,sweep);
+            return Conflict(u,x,y,ref mask,default,marchIndex,sweep,in blockers);
         }
 
         private Unit? Conflict(Unit u,double x,double y,ref CandidateGrid.SweepMask mask,
-            ReadOnlySpan<(double X,double Y)> before,int marchIndex,bool sweep=true)
+            ReadOnlySpan<(double X,double Y)> before,int marchIndex,bool sweep=true,in TravelBlockers blockers=default)
         {
             var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
-            var hit=ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex);
+            var hit=ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex,in blockers);
 #if CROSSING_SPATIAL_SHADOW
             if(grid!=null && hit!=ConflictRows(u,x,y,sweep,before,null))
                 throw new InvalidOperationException($"Blocker mismatch for {u.Id} at {Tick}.");
@@ -967,10 +1003,11 @@ namespace Crossing
         }
 
         private Unit? ConflictRows(Unit u,double x,double y,bool sweep,
-            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,int marchIndex=-1)
+            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,int marchIndex=-1,
+            in TravelBlockers blockers=default)
         {
             var mask=default(CandidateGrid.SweepMask);
-            return ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex);
+            return ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex,in blockers);
         }
 
         partial void CountTravelRounding(bool skipped);
@@ -979,9 +1016,12 @@ namespace Crossing
             ax>r && bx>r || ax< -r && bx< -r || ay>r && by>r || ay< -r && by< -r;
 
         private Unit? ConflictRows(Unit u,double x,double y,bool sweep,
-            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,ref CandidateGrid.SweepMask mask,int marchIndex)
+            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,ref CandidateGrid.SweepMask mask,int marchIndex,
+            in TravelBlockers blockers=default)
         {
             bool sea=RidgeStats.Marine(u.Kind);
+            bool ground=sweep && !sea && layout.WorldScale;
+            bool live=ground && grid!=null && blockers.Ready(this,u);
             // Reuse only complete ground lists. The ordinary grid also
             // handles live ferry ramps, unbounded steps and dense overflow.
             int passengers=grid?.Passengers ?? 0;
@@ -1004,6 +1044,9 @@ namespace Crossing
             }
             double clip=rows.IsEmpty || mask.Cells==null || mask.Last ? 0 : 2*(mask.Reach+1);
             var scan=new CandidateRows(rows,units.Count+passengers,grid==null ? default : grid.OtherMedium(sea));
+            if(live) CountTravelBorrow(grid!);
+            double sx=ground ? (live ? blockers.X[u.Row] : u.X) : 0;
+            double sy=ground ? (live ? blockers.Y[u.Row] : u.Y) : 0;
             int p=0;
             for(int i=buffered ? first : scan.Next();i>=0;i=buffered ?
                 (p<ranks.Length ? ranks[p++] : -1) : scan.Next())
@@ -1018,20 +1061,23 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(grid!=null) ++grid.TrafficWork.Visits;
 #endif
-                if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind)) continue;
+                int row=v.Row;
+                if(v==u || (live ? blockers.Health[row] : v.Health)<=0 ||
+                    (live ? blockers.Speed[row] : v.Speed)<=0 || sea!=RidgeStats.Marine(v.Kind)) continue;
                 if(sea)
                 {
                     if(HullConflict(v,sweep?u.X:x,sweep?u.Y:y,x,y)) return v;
                     continue;
                 }
                 int r = Gap(u, v);
-                if (sweep && layout.WorldScale)
+                if(ground)
                 {
                     // Earlier actors have already moved. Check the relative
                     // segment across the same tick, including independently
                     // rounded endpoints used for player interpolation.
-                    var from=before.IsEmpty ? (v.X,v.Y) : before[i];
-                    double ax=u.X-from.X,ay=u.Y-from.Y,bx=x-v.X,by=y-v.Y;
+                    double vx=live ? blockers.X[row] : v.X,vy=live ? blockers.Y[row] : v.Y;
+                    var from=before.IsEmpty ? (X:vx,Y:vy) : before[i];
+                    double ax=sx-from.X,ay=sy-from.Y,bx=x-vx,by=y-vy;
                     // The relative origin is fixed. The two endpoints can
                     // differ by at most twice the checked reach on either
                     // axis. Keep the independent rounding allowance too.
@@ -1054,8 +1100,8 @@ namespace Crossing
                         double bound=r+2d;
                         bool skip=grid!=null && distance>=bound*bound;
                         CountTravelRounding(skip);
-                        if(skip || !RidgeFleet.Obstructs(0,0,u.MapX-Round(from.X),u.MapY-Round(from.Y),
-                            Round(x)-v.MapX,Round(y)-v.MapY,r)) continue;
+                        if(skip || !RidgeFleet.Obstructs(0,0,Round(sx)-Round(from.X),Round(sy)-Round(from.Y),
+                            Round(x)-Round(vx),Round(y)-Round(vy),r)) continue;
                     }
                     if(!AlignedTrafficClear(u,x,y,v,from)) return v;
                     continue;
@@ -1218,10 +1264,10 @@ namespace Crossing
 
         // Look one body radius ahead while there is still room to use the
         // corner graph. A square obstacle cannot enclose either graph endpoint.
-        private bool ParkedAhead(Unit u,double x,double y,CandidateGrid? march,int index)
+        private bool ParkedAhead(Unit u,double x,double y,CandidateGrid? march,int index,in TravelBlockers blockers)
         {
             // An out-of-box preview takes the ordinary grid query.
-            var v=Conflict(u,x,y,marchIndex:march==null ? -1 : index);
+            var v=Conflict(u,x,y,marchIndex:march==null ? -1 : index,blockers:in blockers);
             if (v == null || !Waiting(v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
             int edge = Gap(u, v) + 3;
             if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
@@ -1232,7 +1278,7 @@ namespace Crossing
         // A waiting unit holds its footprint. Keep the same passing side through
         // contact. Opposite directions naturally take opposite sides head-on.
         private bool Pass(Unit u, Unit other, double vx, double vy, double step,
-            ReadOnlySpan<(double X,double Y)> before,ref CandidateGrid.SweepMask mask,int marchIndex)
+            ReadOnlySpan<(double X,double Y)> before,ref CandidateGrid.SweepMask mask,int marchIndex,in TravelBlockers blockers)
         {
             double nx = u.X - other.X, ny = u.Y - other.Y;
             double length = Math.Sqrt(nx * nx + ny * ny);
@@ -1266,7 +1312,7 @@ namespace Crossing
                 int turn = side == 0 ? u.Turn : -u.Turn;
                 double x = u.X - turn * ny * step / length;
                 double y = u.Y + turn * nx * step / length;
-                if (!Walkable(u, x, y) || Conflict(u,x,y,ref mask,before,marchIndex) != null)
+                if (!Walkable(u, x, y) || Conflict(u,x,y,ref mask,before,marchIndex,blockers:in blockers) != null)
                 {
                     // At a rail, let the oncoming mover take the open side.
                     if(yieldEarly) return false;
@@ -1542,7 +1588,8 @@ namespace Crossing
         private readonly PhaseColumn<(double X,double Y)> travelOrigins=new(ColumnUse.Movement);
         private MarchBatch? marchBatch;
 
-        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index,MarchBatch? plans)
+        private void RidgeMove(Unit u,ReadOnlySpan<(double X,double Y)> before,int index,MarchBatch? plans,
+            in TravelBlockers blockers)
         {
             var path=u.Path;
             int speedNow=u.Speed;
@@ -1565,9 +1612,9 @@ namespace Crossing
             {
                 bool sea=RidgeStats.Marine(u.Kind);
                 int look=sea?layout.Marine.HullRadius:Math.Max(1500,Scale.Radius(u.Kind));
-                if (path.Count > 1 && distance < (sea?layout.Marine.Separation:7200) && ParkedAhead(u,p.X,p.Y,march,index)) return;
+                if (path.Count > 1 && distance < (sea?layout.Marine.Separation:7200) && ParkedAhead(u,p.X,p.Y,march,index,in blockers)) return;
                 if (distance > look && (Tick + u.Id) % 6 == 0 &&
-                    ParkedAhead(u,u.X+look*vx,u.Y+look*vy,march,index)) return;
+                    ParkedAhead(u,u.X+look*vx,u.Y+look*vy,march,index,in blockers)) return;
             }
             bool open=prepared ? proof.Clear : march?.OpenGround(index)==true;
 #if CROSSING_SPATIAL_SHADOW
@@ -1595,7 +1642,7 @@ namespace Crossing
             // Both axial fallback steps above stay inside the same box.
             int rank=march==null ? -1 : index;
             var mask=new CandidateGrid.SweepMask(speed);
-            var blocker=Conflict(u,x,y,ref mask,before,rank);
+            var blocker=Conflict(u,x,y,ref mask,before,rank,blockers:in blockers);
             if (blocker != null)
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -1617,7 +1664,7 @@ namespace Crossing
                 // queue forever behind a slow or stationary convoy.
                 if (!Waiting(blocker) && u.Stalled < Rate / 2 &&
                     vx * (blocker.TargetX - blocker.X) + vy * (blocker.TargetY - blocker.Y) > 0) return;
-                bool passed=Pass(u,blocker,vx,vy,speed,before,ref mask,rank);
+                bool passed=Pass(u,blocker,vx,vy,speed,before,ref mask,rank,in blockers);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(candidates?.Ready(this,RidgePhase.Travel)==true)
                 {
@@ -1704,6 +1751,8 @@ namespace Crossing
             int count=units.Count;
             if(count==0) return;
             plans?.CheckCut(this);
+            var blockers=plans!=null && candidates?.Ready(this,RidgePhase.Travel)==true
+                ? new TravelBlockers(this) : default;
             ReadOnlySpan<int> slots=plans==null ? default : plans.Slots;
             int next=Tick%count;
             var sparse=plans==null ? default : plans.Sparse(count);
@@ -1726,7 +1775,7 @@ namespace Crossing
                 bool worker=u.Kind==Hull.Worker;
                 bool stationaryScout=u.Kind==Hull.Scout && Stationary(u);
                 if(worker && layout.Frontier) ReviewNorth(u);
-                if(!FerryCrossing(u) && !IntentHold(u) && !(worker && EscortRegroup(u))) RidgeMove(u,before,index,plans);
+                if(!FerryCrossing(u) && !IntentHold(u) && !(worker && EscortRegroup(u))) RidgeMove(u,before,index,plans,in blockers);
                 else plans?.Held(index);
                 bool sea=RidgeStats.Marine(u.Kind);
                 double mx=u.X,my=u.Y;

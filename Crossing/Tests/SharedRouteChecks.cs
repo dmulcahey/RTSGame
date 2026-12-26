@@ -923,7 +923,14 @@ namespace Crossing
             FlowSettled+=work.Settled;
             FlowRelaxed+=work.Relaxed;
         }
-        [ThreadStatic] internal static long ForwardRows;
+        [ThreadStatic] internal static long ForwardRows,FieldCuts,SuffixCuts,CutRows,RemovedRows,ProofRows;
+        static partial void ForwardProof(int rows)=>ProofRows+=rows;
+        static partial void ForwardCut(int before,int after,bool integrated)
+        {
+            if(integrated) FieldCuts++; else SuffixCuts++;
+            CutRows+=before-1;
+            RemovedRows+=before-after;
+        }
         static partial void ForwardScans(int scans)=>ForwardRows+=scans;
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
         [ThreadStatic] internal static int SectorBuilds,SectorUses,PortalCount;
@@ -963,6 +970,7 @@ namespace Crossing
         internal static void ColdRoutes()
         {
             recent=null;
+            FieldCuts=SuffixCuts=CutRows=RemovedRows=ProofRows=0;
             RouteCopies=RouteBuilds=RouteUses=0;
             SectorBuilds=SectorUses=PortalCount=0;
             CompiledPortals=DirectPortals=0;
@@ -1054,11 +1062,16 @@ internal static class SharedRouteChecks
             lane.Goal.Reset(tx,ty,default);
             lane.Field.Reset();
             Battlefield.ColdRoutes();
+            lane.Remaining=2;
             for(int i=0;i<2;i++)
             {
                 var path=Battlefield.Route(X-100-i,0,tx,ty,null,map,walls,halfX:0,halfY:0,
                     index:layer.Index,batch:lane,land:layer);
                 Require(path!=null && path.Count>1 && path.Peek()==(X-28,-28),"Frozen fork lost its exact turns");
+                lane.Remaining--;
+                lane.Samples++;
+                if(!eligible) Require(!lane.Goal.HasSuffixes && Battlefield.ProofRows==0 && Battlefield.CutRows==0,
+                    "Small graph paid for an unused proof");
             }
             return lane.Forward>0 && lane.Field.Integrated==eligible &&
                 Battlefield.SectorBuilds==(eligible ? 1 : 0) && (lane.Goal.Scans>0)==eligible;
@@ -1744,6 +1757,113 @@ internal static class SharedRouteChecks
     }
 
 
+    // A managed suffix can be discarded during the first native bind.
+    // Fail the writer's tile mask after both price and successor columns
+    // have migrated. A smaller retry must not read uninitialized prices.
+    private static void InterruptedIntegration(RidgeMap board,int start,int goal,int y)
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        var layer=board.ConvoyWalls(Hull.Worker);
+        var lane=new Duel.RouteBatch.Lane();
+        Battlefield.CornerRows graph;
+        using(new Battlefield.RouteStorage.Lease(game.Navigation))
+        {
+            graph=Battlefield.MarchGraph(game,board,layer,goal,y,lane)!;
+            lane.ReserveApproaches(game);
+        }
+        int n=graph.Prepared;
+        Path? Search(int offset,bool project)
+        {
+            lane.BeginGroup();
+            // Stage only the measured demand, either enough to integrate
+            // or a new group below the price of the full reverse pass.
+            lane.Remaining=offset==0 ? 2 : 1;
+            lane.Samples=project ? 1 : 0;
+            lane.Forward=project ? n*n : 0;
+            return Battlefield.Route(start,y+offset,goal,y,null,board,layer.Boxes,halfX:layer.HalfX,
+                halfY:layer.HalfY,index:layer.Index,game:game,batch:lane,land:layer);
+        }
+        Require(Search(0,false) is {Count:>1} && graph.Destination is {HasSuffixes:true,Guided:false} &&
+            graph.Distance.Span.Slice(0,n).ToArray().Any(v=>v>0 && !double.IsInfinity(v)),
+            "Missing managed route suffix before handoff");
+        var allocator=new Duel.GridAllocator();
+        using(game.OwnActorColumns(allocator))
+        {
+            using(new Battlefield.RouteStorage.Lease(game.Navigation))
+            {
+                lane.ReserveApproaches(game);
+                _=Battlefield.CornerRows.Get(game,board,layer.Boxes,layer.HalfX,layer.HalfY);
+            }
+            allocator.ShortMask=true;
+            try { Search(1,true); throw new Exception("Accepted the short integration mask"); }
+            catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.") { }
+            Require(!allocator.ShortMask && graph.Tiles is {Ready:false} && graph.Successors.Span.Length>=n &&
+                graph.Distance.Span.Slice(0,n).ToArray().All(v=>v==0),"Missed discarded suffix at handoff");
+            Require(graph.Destination is {HasSuffixes:false,Guided:false},"Interrupted field retained stale route prices");
+            for(int i=1;i<=2;i++)
+            {
+                Battlefield.ColdRoutes();
+                var expected=Duel.FieldRoute(start,y+i,goal,y,board);
+                var actual=Search(i,i==2);
+                Require(expected!=null && actual!=null && expected.SequenceEqual(actual) &&
+                    Battlefield.SuffixCuts==0 && graph.Destination!.Guided==(i==2),"Wrong route after interrupted field");
+            }
+        }
+        Require(allocator.Live==0,"Interrupted route left a live column");
+    }
+
+    // Reuse a real lane across a new goal, a different hull profile and
+    // a deliberately sealed endpoint. A previous group's finite suffixes
+    // must never survive rebinding, even when the arrays retain their size.
+    private static void ForwardCertificates(RidgeMap board,int start,int target,int y)
+    {
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        using var held=new Battlefield.RouteStorage.Lease(game.Navigation);
+        var writer=new Duel.RouteBatch.Lane();
+        var lane=new Duel.RouteBatch.Lane();
+        var worker=board.ConvoyWalls(Hull.Worker);
+        var thimble=board.ConvoyWalls(Hull.Thimble);
+        Require(worker.HalfX!=thimble.HalfX,"Missing distinct march clearance profiles");
+        void Group(RidgeMap.ClearanceLayer layer,int goal,bool sealedGoal=false)
+        {
+            Path? Search(int offset,Duel.RouteBatch.Lane? batch)=>Battlefield.Route(start,y+offset,goal,y,null,board,
+                layer.Boxes,halfX:layer.HalfX,halfY:layer.HalfY,index:layer.Index,batch:batch,land:layer);
+            Battlefield.ColdRoutes();
+            var first=Search(0,null);
+            Battlefield.ColdRoutes();
+            var second=Search(1,null);
+            Battlefield.ColdRoutes();
+            var graph=Battlefield.MarchGraph(game,board,layer,goal,y,writer)
+                ?? throw new InvalidOperationException("Missing shared march graph");
+            lane.Bind(game,graph);
+            lane.BeginGroup();
+            lane.Goal.Reset(goal,y,default);
+            lane.Field.Reset();
+            lane.Remaining=2;
+            lane.Forward=lane.Samples=0;
+            Require(!lane.Goal.HasSuffixes && !lane.Goal.Guided,"Stale forward certificate on a new group");
+            var a=Search(0,lane);
+            if(sealedGoal)
+            {
+                Require(first==null && a==null && !lane.Goal.HasSuffixes,"Sealed goal retained a suffix");
+                return;
+            }
+            Require(first is {Count:>1} && a!=null && first.SequenceEqual(a) && lane.Goal.HasSuffixes &&
+                !lane.Goal.Guided && Battlefield.SuffixCuts==0,"First member did not publish a legal suffix");
+            lane.Remaining--;
+            lane.Samples++;
+            var b=Search(1,lane);
+            Require(second!=null && b!=null && second.SequenceEqual(b) && Battlefield.SuffixCuts==1 &&
+                Battlefield.RemovedRows>0 && !lane.Goal.Guided,"Second member lost its exact forward proof");
+        }
+        Group(worker,target);
+        Group(worker,target-1);
+        Group(thimble,target+worker.HalfX-thimble.HalfX);
+        var blocked=worker.Boxes.Append((target-1,y-1,target+1,y+1)).ToArray();
+        Group(new RidgeMap.ClearanceLayer(board,-1,worker.HalfX,worker.HalfY,blocked),target,true);
+        Group(worker,target);
+    }
+
     private static void MarchGroups()
     {
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
@@ -1753,6 +1873,8 @@ internal static class SharedRouteChecks
         int edge=OriginX+board.Margin;
         int target=edge-board.Scale.Wall(Hull.Worker)-1;
         const int start=26000,y=7000;
+        ForwardCertificates(board,start,target,y);
+        InterruptedIntegration(board,start,target,y);
         int nodes=game.MarchGraphSize(1,target,y);
         Require(nodes>Battlefield.SmallGraph,"March fixture has no eligible directed graph");
         // The linked lists are visited tail first. Price each leading
@@ -1772,6 +1894,7 @@ internal static class SharedRouteChecks
         int moving=2*size,count=moving+blocked;
         var orders=new Directive[count];
         var expected=new Path?[count];
+        long independent=0;
         for(int i=0;i<count;i++)
         {
             // The last same-goal query repeats a start. Both actors
@@ -1782,7 +1905,9 @@ internal static class SharedRouteChecks
             orders[i]=i<moving ? new Directive(Maneuver.March,id,target,y+i%2) :
                 new Directive(Maneuver.March,id,edge,y);
             Battlefield.ColdRoutes();
+            long before=Battlefield.ForwardRows;
             expected[i]=Duel.FieldRoute(start,sy,orders[i].X,orders[i].Y,board);
+            if(i>0) independent+=Battlefield.ForwardRows-before;
             Require((expected[i]!=null)==(i<moving),"Map edge failed to distinguish a blocked march");
         }
         nodes=game.MarchGraphSize(1,target,y);
@@ -1816,6 +1941,8 @@ internal static class SharedRouteChecks
                 if(before.Used>0)
                     foreach(var order in orders.AsSpan(0,moving))
                         Require(game.Apply(1,new Directive(Maneuver.Stop,order.Unit)),"Reset interleaved goal");
+                long field=Battlefield.FieldCuts,suffixStart=Battlefield.SuffixCuts;
+                long cutRows=Battlefield.CutRows,removed=Battlefield.RemovedRows,proof=Battlefield.ProofRows;
                 long visits=Battlefield.FlowVisits,bounds=Battlefield.FlowBounds;
                 long settled=Battlefield.FlowSettled,relaxed=Battlefield.FlowRelaxed;
                 game.BeginPreparedMarch(1,orders);
@@ -1840,6 +1967,20 @@ internal static class SharedRouteChecks
                     // On the first parallel cut only the writer can build
                     // the directory, after its lanes return real demand.
                     long multi=work.SharedSamples-before.SharedSamples;
+                    if(workers==1)
+                    {
+                        // Include each extra proof read, initialization, suffix
+                        // step and compaction row. Compare like starts, omitting
+                        // the duplicate that already aliases an installed route.
+                        long cuts=Battlefield.CutRows-cutRows,extra=Battlefield.ProofRows-proof;
+                        long integrated=Battlefield.FieldCuts-field,suffix=Battlefield.SuffixCuts-suffixStart;
+                        string detail=$"Forward samples {multi}, integrated={integrated}, suffix={suffix}, "+
+                            $"scans={delta.Scans}/{independent}, cutRows={cuts}, proofRows={extra}, "+
+                            $"removed={Battlefield.RemovedRows-removed}";
+                        Console.WriteLine(detail);
+                        Require((multi==0 ? integrated>0 : suffix>0) && Battlefield.RemovedRows>removed &&
+                            delta.Scans+cuts+extra<independent,"Unpaid forward pruning. "+detail);
+                    }
                     long dense=delta.Guides*nodes*(nodes-1);
                     Require(delta.Scans>0 && delta.Turns==expected.Sum(path=>path?.Count??0) &&
                         delta.NoPath==blocked && work.Overflows==before.Overflows,

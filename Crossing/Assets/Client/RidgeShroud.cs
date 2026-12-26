@@ -308,7 +308,7 @@ namespace Crossing
             mist.SetVector("_Survey",new Vector4(origin.x,origin.z,width*Cell*.001f,height*Cell*.001f));
             // Both the transparent river and inlet leave the bed in opaque
             // depth. Supply the public mean surface, never a contact depth.
-            mist.SetFloat("_WaterLevel",map.Coastal ? RidgeFleetView.Water : ValleyFall.Water);
+            mist.SetFloat("_WaterLevel",ValleyFall.Water);
         }
 
         // The same elevation, sloped ground, obstruction, optical fit and

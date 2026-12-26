@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -22,8 +23,8 @@ namespace Crossing
         private readonly int clipMatrix, eye, texture;
         private readonly RenderTexture view;
         private TargetState viewState;
-        private static readonly Bounds Channel = new Bounds(new Vector3(0,-4,4), new Vector3(20,3,12400));
-        private static readonly Bounds Bends = new Bounds(new Vector3(0,-4,0), new Vector3(70,3,800));
+        private static readonly Bounds Channel = new Bounds(new Vector3(0,ValleyFall.Water,4), new Vector3(20,3,12400));
+        private static readonly Bounds Bends = new Bounds(new Vector3(0,ValleyFall.Water,0), new Vector3(70,3,800));
         private readonly bool wideRiver;
         private static readonly bool Packed = Array.IndexOf(Environment.GetCommandLineArgs(), "-river-packed-hdr") >= 0;
         private const GraphicsFormat PackedFormat = GraphicsFormat.B10G11R11_UFloatPack32;
@@ -184,6 +185,65 @@ namespace Crossing
             return result;
         }
 
+        // The virtual eye is below the mean surface. Only the part of a
+        // reflected ray above that plane belongs to the mirror. ValleyRiver
+        // supplies the other leg from the moving surface to the real eye.
+        private Vector4 AirOrigin()
+        {
+            if (!wideRiver || !WaterInView || !source.isActiveAndEnabled || !reflected.isActiveAndEnabled ||
+                reflected.targetTexture != view || Shader.GetGlobalTexture(texture) != view) return Vector4.zero;
+            Vector3 origin = source.transform.position;
+            if (origin.y <= ValleyFall.Water ||
+                !Shader.GetGlobalVector(eye).Equals(new Vector4(origin.x,origin.y,origin.z,1))) return Vector4.zero;
+            Vector3 mirror = reflected.transform.position;
+            if (!mirror.Equals(ReflectedPosition(origin))) return Vector4.zero;
+            return new Vector4(mirror.x,mirror.y,mirror.z,ValleyFall.Water);
+        }
+
+        private static Vector3 ReflectedPosition(Vector3 origin) =>
+            new Vector3(origin.x,2 * ValleyFall.Water - origin.y,origin.z);
+
+        // URP brackets the actual camera draw with CameraRenderingScope.
+        // Identity matters: public probes can share a viewer's position.
+        // Suspend a caller's binding across nested draws, including survey
+        // captures, and never restore a replaced or invalidated mirror.
+        internal sealed class AirBinding
+        {
+            internal static readonly int Id = Shader.PropertyToID("_RiverAirOrigin");
+            private readonly RiverMirror command, close;
+            private readonly Stack<(Camera lens, RiverMirror? mirror)> scopes = new();
+
+            internal AirBinding(RiverMirror command, RiverMirror close)
+            {
+                this.command = command;
+                this.close = close;
+            }
+
+            internal void Begin(Camera lens)
+            {
+                RiverMirror? match = lens == command.Lens ? command : lens == close.Lens ? close : null;
+                if (match == null && scopes.Count == 0) return;
+                scopes.Push((lens,match));
+                try { Shader.SetGlobalVector(Id,match?.AirOrigin() ?? Vector4.zero); }
+                catch { End(lens); throw; }
+            }
+
+            internal void End(Camera lens)
+            {
+                if (scopes.Count == 0) return;
+                if (scopes.Pop().lens != lens) scopes.Clear();
+                Shader.SetGlobalVector(Id,scopes.Count == 0 ? Vector4.zero :
+                    scopes.Peek().mirror?.AirOrigin() ?? Vector4.zero);
+            }
+
+            internal void Clear()
+            {
+                if (scopes.Count == 0) return;
+                scopes.Clear();
+                Shader.SetGlobalVector(Id,Vector4.zero);
+            }
+        }
+
         internal void Prepare(Bounds? sea = null)
         {
             reflected.enabled = false;
@@ -201,8 +261,7 @@ namespace Crossing
             if (reflected.targetTexture == null) reflected.targetTexture = view;
             viewState.Ensure(view, Packed);
             Vector3 origin = source.transform.position;
-            Vector3 mirror = origin;
-            mirror.y = 2 * ValleyFall.Water - mirror.y;
+            Vector3 mirror = ReflectedPosition(origin);
             // Reflecting forward AND up gives a regular right-handed camera,
             // with the horizontal image reversal encoded in its projection.
             // There is no global winding change to leak into the other camera.

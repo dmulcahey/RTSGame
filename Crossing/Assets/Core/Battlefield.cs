@@ -287,6 +287,8 @@ namespace Crossing
         static partial void RouteWork(bool reusedEdge);
         static partial void RoutePass(bool limited, int candidates);
         static partial void ForwardScans(int scans);
+        static partial void ForwardCut(int before,int after,bool integrated);
+        static partial void ForwardProof(int rows);
         static partial void RouteCopied();
         static partial void RestoredCorners();
         static partial void RouteGuided(bool built);
@@ -531,7 +533,7 @@ namespace Crossing
                 new (double,double,(int,int)[]?,int)[Recent] :
                 Array.Empty<(double,double,(int,int)[]?,int)>();
             internal int Scans;
-            internal bool Guided;
+            internal bool Guided,HasSuffixes;
 
             internal bool Matches(int x,int y,ReadOnlySpan<(int,int,int,int)> parked) =>
                 x==tx && y==ty && parked.SequenceEqual(traffic);
@@ -539,7 +541,7 @@ namespace Crossing
             internal void Reset(int x,int y,ReadOnlySpan<(int,int,int,int)> parked)
             {
                 tx=x; ty=y; next=Scans=0;
-                Guided=false;
+                Guided=HasSuffixes=false;
                 if(traffic.Length!=parked.Length) traffic=parked.ToArray();
                 else parked.CopyTo(traffic);
                 for(int i=0;i<starts.Length;i++) starts[i].Count=0;
@@ -569,6 +571,46 @@ namespace Crossing
                 if(start.Path==null || start.Path.Length<route.Count) start.Path=new (int,int)[route.Count];
                 route.CopyTo(start.Path,0);
             }
+        }
+
+        // Every stored price comes from a completed path on the same
+        // static geometry. An unrepresented row contributes no proof.
+        // A later full integration overwrites this column completely.
+        private static void SaveSuffixes(ReadOnlySpan<Corner> nodes,Span<double> prices)
+        {
+            double length=0;
+            for(int end=0,i=nodes[0].Via;i>=0;end=i,i=nodes[i].Via)
+            {
+                ref readonly var node=ref nodes[i];
+                ForwardProof(1);
+                length+=Length((double)node.X-nodes[end].X,(double)node.Y-nodes[end].Y);
+                if((uint)node.Row<(uint)prices.Length && length<prices[node.Row])
+                    prices[node.Row]=length;
+            }
+        }
+
+        // Only the start has been expanded. Every Via is still -1, so
+        // stable compaction preserves both insertion order and predecessor
+        // rank. No successor is followed to resolve a forward tie.
+        private static int Compact(Span<Corner> nodes,double x,double y,double ceiling,ref int next)
+        {
+            int count=1;
+            for(int i=1;i<nodes.Length;i++)
+            {
+                ref readonly var node=ref nodes[i];
+                if(i!=next)
+                {
+                    if(node.Remaining>=ceiling) continue;
+                    // A legal first hop already has its exact cost. Even a
+                    // blocked one has the same straight-line lower bound.
+                    double leg=double.IsPositiveInfinity(node.Cost) ? Length(node.X-x,node.Y-y) : node.Cost;
+                    if(node.Remaining+leg*Discount>=ceiling) continue;
+                }
+                else next=count;
+                if(count!=i) nodes[count]=node;
+                count++;
+            }
+            return count;
         }
 
         internal struct Corner
@@ -859,6 +901,9 @@ namespace Crossing
                     projected>=points.Length*points.Length)
                 {
                     bool build=!shared.Guided;
+                    // Reserving scratch may discard managed suffix prices
+                    // before the next column or the tile mask can bind.
+                    if(build) shared.HasSuffixes=false;
                     int keep=build ? 0 : points.Length;
                     var cost=frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
                         cache.Distance.Reserve(game,points.Length,keep);
@@ -937,9 +982,22 @@ namespace Crossing
                 }
                 return true;
             }
+            // A nearest-goal field cannot certify an individual goal.
+            // Only the exact one-goal field or a completed route to this
+            // endpoint can. Parked suffixes can change tangent identities.
+            bool fixedGoal=shared!=null && walls.Length==fixedWalls && cache!.Prepared==points.Length;
+            bool integrated=!guide.IsEmpty && region.Distance.IsEmpty;
+            bool collect=fixedGoal && batch!=null && !shared!.Guided;
+            Span<double> prices=default;
+            if(collect && shared!.HasSuffixes)
+                prices=frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
+                    cache!.Distance.Reserve(game,points.Length,points.Length);
+            bool retry=false;
             while(true)
             {
                 bool limited=!double.IsPositiveInfinity(bound);
+                bool compacted=false;
+                double witness=double.PositiveInfinity;
                 int count=0;
                 // An unrestricted retry always uses the whole graph.
                 var selection=limited ? corridor : default;
@@ -992,11 +1050,35 @@ namespace Crossing
                         {
                             node.Cost=total;
                             node.Via=from;
+                            if(from<0 && (uint)node.Row<(uint)prices.Length)
+                            {
+                                ForwardProof(1);
+                                witness=Math.Min(witness,total+prices[node.Row]);
+                            }
                         }
                         double priority=node.Cost+node.Remaining;
                         if(priority<best) { next=i; best=priority; }
                     }
                     if(next<0) break;
+                    if(from<0 && fixedGoal && !retry && next>0 && count>SmallGraph)
+                    {
+                        // A reachable first hop plus a complete single-goal
+                        // field witnesses a legal path. Undo the discount on
+                        // its priority (including the undiscounted first hop)
+                        // or use an earlier member's verified suffix. The
+                        // final margin covers reversed rounding within the
+                        // estimate's precision envelope. At most Limit edges
+                        // at a small multiple of one ulp fit well inside
+                        // 1/256 of the path length.
+                        double ceiling=(integrated ? best/Discount : witness)/Discount;
+                        if(ceiling>0 && ceiling<bound)
+                        {
+                            int kept=Compact(nodes.Slice(0,count),startX,startY,ceiling,ref next);
+                            ForwardCut(count,kept,integrated);
+                            compacted=kept<count;
+                            count=kept;
+                        }
+                    }
                     RouteWork(false);
                     nodes[next].Settled=1;
                     from=next;
@@ -1009,11 +1091,26 @@ namespace Crossing
                 if(shared!=null && guide.IsEmpty) shared.Scans+=scans;
                 if(from==0)
                 {
+                    if(collect && count>SmallGraph && batch!.Remaining>1)
+                    {
+                        if(prices.IsEmpty)
+                        {
+                            prices=frozen!=null ? batch!.Distance.Span.Slice(0,points.Length) :
+                                cache!.Distance.Reserve(game,points.Length);
+                            prices.Fill(double.PositiveInfinity);
+                            ForwardProof(prices.Length);
+                            shared!.HasSuffixes=true;
+                        }
+                        SaveSuffixes(nodes.Slice(0,count),prices);
+                    }
                     for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push((nodes[i].X,nodes[i].Y));
                     if(frozen==null) shared?.Remember(startX,startY,route);
                     return route;
                 }
-                if(!limited) break;
+                // A failed narrowed search never owns a denial. Restore
+                // the complete ordered graph before returning no path.
+                if(!limited && !compacted) break;
+                retry=compacted;
                 bound=double.PositiveInfinity;
             }
             if(frozen==null) shared?.Remember(startX,startY,null);

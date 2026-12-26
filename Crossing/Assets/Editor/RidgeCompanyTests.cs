@@ -133,8 +133,8 @@ namespace Crossing.Editor
             }
 
             internal void Add(int id,float x = 0,int seat = 0,long sighting = 1,float loss = .25f,
-                int host = 0,int slot = 0) =>
-                Company.Add(new RidgeActorKey(id,seat,Side.Custodians,Hull.Worker,sighting,host,slot),
+                int host = 0,int slot = 0,Hull kind = Hull.Worker) =>
+                Company.Add(new RidgeActorKey(id,seat,Side.Custodians,kind,sighting,host,slot),
                     new Vector3(x,0,1),Quaternion.identity,id,.5f,Vector4.one,false,Vector4.one,Vector4.one,loss);
 
             private void Capture(RenderParams draw,Mesh mesh,int n)
@@ -223,6 +223,63 @@ namespace Crossing.Editor
             company.Draw();
             Assert.IsEmpty(batch.Commands);
             Assert.AreEqual(0,company.Diagnostics.Mirror.SubmittedBytes);
+        }
+
+        [Test]
+        public void RepeatedCellsRespectEachLensAndClearBeforeRegrouping()
+        {
+            using var batch = new Draws();
+            batch.Mirror.enabled = true;
+            batch.Direct.orthographicSize = 48;
+            // Keep the primary midway between the two mirror positions. The
+            // reflection requires its own view matrix, even at a different zoom.
+            batch.Direct.transform.position = new Vector3(4,0,-10);
+            // The same cell is wholly visible in the primary lens. Only half
+            // lies in reflection, with the rest inside the caster margin.
+            void Check(bool moved,int viewer)
+            {
+                batch.Mirror.transform.position = new Vector3(moved ? 8 : 0,0,-10);
+                batch.Begin(viewer);
+                batch.Add(1,2); batch.Add(2,2);
+                batch.Add(3,6); batch.Add(4,6);
+                batch.Add(5,2); batch.Add(6,2);
+                batch.Company.Draw();
+                var data = batch.Company.Diagnostics;
+                Assert.AreEqual((1,5),(data.Direct.CellLookups,data.Direct.CellHits));
+                Assert.AreEqual((3,3),(data.Mirror.CellLookups,data.Mirror.CellHits));
+                Assert.AreEqual(3,batch.Commands.Count);
+                Assert.AreEqual(batch.Direct,batch.Commands[0].Lens);
+                CollectionAssert.AreEqual(new float[]{5,4,3,2,1,0},batch.Commands[0].Serial[..6]);
+                Assert.AreEqual((batch.Mirror,moved),(batch.Commands[1].Lens,batch.Commands[1].Shadow));
+                CollectionAssert.AreEqual(new float[]{5,4,1,0},batch.Commands[1].Serial);
+                Assert.AreEqual((batch.Mirror,!moved),(batch.Commands[2].Lens,batch.Commands[2].Shadow));
+                CollectionAssert.AreEqual(new float[]{3,2},batch.Commands[2].Serial);
+            }
+            Check(false,0);
+            Check(false,0); // An unchanged key still needs a fresh first slot.
+            Check(true,0);
+            Check(true,1);
+        }
+
+        [Test]
+        public void InterleavedFamiliesKeepTheirOwnSlotAndReturnToEarlierCellsInOrder()
+        {
+            using var batch = new Draws();
+            batch.Direct.orthographicSize = 48;
+            batch.Begin();
+            batch.Add(1,2);
+            batch.Add(2,2,kind:Hull.Patrol);
+            batch.Add(3,2);
+            batch.Add(4,2,kind:Hull.Patrol);
+            batch.Add(5,-2);
+            batch.Add(6,2);
+            batch.Company.Draw();
+            var pass = batch.Company.Diagnostics.Direct;
+            Assert.AreEqual((4,2),(pass.CellLookups,pass.CellHits));
+            Assert.AreEqual(3,batch.Commands.Count);
+            CollectionAssert.AreEqual(new float[]{5,2,0},batch.Commands[0].Serial[..3]);
+            CollectionAssert.AreEqual(new float[]{3,1},batch.Commands[1].Serial);
+            CollectionAssert.AreEqual(new float[]{4},batch.Commands[2].Serial);
         }
 
         [Test]
@@ -380,6 +437,7 @@ namespace Crossing.Editor
                 }
                 Assert.AreEqual(0,remaining);
                 var pass = company.Diagnostics.Direct;
+                Assert.AreEqual((1,total-1),(pass.CellLookups,pass.CellHits));
                 Assert.AreEqual((total,width,bytes),(pass.Instances,pass.PropertyRows,pass.PropertyBytes));
                 if (total == limit + 1) Assert.AreEqual(total,width);
             }
