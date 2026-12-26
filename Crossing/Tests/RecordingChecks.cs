@@ -20,7 +20,7 @@ namespace Crossing
             using var writer = new BinaryWriter(output);
             writer.Write(Magic);
             writer.Write(SourceVersion);
-            writer.Write(Duel.SimulationVersion);
+            writer.Write((int)CombatRules);
             writer.Write(StateVersion);
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);

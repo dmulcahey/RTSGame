@@ -63,7 +63,7 @@ namespace Crossing
         private bool CheckCampusSite(DuelView v)
         {
             if(!PlacingCampus) return false;
-            if(CanCommand && !clean && (!planning || v.Layout.WorldScale) && v.Layout.FreePlacement && v.Seat==campusSeat &&
+            if(CanCommand && (!planning || v.Layout.WorldScale) && v.Layout.FreePlacement && v.Seat==campusSeat &&
                 v.Layout.Fingerprint==campusSurvey && v.ConfigRevision==campusRevision &&
                 v.HomeWorks.Health>0 && v.HomeWorks.Builder==0)
             {
@@ -86,8 +86,8 @@ namespace Crossing
             if(!CheckCampusSite(v)) return true;
             campusPixel=pixel;
             campusOverHud=blocked;
-            if(Input.GetMouseButtonDown(1)) CancelBuild();
-            else if(ConfirmPinned || !blocked && (Input.GetMouseButtonDown(0) || ConfirmPoint)) ConfirmCampusSite(v,pixel);
+            if(TargetRight) CancelBuild();
+            else if(ConfirmPinned || !blocked && (TargetLeft || ConfirmPoint)) ConfirmCampusSite(v,pixel);
             return true;
         }
 
@@ -96,7 +96,7 @@ namespace Crossing
         private bool ConfirmCampusSite(DuelView v,Vector2 pixel)
         {
             if(view!=v || ridge==null || !CheckCampusSite(v) ||
-                !ConfirmPinned && ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return false;
+                !ConfirmPinned && ui.Hit(ui.HudPixel(pixel),false)) return false;
             if(!TrySiteGround(v,pixel,out int x,out int y))
             { Notice("Aim at the ground to choose a works site."); return false; }
             var d=new Directive(Maneuver.SiteWorks,campusActor.GetValueOrDefault(),x,y,
@@ -152,7 +152,8 @@ namespace Crossing
             var k=v.HomeWorks;
             void Mark((int X,int Y) point,string label)
             {
-                if(!ui.Project(scene.Lens,scene.Ground(point.X,point.Y),out var p)) return;
+                if(!ui.Project(scene.Lens,scene.Ground(point.X,point.Y),out var p) ||
+                    !ridgePins.OnField(Center(p,9))) return;
                 ui.Fill(Center(p,9),Ink);
                 ui.Edge(Center(p,7),White,2);
                 RidgeTag(null,0,p,9,label,16+label.Length*8,White,true);
@@ -174,7 +175,6 @@ namespace Crossing
             bool blocked=false,room=true;
             if(choosing)
             {
-                if(!CheckCampusSite(v)) return;
                 campusAddress="Point to ground. The host checks the travel route.";
                 campusAdvice=CampusSiteHint;
                 campusTint=White;
@@ -212,10 +212,12 @@ namespace Crossing
             Mark(CampusReport.OreAt(v.Layout,x,y,heading),"Ore");
         }
 
+        internal static readonly Rect CampusSiteCard=new(16,123,477,116);
+
         private void DrawCampusSite(DuelView v)
         {
             bool fs=v.Own==Side.FarShore;
-            ui.Card(new Rect(16,123,477,116));
+            ui.Card(CampusSiteCard);
             string title=fs?"MOVE FOUNDRY":$"PLACE PLANT   /   Worker #{campusActor}";
             ui.Fit(new Rect(30,129,336,26),title,16,Mint,true);
             ui.Button(new Rect(370,130,110,30),"Cancel   Esc",CancelBuild,size:15);

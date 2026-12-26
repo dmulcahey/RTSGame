@@ -176,16 +176,13 @@ namespace Crossing
 
         private static int PassageSize(string summary)=>summary.Length>60 ? 14 : 15;
 
-        private void PassagePins(DuelView v,Rect card)
+        private void PassagePins(DuelView v)
         {
             // Use the same local placement and exclusion rectangles as the
             // unit tags. These captions do not take clicks away from the deck.
             var scene=ridge;
             if (scene==null) return;
             spanTags.Clear();
-            ridgePins.Add(new Rect(0,0,ui.W,card.y));
-            ridgePins.Add(card);
-            if (planning) ridgePins.Add(PlanBox);
             for (int j=0;j<v.Passages.Length;j++)
             {
                 int i=(crossing+j)%v.Passages.Length;
@@ -202,7 +199,18 @@ namespace Crossing
             }
         }
 
-        private void DrawCrossings(DuelView v)
+        private bool ShowCrossingsCard(DuelView v)=>crossingsOpen && v.Passages.Length==v.Layout.SpanCount;
+
+        private List<int>? PrepareCrossingsCard(DuelView v)
+        {
+            if(!ShowCrossingsCard(v)) return null;
+            var choices=PassageChoices(v);
+            if(!choices.Contains(crossing)) { ClearBridgeSite(); crossing=0; }
+            if(PlacingBridge && !CheckBridgeWorker(v)) ClearBridgeSite();
+            return choices;
+        }
+
+        private void DrawCrossings(DuelView v,List<int>? choices)
         {
             ObserveBridgeOrder(v);
             if (v.Passages.Length!=v.Layout.SpanCount) return;
@@ -221,11 +229,7 @@ namespace Crossing
             string title=danger>=0 ? PassageName(v.Layout,danger)+" falling" : held>0 ? held==1 ? "1 route held" : $"{held} routes held" :
                 damaged ? "Bridge damaged" : "";
             CommandTab(CommandTool.Crossings,Shortcut(RidgeKey.Crossings),"Crossings",ToggleCrossings,crossingsOpen,title,title.Length>0);
-            if (!crossingsOpen) return;
-            var choices=PassageChoices(v);
-            if (!choices.Contains(crossing)) { ClearBridgeSite(); crossing=0; }
-            var card=new Rect(16,158,554,422);
-            if (PlacingBridge && !CheckBridgeWorker(v)) ClearBridgeSite();
+            if (choices==null) return;
             int span=crossing,centre=RidgeLayout.OriginX,y=ReportedBridgeY(v,span);
             var p=v.Passages[span];
             var permit=PanelPermit(v,span);
@@ -233,8 +237,8 @@ namespace Crossing
             bool choose=permit.ChooseSite,limited=permit.LimitReached;
             bool room=!choose || v.Layout.FreeSpans || BridgeReaches(v.Layout,span).Length>0;
             if (choose && !limited && room) DrawBridgeSurvey(v);
-            PassagePins(v,card);
-            ui.Card(card);
+            PassagePins(v);
+            ui.Card(RosterCard);
             RosterLine(172,"River crossings",White,18,true);
             if (v.Layout.Wilds)
             {

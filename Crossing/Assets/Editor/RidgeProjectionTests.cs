@@ -231,12 +231,189 @@ namespace Crossing.Editor
             System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
 
+        // Synthetic command-layout controls. The marker pass runs before
+        // the actual cards, so check a card's hit, snapped ink and adjacent
+        // field separately. This uses the production local contact search.
+        private static void FieldCardBounds()
+        {
+            var hud=new FieldHud { LayoutOnly=true };
+            var grid=new DuelDesk.MarkerLayout();
+            var labels=new List<(Rect Box,int Id)>();
+            Rect tall=DuelDesk.SiteGridCard(true),shorter=DuelDesk.SiteGridCard(false);
+            Rect row=DuelDesk.OperationsCard(1),rows=DuelDesk.OperationsCard(2);
+            Check(row==DuelDesk.OperationsCard(0) && row.yMax<rows.yMax && tall.yMax>shorter.yMax &&
+                DuelDesk.OrdersCard.xMax<DuelDesk.IntentCard.x && DuelDesk.ServicesCard.xMax<tall.x &&
+                DuelDesk.CampusSiteCard.yMax<DuelDesk.AimCard(false,true,false,true).y &&
+                DuelDesk.OperationSiteCard.yMax<DuelDesk.AimCard(false,false,true,true).y,
+                "a dynamic card retained stale rows or obscured adjacent commands");
+            foreach(var (w,h) in new[]{(1280,720),(1440,810),(1920,1080),(3440,1440)})
+            {
+                void Paint(Rect card)
+                {
+                    hud.BeginLayout(w,h,default);
+                    grid.Begin(new Rect(0,0,hud.W,hud.H),hud.PixelScale);
+                    grid.Control(hud,card);
+                    grid.EndControls();
+                    hud.Card(card);
+                }
+                foreach(var card in new[]{DuelDesk.OrdersCard,DuelDesk.IntentCard,DuelDesk.RosterCard,DuelDesk.TacticsCard,
+                    DuelDesk.CampusCard,DuelDesk.CampusSiteCard,DuelDesk.ServicesCard,tall,shorter,row,rows,
+                    DuelDesk.OperationSiteCard,DuelDesk.AimCard(false,false,false,false),DuelDesk.AimCard(false,true,false,true),
+                    DuelDesk.CoordinateCard(w/FieldHud.LayoutScale(w,h),h/FieldHud.LayoutScale(w,h))})
+                {
+                    Paint(card);
+                    var ink=hud.Actual(card);
+                    var inside=DuelDesk.MarchMark(card.center,true);
+                    var outside=DuelDesk.MarchMark(card.center+Vector2.right*(card.width*.5f+20),false);
+                    Check(hud.Hit(card.center*hud.PixelScale,false) && !grid.OnField(inside) && !grid.Fits(inside) &&
+                        !grid.OnField(new Rect((ink.xMax-.25f)/hud.PixelScale,card.center.y,.1f,1)) &&
+                        !hud.Hit(outside.center*hud.PixelScale,false) && grid.Fits(outside),
+                        $"command hit, paint and field exclusion disagreed at {w} on {card}");
+                }
+                var released=new Vector2(tall.center.x,(tall.yMax+shorter.yMax)/2);
+                Paint(tall);
+                Check(!grid.OnField(DuelDesk.MarchMark(released,false)),"working priority commands exposed a target");
+                Paint(shorter);
+                Check(grid.Fits(DuelDesk.MarchMark(released,false)),"a shorter priority card hid a playable target");
+
+                var p=new Vector2(shorter.xMax+5,shorter.center.y);
+                Check(grid.OnField(grid.Bounds(hud,DuelDesk.MarchMark(p,true))) &&
+                    !grid.OnField(grid.Bounds(hud,DuelDesk.MarchMark(p,false))),
+                    "a clear destination centre allowed a refused order mark across a control");
+                labels.Clear();
+                Check(RidgeSelection.CoverMarker(shorter.center,hud,grid,labels,out _)==null,
+                    "a covered contact escaped through the edge of a command card");
+                Rect? first=RidgeSelection.CoverMarker(p,hud,grid,labels,out var stem);
+                Check(first is Rect tag && tag.center.x>p.x && !hud.Actual(tag).Overlaps(hud.Actual(shorter)) &&
+                    stem.width>0 && !stem.Overlaps(shorter),"a visible edge contact lost its next valid identity marker");
+                DuelDesk.BindMarker(hud,labels,first!.Value,7);
+                Check(RidgeSelection.CoverMarker(p,hud,grid,labels,out _) is Rect second &&
+                    !hud.Actual(second).Overlaps(hud.Actual(first.Value)) && labels[0].Id==7,
+                    "coincident contacts reused a painted target or changed identity");
+
+                // An HQ's enclosing box includes empty space beneath a gun.
+                // Use its front plate, yielding to occupied cells and controls.
+                var a=new Vector2(240,462);
+                var b=new Vector2(592,462);
+                var broad=Rect.MinMaxRect(216,140,624,469);
+                Paint(shorter);
+                grid.Body(broad,7);
+                Check(grid.Apron(7,a,b,56,25) is Rect plate && plate.center.x==(a.x+b.x)/2 &&
+                    plate.y>a.y && plate.y-a.y<6,"HQ marker lost its projected plate");
+                Check(grid.Apron(7,a,b,56,25) is Rect corner && corner.center.x==a.x,
+                    "an apron marker covered a neighbouring target");
+                Paint(new Rect(a.x-30,a.y-2,b.x-a.x+60,40));
+                grid.Body(broad,7);
+                Check(!grid.Apron(7,a,b,56,25).HasValue,"an apron marker claimed a command card");
+
+                // The first free box now fits across a narrow obstruction,
+                // but its connector would paint over that control.
+                labels.Clear();
+                var strip=new Rect(p.x-6,p.y-32,2,64);
+                Paint(strip);
+                Check(RidgeSelection.CoverMarker(p,hud,grid,labels,out var line) is Rect clear &&
+                    clear.center.x>p.x && !line.Overlaps(strip),"a contact stem crossed a reserved control");
+            }
+        }
+
+        // A translucent command surface cannot hide an uncut paid dock
+        // outline. Exercise the real field reflow and snapped HUD controls
+        // without a camera or profile writes. Revisit if Line changes caps.
+        private static void FootprintStrokes()
+        {
+            var owner=new GameObject("Projected site strokes");
+            owner.SetActive(false);
+            try
+            {
+                var desk=owner.AddComponent<DuelDesk>();
+                const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|
+                    System.Reflection.BindingFlags.NonPublic;
+                T Get<T>(string name)=>(T)typeof(DuelDesk).GetField(name,flags)!.GetValue(desk)!;
+                var hud=Get<FieldHud>("ui");
+                var display=Get<RidgeHudSettings>("hudSettings");
+                var grid=Get<DuelDesk.MarkerLayout>("ridgePins");
+                hud.LayoutOnly=true;
+                hud.Display=display;
+                foreach(int percent in new[]{100,85,90})
+                {
+                    if(display.ScalePercent!=percent)
+                    {
+                        // First setting after the card and profile choices.
+                        hud.BeginLayout(1440,900,default);
+                        display.Draw(hud,new RidgeBindings(),false,()=>{},()=>{});
+                        var hits=new List<FieldHud.HitKey>();
+                        hud.SaveHits(hits);
+                        Check(hud.Hit(hits[1+Enum.GetValues(typeof(HudProfile)).Length].Pixels.center,true) &&
+                            display.ScalePercent==percent,"HUD scale choice for projected site");
+                    }
+                    foreach(var (w,h) in new[]{(1440,900),(1920,1080)})
+                    {
+                        hud.BeginLayout(w,h,default);
+                        var field=(Rect)typeof(DuelDesk).GetProperty("MarkerArea",flags)!.GetValue(desk)!;
+                        var card=DuelDesk.CoordinateCard(hud.W,hud.H);
+                        var strip=new Rect(card.x-80,card.y,20,card.height);
+                        var a=new Vector2(field.x+40,card.center.y);
+                        var b=new Vector2(field.xMax-40,a.y);
+                        string at=$" at {w}×{h}, {percent}%";
+                        grid.Begin(field,hud.PixelScale);
+                        grid.Control(hud,card);
+                        grid.Control(hud,new Rect(card.x+12,card.y,20,card.height));
+                        grid.Control(hud,strip);
+                        grid.EndControls();
+                        grid.Body(new Rect(a.x-2,a.y-2,100,20),7);
+                        var spans=grid.ClipStroke(a,b,4).ToArray();
+                        Check(spans.Length==3 && spans[0].From==a && spans[2].To==b &&
+                            spans[0].To.x<strip.x-2 && spans[1].From.x>strip.xMax+2 &&
+                            spans[1].To.x<card.x-2 && spans[1].To.x-spans[1].From.x>30 &&
+                            spans[2].From.x>card.xMax+2,"control crossing or lost open gap"+at);
+                        var reverse=grid.ClipStroke(b,a,4);
+                        Check(reverse.Count==spans.Length,"reverse clipping count"+at);
+                        for(int i=0;i<spans.Length;i++)
+                            Check(reverse[i].From==spans[spans.Length-1-i].To &&
+                                reverse[i].To==spans[spans.Length-1-i].From,"reverse clipping extent"+at);
+                        Check(grid.ClipStroke(card.center,b,4).Count==1 && grid.ClipStroke(b,card.center,4).Count==1 &&
+                            grid.ClipStroke(card.center,card.center+Vector2.right,4).Count==0 &&
+                            grid.ClipStroke(a,a,4).Count==0,"covered or degenerate endpoint"+at);
+                        var edge=new Vector2(card.center.x,card.y-1);
+                        Check(grid.ClipStroke(edge,edge+Vector2.right*10,4).Count==0,
+                            "stroke centre cleared a card but its ink crossed text"+at);
+                        edge.y-=5;
+                        Check(grid.ClipStroke(edge,edge+Vector2.right*10,2).Count==1 &&
+                            grid.ClipStroke(edge,edge+Vector2.right*10,12).Count==0 &&
+                            grid.ClipStroke(a,b,0).Count==0 && grid.ClipStroke(a,Vector2.positiveInfinity,4).Count==0,
+                            "stroke width or invalid projection was ignored"+at);
+
+                        grid.Begin(field,hud.PixelScale);
+                        grid.EndControls();
+                        Check(grid.ClipStroke(a,b,4).Count==1,"closed card retained an exclusion"+at);
+                        // The inspection view projects a dock corner below the
+                        // field. Retain the diagonal right up to the HUD.
+                        var corner=new Vector2(1133,578);
+                        var outside=new Vector2(868,904);
+                        var dock=grid.ClipStroke(corner,outside,4);
+                        Check(dock.Count==1 && dock[0].From==corner && dock[0].To.y<field.yMax-2 &&
+                            dock[0].To.y>field.yMax-10 &&
+                            Vector2.Distance(dock[0].To,Vector2.Lerp(corner,outside,
+                                (dock[0].To.y-corner.y)/(outside.y-corner.y)))<.001f,
+                            "dock covered the order receipt or moved off the surveyed edge"+at);
+                        var cross=grid.ClipStroke(new Vector2(a.x,-1000000),new Vector2(a.x,1000000),4);
+                        Check(cross.Count==1 && cross[0].From.y>field.y+2 && cross[0].From.y<field.y+10 &&
+                            cross[0].To.y<field.yMax-2 && cross[0].To.y>field.yMax-10,
+                            "both offscreen endpoints hid or extended a visible edge"+at);
+                    }
+                }
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
         // Compare the final painter at every dot pixel with a direct report
         // scan. Unscaled, fractional and large layouts cross mask word edges.
         // Synthetic marker controls. Keep relation colours separate from the
         // owner's shape, and reserve the whole painted meter in report order.
         private static void FieldMarkers()
         {
+            FieldCardBounds();
+            FootprintStrokes();
             var roster=new RidgeRoster(
                 new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,neutral:1<<3),
                 new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
@@ -290,6 +467,416 @@ namespace Crossing.Editor
             frames.Clear();
             Check(Place(100.5f,117) is Rect west && Place(115.5f,117) is Rect east && !east.Overlaps(west),
                 "damage meters shared a rounded pixel column");
+        }
+
+        // Staged grant cuts exercise the exact command groups without a scene.
+        // IDs are independent of the classifier. A matching count alone could
+        // silently substitute a visible rival for a delegated worker.
+        private static void MobileRecipients()
+        {
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+            Contact Actor(int id,int seat,Hull kind,int health=30) =>
+                new Contact { Id=id, Seat=seat, Kind=kind, Health=health, Sighting=1 };
+            DuelView Report(params Contact[] rows) =>
+                new DuelView { Map=Arena.Ridge, Tick=1, Units=rows }.WithRoster(roster);
+            var selected=new HashSet<int>();
+            void Verify(DuelView view,int[] all,int[] workers,int[] army,int[] scouts)
+            {
+                var panel=new RidgeSeatOverview(view);
+                void Expect(RidgeSeatOverview.MobileGroup group,int shown,int[] expected)
+                {
+                    RidgeSeatOverview.SelectMobile(view,group,selected);
+                    Check(shown==expected.Length && selected.SetEquals(expected),
+                        $"{group} showed {shown} and selected [{string.Join(",",selected)}], expected [{string.Join(",",expected)}]");
+                }
+                Expect(RidgeSeatOverview.MobileGroup.All,panel.SelectableMobile,all);
+                Expect(RidgeSeatOverview.MobileGroup.Army,panel.SelectableArmy,army);
+                Expect(RidgeSeatOverview.MobileGroup.Scouts,panel.SelectableScouts,scouts);
+                Expect(RidgeSeatOverview.MobileGroup.Workers,panel.SelectableWorkers,workers);
+            }
+            var mine=Actor(3,0,Hull.Worker);
+            var ally=Actor(4,1,Hull.Worker);
+            var report=Report(ally,mine,Actor(5,0,Hull.Scout),Actor(6,1,Hull.Scout),
+                Actor(7,0,Hull.Patrol),Actor(8,1,Hull.Patrol),Actor(9,2,Hull.Worker),
+                Actor(10,1,Hull.Base),Actor(11,1,Hull.Worker,0),Actor(12,1,Hull.Ferry));
+            Verify(report,new[]{3,4,5,6,7,8,12},new[]{3,4},new[]{7,8},new[]{5,6});
+            var owner=new RidgeSeatOverview(report);
+            Check(owner.Roster.Mobile==3 && owner.Workers==1 && owner.Scouts==1 && owner.Army==1 &&
+                owner.Idle==1 && owner.AvailableWorkers==1 && owner.PreferredWorker==mine.Id,
+                "delegation changed owner recruitment or opening guidance");
+            var groups=new Dictionary<int,HashSet<int>> { [1]=new HashSet<int>(selected) };
+            var revoked=report.WithEvents(Array.Empty<BattleEvent>());
+            revoked.ControlMask=1;
+            Check(!RidgeSelection.Reconcile(report,revoked,selected,groups) && selected.Count==0 && groups.Count==0,
+                "grant cut retained stale recipients");
+            Verify(revoked,new[]{3,5,7},new[]{3},new[]{7},new[]{5});
+            var none=Array.Empty<int>();
+            Verify(Report(ally),new[]{4},new[]{4},none,none);
+            Verify(Report(mine),new[]{3},new[]{3},none,none);
+            Verify(Report(Actor(13,0,Hull.Worker,0)),none,none,none,none);
+            Verify(DuelView.EditorAudience(roster,0,new[]{ Actor(14,0,Hull.Worker),Actor(15,1,Hull.Worker) }),
+                none,none,none,none);
+        }
+
+        // Field labels share one local reservation order. Synthetic controls
+        // exercise its exact boundary, the worker/deposit clash and a change
+        // in audience without requiring a camera or an additional recording.
+        private static void FieldCaptions()
+        {
+            var grid=new DuelDesk.MarkerLayout();
+            var area=Rect.MinMaxRect(5,74,1435,738);
+            var cursor=new Vector2(795,605);
+            var deposit=new Rect(787,616,16,16);
+            grid.Begin(area,1);
+            grid.Add(deposit);
+            grid.Add(new Rect(753,520,78,78)); // HQ
+            grid.Add(new Rect(770,601,47,8)); // crew
+            var inspect=grid.Place(cursor,10,132,25);
+            Check(inspect is Rect detail && detail.x>=deposit.xMax && !detail.Overlaps(deposit),
+                "an inspection readout hid the nearby alloy marker");
+            var group=grid.Place(cursor,10,106,25);
+            Check(group is Rect count && !count.Overlaps(inspect!.Value) && !count.Overlaps(deposit),
+                "a lower-priority count displaced the inspection readout or deposit");
+
+            // Exactly one local position fits. The next request must give up
+            // instead of covering its neighbour or creating an invisible hit.
+            var last=new Rect(170,150,60,24);
+            grid.Begin(last,1);
+            Check(grid.Place(new Vector2(200,184),10,60,24)==last &&
+                !grid.Place(new Vector2(200,184),10,60,24).HasValue,"an occupied slot was reused");
+            grid.Begin(last,1);
+            Check(!grid.Place(new Vector2(200,184),10,61,24).HasValue &&
+                grid.Place(new Vector2(200,184),10,60,24)==last,"a clipped caption reserved a hit");
+            grid.Begin(area,.5f);
+            grid.Add(new Rect(61,120,8,17)); // x=69, on the cell edge
+            Check(!grid.Fits(new Rect(72,120,64,17)) && grid.Fits(new Rect(73,120,64,17)),
+                "a cross-cell candidate consumed the spacing needed for pixel rounding");
+
+            var groups=new DuelDesk.SurveyGroups();
+            groups.Add(0,Hull.Worker,new Vector2(90,90));
+            groups.Add(0,Hull.Worker,new Vector2(38,90));
+            groups.Add(0,Hull.Worker,new Vector2(58,90)); // both eligible, first wins
+            groups.Add(1,Hull.Worker,new Vector2(90,90));
+            groups.Add(0,Hull.Patrol,new Vector2(90,90));
+            groups.Add(0,Hull.Worker,new Vector2(90,123));
+            Check(groups.Rows.Count==5 && groups.Rows[0].Count==2 && groups.Rows[0].ShowCount &&
+                !groups.Rows[1].ShowCount && groups.Rows[0].Low.x==58,
+                "a singleton became a label or a survey group changed role, seat, extent or precedence");
+            groups.Clear();
+            groups.Add(1,Hull.Patrol,new Vector2(90,90));
+            Check(groups.Rows.Count==1 && !groups.Rows[0].ShowCount,"a prior report contributed to a count");
+
+            groups.Add(1,Hull.Patrol,new Vector2(91,90),true);
+            Check(groups.Rows.Count==1 && groups.Rows[0].Count==2 && !groups.Rows[0].ShowCount,
+                "a named member was lost or counted again beside its selection card");
+
+            // An oblique boat uses the near side, even when this point
+            // falls inside its own rectangular silhouette. Never relocate
+            // that sign over another unit, a minimap or a target.
+            var edge=new Vector2(526,381);
+            grid.Begin(area,1);
+            grid.Body(new Rect(420,260,220,160),7);
+            Check(grid.Foot(7,edge,edge,30,20) is Rect boat && boat.center.x==edge.x &&
+                boat.y==edge.y+2 && grid.Foot(8,edge,edge,30,20)==null,
+                "a role mark detached from its hull or displaced another role");
+            grid.Begin(area,1);
+            grid.Add(new Rect(510,350,44,62));
+            grid.EndControls();
+            grid.Body(new Rect(420,260,220,160),7);
+            Check(!grid.OnField(new Rect(514,381,30,20)) && grid.Foot(7,edge,edge,30,20)==null,
+                "a body overrode the control rectangle or silently moved its sign");
+
+            var hud=new FieldHud { LayoutOnly=true };
+            hud.BeginLayout(1280,720,default);
+            var normal=DuelDesk.MarkerType(hud,true);
+            hud.TextSize=150;
+            var large=DuelDesk.MarkerType(hud,true);
+            Check(large.Scaled==Mathf.RoundToInt(normal.Scaled*1.5f) && large.Height>normal.Height &&
+                hud.Actual(new Rect(0,0,80,large.Height)).height>=large.Scaled*hud.PixelScale+4,
+                "enlarged type outgrew its marker");
+            double Luma(Color c)
+            {
+                double Linear(double channel) => channel<=.04045 ? channel/12.92 : Math.Pow((channel+.055)/1.055,2.4);
+                return .2126*Linear(c.r)+.7152*Linear(c.g)+.0722*Linear(c.b);
+            }
+            Check(FieldHud.Ink.a==1 && (Luma(FieldHud.White)+.05)/(Luma(FieldHud.Ink)+.05)>=4.5 &&
+                (Luma(FieldHud.Quiet)+.05)/(Luma(FieldHud.Ink)+.05)>=4.5,
+                "world text lost its opaque contrast backing");
+        }
+
+        private static void RoleProjection(Camera lens)
+        {
+            var hud=new FieldHud { LayoutOnly=true };
+            hud.BeginLayout(lens.pixelWidth,lens.pixelHeight,default);
+            var ground=new Vector3(0,0,0);
+            var size=new Vector3(1,1,3);
+            var straight=DuelDesk.ProjectBody(lens,hud,ground,Quaternion.identity,size);
+            var turned=DuelDesk.ProjectBody(lens,hud,ground,Quaternion.Euler(0,90,0),size);
+            var moved=DuelDesk.ProjectBody(lens,hud,Vector3.right,Quaternion.identity,size);
+            // The existing orthographic fixture spans eight metres. Rotation
+            // exchanges beam and length. A camera cut cannot reuse old bounds.
+            Check(straight is Rect a && turned is Rect b && moved is Rect c &&
+                Mathf.Abs(b.width-3*a.width)<.1f && Mathf.Abs(c.center.x-a.center.x-a.width)<.1f &&
+                DuelDesk.ProjectBody(lens,hud,lens.transform.position,Quaternion.identity,size)==null,
+                "a marker used the turning radius or stale projection instead of the live hull");
+
+            var hits=new List<(Rect Box,int Id)>();
+            var empty=new List<(Rect Box,int Id)>();
+            foreach(int width in new[] { 960,1280,1440,2560 })
+            {
+                hud.BeginLayout(width,width*9/16,default);
+                hits.Clear();
+                var box=new Rect(510.75f,383.4f,30,20);
+                DuelDesk.BindMarker(hud,hits,box,7);
+                var ink=hud.Actual(box);
+                var saved=new RidgeSelection.History();
+                saved.SaveLabels(hud.PixelScale,hud.H,hits,empty,empty);
+                float y=width*9/16-ink.center.y;
+                var left=saved.LabelAt(new Vector2(ink.x+.5f,y));
+                var right=saved.LabelAt(new Vector2(ink.xMax-.5f,y));
+                Check(hits.Count==1 && hits[0].Id==7 && left?.What==RidgeSelection.Subject.Unit &&
+                    left?.Id==7 && right?.Id==7 && saved.LabelAt(new Vector2(ink.xMax+.5f,y))==null &&
+                    saved.LabelAt(new Vector2(ink.x-.5f,y))==null,
+                    "a role sign and its saved target disagreed at width "+width);
+            }
+        }
+
+        // The Tactics forecast used to measure smaller type in a wider
+        // rectangle than CommandTab paints. Exercise the real OS face, the
+        // eight-pixel floor and enlarged text before admitting a capture.
+        private static void CommandForecast()
+        {
+            var hud=new FieldHud { LayoutOnly=true };
+            hud.Begin(default);
+            bool rejected=false;
+            foreach(var (w,h) in new[]{(640,480),(960,540),(1280,720),(1440,900),(1920,1080),(3440,1440)})
+            {
+                hud.BeginLayout(w,h,default);
+                const DuelDesk.CommandTool tab=DuelDesk.CommandTool.Tactics;
+                var hit=DuelDesk.ToolArea(tab);
+                var (inner,detail)=DuelDesk.ToolText(tab,hud.PixelScale);
+                Check(detail.x==inner.x && detail.width==inner.width && detail.x>hit.x && detail.xMax<hit.xMax &&
+                    detail.y>hit.y && detail.yMax<=hit.yMax,"Tactics detail escaped its tab");
+                float available=hud.Actual(detail).width/hud.PixelScale;
+                foreach(int percent in new[]{100,115,130,150})
+                {
+                    hud.TextSize=percent;
+                    for(int stage=0;stage<4;stage++)
+                    foreach(int seconds in new[]{0,1,15,16})
+                    {
+                        string sky=RidgeTactics.Sky(stage),next=RidgeTactics.Sky((stage+1)%4);
+                        string caption=DuelDesk.TacticsStatus(hud,sky,100,next,seconds);
+                        Check(hud.LabelWidth(caption,DuelDesk.ToolDetailSize,false)<=available,
+                            $"clipped Tactics detail at {w} and {percent}%: {caption}");
+                        if(seconds==0 || seconds>15)
+                        {
+                            Check(caption==sky+" 100%","weather forecast outlived the countdown");
+                            continue;
+                        }
+                        string forecast=$"→{next} {seconds}s";
+                        Check(caption.EndsWith(forecast,StringComparison.Ordinal),"weather or change time was dropped");
+                        int size=Mathf.RoundToInt(DuelDesk.ToolDetailSize*percent*.01f);
+                        if(hud.LabelWidth(sky+" 100%"+forecast,size,false)>available)
+                        {
+                            rejected=true;
+                            bool briefFits=hud.LabelWidth(sky+forecast,size,false)<=available;
+                            Check(caption==(briefFits ? sky+forecast : forecast),
+                                "weather or time was clipped, or the current sky was dropped prematurely");
+                        }
+                        else Check(caption==sky+" 100%"+forecast,"a fitting forecast lost its light level");
+                    }
+                }
+            }
+            Check(rejected,"Tactics control never exercised an oversized subtitle");
+        }
+
+        // Client geometry, independent of rendering and report contents. Keep
+        // this cheap guard with the hit tests until map layout is replaced.
+        // A height-only chart stole Stop/Surrender on the wide coastal board.
+        private static void SurveyContainment()
+        {
+            var original=new DuelDesk.HeaderControls(1440,false);
+            var view=original.View;
+            var settings=original.Settings;
+            var notice=original.Advisory;
+            foreach(float width in new[]{1440,1600,1920,2560})
+            foreach(bool solo in new[]{false,true})
+            {
+                var rail=new DuelDesk.HeaderControls(width,solo);
+                Check(rail.Advisory.xMax==width-16 && rail.Settings.xMax==rail.Advisory.xMax &&
+                    rail.Admin.x>932 && rail.Admin.xMax<(solo ? rail.Plan.x : rail.View.x) &&
+                    rail.View.xMax==rail.Settings.x && rail.View.yMax<rail.Advisory.y &&
+                    rail.Advisory.width==notice.width && rail.Advisory.xMin>=notice.xMin,
+                    "The advisory left its edge or stole another control.");
+            }
+            foreach(float surface in new[]{.40f,.50f,.55f,1f})
+            {
+                float target=surface<1 ? surface+.2f : 1f;
+                float ink=DuelDesk.LabelBacking(surface,target);
+                Check(ink>=0 && ink<=1 && Mathf.Approximately(surface+(1-surface)*ink,target),
+                    "Local backing ignored the chosen contrast.");
+            }
+            Check(FieldHud.RequestedSize(18,100,90)==20 && FieldHud.RequestedSize(18,150,100)==27,
+                "A smaller panel shrank requested type or ignored the text setting.");
+            float edge=16;
+            foreach (DuelDesk.CommandTool tab in System.Enum.GetValues(typeof(DuelDesk.CommandTool)))
+            {
+                var hit=DuelDesk.ToolArea(tab);
+                Check(hit.x==edge && !notice.Overlaps(hit) && hit.y==notice.y && hit.yMax==notice.yMax &&
+                    !view.Overlaps(hit) && !settings.Overlaps(hit),"A command obscures the notice or presentation switch.");
+                edge=hit.xMax;
+            }
+            Check(view.x>1178 && view.xMax==settings.x && settings.xMax==notice.xMax && edge<notice.x &&
+                notice.xMax<=1440-16 && view.yMax<notice.y && settings.yMax<notice.y,
+                "The presentation controls cover a live command.");
+            var compact=new Rect(1178,536,246,348);
+            const float coast=10f/9;
+            bool Contained(Rect frame,Rect chart) =>
+                chart.xMin>=frame.xMin+7.99f && chart.xMax<=frame.xMax-7.99f &&
+                chart.yMin>=frame.yMin+33.99f && chart.yMax<=frame.yMax-7.99f;
+            float span=(compact.height-42)*coast;
+            var old=new Rect(compact.center.x-span*.5f,compact.y+34,span,compact.height-42);
+            var commands=new Rect(360,764,800,120);
+            Check(!Contained(compact,old) && commands.Overlaps(old),"Missing map overlap control.");
+            foreach(var bounds in new[]{compact,new Rect(1058,225,366,500),new Rect(964,300,460,220)})
+            foreach(float aspect in new[]{.32f,.6f,1,coast,1.5f,3.25f})
+            {
+                var chart=DuelDesk.SurveyChart(bounds,aspect);
+                Check(Contained(bounds,chart) && Mathf.Abs(chart.center.x-bounds.center.x)<.01f &&
+                    chart.height>0 && Mathf.Abs(chart.width-aspect*chart.height)<.01f &&
+                    (Mathf.Abs(chart.width-bounds.width+16)<.01f || Mathf.Abs(chart.height-bounds.height+42)<.01f),
+                    $"Survey chart escaped or distorted {bounds} at {aspect}: {chart}.");
+                if(bounds==compact) Check(!commands.Overlaps(chart),"Map takes a command hit.");
+            }
+        }
+
+        // Focus is a sighting, never an ID-only order. Deliberately stage a
+        // co-projected pair, a competing marker and an expired grant.
+        private static void DigitalContactControls()
+        {
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+            Contact Actor(int id,int seat,long sighting=1) =>
+                new Contact { Id=id, Seat=seat, Kind=Hull.Worker, Health=30, Sighting=sighting };
+            DuelView Report(params Contact[] actors) =>
+                new DuelView { Tick=1, Map=Arena.Ridge, Units=actors }.WithRoster(roster);
+            var mine=Actor(5,0);
+            var ally=Actor(7,1);
+            var foe=Actor(9,2);
+            var shown=Report(mine,ally,foe);
+            var focus=new DuelDesk.ContactAim(shown,ally,1);
+            var friend=new RidgeSelection.Target(RidgeSelection.Subject.Unit,ally.Id);
+            var other=new RidgeSelection.Target(RidgeSelection.Subject.Unit,mine.Id);
+            var node=new RidgeSelection.Target(RidgeSelection.Subject.Node,ally.Id);
+            Check(focus.Matches(shown,ally,1) && focus.Marker(null,false,out var direct) &&
+                direct?.Id==ally.Id && direct?.What==RidgeSelection.Subject.Unit,"delegated overlap lost its identity");
+            Check(!focus.Marker(other,false,out _) && !focus.Marker(node,false,out _) &&
+                !focus.Marker(null,true,out _) && focus.Marker(friend,true,out var tagged) && tagged?.Id==ally.Id,
+                "digital aim stole a marker or exposed an unmarked covered contact");
+            var enemy=new DuelDesk.ContactAim(shown,foe,1);
+            Check(enemy.Marker(null,false,out var raw) && !raw.HasValue && !enemy.Mobile,
+                "digital focus manufactured a hostile hit");
+            var revoked=shown.WithEvents(Array.Empty<BattleEvent>());
+            revoked.ControlMask=1;
+            Check(!focus.Matches(revoked,ally,1) && !focus.Matches(shown,ally,2) &&
+                !focus.Matches(shown,mine,1) && !focus.Matches(Report(mine),ally,1) &&
+                !focus.Matches(Report(Actor(7,1,2)),ally,1),"withdrawn, missing or recycled focus survived");
+            var hud=new FieldHud { LayoutOnly=true };
+            hud.BeginLayout(1280,720,default);
+            var point=new Vector2(640,305);
+            foreach (var (width,height) in new[]{(1440,900),(1920,1080),(3440,1440),(3840,2160),(1280,720)})
+            {
+                hud.BeginLayout(width,height,point);
+                var ring=DuelDesk.ContactAim.Ring(hud,point);
+                var scale=FieldHud.LayoutScale(width,height);
+                float radius=DuelDesk.ContactAim.Radius*scale;
+                float left=Mathf.Round(point.x-radius), top=Mathf.Round(height-point.y-radius);
+                float right=Mathf.Round(point.x+radius), bottom=Mathf.Round(height-point.y+radius);
+                var last=new Vector2(right-1,bottom-1);
+                if(width==3840) Check(left+Mathf.Ceil(2*radius)>right,
+                    "missing expanded aim edge control");
+                Check(ring==Rect.MinMaxRect(left,top,right,bottom) && ring.Contains(hud.HudPixel(point)) &&
+                    ring.Contains(ring.min) && ring.Contains(last) && !ring.Contains(ring.max) &&
+                    !ring.Contains(last+Vector2.right) && !ring.Contains(last+Vector2.up) &&
+                    hud.HudPixel(hud.HudPixel(last))==last && !ring.Contains(point),
+                    $"digital focus ring diverged at {width}x{height} {ring} for {point}");
+            }
+            hud.Block(new Rect(700,455,40,26));
+            Check(hud.Hit(hud.HudPixel(point),false) && !hud.Hit(point,false),
+                "digital focus used desktop dimensions instead of the registered HUD");
+        }
+
+        // Borrow the coincident primary-colour bodies from the motion check.
+        // Keep the desk inactive. No input devices, live session or real press.
+        internal static void DigitalOverlap(RidgeField field,DuelView report,Vector2 point)
+        {
+            var owner=new GameObject("Digital contact control");
+            owner.SetActive(false);
+            var desk=owner.AddComponent<DuelDesk>();
+            const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|
+                System.Reflection.BindingFlags.NonPublic;
+            void Set(string name,object? value)=>typeof(DuelDesk).GetField(name,flags)!.SetValue(desk,value);
+            T Get<T>(string name)=>(T)typeof(DuelDesk).GetField(name,flags)!.GetValue(desk)!;
+            object? Call(string name,params object[] args)=>typeof(DuelDesk).GetMethod(name,flags)!.Invoke(desk,args);
+            try
+            {
+                Set("ridge",field);
+                Set("view",report);
+                Set("keyboardAim",true);
+                Set("aimPixel",point);
+                Set("labelSubmission",field.SubmittedSequence);
+                var hud=Get<FieldHud>("ui");
+                hud.LayoutOnly=true;
+                hud.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,default);
+                var pins=Get<DuelDesk.MarkerLayout>("ridgePins");
+                var selected=Get<HashSet<int>>("selected");
+                RidgeSelection.Target Hit()=>(RidgeSelection.Target)Call("RidgeTarget",report,Get<Vector2>("aimPixel"))!;
+                void Pick(int expected)
+                {
+                    int before=selected.Count;
+                    Call("AimNext",report);
+                    Check(selected.Count==before && Get<int>("nextContact")==expected &&
+                        Hit().What==RidgeSelection.Subject.Lost,"unpainted keyboard focus picked a contact");
+                    pins.Begin(new Rect(0,0,hud.W,hud.H),hud.PixelScale);
+                    pins.EndControls();
+                    Call("DrawKeyboardAim");
+                    Check(Get<bool>("contactPainted") && (bool)Call("ValidateContactAim")!,
+                        "overlap member had no actionable keyboard identity");
+                    var target=Hit();
+                    var pixel=Get<Vector2>("aimPixel");
+                    RidgeSelection.Apply(field,report,pixel,pixel,false,selected,target);
+                    Check(target.What==RidgeSelection.Subject.Unit && target.Id==expected &&
+                        selected.SetEquals(new[]{expected}),$"digital overlap expected {expected}, got {target.Id}");
+                }
+                Pick(2);
+                Pick(1);
+                Check(RidgeSelection.Pick(field,report,point)==2,"digital focus changed ordinary pointer priority");
+                var labels=Get<List<(Rect Box,int Id)>>("ridgeContacts");
+                var key=hud.HudPixel(Get<Vector2>("aimPixel"))/hud.PixelScale;
+                labels.Add((new Rect(key.x-5,key.y-5,10,10),2));
+                Check(Hit().What==RidgeSelection.Subject.Lost && !(bool)Call("ValidateContactAim")! &&
+                    !Get<bool>("keyboardAim") && selected.SetEquals(new[]{1}),
+                    "replacement marker inherited an order or cleared selection");
+                labels.Clear();
+                Set("keyboardAim",true);
+                Set("aimPixel",point);
+                Pick(2);
+                Pick(1);
+                Call("AimNext",report);
+                Check(Get<int>("nextContact")>2 && selected.SetEquals(new[]{1}),
+                    "keyboard aim stayed trapped in the same cluster or changed selection");
+            }
+            finally
+            {
+                Set("ridge",null);
+                Set("view",null);
+                Object.DestroyImmediate(owner);
+            }
         }
 
         private static void RepaintedInset(Camera lens)
@@ -493,7 +1080,13 @@ namespace Crossing.Editor
             using var reflection = new Lens(128);
             var a = primary.Camera;
             var b = reflection.Camera;
+            MobileRecipients();
             FieldMarkers();
+            FieldCaptions();
+            RoleProjection(a);
+            SurveyContainment();
+            CommandForecast();
+            DigitalContactControls();
             RepaintedInset(a);
             Reject<ArgumentOutOfRangeException>(() => new Jobs(0));
             using var jobs = new Jobs(1);

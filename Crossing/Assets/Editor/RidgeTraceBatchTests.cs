@@ -20,7 +20,7 @@ namespace Crossing.Editor
         };
 
         private static int Fire(Pool pool, BattleEvent shot, float x = 0, float now = 0) =>
-            pool.Add(shot, new Vector3(x, 2, 0), new Vector3(x + 60, 3, 10), 20, now,
+            pool.Add(shot, RidgeCombatRules.Original, new Vector3(x, 2, 0), new Vector3(x + 60, 3, 10), 20, now,
                 new Gun(true, Hull.Patrol));
 
         private static void Inside(Bounds bounds, Vector3 point)
@@ -184,7 +184,7 @@ namespace Crossing.Editor
                         Assert.IsNull(RidgeSelection.ImpactTarget(again,view,shot));
                     }
                     var gun = new Gun(view.FactionOf(actor.Seat) == Side.FarShore, actor.Kind);
-                    int slot = pool.Add(shot, RidgeField.World(shot.X, shot.Y),
+                    int slot = pool.Add(shot, view.CombatRules, RidgeField.World(shot.X, shot.Y),
                         RidgeField.World(shot.TX, shot.TY), 20, 0, gun);
                     Assert.GreaterOrEqual(slot, 0);
                 }
@@ -386,15 +386,21 @@ namespace Crossing.Editor
         {
             var owner = new GameObject("Trace color reference");
             var baked = new Mesh();
+            var ink = new Material(Resources.Load<Shader>("RidgeImpulse"));
             try
             {
                 var lens = owner.AddComponent<Camera>();
                 lens.enabled = false;
                 var line = owner.AddComponent<LineRenderer>();
                 line.useWorldSpace = true;
-                line.textureMode = LineTextureMode.Tile;
+                ink.SetFloat("_Ribbon", 1);
+                line.sharedMaterial = ink;
+                var paint = new MaterialPropertyBlock();
+                var bound = new MaterialPropertyBlock();
+                const string spanKey = "_RidgeLineSpan";
+                Assert.AreEqual(new Vector4(1, 1, 0, 0), ink.GetVector(spanKey));
                 var start = Vector3.forward * 5;
-                var end = start + Vector3.right;
+                var end = start + Vector3.right * 5;
                 line.positionCount = 2;
                 line.SetPosition(0, start);
                 line.SetPosition(1, end);
@@ -416,6 +422,7 @@ namespace Crossing.Editor
                     var gun = new Gun(bronze, mount);
                     Color a = gun.Breech, b = gun.Tip;
                     a.a = b.a = energy;
+                    RidgeEffects.SetLineProfile(line, paint, gun, Vector3.Distance(start, end));
                     line.startColor = a;
                     line.endColor = b;
                     line.BakeMesh(baked, lens, false);
@@ -425,8 +432,26 @@ namespace Crossing.Editor
                     var sample = new RidgeTraceSample { Start = start, End = end, Width = line.widthMultiplier,
                         Profile = gun.Profile, Duration = energy * gun.Duration };
                     batch.Ribbon(vertices, sample, Vector3.zero, Vector3.forward, Vector3.up, false);
+                    // Check effective UVs from the baked mesh and the actual
+                    // renderer binding. Neither a lost sign nor a normalized
+                    // U mistaken for world metres may pass after slot reuse.
+                    line.GetPropertyBlock(bound);
+                    var scale = bound.GetVector(spanKey);
+                    var nativeUv = baked.uv;
+                    Assert.AreEqual(4, nativeUv.Length);
                     for (int i = 0; i < points.Length; i++)
-                        Same(colors[i], vertices[points[i].x == start.x ? 0 : 2].Tint);
+                    {
+                        int at = points[i].x == start.x ? 0 : 2;
+                        Same(colors[i], vertices[at].Tint);
+                        float u = at == 0 ? 0 : (bronze && mount != Hull.Heavy ? -5f : 5f) / gun.Weight;
+                        Assert.AreEqual(u, nativeUv[i].x * scale.x, .00001f);
+                        Assert.AreEqual(u, vertices[at].Uv.x, .00001f);
+                    }
+                    var expectedV = vertices.Select(v => v.Uv.y).ToArray();
+                    if (mount == Hull.Heavy)
+                        // The failed native control supplied unsigned V.
+                        CollectionAssert.AreNotEquivalent(expectedV, nativeUv.Select(uv => uv.y));
+                    CollectionAssert.AreEquivalent(expectedV, nativeUv.Select(uv => uv.y * scale.y));
                     Assert.AreEqual(vertices[0].Tint, vertices[1].Tint);
                     Assert.AreEqual(vertices[2].Tint, vertices[3].Tint);
                 }
@@ -434,6 +459,7 @@ namespace Crossing.Editor
             finally
             {
                 UnityEngine.Object.DestroyImmediate(baked);
+                UnityEngine.Object.DestroyImmediate(ink);
                 UnityEngine.Object.DestroyImmediate(owner);
             }
         }
@@ -452,7 +478,7 @@ namespace Crossing.Editor
                 var gun = new Gun(bronze, mount);
                 var start = new Vector3(4, 0, 3);
                 var end = new Vector3(9, 0, 3);
-                pool.Add(Shot(), start, end, 10, 0, gun);
+                pool.Add(Shot(), RidgeCombatRules.Original, start, end, 10, 0, gun);
                 pool.Advance(0, gun.Duration / 2, true, null);
                 var sample = pool.Live[0].Sample;
                 Assert.AreEqual(gun.Duration, Gun.FromProfile(sample.Profile).Duration);
@@ -467,6 +493,10 @@ namespace Crossing.Editor
                     Assert.AreEqual(sample.Width * (bronze ? 1.14f : .89f),
                         (vertices[2].Point - vertices[3].Point).magnitude, .00001f);
                     Assert.AreEqual(0, vertices[0].Uv.x);
+                    Assert.AreEqual(0, vertices[0].Uv.y);
+                    Assert.AreEqual(mount == Hull.Heavy ? -1 : 1, vertices[1].Uv.y);
+                    Assert.AreEqual(vertices[1].Uv.y, vertices[2].Uv.y);
+                    Assert.AreEqual(0, vertices[3].Uv.y);
                     Assert.AreEqual((bronze && mount != Hull.Heavy ? -5f : 5f) / gun.Weight,
                         vertices[2].Uv.x, .00001f);
                     Color startColor = gun.Breech, endColor = gun.Tip;

@@ -82,10 +82,11 @@ namespace Crossing
 
             // Called only after Emit has resolved both the authorized port
             // and the struck surface. A redacted source can never enter.
-            internal int Add(in BattleEvent shot, Vector3 start, Vector3 end, float depth, float now, in Gun gun)
+            internal int Add(in BattleEvent shot, RidgeCombatRules rules, Vector3 start, Vector3 end,
+                float depth, float now, in Gun gun)
             {
-                if (shot.Source <= 0 || shot.Target <= 0 || shot.Serial <= 0 || shot.Damage <= 0 ||
-                    shot.Repaired != 0 || (start - end).sqrMagnitude <= .001f) return -1;
+                if (shot.Source <= 0 || shot.Serial <= 0 || shot.Repaired != 0 ||
+                    !shot.ValidPayload(rules) || (start - end).sqrMagnitude <= .001f) return -1;
                 if (Count == rows.Length) { Dropped++; return -1; }
                 int i = 0;
                 if (free.IsCreated) i = available == 0 ? Allocated : free[--available];
@@ -255,16 +256,16 @@ namespace Crossing
                 if (side.sqrMagnitude < 1e-8f) side = Across(axis);
                 side = side.normalized * (.5f * sample.Width);
                 Vector3 a = side * gun.StartScale, b = side * gun.EndScale;
-                float u = axis.magnitude * gun.Tiling;
+                var span = gun.TraceSpan(axis.magnitude);
                 // LineRenderer converts its gradient to the active color space.
                 // RidgeImpulse receives our packed UNorm8 RGB unchanged, so do
                 // the conversion once per profile, before interpolation. Alpha
                 // carries the remaining lifetime and must stay linear.
                 start.a = end.a = Mathf.Clamp01(sample.Duration / gun.Duration);
                 output[0] = new Vertex { Point = sample.Start - a, Tint = start, Uv = Vector2.zero };
-                output[1] = new Vertex { Point = sample.Start + a, Tint = start, Uv = Vector2.up };
-                output[2] = new Vertex { Point = sample.End + b, Tint = end, Uv = new Vector2(u, 1) };
-                output[3] = new Vertex { Point = sample.End - b, Tint = end, Uv = new Vector2(u, 0) };
+                output[1] = new Vertex { Point = sample.Start + a, Tint = start, Uv = new Vector2(0, span.y) };
+                output[2] = new Vertex { Point = sample.End + b, Tint = end, Uv = span };
+                output[3] = new Vertex { Point = sample.End - b, Tint = end, Uv = new Vector2(span.x, 0) };
             }
 
             private static Mesh Create()

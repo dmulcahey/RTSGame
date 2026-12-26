@@ -660,7 +660,7 @@ internal static partial class NetworkChecks
             Require(archive.SequenceEqual(reference.Capture().Encode()) &&
                 game.SaveState().SequenceEqual(restored.Fork(game.Tick).SaveState()) &&
                 game.SaveState().SequenceEqual(control.SaveState()),"formation replay, state or RCM drift");
-            Console.WriteLine($"PASS DL30 TCP frozen formation {slots.Length} + 1 unavailable, {bytes} bytes vs "+
+            Console.WriteLine($"PASS {WireLabel} TCP frozen formation {slots.Length} + 1 unavailable, {bytes} bytes vs "+
                 $"{(issued.Count-1)*DuelTransport.CommandBytes}, 3 retries, stop, ordered decisions and byte-identical RCM");
         }
         finally { game.OrderChanged -= peer.Notify; }
@@ -730,7 +730,7 @@ internal static partial class NetworkChecks
         var replay=RecordedMatch.Read(log.Capture().Encode());
         replay.Verify();
         Require(game.SaveState().SequenceEqual(replay.Fork(game.Tick).SaveState()),"split pair restore drift");
-        Console.WriteLine("PASS DL30 pair split at host budget, retries, independent stop and disconnect");
+        Console.WriteLine($"PASS {WireLabel} pair split at host budget, retries, independent stop and disconnect");
     }
 
     private static void AdmissionChecks()

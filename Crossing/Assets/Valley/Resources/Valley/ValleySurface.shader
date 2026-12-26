@@ -1370,6 +1370,12 @@ Shader "Crossing/ValleySurface"
                 // shelf extends the dressed ground through the north edge.
                 float2 outside = FieldOutside(i.world.xz);
                 float margin = FieldMargin(outside,i.edges.w);
+                // On flanked surveys the field mesh ends at the tidal bank.
+                // Its last pixel still needs the adjacent helper lanes for
+                // TurfFolds' height derivatives. Extend only the branch support
+                // by one pixel footprint, keeping the surveyed margin for shading.
+                float2 fieldSupport = outside;
+                if (_LandscapeRim.z > 0) fieldSupport.x -= fwidth(outside.x);
                 UNITY_BRANCH
                 if (_Surface < .5 && _FlushDeck > .5)
                 {
@@ -1607,7 +1613,7 @@ Shader "Crossing/ValleySurface"
                     }
                     if (terraceTurf > 0) n = normalize(n+float3(turfSlope.x,0,turfSlope.y)*terraceTurf);
                 }
-                else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 && margin < 0))
+                else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 && FieldMargin(fieldSupport,i.edges.w) < 0))
                 {
                     FieldLayer ground = FieldView(i.world.xz,i.edges,margin,FieldFringe(outside.x),i.color.rgb);
                     albedo = ground.color;
@@ -2118,7 +2124,10 @@ Shader "Crossing/ValleySurface"
                 {
                     CLUSTER_LIGHT_LOOP_SUBTRACTIVE_LIGHT_CHECK
                     Light lamp = GetAdditionalLight(lightIndex, i.world, half4(1,1,1,1), true);
-                    lit += LightingPhysicallyBased(finish, lamp, n, v, true, false);
+                    // RidgeField's only extra directional represents broad
+                    // bank bounce. As on the river, keep its diffuse fill
+                    // without reflecting a second sun off wet surfaces.
+                    lit += LightingPhysicallyBased(finish, lamp, n, v, _FlushDeck < .5, false);
                 }
                 #endif
                 uint count = GetAdditionalLightsCount();

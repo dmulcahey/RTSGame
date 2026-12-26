@@ -108,7 +108,7 @@ class PublicReflectionInputs(unittest.TestCase):
         calls = re.findall(r'\b(?:valley\.BindSurvey|weather\.BindCourts|PresentReflections|weather\.Present)\([^;]*?\);',
                            re.sub(r'\s+', '', body))
         if calls != ['valley.BindSurvey(match);', 'weather.BindCourts(valley.PublicCourts);',
-                     'PresentReflections(capture);', 'weather.Present(match,Lens,workload.Rain,EffectsDetail);']:
+                     'PresentReflections(capture);', 'weather.Present(lighting.Conditions,Lens,workload.Rain,EffectsDetail);']:
             raise ValueError(f'Review reflection survey bindings and order {calls}')
 
     def test_current_courts_before_capture(self):
@@ -276,6 +276,26 @@ class PublicReflectionInputs(unittest.TestCase):
             changed[i] = changed[i].replace(lost, '')
             with self.subTest(lost=lost), self.assertRaisesRegex(ValueError, 'deck shelter'):
                 self.reported_shelter(*changed)
+
+    # Catch a second sun on wet plates before compiling the player. Revisit
+    # with RidgeField if another directional joins the clustered bank fill.
+    # Actual glint and material response still need opposite player views.
+    def test_bank_bounce(self):
+        def check(source):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+            key, _, extra = code.partition('URP_FP_DIRECTIONAL_LIGHTS_COUNT')
+            fill, _, local = extra.partition('LIGHT_LOOP_BEGIN(')
+            if ('LightingPhysicallyBased(finish,sun,n,v,true,false)' not in key or
+                    'LightingPhysicallyBased(finish,lamp,n,v,_FlushDeck<.5,false)' not in fill or
+                    'LightingPhysicallyBased(finish,lamp,n,v,true,false)' not in local):
+                raise ValueError('Review key, bank bounce and local highlights')
+
+        source = SHADER.read_text()
+        check(source)
+        for old, new in (('v, _FlushDeck < .5, false', 'v, true, false'),
+                         ('v, true, false', 'v, false, false')):
+            with self.subTest(change=old), self.assertRaisesRegex(ValueError, 'bank bounce'):
+                check(source.replace(old, new))
 
     def test_shared_sky(self):
         assets = PROJECT / 'Assets'

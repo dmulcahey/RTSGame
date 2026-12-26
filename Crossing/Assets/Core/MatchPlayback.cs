@@ -490,6 +490,7 @@ namespace Crossing
         public RidgeScaleSnapshot Scale { get; }
         public bool WorldScale => StateVersion != Duel.UnscaledStateFormat;
         internal int StateVersion { get; }
+        public RidgeCombatRules CombatRules { get; }
         internal bool StagedAtStart { get; }
         public string FinalFingerprint => Hex(Marks[Marks.Length - 1].Hash);
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
@@ -504,7 +505,9 @@ namespace Crossing
             FingerprintEvery = frequency;
             Seed = seed;
             Scale = scale ?? RidgeScale.Default;
-            StateVersion = Duel.CheckpointFormat(marks[0].State ?? throw new InvalidDataException("Missing opening state."), Scale);
+            StateVersion = Duel.InspectCheckpoint(marks[0].State ?? throw new InvalidDataException("Missing opening state."),
+                Scale,null,null,out _,out var combat);
+            CombatRules=combat;
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
             Timeline=new MatchTimeline(new object(),new ArraySegment<MatchInput>(Inputs),

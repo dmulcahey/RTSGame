@@ -150,7 +150,7 @@ namespace Crossing
             writer.Write(FormatVersion);
             writer.Write(RecordedMatch.GameRevision);
             writer.Write(match.SourceVersion);
-            writer.Write(Duel.SimulationVersion);
+            writer.Write((int)match.CombatRules);
             writer.Write(match.StateVersion);
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
@@ -346,7 +346,8 @@ namespace Crossing
             RidgeDeployment? opening = null;
             foreach (var mark in match.Marks)
                 if (mark.State != null)
-                    MatchStream.Check(Duel.InspectCheckpoint(mark.State, scale, null, opening, out opening) == match.StateVersion,
+                    MatchStream.Check(Duel.InspectCheckpoint(mark.State, scale, null, opening, out opening, out var combat) == match.StateVersion &&
+                    combat==match.CombatRules,
                         "Incompatible checkpoint in match.");
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft);
             using var body=match.Compress();
@@ -378,7 +379,7 @@ namespace Crossing
             return header;
         }
 
-        private MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive)
+        private MatchEntry ReadHeader(BinaryReader file, string id, out int length, out byte[] digest, out int archive, out RidgeCombatRules combat)
         {
             using var data = new BinaryReader(new MemoryStream(SummaryBytes(file), false));
             MatchStream.Check(data.ReadInt32() == Magic, "Unknown match library format.");
@@ -386,8 +387,8 @@ namespace Crossing
             int revision = data.ReadInt32();
             archive = data.ReadInt32();
             int state = RecordedMatch.ArchiveState(archive, scale);
-            MatchStream.Check(revision == RecordedMatch.GameRevision &&
-                data.ReadInt32() == Duel.SimulationVersion && data.ReadInt32() == state &&
+            combat=Duel.ReadCombatRules(data.ReadInt32(),state);
+            MatchStream.Check(revision == RecordedMatch.GameRevision && data.ReadInt32() == state &&
                 data.ReadInt32() == RidgeConfig.Version && data.ReadInt32() == RidgeMap.Version &&
                 data.ReadInt32() == Duel.Rate, "Incompatible match. Open with its original game version.");
             var io = new MatchStream(data);
@@ -431,7 +432,7 @@ namespace Crossing
                 try
                 {
                     using var reader = Open(path);
-                    entries.Add(ReadHeader(reader, id, out _, out _, out _));
+                    entries.Add(ReadHeader(reader, id, out _, out _, out _, out _));
                 }
                 catch (InvalidDataException e) { entries.Add(new MatchEntry(id, e.Message)); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -450,12 +451,12 @@ namespace Crossing
 
         private RecordedMatch Read(BinaryReader file, string id)
         {
-            var entry = ReadHeader(file, id, out int length, out byte[] digest, out int archive);
+            var entry = ReadHeader(file, id, out int length, out byte[] digest, out int archive, out var combat);
             byte[] body = file.ReadBytes(length);
             MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&
                 MatchRecording.Fingerprint(body).SequenceEqual(digest), "Damaged saved match.");
             var match = RecordedMatch.Decode(body, scale);
-            MatchStream.Check(match.SourceVersion == archive, "Match summary disagrees with its recording format.");
+            MatchStream.Check(match.SourceVersion == archive && match.CombatRules==combat, "Match summary disagrees with its recording format.");
             var actual = Describe(id, entry.Title, entry.CreatedUtc, match, entry.Draft);
             MatchStream.Check(entry.StartTick == actual.StartTick && entry.EndTick == actual.EndTick &&
                 entry.Winner == actual.Winner && entry.Solo == actual.Solo && entry.CanWatchAll == actual.CanWatchAll &&

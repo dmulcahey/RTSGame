@@ -14,6 +14,8 @@ Scenario script v2 works with both world layouts. Check `view.WorldScale` before
 
 Preserve the exact geometry, event windows, capacity and coordinates. A different physical profile needs the matching resolver inputs. The CLI uses the installed default and refuses mismatches. Never change a version byte or rescale old coordinates to make a recording load.
 
+Read the combat rules separately from the survey, archive and checkpoint versions. The archive’s simulation field identifies Original (1) or District (2). Scenario summaries report this as `simulation`. The v0 script converter accepts only simulation 1. District requires a scaled world. Keep the opening, marks, archive and reports on the same rules. An [explicit comparison](SCENARIOS.md#compare-surveys-and-combat-rules) records a separate game. Never upgrade a recording by changing its combat identity.
+
 Rules have 296 stored values in version 16. Preset text selects version 17 for expanded ranges. Export `PresetVersion` and use `WorldSetting` for new field controls. Preserve explicit lower limits. Restore the recorded rules and map before testing. Compare the same assertions, keep both copies on divergence and never write through a player save.
 
 ## Upgrade an archive or a copied save offline

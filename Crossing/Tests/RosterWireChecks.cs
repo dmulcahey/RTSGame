@@ -84,7 +84,7 @@ namespace Crossing
             using var data=new MemoryStream(bytes,true);
             using var reader=new BinaryReader(data);
             var io=new MatchStream(reader);
-            int version=Header(io,null,Scale,out _);
+            int version=Header(io,null,Scale,out _,out _);
             Setup(io,null,version,out var roster,out _,out _);
             if(roster.Paired) throw new InvalidOperationException("Expected an explicit roster");
             RidgeMap.Layers.CheckSurvey(io,layout.Survey);
@@ -121,6 +121,30 @@ namespace Crossing
                 return;
             }
             throw new InvalidOperationException($"Missing {needed} supported test sites.");
+        }
+
+        // Filling the depot rows does not put every hostile start in
+        // sight. Stage a worker on a legal frontage of each hostile base.
+        // The same physical rays and private reports still decide disclosure.
+        internal RidgeSite[] StageSiteWitnesses(int viewer)
+        {
+            var field=CurrentPassages;
+            foreach(var site in field.Structures)
+            {
+                if(site.Kind!=Hull.Base || !Hostile(viewer,site.Seat)) continue;
+                bool placed=false;
+                foreach(var p in site.WorkFrontage(field))
+                {
+                    var face=site.Nearest(p.X,p.Y);
+                    if(!OpenProjectStand(Hull.Worker,p.X,p.Y) || !field.FireLine(p.X,p.Y,face.X,face.Y)) continue;
+                    StageLandmarkActor(viewer,Hull.Worker,p.X,p.Y);
+                    placed=true;
+                    break;
+                }
+                if(!placed) throw new InvalidOperationException($"No open witness position at base {site.Id}.");
+            }
+            RefreshSiteRows();
+            return field.Structures.ToArray();
         }
 
         // Previously occupied lots can have several successive owners.
@@ -197,9 +221,12 @@ namespace Crossing
             var fog=new Duel(deployment);
             CommitRoster(fog);
             fog.StageSiteRows();
+            var physical=fog.StageSiteWitnesses(0);
             var current=fog.View(0);
             int live=current.Layout.Structures.Length;
-            Require(live==count*sites && current.Config.Fog,"Missing shared live sites under fog");
+            Require(live==count*sites && current.Config.Fog && (current.SightMask&current.HostileMask)==0 &&
+                current.Layout.Structures.SequenceEqual(physical),$"Shared sites under fog: {live} of {count*sites}.");
+            fog.CheckViewerRows(current);
             var history=fog.StageHiddenRows(0,remembered+1);
             RejectRecording(()=>fog.SaveState(),"excess stale checkpoint rows");
             RejectRecording(()=>SeatPacket(fog.View(0)),"wrapped stale byte count");

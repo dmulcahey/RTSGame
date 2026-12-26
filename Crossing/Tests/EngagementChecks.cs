@@ -709,7 +709,8 @@ namespace Crossing
                 if(visible!=(masked ? both|(1<<witness.Seat) : both) || disclosed!=both)
                     throw new Exception($"Missing partial impact control targets={visible} sources={disclosed}.");
                 selected=sources=0;
-                var hit=RidgeShot(gun,victim,gun.Damage,false,new MapSight(grid,rows),line);
+                var result=RidgeImpactResult.Resolve(gun.Damage,100,0,CombatRules);
+                var hit=RidgeShot(gun,victim,result,false,new MapSight(grid,rows),line);
                 if(hit.Targets!=visible || hit.Sources!=disclosed)
                     throw new Exception($"Stale impact sight hint={hint} masked={masked} " +
                         $"targets={hit.Targets}/{visible} sources={hit.Sources}/{disclosed}.");

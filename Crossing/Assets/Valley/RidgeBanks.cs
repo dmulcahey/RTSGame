@@ -43,12 +43,12 @@ namespace Crossing
         }
 
         internal static void Bars(ValleyMesh cliffs, ValleyMesh leaves, RiverBanks banks,
-                                  float mouth=float.PositiveInfinity,bool free=false)
+                                  float mouth=float.PositiveInfinity,bool free=false,RidgeMap? survey=null)
         {
-            var shelf = new RidgeBanks(cliffs, leaves, 31843, banks);
-            foreach (var bar in RiverBanks.BarsFor(free))
+            var shelf = new RidgeBanks(cliffs, leaves, 31843, banks) { survey=survey };
+            foreach (var bar in RiverBanks.BarsFor(free,survey))
                 if (RiverBanks.KeepBar(bar.z,bar.radius,mouth))
-                    shelf.Outcrop(bar.x, bar.z, bar.radius,free && ValleyTerrain.UpperBend(bar.z)>0);
+                    shelf.Outcrop(bar.x,bar.z,bar.radius,(free || survey?.Relief==true) && RiverBanks.FollowsBend(bar.z,survey));
             // Former central skerry. Keep the crossing pool open, with
             // sunken shale on the low saddle rather than another whitecap.
             for (int i = 0; i < 27; i++)
@@ -90,16 +90,27 @@ namespace Crossing
             return Mathf.Min(depth, .34f + .32f * grit + saddle);
         }
 
+        private float Lip(int side,float z,bool free=false) =>
+            RiverBanks.Lip(side,z,float.PositiveInfinity,free,survey);
+
         private void Bank(int side)
         {
             float drain = side > 0 ? 16.7f : 9.36f;
             for (float z = -71; z <= 71; z += Range(1.19f, 2.77f))
             {
                 if (Span(z) < 6.38f) continue;
-                float outer = ValleyTerrain.RiverX(side * 10, z);
-                float lip = ValleyTerrain.Shore(side, z);
-                float run = side * (outer - lip) / 1.21f;
-                if (run < .85f) continue;
+                // Decide whether a placement draws from the fixed bank
+                // stream before moving it to its surveyed position.
+                float outer=ValleyTerrain.RiverX(side*10,z);
+                float lip=ValleyTerrain.Shore(side,z);
+                float run=side*(outer-lip)/ValleyTerrain.WetRun;
+                if (run<.85f) continue;
+                if (survey?.Relief==true)
+                {
+                    outer=ValleyTerrain.RiverToe(side,z,float.PositiveInfinity,false,survey);
+                    lip=Lip(side,z);
+                    run=side*(outer-lip)/ValleyTerrain.WetRun;
+                }
                 float bound = Span(z) - 5.69f;
                 float pitch = Range(-.32f, .26f);
                 float crest = .31f * Mathf.Sin(z * .74f + side);
@@ -137,7 +148,7 @@ namespace Crossing
                 {
                     float dz = Range(-.79f, .79f) * depth;
                     float size = Range(.21f, .62f);
-                    float x = ValleyTerrain.Shore(side, z + dz) - side * Range(.07f, reach * .53f);
+                    float x = Lip(side, z + dz) - side * Range(.07f, reach * .53f);
                     Vector3 p = new Vector3(x, Water + Range(.09f, .36f), z + dz);
                     Shelf(p, Water - 1.12f, size, size * Range(.61f, 1.41f), pitch, feldspar, .83f);
                 }
@@ -162,7 +173,7 @@ namespace Crossing
             {
                 // Stretch the silt bar along the local current. Keep the
                 // rock's head at the registered bow of its standing wave.
-                float X(float at) => .5f*(ValleyTerrain.Shore(-1,at,true)+ValleyTerrain.Shore(1,at,true));
+                float X(float at) => .5f*(Lip(-1,at,true)+Lip(1,at,true));
                 turn=turn*.27f-Mathf.Atan2(X(z+3)-X(z-3),6);
                 length*=1.47f;
                 height*=.73f;
@@ -462,7 +473,7 @@ namespace Crossing
             for (int i = 0; i < count; i++)
             {
                 float row = z + Range(-.89f, .58f) * scatter;
-                float west = ValleyTerrain.Shore(-1, row), east = ValleyTerrain.Shore(1, row);
+                float west = Lip(-1, row), east = Lip(1, row);
                 float x = (side < 0 ? west : east) - side * Range(.49f, 1.86f);
                 Pebble(x, row, west, east);
             }

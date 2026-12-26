@@ -50,7 +50,7 @@ namespace Crossing
         public string Code => ((uint)Fingerprint).ToString("X8", CultureInfo.InvariantCulture);
         public int Fingerprint { get; private set; }
         private const int CapacityVersion=5, SpacingVersion=6;
-        public int BoardVersion => Bights ? BightVersion : Flanks ? FlankVersion : Coastal ? CoastVersion :
+        public int BoardVersion => Relief ? ReliefVersion : Bights ? BightVersion : Flanks ? FlankVersion : Coastal ? CoastVersion :
             FeederWoods ? FeederVersion : Wilds ? WildVersion :
             Frontier ? FrontierVersion : Extended ? Version : plan[GapIndex]==0 ? CapacityVersion : SpacingVersion;
         private int GeometryHash(bool legacy=false)
@@ -181,7 +181,7 @@ namespace Crossing
             // V4's second field meant required participants. Those maps had
             // six physical basins. Preserve their identity when reading old files.
             if(!int.TryParse(numbers[0],NumberStyles.None,CultureInfo.InvariantCulture,out int version) ||
-                version<4 || version>BightVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
+                version<4 || version>ReliefVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
             bool legacy=version==4, extended=version>=Version, spaced=version>=SpacingVersion;
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
                (legacy && numbers[1]!="2") ||
@@ -222,25 +222,31 @@ namespace Crossing
         }
 
         // Retain the chosen coast during an editor round trip through inland.
-        // Saved inland boards remain plain v10 and do not carry editor history.
+        // V11–13 return to a plain v10 inland board on save. V14 persists
+        // the relief generation on both sides of the edit.
         private int restoreCoast;
         public bool TryShore(bool coastal,out RidgeMap revised)
         {
             revised=this;
             if(coastal==Coastal) return true;
             if(!FeederWoods) return false;
-            var candidate=coastal ? WithCoast() : OriginalShelf().WithFrontier(Expanded,Rich).WithWilds();
-            if(coastal && restoreCoast>CoastOffset) candidate=candidate.ShoreProfile(restoreCoast);
-            if(!coastal) candidate.restoreCoast=ProfileOffset;
+            var candidate=coastal ? WithCoast() : WithProfile(Relief ? ReliefInlandOffset : FeederOffset);
+            if(!Relief)
+            {
+                if(coastal && restoreCoast>CoastOffset) candidate=candidate.ShoreProfile(restoreCoast);
+                if(!coastal) candidate.restoreCoast=ProfileOffset;
+            }
             if(!candidate.Playable()) return false;
             revised=candidate;
             return true;
         }
 
         // Reroll terrain and bridge locations while retaining authored scale,
-        // density, bank type, cover and available starts. A new roll from a
-        // historical survey uses the current coastal generator.
-        public static bool TryRollBoard(int seed,bool compact,int cover,RidgeMap? template,out RidgeMap revised)
+        // density, bank type, cover and available starts. New boards keep
+        // the established generation. Only a relief request or a template
+        // that already uses that generation opts into the district pilot.
+        public static bool TryRollBoard(int seed,bool compact,int cover,RidgeMap? template,out RidgeMap revised,
+            bool relief=false)
         {
             revised=template??Reference;
             if(!RidgeConfig.Setting(RidgeConfig.CoverIndex).Accepts(cover)) return false;
@@ -252,6 +258,7 @@ namespace Crossing
                 var survey=Generate(unchecked(seed+attempt)&int.MaxValue,compact,cover)
                     .WithCapacity(template?.Capacity??MaxStarts).WithFrontier(expanded,dense);
                 var candidate=coastal ? survey.WithCoast().WithBights() : survey.WithWilds();
+                if(relief || template?.Relief==true) candidate=candidate.WithRelief();
                 if(!candidate.Playable()) continue;
                 revised=candidate;
                 return true;

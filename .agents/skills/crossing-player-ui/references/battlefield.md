@@ -4,6 +4,8 @@
 
 Keep the center for the map. Give resources and capacity, selection and actions, and map navigation stable places across factions. Convey identity through materials, silhouettes and language. Use contrast-bearing surfaces behind type on moving terrain. Keep common commands visible at rest. Drop decoration and optional metrics first when space shrinks. Preserve learned slots, focus order and a return path.
 
+Keep type and essential marks opaque. Use a small backing behind a hard-to-read label before darkening a whole panel. Give enabled secondary actions a different treatment from unavailable ones. Keep the world visible through unused space. Reveal controls as the player explores, selects, builds or fights without moving a familiar action to a different slot. A camera shortcut must not silently change the next order’s recipients.
+
 At strategic zoom show the known consequence, location, time pressure and possible intervention. Give the most important cue the strongest local contrast and silhouette. Distinguish selection, pending aim and threat by shape or labels as well as color. Compare the same incident at two zooms and at rest. Keep ordinary activity quiet.
 
 Give quantities, names and key hints distinct visual weights. Make faction and action symbols recognizable at play size. Pair unfamiliar symbols with plain names. Give an order result its own line with its original recipients. Keep a new selection, contextual tip or stale request from obscuring or contradicting it. Reserve space for controls, units and resources before placing captions. Fit a map to both available dimensions and use the same projection for marks, clicks and camera bounds.

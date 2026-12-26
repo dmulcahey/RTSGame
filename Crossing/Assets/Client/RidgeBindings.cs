@@ -16,7 +16,7 @@ namespace Crossing
         Left, Right, ZoomIn, ZoomOut, Lead, Overview, Upstream, Downstream,
         Coordinates, ResetAngle, Align, Traffic, Guns, Sight, Previous, Next,
         FullMap, WestView, EastView, WestBase, EastBase, Play, Back, Step,
-        History, Confirm, Cancel, Controls, Browse, Unpin, PreviousSite, NextSite, All, Group, MenuNext, LibraryUp, LibraryDown
+        History, Urgent, NextIncident, Acknowledge, ReturnView, Confirm, Cancel, Controls, Browse, Unpin, PreviousSite, NextSite, All, Group, MenuNext, LibraryUp, LibraryDown
     }
 
     [Flags] internal enum RidgeFocus
@@ -58,7 +58,7 @@ namespace Crossing
             new(RidgeKey.Crossings,"Crossings",KeyCode.K),
             new(RidgeKey.Roster,"Roster",KeyCode.J),
             new(RidgeKey.Utilities,"Utilities",KeyCode.U),
-            new(RidgeKey.Clean,"Hide interface",KeyCode.H),
+            new(RidgeKey.Clean,"Clean / tactical view",KeyCode.H),
             new(RidgeKey.Plan,"Pause / send plan",KeyCode.P),
             new(RidgeKey.Save,"Save match",KeyCode.F5),
             new(RidgeKey.Admin,"Rules",KeyCode.F2,RidgeFocus.Menu|RidgeFocus.Field|RidgeFocus.Admin),
@@ -95,6 +95,10 @@ namespace Crossing
             new(RidgeKey.Back,"Previous tick",KeyCode.Comma,RidgeFocus.Watch),
             new(RidgeKey.Step,"Next tick",KeyCode.Period,RidgeFocus.Watch),
             new(RidgeKey.History,"Recent orders",KeyCode.F3),
+            new(RidgeKey.Urgent,"Inspect warning",KeyCode.PageUp),
+            new(RidgeKey.NextIncident,"Next incident",KeyCode.PageDown),
+            new(RidgeKey.Acknowledge,"Acknowledge warning",KeyCode.Slash),
+            new(RidgeKey.ReturnView,"Return to previous view",KeyCode.F12),
             new(RidgeKey.Confirm,"Confirm",KeyCode.Return,RidgeFocus.Global|RidgeFocus.Text|RidgeFocus.Controls),
             new(RidgeKey.Cancel,"Cancel",KeyCode.Escape,RidgeFocus.Global|RidgeFocus.Text|RidgeFocus.Controls),
             new(RidgeKey.Controls,"Controls",KeyCode.F1,RidgeFocus.Global|RidgeFocus.Controls),
@@ -113,7 +117,7 @@ namespace Crossing
         private readonly KeyCode[] assigned=new KeyCode[Map.Length];
         internal RidgeFocus Context=RidgeFocus.Game;
         internal int TextSize=100, Motion=100;
-        internal bool TapAttack;
+        internal bool TapAttack, KeyHints, QuietAttacks;
         internal string Status="";
         private string? path;
         internal RidgeBindings()=>Reset();
@@ -121,7 +125,7 @@ namespace Crossing
         {
             foreach(var b in Map) assigned[(int)b.Id]=b.Default;
             TextSize=Motion=100;
-            TapAttack=false;
+            TapAttack=KeyHints=QuietAttacks=false;
         }
         internal static bool Modifier=>Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
             Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
@@ -182,13 +186,37 @@ namespace Crossing
                 if(lines.Length<3 || !int.TryParse(lines[0],out TextSize) || TextSize is not (100 or 115 or 130 or 150)
                     || !int.TryParse(lines[1],out Motion) || Motion is not (25 or 50 or 75 or 100 or 125 or 150)
                     || !bool.TryParse(lines[2],out TapAttack)) throw new InvalidDataException();
-                var seen=new HashSet<RidgeKey>();
+                bool seenHints=false,seenQuiet=false;
+            var seen=new HashSet<RidgeKey>();
                 for(int i=3;i<lines.Length;i++)
                 {
                     string[] row=lines[i].Split('=');
-                    if(row.Length!=2 || !Enum.TryParse<RidgeKey>(row[0],out var id) || (uint)id>=Editable ||
+                    if(row.Length==2 && row[0]==nameof(KeyHints))
+                    {
+                        if(seenHints || !bool.TryParse(row[1],out KeyHints)) throw new InvalidDataException();
+                        seenHints=true;
+                        continue;
+                    }
+                    if(row.Length==2 && row[0]==nameof(QuietAttacks))
+                    {
+                        if(seenQuiet || !bool.TryParse(row[1],out QuietAttacks)) throw new InvalidDataException();
+                        seenQuiet=true;
+                        continue;
+                    }
+                if(row.Length!=2 || !Enum.TryParse<RidgeKey>(row[0],out var id) || (uint)id>=Editable ||
                         id.ToString()!=row[0] || !seen.Add(id) || !Enum.TryParse<KeyCode>(row[1],out var key) || key.ToString()!=row[1]) throw new InvalidDataException();
                     assigned[(int)id]=key;
+                }
+                // A saved explicit shortcut takes priority over a newly
+                // offered incident default. Never erase an unrelated binding.
+                for(int row=(int)RidgeKey.Urgent;row<=(int)RidgeKey.ReturnView;row++)
+                {
+                    var id=(RidgeKey)row;
+                    if(seen.Contains(id) || Assign(id,Key(id))) continue;
+                    bool placed=false;
+                    foreach(KeyCode spare in Enum.GetValues(typeof(KeyCode)))
+                        if(Bindable(spare) && Assign(id,spare)) { placed=true; break; }
+                    if(!placed) throw new InvalidDataException();
                 }
                 foreach(var id in seen) if(!Assign(id,Key(id))) throw new InvalidDataException();
                 Status="";
@@ -209,6 +237,8 @@ namespace Crossing
                     output.WriteLine(TextSize);
                     output.WriteLine(Motion);
                     output.WriteLine(TapAttack);
+                    if(KeyHints) output.WriteLine(nameof(KeyHints)+"="+KeyHints);
+                    if(QuietAttacks) output.WriteLine(nameof(QuietAttacks)+"="+QuietAttacks);
                     foreach(var b in Map)
                         if(Key(b.Id)!=b.Default) output.WriteLine(b.Id+"="+Key(b.Id));
                 }

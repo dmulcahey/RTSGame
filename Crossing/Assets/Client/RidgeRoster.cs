@@ -63,11 +63,14 @@ namespace Crossing
             Acknowledge($"Cancellation requested for job #{quote.Id}.");
         }
 
+        // Production, crews and crossings share the same row layout.
+        internal static readonly Rect RosterCard=new(16,158,554,422);
+
         private void DrawRoster(DuelView v)
         {
             CommandTab(CommandTool.Roster,Shortcut(RidgeKey.Roster),"Crews",ToggleRoster,rosterOpen);
             if (!rosterOpen) return;
-            ui.Card(new Rect(16,158,554,422));
+            ui.Card(RosterCard);
             ui.Button(new Rect(30,168,258,32),"Production",()=>RosterTab(false),active:!rosterCrew);
             ui.Button(new Rect(296,168,258,32),"Crews & honours",()=>RosterTab(true),active:rosterCrew);
             if (rosterCrew) CrewPage(v);

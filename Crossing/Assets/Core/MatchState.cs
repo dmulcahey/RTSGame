@@ -12,7 +12,16 @@ namespace Crossing
         // Changing the field contract and changing the simulation have separate
         // compatibility gates. Network reports are never a source of checkpoints.
         internal const int UnscaledStateFormat = 1, StateFormat = 2;
-        internal const int SimulationVersion = 1;
+        internal const int SimulationVersion = (int)RidgeCombatRules.Original;
+
+        internal static RidgeCombatRules ReadCombatRules(int value,int state)
+        {
+            MatchStream.Check(value==(int)RidgeCombatRules.Original ||
+                value==(int)RidgeCombatRules.District && state!=UnscaledStateFormat,
+                "Incompatible simulation rules.");
+            return (RidgeCombatRules)value;
+        }
+
         // The original 64 MiB envelope already admitted 1,000 mobile queues.
         // This is a fixed accounting baseline, never a limit on current play.
         // Only checkpoints grow. Keep plans, AI records and knowledge bounded.
@@ -37,13 +46,14 @@ namespace Crossing
             return ProfileStateFormat;
         }
 
-        private static int Header(MatchStream io, Duel? source, RidgeScaleSnapshot scale, out Arena arena)
+        private static int Header(MatchStream io, Duel? source, RidgeScaleSnapshot scale, out Arena arena, out RidgeCombatRules combatRules)
         {
             MatchStream.Check(io.Number(0x31545352) == 0x31545352, "Unknown simulation checkpoint.");
             int version = io.Number(io.Reading ? 0 : source!.Participants.Paired ?
                 StateFor(source.ScaledMatch, scale) : RosterStateFormat);
+            combatRules=ReadCombatRules(io.Number(source==null ? 0 : (int)source.CombatRules),version);
             MatchStream.Check(version is UnscaledStateFormat or StateFormat or ProfileStateFormat or RosterStateFormat &&
-                io.Number(SimulationVersion) == SimulationVersion && io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
+                io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
                 io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
             io.WorldRules = version != UnscaledStateFormat;
             io.Scale = scale;
@@ -61,16 +71,16 @@ namespace Crossing
         // Check the envelope and opening rules before constructing a game.
         // Other marks can legally have different rules after a paused edit.
         internal static int CheckpointFormat(byte[] checkpoint, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null) =>
-            InspectCheckpoint(checkpoint, scale, expectedRules, null, out _);
+            InspectCheckpoint(checkpoint, scale, expectedRules, null, out _, out _);
 
         // A seek may bypass all earlier marks. Bind every checkpoint and fixture
         // to the opening roster, grants, starts and survey before allowing a seek.
         internal static int InspectCheckpoint(byte[] checkpoint, RidgeScaleSnapshot scale, RidgeConfig? expectedRules,
-            RidgeDeployment? opening, out RidgeDeployment? deployment)
+            RidgeDeployment? opening, out RidgeDeployment? deployment, out RidgeCombatRules combatRules)
         {
             using var input = new BinaryReader(new MemoryStream(checkpoint, false));
             var io = new MatchStream(input);
-            int version = Header(io, null, scale, out _);
+            int version = Header(io, null, scale, out _, out combatRules);
             deployment = null;
             if (HasPhysical(version) || expectedRules != null)
             {
@@ -263,15 +273,15 @@ namespace Crossing
 
         private static Duel Transfer(MatchStream io, Duel? source, RidgeScaleSnapshot scale)
         {
-            int version = Header(io, source, scale, out var arena);
+            int version = Header(io, source, scale, out var arena, out var combat);
             var rules = Setup(io, source, version, out var roster, out var starts, out bool solo);
             bool scaled = io.WorldRules;
             var layers = new RidgeMap.Layers(io, source?.layout, scaled, scale, roster);
             var board = roster.Paired ? layers.Transfer(source?.layout) ??
                 throw new InvalidDataException("Missing match layout.") : layers.Survey;
             var game = source ?? (roster.Paired ?
-                new Duel(arena, roster[0].Faction, roster[1].Faction, rules, solo, board, freePlacement:false, worldScale:scaled) :
-                new Duel(DeploymentFor(roster, board.Survey, rules, starts!)));
+                new Duel(arena, roster[0].Faction, roster[1].Faction, rules, solo, board, freePlacement:false, worldScale:scaled, combatRules:combat) :
+                new Duel(DeploymentFor(roster, board.Survey, rules, starts!),combat));
             if (io.Reading)
                 MatchStream.Check(game.Participants.SameAs(roster) && game.Solo == solo, "Invalid match setup.");
             if (!roster.Paired) layers.RegisterDeployment(game.layout);
@@ -461,6 +471,9 @@ namespace Crossing
                 io.Field(ref item.Serial); io.Field(ref item.Tick); io.Field(ref item.Source); io.Field(ref item.Target);
                 io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.TX); io.Field(ref item.TY);
                 io.Field(ref item.Damage); io.Field(ref item.Repaired); io.Field(ref item.Lethal);
+                if (CombatRules==RidgeCombatRules.District)
+                    item.Outcome=(RidgeImpactOutcome)io.Byte((byte)item.Outcome);
+                MatchStream.Check(item.ValidPayload(CombatRules),"Invalid event consequence.");
                 MatchStream.Check(item.Tick <= Tick && item.Tick >= 0 && Tick - item.Tick < BattleEvent.RetentionTicks,
                     "Invalid event window.");
                 MatchStream.Check(item.Serial>0 && (i==0 || item.Serial-1==prior) && item.Tick>=when,

@@ -255,10 +255,136 @@ namespace Crossing
                 (p.X-sy*Math.Sign(sine)*(hx+Battlefield.CornerPad),p.Y+sy*Math.Sign(cosine)*(hy+Battlefield.CornerPad)));
         }
 
-        // Each bank rises inland and can fall away again at the outer crest.
-        // Bound the two sides separately, preserving the original bearing limits.
+        // An affine triangle reaches its extrema on a clipped polygon's
+        // vertices. Visit the enclosed survey vertices, then all crossings
+        // of the actual plate edges with the three families of mesh edges.
+        private (int Low,int High) ReliefGrade(RidgeMap map)
+        {
+            var site=this;
+            var grid=map.ReliefSurface;
+            const int pitch=RidgeMap.ReliefGrid.Pitch;
+            int left=OriginX-map.LandMargin,right=OriginX+map.LandMargin,north=map.ShelfTop;
+            bool fringe=X-HalfX<left || X+HalfX>right || Y-HalfY<north;
+            var coast=fringe ? map.Coast : null;
+            int low=map.Grade(X,Y),high=low;
+            void Include(int z) { low=Math.Min(low,z); high=Math.Max(high,z); }
+
+            // The grid's guard nodes repeat the grade at the seam. Clamp
+            // them to the playable edge, including both rear crest junctions.
+            int x0=Math.Max(0,(X-HalfX-grid.Left)/pitch);
+            int x1=Math.Min(grid.Right-grid.Left,X+HalfX-grid.Left+pitch-1)/pitch;
+            int y0=Math.Max(0,(Y-HalfY-grid.Top)/pitch);
+            int y1=Math.Min(grid.Bottom-grid.Top,Y+HalfY-grid.Top+pitch-1)/pitch;
+            for(int row=y0;row<=y1;row++)
+            for(int col=x0;col<=x1;col++)
+            {
+                int x=Math.Clamp(grid.Left+col*pitch,left,right);
+                int y=Math.Clamp(grid.Top+row*pitch,north,map.Bottom);
+                var p=ToLocal(x,y);
+                if(Math.Abs(p.X)<=LocalHalfX+Epsilon && Math.Abs(p.Y)<=LocalHalfY+Epsilon)
+                    Include(grid.Height(col,row));
+            }
+
+            (double X,double Y) Corner(int x,int y) =>
+                (site.X+site.cosine*x-site.sine*y,site.Y+site.sine*x+site.cosine*y);
+            void Edge((double X,double Y) a,(double X,double Y) b)
+            {
+                double dx=b.X-a.X,dy=b.Y-a.Y;
+                void Sample(double t)
+                {
+                    double x=a.X+dx*t,y=a.Y+dy*t;
+                    if(x>=left-Epsilon && x<=right+Epsilon && y>=north-Epsilon)
+                        Include(grid.Sample(x,y));
+                }
+                void Cross(double start,double end,int origin)
+                {
+                    if(start==end) return;
+                    int first=(int)Math.Ceiling((Math.Min(start,end)-origin)/pitch);
+                    int last=(int)Math.Floor((Math.Max(start,end)-origin)/pitch);
+                    for(int i=first;i<=last;i++) Sample((origin+i*pitch-start)/(end-start));
+                }
+                Sample(0);
+                Cross(a.X,b.X,grid.Left);
+                Cross(a.Y,b.Y,grid.Top);
+                Cross(a.X-a.Y,b.X-b.Y,grid.Left-grid.Top);
+                if(coast is not RidgeCoast sea) return;
+
+                // The crest can lie between grid lines, including on the
+                // seam itself where the dry coast first begins to descend.
+                if(dx!=0)
+                {
+                    double west=(left-a.X)/dx,east=(right-a.X)/dx;
+                    if(west>=0 && west<=1) Sample(west);
+                    if(east>=0 && east<=1) Sample(east);
+                }
+                if(dy!=0)
+                {
+                    double top=(north-a.Y)/dy;
+                    if(top>=0 && top<=1) Sample(top);
+                }
+
+                // The coast falls away from each seam, but its height
+                // and profile can both turn along that seam. A plate's
+                // extrema are on its edges or the included seam vertices.
+                // Ask the coast for the full range across the projected
+                // survey and profile knots on one face. Bisect down to
+                // individual wire samples only when it can grow.
+                (int X,int Y) Point(double t) =>
+                    ((int)Math.Round(a.X+dx*t),(int)Math.Round(a.Y+dy*t));
+                void Slope(double t0,double t1,(int X,int Y) p,(int X,int Y) q)
+                {
+                    int l=Math.Min(p.X,q.X),r=Math.Max(p.X,q.X);
+                    int u=Math.Min(p.Y,q.Y),v=Math.Max(p.Y,q.Y);
+                    if(l>=left && r<=right && u>=north) return;
+                    bool side=r<=left || l>=right;
+                    bool top=v<=north && l>=left && r<=right;
+                    if(side && u==v || top && l==r) return;
+                    if(side || top)
+                    {
+                        var range=sea.DryBounds(l,u,r,v);
+                        if(range.Low>=low && range.High<=high) return;
+                    }
+                    if(r-l<=1 && v-u<=1)
+                    {
+                        // Two coordinate roundings need not happen together.
+                        if(l<r && u<v)
+                        {
+                            double tx=(l+.5-a.X)/dx,ty=(u+.5-a.Y)/dy;
+                            var m=Point((tx+ty)*.5);
+                            Include(sea.DryGrade(m.X,m.Y));
+                        }
+                        return;
+                    }
+                    double t=(t0+t1)*.5;
+                    var mid=Point(t);
+                    if(mid.X<=left || mid.X>=right || mid.Y<=north)
+                        Include(sea.DryGrade(mid.X,mid.Y));
+                    Slope(t0,t,p,mid);
+                    Slope(t,t1,mid,q);
+                }
+                var start=Point(0);
+                if(start.X<=left || start.X>=right || start.Y<=north)
+                {
+                    // A legal oriented plate can meet a diagonal lip less
+                    // than half a millimetre from a wet integer point. Keep
+                    // actual wet previews and the dock's submerged apron.
+                    int z=map.Grade(start.X,start.Y);
+                    if(z==RidgeCoast.Water && site.Kind!=Hull.Dock && !sea.OverlapsWater(site))
+                        z=sea.DryGrade(start.X,start.Y);
+                    Include(z);
+                }
+                Slope(0,1,start,Point(1));
+            }
+            var nw=Corner(-LocalHalfX,-LocalHalfY); var ne=Corner(LocalHalfX,-LocalHalfY);
+            var sw=Corner(-LocalHalfX,LocalHalfY); var se=Corner(LocalHalfX,LocalHalfY);
+            Edge(nw,ne); Edge(ne,se); Edge(se,sw); Edge(sw,nw);
+            return (low,high);
+        }
+
         public (int Low,int High) Grade(RidgeMap map)
         {
+            if(map.Relief) return ReliefGrade(map);
+            // Preserve the historical bearing and rear crest checks on older surveys.
             bool rear=map.Flanks && Math.Abs((long)X-OriginX)+HalfX>map.LandMargin;
             int crest=OriginX+(X<OriginX ? -map.LandMargin : map.LandMargin);
             if (Heading%900!=0)
@@ -462,6 +588,20 @@ namespace Crossing
                 foreach(var p in RiverCorners(Clearance,Clearance)) Project(p);
         }
 
+        // Keep work positions in narrow intervals cut by a diagonal shore.
+        // Use the pedestrian sweep, including its coordinate rounding.
+        private static void ShoreCuts(RidgeCoast coast,(int X,int Y) a,double dx,double dy,
+            double begin,double end,List<double> cuts)
+        {
+            if(coast.CutsClear(a.X,a.Y,a.X+dx,a.Y+dy,Clearance,Clearance)) return;
+            foreach(var cut in coast.Cuts)
+            {
+                double first=begin,last=end;
+                if(!cut.Clip(a.X,a.Y,dx,dy,Clearance,Clearance,false,ref first,ref last)) continue;
+                cuts.Add(first); cuts.Add(last);
+            }
+        }
+
         // Cut the stand line at the actual movement walls. A graph corner
         // or a fixed grid of nominal doors can miss a narrow working gap.
         internal IEnumerable<(int X,int Y)> ExposedFrontage(RidgeSite site)
@@ -515,6 +655,7 @@ namespace Crossing
                     }
                     cuts.Add(first); cuts.Add(last);
                 }
+                if(Relief && Coast is RidgeCoast coast) ShoreCuts(coast,a,dx,dy,begin,end,cuts);
                 if(!RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance))
                     BridgeCuts(a,dx,dy,begin,end,cuts);
                 cuts.Sort();

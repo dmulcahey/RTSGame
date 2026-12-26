@@ -458,9 +458,162 @@ namespace Crossing
             finally { Battlefield.ColdRoutes(); }
         }
 
+        // Floor/truncation can place a cut midpoint less than half a mm
+        // from the lip. Such a centre must not be offered when the first
+        // millimetre of retreat would already fail the rounded sweep.
+        private static void ReliefRetreat(RidgeMap map)
+        {
+            var sea=map.Coast!;
+            bool land=false,water=false;
+            foreach(var cut in sea.Cuts)
+            {
+                int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                int x=(cut.X+cut.EndX)/2,y=(cut.Y+cut.EndY)/2;
+                long cross=(long)dx*(y-cut.Y)-(long)dy*(x-cut.X);
+                if(2*Math.Abs(cross)>=Math.Abs(dx)+Math.Abs(dy)) continue;
+                bool ship=cross<0;
+                if(ship ? water : land) continue;
+                int side=ship ? -1 : 1;
+                int nx=-side*Math.Sign(dy),ny=side*Math.Sign(dx);
+                int r=ship ? map.Marine.StandOff : map.Scale.Wall(Hull.Lead);
+                x+=nx*r; y+=ny*r;
+                bool Fits(int a,int b)=>ship ? RidgeFleet.Navigable(map,a,b) : RidgeConvoy.Fits(map,Hull.Lead,a,b);
+                bool Clear(int a,int b,int c,int d)=>ship ? RidgeFleet.Clear(map,-1,a,b,c,d) :
+                    RidgeConvoy.Clear(map,Hull.Lead,a,b,c,d);
+                int sx=x+nx,sy=y+ny;
+                if(!Fits(sx,sy)) continue;
+                Require(Clear(sx,sy,sx+nx,sy+ny) && !Fits(x,y) && !Clear(x,y,x,y) &&
+                    !Clear(x,y,sx,sy) && !Clear(sx,sy,x,y),
+                    $"{map.Code} offered a stranded {(ship ? "ship" : "lead")} at {x},{y}");
+                if(ship) water=true; else land=true;
+                if(water && land) return;
+            }
+            Require(false,map.Code+" missing sub-millimetre retreat controls");
+        }
+
+        // A monotone bend has one exposed tangent on the convex side
+        // and none on the concave side. Strip seams used to add both,
+        // including duplicate nodes that overflowed the Watch graph.
+        private static void ReliefTurns(RidgeMap map)
+        {
+            var sea=map.Coast!;
+            var seen=new HashSet<(int,int,int,int,int)>();
+            foreach(var p in sea.RouteTurns)
+                Require(seen.Add(p),$"{map.Code} duplicate shoreline turn at {p.X},{p.Y}");
+            int land=0,water=0;
+            foreach(var a in sea.Cuts)
+            foreach(var b in sea.Cuts)
+            {
+                if(a.EndX!=b.X || a.EndY!=b.Y) continue;
+                int dx=a.EndX-a.X,dy=a.EndY-a.Y,ex=b.EndX-b.X,ey=b.EndY-b.Y;
+                if(Math.Sign(dx)!=Math.Sign(ex) || Math.Sign(dy)!=Math.Sign(ey)) continue;
+                int side=Math.Sign((long)dx*ey-(long)dy*ex);
+                if(side==0) continue;
+                int sx=side*Math.Sign(dy),sy=-side*Math.Sign(dx);
+                Require(seen.Contains((b.X,b.Y,sx,sy,side)) && !seen.Contains((b.X,b.Y,-sx,-sy,-side)),
+                    $"{map.Code} wrong shoreline tangent at {b.X},{b.Y}");
+                if(side>0) water++; else land++;
+            }
+            Require(land>0 && water>0,map.Code+" missing opposite shore bends");
+        }
+
+        // Public geometry controls. A rectangle-only scan must miss the
+        // blocked point so a disconnected movement reader fails this test.
+        // Pin both banks, both widths and the stored v13 predecessor.
+        private static void ReliefSweeps()
+        {
+            foreach(bool compact in new[]{false,true})
+            {
+                var old=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds().WithCoast().WithBights();
+                var survey=old.WithRelief();
+                var map=survey.AtScale().WithSites(Array.Empty<RidgeSite>());
+                ReliefRetreat(map);
+                ReliefTurns(map);
+                var sea=map.Coast!;
+                Require(old.TravelCuts==null && old.Coast!.Cuts.IsEmpty && map.TravelCuts==sea &&
+                    map.WithPassages(0).TravelCuts==sea,"Movement chart changed across passage or survey versions");
+                foreach(bool scaled in new[]{false,true})
+                {
+                    var field=scaled ? map : survey.WithSites(Array.Empty<RidgeSite>());
+                    var kind=scaled ? Hull.Lead : Hull.Shuttle;
+                    var layer=field.ConvoyWalls(kind);
+                    int radius=scaled ? field.Scale.Wall(kind) : field.Scale.Radius(kind)+Clearance;
+                    int seen=0;
+                    foreach(var cut in sea.Cuts.ToArray().OrderByDescending(c=>Math.Abs(c.EndX-c.X)+Math.Abs(c.EndY-c.Y)))
+                    {
+                        if((uint)cut.Region>=RidgeMap.Banks || (seen&(1<<cut.Region))!=0) continue;
+                        int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                        if(Math.Min(Math.Abs(dx),Math.Abs(dy))<2*Battlefield.CornerPad) continue;
+                        int nx=-Math.Sign(dy),ny=Math.Sign(dx);
+                        // A square's extreme corner is two millimetres
+                        // either side of the diagonal before centre rounding.
+                        (int X,int Y) Point(int extra)=>((cut.X+cut.EndX)/2+(radius+extra)*nx,
+                            (cut.Y+cut.EndY)/2+(radius+extra)*ny);
+                        var a=Point(4); var b=Point(2); var bad=Point(-2);
+                        if(!Battlefield.Clear(layer.Boxes,a.X,a.Y,bad.X,bad.Y) ||
+                            !field.RiverClear(a.X,a.Y,bad.X,bad.Y,radius,radius)) continue;
+                        var label=$"{field.Code} {kind} shore {cut.Region} at {bad.X},{bad.Y}";
+                        Require(!sea.Wet(b.X-radius*nx,b.Y-radius*ny) &&
+                            sea.Wet(bad.X-radius*nx,bad.Y-radius*ny),label+" invalid hull controls");
+                        Require(RidgeConvoy.Fits(field,kind,b.X,b.Y) && !RidgeConvoy.Fits(field,kind,bad.X,bad.Y) &&
+                            RidgeConvoy.Clear(field,kind,a.X+.25,a.Y,b.X,b.Y) &&
+                            !RidgeConvoy.Clear(field,kind,a.X+.25,a.Y,bad.X,bad.Y) &&
+                            !field.OpenTravel(kind,bad.X,bad.Y,bad.X,bad.Y),label+" movement or travel proof");
+                        if(scaled)
+                        {
+                            Require(radius==Clearance && !field.Blocked(b.X,b.Y) && field.Blocked(bad.X,bad.Y) &&
+                                field.Clear(a.X,a.Y,b.X,b.Y) && !field.Clear(a.X,a.Y,bad.X,bad.Y) &&
+                                field.OpenTravel(kind,a.X,a.Y,a.X,a.Y),label+" pedestrian clearance");
+                        }
+                        var direct=RidgeConvoy.Plan(field,kind,a.X+.25,a.Y,b.X,b.Y);
+                        Require(direct?.Count==1 && direct.Peek()==b &&
+                            RidgeConvoy.Plan(field,kind,a.X+.25,a.Y,bad.X,bad.Y)==null,label+" route endpoint");
+                        seen|=1<<cut.Region;
+                    }
+                    Require(seen==(1<<RidgeMap.Banks)-1,$"{field.Code} {kind} missing bank control {seen}");
+                }
+                // The central island is impassable. Ship motion and every
+                // installed turn must use the same chart as route planning.
+                // Use the two real channels. A fixed longitude can be wet
+                // yet inside the turning clearance of a shifted outer isle.
+                var cuts=sea.Cuts.ToArray();
+                var rock=sea.Rocks.ToArray().Single(r=>r.L<OriginX && r.R>OriginX);
+                int mid=(rock.T+rock.B)/2;
+                int Channel(int sign)
+                {
+                    var tip=cuts.Where(c=>c.Region==2).MaxBy(c=>sign*c.X);
+                    int far=cuts.Where(c=>c.Region>2 && sign*(c.X-OriginX)>0).Min(c=>sign*c.X);
+                    int x=(tip.X+sign*far)/2;
+                    int bad=tip.X+sign*sea.Marine.StandOff;
+                    Require(far-sign*tip.X>2*sea.Marine.StandOff && sea.Navigable(x,mid) &&
+                        sea.Wet(bad,tip.Y) && !sea.Navigable(bad,tip.Y) &&
+                        RidgeFleet.Plan(map,x,mid,bad,tip.Y,-1)==null,
+                        map.Code+$" channel {sign} at {x}, setback {bad}/{tip.Y}");
+                    return x;
+                }
+                int west=Channel(-1),east=Channel(1);
+                foreach(int start in new[]{west,east})
+                {
+                    int goal=start==west ? east : west;
+                    double x=start+.25,y=mid;
+                    var path=RidgeFleet.Plan(map,x,y,goal,mid,-1);
+                    Require(path!=null && path.Count>1 && !sea.Clear(x,y,goal,mid),map.Code+" ship detour");
+                    foreach(var end in path!)
+                    {
+                        Require(RidgeFleet.Clear(map,-1,x,y,end.X,end.Y),map.Code+" unsafe ship leg");
+                        CoastSweep(sea,end,map.Code);
+                        x=end.X; y=end.Y;
+                    }
+                    Require(x==goal && y==mid,map.Code+" ship missed destination");
+                }
+            }
+        }
+
         public static void CoastChecks()
         {
             DiagonalCoast();
+            ReliefContours();
+            ReliefSweeps();
             var seeds=new[]{68231,615,972,25619}.AsEnumerable();
             if(Environment.GetEnvironmentVariable("CROSSING_COAST_SWEEP")=="1")
                 seeds=seeds.Concat(Enumerable.Range(0,64));

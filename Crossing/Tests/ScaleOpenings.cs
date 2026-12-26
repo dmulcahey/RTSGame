@@ -84,6 +84,343 @@ namespace Crossing
                 "Restore moved an exact deployment");
         }
 
+        // Private geography comparison. Each side gets the same command to
+        // its own assigned public slip. Also measure uncontested route length
+        // to every alternative, independently of the private rival draw.
+        private static (int id,(int X,int Y) target) HomeSlip(DuelView view,string label)
+        {
+            var field=view.Layout;
+            var coast=field.Coast!;
+            int seat=view.Seat,bank=view.BankOf(seat),home=CandidateSlot(bank,view.HomePad);
+            int id=RidgeHomestead.OpeningId(seat,SlotCount-1);
+            var unit=view.ReportedContact(id)!;
+            int sign=bank==0 ? -1 : 1;
+            var lengths=new int[RidgeMap.StartsPerBank];
+            var target=(X:0,Y:0);
+            for(int slot=0;slot<lengths.Length;slot++)
+            {
+                int y=field.RearStation(bank,slot);
+                var face=coast.Shores.ToArray().Single(e=>e.Region==bank && e.DX==sign && (uint)((y-e.Y)*sign)<e.Length);
+                Require(RidgeFleet.TryLanding(field,face.X,y,out var beach) &&
+                    RidgeFleet.TryRamp(field,beach.LandingBerth.X,beach.LandingBerth.Y,out var ramp) &&
+                    ramp.Landing==beach.Landing,$"{label} seat={seat} slip={slot} unsupported landing");
+                if(!coast.TryDock(face.X,y,out var dock) || !RidgeFleet.CanLaunch(field,dock,seat) ||
+                    !field.Fits(RidgeSiting.Site(field,0,seat,Hull.Dock,face.X,y,dock.Heading)))
+                    throw new InvalidOperationException($"{label} seat={seat} slip={slot} failed dock or launch");
+                var point=dock.Service;
+                var path=field.Route(unit.X,unit.Y,point.X,point.Y);
+                if(path==null) throw new InvalidOperationException($"{label} seat={seat} slip={slot} unreachable");
+                double distance=0;
+                var prev=(unit.X,unit.Y);
+                foreach(var p in path)
+                {
+                    double dx=p.X-prev.X,dy=p.Y-prev.Y;
+                    distance+=Math.Sqrt(dx*dx+dy*dy);
+                    prev=p;
+                }
+                Require(prev==point,$"{label} seat={seat} slip={slot} route endpoint");
+                lengths[slot]=(int)Math.Ceiling(distance);
+                if(slot==home) target=point;
+            }
+            Console.WriteLine($"SLIPS {label} seat={seat} slot={home} worker={unit.X}/{unit.Y} distances={string.Join(",",lengths)}");
+            return (id,target);
+        }
+
+        private static void CheckHomeSurvey(RidgeMap survey,string label)
+        {
+            Require(survey.Playable() && survey.TryShore(false,out var inland) &&
+                inland.Playable() && inland.TryShore(true,out var round) && round.SameSurvey(survey),
+                $"{label} public crossings, placements or inland round trip");
+            long sight=RidgeConfig.Default.Sight(Hull.Scout);
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int a=0;a<RidgeMap.StartsPerBank;a++)
+            {
+                int pad=Candidate(bank,a);
+                var p=survey.Pad(pad);
+                var node=survey.Site(HomeNode(pad));
+                Require(node.Seat==bank && node.Type==0 && node.X==p.X && node.Y==p.Y+10000 &&
+                    survey.Grade(p.X,p.Y)==FirstRise+FinalRise,$"{label} home anchor bank={bank} slot={a}");
+                for(int b=0;b<a;b++)
+                {
+                    var q=survey.Pad(Candidate(bank,b));
+                    long dx=p.X-q.X,dy=p.Y-q.Y;
+                    Require(dx*dx+dy*dy>sight*sight,$"{label} scout exposure bank={bank} slots={a}/{b}");
+                }
+            }
+        }
+
+        // Keep the sea walk independent. On the joined run the walking
+        // worker occupied the nominal tower site at the first delivery.
+        private static void WalkSlips(RidgeMap survey,int draw,string label)
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,deployments:draw);
+            var seats=Enumerable.Range(0,RidgeMap.Banks).ToArray();
+            foreach(int seat in seats) Require(game.Apply(seat,Ready),"Sea readiness "+label);
+            Require(game.BothReady,"Opening conflict "+label);
+            foreach(int seat in seats) Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            var jobs=seats.Select(seat=>HomeSlip(game.View(seat),label)).ToArray();
+            int budget=0;
+            foreach(int seat in seats)
+            {
+                var (id,p)=jobs[seat];
+                var view=game.View(seat);
+                budget=Math.Max(budget,(survey.Width+survey.Height)*1000*Rate/view.Config.Speed(Hull.Worker,view.Own));
+                Scenario.Order(game,seat,new Directive(Maneuver.March,id,p.X,p.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
+            }
+            int[] arrived=new int[seats.Length];
+            int left=seats.Length;
+            while(left>0 && game.Tick<budget)
+            {
+                game.Step();
+                foreach(int seat in seats)
+                {
+                    if(arrived[seat]!=0) continue;
+                    var (id,p)=jobs[seat];
+                    var u=Actor(game,seat,id);
+                    if(!At(u,p)) continue;
+                    var view=game.View(seat);
+                    Require(u.Health==u.Maximum && view.ReportedContact(id) is Contact c && c.Seat==seat &&
+                        At(c,p) && RidgeVision.Current(view,p.X,p.Y) && game.SurveyedNorth(seat,p.X,p.Y),
+                        $"Slip walk {label} seat={seat} report disagrees with host");
+                    arrived[seat]=game.Tick;
+                    left--;
+                    Console.WriteLine($"WALK {label} seat={seat} slip={game.Tick}@{p.X}/{p.Y}");
+                }
+            }
+            foreach(int seat in seats)
+            {
+                var (id,p)=jobs[seat];
+                var u=Actor(game,seat,id);
+                Require(arrived[seat]>0,$"Slip walk {label} seat={seat} stopped {u.X}/{u.Y}, expected {p.X}/{p.Y} at {game.Tick}");
+            }
+        }
+
+        private static void SurveyOpportunities()
+        {
+            var failures=new System.Collections.Generic.List<Exception>();
+            foreach(int seed in new[]{68231,615})
+            foreach(bool compact in new[]{false,true})
+            {
+                var original=RidgeMap.Generate(seed,compact).WithFrontier(true,true).WithCoast().WithBights();
+                var revised=original.WithRelief();
+                bool rolled=RidgeMap.TryRollBoard(seed,compact,original.CoverCount,original,out var fresh,relief:true);
+                if(!rolled || !fresh.SameSurvey(revised))
+                    failures.Add(new Exception($"Seed {seed} compact={compact} rerolled {revised.Code} to {fresh.Code}"));
+                try { CheckHomeSurvey(revised,$"seed={seed} compact={compact} code={revised.Code}"); }
+                catch(Exception ex) { failures.Add(ex); Console.Error.WriteLine("SITES FAILED "+ex.Message); }
+                foreach(var survey in new[]{original,revised})
+                for(int draw=0;draw<RidgeMap.PairedDrawCount;draw++)
+                {
+                    int start=draw%RidgeMap.StartsPerBank;
+                    if(!survey.Relief && start!=draw/RidgeMap.StartsPerBank) continue;
+                    string label=$"seed={seed} compact={compact} code={survey.Code} v={survey.BoardVersion} draw={draw}";
+                    try
+                    {
+                        if(survey.Relief) WalkSlips(survey,draw,label);
+                        OpportunityJourney(survey,draw,survey.Relief || start==(seed==68231 ? 0 : RidgeMap.StartsPerBank-1),label);
+                    }
+                    catch(Exception ex)
+                    {
+                        Console.Error.WriteLine($"OPPORTUNITY FAILED {label} {ex.Message}");
+                        failures.Add(new Exception(label,ex));
+                    }
+                }
+            }
+            if(failures.Count!=0) throw new AggregateException(failures);
+            Console.WriteLine("PASS original/revised private openings, first loads, construction, crossings and high alloy access");
+        }
+
+        // Survey the LotPoint offsets, nearest first on the outboard
+        // flank so construction never occupies the crossing approach. A
+        // permitted placement can still be occupied. Check the same scaled
+        // footprint the player sees, including the opening patrols.
+        private static (int X,int Y)? OpportunityTower(DuelView v,Contact hq,int builder)
+        {
+            for(int offset=14383;offset<=36000;offset+=2997)
+            foreach(int shift in new[]{-6231,13851,0,5991,-12201})
+            {
+                int x=hq.X+(v.Seat==0 ? -offset : offset), y=hq.Y+shift-847;
+                var site=RidgeSiting.Site(v.Layout,0,v.Seat,Hull.Tower,x,y,bank:v.BankOf(v.Seat));
+                if(RidgeSiting.Probe(v,builder,Hull.Tower,x,y).Length==0 &&
+                    !RidgeSiting.InUse(v,site,builder)) return (x,y);
+            }
+            return null;
+        }
+
+        private static void OpportunityJourney(RidgeMap survey,int draw,bool travel,string label)
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,deployments:draw);
+            var initial=new[]{game.View(0),game.View(1)};
+            var loaded=new int[initial.Length];
+            var paid=new int[initial.Length];
+            var credit=new int[initial.Length];
+            var built=new int[initial.Length];
+            var sites=new (int X,int Y)[initial.Length];
+            var grades=new int[initial.Length];
+            var bonus=new int[initial.Length];
+            var seen=new int[initial.Length];
+            var lanes=new System.Collections.Generic.List<(int seat,int id,string name,(int X,int Y) target)>();
+            // The short route allowance covers one home delivery, a build and a
+            // round trip across the inner district at configured worker speed.
+            int buildLimit=20*Rate+game.Config.Duration(Hull.Tower);
+            int budget=buildLimit;
+            for(int seat=0;seat<initial.Length;seat++)
+            {
+                var v=initial[seat];
+                CheckOpeningCrew(v,label);
+                int home=HomeNode(v.HomePad),other=HomeNode(initial[1-seat].HomePad);
+                Require(v.Remaining[home]>0 && v.Remaining[other]==-1 && v.SightMask==(1<<seat)
+                    && v.ControlMask==(1<<seat) && game.Apply(seat,Ready),$"Opening sight/resources {seat}");
+            }
+            Require(game.BothReady,"Unmodified paired starts failed");
+            // Same legal opening as OpeningDeliveries. ColdShop holds the Far
+            // Shore return before commission. Civic stores supplement the
+            // Custodian load, so compare delivery time separately from yield.
+            for(int seat=0;seat<initial.Length;seat++)
+                Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            for(int seat=0;seat<initial.Length;seat++)
+            {
+                var v=initial[seat];
+                var m=v.Layout;
+                buildLimit=Math.Max(buildLimit,20*Rate+v.Config.Duration(Hull.Tower)+
+                    2*Neck*Rate/v.Config.Speed(Hull.Worker,v.Own));
+                budget=Math.Max(budget,buildLimit);
+                Order(game,seat,Maneuver.Gather,RidgeHomestead.OpeningId(seat,1),HomeNode(v.HomePad));
+                if(!travel) continue;
+                // The dry alloy pockets above the original shelf are public.
+                // Choose by surveyed bank and type, never an opponent report.
+                int ore=Enumerable.Range(SiteCount,m.DrySites-SiteCount).Single(i=>
+                    !m.CoastNode(i) && m.Site(i).Seat==seat && m.Site(i).Type==3 && m.Site(i).Y<RidgeMap.SurveyMinY);
+                var high=m.PickupAt(ore,SlotCount/2);
+                int sign=seat==0 ? -1 : 1;
+                var patrols=v.Units.Where(u=>u.Kind==Hull.Patrol && u.Seat==seat).OrderBy(u=>u.Id).ToArray();
+                int lip=OriginX+sign*(Bank+LaneHalfWidth/2);
+                lanes.Add((seat,patrols[0].Id,"main",(lip,m.MainY)));
+                lanes.Add((seat,patrols[1].Id,"bypass",(lip,m.BypassY)));
+                lanes.Add((seat,patrols[2].Id,"alloy",high));
+                grades[seat]=m.Grade(high.X,high.Y);
+                Require(!RidgeVision.Current(v,high.X,high.Y) && !game.SurveyedNorth(seat,high.X,high.Y),
+                    $"Unexpected opening sight of high bench {seat}");
+                // Allow one full board width plus height for turns and traffic.
+                budget=Math.Max(budget,(m.Width+m.Height)*1000*Rate/v.Config.Speed(Hull.Patrol,v.Own));
+            }
+            var arrived=new int[lanes.Count];
+            foreach(var lane in lanes)
+                Scenario.Order(game,lane.seat,new Directive(Maneuver.March,lane.id,lane.target.X,lane.target.Y,
+                    flags:OrderFlags.Direct|OrderFlags.Exact));
+            while(game.Tick<budget)
+            {
+                game.Step();
+                for(int seat=0;seat<initial.Length;seat++)
+                {
+                    if(built[seat]!=0) continue;
+                    int worker=RidgeHomestead.OpeningId(seat,1);
+                    int builder=RidgeHomestead.OpeningId(seat,SlotCount);
+                    var v=game.View(seat);
+                    var crew=v.ReportedContact(worker)!;
+                    if(loaded[seat]==0 && crew.Cargo>0)
+                    {
+                        Require(crew.Cargo==v.Config.Load(false) && v.HomeWorks.Online,
+                            $"Pickup {seat} cargo {crew.Cargo} works {v.HomeWorks.Phase} tick {game.Tick}");
+                        loaded[seat]=game.Tick;
+                    }
+                    if((paid[seat]==0 && game.Tick>20*Rate) || game.Tick>buildLimit)
+                        throw new InvalidOperationException($"Seat {seat} worker {worker} at {crew.X}/{crew.Y} {crew.State} "+
+                            $"tick {game.Tick} loaded {loaded[seat]} paid {paid[seat]} stock {v.Stock} works {v.HomeWorks.Phase}");
+                    if(paid[seat]==0)
+                    {
+                        if(v.Delivered==0) continue;
+                        paid[seat]=game.Tick;
+                        int rack=v.Own==Side.Custodians ? v.Config.WorksRelease : 0;
+                        int expected=(v.Config.Load(false)+rack)*v.Config.RecoveryRate(false)/100;
+                        credit[seat]=v.Delivered;
+                        Require(loaded[seat]>0 && crew.Cargo==0 && v.Delivered==expected &&
+                            v.Stock==v.Config.StartAlloy+expected,
+                            $"Seat {seat} expected +{expected} from load+rack, got +{v.Delivered}, stock {v.Stock}");
+                        var hq=RidgeHomestead.FoundingHQ(v,seat)!;
+                        Require(RidgeSiting.Probe(v,worker,Hull.Tower,hq.X,hq.Y).Length>0 &&
+                            !game.Apply(seat,new Directive(Maneuver.PlaceTower,worker,hq.X,hq.Y)) &&
+                            game.View(seat).Stock==v.Stock,"Invalid overlapping foundation was accepted or charged");
+                        Require(v.ReportedContact(builder)?.State==Work.Idle,"Outboard worker already assigned");
+                        // Keep independent route receipts even if no lot fits.
+                        // A negative value always fails after both seats report.
+                        var candidate=OpportunityTower(v,hq,builder);
+                        if(!candidate.HasValue)
+                        {
+                            built[seat]=-1;
+                            continue;
+                        }
+                        var lot=sites[seat]=candidate.Value;
+                        Order(game,seat,Maneuver.PlaceTower,builder,lot.X,lot.Y);
+                        Require(game.View(seat).Stock==v.Stock-v.Config.Price(Hull.Tower),"Incorrect tower charge");
+                    }
+                    else if(v.Units.Any(u=>u.Seat==seat && u.Kind==Hull.Tower && At(u,sites[seat]) && u.BuildTicks==0 &&
+                        new RidgeSite(u).Foundation(v.Layout).Supported)) built[seat]=game.Tick;
+                }
+                for(int j=0;j<lanes.Count;j++)
+                {
+                    if(arrived[j]!=0) continue;
+                    var (seat,id,name,p)=lanes[j];
+                    var unit=Actor(game,seat,id);
+                    if(unit.Health!=unit.Maximum || unit.AttackId>=0 || unit.FiringAt>=0)
+                        throw new InvalidOperationException($"Contested probe {seat}/{name} at {unit.X}/{unit.Y} tick {game.Tick}");
+                    if(At(unit,p))
+                    {
+                        var view=game.View(seat);
+                        Require(view.ReportedContact(id) is Contact contact && contact.Seat==seat && At(contact,p) &&
+                            RidgeVision.Current(view,p.X,p.Y) && game.SurveyedNorth(seat,p.X,p.Y),
+                            $"Arrival or private sight mismatch {seat} {name} at {p.X}/{p.Y}");
+                        arrived[j]=game.Tick;
+                    }
+                    else if(game.Tick%Rate==0 && name!="alloy")
+                    {
+                        // One real downhill point just beyond flat sight, checked
+                        // against both the seat projection and host observation.
+                        var view=game.View(seat);
+                        int flat=RidgeAdvance.Sight(view,unit);
+                        int x=unit.X+(seat==0 ? 1 : -1)*(flat+1);
+                        int reach=RidgeTactics.Sight(view,unit,x,unit.Y);
+                        if(reach<=flat || !view.Layout.FireLine(unit.X,unit.Y,x,unit.Y)) continue;
+                        var observers=new RidgeVision.Observers(view);
+                        bool actual=false;
+                        while(observers.Next(out var source))
+                            if(source.Id==id) actual=source.Covers(view,x,unit.Y);
+                        Require(actual && RidgeVision.Current(view,x,unit.Y) && game.SurveyedNorth(seat,x,unit.Y),
+                            $"Downhill sight mismatch {seat} tick {game.Tick}");
+                        if(seen[seat]==0) seen[seat]=game.Tick;
+                        bonus[seat]=Math.Max(bonus[seat],reach-flat);
+                    }
+                }
+                if(built.All(t=>t!=0) && arrived.All(t=>t>0)) break;
+            }
+            for(int seat=0;seat<initial.Length;seat++)
+            {
+                var start=RidgeHomestead.FoundingHQ(initial[seat],seat)!;
+                string times=string.Join(",",lanes.Select((lane,i)=>(lane,i)).Where(x=>x.lane.seat==seat)
+                    .Select(x=>$"{x.lane.name}:{arrived[x.i]}@{x.lane.target.X}/{x.lane.target.Y}"));
+                Console.WriteLine($"OPPORTUNITY {label} seat={seat} hq={start.X}/{start.Y} pickup={loaded[seat]} paid={paid[seat]} credit={credit[seat]} tower={built[seat]} site={sites[seat].X}/{sites[seat].Y} grade={grades[seat]} downhill={seen[seat]} bonus={bonus[seat]} routes={times}");
+            }
+            for(int seat=0;seat<initial.Length;seat++)
+                if(built[seat]<0)
+                    throw new InvalidOperationException($"No supported free outboard lot for seat {seat} after delivery {paid[seat]}");
+                else if(built[seat]==0 || paid[seat]==0 || paid[seat]>20*Rate)
+                {
+                    var crew=Actor(game,seat,RidgeHomestead.OpeningId(seat,SlotCount));
+                    throw new InvalidOperationException($"Seat {seat} paid {paid[seat]} tower {sites[seat]} at {game.Tick}, "+
+                        $"worker {crew.Id} {crew.State} at {crew.X}/{crew.Y}");
+                }
+            for(int j=0;j<lanes.Count;j++)
+                if(arrived[j]==0)
+                {
+                    var (seat,id,name,p)=lanes[j];
+                    var unit=Actor(game,seat,id);
+                    throw new InvalidOperationException($"Seat {seat} {name} patrol {id} stopped at {unit.X}/{unit.Y} "+
+                        $"expected {p.X}/{p.Y} state {unit.State} tick {game.Tick}");
+                }
+            Require(!travel || grades.All(h=>h>=RidgeMap.ShelfRise) && bonus.All(mm=>mm>0),
+                "Missing high alloy or actual downhill observation");
+        }
+
         // An untouched recommendation should work from any starting slot.
         // Leave the patrols, lead and four idle neighbours exactly where they
         // spawned. A player can still deliberately obstruct the same trip.
@@ -124,6 +461,7 @@ namespace Crossing
                 }
             }
             Console.WriteLine($"PASS {total} unassisted starting worker deliveries on the default layout");
+            SurveyOpportunities();
         }
 
         // A remembered foundation remains useful for navigation. The player

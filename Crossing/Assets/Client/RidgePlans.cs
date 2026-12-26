@@ -352,6 +352,8 @@ namespace Crossing
 
         private Rect PlanBox=>new Rect(PlacingBridge ? ui.W-286 : 900,119,270,73+37*plans.Count);
 
+        private bool ShowPlanCard(DuelView v)=>planning && v.Paused && !resumeRequested && SoloAdmin(v);
+
         private void DrawPlans(DuelView v)
         {
             if (!SoloAdmin(v)) return;
@@ -359,10 +361,10 @@ namespace Crossing
             bool split=!waiting && v.Paused && CompactCommands;
             string label=waiting ? (resumeRequested ? "Resuming…" : "Pausing…") :
                 split ? "Resume" : v.Paused ? $"Resume · {plans.Count} pending" : "Pause & plan";
-            var plan=new Rect(1005,HeaderY,173,HeaderHeight);
-            ui.Fill(plan,Slate);
+            var plan=PlanButton;
+            PanelFace(plan,HudSurface.Navigation,Lagoon);
             CommandKey(plan,label,Shortcut(RidgeKey.Plan),TogglePlanning,!waiting,v.Paused,detail:split ? $"{plans.Count} pending" : "");
-            if (!planning || !v.Paused || resumeRequested) return;
+            if (!ShowPlanCard(v)) return;
             var box=PlanBox;
             ui.Card(box);
             ui.Text(new Rect(box.x+12,124,246,25),"PAUSED / PRIVATE PLAN",14,Amber,true);

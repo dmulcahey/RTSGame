@@ -145,7 +145,7 @@ namespace Crossing
             var clock=new WorldClock(this);
             var view=patrol ? new DuelView
             {
-                Tick=Tick,Map=map,Config=Config,Seat=seat,Fit=study[seat].Fit,NetworkActive=NetworkOn(seat),
+                Tick=Tick,Map=map,CombatRules=CombatRules,Config=Config,Seat=seat,Fit=study[seat].Fit,NetworkActive=NetworkOn(seat),
                 Layout=ReportedPassages(seat,false,null,null,out _,sight)
             }.WithRoster(Participants,ActiveMask) : new PlanningBalance(this,seat).Rules(clock);
 

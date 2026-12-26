@@ -67,12 +67,14 @@ namespace Crossing.Editor
             using var batch = new RidgeEffects.TraceBatch();
             var gun = new RidgeEffects.Gun(true,Hull.Heavy);
             var shot = new BattleEvent { Source=0, Target=12, Serial=99, Tick=50, Damage=17 };
-            int Add() => live.Add(shot, Vector3.zero, 4*Vector3.forward, 15, 0, gun);
+            int Add() => live.Add(shot, RidgeCombatRules.Original, Vector3.zero, 4*Vector3.forward, 15, 0, gun);
             void Publish()
             {
                 batch.Gather(live);
                 VerifyBoth(graph,particles,batch.Samples,batch.Count,batch.WorldBounds);
             }
+            Require(Add() == -1, "invalid zero source rejected");
+            shot.Source = -1;
             Require(Add() == -1, "redacted source rejected");
             Publish();
             shot.Source = 5;

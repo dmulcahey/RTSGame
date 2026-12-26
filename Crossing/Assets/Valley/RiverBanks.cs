@@ -39,12 +39,15 @@ namespace Crossing
         // the viaduct, main crossings and every point inside the wake grid.
         // Move the upper skerries into the surveyed run, keeping room for
         // water on both sides of the exposed crown.
-        private static readonly (float x,float z,float radius)[] shoals =
+        private static readonly (float x,float z,float radius)[] shoals=Shoals(null);
+
+        private static (float x,float z,float radius)[] Shoals(RidgeMap? survey) =>
             Array.ConvertAll(Bars,bar =>
             {
                 float z=bar.z;
-                if (ValleyTerrain.UpperBend(z)<=0) return bar;
-                float west=ValleyTerrain.Shore(-1,z,true), east=ValleyTerrain.Shore(1,z,true);
+                if (!FollowsBend(z,survey)) return bar;
+                float west=Lip(-1,z,float.PositiveInfinity,true,survey);
+                float east=Lip(1,z,float.PositiveInfinity,true,survey);
                 float half=(east-west)*.5f;
                 float r=Mathf.Min(bar.radius,.48f*half);
                 float room=Mathf.Max(0,half-r*1.34f-1.2f);
@@ -52,7 +55,11 @@ namespace Crossing
                 return ((west+east)*.5f+Mathf.Clamp(offset,-room,room),z,r);
             });
 
-        internal static (float x,float z,float radius)[] BarsFor(bool free) => free ? shoals : Bars;
+        internal static bool FollowsBend(float z,RidgeMap? survey) =>
+            ValleyTerrain.UpperBend(z)>0 || survey?.RiverAt(1,z).Blend>0;
+
+        internal static (float x,float z,float radius)[] BarsFor(bool free,RidgeMap? survey) =>
+            survey?.Relief==true ? Shoals(survey) : free ? shoals : Bars;
 
         internal RiverBanks()
         {
@@ -352,13 +359,13 @@ namespace Crossing
             yield return UpperSurface();
         }
 
-        internal static Mesh UpperSurface(float mouth = float.PositiveInfinity,bool free=false)
+        internal static Mesh UpperSurface(float mouth = float.PositiveInfinity,bool free=false,RidgeMap? survey=null)
         {
             // Stop at the actual survey station between rows. The sea owns
             // every triangle beyond this edge, even with stock Lit selected.
             int last = 864;
             while (last > 642 && RiverZ(last - 1) >= mouth) last--;
-            return Surface(641, last, true, 40, mouth,free);
+            return Surface(641, last, true, 40, mouth,free,survey);
         }
 
         internal static bool KeepBar(float z, float radius, float mouth) =>
@@ -379,14 +386,19 @@ namespace Crossing
 
         // Follow each shore independently as the river opens into a bay.
         // Sample across three outer rows to smooth the short rock teeth.
-        private static float Lip(int side, float z, float mouth,bool free=false)
+        internal static float Lip(int side,float z,float mouth,bool free,RidgeMap? survey)
         {
-            float lip = ValleyTerrain.Shore(side, z,free);
-            if (z <= mouth - ValleyTerrain.CoastTaper) return lip;
-            float x = side * RidgeMap.ThirdHalf * .001f;
-            float inset = lip - ValleyTerrain.RiverX(x, z,free);
-            return ValleyTerrain.CoastX(x,z,mouth,free)
-                + inset * Mathf.SmoothStep(0,1,(mouth-z)/ValleyTerrain.CoastTaper);
+            var edge=survey?.RiverAt(side,z) ?? default;
+            if(edge.Blend==1) return edge.Wet;
+            float lip=ValleyTerrain.Shore(side,z,free);
+            if(z>mouth-ValleyTerrain.CoastTaper)
+            {
+                float x=side*RidgeMap.ThirdHalf*.001f;
+                float inset=lip-ValleyTerrain.RiverX(x,z,free);
+                lip=ValleyTerrain.CoastX(x,z,mouth,free)
+                    +inset*Mathf.SmoothStep(0,1,(mouth-z)/ValleyTerrain.CoastTaper);
+            }
+            return Mathf.Lerp(lip,edge.Wet,edge.Blend);
         }
 
         // The vertical water datum extends under the bank. Reject truss
@@ -394,13 +406,14 @@ namespace Crossing
         internal static bool InChannel(RidgeMap map, Vector3 point)
         {
             float mouth = map.Coastal ? (map.MainY - map.ShelfTop) * .001f : float.PositiveInfinity;
-            return point.x > Lip(-1, point.z, mouth,map.FreeBanks) && point.x < Lip(1, point.z, mouth,map.FreeBanks);
+            return point.x > Lip(-1, point.z, mouth,map.FreeBanks,map) && point.x < Lip(1, point.z, mouth,map.FreeBanks,map);
         }
 
-        private static Vector2 ShoreCurrent(int side, float z, float mouth,bool free=false)
+        private static Vector2 ShoreCurrent(int side, float z, float mouth,bool free=false,RidgeMap? survey=null)
         {
             // The incoming estuary owns the current on the shared seam.
-            float dx = Lip(side, z - 3, mouth,free && z<mouth) - Lip(side, z + 3, mouth,free && z<mouth);
+            if (z>=mouth) survey=null;
+            float dx = Lip(side,z-3,mouth,free && z<mouth,survey) - Lip(side,z+3,mouth,free && z<mouth,survey);
             return new Vector2(dx, -6).normalized;
         }
 
@@ -418,10 +431,11 @@ namespace Crossing
         }
 
         private static Mesh Surface(int first, int last, bool ridge = false, int across = 160,
-                                    float mouth = float.PositiveInfinity,bool free=false)
+                                    float mouth = float.PositiveInfinity,bool free=false,RidgeMap? survey=null)
         {
             // Dense in the playable channel. Taper vertex motion to still
             // outer strips before the spacing increases at the perimeter.
+            var bars=BarsFor(free,survey);
             int stride = across + 1;
             var points = new Vector3[(last - first + 1) * stride];
             var current = new Vector4[points.Length];
@@ -431,13 +445,13 @@ namespace Crossing
             {
                 float down = ridge ? RiverZ(z) : z == 0 ? -6200 : z == 642 ? 6200 : (z - 1) * .125f - 34;
                 if (z == last) down = Mathf.Min(down, mouth);
-                float left = ridge ? ValleyTerrain.CoastX(-10, down, mouth,free) : -10;
-                float right = ridge ? ValleyTerrain.CoastX(10, down, mouth,free) : 10;
-                float westLip = ridge ? Lip(-1, down, mouth,free) : left;
-                float eastLip = ridge ? Lip(1, down, mouth,free) : right;
+                float left = ridge ? ValleyTerrain.RiverToe(-1,down,mouth,free,survey) : -10;
+                float right = ridge ? ValleyTerrain.RiverToe(1,down,mouth,free,survey) : 10;
+                float westLip = ridge ? Lip(-1,down,mouth,free,survey) : left;
+                float eastLip = ridge ? Lip(1,down,mouth,free,survey) : right;
                 float bend = ridge ? ValleyTerrain.RiverX(0, down) : 0;
-                Vector2 westFlow = ridge ? ShoreCurrent(-1, down, mouth,free) : Vector2.zero;
-                Vector2 eastFlow = ridge ? ShoreCurrent(1, down, mouth,free) : Vector2.zero;
+                Vector2 westFlow = ridge ? ShoreCurrent(-1,down,mouth,free,survey) : Vector2.zero;
+                Vector2 eastFlow = ridge ? ShoreCurrent(1,down,mouth,free,survey) : Vector2.zero;
                 float width = Mathf.Max(1, eastLip - westLip);
                 float flux = Mathf.Max(.72f, ChannelFlux(width));
                 int offset = (z - first) * stride;
@@ -463,7 +477,7 @@ namespace Crossing
                 if (!ridge) continue;
                 // Bake the standing bow wave and downstream train once into
                 // UV.w. Moving lace uses the existing advected detail map.
-                foreach (var bar in BarsFor(free))
+                foreach (var bar in bars)
                 {
                     if (!KeepBar(bar.z, bar.radius, mouth)) continue;
                     float behind = (bar.z - down) / bar.radius;
@@ -471,8 +485,8 @@ namespace Crossing
                     float bow = Falloff((behind + .76f) / .99f);
                     float trail = Falloff((behind - .38f) / 5);
                     var (split, join) = BarTurn(behind);
-                    float shift = free && ValleyTerrain.UpperBend(bar.z)>0
-                        ? .5f*(westLip+eastLip-ValleyTerrain.Shore(-1,bar.z,true)-ValleyTerrain.Shore(1,bar.z,true))
+                    float shift = (free || survey?.Relief==true) && FollowsBend(bar.z,survey)
+                        ? .5f*(westLip+eastLip-Lip(-1,bar.z,mouth,true,survey)-Lip(1,bar.z,mouth,true,survey))
                         : bend-ValleyTerrain.RiverX(0,bar.z);
                     float axis=bar.x+shift;
                     float strength = Mathf.Clamp(.23f + .51f * bar.radius, .4f, .87f);
@@ -504,7 +518,7 @@ namespace Crossing
         }
 
         internal static ValleyMesh Bottom(bool ridge = false,float mouth=float.PositiveInfinity,
-                                          RidgeCoast? coast=null,bool free=false)
+                                          RidgeCoast? coast=null,bool free=false,RidgeMap? survey=null)
         {
             var bed = new ValleyMesh { SmoothSharedVertices = ridge };
             int columns = ridge ? 80 : 40;
@@ -516,10 +530,10 @@ namespace Crossing
                 if (ridge && z != 0 && z != end)
                     down = z < 163 ? -400 + (z - 1) * 2 : z > 467 ? 76 + (z - 467) * 2 : -76 + (z - 163) * .5f;
                 if (down>mouth) down=mouth;
-                float left = ridge ? ValleyTerrain.CoastX(-10, down,mouth,free) : -10;
-                float right = ridge ? ValleyTerrain.CoastX(10, down,mouth,free) : 10;
-                float westLip = ridge ? Lip(-1, down,mouth,free) : left;
-                float eastLip = ridge ? Lip(1, down,mouth,free) : right;
+                float left = ridge ? ValleyTerrain.RiverToe(-1,down,mouth,free,survey) : -10;
+                float right = ridge ? ValleyTerrain.RiverToe(1,down,mouth,free,survey) : 10;
+                float westLip = ridge ? Lip(-1,down,mouth,free,survey) : left;
+                float eastLip = ridge ? Lip(1,down,mouth,free,survey) : right;
                 for (int x = 0; x <= columns; x++)
                 {
                     float cross = x * .5f - 10;

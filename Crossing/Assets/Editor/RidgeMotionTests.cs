@@ -845,6 +845,7 @@ namespace Crossing.Editor
                     "Box crossing a bin edge repeated a candidate or changed its priority.");
                 RidgeSelection.Apply(field,first,point-delta,point+delta,false,selected);
                 Check(selected.SetEquals(new[]{1,2}),"Box drag lost a coincident unit.");
+                RidgeProjectionTests.DigitalOverlap(field,first,point);
                 var next=Report(Tick+1,Actor(id:1),Actor(id:2,sighting:1),Actor(7000,id:3),Actor(id:4));
                 var edge=new RidgeInputAcquisition.Edge(1,1.5,point,lens.targetDisplay,1,
                     RidgeInputAcquisition.Button.None,RidgeInputAcquisition.Button.Left,
@@ -869,6 +870,57 @@ namespace Crossing.Editor
                 Check(session!=field.InputSession && surface.Matches(lens) && picks.Bodies.Count==0 &&
                     picks.LabelAt(new Vector2(36,308))==null && !field.BeginInput(next,edge,2),
                     "A same-size camera cut kept a drag, pick or private marker.");
+                int frame=2;
+                RidgeInputAcquisitionTests.TacticalWake(field,next,at=>
+                {
+                    field.RevokeInput();
+                    motion.Advance(next,valley,0,0,true);
+                    Project(field,motion);
+                    field.PrepareInput(++frame);
+                    OutputPass(field,frame);
+                    Check(field.SubmitInput(lens,frame,at),"No tactical wake submission.");
+                });
+                // Use the same real motion samples to validate a return to
+                // the command pose and to a still-visible following subject.
+                var path=field.CameraPath;
+                path.Start(next);
+                var saved=new RidgeCamera.ReturnView(path);
+                Check(!path.Restore(default,true),"An uninitialized return camera changed the field.");
+                path.InspectIncident(next.Units[0].X,next.Units[0].Y,true);
+                Check(path.Restore(saved,true) && path.SurveyCentre==saved.Centre &&
+                    path.Distance==saved.Range && path.FocusId==0,"Incident return lost the command camera.");
+                path.Focus(1);
+                var followed=new RidgeCamera.ReturnView(path);
+                Check(followed.Id==1,"Incident return lacks a followed subject.");
+                path.InspectIncident(next.Units[1].X,next.Units[1].Y,true);
+                Check(path.Restore(followed,true) && path.FocusId==1,
+                    "Incident return failed to reattach the original subject.");
+                var leader=Report(Tick+2,Actor(id:1,kind:Hull.Lead,sighting:1));
+                motion.Advance(leader,valley,0,0,true);
+                path.Observe(leader);
+                path.Focus(1);
+                var movingLead=new RidgeCamera.ReturnView(path);
+                Check(movingLead.Offset.sqrMagnitude>0 && path.Restore(movingLead,true),
+                    "Missing asymmetric lead framing control");
+                var settled=new RidgeCamera.ReturnView(path);
+                path.InspectIncident(next.Units[1].X,next.Units[1].Y,true);
+                Check(path.Restore(settled,true) && path.FocusId==1 && path.SurveyCentre==settled.Centre &&
+                    new RidgeCamera.ReturnView(path).Offset==settled.Offset,"Return dropped lead tool framing.");
+                var replacement=Report(Tick+3,Actor(id:1,sighting:2));
+                motion.Advance(replacement,valley,0,0,true);
+                path.Observe(replacement);
+                Check(path.Restore(followed,true) && path.FocusId==0 && path.SurveyCentre==followed.Centre,
+                    "Incident return attached to a different sighting of the same actor.");
+                RidgeIncidentTests.Submitted(field,next,(v,at)=>
+                {
+                    field.RevokeInput();
+                    motion.Advance(v,valley,0,0,true);
+                    path.Observe(v);
+                    Project(field,motion);
+                    field.PrepareInput(++frame);
+                    OutputPass(field,frame);
+                    Check(field.SubmitInput(lens,frame,at),"No incident input submission.");
+                });
             }
             finally { Object.DestroyImmediate(owner); }
         }

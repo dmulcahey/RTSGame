@@ -1131,6 +1131,7 @@ namespace Crossing
         private readonly struct WorldClock
         {
             internal readonly int Tick,Winner,Active,Revision;
+            internal readonly RidgeCombatRules Combat;
             internal readonly Arena Map;
             internal readonly bool Conflict,Solo,Paused,Dead;
             internal readonly RidgeConfig Rules,Future;
@@ -1138,6 +1139,7 @@ namespace Crossing
             internal WorldClock(Duel game)
             {
                 Tick=game.Tick; Winner=game.Winner; Active=game.ActiveMask; Revision=game.ConfigRevision;
+                Combat=game.CombatRules;
                 Map=game.map; Conflict=game.deploymentConflict; Solo=game.Solo; Paused=game.Paused;
                 Dead=game.deadPosition; Rules=game.Config; Future=game.futureStats??Rules;
                 Participants=game.Participants;
@@ -1172,7 +1174,7 @@ namespace Crossing
 
             internal DuelView Rules(in WorldClock clock) => new DuelView
             {
-                Map=clock.Map,Tick=clock.Tick,Seat=seat,Plan=plan,KeepAlloy=keepAlloy,KeepRare=keepRare,
+                Map=clock.Map,CombatRules=clock.Combat,Tick=clock.Tick,Seat=seat,Plan=plan,KeepAlloy=keepAlloy,KeepRare=keepRare,
                 Doctrine=branch,Siege=siege,Fit=fit,NetworkReady=ready,NetworkBuilt=linked,
                 NetworkActive=linked && ready,StudyPaidAlloy=paid,StudyPaidRare=paidRare,
                 AlloyFraction=Stock.AlloyFraction,RareFraction=Stock.RareFraction,Delivered=delivered,

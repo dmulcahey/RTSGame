@@ -15,15 +15,17 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL30 carries Ridge seat reports. Each patch names its private base.
+    // DL31 identifies District rules in the map tag even on quiet reports.
+    // Original reports retain their exact encoding. Only District events
+    // append an outcome byte, including None for a repair.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x30334C44;
+        public const uint Version = 0x31334C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
-        private const byte ScaledArena = 0x80;
+        private const byte ScaledArena = 0x80, DistrictArena = 0x40;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
         public static bool ValidToken(string token)
@@ -133,10 +135,17 @@ namespace Crossing
             }
         }
 
+        private static void CheckCombatRules(RidgeCombatRules rules, bool scaled)
+        {
+            if (rules != RidgeCombatRules.Original && (rules != RidgeCombatRules.District || !scaled))
+                throw new InvalidDataException("Invalid combat rules for this map.");
+        }
+
         public static void WriteView(BinaryWriter w, DuelView v, int sentRevision = -1, BattleEvent[]? batch = null)
         {
             if(v.PublicAudience) throw new InvalidDataException("A local spectator report is not a player packet");
             if (v.Map != Arena.Ridge) throw new InvalidDataException("Unknown match map.");
+            CheckCombatRules(v.CombatRules, v.Layout.WorldScale);
             CheckViewer(v.SeatCount,v.Seat,v.Layout.WorldScale,v.Paired);
             CheckParticipants(v,null);
             if(!v.HasValidOutcome) throw new InvalidDataException("Invalid match result.");
@@ -148,7 +157,8 @@ namespace Crossing
                 throw new InvalidDataException("Inconsistent private view.");
             w.Write(Playing);
             w.Write(v.Tick); w.Write(v.Seat); w.Write(v.Winner); w.Write(v.Stock); w.Write(v.Plan);
-            w.Write((byte)((byte)v.Map | (v.Layout.WorldScale ? ScaledArena : 0)));
+            w.Write((byte)((byte)v.Map | (v.Layout.WorldScale ? ScaledArena : 0) |
+                (v.CombatRules == RidgeCombatRules.District ? DistrictArena : 0)));
             w.Write(v.Contacts.Length);
             w.Write(v.SeatCount); w.Write(v.Paired);
             w.Write(v.ActiveMask); w.Write(v.FriendlyMask); w.Write(v.HostileMask);
@@ -201,10 +211,11 @@ namespace Crossing
                 var e=batch==null ? v.Events[i] : batch[i];
                 if (e.Tick < 0 || e.Tick > v.Tick || v.Tick - e.Tick >= BattleEvent.NetworkTicks)
                     throw new InvalidDataException();
-                if (!ValidEvent(e)) throw new InvalidDataException();
+                if (!ValidEvent(v, e)) throw new InvalidDataException();
                 w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
                 w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                 w.Write(e.Damage); w.Write(e.Lethal); w.Write(e.Repaired);
+                if (v.CombatRules == RidgeCombatRules.District) w.Write((byte)e.Outcome);
             }
         }
 
@@ -878,9 +889,12 @@ namespace Crossing
                 Stock = r.ReadInt32(), Plan = r.ReadInt32(), Map = (Arena)r.ReadByte()
             };
             bool scaled = ((byte)v.Map & ScaledArena) != 0;
-            v.Map = (Arena)((byte)v.Map & ~ScaledArena);
+            v.CombatRules = ((byte)v.Map & DistrictArena) != 0 ? RidgeCombatRules.District : RidgeCombatRules.Original;
+            v.Map = (Arena)((byte)v.Map & ~(ScaledArena | DistrictArena));
+            CheckCombatRules(v.CombatRules, scaled);
             if (v.Map != Arena.Ridge || v.Tick < 0 ||
-                previous != null && (v.Map != previous.Map || scaled != previous.Layout.WorldScale || v.Tick < previous.Tick))
+                previous != null && (v.Map != previous.Map || scaled != previous.Layout.WorldScale ||
+                    v.CombatRules != previous.CombatRules || v.Tick < previous.Tick))
                 throw new InvalidDataException();
             int count = r.ReadInt32();
             int limit = scaled ? Math.Min(RidgeCapacity.Wire.Contacts,scale.Profile.Contacts) :
@@ -1011,13 +1025,9 @@ namespace Crossing
 
         // Delivery may outlive either contact. Visibility was resolved at the
         // event tick. A repair has a visible worker, never a hidden muzzle.
-        private static bool ValidEvent(BattleEvent e)
-        {
-            if (e.Target <= 0 || !OnMap(e.X, e.Y) || !OnMap(e.TX, e.TY)) return false;
-            if (e.Repaired != 0)
-                return e.Repaired > 0 && e.Repaired <= 100 && e.Damage == 0 && e.Source > 0 && !e.Lethal;
-            return e.Damage > 0 && (e.Source > 0 || e.Source == -1 && e.X == e.TX && e.Y == e.TY);
-        }
+        private static bool ValidEvent(DuelView v, BattleEvent e) =>
+            e.ValidPayload(v.CombatRules) && OnMap(e.X, e.Y) && OnMap(e.TX, e.TY) &&
+            e.Y >= v.Layout.Top && e.TY >= v.Layout.Top;
 
         private static void ReadRidgeContact(BinaryReader r, Contact c, bool own)
         {
@@ -1222,9 +1232,9 @@ namespace Crossing
                     X = r.ReadInt32(), Y = r.ReadInt32(), TX = r.ReadInt32(), TY = r.ReadInt32(),
                     Damage = r.ReadInt32(), Lethal = Flag(r), Repaired = r.ReadInt32()
                 };
+                if (v.CombatRules == RidgeCombatRules.District) e.Outcome = (RidgeImpactOutcome)r.ReadByte();
                 if (e.Serial != serial + 1 || e.Tick < tick || e.Tick > v.Tick ||
-                    v.Tick - e.Tick >= BattleEvent.NetworkTicks || !ValidEvent(e) ||
-                    e.Y<v.Layout.Top || e.TY<v.Layout.Top)
+                    v.Tick - e.Tick >= BattleEvent.NetworkTicks || !ValidEvent(v, e))
                     throw new InvalidDataException();
                 serial = e.Serial;
                 tick = e.Tick;

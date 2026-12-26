@@ -126,7 +126,7 @@ namespace Crossing
             if (turning)
             {
                 var route = map.WorldScale ? map.TurnRoute(kind,x,y,tx,ty,traffic,game) :
-                    Battlefield.Route(x,y,tx,ty,traffic,map,walls.Boxes,index:walls.Index,game:game);
+                    Battlefield.Route(x,y,tx,ty,traffic,map,walls.Boxes,index:walls.Index,game:game,land:walls);
                 if (route != null) return route;
             }
             if (!map.Extended || !RidgeDesigns.Landmark(kind) || Math.Sign(x-OriginX)!=Math.Sign(tx-OriginX))
@@ -146,10 +146,10 @@ namespace Crossing
                         map.ConvoyWalls(kind,true).Clear(at,from,at,leave)) ||
                     parked != null && !Battlefield.Clear(parked,at,from,at,leave)) return;
                 var approach = !turning ? null : map.WorldScale ? map.TurnRoute(kind,x,y,at,enter,traffic,game) :
-                    Battlefield.Route(x,y,at,enter,traffic,map,walls.Boxes,index:walls.Index,game:game);
+                    Battlefield.Route(x,y,at,enter,traffic,map,walls.Boxes,index:walls.Index,game:game,land:walls);
                 if (turning && approach == null) return;
                 var route = map.WorldScale ? map.TurnRoute(kind,at,leave,tx,ty,traffic,game) :
-                    Battlefield.Route(at,leave,tx,ty,traffic,map,walls.Boxes,index:walls.Index,game:game);
+                    Battlefield.Route(at,leave,tx,ty,traffic,map,walls.Boxes,index:walls.Index,game:game,land:walls);
                 if (route == null) return;
                 if (at!=tx || leave!=ty) route.Push((at,leave));
                 if(approach!=null) Battlefield.Prepend(game,route,approach,x,y);
@@ -173,6 +173,89 @@ namespace Crossing
         }
     }
 
+    public sealed partial class RidgeCoast
+    {
+        // The shoreline is a directed polygon, dry on its positive-cross
+        // side. Rectangles and triangle bounds are collision partitions.
+        // Their internal seams are not turns in a visibility graph.
+        private (int X,int Y,int SX,int SY,int Side)[]? routeTurns;
+
+        internal ReadOnlySpan<(int X,int Y,int SX,int SY,int Side)> RouteTurns
+        {
+            get
+            {
+                var saved=Volatile.Read(ref routeTurns);
+                if(saved!=null) return saved;
+                var rows=BuildTurns();
+                return Interlocked.CompareExchange(ref routeTurns,rows,null) ?? rows;
+            }
+        }
+
+        private (int,int,int,int,int)[] BuildTurns()
+        {
+            var order=new List<(int X,int Y)>();
+            var joins=new Dictionary<(int,int),(int AX,int AY,int BX,int BY,bool Split)>();
+            void End(int x,int y,int dx,int dy,bool incoming)
+            {
+                if(!joins.TryGetValue((x,y),out var j)) order.Add((x,y));
+                if(incoming)
+                {
+                    j.Split|=j.AX!=0 || j.AY!=0;
+                    j.AX=dx; j.AY=dy;
+                }
+                else
+                {
+                    j.Split|=j.BX!=0 || j.BY!=0;
+                    j.BX=dx; j.BY=dy;
+                }
+                joins[(x,y)]=j;
+            }
+            void Segment(int x,int y,int dx,int dy)
+            {
+                End(x,y,dx,dy,false);
+                End(x+dx,y+dy,dx,dy,true);
+            }
+            foreach(var p in Cuts) Segment(p.X,p.Y,p.EndX-p.X,p.EndY-p.Y);
+            foreach(var p in Shores) Segment(p.X,p.Y,-p.DY*p.Length,p.DX*p.Length);
+
+            // Expanding the obstacle by the turning rectangle adds the
+            // rectangle corner supported by each outward normal. A quadrant
+            // contributes exactly when a positive combination of the two
+            // normals lies inside it. This retains both sides of sharp tips.
+            static bool Supports(long x,long y,long u,long v)
+            {
+                if(x<=0 && u<=0 || y<=0 && v<=0) return false;
+                if(x>0 && y>0 || u>0 && v>0) return true;
+                return x>0 ? x*v>u*y : u*y>x*v;
+            }
+            var turns=new List<(int,int,int,int,int)>();
+            foreach(var p in order)
+            {
+                var j=joins[p];
+                // Keep all four candidates at a clipped boundary or a
+                // junction. The real sweep decides which are reachable.
+                bool open=j.Split || j.AX==0 && j.AY==0 || j.BX==0 && j.BY==0;
+                int side=open ? 0 : Math.Sign((long)j.AX*j.BY-(long)j.AY*j.BX);
+                if(!open && side==0) continue;
+                for(int sx=-1;sx<=1;sx+=2)
+                for(int sy=-1;sy<=1;sy+=2)
+                    if(open || Supports(side*j.AY*sx,-side*j.AX*sy,side*j.BY*sx,-side*j.BX*sy))
+                        turns.Add((p.X,p.Y,sx,sy,side));
+            }
+            return turns.ToArray();
+        }
+
+        // Partial obstacle lists are legal. Only replace an actual chart
+        // row, never a structure, synthetic wall, pier or parked vehicle.
+        internal bool ChartRow(int i,(int L,int T,int R,int B) wall,int hx,int hy,bool sailing)
+        {
+            var rows=sailing ? Land : WaterBoxes;
+            if((uint)i>=(uint)rows.Length) return false;
+            var p=rows[i];
+            return wall==(p.L-hx,p.T-hy,p.R+hx,p.B+hy);
+        }
+    }
+
     public sealed partial class RidgeMap
     {
         // The map snapshot is immutable. Never share the geometry cache
@@ -180,20 +263,28 @@ namespace Crossing
         internal sealed class ClearanceLayer
         {
             internal readonly int HalfX,HalfY,Slot;
+            internal readonly int WaterHalfX,WaterHalfY;
+            private readonly RidgeCoast? cuts;
             internal readonly (int L,int T,int R,int B)[] Boxes;
             internal readonly Battlefield.WallIndex? Index;
             internal readonly BridgePortals? Portals;
             internal ClearanceLayer(RidgeMap map,int slot,int hx,int hy,(int,int,int,int)[] boxes)
             {
                 Slot=slot; HalfX=hx; HalfY=hy;
+                cuts=map.TravelCuts;
+                // Legacy unscaled convoys retain the pedestrian allowance
+                // already baked into the rectangular water walls below.
+                int pad=map.ReplaceWaterAllowance ? 0 : Clearance;
+                WaterHalfX=hx+pad; WaterHalfY=hy+pad;
                 if(hx==hy) Portals=map.CompilePortals(hx);
                 Boxes=boxes;
                 Index=Battlefield.WallIndex.Build(boxes);
             }
 
-            // Plain boxes only. World-scale sweeps need TurnClear's survey
+            // Unscaled travel. World-scale sweeps need TurnClear's survey
             // and oriented site tests. Battlefield retains fractional fallback.
             internal bool Clear(double x,double y,double tx,double ty) =>
+                (cuts==null || cuts.CutsClear(x,y,tx,ty,WaterHalfX,WaterHalfY)) &&
                 Battlefield.Clear(Boxes,x,y,tx,ty,index:Index);
         }
 
@@ -211,6 +302,10 @@ namespace Crossing
                 installed!=null && (uint)layer.Slot<(uint)installed.Length &&
                 Volatile.Read(ref installed[layer.Slot])==layer ? p : null;
         }
+
+        private bool ReplaceWaterAllowance=>WorldScale && Wilds;
+        internal int WaterWallStart=>terrain.Length+footprints.Length+
+            (FreePlacement ? Supports.Length : Extended ? Banks : 0);
 
         internal ClearanceLayer ConvoyWalls(Hull kind,bool aligned=false)
         {
@@ -233,9 +328,7 @@ namespace Crossing
             var result = new (int,int,int,int)[walls.Length + 4];
             // MovementWalls places already inflated foundations, deposits
             // and supports between bare terrain and water/deck closures.
-            int lotsEnd = terrain.Length + footprints.Length +
-                (FreePlacement ? Supports.Length : Extended ? Banks : 0);
-            int bufferedEnd = lotsEnd + (WorldScale && Wilds && Coast!=null ? Coast.WaterBoxes.Length : 0);
+            int bufferedEnd = WaterWallStart + (ReplaceWaterAllowance && Coast!=null ? Coast.WaterBoxes.Length : 0);
             int i = 0;
             foreach (var w in walls)
             {

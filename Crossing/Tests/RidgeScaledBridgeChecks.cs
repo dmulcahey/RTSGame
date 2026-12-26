@@ -16,12 +16,66 @@ namespace Crossing
                 Require(survey.SpanCount==5 && !survey.FreeSpans,"Legacy chart gained modern bridge rows");
                 var scaled=survey.AtScale();
                 ScaledBridgeGround(scaled,west,east,seat);
+                ReliefRiverGround(scaled,west,seat);
                 ScaledBridgeWork(scaled,west,east,seat);
                 ScaledBlockedApproach(scaled,west,seat);
                 ScaledSpecialistBridge(scaled,east,west,seat);
                 if (seat==0) ScaledIndependentOrders(scaled,west);
             }
             Console.WriteLine("PASS free bridge anchors, angled clearance, flush obstacles, specialists, both crews, escrow, packets, restoration, collapse and repair");
+        }
+
+        // A visual bend may move a blocked feeder, never a rated shoulder
+        // or the chart when a concealed deck is built, breached or repaired.
+        private static void ReliefRiverGround(RidgeMap survey,int west,int seat)
+        {
+            const int id=RidgeMap.MaxPassages-1,bit=1<<id;
+            var old=survey.WithCoast().WithBights();
+            var map=old.WithRelief();
+            var ground=map.WithSites(Array.Empty<RidgeSite>());
+            const int edge=RidgeMap.ThirdHalf, half=RidgeMap.BridgeHalfWidth;
+            const int allowance=Bank-edge;
+            int angle=(int)(2d*Bank*allowance/Math.Sqrt(half*half-allowance*allowance));
+            int sign=seat==0 ? -1 : 1;
+            int east=west+sign*angle;
+            int feed=SouthY-(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2;
+            Require(ground.CanBridge(id,west,east) && !ground.CanBridge(id,west,east+sign) &&
+                !ground.CanBridge(id,feed,feed),$"{map.Code} supported angle or closed feeder");
+            var live=ground.WithGround(RidgeMap.OriginalPassages|bit,id,west,0,farY:east);
+            var lost=live.WithPassages(RidgeMap.OriginalPassages);
+            Require(live.Clear(OriginX-Bank,west,OriginX+Bank,east) &&
+                !lost.Clear(OriginX-Bank,west,OriginX+Bank,east) && !ground.Open(id),
+                $"{map.Code} oblique travel or hidden span");
+            for(int gate=0;gate<2;gate++)
+            {
+                int x=OriginX+sign*map.GateRadius(gate);
+                Require(!ground.RiverWet(x,feed) && ground.Clear(x,MinY,x,SouthY-RidgeMap.ShelfEntry),
+                    $"{map.Code} gate {gate} lost its passage");
+            }
+            int moved=0;
+            for(int y=map.ShelfTop;y<=map.Bottom;y+=RidgeMap.ReliefPitch/2)
+            {
+                bool dry=y<=SouthY-RidgeMap.ShelfEntry || y>=MinY;
+                Require(old.RiverWet(OriginX+sign*Bank,y) && !old.RiverWet(OriginX+sign*(Bank+1),y),
+                    $"{old.Code} legacy river chart changed at {y}");
+                if(dry)
+                    Require(!map.RiverWet(OriginX+sign*(edge+1),y) &&
+                        map.Grade(OriginX+sign*Bank,y)==(y>=MinY ? 0 : RidgeMap.ShelfRise),
+                        $"{map.Code} wet or displaced bearing at {y}");
+                for(int dx=-RidgeMap.ReliefShoe;dx<=RidgeMap.ReliefShoe;dx+=1000)
+                {
+                    int x=OriginX+dx;
+                    bool wet=map.RiverWet(x,y);
+                    if(ground.RiverWet(x,y)!=wet || live.RiverWet(x,y)!=wet || lost.RiverWet(x,y)!=wet)
+                        Require(false,$"{map.Code} private deck altered channel at {x},{y}");
+                    if(wet && Math.Abs(dx)>edge)
+                    {
+                        Require(!dry && ground.Blocked(x,y),$"{map.Code} feeder on open land {x},{y}");
+                        moved++;
+                    }
+                }
+            }
+            Require(moved>0,$"{map.Code} fixed-width proxy replaced the feeder");
         }
 
         private static void ScaledSpecialistBridge(RidgeMap survey,int west,int east,int seat)

@@ -226,7 +226,7 @@ Shader "Crossing/RidgeShroud"
                 half3 daylight=lerp(half3(1,1,1),half3(.26,.36,.52),_RidgeClimate.z);
                 // Open sky lights broad folds, especially along the sunward
                 // face. Use only the public wind, weather and eye direction.
-                half clearAir=1.-saturate(max(_RidgeClimate.x,_RidgeClimate.z));
+                half clearAir=RidgeClearAir();
                 half grazing=saturate(dot(ray.xz,_ValleySun.xz));
                 half forward=grazing*grazing;
                 half3 crown=lerp(half3(.166,.211,.252),half3(.235,.224,.196),

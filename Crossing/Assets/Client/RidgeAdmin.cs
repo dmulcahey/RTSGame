@@ -61,7 +61,11 @@ namespace Crossing
         {
             adminPages.Clear();
             adminGroups.Clear();
-            if (!Application.isBatchMode || Local.OrdinaryDefaults) keys.Load(profile);
+            if (!Application.isBatchMode || Local.OrdinaryDefaults)
+            {
+                keys.Load(profile);
+                hudSettings.Load(profile);
+            }
             personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"), worldScale: true);
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
             if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Standard;
@@ -821,7 +825,7 @@ namespace Crossing
 
         // Show the resulting numbers, including combined base and percentage
         // edits, using the same rounded queries as the authoritative simulation.
-        private static string AdminExample(RidgeConfig cfg, RidgeSetting field)
+        private string AdminExample(RidgeConfig cfg, RidgeSetting field)
         {
             if (field.Role is Hull hull)
             {
@@ -901,10 +905,10 @@ namespace Crossing
                 "evacPercent" => $"Below {cfg.EvacPercent}% HP",
                 "coverPerGuard" => $"{RidgeShelter.Reduction(1,cfg)}% per gunner",
                 "salvageTicks" => $"{cfg.SalvageTicks/(float)Duel.Rate:0.#} s per load",
-                "guardVsBuilding" => $"{cfg.Shot(Hull.Patrol,Hull.Base,cfg.Damage(Hull.Patrol))} per hit",
-                "guardVsHeavy" => $"{cfg.Shot(Hull.Patrol,Hull.Heavy,cfg.Damage(Hull.Patrol))} per hit",
-                "heavyVsGuard" => $"{cfg.Shot(Hull.Heavy,Hull.Patrol,cfg.Damage(Hull.Heavy))} per hit",
-                "siege" => $"{cfg.Shot(Hull.Heavy,Hull.Base,cfg.Damage(Hull.Heavy))} per hit",
+                "guardVsBuilding" => $"{cfg.Shot(Hull.Patrol,Hull.Base,cfg.Damage(Hull.Patrol),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
+                "guardVsHeavy" => $"{cfg.Shot(Hull.Patrol,Hull.Heavy,cfg.Damage(Hull.Patrol),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
+                "heavyVsGuard" => $"{cfg.Shot(Hull.Heavy,Hull.Patrol,cfg.Damage(Hull.Heavy),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
+                "siege" => $"{cfg.Shot(Hull.Heavy,Hull.Base,cfg.Damage(Hull.Heavy),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
                 "west.yardAlloy" or "east.yardAlloy" => "Initial alloy ore",
                 "west.rare" or "east.rare" or "west.yardRare" or "east.yardRare" => "Initial rare ore",
                 "west.home" or "east.home" or "west.reserve" or "east.reserve" => "Initial alloy",

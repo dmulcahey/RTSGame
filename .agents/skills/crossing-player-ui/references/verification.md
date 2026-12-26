@@ -10,6 +10,8 @@ Wireframes establish grouping and predicted read order. For finish, show a style
 
 Test affected target aspect ratios, compact windows, fullscreen, large text, long localized labels and applicable HDR and SDR modes. On Mac include relevant 16:10 and 16:9 views, high pixel density, keyboard and mouse or trackpad. Use real supported devices for physical-input claims.
 
+Compare the same unedited scene before and after the HUD draws. Measure visible coverage and blocked battlefield input separately. For each affected scale, check the last inside pixel, first outside pixel and seam between adjacent controls. A transparent gap should pass a field command. A real control should intercept it. Look for both invisible blockers and visible edges that let orders through. Include hover, focus, dragging, placement, interrupted input and return from a clean view. Verify the actual recipient and order count. Never hide information to meet a coverage target.
+
 ## Interaction checks
 
 On an authorized interactive path trace the displayed control through dispatch and the seat's receipt to the actual world outcome. An automation acknowledgement alone cannot prove this.

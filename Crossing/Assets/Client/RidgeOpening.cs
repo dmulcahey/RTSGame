@@ -156,10 +156,201 @@ namespace Crossing
                 return (FirstFocus.Build,0,receipt,CompactCommands ? $"Depot {price} · Pick a site." : $"Depot {price} alloy · left-click open ground.","Place depot");
             int node=OpeningAlloy(v);
             if (node<0) return default;
-            string detail=works.Phase==SitePhase.Cold ? $"{Shortcut(RidgeKey.Campus)} · Civic free or +{due} for plant" :
+            string detail=works.Phase==SitePhase.Cold ? $"Works · Civic free or +{due} for plant" :
                 alloy ? $"Depot {price} · {price-v.Stock} alloy short" :
                 paid ? "Worker · Right-click Alloy." : "Send idle workers to haul.";
-            return (FirstFocus.Alloy,node,paid?receipt:"Right-click Alloy to gather",detail,"Find alloy");
+            string task=selected.Count==0 ? free ? "Select idle workers to gather" : "Select a worker to gather" :
+                HasSelectedWorker(v) ? "Right-click Alloy to gather" : "Select a worker to gather";
+            return (FirstFocus.Alloy,node,paid?receipt:task,detail,"Find alloy");
+        }
+
+        // A reported loss takes the tutorial slot, never an order receipt.
+        // A click goes to the impact point. It cannot order a replacement,
+        // reselect the casualty or point back toward a concealed attacker.
+        private RidgeCamera.ReturnView? incidentReturn;
+        private ulong incidentCut;
+        private int currentFront;
+
+        private void ClearIncidents()
+        {
+            incidentReturn=null;
+            currentFront=0;
+            incidentCut=0;
+            ClearAttackAudio();
+        }
+
+        private void ObserveIncidents()
+        {
+            if(ridge==null || view==null || watch!=null || view.PublicAudience ||
+                view.Winner>=0 || !view.InPlay(view.Seat))
+            {
+                if(incidentCut!=0 || incidentReturn.HasValue) ClearIncidents();
+                return;
+            }
+            var log=ridge.Incidents(view);
+            if(log.Cut!=incidentCut)
+            {
+                ClearIncidents();
+                incidentCut=log.Cut;
+            }
+            var urgency=AttackWindow.TakeHighest(log);
+            if(urgency>IncidentUrgency.Information) ReportAttack(view,urgency);
+        }
+
+        private bool LiveFront(out RidgeIncidents.Read log)
+        {
+            log=default;
+            if(!CanCommand || view==null || ridge==null || clean || CurrentSheet()!=Sheet.Command ||
+                !SheetReady || dragging || incidentCut==0) return false;
+            var report=ridge.InputReport(view);
+            if(report==null || report.EffectsThrough!=view.EffectsThrough ||
+                report.EventSerial>view.EventSerial || view.Tick-report.Tick>BattleEvent.PresentationTicks) return false;
+            log=ridge.Incidents(report);
+            return log.Cut==incidentCut;
+        }
+
+        private bool InspectFront(in RidgeIncident item,ulong cut,bool acknowledge)
+        {
+            if(ridge==null || view==null || cut!=incidentCut || !LiveFront(out var log) ||
+                !log.TryGet(item.Key,out var now) || now.AlertSerial!=item.AlertSerial ||
+                view.Tick-now.Tick>BattleEvent.PresentationTicks) return false;
+            if(acknowledge)
+            {
+                if(!log.Acknowledge(now.Key,now.AlertSerial)) return false;
+                currentFront=0;
+                return true;
+            }
+            var camera=ridge.CameraPath;
+            incidentReturn??=new RidgeCamera.ReturnView(camera);
+            currentFront=now.Key;
+            camera.InspectIncident(now.Impact.X,now.Impact.Y,hudSettings.ReducedEffects);
+            return true;
+        }
+
+        private void ReturnToPost(ulong cut)
+        {
+            if(incidentReturn is not { } pose || ridge==null || cut!=incidentCut || !LiveFront(out _)) return;
+            if(ridge.CameraPath.Restore(pose,hudSettings.ReducedEffects))
+            {
+                incidentReturn=null;
+                currentFront=0;
+            }
+        }
+
+        // One displayed incident and one actual successor for the mouse,
+        // focus and bindings. A changed listener cannot reuse either target.
+        internal static bool IncidentPair(RidgeIncidents.Read log,int current,
+            out RidgeIncident item,out RidgeIncident next)
+        {
+            next=default;
+            if(!log.TryGet(current,out item) && !log.TryTop(out item)) return false;
+            if(log.Count>1) log.TryNext(item.Key,out next);
+            return true;
+        }
+
+        private bool IncidentInput()
+        {
+            bool back=keys.Down(RidgeKey.ReturnView), next=keys.Down(RidgeKey.NextIncident);
+            bool ack=keys.Down(RidgeKey.Acknowledge);
+            if(!back && !next && !ack && !keys.Down(RidgeKey.Urgent)) return false;
+            return DispatchIncident(back,next,ack);
+        }
+
+        private bool DispatchIncident(bool back,bool next,bool ack)
+        {
+            if(!LiveFront(out var log)) return true;
+            if(back) ReturnToPost(log.Cut);
+            else
+            {
+                if(IncidentPair(log,currentFront,out var shown,out var successor))
+                {
+                    if(next && successor.Key>0) InspectFront(successor,log.Cut,false);
+                    else if(!next) InspectFront(shown,log.Cut,ack);
+                }
+            }
+            return true;
+        }
+
+        private static Color DangerColor(in RidgeIncident item) =>
+            item.Urgency==IncidentUrgency.Information ? Snow :
+            item.Losses!=0 || item.Urgency==IncidentUrgency.Critical ? Coral : Amber;
+
+        internal static (string Title,string Detail) IncidentText(in RidgeIncident item,Side own)
+        {
+            var impact=item.Impact;
+            string name=$"{RidgeTitle(impact.Kind,own)} #{impact.Id}";
+            string title=impact.Lost ? name+" lost" : name+" hit";
+            string detail=item.Hits==1 && item.Losses==1 ? "Destroyed in combat" :
+                item.Losses>0 ? $"{item.Losses} lost · {item.Hits} hits" :
+                item.Damage==0 ? item.Hits==1 ? "No hull damage" : $"{item.Hits} hits · no hull damage" :
+                item.Hits==1 ? $"{item.Damage} damage taken" : $"{item.Hits} hits · {item.Damage} total damage";
+            return (title,detail);
+        }
+
+        private partial void DrawIncidentMarks(DuelView v,Rect box)
+        {
+            if(!CanCommand || ridge==null || clean || watch!=null) return;
+            var log=ridge.Incidents(v);
+            if(log.Cut!=incidentCut) return;
+            for(int i=0;i<log.Count;i++)
+            {
+                if(!log.TryAt(i,out var item)) continue;
+                var p=InsetPoint(v.Layout,box,item.Impact.X,item.Impact.Y);
+                // A steady double outline also works without colour or motion.
+                float phase=hudSettings.ReducedEffects || item.Acknowledged ? 0 :
+                    Mathf.PingPong((v.Tick-item.Tick)*2f/Duel.Rate,1);
+                var area=Center(p,(item.Acknowledged ? 12 : 16)+phase*6);
+                area=Rect.MinMaxRect(Mathf.Max(box.x,area.x),Mathf.Max(box.y,area.y),
+                    Mathf.Min(box.xMax,area.xMax),Mathf.Min(box.yMax,area.yMax));
+                if(area.width<4 || area.height<4) continue;
+                ui.Edge(area,Ink,3);
+                ui.Edge(area,item.Acknowledged ? Steel : DangerColor(item),item.Acknowledged ? 1 : 2);
+            }
+        }
+
+        private bool DrawIncidents(DuelView v,Rect area)
+        {
+            if(!CanCommand || ridge==null || clean || watch!=null) return false;
+            var log=ridge.Incidents(v);
+            ulong cut=log.Cut;
+            if(cut==0 || cut!=incidentCut) return false;
+            bool returning=incidentReturn.HasValue;
+            if(!IncidentPair(log,currentFront,out var item,out var next))
+            {
+                if(!returning) return false;
+                var button=new Rect(area.xMax-188,area.y,188,area.height);
+                PanelFace(button,HudSurface.Navigation,Enamel);
+                CommandKey(button,"Return to view",Shortcut(RidgeKey.ReturnView),()=>ReturnToPost(cut),
+                    binding:new HudTarget(currentFront,revision:v.ConfigRevision,sighting:(long)cut));
+                return true;
+            }
+            var impact=item.Impact;
+            Color edge=DangerColor(item);
+            Color fill=item.Losses>0 ? new Color32(63,31,34,255) : new Color32(54,42,25,255);
+            if(item.Urgency==IncidentUrgency.Information) fill=Enamel;
+            PanelFace(area,HudSurface.Warning,fill,true);
+            ui.Fill(new Rect(area.x,area.y,4,area.height),edge);
+            SignAt(Insignia(impact.Kind),new Vector2(area.x+24,area.center.y),27,edge);
+            float right=area.xMax;
+            void Key(string label,float width,RidgeKey key,System.Action action)
+            {
+                right-=width;
+                var slot=new Rect(right,area.y,width,area.height);
+                Divider(slot);
+                var recipient=key==RidgeKey.NextIncident ? next : item;
+                CommandKey(slot,label,Shortcut(key),action,
+                    binding:new HudTarget(recipient.Key,(int)key,recipient.AlertSerial,revision:v.ConfigRevision,sighting:(long)cut));
+            }
+            if(returning) Key("Return",88,RidgeKey.ReturnView,()=>ReturnToPost(cut));
+            if(!item.Acknowledged) Key("Acknowledge",124,RidgeKey.Acknowledge,()=>InspectFront(item,cut,true));
+            if(next.Key>0)
+                Key($"Next · {log.Count}",89,RidgeKey.NextIncident,()=>InspectFront(next,cut,false));
+            Key("Look",66,RidgeKey.Urgent,()=>InspectFront(item,cut,false));
+            var (text,detail)=IncidentText(item,v.Own);
+            float width=right-area.x-50;
+            ui.Fit(new Rect(area.x+44,area.y,width,22),text,18,edge,true);
+            ui.Fit(new Rect(area.x+44,area.y+21,width,21),detail,16,Snow);
+            return true;
         }
 
         private void DrawFirstOrders(DuelView v,Rect area)
@@ -167,11 +358,16 @@ namespace Crossing
             var cue=FirstOrder(v);
             if (cue.Focus==FirstFocus.Complete) { firstOrdersDismissed=true; return; }
             if (cue.Focus==FirstFocus.None || dragging) return;
-            ui.Surface(area);
-            ui.Fit(new Rect(area.x+8,area.y,area.width-195,19),cue.Title,15,Mint,true);
-            ui.Fit(new Rect(area.x+8,area.y+18,area.width-195,19),cue.Detail,14,White,minimum:12);
-            var link=new Rect(area.xMax-183,area.y,109,area.height);
-            var dismiss=new Rect(link.xMax,area.y,74,area.height);
+            PanelFace(area,HudSurface.Help,Enamel,true);
+            // Text can cross a sunlit roof even when most of the hint
+            // is over dark foliage. Keep a local backing under both lines.
+            ProtectLabel(new Rect(area.x,area.y,area.width-206,area.height),HudSurface.Help);
+            ui.Fill(new Rect(area.x,area.y,3,area.height),Mint);
+            ui.Fit(new Rect(area.x+11,area.y,area.width-222,22),cue.Title,17,Mint,true);
+            ui.Fit(new Rect(area.x+11,area.y+21,area.width-222,21),cue.Detail,16,Snow,minimum:12);
+            var link=new Rect(area.xMax-206,area.y,120,area.height);
+            var dismiss=new Rect(link.xMax,area.y,86,area.height);
+            ui.Fill(link,new Color32(45,95,101,114));
             Divider(link);
             Divider(dismiss);
             CommandKey(link,cue.Link,"",()=>
@@ -198,9 +394,8 @@ namespace Crossing
             }
             else if (focus==FirstFocus.Alloy)
             {
-                var facts=Overview(v);
-                if(facts.AvailableWorkers>0) selected.Clear();
-                for(int i=0;i<facts.AvailableWorkers;i++) selected.Add(facts.AvailableWorker(i));
+                // Finding a deposit is camera navigation. Only the explicit
+                // Idle and crew controls can expand the player's selection.
                 var node=v.Layout.Site(id);
                 ridge!.CameraPath.SurveyFocus(node.X,node.Y);
             }

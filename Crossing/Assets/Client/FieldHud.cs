@@ -50,14 +50,17 @@ namespace Crossing
         // with unproved captures cannot replay across presentations.
         internal readonly struct HitKey
         {
-            internal readonly Rect Box;
+            // Keep the logical rectangle for focus paint and the exact device
+            // pixels that were visible when this hit list was submitted.
+            internal readonly Rect Box,Pixels;
             internal readonly Directive? Order;
             private readonly System.Reflection.MethodInfo? method;
             private readonly HudTarget? binding;
             private readonly bool captured;
-            internal HitKey(Rect box,Action? action,Directive? order=null,HudTarget? binding=null)
+            internal HitKey(Rect box,Rect pixels,Action? action,Directive? order=null,HudTarget? binding=null)
             {
                 Box=box;
+                Pixels=pixels;
                 Order=order;
                 method=action?.Method;
                 this.binding=binding;
@@ -66,7 +69,7 @@ namespace Crossing
 
             internal bool Matches(in HitKey next,bool delayed)
             {
-                if(Box!=next.Box || method!=next.method || Order.HasValue!=next.Order.HasValue ||
+                if(Pixels!=next.Pixels || Box!=next.Box || method!=next.method || Order.HasValue!=next.Order.HasValue ||
                     binding.HasValue!=next.binding.HasValue ||
                     binding.HasValue && !binding.Value.Same(next.binding.GetValueOrDefault()) ||
                     delayed && (captured || next.captured)) return false;
@@ -82,6 +85,18 @@ namespace Crossing
         private Font sans = null!, mono = null!, title = null!;
         private Vector2 pointer;
         internal int TextSize=100;
+        internal RidgeHudSettings? Display;
+        internal float SurfaceScale(float width,float height) =>
+            LayoutScale(width,height)*((Display?.ScalePercent ?? 100)*.01f);
+        internal bool Highlight(Rect box) => Over(box) || (focus.HasValue && focus.Value.Pixels==Actual(box));
+
+        // Alpha belongs to the local backing only. Do not attenuate symbols,
+        // labels or warning marks. Draw one layer per independent group.
+        internal Color Tint(Color ink,HudSurface surface)
+        {
+            ink.a=Display?.Opacity(surface) ?? 1;
+            return ink;
+        }
         private HitKey? focus;
         private ulong layout,focusedLayout;
         internal bool Browsing=>focus.HasValue;
@@ -92,14 +107,14 @@ namespace Crossing
         private int Top(Vector2 at)
         {
             for(int i=hits.Count-1;i>=0;--i)
-                if(hits[i].key.Box.Contains(at)) return i;
+                if(hits[i].key.Pixels.Contains(at)) return i;
             return -1;
         }
 
         private int Focused()
         {
             if(focus==null) return -1;
-            int i=Top(focus.Value.Box.center);
+            int i=Top(focus.Value.Pixels.center);
             return i>=0 && focus.Value.Matches(hits[i].key,delayed:focusedLayout!=layout) ? i : -1;
         }
 
@@ -111,9 +126,9 @@ namespace Crossing
             {
                 int i=(pos+step*direction+n)%n;
                 var (key,action,receiver)=hits[i];
-                var box=key.Box;
+                var box=key.Pixels;
                 if(action==null && receiver==null || box.width<=0 || box.height<=0 || box.center.x<0 || box.center.y<0 ||
-                    box.center.x>=W || box.center.y>=H || Top(box.center)!=i) continue;
+                    box.center.x>=W*scale || box.center.y>=H*scale || Top(box.center)!=i) continue;
                 focus=key;
                 focusedLayout=layout;
                 return true;
@@ -126,7 +141,7 @@ namespace Crossing
         {
             int i=Focused();
             Blur();
-            return i>=0 && Hit(hits[i].key.Box.center*scale,true);
+            return i>=0 && Hit(hits[i].key.Pixels.center,true);
         }
 
         internal void DrawFocus()
@@ -157,7 +172,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (LayoutOnly && scale>0) return scale;
 #endif
-                return LayoutScale(Screen.width,Screen.height);
+                return SurfaceScale(Screen.width,Screen.height);
             }
         }
 
@@ -218,10 +233,10 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             layoutHeight=height;
 #endif
-            scale = LayoutScale(width,height);
+            scale = SurfaceScale(width,height);
             W = width / scale;
             H = height / scale;
-            pointer = mouse / scale;
+            pointer = mouse;
             hits.Clear();
             pins.Clear();
         }
@@ -236,10 +251,9 @@ namespace Crossing
         internal bool SameHit(List<HitKey> boxes,Vector2 mouse)
         {
             if(scale<=0) return boxes.Count==0 && hits.Count==0;
-            var point=mouse/scale;
-            int current=Top(point);
+            int current=Top(mouse);
             for(int i=boxes.Count-1;i>=0;i--)
-                if(boxes[i].Box.Contains(point)) return current>=0 && boxes[i].Matches(hits[current].key,delayed:true);
+                if(boxes[i].Pixels.Contains(mouse)) return current>=0 && boxes[i].Matches(hits[current].key,delayed:true);
             return current<0;
         }
 
@@ -249,7 +263,7 @@ namespace Crossing
             for (int i = hits.Count - 1; i >= 0; i--)
             {
                 var entry = hits[i];
-                if (!entry.key.Box.Contains(mouse / scale)) continue;
+                if (!entry.key.Pixels.Contains(mouse)) continue;
                 if (press)
                 {
                     PressPoint = mouse / scale;
@@ -263,18 +277,44 @@ namespace Crossing
         }
 
         public void Block(Rect box,Action? action=null,HudTarget? binding=null) =>
-            hits.Add((new HitKey(box,action,binding:binding),action,null));
+            hits.Add((new HitKey(box,Actual(box),action,binding:binding),action,null));
         internal void OrderHit(Rect box,IOrders receiver,Directive order) =>
-            hits.Add((new HitKey(box,null,order),null,receiver));
-        public Rect Actual(Rect box) => new Rect(Mathf.Round(box.x * scale), Mathf.Round(box.y * scale),
-            Mathf.Ceil(box.width * scale), Mathf.Ceil(box.height * scale));
-        public void Fill(Rect box, Color color)
+            hits.Add((new HitKey(box,Actual(box),null,order),null,receiver));
+        internal bool Over(Rect box)=>Actual(box).Contains(pointer);
+        // A control and its backing must share the very same pixel at
+        // every common edge, including a fractional HUD or display scale.
+        // Rounding an origin and then ceiling a width can leave an
+        // invisible hit outside the backing or steal the adjacent action.
+        public Rect Actual(Rect box)
+        {
+            float x=Mathf.Round(box.x*scale), y=Mathf.Round(box.y*scale);
+            float right=Mathf.Round(box.xMax*scale), bottom=Mathf.Round(box.yMax*scale);
+            // Keep a thin rule or a positive health sliver visible when
+            // both edges fall in one pixel. A true zero stays empty.
+            if(right==x && box.width>0) { x=Mathf.Floor(box.center.x*scale); right=x+1; }
+            if(bottom==y && box.height>0) { y=Mathf.Floor(box.center.y*scale); bottom=y+1; }
+            return Rect.MinMaxRect(x,y,right,bottom);
+        }
+        public void Fill(Rect box, Color color) => FillPixels(Actual(box), color);
+
+        // Assemble the four sides inside one device rectangle. Rounding the
+        // sides separately can extend past the last selectable pixel.
+        internal void EdgePixels(Rect box, Color color, float size)
+        {
+            float thickness=Mathf.Min(Mathf.Ceil(size*scale),Mathf.Min(box.width,box.height));
+            FillPixels(new Rect(box.x,box.y,box.width,thickness),color);
+            FillPixels(new Rect(box.x,box.yMax-thickness,box.width,thickness),color);
+            FillPixels(new Rect(box.x,box.y,thickness,box.height),color);
+            FillPixels(new Rect(box.xMax-thickness,box.y,thickness,box.height),color);
+        }
+
+        internal void FillPixels(Rect pixels, Color color)
         {
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(LayoutOnly) return;
 #endif
             GUI.color = color.linear;
-            GUI.DrawTexture(Actual(box), Texture2D.whiteTexture);
+            GUI.DrawTexture(pixels, Texture2D.whiteTexture);
             GUI.color = Color.white;
         }
         public void Edge(Rect box, Color color, float size = 1)
@@ -309,19 +349,23 @@ namespace Crossing
             return style;
         }
 
+        internal static int RequestedSize(int size,int type,int panel)=>
+            Mathf.RoundToInt(size*type/(float)panel);
+
         public void Text(Rect box, string text, int size, Color color, bool bold = false,
             TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
         {
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(LayoutOnly) return;
 #endif
-            // Enlarge in the available space without clipping a label at
-            // small resolutions. Keep the original metrics for standard text.
-            if(TextSize>100)
+            // The HUD scale sets the frame, not a second reduction in
+            // requested type size. Keep native text when the cell permits.
+            int panel=Display?.ScalePercent??100;
+            if(TextSize>panel)
             {
                 var bounds=Actual(box);
                 measure.text=text;
-                int target=Mathf.RoundToInt(size*TextSize*.01f);
+                int target=RequestedSize(size,TextSize,panel);
                 for(;target>size;--target)
                 {
                     var extent=Style(target,bold,align,fixedWidth).CalcSize(measure);
@@ -364,8 +408,8 @@ namespace Crossing
         public Color Cell(Rect area,Action action,bool enabled=true,bool current=false,bool warning=false,
             HudTarget? binding=null)
         {
-            bool over=enabled && area.Contains(pointer);
-            if(over || current) Fill(area,over ? Rgb(0x35555F) : Rgb(0x1C4148));
+            bool over=enabled && Highlight(area);
+            if(over || current) Fill(area,over ? Tint(Rgb(0x30525B),HudSurface.Focus) : Rgb(0x17515A,.58f));
             else if(!enabled) Fill(area,Rgb(0x041218,.48f));
             if(current || over || warning)
                 Fill(new Rect(area.x+5,area.yMax-3,area.width-10,3),warning ? Amber : Mint);
@@ -393,7 +437,7 @@ namespace Crossing
 
         private void PaintButton(Rect area,string text,bool primary,bool enabled,bool active,int size)
         {
-            bool hover = enabled && area.Contains(pointer);
+            bool hover = enabled && Over(area);
             Color background = !enabled ? Ink : primary ? (hover ? White : Mint) :
                 hover ? Rgb(0x34565C) : active ? Rgb(0x235054) : Blue;
             Fill(area, background);

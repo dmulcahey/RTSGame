@@ -79,11 +79,11 @@ namespace Crossing
         {
             if (!positioningOperation) return false;
             dragging=false;
-            if (Input.GetMouseButtonDown(1)) { CancelBuild(); return true; }
+            if (TargetRight) { CancelBuild(); return true; }
             var actor=SiteOperator(v);
             if (actor==null)
             { CancelBuild(); Notice("Placement cancelled. Check the operator, load and receiver."); return true; }
-            if (!ConfirmPinned && (blocked || !Input.GetMouseButtonDown(0) && !ConfirmPoint)) return true;
+            if (!ConfirmPinned && (blocked || !TargetLeft && !ConfirmPoint)) return true;
             if (!TrySiteGround(v,pixel,out int x,out int y)) { Notice("Choose a point on the ground."); return true; }
             var order=Positioned(x,y);
             string need=ExactOperationNeed(v,actor,order);
@@ -128,11 +128,13 @@ namespace Crossing
             operationTint=colour;
         }
 
+        internal static readonly Rect OperationSiteCard=new(16,119,450,98);
+
         private void DrawOperationSiteCard(DuelView v)
         {
             var actor=SiteOperator(v);
             if (actor==null || OperationSiteKind(actor,operationSite) is not Hull kind) return;
-            ui.Card(new Rect(16,119,450,98));
+            ui.Card(OperationSiteCard);
             string action=operationSite.Action==Maneuver.Train ? "Assemble" : "Unload";
             ui.Fit(new Rect(28,124,314,28),$"{action} {RidgeOrders.Name(kind)}   ·   #{operationCrane}",16,White,true);
             ui.Button(new Rect(348,124,106,30),"Cancel   Esc",CancelBuild,size:15);

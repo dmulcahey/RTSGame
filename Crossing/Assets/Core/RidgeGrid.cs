@@ -214,22 +214,30 @@ namespace Crossing
         // Called only at the first lethal crossing in the simultaneous volley.
         // A sold, retrained or evacuated unit cannot create a payout. The basis
         // is the actual alloy quote, unaffected by subsequent price changes.
-        private void GridSalvage(Unit attacker, Unit target,MapSight eyes,ref int oldest)
+        private void GridSalvage(int attackerSeat, Unit target,MapSight eyes,ref int oldest)
         {
-            if (attacker.Seat == target.Seat ||
+            bool original=CombatRules==RidgeCombatRules.Original;
+            if ((original ? attackerSeat==target.Seat : !Hostile(attackerSeat,target.Seat)) ||
                 (target.Kind != Hull.Patrol && target.Kind != Hull.Heavy)) return;
             if (wrecks.Count == RidgeEconomy.Capacity)
             {
                 // An unseen kill must not retire a visible worksite. Recycle
                 // only unobserved equipment, oldest first, or forgo this drop.
                 // Ground observers, terrain and relay sight are fixed until
-                // damage lands. A prefix visible to either seat stays so for
+                // damage lands. A prefix visible to any active seat remains for
                 // this volley. Test a replacement again at the same index.
                 eyes.Grid?.VolleyOrigins(this);
                 while(oldest<wrecks.Count)
                 {
                     var w=wrecks[oldest];
-                    if(!SeesPoint(0,w.X,w.Y,eyes) && !SeesPoint(1,w.X,w.Y,eyes)) break;
+                    // Original recordings used the first two seats even
+                    // in larger deployments. Preserve that retirement order.
+                    bool visible=false;
+                    int count=original ? RidgeCapacity.PairedSeats : SeatCount;
+                    for(int seat=0;seat<count;++seat)
+                        if((original || InPlay(seat)) && SeesPoint(seat,w.X,w.Y,eyes))
+                        { visible=true; break; }
+                    if(!visible) break;
                     ++oldest;
                 }
                 if(oldest==wrecks.Count) return;

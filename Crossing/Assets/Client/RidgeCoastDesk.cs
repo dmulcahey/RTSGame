@@ -166,16 +166,8 @@ namespace Crossing
                 pos.y=.001f*(afloat ? RidgeCoast.Water : RidgeCoast.BankHeight);
                 return pos;
             }
-            void Stroke(Vector3 a,Vector3 b)
-            {
-                var p=lens.WorldToScreenPoint(a);
-                var q=lens.WorldToScreenPoint(b);
-                if (p.z<=lens.nearClipPlane || q.z<=lens.nearClipPlane) return;
-                var from=new Vector2(p.x,Screen.height-p.y)/Scale;
-                var to=new Vector2(q.x,Screen.height-q.y)/Scale;
-                Line(from,to,Ink,4);
-                Line(from,to,ink,2);
-            }
+            void Stroke(Vector3 a,Vector3 b)=>DrawSiteStroke(lens.WorldToScreenPoint(a),
+                lens.WorldToScreenPoint(b),lens.nearClipPlane,ink);
             var pier=s.Pier;
             int dry=landing ? -s.Step : -pier.DryLength;
             int half=landing ? s.Marine.LandingHalf : pier.DockHalf;

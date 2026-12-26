@@ -187,7 +187,22 @@ namespace Crossing
                     throw new InvalidOperationException("Missed the level-ground rejection control.");
 
                 int row=RidgeLayout.SouthY;
-                int eye=toe+range/2,shorter=range-1;
+                int shorter=range-1;
+                if(map.Relief)
+                {
+                    // The original X crest need not survive a new profile.
+                    // Find a real full-rise pair on the shared civic terrace.
+                    row-=map.Spine;
+                    int edge=RidgeLayout.OriginX+map.LandMargin;
+                    for(;crest<edge;crest+=RidgeMap.ReliefGrid.Pitch)
+                    {
+                        int delta=map.Grade(crest,row)-map.Grade(crest-shorter,row);
+                        if(delta>=RidgeLayout.FirstRise &&
+                            map.Grade(crest,row)-map.Grade(crest-outer,row)>=RidgeLayout.FirstRise) break;
+                    }
+                    if(crest>=edge) throw new InvalidOperationException("Missing full-rise relief control.");
+                }
+                int eye=crest-range/2;
                 foreach(bool split in new[]{false,true})
                 foreach(bool reverse in new[]{false,true})
                 {
@@ -505,19 +520,19 @@ namespace Crossing
             }
         }
 
-        internal void CheckGradeEnvelope()
+        internal void CheckGradeEnvelope(RidgeMap? prior=null)
         {
             CandidateGrid.CheckGradeEnvelope(this);
-            CheckSurveyGrades();
+            CheckSurveyGrades(prior);
         }
 
         // Deliberately stage enough prior endpoint queries to open the
         // public plane. Test its exact limit and the first invalid index.
-        private void CheckSurveyGrades()
+        private void CheckSurveyGrades(RidgeMap? prior)
         {
             var terrain=new SurveyGrades();
             var map=layout.Survey;
-            var other=map.AtScale(!map.WorldScale);
+            var other=prior??map.AtScale(!map.WorldScale);
             int width=RidgeExploration.Columns(map),height=RidgeExploration.Rows(map);
             int count=checked(width*height);
             terrain.Prepare(map);
@@ -2396,8 +2411,158 @@ namespace Crossing
 
         }
 
+        // Reference for the relief survey only. Intersect every candidate
+        // triangle edge inside the segment box, independent of the production
+        // traversal and its integer floors. Omitting the diagonal can reveal
+        // a target even when both the vertical and horizontal edges clear.
+        private static bool ReliefOracle(RidgeMap map,int x,int y,int tx,int ty,out bool diagonal)
+        {
+            var grid=map.ReliefSurface;
+            const int pitch=RidgeMap.ReliefGrid.Pitch;
+            int x0=(Math.Min(x,tx)-grid.Left)/pitch,y0=(Math.Min(y,ty)-grid.Top)/pitch;
+            int x1=(Math.Max(x,tx)-grid.Left)/pitch,y1=(Math.Max(y,ty)-grid.Top)/pitch;
+            int dx=tx-x,dy=ty-y;
+            int a=map.Grade(x,y)+RidgeTactics.SensorHeight,b=map.Grade(tx,ty)+RidgeTactics.SensorHeight;
+            bool slope=false,axis=false;
+            for(int j=y0;j<=y1;j++)
+            for(int i=x0;i<=x1;i++)
+            {
+                int sx=grid.Left+i*pitch-x,sy=grid.Top+j*pitch-y;
+                bool Blocks(int u,int v)
+                {
+                    long d=(long)dx*v-(long)dy*u;
+                    long n=(long)sx*v-(long)sy*u;
+                    long f=(long)sx*dy-(long)sy*dx;
+                    if(d<0) { d=-d; n=-n; f=-f; }
+                    if(n<=0 || n>=d || f<0 || f>d) return false;
+                    int h=grid.Height(i,j),end=grid.Height(i+u/pitch,j+v/pitch);
+                    return h*(d-f)+end*f>=a*(d-n)+b*n;
+                }
+                axis|=Blocks(pitch,0) || Blocks(0,pitch);
+                slope|=Blocks(pitch,pitch);
+            }
+            diagonal=slope && !axis;
+            return !axis && !slope;
+        }
+
+        private static void ReliefRays()
+        {
+            int clear=0,blocked=0,vertical=0,diagonals=0;
+            var rays=new RidgeMap.SurveyRays();
+            void Check(RidgeMap map,int x,int y,int tx,int ty,bool expected)
+            {
+                rays.Begin(map,x,y,Math.Max(Math.Abs(tx-x),Math.Abs(ty-y)));
+                if(map.FireLine(x,y,tx,ty)!=expected || map.FireLine(tx,ty,x,y)!=expected ||
+                    rays.FireLine(tx,ty)!=expected)
+                    throw new InvalidOperationException($"Relief sight {map.Code} ({x},{y}) to ({tx},{ty}) expected {expected}.");
+            }
+            foreach(var (seed,compact) in new[]{(68231,false),(615,true)})
+            {
+                var basis=RidgeMap.Generate(seed,compact).WithFrontier(true,true).WithWilds();
+                foreach(bool coast in new[]{false,true})
+                {
+                    var old=coast ? basis.WithCoast().WithBights() : basis;
+                    var survey=old.WithRelief();
+                    var game=CapacityGame(CapacityRules(),false,survey);
+                    game.CheckGradeEnvelope(old.AtScale());
+                    var map=game.View(0).Layout;
+                    Require(map.Relief && !map.SameSurvey(old.AtScale()),"Lost the relief profile in a private report.");
+                    var random=new Random(seed);
+                    int limit=RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Scout));
+                    const int centre=RidgeLayout.OriginX;
+                    int room=map.LandMargin-limit;
+                    for(int k=0;k<256;k++)
+                    {
+                        int x=centre+random.Next(-room,room),y=random.Next(map.ShelfTop+limit,map.Bottom-limit);
+                        int tx=k%4==0 ? x : x+random.Next(-limit,limit);
+                        int ty=k%4==1 ? y : y+random.Next(-limit,limit);
+                        if(!map.Visible(x,y,tx,ty) || !map.Visible(tx,ty,x,y)) continue;
+                        bool allowed=ReliefOracle(map,x,y,tx,ty,out bool diagonal);
+                        Check(map,x,y,tx,ty,allowed);
+                        if(allowed) clear++;
+                        else
+                        {
+                            blocked++;
+                            if(tx==x) vertical++;
+                            if(diagonal) diagonals++;
+                        }
+                    }
+                    // Find a diagonal crest on the actual survey. Move both
+                    // eyes outward by one millimetre across the first tangent.
+                    // The axis-only control must still say clear at this point.
+                    var grid=map.ReliefSurface;
+                    const int pitch=RidgeMap.ReliefGrid.Pitch;
+                    int arm=(int)Math.Sqrt((long)limit*limit/8);
+                    bool found=false;
+                    for(int j=1;!found && grid.Top+(j+1)*pitch<map.Bottom-arm;j++)
+                    for(int i=1;!found && grid.Left+(i+1)*pitch<centre+map.LandMargin-arm;i++)
+                    {
+                        int x=grid.Left+i*pitch+pitch/2,y=grid.Top+j*pitch+pitch/2;
+                        if(x-arm<centre-map.LandMargin || y-arm<map.ShelfTop) continue;
+                        int crest=grid.Height(i,j)+grid.Height(i+1,j+1);
+                        if(crest<=grid.Height(i+1,j)+grid.Height(i,j+1)) continue;
+                        bool Above(int r)=>map.Grade(x-r,y+r)+map.Grade(x+r,y-r)+2*RidgeTactics.SensorHeight>crest;
+                        if(Above(arm)) continue;
+                        int low=0,high=arm;
+                        while(high-low>1)
+                        {
+                            int mid=(low+high)/2;
+                            if(Above(mid)) low=mid; else high=mid;
+                        }
+                        if(!map.Visible(x-high,y+high,x+high,y-high) ||
+                            !map.Visible(x+high,y-high,x-high,y+high) ||
+                            !ReliefOracle(map,x-low,y+low,x+low,y-low,out _) ||
+                            ReliefOracle(map,x-high,y+high,x+high,y-high,out bool diagonal) || !diagonal) continue;
+                        Check(map,x-low,y+low,x+low,y-low,true);
+                        Check(map,x-high,y+high,x+high,y-high,false);
+                        long before=GC.GetAllocatedBytesForCurrentThread();
+                        bool leaked=map.FireLine(x-high,y+high,x+high,y-high) || rays.FireLine(x+high,y-high);
+                        Require(!leaked && before==GC.GetAllocatedBytesForCurrentThread(),"Warm relief ray changed or allocated.");
+                        diagonals++;
+                        found=true;
+                    }
+                    Require(found,"Missing one-millimetre diagonal crest control.");
+                    if(!coast) continue;
+                    var sea=map.Coast!;
+                    int y0=sea.Top+RidgeMap.ReliefGrid.Pitch;
+                    Check(map,centre,y0,centre+limit,y0,true);
+                    // Across a flat working lip the dry edge is 750 mm above
+                    // water. An exact tangent at 600 mm sensor height blocks.
+                    bool checkedLip=false;
+                    foreach(var edge in sea.Shores)
+                    {
+                        if(edge.DY!=-1 || edge.Length<2*RidgeMap.ReliefGrid.Pitch) continue;
+                        var p=edge.At(edge.Length/2);
+                        int wet=p.Y-(RidgeCoast.BankHeight-RidgeCoast.Water-RidgeTactics.SensorHeight);
+                        int dry=p.Y+RidgeTactics.SensorHeight;
+                        if(!sea.Wet(p.X,wet) || map.Grade(p.X,dry)!=RidgeCoast.BankHeight ||
+                            !map.Visible(p.X,wet,p.X,dry)) continue;
+                        Check(map,p.X,wet,p.X,dry,false);
+                        Check(map,p.X,wet-1,p.X,dry,true);
+                        checkedLip=true;
+                        break;
+                    }
+                    Require(checkedLip,"Missing clear waterline tangent control.");
+                    foreach(int sign in new[]{-1,1})
+                    {
+                        int y=sea.ShelfTop-pitch,x=centre+sign*RidgeMap.ThirdHalf;
+                        int dry=x+sign*RidgeTactics.SensorHeight;
+                        int wet=dry-sign*(map.Grade(dry,y)-RidgeCoast.Water);
+                        Require(sea.Wet(wet,y) && map.Grade(x,y)>RidgeCoast.BankHeight &&
+                            map.Grade(x,y)==map.Grade(dry,y),"Missing elevated inlet lip.");
+                        Check(map,wet,y,dry,y,false);
+                        Check(map,wet-sign,y,dry,y,true);
+                    }
+                }
+            }
+            rays.Clear();
+            Console.WriteLine($"Relief rays clear={clear}, blocked={blocked}, vertical={vertical}, diagonal only={diagonals}");
+            Require(clear>0 && blocked>0 && vertical>0 && diagonals>0,"Unexercised relief obstruction.");
+        }
+
         internal static void SightingGapChecks()
         {
+            ReliefRays();
             Scenario.Isolated(() =>
             {
                 var game=ScaleBattle(CapacityRules(("fog",1)));

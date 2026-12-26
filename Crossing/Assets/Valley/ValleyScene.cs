@@ -808,6 +808,12 @@ namespace Crossing
             Object.Destroy(old);
         }
 
+        // Terrace cuts once depended only on station. V14 also turns the
+        // whole feeder and low banks from public survey data. Reports and
+        // occupied sites still share a single channel.
+        internal static bool RiverChanged(RidgeMap? before,RidgeMap? after) =>
+            (before?.Relief==true || after?.Relief==true) && before?.SameSurvey(after)!=true;
+
         private void BindShelf(RidgeMap? survey)
         {
             var next = survey != null && survey.Extended ? survey : null;
@@ -845,17 +851,17 @@ namespace Crossing
             bool shoreChanged = (shelfMap?.Flanks == true || next?.Flanks == true) &&
                 (shelfMap?.Flanks != next?.Flanks || shelfMap?.Margin != next?.Margin ||
                  shelfMap?.Station != next?.Station);
+            bool riverChanged=RiverChanged(shelfMap,next);
             shelfMap = next;
             if (bankPines != null) Active(bankPines, next == null);
             if (innerPines != null) Active(innerPines, next?.Frontier != true);
-            // Free shores extend to the public plain's edges. Only a different
-            // station (or a return to legacy bands) changes the dry cut.
+            // Free shores extend to the public plain's edges.
             bool openBank = next?.Wilds == true;
             int? station = next?.FreeBanks == true ? next.Station : (int?)null;
             float mouth=next?.Coastal==true ? (next.MainY-next.ShelfTop)*.001f : float.PositiveInfinity;
             bool changeEnd=mouth!=riverEnd;
-            bool changeCourse=station.HasValue!=freeBankStation.HasValue;
-            if (changeEnd || freeBankStation != station)
+            bool changeCourse=riverChanged || station.HasValue!=freeBankStation.HasValue;
+            if (changeEnd || riverChanged || freeBankStation != station)
             {
                 void Retire(Transform? part)
                 {
@@ -877,7 +883,7 @@ namespace Crossing
                 var leaves = new ValleyMesh();
                 var cliffs = ValleyTerrain.Cliffs(leaves,true,false,hidden,hidden,next);
                 RidgeBanks.Dress(cliffs,leaves,false,next);
-                RidgeBanks.Bars(cliffs,leaves,new RiverBanks(),mouth,station.HasValue);
+                RidgeBanks.Bars(cliffs,leaves,new RiverBanks(),mouth,station.HasValue,next);
                 wildRavine = Draw("Surveyed channel",cliffs,fieldStone);
                 wildWindbreaks = Draw("Surveyed bank trees",leaves,fieldTrees);
             }
@@ -889,8 +895,8 @@ namespace Crossing
             {
                 // Only the original headwater reach is displaced. Restore
                 // every mesh when returning to the lobby or a legacy survey.
-                if (upperCurrent!=null) Rebind(upperCurrent,RiverBanks.UpperSurface(mouth,station.HasValue));
-                Rebind(channelBed,RiverBanks.Bottom(true,mouth,next?.Coast,station.HasValue).Bake("Channel bed"));
+                if (upperCurrent!=null) Rebind(upperCurrent,RiverBanks.UpperSurface(mouth,station.HasValue,next));
+                Rebind(channelBed,RiverBanks.Bottom(true,mouth,next?.Coast,station.HasValue,next).Bake("Channel bed"));
                 if (changeEnd && !RiverMirror.Lit) ValleySea.Cut(riverMaterial,next);
                 riverEnd=mouth;
             }
@@ -920,11 +926,12 @@ namespace Crossing
             if (next == null || !next.Frontier) return;
             if (next.Coast is { } coast)
             {
-                var water=ValleySea.Build(basin,next,riverMaterial);
+                var chart=new ValleySea.Chart(next,coast);
+                var water=ValleySea.Build(basin,next,riverMaterial,chart);
                 northTiles.Add(water);
                 owned.Add(water.GetComponent<MeshFilter>().sharedMesh);
                 var canopy=new ValleyMesh();
-                var (bank,scenery)=ValleyTerrain.Estuary(next,coast,canopy);
+                var (bank,scenery)=ValleyTerrain.Estuary(next,coast,canopy,chart);
                 var ground=bank.Ground.Bake("Tidal approaches",true);
                 owned.Add(ground);
                 var visual=bank.Surface.Bake("Tidal approaches and waterline strata");
@@ -1031,21 +1038,39 @@ namespace Crossing
                                RayCoordinate(start.z, unit.z, distance));
         }
 
+        // Set an analytic far limit, then allow any nearer deck or terrain
+        // triangle to win the pick. Only the closed v14 feeder can use its
+        // water plane. Protect both surveyed landing levels on oblique rays.
+        internal static float GroundLimit(Ray ray,RidgeMap? map,float mouth)
+        {
+            float distance=-ray.origin.y/Mathf.Min(ray.direction.y,-.001f);
+            if(map==null || ray.direction.y>=-.001f || !map.Coastal && !map.Relief) return distance;
+            float plane=(ValleyFall.Water-ray.origin.y)/ray.direction.y;
+            if(plane<0) return distance;
+            var point=RayPoint(ray,plane);
+            var level=RayPoint(ray,distance);
+            if(map.Coast is { } coast)
+            {
+                // A ray through a negative dry return can enter the chart
+                // at grade zero, then cross the inland seam before reaching
+                // water. Keep that bank in range for the collider below.
+                bool Chart(Vector3 p)=>OnSeaChart(coast,
+                    RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),
+                    map.MainY-Mathf.RoundToInt(p.z*1000));
+                if(distance<0 || level.z>=mouth || Chart(point) || map.Relief && Chart(level)) return plane;
+            }
+            if(!map.Relief) return distance;
+            bool Closed(Vector3 p)
+            {
+                float n=p.z*1000+map.Station;
+                return n>RidgeMap.OldNorth && n<RidgeMap.ShelfEntry && Mathf.Abs(p.x)*1000<RidgeMap.ReliefShoe;
+            }
+            return Closed(point) && Closed(level) && RiverBanks.InChannel(map,point) ? plane : distance;
+        }
+
         public Vector3 Ground(Ray ray)
         {
-            float distance = -ray.origin.y / Mathf.Min(ray.direction.y, -.001f);
-            if (shelfMap?.Coast is { } coast && ray.direction.y<-.001f)
-            {
-                float plane=(ValleyFall.Water-ray.origin.y)/ray.direction.y;
-                var point=RayPoint(ray, plane);
-                int sx=RidgeLayout.OriginX+Mathf.RoundToInt(point.x*1000);
-                int sy=shelfMap.MainY-Mathf.RoundToInt(point.z*1000);
-                // Let the nearer dry triangles win. The historical zero
-                // plane would otherwise mask the entire negative apron.
-                if (plane>=0 && (distance<0 || RayPoint(ray, distance).z>=riverEnd ||
-                    (OnSeaChart(coast,sx,sy))))
-                    distance=plane;
-            }
+            float distance=GroundLimit(ray,shelfMap,riverEnd);
             foreach (var ridge in ridges)
                 if (ridge.surface.Raycast(ray, out RaycastHit hit, distance)) distance = hit.distance;
             for(int i=0;ray.direction.y<-.001f && i<elevatedCount;i++)
@@ -1352,13 +1377,17 @@ namespace Crossing
             return Side.Custodians;
         }
 
+        internal RidgeWeather.Lighting Illuminate(RidgeConfig? rules,int tick)
+        {
+            var light=new RidgeWeather.Lighting(rules,tick,warmKey);
+            sun.intensity=daylight*light.Strength;
+            sun.color=light.Key;
+            return light;
+        }
+
         internal void BindSurvey(DuelView? state)
         {
             if(state==null) SetWardDrives(default,default);
-            int light=state==null?0:RidgeTactics.Phase(state.Config,state.Tick);
-            sun.intensity=daylight*(light switch {1=>.61f,2=>.38f,3=>.75f,_=>1f});
-            sun.color=light switch {1=>new Color(.8f,.88f,1f),2=>new Color(.58f,.72f,1f),
-                3=>new Color(1,.75f,.6f),_=>warmKey};
             // WithPassages shares the original public survey. A reversible
             // lane change must not rebuild all rock, tree and home batches.
             if (state != null && chart != state.Layout && SameSurvey(chart,state.Layout))
@@ -1514,8 +1543,8 @@ namespace Crossing
                 {
                     wardSites[seat]=site;
                     int bank=state.BankOf(seat);
-                    Vector3 entry=new Vector3((bank==0?-1:1)*ValleyTerrain.WardBank(state.Layout),RidgeLayout.Level(state.Layout.LandMargin*.001f),
-                        (state.Layout.MainY-site.Y)*.001f);
+                    Vector3 entry=new Vector3((bank==0?-1:1)*ValleyTerrain.WardBank(state.Layout),
+                        ValleyTerrain.WardHeight(state.Layout,bank,site.Y),(state.Layout.MainY-site.Y)*.001f);
                     homes[seat]=RidgeSettlements.HomeWard(basin,fieldWorks,fieldTrees,
                         state.FactionOf(seat),bank,entry,state.Layout.Survey);
                 }

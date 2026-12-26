@@ -88,6 +88,22 @@ class EditorTestCompilation(unittest.TestCase):
         self.assertEqual(list(commands), [assembly, dedicated])
 
 
+class WireDiagnostics(unittest.TestCase):
+    def test_peer_labels_follow_the_hello(self):
+        # A passing suite once named a retired peer. Check direct diagnostics
+        # without a host build. Leave independent expected and rejected IDs
+        # alone. Revisit with the four-byte hello or suite source layout.
+        literal = re.compile(r'\b(?:Console\.(?:Error\.)?Write(?:Line)?|ArgumentException)'
+                             r'\s*\(\s*[$@]*"[^"\n]*\bDL[0-9]{2}\b')
+        self.assertRegex('Console.WriteLine($"PASS DL30 {count}");', literal)
+        self.assertNotRegex('Console.WriteLine($"PASS {WireLabel} {count}");', literal)
+        project = preflight.PROJECT
+        sources = [*sorted((project/'Tests').glob('*.cs')), project/'Tools/Scale/Program.cs']
+        self.assertIn(project/'Tests/NetworkChecks.cs', sources)
+        stale = [str(path.relative_to(project)) for path in sources if literal.search(path.read_text())]
+        self.assertEqual(stale, [], "Use NetworkChecks.WireLabel or omit the peer label")
+
+
 class Catalogue(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory(prefix="compile probe ")

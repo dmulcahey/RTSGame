@@ -5,8 +5,248 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        internal bool ProbeSeaReach(int x,int y,int reach)=>SeaWithinReach(x,y,reach);
+    }
+
     public static partial class DuelChecks
     {
+        // Two legal coastal economies on the same public chart. Both seats
+        // commission, build, launch, survey and collect without fixture edits.
+        // A probe of static dock geometry cannot establish access or payment.
+        private static void ReliefFishing(RidgeMap chart)
+        {
+            var d=PortTrial(chart,0,RidgeConfig.Standard.FerryCapacity);
+            var cfg=d.View(0).Config;
+            int[] seats={0,1};
+            var moorings=new ShoreSite[seats.Length];
+            var crews=new int[seats.Length];
+            var boats=new int[seats.Length];
+            var nodes=new int[seats.Length];
+            var cash=new int[seats.Length];
+            foreach(int seat in seats) Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Advance(d,cfg.WorksSeat);
+            int Budget(Hull kind)=>seats.Max(i=>2*chart.Margin*Duel.Rate/cfg.Speed(kind,d.View(i).Own));
+            foreach(int seat in seats)
+            {
+                var view=d.View(seat);
+                var board=view.Layout;
+                var sea=board.Coast!;
+                Require(cfg.Fog && view.HomeWorks.Online,chart.Code+" missing commissioned harbor services");
+                crews[seat]=Own(d,seat,Hull.Worker).Id;
+                int bank=view.BankOf(seat);
+                int home=board.RearStation(bank,CandidateSlot(bank,view.HomePad));
+                var source=sea.Shoals[RidgeMap.Banks+bank];
+                nodes[seat]=Enumerable.Range(board.DrySites,board.SiteTotal-board.DrySites).Single(i=>
+                    (board.Site(i).X,board.Site(i).Y)==source);
+                int best=int.MaxValue;
+                foreach(var edge in sea.Shores)
+                {
+                    if(edge.Region!=bank || edge.DX==0) continue;
+                    int along=Math.Clamp((home-edge.Y)*edge.DX,0,edge.Length);
+                    var at=edge.At(along);
+                    if(!sea.TryDock(at.X,at.Y,out var site) || Math.Abs(site.Y-home)>=best ||
+                        !RidgeFleet.CanLaunch(board,site,seat) ||
+                        RidgeSiting.Probe(view,crews[seat],Hull.Dock,site.X,site.Y,site.Heading).Length!=0)
+                        continue;
+                    moorings[seat]=site;
+                    best=Math.Abs(site.Y-home);
+                }
+                Require(best<int.MaxValue,$"{chart.Code} bank {bank} missing legal rear dock");
+                var p=moorings[seat];
+                Scenario.Order(d,seat,new Directive(Maneuver.PlaceDock,crews[seat],p.X,p.Y,p.Heading));
+            }
+            bool ReadyDock(int seat)
+            {
+                var poll=new Duel.ScenarioPoll(d,seat);
+                return poll.OwnCount(Hull.Dock)==1 && poll.First(Hull.Dock).BuildTicks==0;
+            }
+            Until(d,Budget(Hull.Worker)+cfg.Duration(Hull.Dock),()=>seats.All(ReadyDock),chart.Code+" rear docks");
+            foreach(int seat in seats)
+            {
+                var dock=Own(d,seat,Hull.Dock);
+                var site=moorings[seat];
+                Require(At(dock,(site.X,site.Y)) && dock.Heading==site.Heading,chart.Code+" dock changed bearing");
+                Order(d,seat,Maneuver.Train,dock.Id,(int)Hull.Skimmer);
+            }
+            Advance(d,cfg.Duration(Hull.Skimmer)+cfg.DeployTicks);
+            foreach(int seat in seats)
+            {
+                var boat=Own(d,seat,Hull.Skimmer);
+                boats[seat]=boat.Id;
+                var source=chart.Site(nodes[seat]);
+                Require(At(boat,moorings[seat].Berth),chart.Code+" failed launch");
+                March(d,seat,boat.Id,(source.X,source.Y));
+            }
+            bool AtShoal(int seat)
+            {
+                var p=d.CrewStepSample(boats[seat],crews[seat]);
+                var deposit=chart.Site(nodes[seat]);
+                return (p.X,p.Y)==(deposit.X,deposit.Y);
+            }
+            Until(d,Budget(Hull.Skimmer),()=>seats.All(AtShoal),chart.Code+" coastal prospecting");
+            foreach(int seat in seats)
+            {
+                var own=ShelterPacket(d,seat);
+                int node=nodes[seat],other=nodes[1-seat];
+                Require(own.Observed(node) && own.Remaining[node]==cfg.ShoalAlloy &&
+                    !own.Observed(other) && own.Remaining[other]==-1,chart.Code+" invalid shoal knowledge");
+                cash[seat]=own.Stock;
+                Order(d,seat,Maneuver.Gather,boats[seat],node);
+            }
+            Advance(d,cfg.SkimmerTicks);
+            foreach(int seat in seats)
+            {
+                var view=d.View(seat);
+                Require(Actor(d,seat,boats[seat]).Cargo==cfg.SkimmerLoad &&
+                    view.Remaining[nodes[seat]]==cfg.ShoalAlloy-cfg.SkimmerLoad &&
+                    view.Stock==cash[seat] && view.Delivered==0 && view.Remaining[nodes[1-seat]]==-1,
+                    chart.Code+" missing cargo, early credit or leaked rival extraction");
+            }
+            var paid=new bool[seats.Length];
+            bool Credited()
+            {
+                foreach(int seat in seats)
+                {
+                    if(paid[seat]) continue;
+                    var ship=d.CrewStepSample(boats[seat],crews[seat]);
+                    if(ship.Cargo!=0) continue;
+                    var view=ShelterPacket(d,seat);
+                    int due=cfg.SkimmerLoad*cfg.RecoveryRate(false);
+                    Require((ship.X,ship.Y)==moorings[seat].Berth && view.Stock==cash[seat]+due/100 &&
+                        view.Delivered==due/100 && view.AlloyFraction==due%100 &&
+                        view.Remaining[nodes[1-seat]]==-1,chart.Code+" coastal receipt or privacy");
+                    paid[seat]=true;
+                }
+                return paid[0] && paid[1];
+            }
+            Until(d,Budget(Hull.Skimmer),Credited,chart.Code+" returning workboats");
+            Console.WriteLine($"PASS {chart.Code} paid both coastal loads of {cfg.SkimmerLoad} by tick {d.Tick}");
+        }
+
+        // A last shot may be possible only opposite a sloping bank. The
+        // rectangular projection test misses that station. Probe a tiny
+        // range in wire mm and enumerate every candidate independently.
+        private static void ReliefLastShot(RidgeMap map)
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,RidgeConfig.Standard,false,
+                map,worldScale:true);
+            var sea=map.Coast!;
+            int gap=sea.Marine.StandOff,checkedBanks=0;
+            const int window=4;
+            foreach(var edge in sea.Cuts)
+            {
+                if(edge.Region>=RidgeMap.Banks || (checkedBanks&(1<<edge.Region))!=0) continue;
+                int dx=edge.EndX-edge.X,dy=edge.EndY-edge.Y;
+                if(Math.Abs(dx)<Math.Abs(dy)) continue;
+                int x=edge.X+dx/2+Math.Sign(dy)*gap;
+                decimal lip=edge.Y+((decimal)dy*(x-edge.X)-(gap+.5m)*(Math.Abs(dx)+Math.Abs(dy)))/dx;
+                int outside=dx>0 ? (int)Math.Ceiling(lip)-1 : (int)Math.Floor(lip)+1;
+                if(!sea.Navigable(x,outside)) continue;
+                int y=outside+Math.Sign(dx)*window;
+                int nearest=int.MaxValue;
+                for(int i=-window;i<=window;i++)
+                for(int j=-window;j<=window;j++)
+                    if(sea.Navigable(x+i,y+j)) nearest=Math.Min(nearest,i*i+j*j);
+                int range=(int)Math.Ceiling(Math.Sqrt(nearest));
+                Require(range>0 && range<=window && game.ProbeSeaReach(x,y,range) &&
+                    !game.ProbeSeaReach(x,y,range-1),$"{map.Code} last shot near {x}/{y} at {range} mm");
+                checkedBanks|=1<<edge.Region;
+            }
+            Require(checkedBanks==(1<<RidgeMap.Banks)-1,map.Code+" last shot controls missed a bank");
+        }
+
+        // Survey construction, independent of the movement and rendering
+        // readers. An axis-only implementation mislabels the two half-cells
+        // of every cut. Exercise the real chart in both scale directions.
+        private static void ReliefContours()
+        {
+            foreach(int seed in new[]{68231,615,972,25619})
+            foreach(bool compact in new[]{false,true})
+            foreach(bool expanded in new[]{false,true})
+            {
+                var old=RidgeMap.Generate(seed,compact).WithFrontier(expanded,true).WithCoast().WithBights();
+                var map=old.WithRelief().AtScale();
+                var sea=map.Coast!;
+                Require(old.Coast!.Cuts.IsEmpty && !sea.Cuts.IsEmpty && old.Code!=map.Code,
+                    map.Code+" coast profile identity");
+                if(seed==68231 && expanded)
+                {
+                    ReliefLastShot(map);
+                    ReliefFishing(map);
+                }
+                if(seed==68231 && !compact && expanded)
+                    Require(old.Code=="58C578EC" &&
+                        sea.TryDock(-218950,-439000,out var dock,heading:0) &&
+                        dock.Service==(-218950,-428000) && dock.Berth==(-218950,-449500) &&
+                        dock.Exit==(-218950,-471000),"Recorded working quay moved");
+                foreach(var p in sea.Seams)
+                    Require(sea.Dry(p.X,p.Y,Clearance,Clearance),map.Code+" submerged resource");
+                foreach(var p in sea.Shoals)
+                    Require(sea.Navigable(p.X,p.Y),map.Code+" stranded fishing slip");
+                var field=map.WithSites(Array.Empty<RidgeSite>());
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
+                for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+                {
+                    int pad=Candidate(bank,slot),y=map.RearStation(bank,slot);
+                    var exit=field.ExitAt(pad,0);
+                    bool found=false;
+                    foreach(var face in sea.Shores)
+                        if(face.Region==bank && face.DX!=0 && sea.TryLanding(face.X,y,out _) &&
+                            sea.TryDock(face.X,y,out var berth))
+                        {
+                            var work=berth.Service;
+                            if(seed==68231 && expanded)
+                                Require(field.Route(exit.X,exit.Y,work.X,work.Y)!=null &&
+                                    field.Route(work.X,work.Y,exit.X,exit.Y)!=null,
+                                    $"{map.Code} severed rear approach {bank}/{slot}");
+                            found=true;
+                            break;
+                        }
+                    Require(found,$"{map.Code} rear approach {bank}/{slot}");
+                }
+                // Check natural turns at the two open headlands. Follow
+                // the actual rim rather than the order of stored strips:
+                // a right or tighter corner gives the old square profile.
+                int rounded=0;
+                var incoming=sea.Cuts.ToArray().ToDictionary(c=>(c.EndX,c.EndY));
+                foreach(var b in sea.Cuts)
+                {
+                    if(b.Region>=RidgeMap.Banks || b.Y>=sea.ShelfTop-RidgeCoast.Slope ||
+                        Math.Abs(b.X-OriginX)<=sea.SideStart || !incoming.TryGetValue((b.X,b.Y),out var a))
+                        continue;
+                    long dot=(long)(a.EndX-a.X)*(b.EndX-b.X)+(long)(a.EndY-a.Y)*(b.EndY-b.Y);
+                    Require(dot>0,$"{map.Code} squared headland at {b.X}/{b.Y}");
+                    rounded|=1<<b.Region;
+                }
+                Require(rounded==(1<<RidgeMap.Banks)-1,map.Code+" missing headland turn");
+                int inside=0;
+                foreach(var edge in sea.Cuts)
+                {
+                    int dx=edge.EndX-edge.X,dy=edge.EndY-edge.Y;
+                    Require(dx!=0 && dy!=0 && map.Grade(edge.X,edge.Y)==RidgeCoast.BankHeight &&
+                        map.Grade(edge.EndX,edge.EndY)==RidgeCoast.BankHeight,map.Code+" discontinuous bank");
+                    // Interpolate the middle station independently. Round
+                    // towards dry ground, then step a single mm seaward.
+                    bool horizontal=Math.Abs(dx)>=Math.Abs(dy);
+                    int run=horizontal ? dx : dy,rise=horizontal ? dy : dx;
+                    int axis=run/2,sign=horizontal ? Math.Sign(run) : -Math.Sign(run);
+                    decimal line=(decimal)rise*axis/run;
+                    int off=(int)(sign>0 ? Math.Ceiling(line) : Math.Floor(line));
+                    int x=edge.X+(horizontal ? axis : off),y=edge.Y+(horizontal ? off : axis);
+                    int wx=x-(horizontal ? 0 : sign),wy=y-(horizontal ? sign : 0);
+                    Require(!sea.Wet(x,y) && sea.Dry(x,y,0,0) && sea.Depth(x,y)==0 &&
+                        map.Grade(x,y)==RidgeCoast.BankHeight && sea.Wet(wx,wy) && !sea.Dry(wx,wy,0,0) &&
+                        sea.Depth(wx,wy)==RidgeCoast.Sounding(1) && map.Grade(wx,wy)==RidgeCoast.Water &&
+                        sea.IntersectsDry(wx,wy,x,y) && !sea.IntersectsDry(wx,wy,x,y,0,1) &&
+                        sea.IntersectsDry(x,y,wx,wy),$"{map.Code} shore split {x}/{y} to {wx}/{wy}");
+                    if(!sea.LandIndex.Contains(x,y) && !sea.WaterIndex.Contains(wx,wy)) inside++;
+                }
+                Require(inside>0,map.Code+" missing rectangle-only rejection control");
+            }
+        }
+
         // The outlines and terrain cells are public. Check the edge itself
         // and one millimetre to either side, including the short island faces.
         private static void ShoreContours(RidgeMap map,RidgeCoast original)

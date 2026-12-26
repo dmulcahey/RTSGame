@@ -107,7 +107,8 @@ namespace Crossing
             var lot=RidgeOrders.WoodlotFootprint(v,woodChoice);
             DrawSiteFootprint(lot,woodOffer.Allowed ? Mint : Amber);
             if(!woodOffer.Allowed ||
-                !ui.Project(scene.Lens,scene.Ground(woodOffer.X,woodOffer.Y),out var point)) return;
+                !ui.Project(scene.Lens,scene.Ground(woodOffer.X,woodOffer.Y),out var point) ||
+                !ridgePins.OnField(Center(point,10))) return;
             ui.Fill(Center(point,10),Ink);
             ui.Fill(Center(point,6),Mint);
             RidgeTag(null,0,point,10,$"Cut #{woodChoice+1}",76,Mint,true);
@@ -202,6 +203,24 @@ namespace Crossing
             }
             return $"{face} · {u.Rounds}/{v.Config.Magazine} rounds · {action}";
         }
+        internal static readonly Rect TacticsCard=new(16,161,566,425);
+
+        // Preserve the incoming weather and time. Spend the remaining
+        // space on current conditions only when the requested type fits.
+        internal static string TacticsStatus(FieldHud hud,string sky,int light,string next,int seconds)
+        {
+            string current=$"{sky} {light}%";
+            if(seconds<=0 || seconds>15) return current;
+            var box=ToolText(CommandTool.Tactics,hud.PixelScale).Detail;
+            float width=hud.Actual(box).width/hud.PixelScale;
+            int size=Mathf.RoundToInt(ToolDetailSize*Mathf.Max(100,hud.TextSize)*.01f);
+            string forecast=$"→{next} {seconds}s";
+            string full=current+forecast;
+            if(hud.LabelWidth(full,size,false)<=width) return full;
+            string brief=sky+forecast;
+            return hud.LabelWidth(brief,size,false)<=width ? brief : forecast;
+        }
+
         private void TacticalPanel(DuelView v)
         {
             if(!CanCommand) return;
@@ -211,19 +230,11 @@ namespace Crossing
             string sky=RidgeTactics.Sky(stage);
             string next=RidgeTactics.Sky((stage+1)%4);
             int seconds=(remains+Duel.Rate-1)/Duel.Rate;
-            string status=$"{sky} {light}%";
-            if(remains>0 && remains<=Duel.Rate*15)
-            {
-                float width=ToolArea(CommandTool.Tactics).width-(CompactCommands ? 2 : 8);
-                string forecast=$"→{next} {seconds}s";
-                status+=forecast;
-                if(ui.LabelWidth(status,12,false)>width) status=sky+forecast;
-                if(ui.LabelWidth(status,12,false)>width) status=forecast;
-            }
+            string status=TacticsStatus(ui,sky,light,next,seconds);
             CommandTab(CommandTool.Tactics,Shortcut(RidgeKey.Tactics),"Tactics",ToggleTactics,tacticsOpen,status);
             if(!tacticsOpen) return;
             var actor=TacticalActor(v);
-            ui.Card(new Rect(16,161,566,425));
+            ui.Card(TacticsCard);
             void Line(int y,string t,Color col,int size=16,bool strong=false,string compact="")=>
                 CommandLine(new Rect(31,y,536,26),t,size,col,strong,compact);
             Line(170,$"{sky}   ·   {light}% sight    ·    downhill up to +{cfg.HighSight}%    ·    edge −{cfg.CoverGuard}%",White,16,true,

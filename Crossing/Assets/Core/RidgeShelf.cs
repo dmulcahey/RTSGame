@@ -14,6 +14,7 @@ namespace Crossing
         public const int InnerGate=98000,OuterGate=183000,GateHalf=9000,ShelfRise=3250;
         public const int BayInner=59000,BayOuter=169000,BayWidth=44000,RingDiameter=35000,
             FoldedDiameter=26000, SpinalWidth=34000, Street=149000,StreetWidth=18000;
+        private const int CivicCentre=68000,DepotCentre=122000;
         public const int CivicWidth=65000,CivicDepth=18000,DepotWidth=26000,DepotDepth=16000,
             PlantWidth=32000,PlantDepth=24000;
         public const int SurveyMinY=SouthY-ShelfEnd;
@@ -28,7 +29,7 @@ namespace Crossing
         {
             if(!Extended) throw new InvalidOperationException("This survey has no industrial terrace.");
             return At(seat,index switch {
-                0=>BayOuter,1=>BayInner,2=>68000,3=>122000,4=>BayOuter,
+                0=>BayOuter,1=>BayInner,2=>CivicCentre,3=>DepotCentre,4=>BayOuter,
                 _=>throw new ArgumentOutOfRangeException(nameof(index))},Spine);
         }
         public static float NorthShelf(int station,float worldX,float worldZ)
@@ -39,7 +40,7 @@ namespace Crossing
         public int Grade(int x,int y)
         {
             if(Coastal && (y<=ShelfTop || OnReturn(x))) return Coast!.Grade(x,y);
-            return InlandGrade(x,y,Extended,Flanks);
+            return InlandGrade(x,y);
         }
         private bool OnReturn(int x)=>Flanks && (x<OriginX-LandMargin || x>OriginX+LandMargin);
         // Two eroded benches continue the southern contours north of
@@ -50,9 +51,11 @@ namespace Crossing
 
         public float Terrace(float x,float z)
         {
-            if (!Flanks) return NorthShelf(Station,x,z);
-            return InlandGrade(OriginX+(int)Math.Round(x*1000f),MainY-(int)Math.Round(z*1000f),true,true)*.001f;
+            if (!Flanks && !Relief) return NorthShelf(Station,x,z);
+            return InlandGrade(OriginX+(int)Math.Round(x*1000f),MainY-(int)Math.Round(z*1000f))*.001f;
         }
+
+        internal int InlandGrade(int x,int y) => Relief ? ReliefSurface.Sample(x,y) : InlandGrade(x,y,Extended,Flanks);
 
         internal static int InlandGrade(int x,int y,bool extended,bool flanks)
         {

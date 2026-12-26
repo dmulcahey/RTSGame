@@ -91,13 +91,25 @@ namespace Crossing
                 $"Residents {now} MW now · {next} MW in {JobTime(change-v.Tick)}";
         }
 
+        internal static readonly Rect CampusCard=new(16,158,577,379);
+        private bool ShowCampus(DuelView v)=>v.HomeWorks.Phase!=SitePhase.None && CanCommand &&
+            (!planning || v.Layout.WorldScale);
+
+        // Resolve a stale placement before reserving either card. A cancelled
+        // gesture must not hide a strip of field until the following repaint.
+        private void PrepareCampusCard(DuelView v)
+        {
+            if(!campusOpen || !CanCommand || planning && !v.Layout.WorldScale || !v.Layout.FreePlacement)
+                ClearCampusSite();
+            else if(PlacingCampus) CheckCampusSite(v);
+        }
+
         private void DrawCampus(DuelView v)
         {
             var k=v.HomeWorks;
             bool free=v.Layout.FreePlacement;
             string state=CampusStatus(k,v.Own,free);
-            if(!campusOpen || !CanCommand || planning && !v.Layout.WorldScale || !free) ClearCampusSite();
-            else ObserveCampusTravel(k);
+            if(campusOpen && CanCommand && (!planning || v.Layout.WorldScale) && free) ObserveCampusTravel(k);
             if(campusNotice!=null)
             {
                 if(!ReferenceEquals(message,campusNotice)) { campusNotice=null; campusRequest=null; }
@@ -109,7 +121,7 @@ namespace Crossing
                     campusNotice=null;
                 }
             }
-            if(k.Phase==SitePhase.None || !CanCommand || planning && !v.Layout.WorldScale) return;
+            if(!ShowCampus(v)) return;
             bool fs=v.Own==Side.FarShore;
             var cfg=v.Config;
             string tab=CompactCommands ? k.Phase switch
@@ -125,7 +137,7 @@ namespace Crossing
             } : state;
             CommandTab(CommandTool.Works, Shortcut(RidgeKey.Campus), "Works", ToggleCampus, campusOpen, tab, !k.Online || k.Arrears>0);
             if(!campusOpen) return;
-            if(PlacingCampus && CheckCampusSite(v)) { DrawCampusSite(v); return; }
+            if(PlacingCampus) { DrawCampusSite(v); return; }
             bool Fresh()=>campusOpen && CanCommand && (!planning || v.Layout.WorldScale) && view!=null && view.Layout.Fingerprint==v.Layout.Fingerprint &&
                 view.ConfigRevision==v.ConfigRevision && view.Seat==v.Seat && view.HomeWorks.Phase==k.Phase &&
                 view.HomeWorks.Heading==k.Heading && view.HomeWorks.TargetHeading==k.TargetHeading &&
@@ -177,7 +189,7 @@ namespace Crossing
                 if(worker==0 && EmptyWorker(a)) worker=a.Id;
                 if(gun==0 && CanFireAtWorks(v,a)) gun=a.Id;
             }
-            ui.Card(new Rect(16,158,577,379));
+            ui.Card(CampusCard);
             void Row(int y,string text,Color tint,int size=16)=>ui.Fit(new Rect(31,y,549,25),text,size,tint);
             void Key(int col,int y,string title,WorksAction action,int actor=0,bool allow=true)
             {

@@ -19,7 +19,7 @@ namespace Crossing
         private float rotateAgain;
         private bool SiteAiming => choosingHome || placement.HasValue || PlacingCampus || positioningOperation;
         private bool CanTurn => homeCrew==0 && placement!=Hull.Ferry;
-        private bool ConfirmPoint => keys.Down(RidgeKey.Confirm);
+        private bool ConfirmPoint => !dispatchEdge.HasValue && keys.Down(RidgeKey.Confirm);
         private bool ConfirmPinned => fixedPoint.HasValue && ConfirmPoint;
 
         private void ResetAim()
@@ -207,16 +207,26 @@ namespace Crossing
             return null;
         }
 
+        private bool ShowAimControls(DuelView v)=>v.Layout.WorldScale && !homePending && (SiteAiming || PlacingBridge);
+        internal static Rect AimCard(bool home,bool campus,bool operation,bool turn)
+        {
+            float top=home ? 79 : campus ? CampusSiteCard.yMax+8 :
+                operation ? OperationSiteCard.yMax+8 : OperationSiteCard.y;
+            return new Rect(OperationSiteCard.x,top,OperationSiteCard.width,turn ? 102 : 56);
+        }
+        private Rect CurrentAimCard=>AimCard(choosingHome,PlacingCampus,positioningOperation,CanTurn);
+        internal static Rect CoordinateCard(float w,float h)=>new((w-504)*.5f,(h-160)*.5f,504,160);
+
         private void DrawAimControls(DuelView v)
         {
-            if (!v.Layout.WorldScale || homePending || !SiteAiming && !PlacingBridge) return;
+            if (!ShowAimControls(v)) return;
             if (positioningOperation) DrawOperationSiteCard(v);
             if (SiteAiming)
             {
-                float top=choosingHome ? 79 : PlacingCampus ? 247 : positioningOperation ? 225 : 119;
+                var card=CurrentAimCard;
+                float top=card.y,width=card.width;
                 bool turn=CanTurn;
-                const float width=450;
-                ui.Surface(new Rect(16,top,width,turn ? 102 : 56));
+                ui.Surface(card);
                 bool target=CurrentAim(v,FieldPixel,out int x,out int y,out int heading);
                 string position=target ? $"X {x}   Y {y} mm" : "Aim at the ground";
                 string lockText=fixedPoint.HasValue ? "Pinned   ·   Enter confirms   ·   Backspace releases" : Shortcut(RidgeKey.Coordinates)+"   coordinates";
@@ -244,8 +254,9 @@ namespace Crossing
             }
             if (coordinateText==null) return;
             ui.Block(new Rect(0,0,ui.W,ui.H));
-            float left=(ui.W-504)/2,y0=(ui.H-160)/2;
-            ui.Card(new Rect(left,y0,504,160));
+            var coordinates=CoordinateCard(ui.W,ui.H);
+            float left=coordinates.x,y0=coordinates.y;
+            ui.Card(coordinates);
             string title=PlacingBridge ? "West Y and east Y in mm" :
                 CanTurn ? "X and Y in mm, optional heading in degrees" : "X and Y in mm";
             ui.Fit(new Rect(left+16,y0+11,472,29),title,18,White,true);

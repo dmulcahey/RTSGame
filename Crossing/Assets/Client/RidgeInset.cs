@@ -16,6 +16,8 @@ namespace Crossing
         private int insetCode;
         private ulong insetCleared;
         private bool insetLarge, insetFree, insetScaled;
+        private SurveyBounds insetBounds;
+        private RidgeMap? insetSurvey;
         private readonly Vector2[] insetCorners = new Vector2[4];
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
@@ -27,15 +29,19 @@ namespace Crossing
             ridge?.Survey.Forget();
             insetLand = null;
             insetLarge = false;
+            insetBounds = default;
+            insetSurvey = null;
         }
 
-        private static Vector2 InsetPoint(RidgeMap map, Rect box, int x, int y) =>
+        internal static Vector2 InsetPoint(RidgeMap map, Rect box, int x, int y) =>
             new Vector2(box.center.x + box.width * ((x - OriginX) / (2f * map.Margin)),
                 box.y + box.height * ((y - map.Top) / (float)(map.Bottom - map.Top)));
 
-        private static Vector2Int InsetTarget(RidgeMap map, Rect box, Vector2 point) =>
-            new Vector2Int(OriginX + Mathf.RoundToInt(2f * map.Margin * ((point.x - box.center.x) / box.width)),
-                map.Top + Mathf.RoundToInt((map.Bottom - map.Top) * ((point.y - box.y) / box.height)));
+        // Actual snaps the drawn extent outwards at fractional scale. The
+        // last painted pixel must still aim inside the survey.
+        internal static Vector2Int InsetTarget(RidgeMap map, Rect box, Vector2 point) =>
+            new Vector2Int(OriginX + Mathf.RoundToInt(2f * map.Margin * (Mathf.Clamp01((point.x-box.x)/box.width)-.5f)),
+                map.Top + Mathf.RoundToInt((map.Bottom-map.Top)*Mathf.Clamp01((point.y-box.y)/box.height)));
 
         private static Vector2 InsetWorld(RidgeMap map,Rect box,Vector3 p) =>
             InsetPoint(map,box,OriginX+Mathf.RoundToInt(1000*p.x),map.MainY-Mathf.RoundToInt(1000*p.z));
@@ -80,13 +86,23 @@ namespace Crossing
             InsetFootprint(map,box,scene.Lens,scene.CameraPath.SurveyCentre.y,insetCorners);
             // At close inspection the four permanent aim marks suffice.
             if((insetCorners[2]-insetCorners[0]).sqrMagnitude<18*18) return;
-            var tint=new Color(.88f,.96f,1,.60f);
+            var tint=White;
             for(int i=0;i<4;i++)
             {
                 var a=insetCorners[i];
                 var b=insetCorners[(i+1)%4];
                 if(ClipInset(box,ref a,ref b)) Line(a,b,tint,1.5f);
             }
+        }
+
+        // WithSites removes occupants but keeps the report's bridge decks.
+        // In v14 the narrower waterline exposes blocked rock under those
+        // decks. Cache neutral banks and the observed woodland mask only.
+        internal static RidgeMap InsetGround(RidgeMap source)
+        {
+            var map=source.Relief ? source.Survey : source;
+            if(source.FreePlacement) map=map.WithSites(System.Array.Empty<RidgeSite>());
+            return map.ClearedMask==source.ClearedMask ? map : map.WithClearings(source.ClearedMask);
         }
 
         private void CacheSurvey(RidgeMap source)
@@ -100,7 +116,7 @@ namespace Crossing
             var map = source.Survey;
             // Never cache a visible or remembered building in the shared
             // land texture. Retain the seat's observed woodland clearances.
-            var ground = source.FreePlacement ? source.WithSites(System.Array.Empty<RidgeSite>()) : source;
+            var ground=InsetGround(source);
             int w = 2 * map.Margin / 1000, h = (map.Bottom-map.Top)/1000;
             var coast=map.Coast;
             var pixels = new Color32[w*h];
@@ -119,13 +135,13 @@ namespace Crossing
                                             coast.Depth(x,y)/(float)RidgeCoast.Draft*.28f);
                         else if (ground.Blocked(x,y)) tint=SurveyRidge;
                         else tint=Color.Lerp(new Color(.31f,.36f,.265f),new Color(.2f,.31f,.27f),
-                            Mathf.InverseLerp(RidgeCoast.BankHeight,RidgeMap.ShelfRise,coast.Grade(x,y)));
+                            Mathf.InverseLerp(RidgeCoast.BankHeight,map.Relief ? map.HighGround : RidgeMap.ShelfRise,coast.Grade(x,y)));
                     }
-                    else if (Mathf.Abs(x-OriginX) <= Bank && y >= map.Top) tint = SurveyWater;
+                    else if (map.RiverWet(x,y)) tint = SurveyWater;
                     else if (ground.Blocked(x,y)) tint = SurveyRidge;
                     else
                     {
-                        float grade = map.Grade(x,y) / (float)(FirstRise + FinalRise);
+                        float grade = map.Grade(x,y) / (float)map.HighGround;
                         tint = Color.Lerp(new Color(.14f,.255f,.258f),new Color(.25f,.355f,.30f),grade);
                     }
                     pixels[top-row*w+col] = tint;
@@ -156,31 +172,120 @@ namespace Crossing
             insetFree=source.FreePlacement;
         }
 
-        // The overview puts the east starting bank in the lower right. Move
-        // the chart clear of that bank using public lens distance only. Keep
-        // the compact chart clear of the private plan, the large chart above
-        // research, and both below the Metal overlay.
-        private Rect InsetFrame(RidgeMap map)
+        // One chart for drawing, hit testing and inverse projection. A wide
+        // coast must shrink vertically before it can cover a command or run
+        // past the display. Tall maps keep a full-width compass and team row.
+        private const float SurveyHeader=34, SurveyPad=8;
+        internal static Rect SurveyChart(Rect frame,float aspect)
         {
-            bool large=insetLarge && !planning;
-            if (map.Coastal)
-            {
-                // Tall surveys keep the compass and both team names in a
-                // fixed-width banner. The actual map remains at true aspect.
-                float banner=large ? 366 : 246;
-                float limit=ui.H-FieldMargin-225;
-                float shown=Mathf.Min(limit,large ? 500 : 348);
-                float origin=large ? 225 : ridge!.CameraPath.Distance>=map.Margin*.001f ?
-                    Mathf.Max(225,ui.H*.23f) : ui.H-FieldMargin-shown;
-                return new Rect(ui.W-banner-FieldMargin,origin,banner,shown);
-            }
-            float w = large ? Mathf.Min(460,16+312*(2f*map.Margin)/(map.Bottom-map.Top)) : 246;
-            float height = (w-16)*(map.Bottom-map.Top)/(2f*map.Margin);
-            float bottom=large ? ActionArea.y-93 : ui.H-FieldMargin;
-            float top=!large && ridge!.CameraPath.Distance>=map.Margin*.001f
-                ? Mathf.Max(225,ui.H*.23f) : bottom-height-42;
-            return new Rect(ui.W-w-FieldMargin,top,w,height+42);
+            float width=frame.width-SurveyPad*2;
+            float height=Mathf.Min(frame.height-SurveyHeader-SurveyPad,width/aspect);
+            width=Mathf.Min(width,height*aspect);
+            return new Rect(frame.center.x-width*.5f,frame.y+SurveyHeader,width,height);
         }
+
+        private static float SurveyAspect(RidgeMap map)=>2f*map.Margin/(map.Bottom-map.Top);
+
+        // Reserve the real command surfaces first. Try the requested side
+        // and move only when a panel takes the space the chart needs. The
+        // overview raises a low chart clear of the starting banks using the
+        // public lens distance alone. No unit or event can move the map.
+        internal static Rect SurveyFrame(float width,float bottom,float aspect,int percent,
+            HudAnchor anchor,bool leftHanded,bool distant,bool large,MarkerLayout controls,
+            Rect selection,Rect actions,Rect projects)
+        {
+            const float top=225; // Clear the Metal overlay and Watch controls.
+            bool left=anchor==HudAnchor.UpperLeft || anchor==HudAnchor.LowerRight && leftHanded;
+            bool upper=anchor!=HudAnchor.LowerRight || distant || large;
+            float w=large ? Mathf.Clamp(2*SurveyPad+312*aspect,366,460) : 246*percent*.01f;
+            float compactLimit=SurveyHeader+SurveyPad+306*percent*.01f;
+            float limit=large ? 500 : compactLimit;
+            float height=SurveyChart(new Rect(0,0,w,limit),aspect).yMax+SurveyPad;
+            Rect Fit(bool west)
+            {
+                float x=west ? FieldMargin : width-FieldMargin-w;
+                float low=top,high=bottom;
+                void Avoid(Rect panel)
+                {
+                    if(panel.width<=0 || panel.x>=x+w+SurveyPad || panel.xMax<=x-SurveyPad ||
+                        panel.y>=high+SurveyPad || panel.yMax<=low-SurveyPad) return;
+                    float above=panel.y-SurveyPad-low,below=high-panel.yMax-SurveyPad;
+                    if(above>=height && below>=height ? upper : above>=below)
+                        high=panel.y-SurveyPad;
+                    else low=panel.yMax+SurveyPad;
+                }
+                Avoid(selection);
+                Avoid(actions);
+                Avoid(projects);
+                foreach(var panel in controls) Avoid(panel);
+                float h=Mathf.Min(height,high-low);
+                return h<=SurveyHeader+SurveyPad ? default : new Rect(x,upper ? low : high-h,w,h);
+            }
+            var preferred=Fit(left);
+            // On wide screens an expanded chart can grow above the selected
+            // card. Keep its chosen side even if the opposite side is taller.
+            if(preferred.height>=Mathf.Min(height,compactLimit)) return preferred;
+            var other=Fit(!left);
+            return other.height>preferred.height ? other : preferred;
+        }
+
+        // A tall map needs a wider legend than chart. Only painted areas
+        // exclude field gestures and labels, including at fractional scale.
+        internal readonly struct SurveyBounds
+        {
+            internal readonly Rect Frame,Header,Body,Chart,Resize;
+            internal SurveyBounds(Rect frame,float aspect,bool large)
+            {
+                Frame=frame;
+                Header=new Rect(frame.x,frame.y,frame.width,SurveyHeader);
+                Chart=SurveyChart(frame,aspect);
+                Body=new Rect(Chart.x-SurveyPad,Chart.y,Chart.width+2*SurveyPad,Chart.height+SurveyPad);
+                float w=large ? 88 : Mathf.Clamp(frame.width-140,60,82);
+                Resize=new Rect(frame.xMax-w-4,frame.y+2,w,SurveyHeader-4);
+            }
+
+            internal void Reserve(FieldHud hud,MarkerLayout controls)
+            {
+                controls.Control(hud,Header);
+                controls.Control(hud,Body);
+            }
+
+            internal void Surface(FieldHud hud,Color backing)
+            {
+                // A second layer behind the terrain would defeat the
+                // requested opacity. Snap each rail inside the body hit.
+                hud.Fill(Header,backing);
+                hud.Fill(new Rect(Header.x,Header.y,Header.width,1),Rule);
+                var pixels=hud.Actual(Chart);
+                var trim=hud.Actual(Body);
+                hud.FillPixels(Rect.MinMaxRect(trim.x,trim.y,pixels.x,pixels.yMax),backing);
+                hud.FillPixels(Rect.MinMaxRect(pixels.xMax,trim.y,trim.xMax,pixels.yMax),backing);
+                hud.FillPixels(Rect.MinMaxRect(trim.x,pixels.yMax,trim.xMax,trim.yMax),backing);
+                hud.Block(Header);
+                hud.Block(Body);
+            }
+        }
+
+        private void ReserveInset(DuelView v,Rect projects)
+        {
+            var map=v.Layout;
+            insetSurvey=map.Survey;
+            // The Watch rail, timeline and its hover text are all left-aligned.
+            // Keep this space stable while hovering and switching perspectives.
+            var footer=watch==null ? ActionArea : new Rect(WatchLeft,ui.H-214,1066,214);
+            bool large=insetLarge && !planning;
+            var frame=SurveyFrame(ui.W,watch==null ? footer.yMax : ui.H-FieldMargin,SurveyAspect(map),
+                hudSettings.MapPercent,hudSettings.MapAnchor,hudSettings.LeftHanded,
+                ridge!.CameraPath.Distance>=map.Margin*.001f,large,ridgePins,
+                watch==null ? SelectionArea : default,footer,projects);
+            insetBounds=frame.width>0 ? new SurveyBounds(frame,SurveyAspect(map),large) : default;
+            if(frame.width>0) insetBounds.Reserve(ui,ridgePins);
+        }
+
+        // Hit handlers and offscreen diagnostics read the same reservation.
+        // Never report the old chart after a cut, a tab or a clean switch.
+        private Rect InsetFrame(RidgeMap map) => crossingsOpen || painted is not (Sheet.Command or Sheet.Watch) ||
+            !map.SameSurvey(insetSurvey) ? default : insetBounds.Frame;
 
         private static Rect InsetArm(Vector2 p,float size,bool vertical) => vertical ?
             new Rect(p.x-1,p.y-size*.5f,2,size) : new Rect(p.x-size*.5f,p.y-1,size,2);
@@ -270,8 +375,8 @@ namespace Crossing
                 return visible;
             }
 
-            // Rounding the origin and ceiling the width at fractional scale
-            // can move one arm a pixel beyond the ink. Never elide that pixel.
+            // Compare actual pixel bounds. Never elide an arm where
+            // even a single snapped pixel extends beyond the ink.
             private static bool Contains(Rect outer,Rect inner) =>
                 outer.x<=inner.x && outer.y<=inner.y && outer.xMax>=inner.xMax && outer.yMax>=inner.yMax;
 
@@ -399,74 +504,81 @@ namespace Crossing
                 var dot=InsetPoint(v.Layout,box,record.X,record.Y);
                 OldFootprint(dot,large?6:4);
                 var world=scene.Ground(record.X,record.Y);
-                bool inFrame=ui.Project(scene.Lens,world,out var anchor) &&
-                    anchor.y>116 && anchor.y<ui.H-165 && !box.Contains(anchor);
+                bool inFrame=ui.Project(scene.Lens,world,out var anchor) && ridgePins.Fits(Center(anchor,22));
                 if(inFrame)
                 {
-                    var mark=Center(anchor,22);
-                    foreach(var pin in ridgePins)
-                        if(pin.Overlaps(mark)) { inFrame=false; break; }
-                    if(inFrame) OldFootprint(anchor,10);
+                    OldFootprint(anchor,10);
+                    ridgePins.Add(Center(anchor,22));
                 }
                 bool inspect=(pointer-dot).sqrMagnitude<=100;
                 if(!inspect && (!inFrame || (pointer-anchor).sqrMagnitude>225)) continue;
-                var tip=new Rect(pointer.x-90,pointer.y-42,180,24);
-                if(inspect)
+                string age=record.Tick<0 ? "last report" : $"seen {Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate}s ago";
+                string label=$"{RidgeTitle(record.Kind,v.FactionOf(record.Owner))} · {age}";
+                float width=Mathf.Min(300,ui.LabelWidth(label,16,true)+24);
+                var tip=inspect ? new Rect(box.center.x-width*.5f,box.y-SurveyHeader-40,width,30) :
+                    new Rect(anchor.x-width*.5f,anchor.y-50,width,30);
+                tip.x=Mathf.Clamp(tip.x,MarkerArea.x,MarkerArea.xMax-width);
+                if (!ridgePins.Fits(tip))
                 {
-                    tip.y=box.y-64;
-                    if (tip.y<225)
-                    {
-                        if (large) { tip.x=box.x-195; tip.y=box.y; }
-                        else tip.y=box.yMax+10;
-                    }
+                    tip.y=inspect ? box.yMax+18 : anchor.y+20;
+                    if(!ridgePins.Fits(tip)) continue;
                 }
-                if(ui.Place(ref tip))
-                {
-                    string age=record.Tick<0 ? "last report" : $"seen {Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate}s ago";
-                    ui.Fill(tip,Panel);
-                    ui.Text(tip,$"{RidgeTitle(record.Kind,v.FactionOf(record.Owner))} · {age}",14,Quiet,false,TextAnchor.MiddleCenter);
-                }
+                ridgePins.Add(tip);
+                Plate(tip,Enamel);
+                ui.Fit(tip,label,16,Snow,true,TextAnchor.MiddleCenter);
             }
         }
+
+        // The compass and resize target have their own columns. Split only
+        // the remaining space between the authorized seat and resource keys.
+        private void InsetLegend(DuelView v,Rect header,Rect resize,bool large)
+        {
+            float row=header.center.y,left=header.x+4,north=resize.x-13;
+            float span=north-13-left;
+            float teams=large ? span*.51f : span;
+            void Key(float x,float width,bool friendly,string title)
+            {
+                InsetTeam(new Vector2(x+6,row),friendly,friendly ? 7 : 9);
+                ui.Fit(new Rect(x+14,row-13,width-14,26),title,16,White);
+            }
+            Key(left,teams*.45f,true,watch==null ? "You" : SeatName(v.Seat));
+            Key(left+teams*.45f,teams*.55f,false,v.SeatCount!=RidgeCapacity.PairedSeats ? "Foes" :
+                watch==null ? "Rival" : SeatName(v.Hostile(0) ? 0 : 1));
+            if(large)
+            {
+                float slot=(span-teams)*.5f;
+                InsetOre(new Vector2(left+teams+6,row),false,7,White,true);
+                ui.Fit(new Rect(left+teams+14,row-13,slot-14,26),"Alloy",16,White);
+                InsetOre(new Vector2(left+teams+slot+6,row),true,7,Amber,true);
+                ui.Fit(new Rect(left+teams+slot+14,row-13,slot-14,26),"Rare",16,White);
+            }
+            Line(new Vector2(north-4,row-4),new Vector2(north,row-11),Snow,1.5f);
+            Line(new Vector2(north,row-11),new Vector2(north+4,row-4),Snow,1.5f);
+            ui.Text(new Rect(north-10,row-4,20,19),"N",13,Snow,true,TextAnchor.MiddleCenter);
+        }
+
+        private partial void DrawIncidentMarks(DuelView v,Rect box);
 
         private string? DrawInset(DuelView v)
         {
             if(!v.Player(v.Seat)) { insetMarks.Clear(); return null; }
+            var frame=InsetFrame(v.Layout);
+            if(frame.width<=0) return null;
             var map = v.Layout;
             CacheSurvey(map);
-            var frame = InsetFrame(map);
-            var box = new Rect(frame.x+8,frame.y+34,frame.width-16,frame.height-42);
-            float left = box.x, row = frame.y+17;
-            if (map.Coastal)
-            {
-                box.width=box.height*(2f*map.Margin)/(map.Bottom-map.Top);
-                box.x=frame.center.x-box.width*.5f;
-            }
+            var box=insetBounds.Chart;
             bool large = insetLarge && !planning;
-            ui.Surface(frame);
-            InsetTeam(new Vector2(left+6,row),true,7);
-            ui.Text(new Rect(left+16,row-12,41,24),watch==null ? "You" : SeatName(v.Seat),14,White);
-            InsetTeam(new Vector2(left+61,row),false,9);
-            ui.Text(new Rect(left+71,row-12,42,24),v.SeatCount!=RidgeCapacity.PairedSeats ? "Others" : watch==null ? "Rival" : SeatName(v.Hostile(0) ? 0 : 1),14,White);
-            // A separate compass column keeps the arrow off both names and
-            // clear of the terrain, even with the narrowest survey open.
-            float north=frame.xMax-110;
-            Line(new Vector2(north-4,row-4),new Vector2(north,row-10),Quiet,1.5f);
-            Line(new Vector2(north,row-10),new Vector2(north+4,row-4),Quiet,1.5f);
-            ui.Text(new Rect(north-9,row-4,18,18),"N",12,Quiet,true,TextAnchor.MiddleCenter);
-            if (large)
-            {
-                InsetOre(new Vector2(left+128,row),false,7,White,true);
-                ui.Text(new Rect(left+138,row-12,42,24),"Alloy",15,White);
-                InsetOre(new Vector2(left+180,row),true,7,Amber,true);
-                ui.Text(new Rect(left+190,row-12,36,24),"Rare",15,White);
-            }
+            var resize=insetBounds.Resize;
+            var backing=Enamel;
+            backing.a=hudSettings.Opacity(HudSurface.Map);
+            insetBounds.Surface(ui,backing);
+            InsetLegend(v,insetBounds.Header,resize,large);
             int code = map.Fingerprint, rev = v.ConfigRevision, seat = v.Seat, pov=watchPov;
             var survey=new HudTarget(seat,pov,code,large ? 1 : 0,rev);
             bool Fresh() => (CanCommand && CurrentSheet()==Sheet.Command || watch!=null && painted==Sheet.Watch) && !crossingsOpen &&
                 view!=null && view.Seat==seat && watchPov==pov && view.Layout.Fingerprint==code &&
-                view.ConfigRevision==rev && InsetFrame(view.Layout)==frame;
-            var resize=new Rect(frame.xMax-90,row-15,82,30);
+                view.ConfigRevision==rev && RidgeSelection.SameSession(v,view) &&
+                InsetFrame(view.Layout)==frame && large==(insetLarge && !planning);
             Divider(resize);
             CommandKey(resize,large ? "Smaller" : "Larger","",()=>
             {
@@ -474,16 +586,26 @@ namespace Crossing
                 insetLarge = !insetLarge;
                 painted = Sheet.None;
             },enabled:!planning,binding:survey);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            // The inset surface already blocks this entire area. Offscreen
-            // field gestures never enter the inset or issue a map action.
-            if (ui.LayoutOnly) return null;
+            ui.Block(box,()=>
+            {
+                if (!Fresh() || ridge==null || view==null) return;
+                var point = InsetTarget(view.Layout,box,ui.PressPoint);
+                ridge.CameraPath.SurveyFocus(point.x,point.y);
+            },survey);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if(ui.LayoutOnly) return null;
 #endif
-            GUI.DrawTexture(ui.Actual(box),insetLand!);
-            if(!ridge!.Survey.DrawOverlay(v,ui.Actual(box)) && !v.PublicAudience && v.Config.Fog)
+            // Keep the seat mask, icons and camera independent of the land
+            // opacity. Unknown cells stay concealed even on a faint survey.
+            var pixels=ui.Actual(box);
+            var prior=GUI.color;
+            GUI.color=new Color(prior.r,prior.g,prior.b,prior.a*backing.a);
+            GUI.DrawTexture(pixels,insetLand!);
+            GUI.color=prior;
+            if(!ridge!.Survey.DrawOverlay(v,pixels) && !v.PublicAudience && v.Config.Fog)
                 ui.Fill(box,RidgeShroud.Unknown);
             InsetView(map,box);
-            ui.Edge(box,Hair);
+            ui.EdgePixels(pixels,Hair,1);
             LastReports(v,box,large);
             // A muted deck is the seat's last report, never a query into a
             // hidden current layout. Retain an actual gap for a closed route.
@@ -571,6 +693,7 @@ namespace Crossing
                 ui.Fill(Center(at,size+1),Ink);
                 InsetTeam(at,friendly,size,ReportTint(v,actor.Seat));
             }
+            DrawIncidentMarks(v,box);
             // White corner marks locate the camera's aim even on steep grades.
             var centre = ridge!.CameraPath.SurveyCentre;
             var focus = InsetWorld(map,box,centre);
@@ -583,13 +706,7 @@ namespace Crossing
                 ui.Fill(new Rect(corner.x-(sx>0 ? 3 : 0),corner.y,4,1),White);
                 ui.Fill(new Rect(corner.x,corner.y-(sy>0 ? 3 : 0),1,4),White);
             }
-            ui.Block(box,()=>
-            {
-                if (!Fresh() || ridge==null || view==null) return;
-                var point = InsetTarget(view.Layout,box,ui.PressPoint);
-                ridge.CameraPath.SurveyFocus(point.x,point.y);
-            },survey);
-            return box.Contains(Pointer/Scale) ?
+            return ui.Over(box) ?
                 "Click to look. Dark ground is unknown. Blue is explored. Broken outlines mark last sightings." : null;
         }
     }

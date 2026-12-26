@@ -296,9 +296,7 @@ namespace Crossing
             RidgeStop(u);
             if (u.Cooldown == 0)
             {
-                SpendRound(u);
-                spanVolley[i] += Config.Shot(u.Kind, Hull.Depot, VeteranBonus(u, u.Damage));
-                u.Cooldown = u.Period;
+                spanVolley[i] += SiteRound(u);
             }
             return true;
         }

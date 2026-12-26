@@ -23,8 +23,8 @@ namespace Crossing
             // the original reader, retain every fixture in the input log.
             var scale = RidgeScale.Default;
             int state = ArchiveState(UnscaledFileVersion, scale);
-            using var input = OpenBody(bytes, reader, state);
-            return ReadHistory(input, state, false, scale, null);
+            using var input = OpenBody(bytes, reader, state, out var combat);
+            return ReadHistory(input, state, false, scale, null, combat);
         }
     }
 

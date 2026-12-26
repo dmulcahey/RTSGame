@@ -132,8 +132,12 @@ namespace Crossing
             // version already encodes the deployed shoreline profile.
             // Public pads, deposits and pickup rows derive from that plan
             // and the installed scale. Stock and claims stay with the match.
+            // The public profile selects all height samples and shore cuts.
+            // TravelCuts aliases Coast on a relief survey. Both are rebuilt
+            // before the first restored movement or sight query.
             if (owner == typeof(RidgeMap)) return field is "pads" or "resources" or
                 "sourceSeed" or "restoreCoast" or "coast" or "bridgeRuns" or
+                "reliefSurface" or "TravelCuts" or "river" or
                 "woodland" or "woodIndex" or "woodOrder" or "<GroveCount>k__BackingField" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls" or
                 "ground" or "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
@@ -201,7 +205,7 @@ namespace Crossing
         {
             int entries=Verify();
             DuelChecks.CapacityBudgets();
-            Console.WriteLine($"PASS match schema {entries} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
+            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}");
         }
 
         // Excluding the outer cache must not silently exempt a new
@@ -210,6 +214,24 @@ namespace Crossing
         {
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
             var map=typeof(RidgeMap);
+            var relief=map.GetField("reliefSurface",fields)?.FieldType;
+            var travel=map.GetField("TravelCuts",fields);
+            if (travel?.FieldType!=typeof(RidgeCoast) || !travel.IsInitOnly ||
+                relief==null || relief!=typeof(RidgeMap.ReliefGrid) || !relief.IsSealed ||
+                relief.GetFields(fields).Length!=7 ||
+                relief.GetFields(fields).Any(f=>!f.IsInitOnly ||
+                    (f.Name=="samples" ? f.FieldType!=typeof(short[]) :
+                    f.FieldType!=typeof(int) || f.Name is not ("Left" or "Top" or "Right" or "Bottom" or "Maximum" or "columns"))))
+                throw new InvalidOperationException("Review derived relief storage and match persistence.");
+            // Both banks are interpolated from the public survey alone.
+            // A changed edge or a mutable contact must be reviewed before
+            // it can be excluded from persisted state and fingerprints.
+            var bank=map.GetField("river",fields);
+            var edge=typeof(RidgeMap.RiverEdge).GetFields(fields);
+            if (bank?.FieldType!=typeof(RidgeMap.RiverEdge[]) || edge.Length!=4 ||
+                edge.Any(f=>!f.IsInitOnly || f.FieldType!=typeof(float) ||
+                    f.Name is not ("Dry" or "Toe" or "Wet" or "Blend")))
+                throw new InvalidOperationException("Review derived river storage and match persistence.");
             var pads=map.GetField("pads",fields);
             var rows=map.GetField("resources",fields);
             var cache=rows?.FieldType;
@@ -367,6 +389,19 @@ namespace Crossing
             Duel.CheckActorOrderCodec();
             Visit(typeof(Duel));
             Visit(typeof(Directive));
+            // Keep the entire historical graph pinned independently. These
+            // four additions are the complete reviewed combat delta. The
+            // simulation word selects the event payload at each checkpoint.
+            int storedCount=schema.Count;
+            void Combat(string key,string contract)
+            {
+                if(!schema.TryGetValue(key,out var actual) || actual!=contract || !schema.Remove(key))
+                    throw new InvalidOperationException($"Review combat state contract {key} ({actual}).");
+            }
+            Combat("Crossing.Duel.<CombatRules>k__BackingField","Crossing.RidgeCombatRules");
+            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2");
+            Combat("Crossing.BattleEvent.Outcome","Crossing.RidgeImpactOutcome");
+            Combat("Crossing.RidgeImpactOutcome","System.Byte:None=0,ZeroHull=1,Hull=2");
             string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));
             string actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields)));
             // V2 state carries local extents, bearings, bridge endpoints,
@@ -382,7 +417,7 @@ namespace Crossing
             const string expected = "8AFCB91F34B96441157FA36A69656B8FF6926A9B4720FFB7DC3BC921FDAA9A5F";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
-            return schema.Count;
+            return storedCount;
         }
     }
 }

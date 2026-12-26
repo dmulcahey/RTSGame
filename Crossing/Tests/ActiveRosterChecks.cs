@@ -457,7 +457,7 @@ namespace Crossing
                 throw new ArgumentOutOfRangeException(nameof(participants));
         }
 
-        private static Duel RosterOpening(int active,int participants,bool computers,bool bankTeams=true)
+        private static Duel RosterOpening(int active,int participants,bool computers,bool bankTeams=true,bool relief=false)
         {
             const int seed=ScenarioRules.DefaultSeed;
             CheckRosterSeats(participants);
@@ -469,8 +469,10 @@ namespace Crossing
             int capacity=RidgeWatchWorkload.MobileAt(active,participants,0);
             if(!standard.TrySet(RidgeConfig.IndexOf("capacity"),capacity,out var rules))
                 throw new ArgumentException("Invalid mobile capacity.");
-            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map))
+            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map,relief))
                 throw new InvalidOperationException("No playable integrated survey.");
+            int expected=relief ? RidgeMap.ReliefVersion : RidgeMap.BightVersion;
+            Require(map.BoardVersion==expected,$"Roster survey expected v{expected}, got v{map.BoardVersion}.");
             var people=MatchFixtures.People(participants,computers);
             if(!computers && bankTeams)
                 foreach(var p in people)
@@ -716,9 +718,10 @@ namespace Crossing
             return journal.Capture();
         }
 
-        internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference)
+        internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference,
+            bool relief=false)
         {
-            var game=RosterOpening(active,seats,computers:false,bankTeams:false);
+            var game=RosterOpening(active,seats,computers:false,bankTeams:false,relief:relief);
             CommitRoster(game);
             game.StageWatchRoster(active,false,RenewalOpeningTicks(game,steps),maneuvers:true);
             var history=RunRenewal(game,active,steps);
@@ -826,7 +829,14 @@ namespace Crossing
                 a.Steps!=ticks || a.Combat==0 || a.Economy==0 || game.WatchDamage==0 ||
                 players!=jobs.Issued || rounds.Count(x=>x.Completed>0)<2 || a.Minimum!=perStep.Min() ||
                 a.Maximum!=perStep.Max() || a.ActorTicks!=perStep.Sum(x=>(long)x))
-                throw new InvalidDataException("Missing mixed work or two completed renewal rounds.");
+                throw new InvalidDataException("Missing mixed work or two completed renewal rounds. "+
+                    $"Board {opening.Layout.Code} v{opening.Layout.BoardVersion}, active {active}, seats {seats}, "+
+                    $"lanes {jobs.WorkerLanes}, reassigned {jobs.Reassigned}, player orders {players}/{jobs.Issued}, "+
+                    $"refused {jobs.Refused}, completed rounds {rounds.Count(x=>x.Completed>0)}, "+
+                    $"combat {a.Combat}, economy {a.Economy}, damage {game.WatchDamage}, "+
+                    $"steps {a.Steps}/{ticks}, applied {cursor.Applied}/{history.InputCount}, "+
+                    $"accounted {decisions+controllers+players}, activity {a.Minimum}/{a.Maximum}/{a.ActorTicks} "+
+                    $"vs {perStep.Min()}/{perStep.Max()}/{perStep.Sum(x=>(long)x)}.");
             var full=game.WatchReport(RidgeWatch.All);
             string fullHash=RidgeWatchWorkload.ObservationHash(full);
             string[] Packets(Duel source) => owners.Select(seat=>ScenarioFiles.Hash(SeatPacket(source.View(seat)))).ToArray();
@@ -1446,10 +1456,10 @@ namespace Crossing
 
         // Exercise both an AI cut with player renewals and an intervening one.
         // The rejected commands below exist only in detached archive copies.
-        private static void CheckRenewalRoster(int active,int seats)
+        private static void CheckRenewalRoster(int active,int seats,bool relief=false)
         {
             const int ticks=2*RenewalWindow;
-            var history=RenewalRoster(active,seats,ticks,out var bytes,out _);
+            var history=RenewalRoster(active,seats,ticks,out var bytes,out _,relief);
             FreshRenewal(bytes,active);
             RejectRecording(()=>RidgeWatchWorkload.Read(bytes,active,seats,ticks),"renewals as computer-only play");
             var opening=history.Fork(history.StartTick,0);
@@ -1508,6 +1518,8 @@ namespace Crossing
             Require(from.State==Work.Idle && from.X!=away.X && away.X==first.Order.X &&
                 away.Y==from.Y && back.X==from.X && back.Y==from.Y && back.State==Work.Idle,
                 "The first controlled worker did not complete its own round trip.");
+            Console.WriteLine($"PASS staged renewal v{opening.View(0).Layout.BoardVersion}, "+
+                $"{active} actors on {seats} seats, first owner order at {first.Tick}, {history.InputCount} inputs.");
         }
 
         internal static void ActiveRosterChecks()
@@ -1579,6 +1591,11 @@ namespace Crossing
                 // A half-column keeps the multi-decision control small.
                 // Allow time for pickup, transport and another harvest.
                 CheckRenewalRoster(columnSize/2,participants);
+                // The relief opening can assign every half-column worker to
+                // an AI job on eight seats. Keep the historical control and
+                // exercise the same owner checks with a full column there.
+                if(participants==RidgeCapacity.Participants)
+                    CheckRenewalRoster(columnSize,participants,relief:true);
                 var renewed=ActiveRoster(columnSize/2,participants,3*RidgeConfig.Standard.GatherTicks,maneuvers:true);
                 CheckRenewals(RecordedMatch.Read(renewed.Encode()));
                 var bytes=ActiveRoster(active,participants,ticks).Encode();

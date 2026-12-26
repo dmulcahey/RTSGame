@@ -309,9 +309,11 @@ namespace Crossing
             }
         }
 
+        internal static Rect MarchMark(Vector2 p,bool pending)=>Center(p,pending ? 5 : 12);
+
         // Native HUD repaint after the cards register their hit areas. No
         // camera history, new controls, simulation writes or speculative route.
-        private void DrawMarchIntent(DuelView v)
+        private void DrawMarchIntent(DuelView v,MarkerLayout? field=null)
         {
             if(marchIntent.Count==0 || v.Paused || v.PublicAudience || watch!=null || ridge==null) return;
             var lens=ridge.Lens;
@@ -324,12 +326,19 @@ namespace Crossing
                 if(s.Stage!=RidgeIntent.Phase.Accepted && v.Layout.Contains(s.X,s.Y) &&
                     ui.Project(lens,ridge.Ground(s.X,s.Y),out var p) && !ui.Hit(p*Scale,false))
                 {
-                    if(s.Stage==RidgeIntent.Phase.Pending)
+                    bool pending=s.Stage==RidgeIntent.Phase.Pending;
+                    var cue=MarchMark(p,pending);
+                    // The isolated latency trace paints the field alone.
+                    // In play, aim controls can be drawn after this pass.
+                    if(field==null || field.OnField(field.Bounds(ui,cue)))
                     {
-                        ui.Fill(Center(p,5),Quiet);
-                        marchIntent.Painted(i,now);
+                        if(pending)
+                        {
+                            ui.Fill(cue,Quiet);
+                            marchIntent.Painted(i,now);
+                        }
+                        else ui.Edge(cue,s.Stage==RidgeIntent.Phase.Refused ? Coral : Copper,2);
                     }
-                    else ui.Edge(Center(p,12),s.Stage==RidgeIntent.Phase.Refused ? Coral : Copper,2);
                 }
                 if(s.AcceptedAt==0 || s.MovementAt!=0 || s.Start.State==Work.Move ||
                     RidgeSelection.Find(v,s.Start.Id) is not Contact u || !s.Start.SameSighting(u)) continue;
@@ -337,7 +346,7 @@ namespace Crossing
                 var pixel=lens.WorldToScreenPoint(pose+Vector3.up*RidgeField.Height(v,u));
                 bool visible=pixel.z>=lens.nearClipPlane && pixel.z<=lens.farClipPlane &&
                     lens.pixelRect.Contains(pixel) && !ridge.CameraPath.Covered(v,u.Id) &&
-                    !ui.Hit(ui.HudPixel(pixel),false);
+                    !ui.Hit(ui.HudPixel(pixel),false) && (field==null || field.OnField(Center(ui.HudPixel(pixel)/Scale,1)));
                 marchIntent.Movement(i,v,u,pose,visible,now);
             }
         }

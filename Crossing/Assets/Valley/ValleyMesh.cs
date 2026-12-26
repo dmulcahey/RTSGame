@@ -29,19 +29,19 @@ namespace Crossing
         private readonly List<Vector4> edgeDistances = new List<Vector4>();
         // Only local terrain joins follow grade. Move rigid foliage by the
         // height of its root, preserving the existing shared meshes and LOD.
-        internal void ConformToShelf()
+        internal void ConformToShelf(RidgeMap map)
         {
             for(int i=0;i<positions.Count;i++)
             {
                 var point=positions[i];
-                point.y+=RidgeLayout.Level(point.x);
+                point.y+=map.Relief ? map.Terrace(point.x,point.z) : RidgeLayout.Level(point.x);
                 positions[i]=point;
             }
             if (Plants==null) return;
             for(int i=0;i<Plants.Count;i++)
             {
                 var (key,pose)=Plants[i];
-                pose.m13+=RidgeLayout.Level(pose.m03);
+                pose.m13+=map.Relief ? map.Terrace(pose.m03,pose.m23) : RidgeLayout.Level(pose.m03);
                 Plants[i]=(key,pose);
             }
         }
@@ -91,6 +91,16 @@ namespace Crossing
         {
             Face(a, b, c);
             Face(a, c, d);
+        }
+
+        // Only for a rectangular footprint on an analytic slope. Its
+        // diagonals have equal horizontal length, so the smaller rise is
+        // the shorter chord. Inland survey triangles have a fixed split.
+        internal void SlopeFace(int a,int b,int c,int d)
+        {
+            if (Mathf.Abs(positions[a].y-positions[c].y)>Mathf.Abs(positions[b].y-positions[d].y))
+                Face(b,c,d,a);
+            else Face(a,b,c,d);
         }
 
         // Wind-pinned grass with a soft gradient through the blade. Average

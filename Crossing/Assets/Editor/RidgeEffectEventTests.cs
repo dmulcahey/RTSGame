@@ -30,9 +30,143 @@ namespace Crossing.Editor
         public static void Verify()
         {
             CursorBoundaries();
+            PlayerImpacts();
+            ZeroHullContacts();
             NativePublication();
             DenseVolley();
-            Debug.Log("RIDGE_EFFECT_EVENTS_PASS cursor,paused,redacted,rewind,cut,revoke,loss,sparse,dense,mirror,retire,capacity");
+            Debug.Log("RIDGE_EFFECT_EVENTS_PASS cursor,paused,redacted,rewind,cut,revoke,loss,sparse,dense,mirror,retire,capacity,zero-hull");
+        }
+
+        // Isolate privacy and lifetime from the real volley/seek controls.
+        // Synthetic rows deliberately omit any source. A lethal row alone
+        // does not grant an identity for a target that was never observed.
+        private static void PlayerImpacts()
+        {
+            Contact Unit(int seat) => new() { Id=2, Health=65, Maximum=75, Kind=Hull.Worker, Seat=seat, Sighting=1 };
+            var hit=Shot(1,source:-1);
+            hit.X=hit.TX=122;
+            hit.Y=hit.TY=-454;
+            hit.Damage=10;
+            DuelView Frame(BattleEvent shot,params Contact[] units) =>
+                new DuelView { Tick=Tick, Map=Arena.Ridge, Layout=RidgeMap.Reference, Events=new[]{shot},
+                    EventSerial=shot.Serial, Units=units }.PairedView();
+            var before=Frame(hit,Unit(0));
+            var cue=RidgeEffects.ListenerEvent.Hit(before,null,0);
+            var empty=default(RidgeEffects.OwnImpact);
+            var notice=empty.Observe(before,cue);
+            Check(notice.Visible(before) && !notice.Lost && notice.Serial==1 && notice.Id==2 &&
+                notice.X==122 && notice.Y==-454 && notice.Kind==Hull.Worker && notice.Damage==10 &&
+                cue.Source==null,"redacted hit lost or misdirected");
+            var other=Frame(hit,Unit(1));
+            Check(!empty.Observe(other,RidgeEffects.ListenerEvent.Hit(other,null,0)).Visible(other) &&
+                !empty.Observe(other,cue).Visible(other),"enemy or stale report admitted");
+            var concealed=Unit(0);
+            concealed.SeenAfter=hit.Serial;
+            var hidden=Frame(hit,concealed);
+            Check(!empty.Observe(hidden,RidgeEffects.ListenerEvent.Hit(hidden,null,0)).Visible(hidden),
+                "stale sighting admitted");
+            var publicView=DuelView.EditorAudience(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false),
+                0,new[]{Unit(0)});
+            Check(publicView.PublicAudience && !RidgeEffects.OwnImpact.Owned(publicView,0) &&
+                !notice.Visible(publicView),"public audience gained a player alert");
+            var loss=Shot(2,source:-1);
+            loss.Lethal=true;
+            var after=Frame(loss);
+            Check(!empty.Observe(after,RidgeEffects.ListenerEvent.Hit(after,null,0)).Visible(after),
+                "anonymous loss acquired an identity");
+            var casualty=notice.Observe(after,RidgeEffects.ListenerEvent.Hit(after,before,0));
+            Check(casualty.Visible(after) && casualty.Lost && casualty.Id==2 && casualty.Serial==2,
+                "authorized loss suppressed");
+            var later=Frame(Shot(3,target:3),new Contact { Id=3, Kind=Hull.Scout, Seat=0, Health=1 });
+            Check(casualty.Observe(later,RidgeEffects.ListenerEvent.Hit(later,after,0)).Serial==2,
+                "nonlethal volley hid a loss");
+            var retired=Report(Tick,2,2);
+            var switched=Report(Tick,2,0);
+            switched.SwitchPairedViewer(1);
+            Check(!casualty.Visible(retired) && !casualty.Visible(switched) && !casualty.Visible(before) &&
+                !casualty.Visible(Report(Tick-1,2,0)) && casualty.Visible(Report(Tick+Age,2,0)) &&
+                !casualty.Visible(Report(Tick+Age+1,2,0)),"retired, revoked, rewound or expired impact");
+        }
+
+        // Staged report controls. A typed zero is a real contact. Reject
+        // fabricated zeros before any listener, incident or renderer can
+        // consume them, while still retiring the invalid serial exactly once.
+        private static void ZeroHullContacts()
+        {
+            var zero = Shot(1);
+            zero.Damage = 0;
+            zero.Outcome = RidgeImpactOutcome.ZeroHull;
+            zero.TX = 125;
+            zero.TY = -472;
+            var masked = zero;
+            masked.Source = -1;
+            masked.X = masked.TX;
+            masked.Y = masked.TY;
+            var damage = Shot(1);
+            damage.Outcome = RidgeImpactOutcome.Hull;
+            var repair = Shot(1);
+            repair.Damage = 0;
+            repair.Repaired = 1;
+            const RidgeCombatRules district = RidgeCombatRules.District;
+            const RidgeCombatRules original = RidgeCombatRules.Original;
+            DuelView Frame(BattleEvent shot, RidgeCombatRules rules = district, bool missing = false)
+            {
+                var source = new Contact { Id=1, Kind=Hull.Patrol, Health=1, Seat=1 };
+                var body = new Contact { Id=2, Kind=Hull.Worker, Health=1, Sighting=1 };
+                return new DuelView { Map=Arena.Ridge, Layout=RidgeMap.Reference, Tick=Tick, CombatRules=rules,
+                    EventSerial=shot.Serial, Events=new[]{shot}, Units=missing ? new[]{source} : new[]{source,body} }.PairedView();
+            }
+
+            foreach (var shot in new[]{zero, masked, damage})
+            {
+                var view = Frame(shot);
+                var cursor = new Cursor();
+                Consume(ref cursor, view, false, shot.Serial, shot.Serial);
+                Consume(ref cursor, view, false, shot.Serial);
+                var cue = RidgeEffects.ListenerEvent.Hit(view, null, 0);
+                var own = default(RidgeEffects.OwnImpact).Observe(view, cue);
+                Check(cue.Allows(view) && cue.ContactOnly == (shot.Damage == 0) && own.Visible(view) &&
+                    own.Serial == shot.Serial && own.Damage == shot.Damage && own.Id == shot.Target &&
+                    own.X == shot.TX && own.Y == shot.TY && !own.Lost, "wrong contact or consequence");
+                Check(cue.Allows(view, true) == (shot.Source > 0) &&
+                    (cue.Launch(view) != RidgeEffects.ListenerEvent.Timbre.Silent) == (shot.Source > 0),
+                    "wrong launch permission");
+                var missing = Frame(shot, missing:true);
+                Check(!RidgeEffects.ListenerEvent.Hit(missing, view, 0).Allows(missing),
+                    "absent survivor received a hit");
+            }
+            var paid = Frame(repair);
+            var payment = new Cursor();
+            Consume(ref payment, paid, false, repair.Serial, repair.Serial);
+            Check(!RidgeEffects.ListenerEvent.Hit(paid, null, 0).Allows(paid), "repair became a hit");
+
+            var untyped = zero; untyped.Outcome = RidgeImpactOutcome.None;
+            var lethal = zero; lethal.Lethal = true;
+            var contradictory = zero; contradictory.Damage = 1;
+            var forged = masked; forged.Source = 0;
+            var bearing = masked; bearing.X++;
+            var mixed = zero; mixed.Repaired = 1;
+            var invalid = new[]{(zero,original), (damage,original), (untyped,original), (untyped,district),
+                (lethal,district), (contradictory,district), (forged,district), (bearing,district), (mixed,district)};
+            foreach (var (shot,rules) in invalid)
+            {
+                var view = Frame(shot, rules);
+                var cursor = new Cursor();
+                Consume(ref cursor, view, false, shot.Serial);
+                Check(!RidgeEffects.ListenerEvent.Hit(view, null, 0).Allows(view), "invalid hit admitted");
+            }
+            foreach (bool batched in new[]{false,true})
+            {
+                using var pool = new Pool(batched);
+                int AddTrace(BattleEvent shot, RidgeCombatRules rules) =>
+                    pool.Add(shot,rules,Vector3.zero,Vector3.right,1,0,new Gun(true,Hull.Patrol));
+                foreach (var (shot,rules) in invalid)
+                    Check(AddTrace(shot,rules) == -1, "invalid hit entered trace pool");
+                Check(AddTrace(masked,district) == -1 && AddTrace(repair,district) == -1 &&
+                    AddTrace(zero,district) == 0 && AddTrace(damage,district) == 1 &&
+                    AddTrace(Shot(1),original) == 2 && pool.Count == 3, "wrong trace admission");
+                Check(!pool.Advance(0, 0, false, new HashSet<int>{zero.Source}), "lost zero-hit victim kept a trace");
+            }
         }
 
         private static void Consume(ref Cursor reader, DuelView view, bool retire, int serial, params int[] expected)
@@ -183,9 +317,9 @@ namespace Crossing.Editor
             var a = new Cursor();
             var b = new Cursor();
             var start = Report(Tick, 5, 0, Shot(1, Tick - Age - 1), Shot(2, Tick - Age),
-                Shot(3, target: 0), Shot(4, source: 0), Shot(4), Shot(5), Shot(6));
+                Shot(3, target: 0), Shot(4, source: -1), Shot(4), Shot(5), Shot(6));
             var peek = a.Unread(start, 0);
-            Check(peek.Read(out var redacted) && redacted.Serial == 4 && redacted.Source == 0 &&
+            Check(peek.Read(out var redacted) && redacted.Serial == 4 && redacted.Source == -1 &&
                 peek.Read(out var fresh) && fresh.Serial == 5 && !peek.Read(out _) && a.Serial == 0,
                 "lethal preview advanced another reader or escaped its fence");
             // An impact can survive redaction. Its launch is independently barred by the pool.
@@ -213,7 +347,7 @@ namespace Crossing.Editor
         }
 
         private static int Add(Pool pool, BattleEvent shot, int x, in Gun gun) =>
-            pool.Add(shot, Vector3.right * x, Vector3.right * (x + 1), 10, 0, gun);
+            pool.Add(shot, RidgeCombatRules.Original, Vector3.right * x, Vector3.right * (x + 1), 10, 0, gun);
 
         private static void NativePublication()
         {
@@ -225,7 +359,8 @@ namespace Crossing.Editor
             var planes = GeometryUtility.CalculateFrustumPlanes(Matrix4x4.Ortho(-8, 8, -8, 8, -8, 8));
             int Publish(Batch.LensStream stream) => batch.Prepare(stream, planes, Vector3.zero,
                 stream == main ? Vector3.forward : Vector3.back, Vector3.up, true);
-            Check(Add(pool, Shot(1, source: 0), 0, gun) == -1, "redacted source entered native storage");
+            Check(Add(pool, Shot(1, source: 0), 0, gun) == -1, "forged source entered native storage");
+            Check(Add(pool, Shot(1, source: -1), 0, gun) == -1, "redacted source entered native storage");
             const int count = 4, vertices = count * 4;
             for (int i = 0; i < count; i++)
                 Check(Add(pool, Shot(i + 2, target: i + 2), i, gun) == i, "unordered native slots");

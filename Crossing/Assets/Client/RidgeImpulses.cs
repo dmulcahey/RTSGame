@@ -36,6 +36,10 @@ namespace Crossing
             internal readonly bool Heavy, Bronze;
             internal bool RailShot => Bronze && !Heavy;
 
+            // Both picture and sound use only the already disclosed shooter.
+            internal static Gun At(DuelView view, Contact source) =>
+                new(Finish(view, source) == FinishKind.Basalt, source.Kind);
+
             internal static Gun FromProfile(uint profile) => new((profile & 1u) != 0, (Hull)(profile >> 1));
 
             internal Gun(bool slate, Hull mount)
@@ -60,7 +64,10 @@ namespace Crossing
             private const float RailStart = .90f, RailEnd = 1.14f, SlitStart = 1.17f, SlitEnd = .89f;
             internal float StartScale => Bronze ? RailStart : SlitStart;
             internal float EndScale => Bronze ? RailEnd : SlitEnd;
-            internal float Tiling => (RailShot ? -1 : 1) / Weight;
+            // Signed metres along the resolved ray distinguish the rail.
+            // Negative V gives a broad pressure release to the Heavy bore.
+            internal Vector2 TraceSpan(float metres) =>
+                new(metres * ((RailShot ? -1 : 1) / Weight), Heavy ? -1 : 1);
             internal float Range => Weight * (Bronze ? 1.56f : 1.94f);
             internal AnimationCurve Taper => Bronze ? Curves.Rail : Curves.Slit;
             private static class Curves
@@ -133,9 +140,8 @@ namespace Crossing
         private void Discharge(DuelView view, Contact actor, Vector3 ground, Vector3 port, Vector3 hit,
             float now, in BattleEvent shot)
         {
-            var finish = Finish(view, actor);
-            var gun = new Gun(finish == FinishKind.Basalt, actor.Kind);
-            Streak(port, hit, now, gun, shot);
+            var gun = Gun.At(view, actor);
+            Streak(port, hit, now, gun, shot, view.CombatRules);
             int count = Mathf.Min(receiptLimit, Quantity(4));
             if (count == 0) return;
 
@@ -148,7 +154,7 @@ namespace Crossing
             emitters.Add(actor.Id);
             Vector3 bore = (hit - port).normalized;
             bool ship = actor.Kind == Hull.Cutter;
-            bool ivory = finish == FinishKind.Ceramic;
+            bool ivory = !gun.Bronze;
             bool rail = gun.RailShot;
             float scale = gun.Weight;
             // One pressure node centred on the live socket. The already
@@ -227,14 +233,17 @@ namespace Crossing
                 Grain(impact,point,normal,Graphite,count-5,-341,tag);
                 return;
             }
-            Chip(normal * (1.83f * force),
-                ceramic ? Chalk : Grit, Apparent(point, .472f * force), .266f);
+            // A pale chalk fan clears the ceramic lip. A darker, denser
+            // puff stays close to the folded face. Keep the same owner,
+            // onset and expiry even without a disclosed incoming direction.
+            Chip(normal * ((slate ? .94f : 1.83f) * force),
+                ceramic ? Chalk : Grit, Apparent(point, (slate ? .32f : .472f) * force), .266f);
             if (count <= 2) return;
 
             // CU-N10 drops a broken ceramic lip. On FS-N10 a shorter dark
             // scale falls clear of the brass underneath. Keep both at low detail.
-            Chip((normal * (ceramic ? 1.78f : .97f) + tangent * .50f) * force,
-                face, (ceramic ? .153f : .121f) * force, .348f, turn);
+            Chip((normal * (ceramic ? 1.78f : .97f) + tangent * (slate ? 1.23f : .50f)) * force,
+                face, Apparent(point, (ceramic ? .153f : .121f) * force), .348f, turn);
             if (count <= 3) return;
             Chip((normal * 3.32f - tangent * 2.14f) * force,
                 hot, Apparent(point, .078f), .148f);

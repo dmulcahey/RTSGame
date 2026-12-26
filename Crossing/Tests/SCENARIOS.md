@@ -144,13 +144,22 @@ The comparison checks ordered commands, input hashes, status, pass counts and re
 
 For an exact paused boundary in `replay` or `fork`, supply `--at T` and either `--inputs N` within T or `--applied N` from the start of the archive. If both counts are omitted, the position includes all commands at that tick. `replay --case CASE` resolves the opening actors without applying the script. Watch uses the same in-tick count.
 
+## Compare surveys and combat rules
+
+Change one input at a time. Use a complete private recording of a scaled, paired Original match from tick zero with its seed, player orders and no staged edits. Keep the original immutable. Run from `Crossing` in the disposable copy.
+
+* To compare terrain, use `record MATCH --output FILE --relief 1 --case SCRIPT --at T --applied N` with `Tools/scenario.sh`. Supply the original v13 coastal game with free placement and public replay enabled. The CLI tick and applied count mark the end of the recorded prefix. Start the script at `tick: 0` and `applied: 0` so it retains the whole opening. Use observations and waits to follow the prefix before issuing any new orders. For an intervention at the opening, use `--at 0 --applied 0`. Reproduce the original orders exactly. The second run uses the corresponding playable v14 survey.
+* To compare combat, use `Tools/scenario.sh record MATCH --output FILE --district 1`. This keeps the survey and replays the player orders under District rules. It does not convert a save. Use a different output file for each comparison.
+
+Both paths first reproduce the Original archive byte for byte and check the new command stream, timing, recipients and acceptance. Any change in an order or its acceptance fails the pair. Matching refusals are preserved. Compare actual outcomes separately in both authorized views. Use `COMBAT_ARCHIVE`, `COMBAT_WIRE` and `IMPACT_PILOT` for rule identity, receipts and the distinction between zero hull damage and actual loss. `FLIGHT_SWEEP` checks contact geometry only.
+
 ## Test field scale
 
 For staged active population checks use [ACTIVE_SCALE](../Tools/Scale.md#use-a-private-active-roster). Keep active counts separate from rendering loads.
 
 For a mixed rehearsal with follow-on worker orders, use the [private renewal recording](../Tools/Scale.md#check-mixed-worker-renewals). Run `Tools/scenario.sh suite ACTIVE_ROSTER` for the opening, ownership and return checks. Keep the `.rcm` and adjacent `.rcm.json` together. Repeat `--renewal-roster TOTAL` on `verify` to check the staged workload. Add `--fresh-ai 1` to regenerate every planner decision and owner order from that opening.
 
-Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL30. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
+Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the directive format used by DL31. For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
 
 A new recording uses the current geometry. Keep an original archive with its own world version, then fork at the recorded tick. Inspect [extended orders and private views](SCENARIO-STEPS.md#field-orders) and [version compatibility](SCENARIO-UPGRADES.md#world-and-recording-versions) before promoting a regression.
 

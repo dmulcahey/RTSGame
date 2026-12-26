@@ -151,11 +151,22 @@ namespace Crossing
         private static string GridModeName(int mode)=>mode==RidgeGrid.First ? "First" :
             mode==RidgeGrid.Suspended ? "Suspended" : "Normal";
 
+        internal static readonly Rect ServicesCard=new(16,119,554,461);
+        internal static Rect SiteGridCard(bool working)=>new(ServicesCard.xMax+8,ServicesCard.y,313,working ? 115 : 65);
+
+        private Contact? PrioritySite(DuelView v)
+        {
+            if(selected.Count==1)
+                foreach(int id in selected)
+                    if(RidgeSelection.Find(v,id) is Contact u && u.Seat==v.Seat && u.BuildTicks==0 &&
+                        RidgeGrid.CanPrioritize(u.Kind)) return u;
+            return null;
+        }
+
         private void SiteGrid(DuelView v)
         {
-            var site=selected.Count==1 ? v.Units.Find(c=>c.Seat==v.Seat && selected.Contains(c.Id) &&
-                c.Health>0 && c.BuildTicks==0 && RidgeGrid.CanPrioritize(c.Kind)) : null;
-            ui.Surface(new Rect(578,119,313,site==null ? 65 : 115));
+            var site=PrioritySite(v);
+            ui.Surface(SiteGridCard(site!=null));
             if (site==null)
             {
                 ui.Fit(new Rect(590,125,289,23),"SITE PRIORITY",15,Mint,true);
@@ -198,7 +209,7 @@ namespace Crossing
             CommandTab(CommandTool.Services,Shortcut(RidgeKey.Utilities),"Services",ToggleUtilities,utilitiesOpen,status,blocked!=null);
             if(!utilitiesOpen) return;
             if (v.Layout.WorldScale) SiteGrid(v);
-            ui.Card(new Rect(16,119,554,461));
+            ui.Card(ServicesCard);
             void Line(int y,string text,Color tint,int size=16,bool bold=false) =>
                 ui.Text(new Rect(30,y,526,24),text,size,tint,bold);
             Line(127,$"Power  {v.PowerUsed}/{v.PowerSupply} MW  ·  need {v.PowerDemand}      Compute  {v.ComputeUsed}/{v.ComputeSupply}  ·  need {v.ComputeDemand}",White,17,true);

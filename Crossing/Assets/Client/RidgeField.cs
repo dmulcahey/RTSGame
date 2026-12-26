@@ -117,6 +117,9 @@ namespace Crossing
         private readonly RidgeCampusScene campuses;
         private readonly RidgeRoles roles;
         private readonly RidgeEffects effects;
+        internal RidgeIncidents.Read Incidents(DuelView view) => effects.Incidents(view);
+        internal bool TryImpact(DuelView view, out RidgeEffects.OwnImpact result) =>
+            effects.TryImpact(view, out result);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         internal ReadOnlySpan<RidgeEffects.Trace> FieldTraces => effects.FieldTraces;
 #endif
@@ -133,17 +136,15 @@ namespace Crossing
         private readonly ColorAdjustments skyGrade;
         private readonly Volume skyVolume;
         private int lastLight=-1;
-        private void Atmosphere(DuelView? state)
+        private void Atmosphere(in RidgeWeather.Lighting light)
         {
-            int phase=state==null?0:RidgeTactics.Phase(state.Config,state.Tick);
-            if(phase==lastLight) return;
-            lastLight=phase;
-            skyVolume.enabled=phase!=0;
-            skyGrade.postExposure.Override(phase switch {1=>-.25f,2=>-.50f,3=>-.33f,_=>0f});
-            skyGrade.saturation.Override(phase==1?-18f:phase==2?-12f:0f);
-            skyGrade.colorFilter.Override(phase switch {
-                1=>new Color(.83f,.92f,1),2=>new Color(.74f,.84f,1),3=>new Color(1,.89f,.84f),_=>Color.white
-            });
+            if (light.SettledPhase>=0 && lastLight==light.SettledPhase) return;
+            lastLight=light.SettledPhase;
+            skyVolume.weight=light.GradeWeight;
+            skyVolume.enabled=light.GradeWeight>0;
+            skyGrade.postExposure.Override(light.Exposure);
+            skyGrade.saturation.Override(light.Saturation);
+            skyGrade.colorFilter.Override(light.Filter);
         }
         private readonly RidgeMotion motion = RidgeMotion.ForField();
         internal RidgeCompany Company { get; }
@@ -672,7 +673,7 @@ namespace Crossing
             InputReport(v)!=null && Lens.pixelRect.Contains(pixel) && (Borrowed is { } prior ?
                 prior.Support(v,pixel) : campuses.Pick(v,Lens.ScreenPointToRay(pixel)));
 
-        private Ray InputRay(Vector2 pixel) => Borrowed?.ScreenRay(pixel) ?? Lens.ScreenPointToRay(pixel);
+        internal Ray InputRay(Vector2 pixel) => Borrowed?.ScreenRay(pixel) ?? Lens.ScreenPointToRay(pixel);
 
         public bool TryTarget(Vector2 screen, out int x, out int y) =>
             TryGround(screen,out x,out y) && !layout.Blocked(x,y);
@@ -1069,7 +1070,8 @@ namespace Crossing
             BindPresentation(match);
             layout = match?.Layout ?? RidgeMap.Reference;
             CameraPath.Observe(match);
-            Atmosphere(match);
+            var lighting=valley.Illuminate(match?.Config,match?.Tick ?? 0);
+            Atmosphere(lighting);
             workload.Present(rig);
             output.Update(workload.Resolution, match);
             if(workload.Trim && workload.Reclaim>=RidgeWorkload.Stage.Uploads) Company.ReclaimMetal();
@@ -1148,7 +1150,7 @@ namespace Crossing
             campuses.Present(match);
             fleet.Present(match,motion);
             scenery.Present(UnitTime);
-            weather.Present(match,Lens,workload.Rain,EffectsDetail);
+            weather.Present(lighting.Conditions,Lens,workload.Rain,EffectsDetail);
             rig.Reflect();
             roles.Begin(match,motion.Groups,Lens,rig.DeckMirror);
             if (match != null)

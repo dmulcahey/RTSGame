@@ -208,7 +208,7 @@ namespace Crossing
                 {
                     int k=belt+2+3*bank;
                     int radius=sea.SideStart+WildRange(k,19200,24800);
-                    int y=Home(bank).Y+WildRange(k+1,-2000,2000);
+                    int y=RearStation(bank,0)+WildRange(k+1,-2000,2000);
                     int sign=WildRange(k+2,0,100)==0 ? -1 : 1;
                     return (OriginX+BankSign(bank)*radius,y+sign*part*2*depth);
                 }

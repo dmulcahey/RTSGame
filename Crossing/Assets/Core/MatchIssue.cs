@@ -140,6 +140,7 @@ namespace Crossing
         {
             public int tick, serial, source, target, x, y, tx, ty, damage, repaired;
             public bool lethal;
+            public string outcome;
         }
         [Serializable] public struct Action
         {
@@ -186,7 +187,7 @@ namespace Crossing
         public int width, height, effects, vSync, targetFrameRate;
         public string localSettings="";
 
-        public int version = 1, tick, applied, inputs, checkpoint, viewer, revision, stock, rare, eventSerial, effectsThrough;
+        public int version = 1, tick, applied, inputs, checkpoint, viewer, revision, simulation, stock, rare, eventSerial, effectsThrough;
         // "replay" indicates an exact archive input cursor, including a frozen
         // local Watch recording. "paused" describes the authority, not its viewer.
         public bool hasSeed, paused, replay;
@@ -216,6 +217,7 @@ namespace Crossing
             applied = replayApplied;
             paused = view.Paused;
             revision = view.ConfigRevision;
+            simulation = (int)view.CombatRules;
             board = view.Layout.Code;
             rules = view.Config.Digest;
             settings = view.Config.Encode();
@@ -247,6 +249,7 @@ namespace Crossing
                 throw new InvalidDataException("Capture permission changed.");
             var v = cursor.Observe(viewer);
             if (v.Map != Arena.Ridge || v.Layout.Code != board || v.ConfigRevision != revision ||
+                (int)v.CombatRules != simulation || v.CombatRules != source.CombatRules ||
                 v.Config.Encode() != settings || v.Paused != paused || v.Stock != stock || v.Rare != rare ||
                 v.EventSerial != eventSerial)
                 throw new InvalidDataException("The displayed report no longer matches the recording.");
@@ -265,7 +268,8 @@ namespace Crossing
             // authority's separate retirement boundary for narrowed sight.
             events = v.Events.Where(e => e.Serial > v.EffectsThrough && e.Serial <= eventSerial).Select(e =>
                 new Impact { tick=e.Tick, serial=e.Serial, source=e.Source, target=e.Target, x=e.X, y=e.Y,
-                    tx=e.TX, ty=e.TY, damage=e.Damage, repaired=e.Repaired, lethal=e.Lethal }).ToArray();
+                    tx=e.TX, ty=e.TY, damage=e.Damage, repaired=e.Repaired, lethal=e.Lethal,
+                    outcome=e.Outcome.ToString() }).ToArray();
             var edits = new List<Action>();
             var recent = new Queue<Action>();
             for (int i=0; i<applied; i++)

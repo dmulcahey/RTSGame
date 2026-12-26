@@ -58,10 +58,13 @@ namespace Crossing
         private float wheel;
         public int Seat { get; private set; }
         private DuelView? view;
+        private int? highGround;
         public void Observe(DuelView? current)
         {
-            if (current?.Layout.Scale != view?.Layout.Scale)
-                boardHeight=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight,current?.Layout.Scale);
+            int? top=current?.Layout.HighGround;
+            if (current?.Layout.Scale!=view?.Layout.Scale || top!=highGround)
+                boardHeight=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight,current?.Layout.Scale,top);
+            highGround=top;
             view=current;
         }
         public int FocusId { get; private set; }
@@ -77,7 +80,7 @@ namespace Crossing
         {
             get
             {
-                if(view?.Layout.WorldScale==true)
+                if(view!=null && (view.Layout.WorldScale || view.Layout.Relief))
                 {
                     var map=view.Layout;
                     // The long diagonal is the limiting axis after an orbit.
@@ -119,7 +122,7 @@ namespace Crossing
             {
                 float x = .001f * (view?.Layout.Margin??RidgeLayout.FieldHalfWidth);
                 float z = .0005f * ((view?.Layout.Bottom??RidgeLayout.MaxY) - (view?.Layout.Top??RidgeLayout.MinY));
-                if(view?.Layout.WorldScale==true) return RidgeLensFit.Board(x,z,boardHeight,CommandPitch,lens.fieldOfView,lens.aspect);
+                if(view!=null && (view.Layout.WorldScale || view.Layout.Relief)) return RidgeLensFit.Board(x,z,boardHeight,CommandPitch,lens.fieldOfView,lens.aspect);
                 float angle = CommandPitch * Mathf.Deg2Rad;
                 float half = Mathf.Max(x / lens.aspect,z * Mathf.Sin(angle));
                 return Mathf.Min(MaximumDistance,z * Mathf.Cos(angle) +
@@ -131,13 +134,16 @@ namespace Crossing
         {
             get
             {
-                if(view==null || !view.Layout.WorldScale) return Overview;
+                if(view==null || !(view.Layout.WorldScale || view.Layout.Relief)) return Overview;
                 float x=view.Layout.Margin*.001f,z=.0005f*(view.Layout.Bottom-view.Layout.Top);
                 return RidgeLensFit.Board(x,z,boardHeight,CommandPitch,lens.fieldOfView,lens.aspect,yaw);
             }
         }
 
-        private bool FitBoard => commandAim==Span && offset.sqrMagnitude<.001f &&
+        // Following vertical relief changes offset.y even at the exact
+        // board centre. Only a real pan should cancel its orbit framing.
+        private bool FitBoard => commandAim==Span &&
+            (view?.Layout.Relief==true ? offset.x*offset.x+offset.z*offset.z : offset.sqrMagnitude)<.001f &&
             Mathf.Abs(distance-RotatedOverview)<.1f;
         private float boardHeight=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight);
 
@@ -386,7 +392,8 @@ namespace Crossing
                 panorama=true;
                 return;
             }
-            commandAim = new Vector3(sign*(ValleyTerrain.WardBank(view.Layout) + 5), RidgeLayout.Level(view.Layout.LandMargin*.001f)+3.6f, (view.Layout.MainY-home.Y)*.001f);
+            commandAim = new Vector3(sign*(ValleyTerrain.WardBank(view.Layout) + 5),
+                ValleyTerrain.WardHeight(view.Layout,bank,home.Y)+3.6f,(view.Layout.MainY-home.Y)*.001f);
             FlyTo(39,12,sign*77);
         }
 
@@ -428,6 +435,63 @@ namespace Crossing
         }
 
         internal Vector3 SurveyCentre => centre;
+
+        // Save lens geometry, never a contact or a historical report. Restore
+        // a follow only for the very same currently observed sighting.
+        internal readonly struct ReturnView
+        {
+            internal readonly Vector3 Centre, Offset;
+            internal readonly float Range, Pitch, Yaw;
+            internal readonly int Id;
+            internal readonly RidgeActorKey? Actor;
+            internal readonly bool Panorama;
+            internal ReturnView(RidgeCamera camera)
+            {
+                Centre=camera.centre;
+                Offset=camera.offset;
+                Range=camera.distance;
+                Pitch=camera.pitch;
+                Yaw=camera.yaw;
+                Id=camera.FocusId;
+                Actor=Id!=0 ? camera.focusedActor : null;
+                Panorama=camera.panorama;
+            }
+        }
+
+        internal void InspectIncident(int x,int y,bool direct)
+        {
+            SurveyFocus(x,y);
+            if(direct && active && view!=null) FinishMove();
+        }
+
+        private void FinishMove()
+        {
+            progress=1;
+            centre=Aim+offset;
+            distance=targetDistance;
+            pitch=targetPitch;
+            yaw=targetYaw;
+        }
+
+        internal bool Restore(in ReturnView saved,bool direct)
+        {
+            if(!active || view==null || saved.Range<=0) return false;
+            if(saved.Id!=0 && motion.Visible(saved.Id) &&
+                System.Nullable.Equals(saved.Actor,motion.Actor(saved.Id)))
+                Focus(saved.Id);
+            else
+            {
+                Mode=FocusId=0;
+                focusedActor=null;
+                followSmall=false;
+                commandAim=saved.Centre;
+            }
+            FlyTo(Mathf.Min(saved.Range,MaximumDistance),saved.Pitch,saved.Yaw);
+            if(FocusId!=0) offset=saved.Offset;
+            panorama=saved.Panorama;
+            if(direct) FinishMove();
+            return true;
+        }
 
         internal void SurveyFocus(int x,int y,bool works=false)
         {
@@ -528,7 +592,8 @@ namespace Crossing
         public void Orbit(float degrees)
         {
             if (degrees == 0) return;
-            bool overview=active && progress>=1 && view?.Layout.WorldScale==true && FocusId==0 && FitBoard;
+            bool overview=active && progress>=1 && view!=null && (view.Layout.WorldScale || view.Layout.Relief) &&
+                FocusId==0 && FitBoard;
             // The channel narrows under the lift and the train shed. Pan the
             // panorama from the lookout instead of pushing the eye into a roof.
             if (commandAim != Span && (panorama || view?.Layout.WorldScale!=true))
@@ -708,9 +773,9 @@ namespace Crossing
         private float LocalGrade(Vector3 point,float fallback)
         {
             var map=view?.Layout;
-            if (map==null || (!map.WorldScale && map.Coast==null)) return fallback;
+            if (map==null || (!map.WorldScale && !map.Relief && map.Coast==null)) return fallback;
             int y=map.MainY-Mathf.RoundToInt(point.z*1000);
-            if (!map.WorldScale && y>map.ShelfTop) return fallback;
+            if (!map.WorldScale && !map.Relief && y>map.ShelfTop) return fallback;
             int x=RidgeLayout.OriginX+Mathf.RoundToInt(point.x*1000);
             return map.Grade(Mathf.Clamp(x,RidgeLayout.OriginX-map.Margin,RidgeLayout.OriginX+map.Margin),
                              Mathf.Clamp(y,map.Top,map.Bottom))*.001f;

@@ -225,7 +225,7 @@ namespace Crossing
             painted=Sheet.None;
         }
 
-        private Rect BridgeGuideArea=>new Rect(0,154,ui.W,ui.H-292);
+        private Rect BridgeGuideArea=>Rect.MinMaxRect(0,RosterCard.y-4,ui.W,MarkerArea.yMax);
 
         // Water is not a walking target. Intersect every reported level and
         // pick the nearest painted reach. Never shift a click onto valid land.
@@ -233,8 +233,8 @@ namespace Crossing
         {
             y=0;
             if (!lens.pixelRect.Contains(pixel) ||
-                !ui.Actual(BridgeGuideArea).Contains(new Vector2(pixel.x,Screen.height-pixel.y))) return false;
-            var ray=lens.ScreenPointToRay(pixel);
+                !ui.Actual(BridgeGuideArea).Contains(ui.HudPixel(pixel))) return false;
+            var ray=ridge!.InputRay(pixel);
             if (ray.direction.y>=0) return false;
             float nearest=float.PositiveInfinity;
             foreach (var reach in BridgeReaches(map,span))
@@ -318,15 +318,15 @@ namespace Crossing
         {
             if (!PlacingBridge) return false;
             dragging=false;
-            if (Input.GetMouseButtonDown(1)) { CancelBridgePreview(); return true; }
+            if (TargetRight) { CancelBridgePreview(); return true; }
             if (v.Layout.FreeSpans) { AimSpan(v,pixel,blocked); return true; }
             if (!blocked && pixel!=bridgePointer) bridgeNudge=null;
             bridgePointer=pixel;
             bridgeOverHud=blocked;
-            if (keys.Down(RidgeKey.PreviousSite)) ShiftBridgeSite(v,-1);
-            else if (keys.Down(RidgeKey.NextSite)) ShiftBridgeSite(v,1);
-            else if (!blocked && Input.GetMouseButtonDown(0)) ConfirmBridgeSite(v,pixel);
-            else if (keys.Down(RidgeKey.Confirm))
+            if (!dispatchEdge.HasValue && keys.Down(RidgeKey.PreviousSite)) ShiftBridgeSite(v,-1);
+            else if (!dispatchEdge.HasValue && keys.Down(RidgeKey.NextSite)) ShiftBridgeSite(v,1);
+            else if (!blocked && TargetLeft) ConfirmBridgeSite(v,pixel);
+            else if (ConfirmPoint)
             {
                 if (BridgePreview(v,out int y)) IssueBridgeSite(v,y);
                 else Notice(BridgeSiteHint);
@@ -336,7 +336,7 @@ namespace Crossing
 
         private bool ConfirmBridgeSite(DuelView v,Vector2 pixel)
         {
-            if (!PlacingBridge || ridge==null || ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return false;
+            if (!PlacingBridge || ridge==null || ui.Hit(ui.HudPixel(pixel),false)) return false;
             if (BridgeHit(v.Layout,crossing,ridge.Lens,pixel,out int y))
             {
                 // A keyboard adjustment can leave the pointer over a
@@ -432,7 +432,7 @@ namespace Crossing
             try
             {
                 Vector3 Project(int x,int at)=>lens.WorldToScreenPoint(RidgeField.SpanPoint(m,x,at));
-                Vector2 Point(Vector3 p)=>new Vector2(p.x,Screen.height-p.y)/Scale-area.position;
+                Vector2 Point(Vector3 p)=>ui.HudPixel(p)/Scale-area.position;
                 void Stroke(int a,int b,int c,int d,Color color,float width)
                 {
                     // A long bank may begin behind the camera while the

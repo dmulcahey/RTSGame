@@ -140,7 +140,12 @@ namespace Crossing.Editor
                   view.Seat == seat && !view.PublicAudience && other.PublicAudience &&
                   view.EventSerial == through && through - before.EventSerial == victims.Length &&
                   !cursor.Begin(view), "Playback lost the private history or changed the volley.");
+            RidgeIncidentTests.Recorded(before,view,other,west[2],west[0]);
 
+            var warnings = new DuelDesk.AttackWindow();
+            Check(warnings.Allows(view, view, IncidentUrgency.High, false, 0) &&
+                !warnings.Allows(other, other, IncidentUrgency.High, false, 0),
+                "A public observer received a private warning or the seated warning was missing.");
             int pair = RidgeEffects.VoicesPerClass;
             var bank = new RidgeEffects.VoiceSet(3 * pair, _ => throw new InvalidOperationException("Stole a voice."));
             var expected = new Vector3[3 * pair];
@@ -352,6 +357,58 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void DefendingCommandTonesRespectAudienceMuteCutAndEscalation()
+        {
+            // Deliberately staged escalation while another front is active.
+            var west = new DuelView { Map = Arena.Ridge }.PairedView();
+            var east = new DuelView { Map = Arena.Ridge, Seat = 1 }.PairedView();
+            var gate = new DuelDesk.AttackWindow();
+            bool Heard(IncidentUrgency level, double at = 0) => gate.Allows(west, west, level, false, at);
+            Check(Heard(IncidentUrgency.High) && !Heard(IncidentUrgency.Information) &&
+                !Heard((IncidentUrgency)255) && !gate.Allows(west, east, IncidentUrgency.High, false, 0) &&
+                !gate.Allows(null, west, IncidentUrgency.High, false, 0) &&
+                !gate.Allows(west, west, IncidentUrgency.Critical, true, 0), "Warning gate accepted an invalid report.");
+            gate.Begin(IncidentUrgency.High, 1);
+            Check(!Heard(IncidentUrgency.Moderate) && !Heard(IncidentUrgency.High) &&
+                Heard(IncidentUrgency.Critical) && Heard(IncidentUrgency.Moderate, 1), "Priority or expiry failed.");
+            gate.Begin(IncidentUrgency.Critical, 2);
+            Check(!Heard(IncidentUrgency.High, 1), "A lower warning cut a critical alarm.");
+            gate = default;
+            Check(gate.Allows(east, east, IncidentUrgency.Moderate, false, 0), "Outgoing front suppressed a new seat.");
+            east.ActiveMask = 0;
+            Check(!gate.Allows(east, east, IncidentUrgency.High, false, 0), "Inactive seat received a warning.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void LaunchReportsRespectDisclosedMountAndViewer()
+        {
+            // Keep the receiver and outcome fixed while permission and mount vary.
+            ListenerEvent.Timbre Report(Hull hull, Side faction, int source = 1, bool cut = false)
+            {
+                var shooter = new Contact { Id = 1, Seat = 1, Kind = hull, Health = 1, Sighting = 1 };
+                var target = new Contact { Id = 2, Health = 1 };
+                var shot = new BattleEvent { Source = source, Target = 2, Tick = 1, Serial = 1, Damage = 1 };
+                var report = new DuelView { Map = Arena.Ridge, Tick = 1, EventSerial = 1, Events = new[] { shot },
+                    Units = new[] { shooter, target } }.PairedView(east: faction);
+                var cue = ListenerEvent.Hit(report, null, 0);
+                Check(cue.Allows(report) == (source != 0), "Redaction and a forged source were conflated.");
+                return cue.Launch(cut ? report.WithEvents(report.Events) : report);
+            }
+            Check(Report(Hull.Patrol, Side.Custodians) == ListenerEvent.Timbre.Light &&
+                Report(Hull.Patrol, Side.FarShore) == ListenerEvent.Timbre.Rail &&
+                Report(Hull.Heavy, Side.Custodians) == ListenerEvent.Timbre.Heavy &&
+                Report(Hull.Heavy, Side.FarShore) == ListenerEvent.Timbre.Heavy &&
+                Report(Hull.Heavy, Side.FarShore, -1) == ListenerEvent.Timbre.Silent &&
+                Report(Hull.Patrol, Side.Custodians, 0) == ListenerEvent.Timbre.Silent &&
+                Report(Hull.Patrol, Side.Custodians, cut: true) == ListenerEvent.Timbre.Silent,
+                "A launch used an indistinct, hidden or stale report.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void HiddenRequestsCannotProbeOrPerturbTheVoicePool()
         {
             // Staged privacy control. Compare against omitting the forbidden
@@ -390,7 +447,7 @@ namespace Crossing.Editor
             {
                 Check(mixed.Reserve(view, cues[0], point, true) == null && mixed.Reserve(view, cues[1], point, true) == null &&
                     mixed.Reserve(view, cues[2], point) == null && mixed.Reserve(view, cues[2], point, true) == null &&
-                    mixed.Reserve(view, cues[6], point, true) == null &&
+                    mixed.Reserve(view, cues[6], point, true) == null && mixed.Reserve(view, cues[6], point) == null &&
                     mixed.Reserve(view, ListenerEvent.Site(view, 0), point) == null &&
                     mixed.Reserve(other, cues[3], point, true) == null && mixed.Reserve(other, cues[5], point) == null &&
                     mixed.Reserve(view.WithEvents(view.Events), cues[3], point) == null && mixed.Count == omitted.Count,

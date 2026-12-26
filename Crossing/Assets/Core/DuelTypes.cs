@@ -1357,9 +1357,13 @@ namespace Crossing
         }
     }
 
+    // This match identity is independent of survey and field format.
+    // Rules are immutable for the lifetime of the host and its recording.
+    public enum RidgeCombatRules : byte { Original=1, District=2 }
+
     // Serial is local to one seat. A hidden shooter is represented by Source = -1
     // and both endpoints at the visible impact, even if visibility changes later.
-    // Repairs carry the actual health restored and always identify their worker.
+    // Repairs carry the actual health restored and identify the service actor.
     public struct BattleEvent
     {
         // Reserve for a simultaneous volley from every mobile and structure.
@@ -1412,6 +1416,24 @@ namespace Crossing
         }
 
         public int Serial, Tick, Source, Target, X, Y, TX, TY, Damage, Repaired;
+        public RidgeImpactOutcome Outcome;
+
+        // Packet readers own time, map and serial validation. In particular,
+        // zero health loss alone never establishes an intercepted shot.
+        public readonly bool ValidPayload(RidgeCombatRules rules)
+        {
+            if(Target<=0 || rules is not (RidgeCombatRules.Original or RidgeCombatRules.District)) return false;
+            // A Thimble can mend itself at a cold workshop. The actor may
+            // already be gone when the event is read, so check its endpoints.
+            if(Repaired!=0)
+                return Repaired is >=1 and <=100 && Damage==0 && Source>0 &&
+                    (Source!=Target || X==TX && Y==TY) && !Lethal && Outcome==RidgeImpactOutcome.None;
+            if(Source<=0 && !(Source==-1 && X==TX && Y==TY)) return false;
+            if(rules==RidgeCombatRules.Original) return Outcome==RidgeImpactOutcome.None && Damage>0;
+            return Damage>0 ? Outcome==RidgeImpactOutcome.Hull :
+                Damage==0 && !Lethal && Outcome==RidgeImpactOutcome.ZeroHull;
+        }
+
         public bool Lethal;
     }
 
@@ -1520,6 +1542,8 @@ namespace Crossing
         public int ConfigRevision { get => storedConfigRevision; set { RequireWriter(); storedConfigRevision=value; } }
         private Side storedOwn;
         public Side Own { get => storedOwn; set { RequireWriter(); storedOwn=value; } }
+        private RidgeCombatRules storedCombatRules=RidgeCombatRules.Original;
+        public RidgeCombatRules CombatRules { get => storedCombatRules; set { RequireWriter(); storedCombatRules=value; } }
         private Arena storedMap;
         public Arena Map { get => storedMap; set { RequireWriter(); storedMap=value; } }
         private RidgeExploration? exploration;

@@ -79,11 +79,15 @@ namespace Crossing
         // 21 m landing radius and room on the inside of the east works.
         private int WildForward(int seat)=>WildRange(2,30000,34000)+D(seat,6)*350;
 
+        // The survey reserves the same potential high bench on both inland
+        // and tidal variants. Only the tidal variant moves a deposit there.
+        private int HighAlloyRegion=>Expanded?2:0;
+
         // Near: the free ground between the two apron pairs, plus the
         // shoulders beyond the through street. Far: four swales across
         // the return loop. In each half, reserve one actual seam and put
         // removable cover on its alternate. Swap alloy and rare separately.
-        private (int R,int N,int W,int D) WildPocket(int seat,int region,bool wood)
+        private (int R,int N,int W,int D) WildPocket(int seat,int region,bool wood,bool reserveHigh=false)
         {
             bool far=region>=2;
             int half=(region&1)^(WildRange(far?3:4,0,100)/100);
@@ -98,7 +102,7 @@ namespace Crossing
                 return shared+WildRange(channel+1000*(seat+1),-margin,margin);
             }
             int r,n;
-            if(Flanks && !wood && region==(Expanded?2:0))
+            if((Flanks || reserveHigh) && !wood && region==HighAlloyRegion)
             {
                 // Shift one bonus alloy pair to the high bench, beyond
                 // the wooded swales on long surveys or the civic ring on

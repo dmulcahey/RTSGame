@@ -166,6 +166,14 @@ namespace Crossing
         {
             var walls=ConvoyWalls(kind);
             if(walls.Index==null || FreeSpans && !BeyondRiver(l,r,walls.HalfX)) return false;
+            // A successful proof bypasses per-leg clearance. Cover every
+            // point in the box, including sub-mm movement rounding.
+            if(TravelCuts!=null)
+            {
+                double x=(l+(double)r)*.5,y=(t+(double)b)*.5;
+                if(!TravelCuts.CutsClear(x,y,x,y,walls.WaterHalfX+((r-l)>>1)+1,
+                    walls.WaterHalfY+((b-t)>>1)+1)) return false;
+            }
             var rows=new Battlefield.WallIndex.Rows(walls.Index,l,t,r,b);
             for(int i=rows.Next();i<walls.Boxes.Length;i=rows.Next())
             {

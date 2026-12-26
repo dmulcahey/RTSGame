@@ -186,6 +186,7 @@ namespace Crossing
             private ReportImage.Part? part;
             private DuelView.ContactRows? previous;
             private RidgeConfig? rules;
+            private RidgeCombatRules combatRules;
             private Audience audience;
             private ulong[]? dirty;
             private long generation, published;
@@ -237,7 +238,8 @@ namespace Crossing
                 if(disposed) throw new ObjectDisposedException(nameof(ReportBody));
                 if(staging!=null || epoch<=0 || revision<=published || view.PublicAudience ||
                     source<0 || (source!=0 || generation!=0) && source<=generation ||
-                    viewer!=-1 && (epoch!=session || viewer!=view.Seat || view.Tick<tick || view.EventSerial<serial))
+                    viewer!=-1 && (epoch!=session || viewer!=view.Seat || view.CombatRules!=combatRules ||
+                        view.Tick<tick || view.EventSerial<serial))
                     throw new InvalidDataException("Stale or foreign report body.");
                 try
                 {
@@ -263,6 +265,7 @@ namespace Crossing
                     audience=new Audience(view);
                     previous=source==0 ? null : view.Units;
                     rules=view.Config;
+                    combatRules=view.CombatRules;
                     scaled=view.Layout.WorldScale;
                     solo=view.Solo;
                     return current;

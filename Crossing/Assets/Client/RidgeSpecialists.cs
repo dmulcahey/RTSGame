@@ -18,7 +18,8 @@ namespace Crossing
         private int operationActor,operationCursor,operationRevision;
         private FieldOp operationTarget;
         private bool ChoosingOperationTarget=>operationTarget!=FieldOp.None;
-        private Rect OperationsArea=>new Rect(16,119,568,161+50*Math.Clamp(operationRows.Count,1,OperationPageSize));
+        internal static Rect OperationsCard(int rows)=>new(16,119,568,161+50*Math.Clamp(rows,1,OperationPageSize));
+        private Rect OperationsArea=>OperationsCard(operationRows.Count);
 
         private void ClearOperationTarget()
         {
@@ -59,14 +60,20 @@ namespace Crossing
             Notice("Targeting cancelled. Check the operator and current rules.");
         }
 
-        private static string OperationName(DuelView v,Hull kind) => kind switch
+        private static string OperationRole(DuelView v,Hull kind) => kind switch
         {
-            Hull.Worker=>v.Own==Side.Custodians ? "Worker · District operator" : "Worker · Household tender",
-            Hull.Patrol=>v.Own==Side.Custodians ? "Guard · Cordon" : "Guard · Limpet",
-            Hull.Heavy=>v.Own==Side.Custodians ? "Heavy · Citadel" : "Heavy · Orrery",
-            Hull.Scout when v.Own==Side.Custodians=>"Scout · Usher",
-            _=>RidgeTitle(kind,v.Own)
+            Hull.Worker=>v.Own==Side.Custodians ? "District operator" : "Household tender",
+            Hull.Patrol=>v.Own==Side.Custodians ? "Cordon" : "Limpet",
+            Hull.Heavy=>v.Own==Side.Custodians ? "Citadel" : "Orrery",
+            Hull.Scout when v.Own==Side.Custodians=>"Usher",
+            _=>""
         };
+
+        private static string OperationName(DuelView v,Hull kind)
+        {
+            string name=RidgeTitle(kind,v.Own), role=OperationRole(v,kind);
+            return role.Length==0 ? name : name+" · "+role;
+        }
 
         private static bool PatchHeld(Contact actor) =>
             actor.Kind is Hull.Clinic or Hull.Ward or Hull.Procession && actor.Standby==Standby.Budget &&
@@ -303,8 +310,8 @@ namespace Crossing
                 { UseOperationRow(operationCursor); return true; }
             }
             if (!ChoosingOperationTarget) return false;
-            if (Input.GetMouseButtonDown(1)) ClearOperationTarget();
-            else if (!blocked && (Input.GetMouseButtonDown(0) || keyboardAim && keys.Down(RidgeKey.Pick)))
+            if (TargetRight) ClearOperationTarget();
+            else if (!blocked && (TargetLeft || keyboardAim && keys.Down(RidgeKey.Pick)))
             {
                 var target=RidgeTarget(v,pixel);
                 if (target.What==RidgeSelection.Subject.Unit)
@@ -446,6 +453,25 @@ namespace Crossing
             }
         }
 
+        // Build this repaint's seat-authorized rows once, before the
+        // marker pass. Both the first open and a shrinking target list
+        // reserve exactly the height drawn and blocked by DrawOperations.
+        private void PrepareOperationsCard(DuelView v)
+        {
+            var actor=RidgeSelection.Find(v,operationActor);
+            if (actor==null || !selected.Contains(actor.Id) || actor.Seat!=v.Seat)
+            {
+                ClearOperationTarget();
+                actor=v.Units.Find(u=>u.Seat==v.Seat && u.Health>0 && selected.Contains(u.Id));
+                operationActor=actor?.Id ?? 0;
+                operationCursor=0;
+            }
+            operationRevision=v.ConfigRevision;
+            operationRows.Clear();
+            if (actor==null) OperationDirectory(v);
+            else OperationList(v,actor);
+        }
+
         private void DrawOperations(DuelView v,Contact? first)
         {
             static bool TrainsCrews(Side side,Hull producer)
@@ -460,17 +486,6 @@ namespace Crossing
             CommandTab(CommandTool.Operations,Shortcut(RidgeKey.Operations),"Operations",ToggleOperations,operationsOpen,cue);
             if (!operationsOpen) return;
             var actor=RidgeSelection.Find(v,operationActor);
-            if (actor==null || !selected.Contains(actor.Id) || actor.Seat!=v.Seat)
-            {
-                ClearOperationTarget();
-                actor=v.Units.Find(u=>u.Seat==v.Seat && u.Health>0 && selected.Contains(u.Id));
-                operationActor=actor?.Id ?? 0;
-                operationCursor=0;
-            }
-            operationRevision=v.ConfigRevision;
-            operationRows.Clear();
-            if (actor==null) OperationDirectory(v);
-            else OperationList(v,actor);
             int count=operationRows.Count;
             operationCursor=Math.Clamp(operationCursor,0,Math.Max(0,count-1));
             int page=operationCursor/OperationPageSize,pages=(count+OperationPageSize-1)/OperationPageSize;

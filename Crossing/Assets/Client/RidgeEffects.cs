@@ -76,8 +76,24 @@ namespace Crossing
         private WatchCombatAudio? watchAudio;
 #endif
         private readonly AudioClip[] clips;
+        private AudioClip? railReport, heavyReport, contactReport;
         private AudioSource? controls;
         private EventCursor cursor;
+        private readonly RidgeIncidents incidents = new();
+
+        internal RidgeIncidents.Read Incidents(DuelView view) =>
+            previous != null && ReferenceEquals(previous, view) ? new RidgeIncidents.Read(incidents) : default;
+
+        internal bool TryImpact(DuelView view, out OwnImpact result)
+        {
+            if (Incidents(view).TryTop(out var front) && front.Impact.Visible(view))
+            {
+                result = front.Impact;
+                return true;
+            }
+            result = default;
+            return false;
+        }
         private DuelView? previous => cursor.Previous;
         private int serial => cursor.Serial;
         private int level;
@@ -143,6 +159,13 @@ namespace Crossing
                 FieldSounds.Signal("Armour", .092f, .004f, .028f, 1439, 781, 283),
                 FieldSounds.Signal("Fracture", .195f, .021f, .083f, 391, 84, 56, 131)
             };
+            // Additional samples share the discharge pair and the original
+            // peak and duration. They cannot take a loss or impact slot.
+            railReport = FieldSounds.Signal("Rail discharge", .14f, .009f, .041f, 837, 469, 109);
+            heavyReport = FieldSounds.Signal("Heavy discharge", .14f, .009f, .041f, 108, 67, 43);
+            // A short dry tap for a confirmed contact without hull loss.
+            // Use an existing impact voice, leaving the loss pair reserved.
+            contactReport = FieldSounds.Signal("Surface contact", .057f, .003f, .011f, 514, 236);
             // Two voices per class. A massed volley cannot consume the voices
             // reserved for losses or outrank the desk's order acknowledgements.
             var voices = new AudioSource[clips.Length * VoicesPerClass];
@@ -376,7 +399,7 @@ namespace Crossing
                     if (action.Serial > View.EventSerial || action.Tick > View.Tick) break;
                     if (action.Serial <= Serial) continue;
                     Serial = action.Serial;
-                    if (action.Tick >= 0 && View.Tick - action.Tick <= window && action.Target > 0)
+                    if (action.Tick >= 0 && View.Tick - action.Tick <= window && action.ValidPayload(View.CombatRules))
                     {
                         row = next - 1;
                         return true;
@@ -583,17 +606,16 @@ namespace Crossing
             {
                 if (action.Repaired != 0)
                 {
-                    if (level > 0 && action.Repaired > 0 && action.Damage == 0 && !action.Lethal &&
-                        action.Source > 0 && action.Source != action.Target)
-                        PaidRepair(view, action);
+                    if (level > 0) PaidRepair(view, action);
                 }
-                else if (action.Damage > 0) Emit(view, row, now);
+                else Emit(view, row, now);
             }
             lastContacts.Clear();
             HoldBursts();
             DrawTraces();
             workHistory.Accept(work);
             cursor.Accept(receipt);
+            incidents.Publish(view.Tick);
         }
 
         // A destroyed actor may already be absent. Only look up its size and
@@ -824,7 +846,7 @@ namespace Crossing
             var receipt = cursor.Unread(view, 0);
             while (receipt.Read(out var shot))
             {
-                if (!shot.Lethal || shot.Damage<=0 || shot.Source<=0 || shot.Repaired!=0) continue;
+                if (!shot.Lethal || shot.Source<=0) continue;
                 var actor=Shooter(view,shot);
                 if (actor==null) continue;
                 var prior=RidgeSelection.Find(old,shot.Source);
@@ -912,7 +934,7 @@ namespace Crossing
             {
                 if ((uint)row >= (uint)view.Events.Length) return default;
                 var shot = view.Events[row];
-                if (shot.Damage <= 0 || shot.Repaired != 0 || shot.Target <= 0) return default;
+                if (shot.Serial <= 0 || shot.Repaired != 0 || !shot.ValidPayload(view.CombatRules)) return default;
                 var victim = RidgeSelection.ImpactTarget(view, previous, shot);
                 if (victim == null && !shot.Lethal) return default;
                 return new ListenerEvent(view, shot, Shooter(view, shot), victim, -1);
@@ -926,7 +948,56 @@ namespace Crossing
                 ReferenceEquals(report, view) && Viewer == (view.PublicAudience ? RidgeWatch.All : view.Seat) &&
                 (!launch || Source != null);
 
+            internal bool ContactOnly => Shot.Outcome == RidgeImpactOutcome.ZeroHull;
             internal int Kind(bool launch) => launch ? 0 : Shot.Lethal ? 2 : 1;
+
+            internal enum Timbre { Silent, Light, Rail, Heavy }
+
+            internal Timbre Launch(DuelView view)
+            {
+                if (!Allows(view, launch: true) || Source is not Contact source) return Timbre.Silent;
+                var gun = Gun.At(view, source);
+                return gun.Heavy ? Timbre.Heavy : gun.RailShot ? Timbre.Rail : Timbre.Light;
+            }
+        }
+
+        // The tactical desk shares the event cursor. Retain only the struck
+        // player's own identity and the disclosed impact, never the shooter,
+        // a contact, or a report. A volley after a loss must not erase it.
+        internal readonly struct OwnImpact
+        {
+            internal readonly int Seat, Id, Serial, Tick, X, Y, Damage;
+            internal readonly Hull Kind;
+            internal readonly bool Lost;
+
+            private OwnImpact(Contact body, in BattleEvent hit)
+            {
+                Seat = body.Seat;
+                Id = body.Id;
+                Serial = hit.Serial;
+                Tick = hit.Tick;
+                X = hit.TX;
+                Y = hit.TY;
+                Kind = body.Kind;
+                Damage = hit.Damage;
+                Lost = hit.Lethal;
+            }
+
+            internal static bool Owned(DuelView view, int seat) =>
+                !view.PublicAudience && view.Seat == seat;
+
+            internal bool Visible(DuelView view) =>
+                Serial > view.EffectsThrough && Serial <= view.EventSerial &&
+                Owned(view, Seat) && Tick <= view.Tick &&
+                view.Tick - Tick <= BattleEvent.PresentationTicks;
+
+            internal OwnImpact Observe(DuelView view, in ListenerEvent cue)
+            {
+                var body = cue.Target;
+                if (!cue.Allows(view) || body == null || !Owned(view, body.Seat) ||
+                    (Lost && !cue.Shot.Lethal && Visible(view))) return this;
+                return new OwnImpact(body, cue.Shot);
+            }
         }
 
         private void Emit(DuelView view, int row, float now)
@@ -936,6 +1007,7 @@ namespace Crossing
             // Only an authorized lethal report can outlive the struck body.
             var disclosed = ListenerEvent.Hit(view, previous, row);
             if (!disclosed.Allows(view)) return;
+            incidents.Observe(view, disclosed);
             var shot = disclosed.Shot;
             var victim = disclosed.Target;
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
@@ -944,7 +1016,7 @@ namespace Crossing
             Vector3 normal = Vector3.up;
             bool marine = victim != null && RidgeFleetView.Afloat(victim.Kind);
             bool specialist = victim != null && RidgeDesigns.Added(victim.Kind);
-            // Authorized, nonlethal hits release foil at the physical lip.
+            // Resolve the same visible lip for any authorized contact.
             // A redacted source never supplies a bearing or a launch cue.
             var actor = disclosed.Source;
             var torn=actor!=null && !shot.Lethal && victim!=null && victim.Kind==Hull.Patrol &&
@@ -1012,6 +1084,19 @@ namespace Crossing
                     RidgeSelection.Find(view, victim.Id) == victim ? field.DamagePoint(view, victim) : null;
                 surface = scar ?? target + Vent(view,victim);
             }
+            if (disclosed.ContactOnly)
+            {
+                // Rounding alone can yield zero loss. Keep the glint and tap
+                // local. Do not infer a deflection, torn plate or failure.
+                if (level > 0)
+                {
+                    struck.Add(shot.Target);
+                    Element(impact, surface, Vector3.zero, Steel, Apparent(surface, .18f), Exposure,
+                        source: (uint)shot.Target);
+                }
+                Sound(view, disclosed, surface);
+                return;
+            }
             if (level > 0)
             {
                 var shell = Finish(view, victim);
@@ -1050,10 +1135,26 @@ namespace Crossing
             line.endColor = b;
         }
 
-        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, in BattleEvent shot)
+        private MaterialPropertyBlock? linePaint;
+        private static readonly int LineSpan = Shader.PropertyToID("_RidgeLineSpan");
+
+        // Unity can bake V as 0..1 even with negative textureScale. Supply
+        // normalized coordinates on the diagnostic line and apply the same
+        // signed span as the batch in the vertex shader. Rebind at each birth.
+        internal static void SetLineProfile(LineRenderer line, MaterialPropertyBlock paint, in Gun gun, float metres)
+        {
+            line.textureMode = LineTextureMode.Stretch;
+            line.textureScale = Vector2.one;
+            line.widthCurve = gun.Taper;
+            var span = gun.TraceSpan(metres);
+            paint.SetVector(LineSpan, new Vector4(span.x, span.y, 0, 0));
+            line.SetPropertyBlock(paint);
+        }
+
+        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, in BattleEvent shot, RidgeCombatRules rules)
         {
             float depth = Vector3.Distance(field.Lens.transform.position, (start + end) * .5f);
-            int i = shots.Add(shot, start, end, depth, now, gun);
+            int i = shots.Add(shot, rules, start, end, depth, now, gun);
             if (i < 0) return; // Impact and sound are independent of the ribbon budget.
             ref readonly var trace = ref shots.Live[i];
             if (batch == null)
@@ -1064,11 +1165,9 @@ namespace Crossing
                     lines[i] = line = Child("Instant fire").AddComponent<LineRenderer>();
                     Configure(line);
                     line.useWorldSpace = true;
-                    line.textureMode = LineTextureMode.Tile;
                     line.positionCount = 2;
                 }
-                line.widthCurve = gun.Taper;
-                line.textureScale = new Vector2(gun.Tiling, 1);
+                SetLineProfile(line, linePaint ??= new MaterialPropertyBlock(), gun, (end - start).magnitude);
                 Expose(line, gun, 1);
                 line.widthMultiplier = trace.Sample.Width;
                 line.SetPosition(0, start);
@@ -1367,6 +1466,17 @@ namespace Crossing
             if (slot < 0) return;
             if (playing.Count == 1) UpdateLens(field.Lens);
             var free = voices[slot];
+            if (launch)
+                free.clip = cue.Launch(view) switch
+                {
+                    ListenerEvent.Timbre.Light => clips[cue.Kind(true)],
+                    ListenerEvent.Timbre.Rail => railReport,
+                    ListenerEvent.Timbre.Heavy => heavyReport,
+                    _ => throw new InvalidOperationException("Undisclosed discharge claimed a voice.")
+                };
+            // A pooled impact slot can follow a no-loss hit with a damaging
+            // hit or a site cue, so restore its clip on each reservation.
+            else free.clip = cue.ContactOnly ? contactReport : clips[cue.Kind(false)];
             free.transform.position = point;
             Mix(free, view.Layout, point);
             free.Play();
@@ -1388,6 +1498,7 @@ namespace Crossing
 
         private void Retire()
         {
+            incidents.Clear();
             workHistory.Accept(null);
             lastContacts.Clear();
             if (batch == null)
@@ -1428,6 +1539,9 @@ namespace Crossing
             Object.Destroy(ink);
             Object.Destroy(contact);
             Object.Destroy(glints);
+            if (railReport != null) Object.Destroy(railReport);
+            if (heavyReport != null) Object.Destroy(heavyReport);
+            if (contactReport != null) Object.Destroy(contactReport);
             foreach (var clip in clips) Object.Destroy(clip);
         }
     }

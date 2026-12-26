@@ -1,6 +1,10 @@
 Shader "Crossing/RidgeImpulse"
 {
-    Properties { [HideInInspector] _Ribbon ("Resolved exposure", Float) = 0 }
+    Properties
+    {
+        [HideInInspector] _Ribbon ("Resolved exposure", Float) = 0
+        [HideInInspector] _RidgeLineSpan ("Diagnostic line UV span", Vector) = (1,1,0,0)
+    }
     SubShader
     {
         Tags { "RenderPipeline"="UniversalPipeline" "Queue"="Transparent+10" "RenderType"="Transparent" }
@@ -19,6 +23,7 @@ Shader "Crossing/RidgeImpulse"
 
             CBUFFER_START(UnityPerMaterial)
                 float _Ribbon;
+                float4 _RidgeLineSpan;
             CBUFFER_END
 
             // Same stream in all four pools and the condition plume. Unity
@@ -35,7 +40,8 @@ Shader "Crossing/RidgeImpulse"
                 Interpolated o;
                 o.position = TransformObjectToHClip(position);
                 o.pigment = pigment;
-                o.uv = half4(2 * uv.xy - 1, uv.z, uv.w);
+                // Batched traces and all particles already own their UVs.
+                o.uv = half4(2 * (uv.xy * _RidgeLineSpan.xy) - 1, uv.z, uv.w);
                 return o;
             }
 
@@ -49,7 +55,11 @@ Shader "Crossing/RidgeImpulse"
                 half travel = uv.x * .5h + .5h;
                 half x = abs(travel);
                 half bronze = step(travel, -.0001h);
-                half y = abs(uv.y);
+                // Signed V marks a Heavy. Fold it back around the bore
+                // before shading so both sides have identical coverage.
+                half v = uv.y * .5h + .5h;
+                half heavy = step(v, -.0001h);
+                half y = abs(2 * abs(v) - 1);
                 half edge = clamp(.5h * fwidth(uv.y), .045h, .62h);
                 half age = 1 - tint.a;
                 // A broad white release at the lip versus a sharp hot knot
@@ -57,9 +67,10 @@ Shader "Crossing/RidgeImpulse"
                 // immediately. Only residual brightness changes along it.
                 half throat = saturate(1 - abs(x - .052h) * 4.2h);
                 half needle = saturate(1 - abs(x - .191h) * 3.55h);
-                half flare = lerp(throat, needle, bronze);
+                half release = saturate(1 - abs(x - .24h) * 1.55h);
+                half flare = lerp(lerp(throat, needle, bronze), release, heavy);
                 flare *= flare * (1 - smoothstep(.05h, .82h, age));
-                half radius = lerp(.20h, .137h, bronze) + flare * lerp(.56h, .25h, bronze);
+                half radius = lerp(.20h, .137h, bronze) + flare * (lerp(.56h, .25h, bronze) + .18h * heavy);
                 half filament = 1 - smoothstep(radius - edge, radius + edge, y);
                 half glare = saturate(1 - y * y);
                 glare *= glare;
@@ -72,7 +83,16 @@ Shader "Crossing/RidgeImpulse"
                 // A longer hot plume accompanies the amber rail. A shorter
                 // white discharge leaves a quieter, cool vapour trace.
                 half pressure = rcp(1 + x * lerp(2.6h, .77h, bronze));
-                half alpha = saturate(filament * .86h + skirt * glare) * live * (.61h + .39h * pressure);
+                // Separate the short, broad Heavy discharge from the thin
+                // Patrol rail even in monochrome. The complete contact is
+                // present at onset. Its faint wake only loses energy in
+                // place, never advances down the ray or delays a hit.
+                half pulse = 1 - smoothstep(.02h, lerp(.46h, .74h, bronze), age);
+                half wake = lerp(.13h, .27h, bronze) - .06h * heavy;
+                half peak = lerp(.37h, .61h, bronze) - .18h * heavy;
+                half shaft = lerp(wake, peak, pulse);
+                half alpha = saturate(filament * .86h + skirt * glare) * live *
+                             lerp(shaft, 1, pressure);
                 half3 heat = tint.rgb * (.95h + .53h * filament + .52h * pressure + .87h * flare);
                 heat += half3(.57h, .53h, .40h) * (filament * flare);
                 return half4(heat, alpha);

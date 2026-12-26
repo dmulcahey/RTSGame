@@ -209,6 +209,27 @@ namespace Crossing
             var scene=ridge!;
             var ore=v.Layout.Site(RidgeLayout.HomeNode(v.HomePad));
             bool scaled=v.Layout.WorldScale;
+            // Ready has its own HUD and bypasses RidgeMarkers. Never inherit
+            // command or Watch exclusions from an earlier frame.
+            float left=ui.W*.5f-540,y=ui.H-96;
+            var header=new Rect(left,14,1080,57);
+            var footer=new Rect(left,y,1080,80);
+            var previous=new Rect(left+778,77,141,34);
+            var next=new Rect(left+926,77,154,34);
+            ridgePins.Begin(new Rect(0,0,ui.W,ui.H),Scale);
+            ridgePins.Control(ui,header);
+            ridgePins.Control(ui,footer);
+            if(scaled)
+            {
+                ridgePins.Control(ui,previous);
+                ridgePins.Control(ui,next);
+            }
+            if(ShowAimControls(v))
+            {
+                ridgePins.Control(ui,CurrentAimCard);
+                if(coordinateText!=null) ridgePins.Control(ui,CoordinateCard(ui.W,ui.H));
+            }
+            ridgePins.EndControls();
             if (!scaled) DrawSiteReach(v,new RidgeSite(0,v.Seat,Hull.Base,ore.X,ore.Y),RidgeHomestead.Radius);
             var plan=homePreview;
             if(plan!=null && (!scaled || plan.Site.WorldScale))
@@ -248,8 +269,7 @@ namespace Crossing
                 ui.Fill(tag,Ink);
                 ui.Text(tag,"Starting alloy",14,Amber,true,TextAnchor.MiddleCenter);
             }
-            float left=ui.W*.5f-540;
-            ui.Surface(new Rect(left,14,1080,57));
+            ui.Surface(header);
             ui.Fit(new Rect(left+16,14,302,57),crew==null ? "Place your headquarters" :
                 $"Position {RidgeTitle(crew.Kind,v.Own)} #{crew.Id}",21,White,true);
             ui.Fit(new Rect(left+328,15,736,27),
@@ -260,11 +280,10 @@ namespace Crossing
                 "Green dots mark the lead and workers. Amber marks one pickup and delivery pair.",15,Quiet);
             if (scaled)
             {
-                ui.Button(new Rect(left+778,77,141,34),"←   Previous",()=>CycleHomeCrew(-1),enabled:!homePending,size:15);
-                ui.Button(new Rect(left+926,77,154,34),"Next crew   →",()=>CycleHomeCrew(1),enabled:!homePending,size:15);
+                ui.Button(previous,"←   Previous",()=>CycleHomeCrew(-1),enabled:!homePending,size:15);
+                ui.Button(next,"Next crew   →",()=>CycleHomeCrew(1),enabled:!homePending,size:15);
             }
-            float y=ui.H-96;
-            ui.Surface(new Rect(left,y,1080,80));
+            ui.Surface(footer);
             string detail=homePending ? "Waiting for the host to confirm your position." :
                 crew!=null ? crewAim.HasValue && !HomeAllowed(v) ? "Blocked. Choose space for this crew." :
                     homePinned ? "Position selected. Confirm with Enter." : "Click open ground to position this crew." :

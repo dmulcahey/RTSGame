@@ -60,6 +60,7 @@ namespace Crossing
             string? isolated = null;
             PrepareStage(args, ref isolated);
             ConfigureMatch(path, args, isolated ?? MatchProfile);
+            ApplyHudPreferences();
             display = RidgeDisplay.Open(localSettings, args);
             ridge = new RidgeField(transform,localSettings);
             RenderPipelineManager.endCameraRendering+=CameraSubmitted;
@@ -78,6 +79,7 @@ namespace Crossing
             listener.AddComponent<AudioListener>();
             audioBus = gameObject.AddComponent<AudioSource>();
             orderSound = FieldSounds.Signal("Command", .15f, .05f, .04f, 430, 645);
+            StartAttackAudio();
             try
             {
                 foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
@@ -91,10 +93,11 @@ namespace Crossing
             catch (Exception e) { Debug.LogWarning(e.Message); }
         }
 
+        internal const float NoticeSeconds=4;
         private void Notice(string text)
         {
             message = text;
-            until = Time.unscaledTime + 4;
+            until = Time.unscaledTime + NoticeSeconds;
         }
 
         internal DuelSession CreateSession(bool ai, string? invite = null)
@@ -202,7 +205,9 @@ namespace Crossing
             Leave();
             if(monitor!=null) Destroy(monitor.gameObject);
             ridge?.Dispose();
+            ReleaseAttackAudio();
             if (orderSound) Destroy(orderSound);
+            if (signs) Destroy(signs);
         }
 
         private void OnApplicationQuit()
@@ -233,7 +238,8 @@ namespace Crossing
             else ridge.RevokeInput();
             ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum,
                 watch?.PlaybackPaused == true);
-            ridge.CameraPath.Cutaway(view,CanCommand && !clean ? selected : null);
+            ObserveIncidents();
+            ridge.CameraPath.Cutaway(view,CanCommand ? selected : null);
             RefreshMonitor();
             ObserveIssue();
             if(dragging && !dragSurface.Matches(ridge.Lens)) dragging=false;
@@ -260,6 +266,7 @@ namespace Crossing
 
         private void CancelPointer()
         {
+            ClearContactAim();
             dragging=sliding=seeking=keyboardAim=false;
             fieldGesture=FieldGesture.Context;
             captureKey=null;
@@ -364,14 +371,20 @@ namespace Crossing
             return false;
         }
 
+        private void ApplyHudPreferences()
+        {
+            ui.TextSize=keys.TextSize;
+            ui.Display=hudSettings;
+        }
+
         private void OnGUI()
         {
             if (Event.current.type != EventType.Repaint || Scale <= 0) return;
-            ui.TextSize=keys.TextSize;
+            ApplyHudPreferences();
             ui.Begin(Pointer);
             ShowWriteWarning();
             DrawRidge();
-            DrawKeyboardAim();
+            if (!clean) DrawKeyboardAim();
             ui.DrawFocus();
         }
     }

@@ -41,6 +41,12 @@ namespace Crossing
             0 => seat * 3, 1 => 12 + seat * 2, 2 => 16 + seat * 2,
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
+        internal static int CandidateSlot(int bank,int pad)
+        {
+            for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+                if(Candidate(bank,slot)==pad) return slot;
+            throw new ArgumentOutOfRangeException(nameof(pad));
+        }
         public static int Alternative(int seat) => Candidate(seat, 1);
         public static int Owner(int id) => id < 12 ? id % 6 / 3 : (id - 12) % 4 / 2;
         public static int HomeNode(int pad) => pad < 6 ? pad : 10 + (pad - 12) / 2;
@@ -377,6 +383,7 @@ namespace Crossing
             footprints = Footprints(0);
             OpenMask = OriginalPassages;
             walls = MovementWalls();
+            TravelCuts=Relief ? Coast : null;
             terrainIndex=ground.Index;
             footprintIndex=Battlefield.WallIndex.Build(footprints);
             movementIndex=Battlefield.WallIndex.Build(walls);
@@ -414,6 +421,7 @@ namespace Crossing
             footprints=FreePlacement==survey.FreePlacement && Structures.SameStorage(survey.Structures)
                 ? survey.footprints : Footprints(0);
             walls=MovementWalls();
+            TravelCuts=survey.TravelCuts;
             terrainIndex=ReferenceEquals(terrain,survey.terrain) ? survey.terrainIndex :
                 cleared==0 ? ground.Index : Battlefield.WallIndex.Build(terrain);
             footprintIndex=ReferenceEquals(footprints,survey.footprints) ? survey.footprintIndex : Battlefield.WallIndex.Build(footprints);
@@ -454,10 +462,15 @@ namespace Crossing
             return false;
         }
 
+        // The coast owns the nonrectangular part of the movement surface.
+        // A seat's occupancy and decks can change without changing its chart.
+        internal readonly RidgeCoast? TravelCuts;
+
         public bool Blocked(int x,int y)
         {
             if (!Contains(x,y)) return true;
             if (WorldScale && !RiverClear(x,y,x,y,Clearance,Clearance)) return true;
+            if (TravelCuts!=null && !TravelCuts.CutsClear(x,y,x,y,Clearance,Clearance)) return true;
             var rows=movementIndex==null ? default : new Battlefield.WallIndex.Rows(movementIndex,x,y,x,y);
             for(int i=0;i<walls.Length;i++)
             {
@@ -471,7 +484,7 @@ namespace Crossing
         public bool Visible(int x,int y,int tx,int ty) => Battlefield.Clear(terrain,x,y,tx,ty,index:terrainIndex) &&
             Battlefield.Clear(footprints,x,y,tx,ty,true,Structures.Span,index:footprintIndex);
         internal bool Clear(double x,double y,double tx,double ty) =>
-            Battlefield.Clear(walls,x,y,tx,ty,survey:WorldScale ? this : null,index:movementIndex);
+            Battlefield.Clear(walls,x,y,tx,ty,survey:this,index:movementIndex);
         internal Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked = null,Duel? game=null) =>
             Battlefield.Route(x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance,index:movementIndex,game:game);
@@ -485,13 +498,26 @@ namespace Crossing
             (OriginX + BankSign(seat) * across, SouthY - z);
 
 
-        // Three forked bays behind the inland works. All three have the same
-        // footprint and entry apron even when only one is used for production.
+        private int BasinStrip(int bank,int slot) =>
+            slot==0 ? 0 : (slot==1)==(D(bank,2)>0) ? -1 : 1;
+        // All three public slips and their approach woods belong to the
+        // return shore. They keep the same projected Y on old and new charts.
+        internal int RearStation(int bank,int slot) =>
+            SouthY-(13500+BasinStrip(bank,slot)*34500+D(bank,3+slot)*1150);
+
         private (int X,int Y) Basin(int seat, int slot)
         {
-            int strip=slot==0 ? 0 : (slot==1)==(D(seat,2)>0) ? -1 : 1;
-            return At(seat, Rear(seat)-7600+D(seat,12+slot)*94,
-                13500+strip*34500+D(seat,3+slot)*1150);
+            if(!Relief)
+                return At(seat,Rear(seat)-7600+D(seat,12+slot)*94,SouthY-RearStation(seat,slot));
+
+            // Narrowing the north-south spread alone would put two homes in
+            // one scout radius. Stagger the middle apron seaward. Keep both
+            // inner courts clear of its tower and all historical muster rows.
+            // Survey coordinates in mm, independent of the private draw.
+            int flank=BasinStrip(seat,slot);
+            int radial=HomeDepth-Span+(flank==0 ? 6300 : -15800)+D(seat,12+slot)*4;
+            int north=11500+(flank>0 ? 19500 : flank<0 ? -16500 : 0)+D(seat,3+slot)*100;
+            return At(seat,radial,north);
         }
         private (int X,int Y) Facing(int seat,int across,int z) => At(seat,across,z+Station);
         private int Forward(int seat) => Wilds ? WildForward(seat) : 26000 + D(seat,6)*350;

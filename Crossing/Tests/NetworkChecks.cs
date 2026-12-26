@@ -13,6 +13,30 @@ using Crossing;
 
 internal static partial class NetworkChecks
 {
+    // The hello is a little-endian four-byte ASCII tag. Report the actual
+    // compiled peer identity even in suites that never open a socket.
+    internal static readonly string WireLabel = FormatWireLabel(DuelWire.Version);
+
+    private static string FormatWireLabel(uint version)
+    {
+        Span<byte> tag = stackalloc byte[sizeof(uint)];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(tag, version);
+        return Encoding.ASCII.GetString(tag);
+    }
+
+    internal static void CheckWireLabel()
+    {
+        // Independent protocol assertion. A new peer requires a deliberate
+        // update here and an old-peer refusal in StalledReader.
+        const uint expected = 0x31334C44u;
+        Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
+        using var bytes = new MemoryStream();
+        using var hello = new BinaryWriter(bytes);
+        hello.Write(expected);
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x30334C44u),
+            $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
+    }
+
     private static void Require(bool ok, string why)
     {
         if (!ok) throw new InvalidOperationException(why);
@@ -98,17 +122,22 @@ internal static partial class NetworkChecks
             Require((serial == 0 ? hit.Serial > 0 : hit.Serial == serial + 1) && hit.Tick <= view.Tick &&
                 hit.Target > 0, "invalid event sequence");
             if (hit.Repaired == 0)
-                Require(hit.Damage > 0 && (hit.Source > 0 ||
+                Require((view.CombatRules==RidgeCombatRules.Original ?
+                        hit.Damage>0 && hit.Outcome==RidgeImpactOutcome.None :
+                        hit.Damage==0 ? hit.Outcome==RidgeImpactOutcome.ZeroHull && !hit.Lethal :
+                        hit.Damage>0 && hit.Outcome==RidgeImpactOutcome.Hull) && (hit.Source > 0 ||
                     hit.Source == -1 && hit.X == hit.TX && hit.Y == hit.TY), "invalid impact or hidden muzzle leak");
             else
             {
-                Require(hit.Repaired is >= 1 and <= 100 && hit.Source > 0 && hit.Source != hit.Target &&
-                    hit.Damage == 0 && !hit.Lethal, "mixed attack and repair payload");
+                Require(hit.Repaired is >= 1 and <= 100 && hit.Source > 0 &&
+                    (hit.Source != hit.Target || (hit.X, hit.Y) == (hit.TX, hit.TY)) &&
+                    hit.Damage == 0 && !hit.Lethal && hit.Outcome==RidgeImpactOutcome.None, "mixed attack and repair payload");
                 // Queued events can outlive either actor. IDs are never reused.
                 foreach (var c in view.Units)
                 {
-                    if (c.Id == hit.Source) Require(c.Seat == view.Seat && c.Kind == Hull.Worker,
-                        "repair was disclosed to a rival or came from a nonworker");
+                    if (c.Id == hit.Source) Require(c.Seat == view.Seat &&
+                        c.Kind is Hull.Worker or Hull.Thimble or Hull.Workshop or Hull.Ward or Hull.Cradle,
+                        "repair was disclosed to a rival or came from an invalid operator");
                     if (c.Id == hit.Target) Require(c.Seat == view.Seat, "foreign patient in repair event");
                 }
             }
@@ -298,10 +327,10 @@ internal static partial class NetworkChecks
                 int ended=pair.owner.Latest!.Tick;
                 Wait(()=>pair.peer.Latest!.Tick>=ended,"order barrier");
             }
-            Console.WriteLine($"PASS DL30 v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
+            Console.WriteLine($"PASS {WireLabel} v{survey.BoardVersion} native pair, two private outer coordinates and payments, independent refunds on both banks");
             return;
         }
-        Console.WriteLine("PASS DL30 Frontier native pair, 22 seams and both northern claims, private reports");
+        Console.WriteLine($"PASS {WireLabel} Frontier native pair, 22 seams and both northern claims, private reports");
     }
 
     private static (int X,int Y) NetworkLot(DuelView view,int worker)
@@ -448,7 +477,7 @@ internal static partial class NetworkChecks
             a.Send(new Directive(Maneuver.Reserve,0)) && b.Send(new Directive(Maneuver.Reserve,0)), "clear policies");
         Wait(()=>a.Latest!.KeepAlloy==0 && b.Latest!.KeepAlloy==0 && Actor(a.Latest!,attacker).Fire==FirePolicy.Free &&
             Actor(b.Latest!,defender).Fire==FirePolicy.Free, "clear acknowledgement");
-        Console.WriteLine("DL30 standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
+        Console.WriteLine("Standing orders acknowledged on both clients, foreign stop refused, production reserves held.");
 
         Refused(b, foreignMarch);
         var idle = Actor(a.Latest!, attacker);
@@ -518,7 +547,7 @@ internal static partial class NetworkChecks
             a.Latest!.HomeFor(east.Seat)<0 && b.Latest!.HomeFor(west.Seat)<0, "patrol contact revealed private HQ");
         for(int i=0;i<RidgeMap.Fields;i++)
             Require(a.Latest!.Layout[i]==b.Latest!.Layout[i],"survey disagreement");
-        Console.WriteLine("PASS DL30 paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
+        Console.WriteLine($"PASS {WireLabel} paired rules, fog, legal commands, physical delivery, training, expansion, focused fire and loss");
         if (siege)
         {
             SiegeOverTcp(a, b);
@@ -711,7 +740,7 @@ internal static partial class NetworkChecks
             first.Events[0].Source==rival && first.Events[0].Target==guard &&
             Actor(first,rival).Health==Actor(first,rival).Maximum, "unwanted first volley on resume");
         Read(fence.Action,fence.Unit,fence.X);
-        Console.WriteLine("DL30 two commands once before resume, only the opposing guard fired on the first tick.");
+        Console.WriteLine("Two commands once before resume, only the opposing guard fired on the first tick.");
     }
 
     // The exact unread wire tail needs no copy. A caller-supplied replacement
@@ -824,7 +853,7 @@ internal static partial class NetworkChecks
             var b = delivered.Events[i-retired];
             Require(a.Serial == b.Serial && a.Tick == b.Tick && a.Source == b.Source && a.Target == b.Target &&
                 a.X == b.X && a.Y == b.Y && a.TX == b.TX && a.TY == b.TY && a.Damage == b.Damage &&
-                a.Lethal == b.Lethal && a.Repaired == b.Repaired,
+                a.Lethal == b.Lethal && a.Repaired == b.Repaired && a.Outcome == b.Outcome,
                 $"event {i + 1} was changed, dropped or delivered out of order");
         }
         int repairs = delivered.Events.FindAll(e => e.Repaired > 0).Length;
@@ -969,14 +998,13 @@ internal static partial class NetworkChecks
         string[] invite = host.Invite.Split('/');
         // DUL4 expects a fixed roster and DUL5 cannot interpret repairs.
         // An otherwise valid invite must leave the guest seat available.
-        Require(DuelWire.Version == 0x30334C44u, "expected DL30");
         foreach (uint version in new[]
         {
             0x334C5544u, 0x344C5544u, 0x354C5544u, 0x364C5544u, 0x374C5544u, 0x384C5544u, 0x394C5544u,
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
@@ -1155,7 +1183,7 @@ internal static partial class NetworkChecks
         Require(link.Send(new Directive(Maneuver.Concede)), "Ridge rematch end");
         Wait(() => link.Closed, "Ridge rematch closure");
         Require(link.Latest!.Winner == 1, "Ridge closure hid the final result");
-        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and DL30 plan before resume");
+        Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and queued plan before resume");
     }
 
     private static DuelView RoundTrip(DuelView source, Action<BinaryWriter>? corrupt = null)
@@ -1169,7 +1197,7 @@ internal static partial class NetworkChecks
         using var input = new BinaryReader(bytes);
         Require(input.ReadByte() == DuelWire.Playing, "missing view marker");
         var result = DuelWire.ReadView(input);
-        Require(bytes.Position == bytes.Length, "trailing data in DL30 frame");
+        Require(bytes.Position == bytes.Length, "trailing data in seat report");
         return result;
     }
 
@@ -1203,7 +1231,7 @@ internal static partial class NetworkChecks
             "rival saw private service details or a hidden event serial gap");
 
         // Exercise the read validator independently, after the encoder has
-        // accepted the genuine frame. A DL30 event ends in int, bool, int.
+        // accepted the genuine frame. An Original event ends in int, bool, int.
         var single = owner.WithEvents(new[] { patch });
         single.EventSerial = patch.Serial;
         foreach (var bad in new[] { (1, false, 7), (0, true, 7), (0, false, 0), (0, false, -1), (0, false, 101) })
@@ -1211,7 +1239,7 @@ internal static partial class NetworkChecks
             var mixed = patch;
             (mixed.Damage, mixed.Lethal, mixed.Repaired) = bad;
             Invalid(single.WithEvents(new[] { mixed }), "invalid repair accepted by codec");
-            Invalid(single, "invalid repair accepted by DL30 reader", output =>
+            Invalid(single, "invalid repair accepted by seat report reader", output =>
             {
                 output.BaseStream.Seek(-9, SeekOrigin.End);
                 output.Write(mixed.Damage);
@@ -1223,7 +1251,7 @@ internal static partial class NetworkChecks
         { var updatedRow=single.Events[0]; updatedRow.X = patch.TX; single.Events[0]=updatedRow; }
         { var updatedRow=single.Events[0]; updatedRow.Y = patch.TY; single.Events[0]=updatedRow; }
         Invalid(single, "anonymous repair accepted");
-        Console.WriteLine("PASS DL30 owner-only service, visible recovery, exact charge and malformed repair refusals");
+        Console.WriteLine($"PASS {WireLabel} owner-only service, visible recovery, exact charge and malformed repair refusals");
     }
 
     // Exercise the production codec independently of pathfinding. The late
@@ -1277,7 +1305,7 @@ internal static partial class NetworkChecks
         view.EventSerial = 0;
         rival.Id = mine.Id;
         Invalid(view, "duplicate contact identity accepted");
-        Console.WriteLine("PASS DL30 sparse identities, rejected own building memory, private targets, retained impacts and malformed frames");
+        Console.WriteLine($"PASS {WireLabel} sparse identities, rejected own building memory, private targets, retained impacts and malformed frames");
     }
 
     private static void InvalidLaunch(string exe, string mode, string map, string? encoded = null)
@@ -1390,7 +1418,7 @@ internal static partial class NetworkChecks
                 using var reader = new BinaryReader(writer.BaseStream, Encoding.UTF8, true);
                 reader.BaseStream.Position = MapOffset;
                 Require(reader.ReadByte() == ((byte)Arena.Ridge | flag) && reader.ReadInt32() == view.Units.Length &&
-                    reader.ReadInt32()==view.SeatCount,"DL30 roster counts must follow the Ridge map id");
+                    reader.ReadInt32()==view.SeatCount,"Roster counts must follow the Ridge map id");
             });
             Require(copy.Map == Arena.Ridge && copy.Layout.WorldScale == scaled && copy.Units.Length == view.Units.Length,
                 "Ridge frame lost its map, scale or roster");
@@ -1406,7 +1434,7 @@ internal static partial class NetworkChecks
                 view.Map = Arena.Ridge;
             }
         }
-        Console.WriteLine("PASS DL30 Ridge map id and roster, both scales, invalid sessions, helpers and packets refused");
+        Console.WriteLine($"PASS {WireLabel} Ridge map id and roster, both scales, invalid sessions, helpers and packets refused");
     }
 
     private static void PairedShelter(DuelLink a,DuelLink b)
@@ -1456,7 +1484,7 @@ internal static partial class NetworkChecks
             east.Units.FindAll(u=>u.Id==worker.Id).Length==1 &&
             Actor(east,worker.Id).Health==worker.Health && Actor(east,worker.Id).Kind==worker.Kind,
             "evacuation leaked or changed crew identity");
-        Console.WriteLine($"DL30 private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
+        Console.WriteLine($"Private grids and hold policies, worker #{worker.Id} sheltered at tick {inside.Tick}, out at {east.Tick}.");
     }
 
     private static void PresetLimits(string exe)
@@ -1498,6 +1526,7 @@ internal static partial class NetworkChecks
 
     public static void Run()
     {
+        CheckWireLabel();
         string exe = Path.GetFullPath("Builds/Host/CrossingServer");
         DeadPosition();
         ImmediateOrders();

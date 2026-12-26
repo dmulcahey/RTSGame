@@ -4,12 +4,153 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Same seed, distinct public surveys. Reopen both after storing the
+        // newer game to catch a reader rerolling terrain or sharing its cache.
+        // Keep this small resume check with the save owner on survey changes.
+        private static void SurveySaves(string folder,int seed,RidgeCombatRules combat)
+        {
+            var prior=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithBights();
+            var library=new MatchLibrary(folder);
+            var games=new[]{prior,prior.WithRelief()}.Select(map=>
+            {
+                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,combatRules:combat);
+                using var record=game.Record(Duel.Rate,Duel.Rate,watch:true);
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Survey save deployment");
+                Advance(game,Duel.Rate);
+                Order(game,0,Maneuver.Pause,1);
+                Order(game,0,Maneuver.Step,0);
+                var match=record.Capture();
+                var entry=library.Store("Survey "+map.BoardVersion,match);
+                return (game,map,match,entry);
+            }).ToArray();
+            Require(games[0].entry.Board!=games[1].entry.Board,"Two surveys share one save identity");
+            var reopened=new MatchLibrary(folder);
+            foreach(var (game,map,match,entry) in games)
+            {
+                var loaded=reopened.Read(entry.Id);
+                loaded.Verify();
+                var cut=loaded.Open(loaded.EndTick,loaded.InputCount);
+                var resumed=cut.Game;
+                var bytes=loaded.Encode();
+                Require(loaded.CombatRules==combat && cut.Game.CombatRules==combat &&
+                    loaded.Fork(loaded.StartTick,0).CombatRules==combat &&
+                    resumed.View(0).CombatRules==combat && resumed.View(1).CombatRules==combat &&
+                    match.BufferedArchive(out _).SequenceEqual(bytes),
+                    "Survey, compression or seek changed combat rules");
+                // The simulation rule occupies the third Int32 in both
+                // envelopes. Reject even a correctly digested mixed version.
+                const int rulesOffset=2*sizeof(int);
+                Require(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(rulesOffset))==(int)combat,
+                    "Envelope lost combat identity");
+                foreach(int bad in new[]{0,257,combat==RidgeCombatRules.Original ? 2 : 1})
+                {
+                    byte[] mismatched=(byte[])bytes.Clone();
+                    BinaryPrimitives.WriteInt32LittleEndian(mismatched.AsSpan(rulesOffset),bad);
+                    int length=mismatched.Length-SHA256.HashSizeInBytes;
+                    SHA256.HashData(mismatched.AsSpan(0,length)).CopyTo(mismatched,length);
+                    RejectRecording(()=>RecordedMatch.Decode(mismatched),"mixed archive combat rules");
+                }
+                var state=game.SaveState();
+                Require(Duel.RestoreState(state).CombatRules==combat,"Save lost immutable rules");
+                BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(rulesOffset),257);
+                RejectRecording(()=>Duel.RestoreState(state),"narrowed combat version");
+                Require(entry.CanResume && entry.Board==map.Code && loaded.Seed==seed &&
+                    loaded.Encode().SequenceEqual(match.Encode()) && cut.RestoredTick==game.Tick &&
+                    resumed.View(0).Layout.SameSurvey(map.AtScale()) && resumed.StepPending,
+                    "Saved survey, checkpoint or pending step changed");
+                game.Step();
+                resumed.Step();
+                // Only the human seat connects over the solo lobby wire.
+                Require(game.Tick==loaded.EndTick+1 && game.SaveState().SequenceEqual(resumed.SaveState()) &&
+                    SeatPacket(resumed.View(0)).SequenceEqual(SeatPacket(game.View(0))) &&
+                    ObservationBytes(resumed.View(1)).SequenceEqual(ObservationBytes(game.View(1))),
+                    "Restored survey changed the next tick, player packet or bot observation");
+            }
+            Console.WriteLine($"PASS {combat} shared seed {seed}, isolated solo saves {games[0].map.Code} and {games[1].map.Code}");
+        }
+
+        // A quiet opening shares the preset, survey, seat and cursor.
+        // Only simulation identity can distinguish the two issue sources.
+        private static void CombatIssues(string folder)
+        {
+            var original=CaptureImpact(0,false);
+            var district=ScenarioCommand.RecordDistrict(original.Encode());
+            bool refused=false;
+            try { ScenarioCommand.RecordDistrict(district.Encode()); }
+            catch(InvalidDataException) { refused=true; }
+            Require(refused,"District replay recycled as its own Original baseline");
+            var old=original.Window(0,0,0,0);
+            var next=district.Window(0,0,0,0);
+            var library=new MatchLibrary(Path.Combine(folder,"issues"));
+            static string Serialize(MatchIssue issue) => JsonSerializer.Serialize(issue,
+                new JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true });
+            static MatchIssue Note(RecordedMatch source) => new MatchIssue(
+                source.Open(source.EndTick,source.InputCount).Observe(0),0,Array.Empty<int>(),0,IssueTest.None,source.InputCount);
+            foreach(var (source,other) in new[]{(old,next),(next,old)})
+            {
+                string id=library.StageIssue(source);
+                var wrong=Note(other);
+                Require(wrong.eventSerial==0 && Note(source).eventSerial==0,"Expected quiet issue controls");
+                RejectRecording(()=>library.FinishIssue(id,wrong,Serialize),"quiet issue from another simulation");
+                Require(wrong.sourceSha256=="" && wrong.finalFingerprint=="","Assigned a mismatched archive");
+                library.FinishIssue(id,Note(source),Serialize);
+            }
+            static string Full(RecordedMatch source) =>
+                RidgeWatchWorkload.ObservationHash(source.Fork(source.EndTick).AudienceView());
+            Require(Full(old)!=Full(next),"Full Watch lost quiet simulation identity");
+
+            // Reuse the paid, unstaged pilot to check the actual private export.
+            var note=Note(district);
+            string key=library.StageIssue(district);
+            library.FinishIssue(key,note,Serialize);
+            using var json=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,MatchLibrary.IssueFolder,key,"issue.json")));
+            var fields=json.RootElement;
+            Require(fields.GetProperty("simulation").GetInt32()==(int)RidgeCombatRules.District &&
+                fields.GetProperty("events").EnumerateArray().Any(e=>e.GetProperty("outcome").GetString()=="ZeroHull" &&
+                    e.GetProperty("damage").GetInt32()==0 && e.GetProperty("repaired").GetInt32()==0),
+                "Issue lost the zero-hull contact or rules");
+            var replay=district.Fork(district.EndTick);
+            using var recent=JsonDocument.Parse(ScenarioFiles.Json(ScenarioFiles.Recent(district,replay)));
+            Require(recent.RootElement.GetProperty("simulation").GetInt32()==fields.GetProperty("simulation").GetInt32() &&
+                recent.RootElement.GetProperty("seats")[0].GetProperty("events").EnumerateArray()
+                    .Any(e=>e.GetProperty("Outcome").GetString()=="ZeroHull"),"Failure diagnostics lost combat identity");
+            var full=replay.AudienceView();
+            var rows=full.Events.ToArray();
+            int index=Array.FindIndex(rows,e=>e.Outcome==RidgeImpactOutcome.ZeroHull);
+            Require(index>=0,"Missing zero-hull control");
+            rows[index].Outcome=RidgeImpactOutcome.None;
+            Require(RidgeWatchWorkload.ObservationHash(full)!=RidgeWatchWorkload.ObservationHash(full.WithEvents(rows)),
+                "Full Watch ignored an outcome-only corruption");
+            Console.WriteLine("PASS quiet cross-rules issue refusal, paid impact export and Full Watch identity");
+        }
+
+        internal static void CombatArchive()
+        {
+            var temporary=Directory.CreateTempSubdirectory("Crossing-CombatSave-");
+            try
+            {
+                SurveySaves(Path.Combine(temporary.FullName,"district"),ScenarioRules.DefaultSeed,RidgeCombatRules.District);
+                CombatIssues(temporary.FullName);
+            }
+            finally { temporary.Delete(true); }
+            foreach(var mode in new[]{(RidgeCombatRules)0,(RidgeCombatRules)3,RidgeCombatRules.District})
+            {
+                try
+                {
+                    _=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,worldScale:false,combatRules:mode);
+                    throw new Exception("Invalid rules reached an unscaled host");
+                }
+                catch(ArgumentException ex) when(ex.ParamName is "rules" or "combatRules") {}
+            }
+        }
+
         internal static void MatchLibraryChecks()
         {
             static void Reject<T>(Action action, string label) where T : Exception
@@ -36,6 +177,7 @@ namespace Crossing
                     "Opening an empty library created files");
                 Reject<ArgumentException>(() => new MatchLibrary("local"), "relative folder");
                 const int seed = 68231;
+                SurveySaves(Path.Combine(root,"survey"),seed,RidgeCombatRules.Original);
                 var live = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true,
                     survey:RidgeMap.Generate(seed).WithFrontier(true, true), deployments:7);
                 using var recording = live.Record(30, 12, watch:true);

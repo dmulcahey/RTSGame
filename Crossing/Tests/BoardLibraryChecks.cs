@@ -88,6 +88,49 @@ namespace Crossing
             }
         }
 
+        // The public extension selects terrain physics, including on a
+        // restored private view. Keep this next to the named-board checks
+        // whenever a new survey profile or scale transform is introduced.
+        private static void ReliefSurveys()
+        {
+            foreach(bool compact in new[]{false,true})
+            {
+                var inland=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds();
+                var coast=inland.WithCoast().WithBights();
+                Require(!coast.Relief && coast.Code==(compact?"83A0B02B":"58C578EC") &&
+                    RidgeMap.TryBlueprint(coast.Blueprint(),out var saved) && saved.SameSurvey(coast) &&
+                    coast.TryShore(false,out var plain) && plain.SameSurvey(inland) &&
+                    RidgeMap.TryBlueprint(plain.Blueprint(),out var local) && !local.WithCoast().Flanks,
+                    "Saved v13 identity or inland editor history changed");
+                foreach(var old in new[]{inland,coast})
+                {
+                    var current=old.WithRelief();
+                    Require(current.Relief && current.BoardVersion==RidgeMap.ReliefVersion &&
+                        current.Bights==old.Bights && current.Flanks==old.Flanks && current.Coastal==old.Coastal &&
+                        current.Width==old.Width && current.Code!=old.Code && !old.SameSurvey(current) &&
+                        current.WithRelief()==current && current.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(current) &&
+                        RidgeMap.TryBlueprint(current.Blueprint(),out var reloaded) && reloaded.SameSurvey(current) &&
+                        !RidgeMap.TryBlueprint(old.BoardVersion+current.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(RidgeMap.ReliefVersion+old.Blueprint().Substring(2),out _),
+                        "Relief identity lost, aliased or accepted with the wrong generation");
+                    var scaled=current.AtScale();
+                    var worker=scaled.Scale.For(Side.FarShore,Hull.Worker);
+                    var physical=scaled.Scale.With(new RidgeScaleEdit(worker.Key,width:3*scaled.Scale.Wall(Hull.Worker)));
+                    var changed=scaled.WithScale(physical);
+                    Require(changed.Relief && !scaled.SameSurvey(changed) &&
+                        old.AtScale().WithScale(physical).WithRelief().SameSurvey(changed) &&
+                        changed.WithScale(scaled.Scale).AtScale(false).SameSurvey(current),
+                        "Scale change lost the survey or retained stale geometry");
+                }
+            }
+            // Last coastal shape and first unassigned extension in this family.
+            var last=RidgeMap.Generate(RidgeMap.ShelfVariants-1).WithFrontier(true,true).WithCoast().WithRelief();
+            var line=last.Blueprint();
+            Require(RidgeMap.TryBlueprint(line,out var final) && last.SameSurvey(final) &&
+                !RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+(last[RidgeMap.Fields-1]+1),out _),
+                "Final relief profile or first unassigned extension");
+        }
+
         public static void BoardLibraryChecks()
         {
             var root=Directory.CreateTempSubdirectory("RidgeBoardLibrary-");
@@ -108,9 +151,13 @@ namespace Crossing
                 Require(RidgeConfig.TryCreate(draft,out var ore),"Map-specific deposit setup");
                 Require(initial.TrySet(0,initial[0]+RidgeConfig.Setting(0).Step,out var local) &&
                     host.TrySetDefault(local,out _),"Other draft setup");
-                Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var coast) &&
-                    coast.Bights && coast.Coastal,"Roll the current coastal board");
-                FlankSurvey(coast);
+                ReliefSurveys();
+                Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var regular) &&
+                    regular.BoardVersion==RidgeMap.BightVersion && !regular.Relief,"Default roll changed generation");
+                Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var coast,relief:true) &&
+                    coast.Bights && coast.Coastal && coast.Relief && coast.SameSurvey(regular.WithRelief()),
+                    "Roll the explicit relief survey");
+                FlankSurvey(RidgeMap.Generate(68231,false,ore.CoverCount).WithFrontier(true,true).WithCoast().WithBights());
                 var previous=RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithFlanks();
                 FlankSurvey(previous);
                 var bights=previous.WithBights();
@@ -134,15 +181,15 @@ namespace Crossing
                     !RidgeMap.TryBlueprint("13"+previous.Blueprint().Substring(2),out _),
                     "Shore profile changed across a saved or edited v12 survey");
                 var a=coast.WithCapacity(5);
-                Require(a.TryShore(false,out var inland) && !inland.Coastal &&
+                Require(a.TryShore(false,out var inland) && inland.Relief && !inland.Coastal &&
                     inland.TryShore(true,out var returned) && returned.Blueprint()==a.Blueprint(),
                     "Changing the shore moved the original survey");
                 Require(RidgeMap.TryBlueprint(inland.Blueprint(),out var savedInland) &&
                     savedInland.Blueprint()==inland.Blueprint() && savedInland.TryShore(true,out var freshCoast) &&
-                    freshCoast.Blueprint()==inland.WithCoast().Blueprint() && !freshCoast.Flanks,
-                    "An inland save retained the editor's previous shoreline profile");
+                    freshCoast.SameSurvey(a) && freshCoast.SameSurvey(inland.WithCoast()),
+                    "Saved inland relief lost its coastal generation");
                 Require(RidgeMap.TryRollBoard(615,true,initial.CoverCount,inland,out var b) &&
-                    !b.Coastal && b.Expanded==a.Expanded && b.Rich==a.Rich && b.Capacity==a.Capacity &&
+                    b.Relief && !b.Coastal && b.Expanded==a.Expanded && b.Rich==a.Rich && b.Capacity==a.Capacity &&
                     b.CoverCount==initial.CoverCount && b.Width!=a.Width && b.Code!=a.Code,
                     "Roll lost the selected inland profile");
                 Require(!RidgeMap.TryRollBoard(0,true,0,b,out var kept) && kept==b,

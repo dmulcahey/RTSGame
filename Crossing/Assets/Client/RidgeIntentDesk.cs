@@ -107,10 +107,12 @@ namespace Crossing
             return order.Action==Maneuver.Attack && (order.Flags&OrderFlags.Direct)!=0 ? "Focus fire" : "";
         }
 
+        internal static Rect IntentCard=>new(OrdersCard.xMax+8,OrdersCard.y,362,OrdersCard.height);
+
         private void DrawIntentChoices(DuelView v,RidgeTotals t)
         {
-            const float x=524;
-            ui.Card(new Rect(x,119,362,451));
+            float x=IntentCard.x;
+            ui.Card(IntentCard);
             void Say(int y,string text,Color colour,bool bold=false) =>
                 ui.Fit(new Rect(x+13,y,336,25),text,15,colour,bold);
             void Pair(FieldPreference preference,string left,string right,bool second,Action<bool> choose)

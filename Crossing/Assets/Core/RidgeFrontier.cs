@@ -15,7 +15,11 @@ namespace Crossing
         private const int FrontierProfiles=4, WildOffset=FrontierProfiles, FeederOffset=WildOffset+FrontierProfiles;
         private const int CoastOffset=FeederOffset+FrontierProfiles, FlankOffset=CoastOffset+FrontierProfiles;
         private const int BightOffset=FlankOffset+FrontierProfiles;
-        private const int Extensions=(1+BightOffset+FrontierProfiles)*ShelfVariants;
+        // V14 keeps both inland and coastal relief in the existing public
+        // extension field. Old records retain every shape and family number.
+        private const int ReliefInlandOffset=BightOffset+FrontierProfiles;
+        private const int ReliefCoastOffset=ReliefInlandOffset+FrontierProfiles;
+        private const int Extensions=(1+ReliefCoastOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
         private int ProfileOffset=>ExtensionGroup==0 ? 0 : (ExtensionGroup-1)/FrontierProfiles*FrontierProfiles;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;

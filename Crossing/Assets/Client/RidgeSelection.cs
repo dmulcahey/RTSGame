@@ -168,21 +168,34 @@ namespace Crossing
 
         // Covered actors can coincide in a shallow view. Search locally in
         // rings, without producing overlapping buttons or covering the HUD.
-        internal static Rect? CoverMarker(Vector2 point,Rect available,List<(Rect Box,int Id)> labels)
+        internal static Rect? CoverMarker(Vector2 point,FieldHud hud,DuelDesk.MarkerLayout field,
+            List<(Rect Box,int Id)> labels,out Rect stem)
         {
-            if(!available.Contains(point)) return null;
+            stem=default;
+            if(!field.OnField(new Rect(point.x-.5f,point.y-.5f,1,1))) return null;
             for(int r=0;r<=3;r++)
             for(int y=-r;y<=r;y++)
             for(int x=-r;x<=r;x++)
             {
                 if(Mathf.Max(Mathf.Abs(x),Mathf.Abs(y))!=r) continue;
                 var box=new Rect(point.x+18*x-7.5f,point.y+18*y-7.5f,15,15);
-                if(box.xMin<available.xMin || box.xMax>available.xMax ||
-                    box.yMin<available.yMin || box.yMax>available.yMax) continue;
+                // Reject the candidate, not the actor. A visible contact by a
+                // card edge often needs a second local box and a clear stem.
+                var bounds=field.Bounds(hud,box);
+                if(!field.OnField(bounds)) continue;
                 bool overlap=false;
                 foreach(var other in labels)
-                    if(other.Box.Overlaps(box)) { overlap=true; break; }
-                if(!overlap) return box;
+                    if(other.Box.Overlaps(bounds)) { overlap=true; break; }
+                if(overlap) continue;
+                var at=box.center;
+                if(at!=point)
+                {
+                    var line=Rect.MinMaxRect(Mathf.Min(point.x,at.x)-1,Mathf.Min(point.y,at.y)-1,
+                        Mathf.Max(point.x,at.x)+1,Mathf.Max(point.y,at.y)+1);
+                    if(!field.OnField(field.Bounds(hud,line))) continue;
+                    stem=line;
+                }
+                return box;
             }
             return null;
         }

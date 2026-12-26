@@ -90,6 +90,45 @@ namespace Crossing
 
         public DuelView View { get; }
         public RidgeRecruitment Roster { get; }
+        // Command buttons cover live, controllable contacts. Keep recruitment,
+        // opening guidance, casualties and private job totals owner-only.
+        [System.Flags]
+        public enum MobileGroup : byte { All=1, Workers=2, Army=4, Scouts=8 }
+
+        public int SelectableMobile { get; private set; }
+        public int SelectableWorkers { get; private set; }
+        public int SelectableArmy { get; private set; }
+        public int SelectableScouts { get; private set; }
+
+        private static MobileGroup Groups(DuelView view,Contact actor)
+        {
+            if(!RidgeActions.CanDirect(view,actor) || !RidgeStats.Mobile(actor.Kind)) return 0;
+            var groups=MobileGroup.All;
+            if(actor.Kind==Hull.Worker) groups|=MobileGroup.Workers;
+            if(RidgeStanding.Armed(actor.Kind)) groups|=MobileGroup.Army;
+            if(actor.Kind==Hull.Scout) groups|=MobileGroup.Scouts;
+            return groups;
+        }
+
+        internal void ObserveRecipients(Contact actor)
+        {
+            var groups=Groups(View,actor);
+            if(groups==0) return;
+            SelectableMobile++;
+            if((groups&MobileGroup.Workers)!=0) SelectableWorkers++;
+            if((groups&MobileGroup.Army)!=0) SelectableArmy++;
+            if((groups&MobileGroup.Scouts)!=0) SelectableScouts++;
+        }
+
+        // Recheck the activation report. Never carry a painted recipient set
+        // across a grant change, casualty or loss of sight.
+        public static void SelectMobile(DuelView view,MobileGroup group,HashSet<int> selected)
+        {
+            selected.Clear();
+            foreach(var actor in view.Units)
+                if((Groups(view,actor)&group)!=0) selected.Add(actor.Id);
+        }
+
         public int Workers { get; private set; }
         public int Scouts { get; private set; }
         public int Army { get; private set; }

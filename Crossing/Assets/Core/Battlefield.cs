@@ -178,6 +178,8 @@ namespace Crossing
         {
             bool oriented=survey?.WorldScale==true;
             if (first==0 && oriented && !survey!.RiverClear(x,y,tx,ty,halfX,halfY)) return false;
+            if (first==0 && survey?.TravelCuts is { } coast && !coast.CutsClear(x,y,tx,ty,halfX,halfY))
+                return false;
             // Oriented walls already reject separated endpoints below. Plain
             // Clip can instead round an entry ratio just above one down to
             // one. Only a segment on the Int32 lattice guarantees at least
@@ -984,6 +986,9 @@ namespace Crossing
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
+            var chart=sea ?? survey!.TravelCuts;
+            int waterX=sea?.Marine.StandOff ?? land?.WaterHalfX ?? (halfX<0 ? RidgeLayout.Clearance : halfX);
+            int waterY=sea?.Marine.StandOff ?? land?.WaterHalfY ?? (halfY<0 ? RidgeLayout.Clearance : halfY);
             bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
                 oriented!=null ? !oriented.Contains(px,py) : survey!.Blocked(px,py);
             if (Forbidden(tx,ty)) return default;
@@ -1006,6 +1011,10 @@ namespace Crossing
             }
             bool Free(double ax,double ay,double bx,double by)
             {
+                // Oriented land checks also run in the cached graph through
+                // Clear. Plain and sailing routes have no oriented survey.
+                if (oriented==null && chart!=null && !chart.CutsClear(ax,ay,bx,by,waterX,waterY,sea!=null))
+                    return false;
                 if (!Clear(walls,ax,ay,bx,by,survey:oriented,halfX:halfX,halfY:halfY,index:index)) return false;
                 if (piers!=null)
                     foreach (var pier in piers)
@@ -1110,6 +1119,8 @@ namespace Crossing
             else
             {
                 corners.Add(new Turn(tx,ty,-1));
+                bool contours=chart!=null && !chart.Cuts.IsEmpty;
+                int waterStart=sea!=null ? 0 : survey!.WaterWallStart;
                 for (int i=0;i<walls.Length;i++)
                 {
                     if(i==fixedWalls) traffic=true;
@@ -1119,12 +1130,22 @@ namespace Crossing
                         continue;
                     }
                     var w=walls[i];
+                    if(contours && i<fixedWalls &&
+                        chart!.ChartRow(i-waterStart,w,waterX,waterY,sea!=null)) continue;
                     Add(w.L - CornerPad, w.T - CornerPad);
                     Add(w.R + CornerPad, w.T - CornerPad);
                     Add(w.L - CornerPad, w.B + CornerPad);
                     Add(w.R + CornerPad, w.B + CornerPad);
                 }
                 traffic=false;
+                if(contours)
+                {
+                    int px=waterX+CornerPad,py=waterY+CornerPad;
+                    int side=sea==null ? -1 : 1;
+                    foreach(var p in chart!.RouteTurns)
+                        if(p.Side==0 || p.Side==side)
+                            Add(p.X+p.SX*px,p.Y+p.SY*py);
+                }
                 if (piers!=null)
                     foreach (var pier in piers)
                         SiteCorners(pier,pier.Marine.HullRadius,pier.Marine.HullRadius);

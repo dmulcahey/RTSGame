@@ -19,6 +19,61 @@ namespace Crossing.Editor
             if (!valid) throw new InvalidOperationException(reason);
         }
 
+        // A one-tick light cut preceded the rain on a held bridge camera.
+        // Check the public sample before player capture. Revisit this test if
+        // presentation leaves the weather clock or the phase sequence changes.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void LightingFollowsThePublicPhaseClock()
+        {
+            int slot=RidgeConfig.IndexOf("weatherTicks");
+            var field=RidgeConfig.WorldSetting(slot);
+            int period=field.Step;
+            Check(RidgeConfig.Standard.TrySet(slot,period,out var rules),"Short weather control");
+            Check(rules.TrySet(slot,0,out var clear),"Fixed weather control");
+            Check(!rules.TrySet(slot,field.Max+field.Step,out _),"Invalid weather period");
+            int duration=Mathf.RoundToInt(Duel.Rate*RidgeWeather.Lighting.TransitionSeconds);
+            Check(duration>1 && duration<period,"Weather samples must span an interior tick");
+            var key=new Color(.8f,.6f,.4f);
+            RidgeWeather.Lighting At(int tick) => new RidgeWeather.Lighting(rules,tick,key);
+            bool Near(float a,float b) => Mathf.Approximately(1+a,1+b);
+            var day=At(0);
+            Check(day.Key.Equals(key) && day.Strength==1 && day.GradeWeight==0 &&
+                day.Conditions.Equals(Vector4.zero),"Opening daylight");
+            // Jump between phases and back. A held or revisited position must
+            // not depend on the last sampled weather or a preceding seat.
+            foreach (int cycle in new[]{1,3,2,4,1})
+            {
+                int tick=cycle*period;
+                var before=At(tick-1);
+                var start=At(tick);
+                var end=At(tick+duration);
+                Check(start.Key.Equals(before.Key) && start.Strength==before.Strength &&
+                    start.Conditions.Equals(before.Conditions) && start.GradeWeight==before.GradeWeight,
+                    "Light jumped at "+tick);
+                Check(start.SettledPhase<0 && end.SettledPhase==RidgeTactics.Phase(rules,tick) &&
+                    end.Strength!=before.Strength,"Wrong settled light at "+tick);
+                for (int step=1;step<duration;step++)
+                {
+                    float u=step/(float)duration;
+                    float blend=u*u*(3-2*u);
+                    var sample=At(tick+step);
+                    var c=sample.Conditions;
+                    Check(sample.SettledPhase<0 && Near(sample.Strength,
+                        Mathf.Lerp(before.Strength,end.Strength,blend)) &&
+                        sample.Key==Color.Lerp(before.Key,end.Key,blend) &&
+                        Near(sample.GradeWeight,Mathf.Lerp(before.GradeWeight,end.GradeWeight,blend)) &&
+                        Near(c.x,Mathf.Lerp(before.Conditions.x,end.Conditions.x,blend)) &&
+                        Near(c.z,Mathf.Lerp(before.Conditions.z,end.Conditions.z,blend)) &&
+                        Near(c.w,Mathf.Lerp(before.Conditions.w,end.Conditions.w,blend)) &&
+                        c.y>=0 && c.y<=1,"Discontinuous public weather at "+(tick+step));
+                }
+                Check(At(tick).Equals(start) && new RidgeWeather.Lighting(clear,tick,key).Equals(day),
+                    "Seek or disabled weather retained stale light");
+            }
+        }
+
         // The ordinary fresh profile and the fixed batch control use the
         // same client path. No native sensors or real pressure are needed.
         private const int Target=Local.ReferenceFps;
@@ -48,6 +103,7 @@ namespace Crossing.Editor
             tests.ReceiptsCountRealSamplesOnly();
             tests.ASlowPollCannotBackdatePressure();
             tests.OneTimingReadPerFrame();
+            tests.LightingFollowsThePublicPhaseClock();
             tests.SparseTimingsRequireAgreeingEndpoints();
             Debug.Log("Ridge workload verified ordinary defaults, fixed controls, independent clocks, native pressure, floors and recovery with injected samples.");
         }

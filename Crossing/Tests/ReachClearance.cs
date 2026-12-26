@@ -13,6 +13,7 @@ namespace Crossing
         // a production constant must not shrink its own acceptance test.
         internal static void ReachClearance()
         {
+            ReliefClearance();
             var spines=new HashSet<int>();
             int alternatives=0,packets=0;
             foreach(bool compact in new[]{true,false})
@@ -148,6 +149,179 @@ namespace Crossing
             }
             Require(spines.Count>1,"All generated works lanes were identical");
             Console.WriteLine($"Reach geometry: {spines.Count} offsets, {alternatives} alternate routes, {packets} seat packets");
+        }
+
+        // Saving the public plan excludes the height cache. A cold reader
+        // must reconstruct the same vertices without a generation seed.
+        // Distinct surveys own separate caches. Seat-specific changes to
+        // obstructions may share the immutable array, never the reverse.
+        private static void ReliefRestore(RidgeMap map)
+        {
+            string blueprint=map.Blueprint();
+            Require(RidgeMap.TryBlueprint(blueprint,out var cold) && !cold.SourceSeed.HasValue,
+                $"{map.Code} cannot reload the public survey");
+            int id=RidgeFeature.Grove(0,0);
+            var cleared=map.WithClearings(1UL<<id);
+            var closed=map.WithPassages(0);
+            var placed=map.WithSites(Array.Empty<RidgeSite>());
+            var grid=cleared.ReliefSurface; // Publish via a derived layer first.
+            Require(!map.Cleared(id) && cleared.Cleared(id) && closed.OpenMask!=map.OpenMask &&
+                placed.FreePlacement && ReferenceEquals(grid,map.ReliefSurface) &&
+                ReferenceEquals(grid,closed.ReliefSurface) && ReferenceEquals(grid,placed.ReliefSurface) &&
+                cleared.Blueprint()==blueprint && placed.Blueprint()==blueprint,
+                "Private obstructions altered the public survey");
+            Require(map.Resite(map.Station,map.CoverCount-1,map.Span!=0,out var thinner) &&
+                thinner.CoverCount!=map.CoverCount,"Cover change refused");
+            var changed=map.WithFrontier(!map.Expanded,map.Rich);
+            Require(changed.ShelfTop!=map.ShelfTop && grid.Top!=changed.ReliefSurface.Top &&
+                !ReferenceEquals(grid,changed.ReliefSurface),"A different district retained stale relief");
+            foreach(var other in new[]{cold,thinner,map.AtScale()})
+            {
+                var rebuilt=other.ReliefSurface;
+                Require(!ReferenceEquals(grid,rebuilt) && rebuilt.Maximum==grid.Maximum,
+                    "Cold or resurveyed geometry reused a cache or changed peak height");
+                for(int j=0;j<=(grid.Bottom-grid.Top)/RidgeMap.ReliefPitch;j++)
+                for(int i=0;i<=(grid.Right-grid.Left)/RidgeMap.ReliefPitch;i++)
+                    if(grid.Height(i,j)!=rebuilt.Height(i,j))
+                        throw new Exception($"{map.Code} to {other.Code} changed relief at cell {i},{j}");
+            }
+        }
+
+        // Public survey contract. A one-axis or mirrored field once left
+        // whole playable strips level. Use the old board as that negative
+        // control. Scan only the fixed terrain cells, independently of the
+        // expensive legal movement and assembly checks. Revisit if the
+        // terrain pitch, rated industrial envelopes or bridge sites change.
+        private static void ReliefClearance()
+        {
+            const int pitch=RidgeMap.ReliefPitch,half=pitch/2;
+            foreach(bool compact in new[]{false,true})
+            foreach(int seed in new[]{68231,615})
+            {
+                var inland=RidgeMap.Generate(seed,compact).WithFrontier(seed==68231,true).WithWilds();
+                var original=inland.WithCoast().WithBights();
+                var map=original.WithRelief();
+                ReliefRestore(map);
+                var dry=inland.WithRelief();
+                var surface=map.ReliefSurface;
+                int At(int seat,int r,int n)=>map.Grade(OriginX+(seat==0 ? -r : r),SouthY-n);
+                int peak=0,steepest=0,diagonals=0;
+                for(int y=surface.Top;y<surface.Bottom;y+=pitch)
+                for(int x=surface.Left;x<surface.Right;x+=pitch)
+                {
+                    int i=(x-surface.Left)/pitch,j=(y-surface.Top)/pitch;
+                    int nw=surface.Height(i,j),ne=surface.Height(i+1,j);
+                    int sw=surface.Height(i,j+1),se=surface.Height(i+1,j+1);
+                    peak=Math.Max(peak,Math.Max(Math.Max(nw,ne),Math.Max(sw,se)));
+                    int dx=Math.Max(Math.Abs(nw-ne),Math.Abs(sw-se));
+                    int dy=Math.Max(Math.Abs(nw-sw),Math.Abs(ne-se));
+                    steepest=Math.Max(steepest,dx*dx+dy*dy);
+                    // The opposite diagonal is a deliberate bad control.
+                    // Sample both halves of a distinguishable nonplanar cell.
+                    if((nw+se+1)/2==(ne+sw+1)/2 || Math.Abs(x-OriginX)<=RidgeMap.ReliefShoe ||
+                        i==0 || j==0 || x+pitch==surface.Right || y+pitch==surface.Bottom) continue;
+                    diagonals++;
+                    bool Sample(int u,int v,int height)
+                    {
+                        int px=x+u,py=y+v;
+                        return map.Grade(px,py)==height && surface.Sample((double)px,py)==height &&
+                            dry.Grade(px,py)==height &&
+                            Math.Abs(1000*map.Terrace((px-OriginX)*.001f,(map.MainY-py)*.001f)-height)<.01f;
+                    }
+                    if(!Sample(half,half,(nw+se+1)/2) ||
+                        !Sample(half+half/2,half/2,(nw+2*ne+se+2)/4) ||
+                        !Sample(half/2,half+half/2,(nw+2*sw+se+2)/4))
+                        throw new Exception($"{map.Code} survey triangle, grade or world conversion at {x},{y}");
+                }
+                // Even along the diagonal keep every facet at or below
+                // the former 9.75 m dry rise over the 42 m return approach.
+                Require(diagonals>0 && peak==map.HighGround && peak>FirstRise+FinalRise &&
+                    Math.Sqrt(steepest)/pitch<=9.75/42 &&
+                    RidgeLensFit.PublicHeight(0,map.Scale,peak)>=peak*.001f+map.Scale.Site(Hull.Tower).HeightM,
+                    $"{map.Code} invalid relief peak {peak}, gradient {Math.Sqrt(steepest)/pitch}, triangles {diagonals}");
+                for(int seat=0;seat<RidgeMap.Banks;seat++)
+                {
+                    int sign=seat==0 ? -1 : 1;
+                    int rear=OriginX+sign*map.LandMargin;
+                    int lowSide=int.MaxValue,highSide=int.MinValue;
+                    int lowMouth=int.MaxValue,highMouth=int.MinValue;
+                    for(int y=map.ShelfTop;y<=map.Bottom;y+=pitch)
+                    {
+                        int side=map.Grade(rear,y);
+                        lowSide=Math.Min(lowSide,side); highSide=Math.Max(highSide,side);
+                        Require(side==map.Grade(rear-sign*RidgeMap.ReliefCollar,y) && side==map.Grade(rear+sign,y),
+                            "Rear coast split from the inland grid");
+                        if(y<=SouthY-RidgeMap.ShelfEntry || y>=MinY)
+                            Require(map.Grade(OriginX+sign*RidgeMap.ReliefShoe,y)==(y>=MinY ? 0 : RidgeMap.ShelfRise),
+                                "Sloping bridge approach");
+                    }
+                    int south=0,north=0,asymmetric=0;
+                    for(int r=RidgeMap.ReliefShoe;r<map.LandMargin;r+=pitch)
+                    {
+                        int x=OriginX+sign*r;
+                        int lip=map.Grade(x,map.ShelfTop);
+                        Require(lip==map.Grade(x,map.ShelfTop-1) && lip==map.Grade(x,map.ShelfTop+RidgeMap.ReliefCollar),
+                            "North coast split from the inland grid");
+                        lowMouth=Math.Min(lowMouth,lip); highMouth=Math.Max(highMouth,lip);
+                        if(r<RidgeMap.ShelfNear || r>=map.LandMargin-RidgeMap.CompactInset) continue;
+                        int Rise(int first,int last)
+                        {
+                            int low=int.MaxValue,high=int.MinValue;
+                            for(int n=first;n<=last;n+=pitch)
+                            {
+                                int h=At(seat,r,n);
+                                low=Math.Min(low,h); high=Math.Max(high,h);
+                                asymmetric=Math.Max(asymmetric,Math.Abs(h-At(1-seat,r,n)));
+                            }
+                            return high-low;
+                        }
+                        if(Rise(SouthY-MaxY+half,RidgeMap.OldNorth-half)>=FirstRise) south++;
+                        if(Rise(RidgeMap.ShelfEntry+half,map.NorthEnd-RidgeMap.ReliefCollar)>=FirstRise) north++;
+                        foreach(int y in new[]{MinY,SouthY-RidgeMap.ShelfEntry})
+                            Require(map.Grade(x,y-half)==map.Grade(x,y+half),"Odd-metre feeder seam");
+                        Require(original.Grade(x,MinY)==original.Grade(x,MaxY) &&
+                            original.Grade(x,SouthY-RidgeMap.ShelfEntry)==original.Grade(x,original.ShelfTop+1),
+                            "Old save acquired longitudinal relief");
+                    }
+                    // Interior peaks alone left a rectangular rim. Require
+                    // relief through both boundaries on every bank, even
+                    // where the alloy bench itself must stay exactly level.
+                    Require(highSide-lowSide>=FirstRise && highMouth-lowMouth>=FirstRise,
+                        $"{map.Code} bank {seat} flat perimeter side={highSide-lowSide}, mouth={highMouth-lowMouth}");
+                    var alloy=Enumerable.Range(SiteCount,dry.DrySites-SiteCount)
+                        .Where(i=>map.Site(i).Seat==seat && map.Site(i)!=dry.Site(i))
+                        .Select(i=>map.Site(i)).Single();
+                    Require(alloy.Type==3 && map.Grade(alloy.X,alloy.Y)==FirstRise+FinalRise,
+                        $"{map.Code} bank {seat} lost the high alloy bench");
+                    // At least a full anchor diameter of interior sections
+                    // on both approaches must vary by one tactical rise.
+                    Require(Math.Min(south,north)*pitch>=RidgeMap.RingDiameter && asymmetric>=FirstRise,
+                        $"{map.Code} bank {seat} lacks cross-slopes or distinct approaches ({south}/{north}/{asymmetric})");
+                    void Level((int X,int Y) p,int hx,int hy)
+                    {
+                        int centre=map.Grade(p.X,p.Y);
+                        for(int i=-hx;i<hx+pitch;i+=pitch)
+                        for(int j=-hy;j<hy+pitch;j+=pitch)
+                            if(map.Grade(p.X+Math.Min(hx,i),p.Y+Math.Min(hy,j))!=centre)
+                                throw new Exception($"{map.Code} bank {seat} unlevel lot at {p}, offset {i},{j}");
+                    }
+                    for(int i=0;i<RidgeMap.StartsPerBank;i++)
+                    {
+                        var size=map.Scale.Site(Hull.Base);
+                        Level(map.Pad(Candidate(seat,i)),size.HalfX,size.HalfY);
+                    }
+                    for(int i=0;i<map.WorkyardCount;i++)
+                    {
+                        var p=map.Workyard(seat,i);
+                        Level((p.X,p.Y),p.Width,p.Depth);
+                    }
+                    Level(map.Campus(seat,0),RidgeMap.RingDiameter/2,RidgeMap.RingDiameter/2);
+                    Level(map.Campus(seat,1),RidgeMap.RingDiameter/2,RidgeMap.RingDiameter/2);
+                    Level(map.Campus(seat,2),RidgeMap.CivicWidth/2,RidgeMap.CivicDepth/2);
+                    Level(map.Campus(seat,3),RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2);
+                    Console.WriteLine($"PASS {map.Code} bank {seat} peak={peak}mm cross-slope widths={south*pitch}/{north*pitch}mm bank delta={asymmetric}mm perimeter={highSide-lowSide}/{highMouth-lowMouth}mm mixed cells={diagonals}");
+                }
+            }
         }
     }
 }

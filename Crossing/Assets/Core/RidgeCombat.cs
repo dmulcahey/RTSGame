@@ -1073,16 +1073,16 @@ namespace Crossing
             {
                 internal readonly int Target;
                 internal readonly RidgeShotLine Shot;
-                internal readonly bool Prepared,Empty,InRangeAndClear,Alternate;
+                internal readonly bool Prepared,Empty,InRangeAndClear,Alternate,Valid;
                 internal readonly int Raw;
                 internal Pick(int target,bool empty=false)
                 {
-                    Target=target; Shot=default; Prepared=true; Empty=empty; InRangeAndClear=Alternate=false; Raw=0;
+                    Target=target; Shot=default; Prepared=true; Empty=empty; InRangeAndClear=Alternate=Valid=false; Raw=0;
                 }
-                internal Pick(int target,RidgeShotLine shot,bool inRangeAndClear,int raw,bool alternate=false)
+                internal Pick(int target,RidgeShotLine shot,bool inRangeAndClear,int raw,bool alternate=false,bool valid=false)
                 {
                     Target=target; Shot=shot; Prepared=true; Empty=false;
-                    InRangeAndClear=inRangeAndClear; Raw=raw; Alternate=alternate;
+                    InRangeAndClear=inRangeAndClear; Raw=raw; Alternate=alternate; Valid=valid;
                 }
             }
 
@@ -1106,6 +1106,7 @@ namespace Crossing
             private long revision;
             private RidgeMap? terrain;
             private RidgeConfig config=null!;
+            private RidgeCombatRules combatRules;
             private readonly Action<int,int> evaluate;
             private readonly Action discard;
             internal Engagements() { evaluate=Evaluate; discard=Discard; }
@@ -1156,7 +1157,7 @@ namespace Crossing
                 grid=index;
                 tick=game.Tick;
                 revision=game.Revision; terrain=game.CurrentPassages;
-                config=game.Config; Directed=game.focusLines?.ForCombat(game);
+                combatRules=game.CombatRules; config=game.Config; Directed=game.focusLines?.ForCombat(game);
                 var orders=Directed==null ? default : Directed.Orders;
                 // The grid already owns point coordinates and hulls. Gather
                 // only live surface targets and the disjoint point guns.
@@ -1308,8 +1309,10 @@ namespace Crossing
             {
                 bool clear=(job.Focus==target ? Directed?.Known(job.Order,job.Slot,tick,terrain!,hit) : null) ??
                     terrain!.FireLine(hit.X,hit.Y,hit.TX,hit.TY);
-                int raw=clear && job.Damage!=0 ? config.Shot(pose[job.Slot].Kind,grid.FiringKind(target),job.Damage) : 0;
-                return new Pick(target,hit,clear,raw,alternate:job.Focus>=0 && job.Focus!=target);
+                // A valid counter may round all the way to zero.
+                bool valid=clear && job.Damage>0;
+                int raw=valid ? config.Shot(pose[job.Slot].Kind,grid.FiringKind(target),job.Damage,combatRules) : 0;
+                return new Pick(target,hit,clear,raw,alternate:job.Focus>=0 && job.Focus!=target,valid:valid);
             }
 
             // Validate the entire read-only interval once. After the writer
@@ -1376,6 +1379,18 @@ namespace Crossing
             return target!=null && Hostile(u.Seat,target.Seat) ? target : null;
         }
 
+        partial void ReviewingImpact(int shooter,RidgeImpactResult result,bool reused);
+
+        // These three installations accumulate damage by site. They have
+        // no actor event or crew. Fire still spends a round at zero damage.
+        private int SiteRound(Unit gun)
+        {
+            SpendRound(gun);
+            int damage=Config.Shot(gun.Kind,Hull.Depot,VeteranBonus(gun,gun.Damage),CombatRules);
+            gun.Cooldown=gun.Period;
+            return damage;
+        }
+
         private void ResolveVolley(Engagements? prepared)
         {
             int oldestWreck=0;
@@ -1412,25 +1427,32 @@ namespace Crossing
                 RidgeShotLine line;
                 int raw;
                 int targetSlot=index==null ? -1 : units.Hot.Rank(target.Row);
-                if(prepared!=null && prepared.Selection(slot,out var pick) && pick.Raw>0 &&
+                bool reused=false;
+                if(prepared!=null && prepared.Selection(slot,out var pick) && pick.Valid &&
                     pick.Target==targetSlot && prepared.SameOrder(slot,u))
                 {
                     line=pick.Shot;
-                    raw=pick.Raw;
+                    raw=pick.Raw; reused=true;
                 }
                 else
                 {
                     line=FiringLine(u,target);
-                    raw=Config.Shot(u.Kind,target.Kind,VeteranBonus(u,u.Damage));
+                    raw=Config.Shot(u.Kind,target.Kind,VeteranBonus(u,u.Damage),CombatRules);
                 }
-                int damage = PostDamage(target, Protection(u,target,raw,line));
-                bool lethal = target.Pending < target.Health && target.Pending + damage >= target.Health;
-                target.Pending += damage;
-                index?.MarkWounded(targetSlot);
-                if (lethal) GridSalvage(u,target,eyes,ref oldestWreck);
+                var result=ResolveImpact(raw,target,line,-1,u);
+                ReviewingImpact(u.Id,result,reused);
+                int damage=result.HullDamage;
+                bool lethal=false;
+                if(result.Outcome==RidgeImpactOutcome.Hull)
+                {
+                    lethal=target.Pending<target.Health && target.Pending+damage>=target.Health;
+                    target.Pending+=damage;
+                    index?.MarkWounded(targetSlot);
+                }
+                if (lethal) GridSalvage(u.Seat,target,eyes,ref oldestWreck);
                 if (lethal && RidgeStats.Mobile(u.Kind)) RidgeCredit(u);
                 u.Cooldown = u.Period;
-                shots!.Put(i,RidgeShot(u,target,damage,lethal,eyes,line));
+                shots!.Put(i,RidgeShot(u,target,result,lethal,eyes,line));
             }
             shots?.Commit(this);
 
@@ -1546,7 +1568,7 @@ namespace Crossing
 
         // Capture disclosure before casualties are removed. Later fog changes
         // cannot reveal a redacted shooter or alter a past position.
-        private Impact RidgeShot(Unit source,Unit target,int damage,bool lethal,MapSight eyes,in RidgeShotLine line)
+        private Impact RidgeShot(Unit source,Unit target,in RidgeImpactResult result,bool lethal,MapSight eyes,in RidgeShotLine line)
         {
             // Aim has finished using the serial selection. Borrow it only
             // for this source. The target keeps ResolveVolley's separate
@@ -1566,7 +1588,8 @@ namespace Crossing
             var fact=new BattleEvent
             {
                 Source=source.Id,Target=target.Id,X=source.MapX,Y=source.MapY,
-                TX=line.TX,TY=line.TY,Damage=damage,Lethal=lethal
+                TX=line.TX,TY=line.TY,Damage=result.HullDamage,Lethal=lethal,
+                Outcome=CombatRules==RidgeCombatRules.District ? result.Outcome : RidgeImpactOutcome.None
             };
             return new Impact(fact,targets,sources,neutral ? target.MapX : line.TX,neutral ? target.MapY : line.TY);
         }

@@ -20,11 +20,25 @@ namespace Crossing
         private bool RidgeShift=>stickyQueue || (dispatchEdge.HasValue ?
             HeldAtEdge(RidgeInputAcquisition.Chord.Shift) : RidgeBindings.Shift);
 
-        // Site and specialist dialogs own their modal input. Ordinary field orders,
-        // selections and their HUD hit tests share an ordered pointer stream.
+        // A site or specialist preview changes the action, not the display,
+        // submission or HUD hit that is allowed to trigger it.
         private bool FieldPointer=>CanCommand && !TextEntry && !controlsOpen && !historyOpen &&
-            !libraryOpen && issueDraft==null && !choosingHome && !positioningOperation &&
-            !PlacingCampus && !PlacingBridge && !ChoosingOperationTarget;
+            !libraryOpen && issueDraft==null && !choosingHome;
+        private bool TargetingField=>positioningOperation || PlacingCampus || PlacingBridge || ChoosingOperationTarget;
+        private bool TargetLeft=>dispatchEdge is { } e && (e.Down&RidgeInputAcquisition.Button.Left)!=0;
+        private bool TargetRight=>dispatchEdge is { } e && (e.Down&RidgeInputAcquisition.Button.Right)!=0;
+
+        // An inspector click must not steal keyboard aim or HUD focus. Keep
+        // edges in order for the normal dispatch and retired-frame hit checks.
+        private bool FieldPressed(RidgeInputAcquisition events)
+        {
+            if(!events.Pressed || !SheetReady || view==null || ridge==null) return false;
+            double now=Time.realtimeSinceStartupAsDouble;
+            foreach(var edge in events)
+                if(edge.Down!=RidgeInputAcquisition.Button.None && ridge.AcceptsInput(view,edge,now)) return true;
+            return false;
+        }
+
         private static string Machine(Side s)=>s==Side.FarShore ? "Lintel" : "April";
 
         private static string Relation(DuelView v,int seat) =>
@@ -62,6 +76,8 @@ namespace Crossing
         private void ResetRidge()
         {
             ridge!.RevokeInput();
+            ClearIncidents();
+            showActivity=showCompany=false;
             ResetOverview();
             ResetControls();
             ResetReceipts();
@@ -73,7 +89,6 @@ namespace Crossing
             ClearCampusSite();
             ResetHomestead();
             ReleaseInset();
-            showFieldKeys=false;
             if (adminOpen) SetAdmin(false);
             campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=clean=ridgeStarted=false;
             firstOrdersDismissed=false;
@@ -195,24 +210,18 @@ namespace Crossing
             dragging=false;
         }
 
-        private void SelectMobile(bool workers,bool fighters,bool scouts=false)
+        private void SelectMobile(RidgeSeatOverview.MobileGroup group)
         {
             if (!CanCommand) return;
             CancelBuild();
-            selected.Clear();
-            var v=view!;
-            foreach (var u in v.Units)
-                if (RidgeSelection.CanSelect(v,u) && RidgeStats.Mobile(u.Kind) &&
-                    (!workers || u.Kind==Hull.Worker) && (!scouts || u.Kind==Hull.Scout) &&
-                    (!fighters || RidgeStanding.Armed(u.Kind)))
-                    selected.Add(u.Id);
+            RidgeSeatOverview.SelectMobile(view!,group,selected);
             if (selected.Count==0) Notice("No matching units on the field.");
         }
 
-        private void SelectAll()=>SelectMobile(false,false);
-        private void SelectArmy()=>SelectMobile(false,true);
-        private void SelectWorkers()=>SelectMobile(true,false);
-        private void SelectScouts()=>SelectMobile(false,false,true);
+        private void SelectAll()=>SelectMobile(RidgeSeatOverview.MobileGroup.All);
+        private void SelectArmy()=>SelectMobile(RidgeSeatOverview.MobileGroup.Army);
+        private void SelectWorkers()=>SelectMobile(RidgeSeatOverview.MobileGroup.Workers);
+        private void SelectScouts()=>SelectMobile(RidgeSeatOverview.MobileGroup.Scouts);
 
         private void SelectContact(int id)
         {
@@ -401,7 +410,7 @@ namespace Crossing
 
         // A tag owns its painted pixel even when its target just disappeared.
         // Pass it through the same current identity check as a mesh hit.
-        private Target RidgeTarget(DuelView v,Vector2 pixel)
+        private Target? RidgeMarker(DuelView v,Vector2 pixel)
         {
             var fieldView=ridge!;
             Target? marker=null;
@@ -413,7 +422,19 @@ namespace Crossing
                 else if ((id=RidgeNodeLabel(pixel))>=0) marker=new Target(Subject.Node,id);
                 else if (!v.Layout.FreePlacement && (id=RidgePadLabel(pixel))>=0) marker=new Target(Subject.Pad,id);
             }
-            return RidgeSelection.TargetAt(fieldView,v,pixel,marker);
+            return marker;
+        }
+
+        private Target RidgeTarget(DuelView v,Vector2 pixel)
+        {
+            if(keyboardAim && nextContact!=0 && dispatchEdge==null && pixel==aimPixel)
+            {
+                if(contactPainted && ridge!.InputReport(v) is { } sampled &&
+                    ContactPoint(v,sampled,contactAim,null,out var point,out var target) && point==pixel)
+                    return target;
+                return new Target(Subject.Lost,-1);
+            }
+            return RidgeSelection.TargetAt(ridge!,v,pixel,RidgeMarker(v,pixel));
         }
 
         private int SendFormation(IReadOnlyList<Directive> orders)
@@ -477,6 +498,7 @@ namespace Crossing
                 return;
             }
             var priorNotice=(message,until);
+            long beforeOrders=submitted;
             RidgeFormation.Preview? formation=null;
             int n=order.Action==Maneuver.March && order.Target.What==Subject.Ground && order.Eligible>1
                 ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview,
@@ -519,15 +541,68 @@ namespace Crossing
                 if (move.Unsent.Count>0) detail+=$"   ·   {move.Unsent.Count} unsent";
                 if (selected.Count>move.Eligible) detail+=$"   ·   {selected.Count-move.Eligible} ineligible";
                 Acknowledge($"{action}   ·   {move.Sent} sent{detail}");
-                return;
             }
-            if (v.Layout.WorldScale && (n<order.Eligible || order.Eligible<selected.Count))
+            else if (v.Layout.WorldScale && (n<order.Eligible || order.Eligible<selected.Count))
             {
                 Acknowledge($"{action}   ·   {n} sent   ·   {order.Eligible-n} unsent   ·   {selected.Count-order.Eligible} ineligible");
-                return;
             }
-            Acknowledge(n==order.Eligible ? $"{action} requested   ·   {n} ordered" :
+            else Acknowledge(n==order.Eligible ? $"{action} requested   ·   {n} ordered" :
                 $"{action} requested   ·   {n} of {order.Eligible} ordered");
+            if (!planning && order.Action==Maneuver.March && receiptLink!=null && receiptLink==session?.Link)
+            {
+                // Formation detail is independent of the transient request.
+                bool shifted=formation is { } f && f.Displaced.Count!=0;
+                journal.BindMoveRequest(v,order,beforeOrders,n,selected.Count,shifted ? "" : message,
+                    formation?.Unassigned.Count ?? 0);
+            }
+        }
+
+        // Changing presentation isn't a request to abandon a preview. Only a
+        // gesture spanning two different hit maps must end. Snapshot validation
+        // still cancels an invalid crew, site, rule revision or authorization.
+        private void TogglePresentation()=>SwitchPresentation(input.Events,true);
+
+        private bool SwitchPresentation(RidgeInputAcquisition events,bool requested)
+        {
+            if (!CanCommand || planning || CurrentSheet() is not (Sheet.Command or Sheet.Clean)) return false;
+            if(!requested)
+            {
+                if(!clean || !SheetReady || view==null || ridge==null) return false;
+                var lens=ridge.Lens;
+                double now=Time.realtimeSinceStartupAsDouble;
+                while(events.TryTake(out var edge))
+                    if(WakeTactical(edge,lens.targetDisplay,lens.pixelRect) && ridge.AcceptsInput(view,edge,now))
+                    { requested=true; break; }
+                if(!requested) return false;
+            }
+            // Retire the whole press, including queued commands and any
+            // buttons still down. Only the next camera can stamp a new edge.
+            events.Cancel();
+            events.Submitted=default;
+            dragging=keyboardAim=false;
+            ClearContactAim();
+            ui.Blur();
+            painted=Sheet.None;
+            clean=!clean;
+            if(!clean && bridgeNudge.HasValue) bridgePointer=FieldPixel;
+            return true;
+        }
+
+        internal static bool WakeTactical(in RidgeInputAcquisition.Edge edge,int display,Rect lens) =>
+            edge.Down!=RidgeInputAcquisition.Button.None && edge.Display==display && lens.Contains(edge.Pixel);
+
+        // Observation keeps the live camera. A return press owns its entire
+        // update, including late releases and any queued command in this frame.
+        private bool PresentationInput()
+        {
+            if (!CanCommand || planning || CurrentSheet() is not (Sheet.Command or Sheet.Clean)) return false;
+            if (SwitchPresentation(input.Events,keys.Down(RidgeKey.Clean) || clean && keys.Down(RidgeKey.Cancel))) return true;
+            if (!clean) return false;
+            if (keys.Down(RidgeKey.Controls)) ShowControls();
+            else if (keys.Down(RidgeKey.Sound)) ToggleMatchSound();
+            else if (keys.Down(RidgeKey.Window)) toggle();
+            else if (!RidgeBindings.Modifier) ridge!.Navigate(false,keys);
+            return true;
         }
 
         private void RidgeInput(Vector2 pointer)
@@ -614,7 +689,6 @@ namespace Crossing
             if (!chord && keys.Down(RidgeKey.Roster)) { ToggleRoster(); return; }
             if (!chord && keys.Down(RidgeKey.Utilities)) { ToggleUtilities(); return; }
             if (!chord && keys.Down(RidgeKey.Orders)) { ToggleOrders(); return; }
-            if (keys.Down(RidgeKey.Clean) && !planning) { CloseOperations(); CancelBuild(); clean=!clean; return; }
             if (keys.Down(RidgeKey.Focus)) { FocusSelection(v); return; }
             if (chord && keys.Down(RidgeKey.All)) { SelectAll(); return; }
             for (int n=1;n<=9;n++)
@@ -624,8 +698,9 @@ namespace Crossing
             if (!chord && keys.Down(RidgeKey.Idle)) { SelectIdle(); return; }
             if (!chord && keys.Down(RidgeKey.HQ)) { SelectHQ(); return; }
 
-            if (OperationSiteInput(v,pixel,blocked) || CampusSiteInput(v,pixel,blocked) || BridgeSiteInput(v,pixel,blocked)) return;
-            if (operationsOpen && OperationInput(v,pixel,blocked,chord)) return;
+            if (TargetingField && input.Events.Pressed)
+            { DrainFieldPointer(v,fieldView,input.Events); return; }
+            if (TargetInput(v,pixel,blocked,chord)) return;
             if ((!blocked || ConfirmPinned) && placement is Hull kind && (RidgeDesigns.Added(kind) || v.Layout.WorldScale))
             {
                 if (!chord && ConfirmPoint)
@@ -645,6 +720,10 @@ namespace Crossing
             }
             DrainFieldPointer(v,fieldView,input.Events);
         }
+
+        private bool TargetInput(DuelView v,Vector2 pixel,bool blocked,bool chord) =>
+            OperationSiteInput(v,pixel,blocked) || CampusSiteInput(v,pixel,blocked) ||
+            BridgeSiteInput(v,pixel,blocked) || operationsOpen && OperationInput(v,pixel,blocked,chord);
 
         private void DrainFieldPointer(DuelView v,RidgeField fieldView,RidgeInputAcquisition events)
         {
@@ -686,6 +765,13 @@ namespace Crossing
                 ui.Hit(pointer,true);
                 return false;
             }
+            if (TargetingField)
+            {
+                if(edge.Down==RidgeInputAcquisition.Button.None) return true;
+                dragging=false;
+                TargetInput(v,pixel,blocked,true);
+                return false;
+            }
             if ((edge.Down&RidgeInputAcquisition.Button.Right)!=0)
             {
                 dragging=false;
@@ -712,6 +798,142 @@ namespace Crossing
             }
             return true;
         }
+
+#if UNITY_EDITOR
+        // Only the Editor's inactive input fixture calls this. Use the live
+        // desk and journal directly so contract changes fail at compile time.
+        internal void CheckTacticalWake(RidgeField field,DuelView report,Action<double> publish,
+            Action<bool,string> require)
+        {
+            try
+            {
+                var events=new RidgeInputAcquisition();
+                var lens=field.Lens;
+                var center=lens.pixelRect.center;
+                var hud=ui;
+                hud.LayoutOnly=true;
+                selected.Add(1);
+                ridge=field;
+                view=report;
+                placement=Hull.Depot;
+                fixedPoint=(1200,2300);
+                aimHeading=900;
+                int display=lens.targetDisplay,activated=0;
+                double step=Time.realtimeSinceStartupAsDouble/16,at=0;
+                void Paint()
+                {
+                    at+=step;
+                    publish(at);
+                    events.Submitted=field.Submitted;
+                    hud.BeginLayout(lens.pixelWidth,lens.pixelHeight,default);
+                    painted=CurrentSheet();
+                    paintedRevision=report.ConfigRevision;
+                    paintedProject=report.Research;
+                    paintedSite=report.ResearchSite;
+                }
+                void Capture(RidgeInputAcquisition.Button button,int screen,double offset=0)=>
+                    events.Capture(1,at+step*offset,center,screen,1,button,RidgeInputAcquisition.Chord.None);
+                bool Switch(bool key)=>SwitchPresentation(events,key);
+                void Drain()=>DrainFieldPointer(report,field,events);
+                bool Unchanged()=>journal.Submitted==0 && selected.SetEquals(new[]{1}) &&
+                    fixedPoint== (1200,2300) && aimHeading==900;
+                void Reject(string mode,int screen,double offset=0)
+                {
+                    Capture(RidgeInputAcquisition.Button.Right,screen,offset);
+                    require(events.Count==1 && !FieldPressed(events),mode+" accepted a foreign press");
+                    Drain();
+                    require(events.Count==0 && Unchanged(),mode+" bypassed guarded dispatch");
+                    Capture(RidgeInputAcquisition.Button.None,screen);
+                    events.EndFrame();
+                }
+
+                Paint();
+                Capture(RidgeInputAcquisition.Button.Right,display);
+                require(Switch(true) && clean && events.Count==0 && Unchanged(),
+                    "clean shortcut leaked its queued order");
+                events.EndFrame();
+                Paint();
+                Capture(RidgeInputAcquisition.Button.None,display);
+                Capture(RidgeInputAcquisition.Button.Left,display+1);
+                require(!Switch(false) && clean,"inspector changed presentation");
+                Capture(RidgeInputAcquisition.Button.None,display+1);
+                Capture(RidgeInputAcquisition.Button.Left,display,-.5);
+                require(!Switch(false) && clean,"old tactical click woke clean view");
+                Capture(RidgeInputAcquisition.Button.None,display);
+                Capture(RidgeInputAcquisition.Button.Left,display,.1);
+                Capture(RidgeInputAcquisition.Button.Left|RidgeInputAcquisition.Button.Right,display,.2);
+                require(Switch(false) && !clean && events.Count==0 &&
+                    events.Submitted.Sequence==0 && placement==Hull.Depot && Unchanged(),
+                    "wake passed a queued right-click to the preview");
+                events.EndFrame();
+                Paint();
+                Capture(RidgeInputAcquisition.Button.Right,display,-.5);
+                Capture(RidgeInputAcquisition.Button.Left|RidgeInputAcquisition.Button.Right,display);
+                Capture(RidgeInputAcquisition.Button.None,display,.1);
+                require(events.Count==0 && Unchanged(),"late release rearmed before neutral");
+                Reject("retired clean frame",display,-.5);
+                require(placement==Hull.Depot,"stale press cancelled placement");
+                placement=null;
+                campusOpen=true;
+                campusActor=1;
+                Reject("campus",display+1);
+                require(campusActor==1,"inspector cleared campus");
+                campusOpen=false;
+                campusActor=null;
+                positioningOperation=true;
+                Reject("operation",display+1);
+                require(positioningOperation,"inspector cleared operation");
+                positioningOperation=false;
+                crossingsOpen=true;
+                bridgeWorker=1;
+                pinnedSpan=(1500,1800);
+                Reject("crossing",display+1);
+                require(bridgeWorker==1 && pinnedSpan== (1500,1800),
+                    "inspector changed bridge pins");
+                crossingsOpen=false;
+                bridgeWorker=0;
+                operationsOpen=true;
+                operationTarget=FieldOp.Unload;
+                Reject("specialist",display+1);
+                require(operationTarget==FieldOp.Unload,"inspector cleared specialist");
+                Capture(RidgeInputAcquisition.Button.Right,display,.2);
+                Drain();
+                require(operationTarget==FieldOp.None && Unchanged(),"deliberate cancel lost");
+                Capture(RidgeInputAcquisition.Button.None,display,.3);
+                events.EndFrame();
+                Paint();
+                var click=hud.HudPixel(center)/hud.PixelScale;
+                hud.Block(new Rect(click.x-5,click.y-5,10,10),()=>activated++);
+                Capture(RidgeInputAcquisition.Button.Left,display);
+                Capture(RidgeInputAcquisition.Button.None,display,.1);
+                Drain();
+                events.EndFrame();
+                Drain();
+                require(activated==1 && Unchanged(),"fresh tactical activation lost or repeated");
+                dispatchEdge=new RidgeInputAcquisition.Edge(1,at,center,display,1,
+                    RidgeInputAcquisition.Button.None,RidgeInputAcquisition.Button.Right,
+                    RidgeInputAcquisition.Chord.Alt|RidgeInputAcquisition.Chord.Shift,field.SubmittedSequence);
+                require(ArmedHint(report,false)=="Exact move · Queue when supported" && Unchanged(),
+                    "Move and queue modifiers were hidden.");
+                dispatchEdge=new RidgeInputAcquisition.Edge(1,at,center,display,1,
+                    RidgeInputAcquisition.Button.None,RidgeInputAcquisition.Button.Right,
+                    RidgeInputAcquisition.Chord.None,field.SubmittedSequence);
+                fieldGesture=FieldGesture.AttackMove;
+                require(ArmedHint(report,false)=="Attack-move · Choose a field target" && Unchanged(),
+                    "Armed attack-move was hidden.");
+                fieldGesture=FieldGesture.Context;
+                dispatchEdge=null;
+                require(HintBacking(0,false)==1 && HintBacking(NoticeSeconds*.75f,false) is >0 and <1 &&
+                    HintBacking(NoticeSeconds*.75f,true)==1 && HintBacking(NoticeSeconds,true)==0 &&
+                    HintBacking(NoticeSeconds,false)==0,"Optional hint fade escaped the notice interval.");
+            }
+            finally
+            {
+                ridge=null;
+                view=null;
+            }
+        }
+#endif
 
         private void DrawRidge()
         {

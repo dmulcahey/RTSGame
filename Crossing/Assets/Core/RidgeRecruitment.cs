@@ -62,6 +62,7 @@ namespace Crossing
                 view.ResearchSite, view.Stock, view.Rare);
             foreach (var c in view.Contacts)
             {
+                overview?.ObserveRecipients(c);
                 if (c.Seat != view.Seat) continue;
                 overview?.Observe(c);
                 if (c.Health <= 0) continue;

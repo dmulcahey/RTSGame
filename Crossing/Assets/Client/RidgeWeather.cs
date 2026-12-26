@@ -100,16 +100,64 @@ namespace Crossing
         // column at the same position retains its seed and landing time.
         internal static int RainGrid(float fraction) => 2*Mathf.CeilToInt(Grid*.5f*Mathf.Sqrt(fraction));
 
-        internal void Present(DuelView? state,Camera lens,float rainBudget,int detail)
+        // Only the public phase clock drives the key, grading and shader
+        // weights. Use the original half-second shower onset at each boundary.
+        // No previous view, frame rate or display measurement enters a seek.
+        internal readonly struct Lighting
         {
-            int phase = state == null ? 0 : RidgeTactics.Phase(state.Config,state.Tick);
-            float age = state == null || state.Config.WeatherTicks == 0 ? 0 :
-                (state.Tick % state.Config.WeatherTicks)/(float)Duel.Rate;
-            float rain = phase == 1 ? Mathf.SmoothStep(0,1,age*2) : 0;
-            // Damp stone persists after the shower. Derive it from the phase
-            // instead of accumulated time so a seek restores its exact finish.
-            float film = phase == 2 ? Mathf.Exp(-age/38) : rain;
-            Shader.SetGlobalVector(Climate,new Vector4(rain,film,phase == 2 ? 1 : 0,phase == 3 ? 1 : 0));
+            internal const float TransitionSeconds = .5f;
+            private const float DryingSeconds = 38f;
+            internal readonly float Strength, Exposure, Saturation, GradeWeight;
+            internal readonly Color Key, Filter;
+            internal readonly Vector4 Conditions;
+            internal readonly int SettledPhase;
+
+            private static (float strength,Color key,float exposure,float saturation,Color filter)
+                Look(int phase,Color day) => phase switch
+            {
+                1 => (.61f,new Color(.8f,.88f,1f),-.25f,-18f,new Color(.83f,.92f,1)),
+                2 => (.38f,new Color(.58f,.72f,1f),-.50f,-12f,new Color(.74f,.84f,1)),
+                3 => (.75f,new Color(1,.75f,.6f),-.33f,0f,new Color(1,.89f,.84f)),
+                _ => (1f,day,0f,0f,Color.white)
+            };
+
+            internal Lighting(RidgeConfig? rules,int tick,Color day)
+            {
+                int period=rules?.WeatherTicks ?? 0;
+                int phase=rules==null ? 0 : RidgeTactics.Phase(rules,tick);
+                int elapsed=period==0 ? 0 : tick%period;
+                float age=elapsed/(float)Duel.Rate;
+                float t=period==0 || tick<period ? 1 : Mathf.SmoothStep(0,1,age/TransitionSeconds);
+                int from=t==1 ? phase : RidgeTactics.Phase(rules!,tick-elapsed-1);
+                SettledPhase=t==1 ? phase : -1;
+                var target=Look(phase,day);
+                var prior=from==phase ? target : Look(from,day);
+                Strength=Mathf.Lerp(prior.strength,target.strength,t);
+                Key=Color.Lerp(prior.key,target.key,t);
+
+                // Day inherits RiverLight and the distance-dependent lens.
+                // Fade the volume itself at either Day edge to preserve both.
+                GradeWeight=Mathf.Lerp(from==0 ? 0 : 1,phase==0 ? 0 : 1,t);
+                if (from==0) prior=target;
+                if (phase==0) target=prior;
+                Exposure=Mathf.Lerp(prior.exposure,target.exposure,t);
+                Saturation=Mathf.Lerp(prior.saturation,target.saturation,t);
+                Filter=Color.Lerp(prior.filter,target.filter,t);
+
+                float Weight(int sky) => Mathf.Lerp(from==sky ? 1 : 0,phase==sky ? 1 : 0,t);
+                float rain=Weight(1), night=Weight(2);
+                // Night keeps the existing absolute drying curve. Fade any
+                // film left on the last night tick into the dry dawn.
+                float film=phase==2 ? Mathf.Exp(-age/DryingSeconds) :
+                    from==2 ? night*Mathf.Exp(-((period-1)/(float)Duel.Rate)/DryingSeconds) : rain;
+                Conditions=new Vector4(rain,film,night,Weight(3));
+            }
+        }
+
+        internal void Present(Vector4 conditions,Camera lens,float rainBudget,int detail)
+        {
+            float rain=conditions.x;
+            Shader.SetGlobalVector(Climate,conditions);
             Shader.SetGlobalFloat(Detail,detail);
             if (rain <= 0 || detail == 0 || lens.transform.position.y >= 60) return;
             // One ordered draw before the mandatory shroud, excluded from

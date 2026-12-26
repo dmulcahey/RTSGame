@@ -506,15 +506,19 @@ namespace Crossing
         private readonly int[] homePads, discovered;
         public RidgeDeployment? Deployment { get; }
 
-        public Duel(RidgeDeployment deployment) : this(Arena.Ridge,default,default,
-            deployment?.Config,false,null,0,true,true,deployment ?? throw new ArgumentNullException(nameof(deployment))) { }
+        public RidgeCombatRules CombatRules { get; }
+
+        public Duel(RidgeDeployment deployment,RidgeCombatRules combatRules=RidgeCombatRules.Original)
+            : this(Arena.Ridge,default,default,
+            deployment?.Config,false,null,0,true,true,deployment ?? throw new ArgumentNullException(nameof(deployment)),combatRules) { }
 
         public Duel(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
-            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = true)
-            : this(map,first,second,config,solo,survey,deployments,freePlacement,worldScale,null) { }
+            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = true,
+            RidgeCombatRules combatRules = RidgeCombatRules.Original)
+            : this(map,first,second,config,solo,survey,deployments,freePlacement,worldScale,null,combatRules) { }
 
         private Duel(Arena map,Side first,Side second,RidgeConfig? config,bool solo,
-            RidgeMap? survey,int deployments,bool freePlacement,bool worldScale,RidgeDeployment? deployment)
+            RidgeMap? survey,int deployments,bool freePlacement,bool worldScale,RidgeDeployment? deployment,RidgeCombatRules combatRules)
         {
             if (map != Arena.Ridge) throw new ArgumentOutOfRangeException(nameof(map));
             this.map=map;
@@ -535,6 +539,10 @@ namespace Crossing
                 Participants=deployment.Roster;
                 layout=deployment.Map;
             }
+            RidgeImpactResult.Validate(combatRules);
+            if(combatRules==RidgeCombatRules.District && !layout.WorldScale)
+                throw new ArgumentException("District combat needs a scaled battlefield.",nameof(combatRules));
+            CombatRules=combatRules;
             ActiveMask=Participants.All;
             units=new ActorRoster(SeatCount);
             sides=new Side[SeatCount];

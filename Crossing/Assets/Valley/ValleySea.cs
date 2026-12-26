@@ -39,7 +39,7 @@ namespace Crossing
 
         // One common lattice in absolute survey mm for the wet surface,
         // submerged bed and land. Keep even millimetre-wide side returns.
-        internal static (int[] X, int[] Y) Grid(RidgeCoast coast)
+        private static (int[] X, int[] Y) Grid(RidgeMap map,RidgeCoast coast)
         {
             var xs = new SortedSet<int> { coast.Left, RidgeLayout.OriginX, coast.Right };
             var ys = new SortedSet<int> { coast.Top, coast.ShelfTop - RidgeCoast.Slope, coast.ShelfTop, coast.Bottom };
@@ -61,32 +61,166 @@ namespace Crossing
             }
             foreach (var b in coast.Land)
             {
+                if (map.Relief)
+                {
+                    // These boxes also partition adjacent dry parcels.
+                    // Keep their endpoints but not an extra draft ring on
+                    // every internal seam across the full ocean mesh.
+                    xs.Add(b.L); xs.Add(b.R);
+                    ys.Add(b.T); ys.Add(b.B);
+                    continue;
+                }
                 Mark(xs, b.L, coast.Left, coast.Right);
                 Mark(xs, b.R, coast.Left, coast.Right);
                 Mark(ys, b.T, coast.Top, coast.Bottom);
                 Mark(ys, b.B, coast.Top, coast.Bottom);
             }
-            static int[] Refine(SortedSet<int> lines)
+            foreach (var cut in coast.Cuts)
+            {
+                xs.Add(cut.X); xs.Add(cut.EndX);
+                ys.Add(cut.Y); ys.Add(cut.EndY);
+            }
+            if (map.Relief)
+            {
+                // A wider return can now continue past the fixed river
+                // toe. Include the full variable slopes on all three sides.
+                xs.Add(RidgeLayout.OriginX-coast.MaximumSideEnd);
+                xs.Add(RidgeLayout.OriginX+coast.MaximumSideEnd);
+                ys.Add(coast.ShelfTop-coast.MaximumNorthSlope);
+                // A working face retains its draft samples on the normal.
+                foreach (var edge in coast.Shores)
+                {
+                    if (edge.DX!=0) Mark(xs,edge.X,coast.Left,coast.Right);
+                    else Mark(ys,edge.Y,coast.Top,coast.Bottom);
+                }
+                // Match the inland field along the mouth and both side
+                // seams. The outer station is odd, so start on the survey
+                // origins and keep its clipped endpoints above.
+                const int pitch=RidgeMap.ReliefPitch;
+                for (int r=RidgeMap.ThirdHalf;r<coast.SideStart;r+=pitch)
+                {
+                    xs.Add(RidgeLayout.OriginX-r);
+                    xs.Add(RidgeLayout.OriginX+r);
+                }
+                for (int y=RidgeLayout.SouthY;y>coast.ShelfTop;y-=pitch) ys.Add(y);
+                for (int y=RidgeLayout.SouthY+pitch;y<coast.Bottom;y+=pitch) ys.Add(y);
+            }
+            int[] Refine(SortedSet<int> lines,bool east)
             {
                 var result = new List<int>();
                 int previous = lines.Min;
                 foreach (int p in lines)
                 {
-                    int parts = (p - previous + Step - 1) / Step;
+                    int pitch=Step;
+                    if (map.Relief)
+                    {
+                        // Only the curved slopes need a closer fit to the
+                        // authoritative grade under the actors' feet.
+                        int a=Math.Abs(previous-RidgeLayout.OriginX),b=Math.Abs(p-RidgeLayout.OriginX);
+                        bool slope=east ? Math.Min(a,b)>=coast.SideStart && Math.Max(a,b)<=coast.MaximumSideEnd :
+                            previous>=coast.ShelfTop-coast.MaximumNorthSlope && p<=coast.ShelfTop;
+                        // The shorter side run and the turn off the north
+                        // collar have the greatest curvature between knots.
+                        if (slope) pitch=east || p>=coast.ShelfTop-RidgeMap.ReliefCollar
+                            ? RidgeMap.ReliefPitch/2 : RidgeMap.ReliefPitch;
+                    }
+                    int parts = (p - previous + pitch - 1) / pitch;
                     for (int j = 1; j < parts; j++) result.Add(previous + (p - previous) * j / parts);
                     result.Add(p);
                     previous = p;
                 }
                 return result.ToArray();
             }
-            return (Refine(xs), Refine(ys));
+            return (Refine(xs,true),Refine(ys,false));
         }
 
-        internal static bool LandCell(RidgeCoast coast, int x0, int y0, int x1, int y1)
+        // One survey bind builds one chart for the collider, the visible
+        // bank and the water. Every box and cut ends on a grid line. Only
+        // cells actually crossed by a diagonal need a second polygon.
+        internal sealed class Chart
         {
-            foreach (var b in coast.Land)
-                if (x0 >= b.L && y0 >= b.T && x1 <= b.R && y1 <= b.B) return true;
-            return false;
+            internal readonly int[] X,Y;
+            internal readonly Shoal[,] Band;
+            internal readonly bool[,] Dry;
+            internal readonly List<(int A,int B,float T,float X,float Z)> Seam = new();
+            private readonly Dictionary<int,(int[] Land,int[] Sea)> split = new();
+
+            internal bool Split(int i,int j,out (int[] Land,int[] Sea) cell) =>
+                split.TryGetValue(j*X.Length+i,out cell);
+
+            internal Chart(RidgeMap map,RidgeCoast coast)
+            {
+                (X,Y)=Grid(map,coast);
+                Band=Shoals(coast,X,Y,map.MainY);
+                Dry=new bool[X.Length-1,Y.Length-1];
+                foreach (var b in coast.Land)
+                {
+                    int l=Array.BinarySearch(X,b.L),r=Array.BinarySearch(X,b.R);
+                    int t=Array.BinarySearch(Y,b.T),u=Array.BinarySearch(Y,b.B);
+                    for (int i=l;i<r;i++)
+                    for (int j=t;j<u;j++) Dry[i,j]=true;
+                }
+                // Nonnegative indices refer to the regular grid. A negative
+                // index names one shared intersection on a canonical edge.
+                var edges=new Dictionary<(int,int),int>();
+                foreach (var cut in coast.Cuts)
+                {
+                    var b=cut.Bounds;
+                    int l=Array.BinarySearch(X,b.L),r=Array.BinarySearch(X,b.R);
+                    int t=Array.BinarySearch(Y,b.T),u=Array.BinarySearch(Y,b.B);
+                    for (int i=l;i<r;i++)
+                    for (int j=t;j<u;j++) Partition(cut,i,j,map.MainY,edges);
+                }
+            }
+
+            private void Partition(ShoreCut cut,int i,int j,int mainY,Dictionary<(int,int),int> edges)
+            {
+                int width=X.Length,nw=j*width+i;
+                Span<int> corners=stackalloc int[4] {nw,nw+1,nw+1+width,nw+width};
+                Span<long> side=stackalloc long[4] {cut.Cross(X[i],Y[j]),cut.Cross(X[i+1],Y[j]),
+                    cut.Cross(X[i+1],Y[j+1]),cut.Cross(X[i],Y[j+1])};
+                bool land=false,water=false;
+                for (int k=0;k<4;k++)
+                {
+                    land|=side[k]>0;
+                    water|=side[k]<0;
+                }
+                if (!land || !water) { Dry[i,j]=land; return; }
+
+                int Crossing(int a,int b,long ca,long cb)
+                {
+                    if (a>b) { (a,b)=(b,a); (ca,cb)=(cb,ca); }
+                    if (edges.TryGetValue((a,b),out int index)) return index;
+                    double t=ca/(double)(ca-cb);
+                    int ax=X[a%width]-RidgeLayout.OriginX,az=mainY-Y[a/width];
+                    int bx=X[b%width]-RidgeLayout.OriginX,bz=mainY-Y[b/width];
+                    float x=(float)(ax+(bx-ax)*t)*.001f,z=(float)(az+(bz-az)*t)*.001f;
+                    // Extremely short slivers may collapse to a corner at
+                    // Unity precision. Share that corner on both faces.
+                    if (x==ax*.001f && z==az*.001f) return a;
+                    if (x==bx*.001f && z==bz*.001f) return b;
+                    index=~Seam.Count;
+                    Seam.Add((a,b,(float)t,x,z));
+                    edges.Add((a,b),index);
+                    return index;
+                }
+
+                // Clockwise in X east, Y south. Emit an on-line corner to
+                // both polygons exactly once and split strict crossings.
+                Span<int> beach=stackalloc int[5],floor=stackalloc int[5];
+                int dry=0,wet=0;
+                for (int k=0;k<4;k++)
+                {
+                    int next=(k+1)%4;
+                    if (side[k]>=0) beach[dry++]=corners[k];
+                    if (side[k]<=0) floor[wet++]=corners[k];
+                    if (side[k]==0 || side[next]==0 || (side[k]>0)==(side[next]>0)) continue;
+                    int edge=Crossing(corners[k],corners[next],side[k],side[next]);
+                    beach[dry++]=edge;
+                    floor[wet++]=edge;
+                }
+                split.Add(nw,(beach.Slice(0,dry).ToArray(),floor.Slice(0,wet).ToArray()));
+            }
         }
 
         // Bed and water share the public sounding in survey mm. Along the
@@ -147,32 +281,70 @@ namespace Crossing
                 return i < 0 ? ~i : i;
             }
             static float Integral(int offset) => Mathf.SmoothStep(0, 1, .5f + offset*(.5f/Shoal.Radius));
+            // Each cut contributes only the triangular dry portion of its
+            // box. Integrate in narrow strips for the sediment weight alone.
+            // Geometry, soundings and travel retain the exact boundary.
+            float Cover(int x,int y)
+            {
+                float weight=0;
+                foreach (var box in coast.Land)
+                {
+                    if (box.R <= x-radius || box.L >= x+radius || box.B <= y-radius || box.T >= y+radius)
+                        continue;
+                    weight += (Integral(box.R-x) - Integral(box.L-x))
+                            * (Integral(box.B-y) - Integral(box.T-y));
+                }
+                foreach (var cut in coast.Cuts)
+                {
+                    var box=cut.Bounds;
+                    if (box.R <= x-radius || box.L >= x+radius || box.B <= y-radius || box.T >= y+radius)
+                        continue;
+                    int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                    int start=Math.Max(box.L,x-radius),end=Math.Min(box.R,x+radius);
+                    int count=1+(end-start)/Step;
+                    for (int n=0;n<count;n++)
+                    {
+                        int a=start+(end-start)*n/count,b=start+(end-start)*(n+1)/count;
+                        int at=cut.Y+(int)((long)(a+b-2*cut.X)*dy/(2*dx));
+                        float part=dx>0 ? Integral(box.B-y)-Integral(at-y) : Integral(at-y)-Integral(box.T-y);
+                        weight+=(Integral(b-x)-Integral(a-x))*part;
+                    }
+                }
+                return Mathf.Clamp01(weight);
+            }
+            void Shore(int l,int t,int r,int b,ShoreCut? diagonal)
+            {
+                int first=First(ys,t-radius);
+                for (int i=First(xs,l-radius); i<xs.Length && xs[i]<r+radius; i++)
+                for (int j=first; j<ys.Length && ys[j]<b+radius; j++)
+                {
+                    int x=xs[i],y=ys[j];
+                    int gap=Math.Max(Math.Max(l-x,x-r),Math.Max(t-y,y-b));
+                    if (diagonal is { } cut)
+                    {
+                        // Chebyshev distance to a segment uses its box
+                        // and the perpendicular separating axis.
+                        int span=r-l+b-t;
+                        gap=Math.Max(gap,(int)((Math.Abs(cut.Cross(x,y))+span-1)/span));
+                    }
+                    ref var s=ref band[i,j];
+                    if (radius-gap<=s.Reach) continue;
+                    bool fresh=s.Reach==0;
+                    s.Reach=radius-gap;
+                    if (!fresh) continue;
+                    s.Sand=Sediment((x-RidgeLayout.OriginX)*.001f,(mainY-y)*.001f);
+                    s.Cover=Cover(x,y);
+                }
+            }
             foreach (var edge in coast.Shores)
             {
-                int ex = edge.X - edge.DY*edge.Length, ey = edge.Y + edge.DX*edge.Length;
-                int l = Math.Min(edge.X,ex), r = Math.Max(edge.X,ex);
-                int t = Math.Min(edge.Y,ey), b = Math.Max(edge.Y,ey);
-                int first = First(ys,t-radius);
-                for (int i = First(xs,l-radius); i < xs.Length && xs[i] < r+radius; i++)
-                for (int j = first; j < ys.Length && ys[j] < b+radius; j++)
-                {
-                    int x = xs[i], y = ys[j];
-                    int gap = Math.Max(Math.Max(l-x,x-r), Math.Max(t-y,y-b));
-                    ref var s = ref band[i,j];
-                    if (radius-gap <= s.Reach) continue;
-                    bool fresh = s.Reach == 0;
-                    s.Reach = radius-gap;
-                    if (!fresh) continue;
-                    s.Sand = Sediment((x-RidgeLayout.OriginX)*.001f, (mainY-y)*.001f);
-                    foreach (var box in coast.Land)
-                    {
-                        if (box.R <= x-radius || box.L >= x+radius || box.B <= y-radius || box.T >= y+radius)
-                            continue;
-                        s.Cover += (Integral(box.R-x) - Integral(box.L-x))
-                                 * (Integral(box.B-y) - Integral(box.T-y));
-                    }
-                    s.Cover = Mathf.Clamp01(s.Cover);
-                }
+                int ex=edge.X-edge.DY*edge.Length,ey=edge.Y+edge.DX*edge.Length;
+                Shore(Math.Min(edge.X,ex),Math.Min(edge.Y,ey),Math.Max(edge.X,ex),Math.Max(edge.Y,ey),null);
+            }
+            foreach (var cut in coast.Cuts)
+            {
+                var b=cut.Bounds;
+                Shore(b.L,b.T,b.R,b.B,cut);
             }
             return band;
         }
@@ -190,16 +362,24 @@ namespace Crossing
                 float begin = Mathf.Max(y - b.B, (b.L - x) / windX);
                 if (begin < end && begin < nearest) nearest = Mathf.Max(0, begin);
             }
+            foreach (var cut in coast.Cuts)
+            {
+                var b=cut.Bounds;
+                if (b.R<=x || b.T>=y || b.L>=x+nearest*windX || b.B<=y-nearest) continue;
+                double begin=0,end=nearest;
+                if (cut.ClipRay(x,y,windX,-1,ref begin,ref end) && begin<end) nearest=(float)begin;
+            }
             return Mathf.SmoothStep(0, 1, nearest / open);
         }
 
-        internal static Transform Build(Transform parent, RidgeMap map, Material river)
+        internal static Transform Build(Transform parent,RidgeMap map,Material river,Chart chart)
         {
             RidgeCoast coast = map.Coast ?? throw new ArgumentException("Sea requires a coastal survey.");
             const int origin = RidgeLayout.OriginX;
             int top = coast.ShelfTop;
             int station = map.MainY - top;
-            var (xx, yy) = Grid(coast);
+            var xx=chart.X;
+            var yy=chart.Y;
             var xs = new List<int>(xx.Length + 18) { -Offshore };
             var zs = new List<int>(yy.Length + 8);
             for (int d = 256000; d >= 4000; d /= 2) xs.Add(coast.Left - origin - d);
@@ -226,14 +406,16 @@ namespace Crossing
             }
             AddFlank(-ValleyTerrain.EstuaryFlank);
             AddFlank(ValleyTerrain.EstuaryFlank);
-            var band = Shoals(coast, xx, yy, map.MainY);
+            var band=chart.Band;
             int firstX = xs.BinarySearch(xx[0] - origin);
             int lastZ = zs.BinarySearch(top - yy[0]);
             float offshoreDepth = coast.Depth(origin, coast.Top) * .001f;
             int width = xs.Count;
-            var positions = new Vector3[width * zs.Count];
+            int grid=width*zs.Count;
+            var positions = new Vector3[grid+chart.Seam.Count];
             var current = new Vector4[positions.Length];
             var indices = new List<int>((width - 1) * (zs.Count - 1) * 6);
+            int Water(int k)=>k<0 ? grid+(~k) : (lastZ-k/xx.Length)*width+firstX+k%xx.Length;
             for (int col = 0; col < width; col++)
             {
                 int x = xs[col] + origin;
@@ -245,6 +427,16 @@ namespace Crossing
                     int index = row * width + col;
                     positions[index] = new Vector3(worldX, ValleyFall.Water,
                         (station + zs[row]) * .001f);
+                    // No wet triangle or interpolated shoreline sample
+                    // references a vertex surrounded by four dry cells.
+                    // Keep its grid position but skip all three wind rays.
+                    int i=col-firstX-1,j=lastZ-row;
+                    if (map.Relief && i>=0 && i+2<xx.Length && j>0 && j+1<yy.Length &&
+                        chart.Dry[i,j] && chart.Dry[i+1,j] && chart.Dry[i,j-1] && chart.Dry[i+1,j-1])
+                    {
+                        current[index]=new Vector4(0,0,0,-1);
+                        continue;
+                    }
                     bool outside = x < coast.Left || x > coast.Right || y < coast.Top || y>coast.Bottom;
                     bool offshore = outside && (map.Flanks || y < coast.Top || Math.Abs(xs[col]) > ValleyTerrain.EstuaryFlank);
                     float depth = offshore ? offshoreDepth
@@ -260,14 +452,36 @@ namespace Crossing
                     // standing turbulence. xyz keep its depth/velocity units.
                     current[index] = new Vector4(flow.x, flow.y, flow.z, -1 - exposure);
                     if (row == 0 || col == 0) continue;
-                    // A grid line at every survey edge makes each cell
-                    // entirely land or water. Keep only wet cell interiors.
+                    // The chart is ordered north to south, this mesh in
+                    // reverse. Keep only the wet side of each shared cut.
                     if (map.Flanks && y>=top && xs[col]<=coast.SideStart && xs[col-1]>=-coast.SideStart) continue;
-                    if (LandCell(coast,origin + xs[col - 1],y,x,top - zs[row - 1])) continue;
+                    if (i>=0 && i<xx.Length-1 && j>=0 && j<yy.Length-1)
+                    {
+                        if (chart.Dry[i,j]) continue;
+                        if (chart.Split(i,j,out var cell))
+                        {
+                            int root=Water(cell.Sea[0]);
+                            for (int k=2;k<cell.Sea.Length;k++)
+                            {
+                                int b=Water(cell.Sea[k-1]),c=Water(cell.Sea[k]);
+                                if (root==b || root==c || b==c) continue;
+                                indices.Add(root); indices.Add(b); indices.Add(c);
+                            }
+                            continue;
+                        }
+                    }
                     int a = index - width - 1;
                     indices.Add(a); indices.Add(index - 1); indices.Add(index);
                     indices.Add(a); indices.Add(index); indices.Add(a + 1);
                 }
+            }
+            for (int k=0;k<chart.Seam.Count;k++)
+            {
+                var p=chart.Seam[k];
+                positions[grid+k]=new Vector3(p.X,ValleyFall.Water,p.Z);
+                var flow=Vector4.Lerp(current[Water(p.A)],current[Water(p.B)],p.T);
+                flow.x=0;
+                current[grid+k]=flow;
             }
             var mesh = new Mesh { name = "Estuary", indexFormat = positions.Length > ushort.MaxValue
                 ? IndexFormat.UInt32 : IndexFormat.UInt16 };

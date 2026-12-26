@@ -123,6 +123,7 @@ namespace Crossing
             Pressed|=edge.Down!=Button.None;
         }
 
+        public Queue<Edge>.Enumerator GetEnumerator()=>pending.GetEnumerator();
         internal bool TryTake(out Edge edge)=>pending.TryDequeue(out edge);
 
         // A modal or rejected frame owns its unused events too. They must never

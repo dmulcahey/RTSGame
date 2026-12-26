@@ -166,9 +166,7 @@ namespace Crossing
                 var size=Scale.Site(swept.Kind);
                 return RiverClear(x,y,tx,ty,size.HalfX,size.HalfY,swept.Heading);
             }
-            int first=terrain.Length+footprints.Length+
-                (FreePlacement ? Supports.Length : Extended ? Banks : 0)+
-                (Wilds && Coast!=null ? Coast.WaterBoxes.Length : 0);
+            int first=WaterWallStart+(Wilds && Coast!=null ? Coast.WaterBoxes.Length : 0);
             for (int i=first;i<walls.Length;++i)
             {
                 var w=walls[i];

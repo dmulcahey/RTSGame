@@ -230,6 +230,8 @@ namespace Crossing
             else Notice("Select an eligible unit. Repair crews must unload first.");
         }
 
+        internal static readonly Rect OrdersCard=new(16,119,500,451);
+
         private void StandingPanel(DuelView v,RidgeTotals t)
         {
             var facts=Overview(v);
@@ -260,13 +262,17 @@ namespace Crossing
 
             CommandTab(CommandTool.Orders,Shortcut(RidgeKey.Orders),"Orders",ToggleOrders,ordersOpen);
             var report=warning==null ? (Status:"",Hint:"") : RidgeStanding.Support(v,warning);
-            if(warning!=null)
+            // Give a warning, waiting crew or opening prompt sole ownership
+            // of these pixels. Orders still lists waiting crews during a fight.
+            bool incident=!dragging && DrawIncidents(v,FirstOrderArea);
+            if(!incident && warning==null && !operationsOpen) DrawFirstOrders(v,FirstOrderArea);
+            if(!incident && warning!=null)
             {
                 int id=warning.Id;
-                ui.Fill(FirstOrderArea,Slate);
+                PanelFace(FirstOrderArea,HudSurface.Warning,Enamel);
                 ui.Cell(FirstOrderArea,()=>SelectContact(id),warning:true,binding:new HudTarget(id));
                 string actor=$"{waits} waiting   ·   #{id}";
-                string key=report.Hint.Length>0 && !ordersOpen ? "   ·   O" : "";
+                string key=report.Hint.Length>0 && !ordersOpen && showFieldKeys ? "   ·   "+Shortcut(RidgeKey.Orders) : "";
                 string notice=actor+"  "+report.Status+key;
                 if(ui.LabelWidth(notice,13,true)<=FirstOrderArea.width)
                     ui.Fit(FirstOrderArea,notice,15,Amber,true,TextAnchor.MiddleCenter);
@@ -281,7 +287,7 @@ namespace Crossing
             }
             if(!ordersOpen) return;
             if (v.Layout.WorldScale) DrawIntentChoices(v,t);
-            ui.Card(new Rect(16,119,500,451));
+            ui.Card(OrdersCard);
             void Note(int y,string text,Color colour,int size=16,bool strong=false,string compact="") =>
                 CommandLine(new Rect(32,y,468,25),text,size,colour,strong,compact);
             void Choice(int n,int y,int cols,string title,Action action,bool enabled,bool current,HudTarget binding)

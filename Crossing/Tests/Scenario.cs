@@ -251,8 +251,8 @@ namespace Crossing
         // controls select the earlier geometry explicitly.
         internal static Duel Open(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
             RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = true,
-            [CallerMemberName] string origin = "") =>
-            Track(new Duel(map, first, second, config, solo, survey, deployments, freePlacement, worldScale), origin);
+            RidgeCombatRules combatRules = RidgeCombatRules.Original, [CallerMemberName] string origin = "") =>
+            Track(new Duel(map, first, second, config, solo, survey, deployments, freePlacement, worldScale,combatRules), origin);
 
         internal static Duel Staged(Duel game, [CallerMemberName] string origin = "")
         {

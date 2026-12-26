@@ -12,9 +12,16 @@ SAMPLER(sampler_RidgeClouds);
 float4 _ValleySun;
 float4 _RiverAirOrigin; // Active Ridge mirror eye XYZ and its mean plane Y.
 
+// Weather components share one phase weight. Rain fading into night
+// must not open a second sun at the midpoint of the transition.
+float RidgeClearAir()
+{
+    return 1-saturate(_RidgeClimate.x+_RidgeClimate.z);
+}
+
 float RidgeClearDay()
 {
-    return 1-saturate(max(_RidgeClimate.x,max(_RidgeClimate.w,_RidgeClimate.z)));
+    return saturate(RidgeClearAir()-_RidgeClimate.w);
 }
 
 float3 Dusk(float3 direction, float lod)
@@ -60,7 +67,7 @@ float3 ValleySky(float3 d)
     float3 sky = lerp(haze, Dusk(d, 0), smoothstep(-.035, .105, d.y) * .95);
     if (_ValleySun.w > .5)
     {
-        float clear = 1-max(_RidgeClimate.x,_RidgeClimate.z);
+        float clear = RidgeClearAir();
         // The panorama carries the low sun's gold. In daylight let
         // the lit edges tend towards white as they approach the opening.
         float warm = pow(sun,10)*clear*(1-.68*RidgeClearDay());

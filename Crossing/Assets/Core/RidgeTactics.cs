@@ -75,8 +75,8 @@ namespace Crossing
         }
 
         // A non-extended board uses the original east-west terrain even
-        // at a shore. Extended inland ground south of the shelf is identical
-        // to Ground. Both ends of the ray sample the same immutable survey.
+        // at a shore. Extended surveys share both endpoint grades with the
+        // prepared exploration plane and the observer bounds.
         internal static int SightGrade(RidgeMap map,int x,int y) =>
             map.Extended ? map.Grade(x,y) : Ground(x);
 
@@ -96,8 +96,7 @@ namespace Crossing
             Elevated(cfg.HighSight,layout,x,y,tx,ty,sight);
         private static int Elevated(int bonus,RidgeMap layout,int x,int y,int tx,int ty,int sight)
         {
-            int rise=!layout.Extended || !layout.Flanks && Math.Min(y,ty)>=MinY
-                ? Ground(x)-Ground(tx) : layout.Grade(x,y)-layout.Grade(tx,ty);
+            int rise=SightGrade(layout,x,y)-SightGrade(layout,tx,ty);
             return GradedSight(bonus,rise,sight);
         }
         public static int Sector(int fx,int fy,int x,int y)
@@ -244,6 +243,7 @@ namespace Crossing
 
         private bool GradeClear(int x,int y,int tx,int ty)
         {
+            if(Relief) return ReliefClear(x,y,tx,ty);
             if(Extended && (Math.Min(y,ty)<MinY || OnReturn(x) || OnReturn(tx)))
             {
                 if(ClearsBench(x,y,tx,ty) || CrossesOpenWater(x,y,tx,ty)) return true;
@@ -273,6 +273,107 @@ namespace Crossing
                 (long)(a-RidgeTactics.Ground(edge))*(tx-x)+(long)(b-a)*(edge-x)>0;
             return Pass(OriginX-OuterCrest) && Pass(OriginX-InnerCrest) &&
                    Pass(OriginX+InnerCrest) && Pass(OriginX+OuterCrest);
+        }
+
+        // The public relief is a triangulation. On either side of an
+        // edge the difference between ground and ray is linear. Endpoints
+        // already clear their own ground, so only interior edges can block.
+        private bool ReliefClear(int x,int y,int tx,int ty)
+        {
+            int west=OriginX-LandMargin,east=OriginX+LandMargin,north=ShelfTop;
+            bool outer=Math.Min(x,tx)<west || Math.Max(x,tx)>east ||
+                Math.Min(y,ty)<north || Math.Max(y,ty)>Bottom;
+            if(outer && CrossesOpenWater(x,y,tx,ty)) return true;
+            var grid=ReliefSurface;
+            int a=Grade(x,y)+RidgeTactics.SensorHeight,b=Grade(tx,ty)+RidgeTactics.SensorHeight;
+            if(Math.Min(a,b)>grid.Maximum) return true;
+            if(outer && !ClearsCoast(x,y,tx,ty,a,b)) return false;
+            if(Math.Max(x,tx)<west || Math.Min(x,tx)>east ||
+                Math.Max(y,ty)<north || Math.Min(y,ty)>Bottom) return true;
+            int sx=x-grid.Left,sy=y-grid.Top,ex=tx-grid.Left,ey=ty-grid.Top;
+            return Edges(sx,ex,sy,ey,0,1) && Edges(sy,ey,sx,ex,1,0) &&
+                Edges(sx-sy,ex-ey,sx,ex,1,1);
+
+            // Three families of parallel edges: X, Y and X-Y constant.
+            // Parameter n/d is exact. Interpolate along the crossed edge
+            // and compare with the ray using the common denominator pitch*d.
+            // With signed survey mm (< 1 km per axis), all products fit Int64.
+            bool Edges(int u,int end,int v,int finish,int stepX,int stepY)
+            {
+                const int pitch=ReliefGrid.Pitch;
+                int low=Math.Min(u,end),high=Math.Max(u,end);
+                // Strict interior multiples, including negative diagonals.
+                int first=low>=0 ? low/pitch+1 : (low+1)/pitch;
+                int last=high>0 ? (high-1)/pitch : high/pitch-1;
+                int d=high-low;
+                long span=(long)pitch*d;
+                for(int k=first;k<=last;k++)
+                {
+                    int n=Math.Abs(k*pitch-u);
+                    if(outer)
+                    {
+                        long dx=(long)(tx-x)*n,dy=(long)(ty-y)*n;
+                        if(dx<(long)(west-x)*d || dx>(long)(east-x)*d ||
+                            dy<(long)(north-y)*d || dy>(long)(Bottom-y)*d) continue;
+                    }
+                    long along=(long)v*d+(long)(finish-v)*n;
+                    int index=(int)(along/span);
+                    long fraction=along-index*span;
+                    int col=stepX==0 ? k : index;
+                    int row=stepY==0 ? k : stepX==0 ? index : index-k;
+                    int h=grid.Height(col,row),next=grid.Height(col+stepX,row+stepY);
+                    if((long)(a-h)*span+(long)(b-a)*pitch*n<=(long)(next-h)*fraction) return false;
+                }
+                return true;
+            }
+        }
+
+        private bool ClearsCoast(int x,int y,int tx,int ty,int a,int b)
+        {
+            // Canonical direction keeps rounding reversible. A ray starting
+            // over water must miss even a grazing dry point until it rises
+            // strictly above the top of the bank. Test this prefix against
+            // actual shore geometry before sampling the gradual outer slopes.
+            if(a>b || a==b && (x>tx || x==tx && y>ty))
+                (x,y,tx,ty,a,b)=(tx,ty,x,y,b,a);
+            const int waterEye=RidgeCoast.Water+RidgeTactics.SensorHeight;
+            if(Coastal && a==waterEye)
+            {
+                if(b<=RidgeCoast.BankHeight) return !Coast!.IntersectsDry(x,y,tx,ty);
+                if(Coast!.IntersectsDry(x,y,tx,ty,RidgeCoast.BankHeight-a,b-a)) return false;
+            }
+            int dx=tx-x,dy=ty-y;
+            bool ClearAt(int n,int d,bool inlet=false)
+            {
+                if(d<0) { n=-n; d=-d; }
+                if(n<=0 || n>=d) return true;
+                if(inlet)
+                {
+                    long offset=(long)(y-ShelfTop)*d+(long)dy*n;
+                    if(offset>=0 || offset<=-(long)RidgeCoast.Slope*d) return true;
+                }
+                int Travel(int delta)=>(int)(((long)delta*n+Math.Sign(delta)*(d/2))/d);
+                return (long)(Grade(x+Travel(dx),y+Travel(dy))-a)*d<(long)(b-a)*n;
+            }
+            int top=ShelfTop;
+            if(!ClearAt(top-y,dy) || !ClearAt(OriginX-LandMargin-x,dx) ||
+                !ClearAt(OriginX+LandMargin-x,dx)) return false;
+            // The inlet walls meet the rising taper above the flat marine
+            // apron. A ray can hit a wall between adjacent grade samples.
+            if(Coastal && (!ClearAt(OriginX-ThirdHalf-x,dx,true) ||
+                !ClearAt(OriginX+ThirdHalf-x,dx,true))) return false;
+            // Keep the established sub-metre grade sampling on the outer
+            // taper only. Inland crests use exact edges even on a mixed ray.
+            int steps=Math.Max(Math.Abs(dx),Math.Abs(dy))/1000+1;
+            for(int i=1;i<steps;i++)
+            {
+                long px=(long)(x-OriginX)*steps+(long)dx*i;
+                long py=(long)y*steps+(long)dy*i;
+                if(Math.Abs(px)<=(long)LandMargin*steps && py>=(long)top*steps && py<=(long)Bottom*steps)
+                    continue;
+                if(!ClearAt(i,steps)) return false;
+            }
+            return true;
         }
 
         public (int X,int Y) ServicePoint(int bank)
@@ -474,19 +575,28 @@ namespace Crossing
 
         // A target can use one wooded lip. A shot crossing the actual stone
         // is already rejected. A shot from the exposed side has no reduction.
-        private int Protection(Unit source,Unit target,int raw,in RidgeShotLine shot)
+        private RidgeImpactResult ResolveImpact(in RidgeLaunchContext launch,Unit target,in RidgeShotLine shot,int launchFringe)
         {
-            int x=target.MapX,y=target.MapY,dx=source.MapX-x,dy=source.MapY-y;
-            if(layout.WorldScale)
+            if(launch.Damage<=0 || launch.Rules!=CombatRules)
+                throw new InvalidOperationException("Missing or incompatible launch.");
+            return ResolveImpact(launch.Counter(target.Kind),target,shot,launchFringe);
+        }
+
+        private RidgeImpactResult ResolveImpact(int raw,Unit target,in RidgeShotLine shot,int launchFringe,Unit? instant=null)
+        {
+            int x=target.MapX,y=target.MapY;
+            int dx=shot.X-shot.TX,dy=shot.Y-shot.TY;
+            if(!layout.WorldScale && instant!=null)
             {
-                dx=shot.X-shot.TX;
-                dy=shot.Y-shot.TY;
+                dx=instant.MapX-x;
+                dy=instant.MapY-y;
             }
             int sector=target.Kind==Hull.Heavy?RidgeTactics.Sector(target.FaceX,target.FaceY,dx,dy):0;
             int id=Fringe(target);
-            bool covered=RidgeTactics.CrossesEdge(layout,id,x,y,dx,dy) && Fringe(source)!=id || DeployedCover(target);
+            bool covered=RidgeTactics.CrossesEdge(layout,id,x,y,dx,dy) &&
+                (instant==null ? launchFringe : Fringe(instant))!=id || DeployedCover(target);
             int pct=Config.ProtectionPercent(sector,covered);
-            return Math.Max(1,(raw*pct+50)/100);
+            return RidgeImpactResult.Resolve(raw,pct,ShelterReduction(target),CombatRules);
         }
         private bool SiteReach(Unit u,int id,int range)
         {
@@ -503,9 +613,7 @@ namespace Crossing
             { u.AimSite=-1; return true; }
             if(u.Cooldown==0)
             {
-                SpendRound(u);
-                siteVolley[id]+=Config.Shot(u.Kind,Hull.Depot,VeteranBonus(u,u.Damage));
-                u.Cooldown=u.Period;
+                siteVolley[id]+=SiteRound(u);
             }
             return true;
         }

@@ -991,10 +991,18 @@ namespace Crossing
             int x = RidgeLayout.OriginX + Mathf.RoundToInt(1000*point.x);
             int y = map.MainY - Mathf.RoundToInt(1000*point.z);
             int span = Mathf.Max(1,Mathf.RoundToInt(1000*reach));
-            if (Mathf.Abs(point.y-.001f*map.Grade(x,y))>.03f) return Vector3.up;
-            float east = (map.Grade(x+span,y)-map.Grade(x-span,y))/(2f*span);
-            float north = (map.Grade(x,y-span)-map.Grade(x,y+span))/(2f*span);
-            if (east*east+north*north>.10f) return Vector3.up;
+            int centre=map.Grade(x,y);
+            if (Mathf.Abs(point.y-.001f*centre)>.03f) return Vector3.up;
+            int right=map.Grade(x+span,y),left=map.Grade(x-span,y);
+            int forward=map.Grade(x,y-span),back=map.Grade(x,y+span);
+            // On relief surveys the eased, continuous apron can descend
+            // more steeply than the historical slope guard. Only a tread
+            // crossing the actual waterline should reject that incline.
+            bool relief=map.Relief;
+            if (relief && (centre==RidgeCoast.Water || right==RidgeCoast.Water ||
+                left==RidgeCoast.Water || forward==RidgeCoast.Water || back==RidgeCoast.Water)) return Vector3.up;
+            float east=(right-left)/(2f*span),north=(forward-back)/(2f*span);
+            if (!relief && east*east+north*north>.10f) return Vector3.up;
             return new Vector3(-east,1,-north);
         }
 

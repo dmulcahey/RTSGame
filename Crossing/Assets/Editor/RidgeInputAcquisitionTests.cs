@@ -14,11 +14,317 @@ namespace Crossing.Editor
             if (!ok) throw new InvalidOperationException("Ridge input failed at "+what);
         }
 
+        // Protect the desk's active status across selection changes and delayed
+        // replies. Keep malformed and staged replies separate from real orders.
+        private static void MoveReceipts()
+        {
+            var v=new DuelView { Seat=0,Tick=10,Map=Arena.Ridge,Plan=1,Units=new[]
+            {
+                new Contact { Id=5,Seat=0,Health=30,Kind=Hull.Worker },
+                new Contact { Id=7,Seat=0,Health=30,Kind=Hull.Worker },
+                new Contact { Id=9,Seat=0,Health=30,Kind=Hull.Worker }
+            }}.PairedView();
+            var point=new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,10,20);
+            RidgeOrders.Order Order(int n) => new RidgeOrders.Order(point,Maneuver.March,10,20,n,"");
+            const long first=12;
+            string message="Move requested";
+            DuelDesk.MoveRequest Bind(int n) => DuelDesk.MoveRequest.Bind(v,Order(n),first-1,first-1+n,n,n,5,message)!;
+            var request=Bind(1);
+            void Reply(long seq,int id,RidgeOrderStage stage,int issuer=0)
+            {
+                var result=new RidgeOrderResult(11,issuer,id,stage,stage==RidgeOrderStage.Refused ?
+                    RidgeReason.Route : RidgeReason.None);
+                request.Observe(seq,new Directive(Maneuver.March,id,10,20),result,ref message);
+            }
+            Require(request.Pending(0)=="Move pending   ·   Worker #5" && request.Pending(1)==null,"seat-scoped pending move");
+            Reply(first,5,RidgeOrderStage.Accepted,1);
+            Require(request.Answer(0,first)==null && message.Length!=0,"other seat accepted move");
+            Reply(first,5,RidgeOrderStage.Accepted);
+            Require(request.Answer(0,first)=="Move accepted   ·   Worker #5" && message=="" &&
+                request.Answer(1,first)==null && request.Pending(0)==null,"wrong actor or stale request");
+            message="Move requested";
+            request=Bind(3);
+            message="Order cancelled";
+            Reply(first,5,RidgeOrderStage.Accepted);
+            Reply(first,5,RidgeOrderStage.Accepted);
+            Require(request.Pending(0)=="Move   ·   1/3 accepted   ·   2 pending","duplicate decision or premature completion");
+            Reply(first+1,7,RidgeOrderStage.Refused);
+            Reply(first+2,9,RidgeOrderStage.Queued);
+            Require(request.Answer(0,first+1)=="Move   ·   1/3 accepted   ·   1 queued   ·   1 refused" &&
+                message=="Order cancelled" && request.Answer(0,first-1)==null,"mixed move outcomes or displaced cancellation");
+            request=Bind(2);
+            Reply(first,5,RidgeOrderStage.Accepted);
+            Reply(first+1,7,RidgeOrderStage.Accepted);
+            Require(request.Answer(0,first+1)=="Move   ·   2/2 accepted","complete formation receipt");
+            request=Bind(1);
+            Reply(first,7,RidgeOrderStage.Accepted);
+            Require(request.Answer(0,first)==null,"wrong single recipient");
+            request=Bind(3);
+            Reply(first+1,7,RidgeOrderStage.Accepted);
+            Require(request.Answer(0,first)==null && request.Answer(0,first+1)==null &&
+                request.Pending(0)==null,"missing decision");
+            message="Move requested";
+            request=Bind(1);
+            message=new string(message.ToCharArray());
+            Reply(first,5,RidgeOrderStage.Queued);
+            Require(request.Answer(0,first)=="Move queued   ·   Worker #5" && message=="Move requested",
+                "new notice with repeated wording");
+            Require(DuelDesk.MoveRequest.Bind(v,Order(2),0,1,1,2,5,message)?.Pending(0)==
+                "Move   ·   0/2 accepted   ·   1 pending   ·   Worker #5   ·   1 unsent",
+                "single recipient ID looked like a formation count after a partial send");
+            Require(DuelDesk.MoveRequest.Bind(v,Order(3),0,2,2,3,5,message)?.Pending(0)?.Contains("1 unsent")==true,
+                "partial send");
+            Require(DuelDesk.MoveRequest.Bind(v,Order(2),0,2,2,3,5,message)?.Pending(0)?.Contains("1 ineligible")==true,
+                "ineligible selection");
+            Require(DuelDesk.MoveRequest.Bind(v,Order(2),0,1,2,3,5,message)==null,"missing submission");
+            v.Paused=true;
+            Require(DuelDesk.MoveRequest.Bind(v,Order(1),0,1,1,1,5,message)==null,"planned move counted as live");
+            MoveFeedback();
+        }
+
+        // A stale seat report can permit a send just as the last queue slot
+        // fills. Use the real sender and host for that race, then reselect
+        // before each reply. No sockets, wall-clock sleeps or GUI are needed.
+        private static void MoveFeedback()
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            using var recording=game.Record(watch:true);
+            var deploy=new Directive(Maneuver.Commit,1);
+            Require(game.Apply(0,deploy) && game.Apply(1,deploy),"receipt deployment");
+            game.Step();
+            var v=game.View(0);
+            var workers=new List<int>();
+            foreach (var actor in v.Units)
+                if (actor.Seat==v.Seat && actor.Kind==Hull.Worker) workers.Add(actor.Id);
+            Require(workers.Count>=3,"receipt crew");
+            int first=workers[0],second=workers[1],other=workers[2];
+            var target=new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,RidgeLayout.OriginX,v.Layout.MainY);
+            var selected=new HashSet<int>();
+            var sent=new List<Directive>();
+            var journal=new DuelDesk.OrderJournal();
+            string message="";
+            void Send(int limit,params int[] crew)
+            {
+                selected.Clear();
+                selected.UnionWith(crew);
+                var intent=RidgeOrders.Resolve(v,selected,target).WithIntent(OrderFlags.Append|OrderFlags.Exact);
+                Require(intent.Action==Maneuver.March && intent.Eligible==crew.Length,"resolved move");
+                long before=journal.Submitted;
+                int count=RidgeOrders.Issue(v,selected,intent,d=>
+                {
+                    if (sent.Count-before==limit) return false;
+                    sent.Add(d);
+                    journal.Submit(sent.Count,d,sent.Count);
+                    return true;
+                },_=>{});
+                Require(count==limit && sent.Count==before+count,"duplicate or missing move");
+                message=$"Move requested   ·   {count} ordered";
+                journal.BindMoveRequest(v,intent,before,count,selected.Count,message);
+                selected.Clear();
+                selected.Add(other);
+            }
+            // The link's envelope constructor is internal. Wrap the unedited
+            // authority result with the original directive from this send.
+            OrderReceipt Envelope(int seq,RidgeOrderResult result)=>(OrderReceipt)Activator.CreateInstance(
+                typeof(OrderReceipt),System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic,
+                null,new object[] { (long)seq,sent[seq-1],(long)seq,result },null)!;
+            void Decide(int seq,int unit,RidgeOrderStage expected,float now)
+            {
+                var d=sent[seq-1];
+                Require(d.Unit==unit && d.X==target.X && d.Y==target.Y &&
+                    d.Flags==(OrderFlags.Append|OrderFlags.Exact),"recipient, target or queue changed");
+                bool ok=game.Apply(v.Seat,d,out var result);
+                Require(ok==(expected!=RidgeOrderStage.Refused) && result.Stage==expected &&
+                    result.Unit==unit && result.Seat==v.Seat,"wrong authority decision");
+                var receipt=Envelope(seq,result);
+                Require(journal.ReceiveOrder(v,receipt,now,ref message,out long at) && at==seq &&
+                    !journal.ReceiveOrder(v,receipt,now,ref message,out _) && journal.Count==seq,
+                    "receipt admission or duplicate history");
+                Require(selected.SetEquals(new[]{other}),"receipt changed selection");
+            }
+            (string Top,string Bottom) Paint(float now,string? preview=null)
+            {
+                var summary=journal.OrderLine(v,now,0,0,out string remedy,out _,out _);
+                Require(summary!=null,"receipt missing");
+                return DuelDesk.OrderRows(summary!,remedy,preview,null,"Select a worker",remedy.Length!=0);
+            }
+            var move=new Directive(Maneuver.March,first,target.X,target.Y,flags:OrderFlags.Append|OrderFlags.Exact);
+            Require(game.Apply(0,new Directive(Maneuver.March,first,target.X,target.Y)),"opening move");
+            for (int i=0;i<DirectiveCodec.QueueLimit;i++) Require(game.Apply(0,move),"fill route");
+            Send(1,first);
+            Decide(1,first,RidgeOrderStage.Refused,1);
+            var rejected=Paint(1,"Choose a site");
+            Require(rejected.Top.Contains("Exact move refused") && rejected.Top.Contains($"Worker #{first}") &&
+                rejected.Top.Contains("Route queue full") && rejected.Bottom=="Choose a site","preview hid refusal");
+            Require(!rejected.Top.Contains($"Unit #{first}"),"single refusal repeated its recipient");
+            Require(game.Apply(0,new Directive(Maneuver.Stop,first)),"clear route");
+            Send(1,first);
+            Require(Paint(2).Top.Contains("Exact move pending"),"retry hidden during submission");
+            Decide(2,first,RidgeOrderStage.Accepted,2);
+            var retry=Paint(2,"Choose a target");
+            Require(retry.Top==$"Exact move accepted   ·   Worker #{first}" && retry.Bottom=="Choose a target" &&
+                message=="" && journal.Receipts[0].Result.Stage==RidgeOrderStage.Refused &&
+                journal.Receipts[1].Result.Stage==RidgeOrderStage.Accepted,"stale refusal after recovery");
+            Require(journal.OrderLine(v,5,0,0,out _,out _,out _)==null,"recovered warning returned");
+            for (int i=0;i<DirectiveCodec.QueueLimit;i++) Require(game.Apply(0,move),"refill route");
+            Send(2,first,second,other);
+            int refused=sent[2].Unit==first ? 3 : 4;
+            for (int seq=3;seq<=4;seq++)
+                Decide(seq,sent[seq-1].Unit,seq==refused ? RidgeOrderStage.Refused : RidgeOrderStage.Accepted,6);
+            var partial=Paint(6,"Choose a site");
+            Require(partial.Top.Contains("1/3 accepted") && partial.Top.Contains("1 refused") &&
+                partial.Top.Contains("1 unsent") && partial.Top.Contains($"Unit #{first}") &&
+                partial.Bottom=="Choose a site","partial send or reselected denominator");
+            Send(1,second);
+            Decide(5,second,RidgeOrderStage.Queued,7);
+            var unrelated=Paint(7);
+            Require(unrelated.Top.Contains("queued") && unrelated.Top.Contains($"Worker #{second}") &&
+                unrelated.Bottom.Contains("Earlier") && unrelated.Bottom.Contains($"unit #{first}") &&
+                unrelated.Bottom.Contains("Refused"),"unrelated success dismissed warning");
+            Require(journal.Count==sent.Count && journal.Decided==sent.Count && journal.Issued.Count==0 &&
+                journal.Receipts[refused-1].Result.Reason==RidgeReason.QueueFull &&
+                game.View(0).ReportedContact(first)!.Orders.Length==DirectiveCodec.QueueLimit &&
+                game.View(0).ReportedContact(second)!.Orders.Length==1,"history or owner queue changed");
+            // A second gesture can be issued before either decision arrives.
+            // The first warning must not erase the second request or its answer.
+            Send(1,first);
+            Send(1,second);
+            string fresh=message;
+            Decide(6,first,RidgeOrderStage.Refused,8);
+            var waiting=Paint(8);
+            Require(ReferenceEquals(message,fresh) && waiting.Top.Contains($"pending   ·   Worker #{second}") &&
+                waiting.Bottom.Contains("Earlier #6"),"delayed refusal stole a newer submission");
+            Decide(7,second,RidgeOrderStage.Queued,9);
+            Require(message=="" && Paint(9).Top.Contains($"queued   ·   Worker #{second}") &&
+                journal.OrderLine(game.View(1),9,0,0,out _,out _,out _)==null,"stale answer or foreign seat");
+            journal.Clear();
+            Require(journal.Count==0 && journal.Submitted==0 &&
+                journal.OrderLine(v,7,0,0,out _,out _,out _)==null,"closed link leaked an outcome");
+        }
+
         private sealed class Orders : FieldHud.IOrders
         {
             internal int Count;
             internal Directive Last;
             public void Issue(Directive order) { Count++; Last=order; }
+        }
+
+        // A visible plate intercepted actions in design points. At 720p its
+        // last painted row reached the world. The first outside pixel must
+        // remain clear and a retired press must not activate a new neighbor.
+        private static void PhysicalEdges()
+        {
+            var hud=new FieldHud();
+            var saved=new List<FieldHud.HitKey>();
+            var plate=new Rect(360,642,800,152);
+            int calls=0;
+            var receiver=new Orders();
+            var directive=new Directive(Maneuver.March,1);
+            foreach (var (w,h) in new[]{(1280,720),(1440,810),(1920,1080),(2560,1440),(3440,1440),(3840,2160)})
+            {
+                float scale=FieldHud.LayoutScale(w,h);
+                float left=Mathf.Round(360*scale), top=Mathf.Round(642*scale);
+                float right=Mathf.Round(1160*scale), bottom=Mathf.Round(794*scale);
+                var edge=new Vector2(left+12,bottom-1);
+                var outside=new Vector2(left+12,bottom);
+                if(w==1280)
+                {
+                    float oldBottom=top+Mathf.Ceil(plate.height*scale);
+                    Require(oldBottom==707 && bottom==oldBottom-1 &&
+                        !plate.Contains(outside/scale),"Missing 720p hit leak control");
+                }
+                hud.BeginLayout(w,h,edge);
+                hud.Block(plate,()=>calls++);
+                Require(hud.Hit(edge,false) && hud.Hit(new Vector2(right-1,top),false) &&
+                    !hud.Hit(outside,true) && !hud.Hit(new Vector2(right,top),true) &&
+                    !hud.Hit(new Vector2(left-1,top),true) && !hud.Hit(new Vector2(left,top-1),true) &&
+                    hud.Over(plate) && hud.Traverse(1) && hud.Activate() && calls==1,"Paint and activation disagree");
+                calls=0;
+                hud.BeginLayout(w,h,outside);
+                hud.OrderHit(plate,receiver,directive);
+                saved.Clear();
+                hud.SaveHits(saved);
+                Require(hud.SameHit(saved,edge) && !hud.Over(plate) && hud.Hit(edge,false) && !hud.Hit(outside,false),
+                    "Prior order lost its painted edge");
+                hud.BeginLayout(w,h,outside);
+                hud.Block(new Rect(plate.x,plate.yMax,plate.width,plate.height));
+                Require(!hud.SameHit(saved,edge),"Retired order crossed the edge");
+            }
+        }
+
+        // Client only. Keep the first press local to the tactical surface. An
+        // inspector press and the tail of a discarded drag must do nothing.
+        private static void TacticalControls()
+        {
+            var lens=new Rect(40,30,800,540);
+            bool Wake(int display,Vector2 point,Button before,Button after) =>
+                DuelDesk.WakeTactical(new RidgeInputAcquisition.Edge(1,2,point,display,1,before,after,Chord.None,1),0,lens);
+            Require(Wake(0,lens.center,Button.None,Button.Right) && Wake(0,lens.min,Button.None,Button.Left) &&
+                !Wake(1,lens.center,Button.None,Button.Left) && !Wake(0,lens.max,Button.None,Button.Right) &&
+                !Wake(0,lens.center,Button.Left,Button.None),"Clean view captured an invalid wake edge");
+            var pref=new RidgeBindings();
+            string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+            var dir=System.IO.Directory.CreateDirectory(root);
+            try
+            {
+                pref.Load(root);
+                Require(!pref.KeyHints && !pref.QuietAttacks,"Tactical preferences default");
+                Require(pref.Key(RidgeKey.Focus)==KeyCode.Space && pref.Key(RidgeKey.Play)==KeyCode.Space &&
+                    !pref.Assign(RidgeKey.Urgent,KeyCode.Space) &&
+                    !pref.Assign(RidgeKey.NextIncident,pref.Key(RidgeKey.ReturnView)) &&
+                    !pref.Assign(RidgeKey.Acknowledge,KeyCode.Alpha4),
+                    "An incident binding replaced Follow, another field action or a player group");
+                string config=System.IO.Path.Combine(root,"RidgeControls.v1");
+                pref.Save();
+                string plain=System.IO.File.ReadAllText(config);
+                System.IO.File.WriteAllText(config,plain+"AttackMove=PageUp\n");
+                pref.Load(root);
+                Require(pref.Key(RidgeKey.AttackMove)==KeyCode.PageUp &&
+                    pref.Key(RidgeKey.Urgent)!=KeyCode.PageUp && pref.Status=="",
+                    "A new incident key destroyed a saved explicit attack shortcut");
+                pref.Save();
+                var fallback=pref.Key(RidgeKey.Urgent);
+                pref.Load(root);
+                Require(pref.Key(RidgeKey.Urgent)==fallback && pref.Key(RidgeKey.AttackMove)==KeyCode.PageUp,
+                    "Resolved field key conflict did not survive local save");
+                pref.Reset();
+                pref.KeyHints=true;
+                pref.QuietAttacks=true;
+                pref.Motion=75;
+                pref.TextSize=130;
+                pref.Save();
+                pref.Load(root);
+                Require(pref.KeyHints && pref.QuietAttacks && pref.Motion==75 && pref.TextSize==130,"Tactical preference did not survive");
+                var file=dir.GetFiles()[0].FullName;
+                string valid=System.IO.File.ReadAllText(file);
+                foreach(string invalid in new[]{valid+"KeyHints=False\n",valid.Replace("KeyHints=True","KeyHints=2"),
+                    valid+"QuietAttacks=False\n",valid.Replace("QuietAttacks=True","QuietAttacks=2")})
+                {
+                    System.IO.File.WriteAllText(file,invalid);
+                    pref.Load(root);
+                    Require(!pref.KeyHints && !pref.QuietAttacks && pref.Motion==100 && pref.TextSize==100 && pref.Status.Length>0,
+                        "Malformed tactical preferences partly applied");
+                }
+                pref.Save();
+                pref.Load(root);
+                Require(!pref.KeyHints && !pref.QuietAttacks && pref.Status=="","Default tactical settings");
+            }
+            finally { dir.Delete(true); }
+        }
+
+        // Reuse the submitted motion fixture. Drive the same presentation
+        // switch and dispatch as the live desk without registering a device.
+        // Stage each targeting mode solely to detect an invalid activation.
+        internal static void TacticalWake(RidgeField field,DuelView report,Action<double> publish)
+        {
+            var owner=new GameObject("Tactical return input");
+            owner.SetActive(false);
+            var desk=owner.AddComponent<DuelDesk>();
+            try { desk.CheckTacticalWake(field,report,publish,Require); }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(owner);
+            }
         }
 
         // Repaint the same slot between event creation and delivery. This
@@ -194,6 +500,9 @@ namespace Crossing.Editor
 #endif
         public static void Run()
         {
+            PhysicalEdges();
+            TacticalControls();
+            MoveReceipts();
             RepaintedOrders();
             RepaintedChoices();
             RepaintedSettings();

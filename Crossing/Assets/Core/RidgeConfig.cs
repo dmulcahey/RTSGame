@@ -89,6 +89,65 @@ namespace Crossing
             : value.ToString(CultureInfo.InvariantCulture) + Suffix;
     }
 
+    // Only a resolved actor contact has an outcome. Zero hull loss can
+    // follow from integer rounding alone. It proves neither a deflection
+    // nor a damaged component. Original events keep their original shape.
+    public enum RidgeImpactOutcome : byte { None, ZeroHull, Hull }
+
+    internal readonly struct RidgeImpactResult
+    {
+        internal readonly RidgeImpactOutcome Outcome;
+        internal readonly int HullDamage;
+
+        private RidgeImpactResult(int damage)
+        {
+            HullDamage=damage;
+            Outcome=damage==0 ? RidgeImpactOutcome.ZeroHull : RidgeImpactOutcome.Hull;
+        }
+
+        internal static void Validate(RidgeCombatRules rules)
+        {
+            if(rules is not (RidgeCombatRules.Original or RidgeCombatRules.District))
+                throw new ArgumentOutOfRangeException(nameof(rules));
+        }
+
+        internal static int Adjust(int amount,int percent,RidgeCombatRules rules)
+        {
+            Validate(rules);
+            if(amount<0) throw new ArgumentOutOfRangeException(nameof(amount));
+            if(percent<0) throw new ArgumentOutOfRangeException(nameof(percent));
+            int scaled=RidgeConfig.Scale(amount,percent);
+            return rules==RidgeCombatRules.Original && amount>0 ? Math.Max(1,scaled) : scaled;
+        }
+
+        // Preserve the separate half-up rounding points for counters,
+        // facing with cover, and post protection. Never re-floor a zero.
+        internal static RidgeImpactResult Resolve(int counter,int protection,int shelter,RidgeCombatRules rules)
+        {
+            if((uint)shelter>100) throw new ArgumentOutOfRangeException(nameof(shelter));
+            int protectedHit=Adjust(counter,protection,rules);
+            return new RidgeImpactResult(shelter==0 ? protectedHit : Adjust(protectedHit,100-shelter,rules));
+        }
+    }
+
+    // A flight owns its identity, source, fringe and geometry. No pooled
+    // actor, target or live rules reference survives in this payload.
+    internal readonly struct RidgeLaunchContext
+    {
+        internal readonly Hull Attacker;
+        internal readonly int Damage;
+        internal readonly RidgeCombatRules Rules;
+        private readonly int special,structure;
+
+        internal RidgeLaunchContext(Hull attacker,int damage,RidgeCombatRules rules,int special,int structure)
+        {
+            Attacker=attacker; Damage=damage; Rules=rules;
+            this.special=special; this.structure=structure;
+        }
+
+        internal int Counter(Hull target) => RidgeConfig.SelectCounter(Attacker,target,Damage,special,structure);
+    }
+
     // Indices are part of the fixed wire format. New meanings require a version
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
@@ -751,10 +810,28 @@ namespace Crossing
             }
         }
 
-        public int Shot(Hull attacker, Hull target, int damage)
+        internal static int SelectCounter(Hull attacker,Hull target,int direct,int special,int structure)
+        {
+            if(attacker is not (Hull.Patrol or Hull.Heavy)) return direct;
+            int index=Counters.Index(attacker,target);
+            return index<0 ? direct : index==Slot.Siege || index==Slot.GuardVsBuilding ? structure : special;
+        }
+        internal RidgeLaunchContext CaptureLaunch(Hull attacker,int damage,RidgeCombatRules rules)
+        {
+            if(damage<=0) throw new ArgumentOutOfRangeException(nameof(damage));
+            if(!RidgeStanding.Armed(attacker)) throw new ArgumentOutOfRangeException(nameof(attacker));
+            return new RidgeLaunchContext(attacker,damage,rules,
+                Shot(attacker,attacker==Hull.Patrol ? Hull.Heavy : Hull.Patrol,damage,rules),
+                Shot(attacker,Hull.Depot,damage,rules));
+        }
+
+        public int Shot(Hull attacker,Hull target,int damage,RidgeCombatRules rules=RidgeCombatRules.Original)
         {
             int index=attacker is Hull.Patrol or Hull.Heavy ? Counters.Index(attacker,target) : -1;
-            return damage==0 ? 0 : Math.Max(1,index<0 ? damage : Scale(damage,values[index]));
+            if(index>=0) return RidgeImpactResult.Adjust(damage,values[index],rules);
+            RidgeImpactResult.Validate(rules);
+            if(damage<0) throw new ArgumentOutOfRangeException(nameof(damage));
+            return damage;
         }
 
         // Bind the protection, extraction and weather terms once with
@@ -1078,7 +1155,7 @@ namespace Crossing
 
         // Always derive from base values. A zero cost, passive weapon or fixed
         // building remains zero. Positive quantities round to the nearest unit.
-        private static int Scale(int basis, int percent) =>
+        internal static int Scale(int basis, int percent) =>
             checked((int)(((long)basis * percent + 50) / 100));
 
         // Bind once for all immutable snapshots, including personal and future

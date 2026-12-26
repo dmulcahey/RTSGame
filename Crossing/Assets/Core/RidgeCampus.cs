@@ -218,9 +218,7 @@ namespace Crossing
             { u.AimWorks=false;return false; }
             if(u.Cooldown==0)
             {
-                SpendRound(u);
-                worksVolley[s]+=Config.Shot(u.Kind,Hull.Depot,VeteranBonus(u,u.Damage));
-                u.Cooldown=u.Period;
+                worksVolley[s]+=SiteRound(u);
                 if(!HasRound(u)) u.AimWorks=false;
             }
             return true;

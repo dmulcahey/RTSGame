@@ -233,13 +233,17 @@ namespace Crossing
             }
             var terrain=map.TerrainRows;
             var lots=map.LotRows;
-            var walls=new (int L,int T,int R,int B)[terrain.Length+lots.Length+other.Length+5];
+            // The folded shop builds its own obstacle rows. Include the
+            // same water as its execution checks on relief surveys.
+            var water=map.TravelCuts is { } coast ? coast.WaterBoxes : default;
+            var walls=new (int L,int T,int R,int B)[terrain.Length+lots.Length+other.Length+water.Length+5];
             int n=0;
             void Add(int l,int t,int r,int b)=>
                 walls[n++]=(l-target.HalfX,t-target.HalfY,r+target.HalfX,b+target.HalfY);
             foreach(var w in terrain) Add(w.L,w.T,w.R,w.B);
             foreach(var w in lots) Add(w.L,w.T,w.R,w.B);
             foreach(var p in other) Add(p.X-p.HalfX,p.Y-p.HalfY,p.X+p.HalfX,p.Y+p.HalfY);
+            foreach(var w in water) Add(w.L,w.T,w.R,w.B);
             int left=OriginX-map.Margin,right=OriginX+map.Margin,top=map.Top,bottom=map.Bottom;
             // Modern travel delegates to the same rated, oriented crossing
             // geometry as mobile units. Only old maps close the whole river.

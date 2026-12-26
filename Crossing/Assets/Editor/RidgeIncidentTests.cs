@@ -1,0 +1,331 @@
+#nullable enable
+using System;
+using System.Reflection;
+using System.Runtime.Serialization;
+using UnityEngine;
+using Read = Crossing.RidgeIncidents.Read;
+
+namespace Crossing.Editor
+{
+    public static class RidgeIncidentTests
+    {
+        private static void Check(bool ok, string detail)
+        {
+            if (!ok) throw new InvalidOperationException("Ridge incident " + detail);
+        }
+
+        // Isolate the presentation reader from particles and devices. Feed the
+        // same receipt window and endpoint resolution used by RidgeEffects.
+        private sealed class Reader
+        {
+            private readonly RidgeIncidents book = new();
+            private RidgeEffects.EventCursor cursor;
+
+            internal Read Show(DuelView view)
+            {
+                if (cursor.Begin(view)) book.Clear();
+                if (!ReferenceEquals(cursor.Previous, view))
+                {
+                    var stream = cursor.Unread(view, BattleEvent.PresentationTicks);
+                    while (stream.Read(out _, out int row))
+                        book.Observe(view, RidgeEffects.ListenerEvent.Hit(view, cursor.Previous, row));
+                    cursor.Accept(stream);
+                    book.Publish(view.Tick);
+                }
+                return new Read(book);
+            }
+
+            // The projected motion fixture has no particle or device owner.
+            // Bind only the admitted receipt and its book to the field reader.
+            internal void Stage(RidgeEffects source, DuelView report)
+            {
+                Show(report);
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                typeof(RidgeEffects).GetField("cursor", flags)!.SetValue(source, cursor);
+                typeof(RidgeEffects).GetField("incidents", flags)!.SetValue(source, book);
+            }
+
+            internal void Cut(int through)
+            {
+                cursor.Cut(through);
+                book.Clear();
+            }
+        }
+
+        // Deliberate control for input ownership, not a rendering or order
+        // acceptance claim. The first successor expires one tick before the
+        // other two. All three active rows compete with one waiting worker.
+        internal static void Submitted(RidgeField field, DuelView sample, Action<DuelView,double> submit)
+        {
+            int X(int id) => RidgeLayout.OriginX + (2 * id + 1) * RidgeLayout.Bank;
+            Contact Worker(int id)
+            {
+                var worker = Body(id, Hull.Worker);
+                worker.WorldScale = true;
+                worker.X = X(id);
+                worker.Y = sample.Layout.MainY;
+                if (id == 4)
+                {
+                    worker.Duty = Duty.Alloy;
+                    worker.Standby = Standby.Unsafe;
+                }
+                return worker;
+            }
+            DuelView Stage(int tick, params BattleEvent[] hits) =>
+                new DuelView { Map = Arena.Ridge, Layout = sample.Layout, Tick = tick, EventSerial = 3,
+                    Events = hits, Units = new[] { Worker(1), Worker(2), Worker(3), Worker(4) } }
+                    .PairedView(sample.FactionOf(0), sample.FactionOf(1));
+            int y = sample.Layout.MainY, end = Tick + BattleEvent.PresentationTicks;
+            var first = Stage(Tick, Hit(1, 1, y, Tick - 1, x: X(1)), Hit(2, 2, y, x: X(2)),
+                Hit(3, 3, y, x: X(3)));
+            var expired = Stage(end);
+            var quiet = Stage(end + 1);
+            var reader = new Reader();
+            var effects = (RidgeEffects)FormatterServices.GetUninitializedObject(typeof(RidgeEffects));
+            var binding = typeof(RidgeField).GetField("effects", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var previous = binding.GetValue(field);
+            // PickField skips construction. ResetRidge releases the seat's
+            // inset through the field's real survey, even without a texture.
+            var survey = typeof(RidgeField).GetField("shroud", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var priorSurvey = survey.GetValue(field);
+            using var shroud = new RidgeShroud();
+            var owner = new GameObject("Incident input control");
+            owner.SetActive(false);
+            double at = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                binding.SetValue(field, effects);
+                survey.SetValue(field, shroud);
+                owner.AddComponent<DuelDesk>().CheckIncidentInput(field, first, expired, quiet, report =>
+                {
+                    reader.Stage(effects, report);
+                    submit(report, ++at);
+                }, Check);
+            }
+            finally
+            {
+                survey.SetValue(field, priorSurvey);
+                binding.SetValue(field, previous);
+                UnityEngine.Object.DestroyImmediate(owner);
+            }
+            Debug.Log("RIDGE_INCIDENT_INPUT_PASS submitted,operations,worker,focus,stale,cycle,ack,return,watch,reset");
+        }
+
+        // Reuse the legal two-crossing recording in RidgeCombatAudioTests.
+        // Expected victims come from the two original orders, independently of
+        // projected hits. The public viewer must never inherit either report.
+        public static void Recorded(DuelView before, DuelView view, DuelView other, int north, int south)
+        {
+            var seat = new Reader();
+            Check(seat.Show(before).Count == 0, "seek replayed the approach");
+            var active = seat.Show(view);
+            Check(active.Count == 2 && active.TryTop(out var first) && first.Impact.Id == south &&
+                first.Losses == 1 && first.Impact.Lost && active.TryNext(first.Key, out var second) &&
+                second.Impact.Id == north && second.Losses == 0 &&
+                first.Hits == 1 && second.Hits == 1, "recorded casualties or fronts changed");
+            Check(active.TakeAlert(out _) && active.TakeAlert(out _) && !seat.Show(view).TakeAlert(out _),
+                "recorded warnings missing or repeated");
+            Check(other.PublicAudience && new Reader().Show(other).Count == 0 &&
+                seat.Show(other).Count == 0 && active.Count == 0, "public audience received a command warning");
+        }
+
+        // Staged timing, locality, disclosure and stale input controls. The
+        // struck IDs and anonymous sources are deliberately independent.
+        private const int Tick = BattleEvent.PresentationTicks + 1;
+        private const int North = RidgeLayout.NorthY, South = RidgeLayout.SouthY;
+        private static Contact Body(int id, Hull kind = Hull.Patrol, int seat = 0) =>
+            new() { Id = id, Seat = seat, Health = 1, Kind = kind, Sighting = 1 };
+
+        private static BattleEvent Hit(int serial, int target, int y, int tick = Tick,
+            bool loss = false, int x = RidgeLayout.OriginX) =>
+            new() { Serial = serial, Tick = tick, Source = -1, Target = target, X = x, Y = y, TX = x, TY = y,
+                Damage = 1, Lethal = loss };
+
+        private static DuelView Frame(int tick, int serial, BattleEvent[] events, params Contact[] bodies) =>
+            new DuelView { Tick = tick, Map = Arena.Ridge, Layout = RidgeMap.Reference, EventSerial = serial,
+                Events = events, Units = bodies }.PairedView();
+
+        private static void Fronts()
+        {
+            var reader = new Reader();
+            var first = Frame(Tick, 3, new[] { Hit(1, 1, North), Hit(2, 1, North), Hit(3, 2, South) },
+                Body(1), Body(2, Hull.Worker));
+            var report = reader.Show(first);
+            ulong listener = report.Cut;
+            Check(listener != 0 && report.Count == 2 && !report.TryAt(-1, out _) && !report.TryAt(report.Count, out _) &&
+                report.TryAt(report.Count - 1, out _) && report.TryGet(1, out var north) &&
+                north.Hits == 2 && north.Damage == 2 && north.Serial == 2 && north.AlertSerial == 1,
+                "repeated hit changed front, damage, bounds or alert identity");
+            Check(report.TryNext(0, out var top) && top.Key == 3 && top.Urgency == IncidentUrgency.High &&
+                report.TryNext(3, out var next) && next.Key == 1 && report.TryNext(1, out var loop) &&
+                loop.Key == 3 && !loop.Acknowledged, "ranking, wrap or passive read");
+            var copy = report;
+            Check(report.TakeAlert(out var a) && copy.TakeAlert(out var b) && a.Key != b.Key &&
+                !reader.Show(first).TakeAlert(out _) && report.Acknowledge(3, 3) &&
+                !copy.Acknowledge(3, 3) && report.TryTop(out var remaining) && remaining.Key == 1 &&
+                report.TryGet(3, out var known) && known.Acknowledged, "attention cursor or acknowledgement");
+
+            var later = reader.Show(Frame(Tick + 1, 4, new[] { Hit(4, 2, South, Tick + 1) }, Body(2, Hull.Worker)));
+            Check(report.Count == 0 && report.Cut == 0 && later.Cut == listener &&
+                !report.Acknowledge(1, 1) && !later.TakeAlert(out _) &&
+                later.TryGet(3, out var quiet) && quiet.Acknowledged && quiet.Hits == 2,
+                "repeated casualty warning or stale read");
+            var loss = reader.Show(Frame(Tick + 2, 6, new[] { Hit(5, 2, South, Tick + 2, true),
+                Hit(6, 3, South, Tick + 2) }, Body(3, Hull.Worker)));
+            Check(loss.TakeAlert(out var changed) && changed.Key == 3 && changed.AlertSerial == 5 &&
+                changed.Impact.Id == 2 && changed.Impact.Lost && changed.Losses == 1 && changed.Hits == 4 &&
+                !loss.TakeAlert(out _) && !loss.Acknowledge(3, 3) && loss.Acknowledge(3, 5),
+                "lost identity, aggregate or stale acknowledgement");
+            var critical = reader.Show(Frame(Tick + 3, 7, new[] { Hit(7, 4, South, Tick + 3) }, Body(4, Hull.Base)));
+            Check(critical.TryTop(out var alarm) && alarm.Key == 3 && alarm.Urgency == IncidentUrgency.Critical &&
+                alarm.Impact.Id == 4 && alarm.Losses == 1 && critical.TakeAlert(out _) &&
+                critical.Acknowledge(3, 7) && critical.Acknowledge(1, 1) && !critical.TryTop(out _) &&
+                critical.TryNext(0, out var history) && history.Acknowledged, "escalation or unresolved history");
+            reader.Cut(7);
+            var reset = reader.Show(first);
+            Check(critical.Count == 0 && critical.Cut == 0 && reset.Cut != 0 && reset.Cut != listener &&
+                reset.Count == 0, "explicit cut replayed a stale tail");
+        }
+
+        // Deliberately staged District receipts. All survivors have one HP,
+        // including the HQ. Neither health nor role proves a damaging hit.
+        private static void ZeroHull()
+        {
+            BattleEvent Strike(int serial, int target, int tick, bool zero, bool loss = false, int y = North)
+            {
+                var row = Hit(serial, target, y, tick, loss);
+                row.Outcome = zero ? RidgeImpactOutcome.ZeroHull : RidgeImpactOutcome.Hull;
+                if (zero) row.Damage = 0;
+                return row;
+            }
+            DuelView District(int tick, int serial, BattleEvent[] rows, params Contact[] bodies)
+            {
+                var view = Frame(tick, serial, rows, bodies);
+                view.CombatRules = RidgeCombatRules.District;
+                return view;
+            }
+            var reader = new Reader();
+            var hq = Body(1, Hull.Base);
+            var zero = Strike(1, 1, Tick, true);
+            var notice = reader.Show(District(Tick, 1, new[] { zero }, hq));
+            Check(DuelDesk.IncidentPair(notice, 0, out var shown, out var next) && next.Key == 0 &&
+                shown.Key == 1 && shown.AlertSerial == 1 && shown.Impact.Id == 1 && shown.Impact.Y == North &&
+                shown.Urgency == IncidentUrgency.Information && shown.Damage == 0 && shown.Losses == 0 &&
+                DuelDesk.IncidentText(shown, Side.Custodians) == ("HQ #1 hit", "No hull damage") &&
+                !notice.TakeAlert(out _) && notice.Acknowledge(1, 1), "zero hull raised an alarm or lost navigation");
+            var repeat = reader.Show(District(Tick, 2, new[] { zero, Strike(2, 1, Tick, true) }, hq));
+            Check(repeat.TryGet(1, out var known) && known.Hits == 2 && known.Acknowledged &&
+                DuelDesk.IncidentText(known, Side.Custodians).Detail == "2 hits · no hull damage" &&
+                !repeat.TryTop(out _) && !repeat.TakeAlert(out _), "zero hull replay or repeat rearmed a notice");
+
+            var mixed = reader.Show(District(Tick + 1, 4, new[] { Strike(3, 2, Tick + 1, false),
+                Strike(4, 1, Tick + 1, true) }, hq, Body(2)));
+            Check(mixed.TryTop(out var hurt) && hurt.Key == 1 && hurt.AlertSerial == 3 && hurt.Serial == 4 &&
+                hurt.Hits == 4 && hurt.Damage == 1 && hurt.Impact.Id == 2 && !mixed.Acknowledge(1, 1) &&
+                DuelDesk.IncidentText(hurt, Side.Custodians) == ("Guard #2 hit", "4 hits · 1 total damage") &&
+                DuelDesk.AttackWindow.TakeHighest(mixed) == IncidentUrgency.Moderate && !mixed.TakeAlert(out _) &&
+                mixed.Acknowledge(1, 3), "zero hull masked or escalated real damage");
+            var loss = reader.Show(District(Tick + 3, 6, new[] { Strike(5, 2, Tick + 2, false, true),
+                Strike(6, 1, Tick + 3, true) }, hq));
+            Check(loss.TryTop(out var lost) && lost.AlertSerial == 5 && lost.Impact.Lost && lost.Damage == 2 &&
+                DuelDesk.IncidentText(lost, Side.Custodians) == ("Guard #2 lost", "1 lost · 6 hits") &&
+                DuelDesk.AttackWindow.TakeHighest(loss) == IncidentUrgency.High,
+                "zero hull displaced the casualty or changed its warning");
+            int end = Tick + 3 + BattleEvent.PresentationTicks;
+            var tail = reader.Show(District(end, 6, Array.Empty<BattleEvent>(), hq));
+            Check(tail.TryTop(out var quiet) && quiet.Key == 1 && quiet.Impact.Id == 1 && quiet.Hits == 1 &&
+                quiet.Damage == 0 && quiet.Losses == 0 && quiet.Urgency == IncidentUrgency.Information &&
+                !tail.Acknowledge(1, 5) && !tail.TakeAlert(out _), "zero hull sustained an expired loss");
+            var resumed = reader.Show(District(end, 8, new[] { Strike(7, 1, end, false),
+                Strike(8, 3, end, true, y: South) }, hq, Body(3, Hull.Worker)));
+            Check(DuelDesk.IncidentPair(resumed, 0, out var urgent, out var other) && urgent.Key == 1 &&
+                urgent.AlertSerial == 7 && other.Key == 8 && other.Urgency == IncidentUrgency.Information &&
+                DuelDesk.AttackWindow.TakeHighest(resumed) == IncidentUrgency.Critical && !resumed.TakeAlert(out _),
+                "simultaneous zero hull suppressed a real HQ warning or displaced the other front");
+
+            var untyped = zero;
+            untyped.Outcome = RidgeImpactOutcome.None;
+            Check(new Reader().Show(Frame(Tick, 1, new[] { zero }, hq)).Count == 0 &&
+                new Reader().Show(District(Tick, 3, new[] { untyped, Strike(2, 1, Tick, true, true),
+                    Strike(3, 2, Tick, true) }, hq, Body(2, seat: 1))).Count == 0,
+                "original, untyped, lethal or foreign zero hull disclosed an incident");
+        }
+
+        private static void Locality()
+        {
+            const int anchor = -1, reach = RidgeLayout.Bank, age = BattleEvent.PresentationTicks;
+            var reader = new Reader();
+            var active = reader.Show(Frame(Tick, 4, new[] {
+                Hit(1, 1, North, x: anchor), Hit(2, 2, North, x: anchor + reach),
+                Hit(3, 3, North, x: anchor + 2 * reach), Hit(4, 2, North, x: anchor + reach)
+            }, Body(1), Body(2), Body(3)));
+            Check(active.Count == 2 && active.TryGet(1, out var near) && near.Hits == 3 &&
+                active.TryGet(3, out var far) && far.Hits == 1 && active.Acknowledge(1, 1),
+                "signed edge, nearest anchor tie or chained merge");
+            int last = Tick + age;
+            var late = reader.Show(Frame(last + 1, 5, new[] { Hit(5, 1, North, last, x: anchor) }, Body(1)));
+            Check(late.Count == 1 && late.TryGet(1, out var same) && same.Hits == 4 && same.Acknowledged &&
+                !late.TakeAlert(out _), "delivery time split a continuous front or retained an expired alarm");
+            var fresh = reader.Show(Frame(last + age + 1, 6,
+                new[] { Hit(6, 1, North, last + age + 1, x: anchor) }, Body(1)));
+            Check(fresh.Count == 1 && fresh.TakeAlert(out var resumed) && resumed.Key == 6 &&
+                resumed.Hits == 1 && !resumed.Acknowledged, "quiet front failed to rearm");
+        }
+
+        private static void Privacy()
+        {
+            var reader = new Reader();
+            var hidden = Body(2);
+            hidden.SeenAfter = 2;
+            var omitted = Frame(Tick, 3, new[] { Hit(1, 1, North), Hit(2, 2, South), Hit(3, 3, North, loss: true) },
+                Body(1, seat: 1), hidden);
+            Check(reader.Show(omitted).Count == 0, "enemy, revoked sighting or anonymous loss disclosed");
+            var live = reader.Show(Frame(Tick, 4, new[] { Hit(4, 4, South) }, Body(4)));
+            Check(live.Count == 1 && live.TryGet(4, out _), "hidden source suppressed own damage");
+            var fence = Frame(Tick, 4, Array.Empty<BattleEvent>());
+            fence.EffectsThrough = 4;
+            ulong initial = live.Cut;
+            var empty = reader.Show(fence);
+            Check(empty.Count == 0 && empty.Cut != 0 && empty.Cut != initial && live.Cut == 0 &&
+                !live.TakeAlert(out _), "retirement left a pending warning");
+            ulong retired = empty.Cut;
+            var incoming = Frame(Tick, 5, new[] { Hit(5, 1, North) }, Body(1, seat: 1));
+            incoming.SwitchPairedViewer(1);
+            var switched = reader.Show(incoming);
+            Check(switched.Count == 0 && switched.Cut != retired && switched.Cut != 0 && empty.Cut == 0,
+                "seat cut issued pre-existing warnings");
+            Check(reader.Show(omitted).Count == 0, "rewind replayed foreign events");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void Verify()
+        {
+            Fronts();
+            ZeroHull();
+            var reader=new Reader();
+            var active=reader.Show(Frame(Tick,3,new[] {Hit(1,1,North),Hit(2,2,South),
+                Hit(3,3,North,x:RidgeLayout.OriginX+3*RidgeLayout.Bank)},
+                Body(1),Body(2),Body(3,Hull.Worker)));
+            int current=0;
+            foreach(int expect in new[]{3,1,2,3})
+            {
+                Check(DuelDesk.IncidentPair(active,current,out var shown,out var next) &&
+                    shown.Key==expect && next.Key==expect%3+1,
+                    "next and displayed incident diverged on the third front");
+                current=next.Key;
+            }
+            Check(DuelDesk.IncidentPair(active,current,out var chosen,out _) &&
+                  active.Acknowledge(chosen.Key,chosen.AlertSerial) && chosen.Key==1 &&
+                  DuelDesk.IncidentPair(active,0,out var urgent,out _) && urgent.Key==3 && !urgent.Acknowledged,
+                  "acknowledging a cycled warning silenced another front");
+            var expired=reader.Show(Frame(Tick+BattleEvent.PresentationTicks+1,3,Array.Empty<BattleEvent>()));
+            Check(!DuelDesk.IncidentPair(expired,current,out _,out _) &&
+                !DuelDesk.IncidentPair(active,0,out _,out _),"removed incident returned after expiry");
+            Locality();
+            Privacy();
+            Debug.Log("RIDGE_INCIDENTS_PASS fronts,loss,escalation,acknowledgement,cycle,expiry,late,cut,privacy");
+        }
+    }
+}

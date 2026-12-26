@@ -2713,7 +2713,7 @@ namespace Crossing
                 {
                     var victim=RidgeAdd(1,Hull.Patrol,(x,y));
                     units.Remove(victim);
-                    GridSalvage(west,victim,new MapSight(grid,rows),ref oldest);
+                    GridSalvage(west.Seat,victim,new MapSight(grid,rows),ref oldest);
                     return victim.Id;
                 }
                 // Hidden sites at the head and the last two slots. Adjacent

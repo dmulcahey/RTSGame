@@ -91,15 +91,15 @@ namespace Crossing
         {
             bank=y=0;
             if (ridge==null || !ridge.Lens.pixelRect.Contains(pixel) ||
-                !ui.Actual(BridgeGuideArea).Contains(new Vector2(pixel.x,Screen.height-pixel.y))) return false;
+                !ui.Actual(BridgeGuideArea).Contains(ui.HudPixel(pixel))) return false;
             var map=v.Layout;
-            var ray=ridge.Lens.ScreenPointToRay(pixel);
+            var ray=ridge.InputRay(pixel);
             if (ray.direction.y>=-.001f) return false;
             for (int i=0;i<2;i++)
             {
                 int level=i==0 ? RidgeMap.ShelfRise : 0;
                 float distance=(level*.001f-ray.origin.y)/ray.direction.y;
-                if (distance<0 || distance>ridge.Lens.farClipPlane) continue;
+                if (distance<0 || distance>(ridge.Borrowed?.Far ?? ridge.Lens.farClipPlane)) continue;
                 var hit=ValleyScene.RayPoint(ray, distance);
                 int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
                 if (at<map.ShelfTop || at>map.Bottom || map.DeckHeight(at)!=level ||
@@ -163,14 +163,14 @@ namespace Crossing
         {
             bridgePointer=pixel;
             bridgeOverHud=blocked;
-            if (keys.Down(RidgeKey.Unpin)) { pinnedSpan=null; firstBank=null; return; }
-            if (keys.Down(RidgeKey.Confirm))
+            if (!dispatchEdge.HasValue && keys.Down(RidgeKey.Unpin)) { pinnedSpan=null; firstBank=null; return; }
+            if (ConfirmPoint)
             {
                 if (SpanPreview(v,out int west,out int east)) OrderSpan(v,west,east);
                 else Notice(FreeBridgeHint);
                 return;
             }
-            if (blocked || !Input.GetMouseButtonDown(0)) return;
+            if (blocked || !TargetLeft) return;
             if (!BankPoint(v,pixel,out int bank,out int y))
             { Notice("Point to the river or either bank."); return; }
             pinnedSpan=null;

@@ -388,7 +388,7 @@ namespace Crossing
             using var writer = new BinaryWriter(output,System.Text.Encoding.UTF8,true);
             writer.Write(Magic);
             writer.Write(SourceVersion);
-            writer.Write(Duel.SimulationVersion);
+            writer.Write((int)CombatRules);
             writer.Write(StateVersion);
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
@@ -424,12 +424,12 @@ namespace Crossing
             if (scale == null) throw new ArgumentNullException(nameof(scale));
             using var reader = OpenEnvelope(file);
             int stateVersion = ArchiveState(reader.ReadInt32(), scale);
-            using var input = OpenBody(file, reader, stateVersion);
+            using var input = OpenBody(file, reader, stateVersion, out var combat);
             var io = new MatchStream(input);
             MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
             byte flags=io.Byte();
             MatchStream.Check((flags&~(StagedFlag|WindowFlag))==0,"Invalid match history flags.");
-            return ReadHistory(input,stateVersion,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0);
+            return ReadHistory(input,stateVersion,(flags&StagedFlag)!=0,scale,expectedRules,combat,(flags&WindowFlag)!=0);
         }
 
         private static BinaryReader OpenEnvelope(byte[] file)
@@ -440,10 +440,11 @@ namespace Crossing
             return reader;
         }
 
-        private static BinaryReader OpenBody(byte[] file, BinaryReader reader, int stateVersion)
+        private static BinaryReader OpenBody(byte[] file, BinaryReader reader, int stateVersion, out RidgeCombatRules combat)
         {
             int end = file.Length - HashLength;
-            MatchStream.Check(reader.ReadInt32() == Duel.SimulationVersion &&
+            combat=Duel.ReadCombatRules(reader.ReadInt32(),stateVersion);
+            MatchStream.Check(
                 reader.ReadInt32() == stateVersion && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
                 "Incompatible match. Open it with its original version of The Crossing.");
@@ -482,7 +483,7 @@ namespace Crossing
         }
 
         private static RecordedMatch ReadHistory(BinaryReader input, int stateVersion, bool staged,
-            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window=false)
+            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,RidgeCombatRules combat,bool window=false)
         {
             int length = (int)input.BaseStream.Length;
             bool scaled = stateVersion != Duel.UnscaledStateFormat;
@@ -521,7 +522,7 @@ namespace Crossing
                 var state = Block(input, Duel.StateLimit);
                 MatchStream.Check(i > 0 || state != null && applied == 0, "Incomplete opening checkpoint.");
                 if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
-                    Duel.InspectCheckpoint(state, scale, i == 0 ? expectedRules : null, opening, out opening) == stateVersion,
+                    Duel.InspectCheckpoint(state, scale, i == 0 ? expectedRules : null, opening, out opening, out var atMark) == stateVersion && atMark==combat,
                     "Damaged or incompatible checkpoint.");
                 marks[i] = new MatchMark(tick, applied, hash, state);
                 lastTick = tick;
@@ -543,7 +544,7 @@ namespace Crossing
                     new MarchPlan(events[i].Data).Check(events.AsSpan(i));
                 }
                 if (events[i].Origin == InputOrigin.Fixture)
-                    MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!, scale, null, opening, out _) == stateVersion,
+                    MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!, scale, null, opening, out _, out var atEdit) == stateVersion && atEdit==combat,
                         "Fixture format changed during replay.");
             }
             return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale,knowledge);

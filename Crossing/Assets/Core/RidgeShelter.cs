@@ -126,16 +126,15 @@ namespace Crossing
             quarters.RemoveAt(index);
         }
 
-        private int PostDamage(Unit target, int incoming)
+        private int ShelterReduction(Unit target)
         {
-            if (incoming <= 1 || !RidgeShelter.Post(target.Kind)) return incoming;
+            if (!RidgeShelter.Post(target.Kind)) return 0;
             var q = target.Room;
-            if (q == null || !q.Hold) return incoming;
+            if (q == null || !q.Hold) return 0;
             int guards = 0;
             foreach (var g in q.Guests)
                 if (RidgeShelter.ProvidesCover(g.Crew.Kind, sides[target.Seat], works[target.Seat])) guards++;
-            int reduction = RidgeShelter.Reduction(guards, Config);
-            return Math.Max(1, (int)(((long)incoming * (100 - reduction) + 50) / 100));
+            return RidgeShelter.Reduction(guards,Config);
         }
 
         private static bool ParkedForBoarding(Unit host) =>

@@ -251,7 +251,8 @@ namespace Crossing
             var cursor=saved.Open(0,0);
             var replay=cursor.Game;
             Check(replay.Participants.Paired && !replay.Solo && replay.CanWatch && replay.West==west &&
-                replay.StartDraw==starts && replay.BoardCode==board.Code && replay.Config.Digest==game.Config.Digest,
+                replay.StartDraw==starts && replay.BoardCode==board.Code && replay.Config.Digest==game.Config.Digest &&
+                replay.CombatRules==game.CombatRules,
                 "Wrong recorded Watch deployment.");
             decisions=0;
             int committed=0, planned=0;
@@ -279,6 +280,7 @@ namespace Crossing
             fullHash=RidgeWatchWorkload.ObservationHash(full);
             Check(replay.Winner==Winner && replay.WatchDamage==WorkloadDamage &&
                 full.Paired && full.Layout.Code==board.Code && full.Config.Digest==game.Config.Digest &&
+                full.CombatRules==game.CombatRules &&
                 fullHash==RidgeWatchWorkload.ObservationHash(replay.WatchReport(All)),
                 "Live Watch Full observation differs from the verified replay.");
             return replay;
@@ -519,7 +521,7 @@ namespace Crossing
         {
             Check(full.PublicAudience && full.Tick==EndTick && full.SeatCount==SeatCount &&
                 full.Winner==Winner && full.Paired==Paired && full.Layout.Code==Board &&
-                full.Layout.BoardVersion==Survey && full.Config.Digest==Rules,
+                full.Layout.BoardVersion==Survey && full.Config.Digest==Rules && full.CombatRules==source.CombatRules,
                 "Expected the final Full observation for this workload.");
         }
 
@@ -568,7 +570,12 @@ namespace Crossing
         internal static string ObservationHash(DuelView full)
         {
             Check(full.PublicAudience,"Expected a Full Watch observation.");
+            // Preserve the Original digest byte for byte. Even a quiet
+            // District view must identify its distinct simulation contract.
+            RidgeImpactResult.Validate(full.CombatRules);
+            bool district=full.CombatRules==RidgeCombatRules.District;
             return Digest(w=>{
+                if(district) w.Write((byte)full.CombatRules);
                 w.Write(full.Tick); w.Write(full.Winner); w.Write(full.ActiveMask);
                 w.Write(full.Layout.Code); w.Write(full.Config.Digest); w.Write(full.SeatCount);
                 foreach(var p in full.Participants)
@@ -593,6 +600,7 @@ namespace Crossing
                     w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
                     w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                     w.Write(e.Damage); w.Write(e.Repaired); w.Write(e.Lethal);
+                    if(district) w.Write((byte)e.Outcome);
                 }
             });
         }

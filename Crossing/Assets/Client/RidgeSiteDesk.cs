@@ -89,14 +89,7 @@ namespace Crossing
                 var p=site.ToWorld(Mathf.RoundToInt(sx*site.LocalHalfX),Mathf.RoundToInt(sy*site.LocalHalfY));
                 return lens.WorldToScreenPoint(scene.Ground(p.X,p.Y));
             }
-            void Stroke(Vector3 a,Vector3 b)
-            {
-                if (a.z<=lens.nearClipPlane || b.z<=lens.nearClipPlane) return;
-                var p=new Vector2(a.x,Screen.height-a.y)/Scale;
-                var q=new Vector2(b.x,Screen.height-b.y)/Scale;
-                Line(p,q,Ink,4);
-                Line(p,q,tint,2);
-            }
+            void Stroke(Vector3 a,Vector3 b)=>DrawSiteStroke(a,b,lens.nearClipPlane,tint);
             var nw=Corner(-1,-1);
             var ne=Corner(1,-1);
             var se=Corner(1,1);

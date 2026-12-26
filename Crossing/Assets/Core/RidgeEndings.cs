@@ -268,7 +268,7 @@ namespace Crossing
 
             bool Reaches(int sx, int sy)
             {
-                if (sy < top || sy > bottom) return false;
+                if (sx < left || sx > right || sy < top || sy > bottom) return false;
                 if (exclusion is { } box && sx >= box.L && sx <= box.R && sy >= box.T && sy <= box.B) return false;
                 if(body is RidgeBody shape)
                     return (dock==null || dock.Value.Distance(sx,sy)>sea.Marine.HullRadius) &&
@@ -277,7 +277,7 @@ namespace Crossing
                 return RidgeSpan(sx, sy, tx, ty) <= (long)reach * reach && sea.Navigable(sx, sy);
             }
 
-            // All hull exclusions are closed rectangles. Slide a candidate
+            // On the rectangular part of the chart slide a candidate
             // towards the target along X, then Y, without increasing range.
             // Each slide stops at the target, the map bound, or the first
             // millimetre outside one of the expanded land rectangles.
@@ -300,7 +300,32 @@ namespace Crossing
                 foreach (var land in sea.Land)
                     if (sx >= land.L - gap && sx <= land.R + gap &&
                         (Reaches(sx, land.T - gap - 1) || Reaches(sx, land.B + gap + 1))) return true;
+                foreach(var cut in sea.Cuts)
+                {
+                    var p=cut.Bounds;
+                    if(sx>=p.L-gap && sx<=p.R+gap &&
+                       (Reaches(sx,p.T-gap-1) || Reaches(sx,p.B+gap+1))) return true;
+                }
                 return false;
+            }
+
+            // A curved shore can place the only legal shot between two
+            // rectangle projections. Test the first open integer station
+            // along each diagonal, clipping to this shot's search window.
+            // The offset frontier is monotone, so an interval whose nearest
+            // possible corner is out of range never needs individual probes.
+            bool Frontier(ShoreCut cut,bool alongX,int lo,int hi)
+            {
+                if(lo>hi) return false;
+                int a=cut.Outside(lo,alongX,gap),b=cut.Outside(hi,alongX,gap);
+                int u=Math.Clamp(alongX ? x : y,lo,hi);
+                int v=Math.Clamp(alongX ? y : x,Math.Min(a,b),Math.Max(a,b));
+                int dx=Math.Max(0,Math.Abs((alongX ? u : v)-x)-halfX);
+                int dy=Math.Max(0,Math.Abs((alongX ? v : u)-y)-halfY);
+                if((long)dx*dx+(long)dy*dy>(long)(search+2)*(search+2)) return false;
+                int mid=lo+(hi-lo)/2,other=cut.Outside(mid,alongX,gap);
+                if(alongX ? Reaches(mid,other) : Reaches(other,mid)) return true;
+                return Frontier(cut,alongX,lo,mid-1) || Frontier(cut,alongX,mid+1,hi);
             }
 
             if (Column(Math.Clamp(x, left, right))) return true;
@@ -316,6 +341,18 @@ namespace Crossing
             if (exclusion is { } pier && (Column(pier.L - 1) || Column(pier.R + 1))) return true;
             foreach (var land in sea.Land)
                 if (Column(land.L - gap - 1) || Column(land.R + gap + 1)) return true;
+            foreach(var cut in sea.Cuts)
+            {
+                var p=cut.Bounds;
+                if(p.R+gap+1<left || p.L-gap-1>right || p.B+gap+1<top || p.T-gap-1>bottom) continue;
+                if(Column(p.L-gap-1) || Column(p.R+gap+1)) return true;
+                int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                bool alongX=Math.Abs(dx)>=Math.Abs(dy);
+                int shift=gap*Math.Sign(alongX ? dy : -dx);
+                int lo=alongX ? Math.Max(left,p.L+shift) : Math.Max(top,p.T+shift);
+                int hi=alongX ? Math.Min(right,p.R+shift) : Math.Min(bottom,p.B+shift);
+                if(Frontier(cut,alongX,lo,hi)) return true;
+            }
             return false;
         }
     }
