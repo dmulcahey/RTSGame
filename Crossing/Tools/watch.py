@@ -28,6 +28,7 @@ from watch_stops import require
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 HOST = ROOT / "Crossing/Builds/Host/CrossingServer"
 MIN_TIMING_TICKS = 60
+TRANSITION_POLLS = 8
 ACTIVITY_COLUMNS = ("movement", "combat", "economy", "directed", "sensing",
                     "actors", "minimum", "maximum", "steps", "actorTicks")
 
@@ -77,10 +78,48 @@ def allocation_coverage(rows, previous=1):
                 attributedBytes=sum(totals.values()) if None not in totals.values() else None)
 
 
+def report_age(row, count, ready):
+    age = float(row["reportAgeMs"])
+    require(isfinite(age) and isfinite(ready) and ready >= 0 and
+            (age >= ready or (age == -1 and not count and int(row["tick"]) == 1)),
+            "Invalid state age at submission")
+    return age
+
+
+def poll_span(group):
+    """The first submission is the clock origin. Every subsequent poll owns one interval."""
+    times = [float(r["wallSeconds"]) for r in group]
+    ticks = [int(r["tick"]) for r in group]
+    contacts = [int(r["contacts"]) for r in group]
+    require(all(isfinite(t) and t >= 0 for t in times) and all(a < b for a, b in zip(times, times[1:])),
+            "Invalid live submission clock")
+    require(min(contacts) >= 0, "Invalid live contact count")
+    advances = [b-a for a, b in zip(ticks, ticks[1:])]
+    require(min(advances) >= 0, "Reversed live tick")
+    published, repeated = [], []
+    for count, row in zip(advances, group[1:]):
+        age = report_age(row, count, float(row["readyToPollMs"]))
+        if age >= 0:
+            (published if count else repeated).append(age)
+
+    def coverage(ages, eligible):
+        return dict(measured=len(ages), eligiblePolls=eligible, ms=summary(ages) if ages else None)
+
+    seconds = times[-1] - times[0]
+    steps, polls = ticks[-1] - ticks[0], len(advances)
+    batches = [n for n in advances if n]
+    return dict(fromTick=ticks[0], throughTick=ticks[-1], ticks=steps, seconds=seconds,
+                simulationTicksPerSecond=steps / seconds, intervals=polls, pollsPerSecond=polls / seconds,
+                publications=len(batches), publicationsPerSecond=len(batches) / seconds,
+                multiStepPublications=sum(n > 1 for n in batches), lastBatchSteps=batches[-1] if batches else None,
+                publishedAge=coverage(published, len(batches)), repeatedAge=coverage(repeated, polls-len(batches)),
+                actorPolls=sum(n > 0 for n in contacts), contactRows=sum(contacts))
+
+
 def live_windows(group, rate, speed):
     """Assign each whole update to its starting game minute. Include the last crossing frame."""
     windows = []
-    first = 8  # post-load boundary shared with the steady throughput measurement
+    first = TRANSITION_POLLS
     allocation_coverage(group[:first + 1])
     # Keep the last publication across minute boundaries. Count complete
     # intervals inside the steady sample only, even when a poll repeats.
@@ -112,9 +151,7 @@ def live_windows(group, rate, speed):
         for count, row in zip(steps, rows):
             times = tuple(float(row[k]) for k in fields)
             require(all(isfinite(t) and t >= 0 for t in times), "Invalid worker timing")
-            age = float(row["reportAgeMs"])
-            require(isfinite(age) and (age >= times[4] or (age == -1 and not count and int(row["tick"]) == 1)),
-                    "Invalid state age at submission")
+            age = report_age(row, count, times[4])
             if age >= 0:
                 ages.append(age)
             if count:
@@ -197,7 +234,9 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
             raise ValueError(f"Offscreen camera missing in cycle {c}")
         # A row is sampled after camera submission. This is not a display timestamp.
         # Exclude the first costly load from the rate and report its delayed timings separately.
-        elapsed = float(group[-1]["wallSeconds"]) - float(group[8]["wallSeconds"])
+        span = poll_span(group)
+        start = group[TRANSITION_POLLS]
+        elapsed = float(group[-1]["wallSeconds"]) - float(start["wallSeconds"])
         # Keep one slot per poll. Duplicate or invalid samples reduce coverage
         # and break hitch streaks even across the transition/steady boundary.
         cpu = []
@@ -209,13 +248,13 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
             state = verify_gpu_sample(row, frequency)
             if stamp <= latest:
                 cpu.append((stamp, 0))
-                if i >= 8:
+                if i >= TRANSITION_POLLS:
                     gpu["Stale" if stamp else "Missing"] += 1
                 continue
             latest = stamp
             ms = float(row["cpuMs"])
             cpu.append((stamp, ms if isfinite(ms) and ms > 0 else 0))
-            if i >= 8:
+            if i >= TRANSITION_POLLS:
                 gpu[state] += 1
                 if state == "Unbounded":
                     unbounded.append(float(row["gpuMs"]))
@@ -225,7 +264,7 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
                     value = float(row[name])
                     if isfinite(value) and value > 0:
                         data.append(value)
-        transition, steady = cpu[:8], cpu[8:]
+        transition, steady = cpu[:TRANSITION_POLLS], cpu[TRANSITION_POLLS:]
         valid = sum(ms > 0 for _, ms in transition)
         measurements = {}
         for name, data in samples.items():
@@ -233,17 +272,23 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
                                       timing=summary(data) if len(data) >= .9*len(steady) else None)
         measurements["gpuMs"].update(evidence=gpu, unboundedReadings=summary(unbounded) if unbounded else None)
         for name in ("draws", "triangles"):
-            data = [int(row[name]) for row in group[8:] if int(row.get(name, -1)) > 0]
-            measurements[name] = dict(valid=len(data), eligiblePolls=len(group)-8,
-                                      count=summary(data) if len(data) >= .9*(len(group)-8) else None)
+            data = [int(row[name]) for row in group[TRANSITION_POLLS:] if int(row.get(name, -1)) > 0]
+            measurements[name] = dict(valid=len(data), eligiblePolls=len(steady),
+                                      count=summary(data) if len(data) >= .9*len(steady) else None)
         results.append(dict(cycle=c, native=measurements, rendered=rendered, windows=live_windows(group, rate, speed),
                             transitionCpuCoverage=dict(valid=valid, eligiblePolls=len(transition)),
                             transitionCpuHitches=hitches(transition) if valid >= .9*len(transition) else None,
                             cpuHitches=hitches(steady) if measurements["cpuMs"]["timing"] else None,
-                            simulationTicksPerSecond=(int(group[-1]["tick"]) - int(group[8]["tick"])) / elapsed,
+                            pollSpan=span, simulationRateScope="post-transition",
+                            simulationTicksPerSecond=(int(group[-1]["tick"]) - int(start["tick"])) / elapsed,
                             collections=int(group[-1]["collections"]) - int(group[0]["collections"])))
     return dict(cycles=results, memory=counters, notes=[
         "Offscreen camera. No displayed FPS or speaker output measurement.",
+        f"Cycle simulationTicksPerSecond excludes the first {TRANSITION_POLLS} polls. "
+        "pollSpan covers first to last submission, with ages on intervals after the first poll. "
+        "A publication can batch several ticks. Its age and worker time belong to the batch.",
+        "walkerSnapshots and walkers-N.json are cumulative. Only verified cycle deltas show measured work. "
+        "Production walker submissions leave camera completion unmeasured.",
         "Windows include whole frame intervals after load. presentMs is LateUpdate preparation. updateMs includes stepMs and reportMs.",
         "publishMs covers queue, step, report and ready-to-poll time for completed batches. "
         "Report age runs from worker completion through submission, including repeated frames.",
@@ -288,27 +333,127 @@ def input_receipt(log, opening, board, host):
                 acceptanceMs=receipt, movementMs=shown, fingerprint=state)
 
 
-def field_receipt(log, opening, single):
+def field_stamps(row, *fields):
+    return all(type(row.get(k)) is int and 0 < row[k] < 2**63 for k in fields)
+
+
+def field_gesture(t, crew):
+    """Check active camera samples and return the exact inputs to compare across live crew trials."""
+    # The batch window is environmental evidence. The virtual mouse, HUD
+    # and submitted lens must all use the same target pixel coordinates.
+    width, height = t["width"], t["height"]
+    points = ("select", "press", "capturedPress") + (("dragFrom", "dragTo") if crew else ())
+    require(stops.integers(t, ("width", "height", "screenWidth", "screenHeight", "hudWidth", "hudHeight",
+                               "selectedUnit", "targetX", "targetY")) and
+            min(t["screenWidth"], t["screenHeight"]) > 0 and
+            (t["hudWidth"], t["hudHeight"]) == (width, height) and
+            all(0 <= t[k]["x"] < width and 0 <= t[k]["y"] < height for k in points) and
+            t["hudPress"]["x"] == t["press"]["x"] and
+            isclose(t["hudPress"]["y"] + t["press"]["y"], height, rel_tol=1e-6) and
+            t["press"] == t["capturedPress"] and t["selectedUnit"] in {o["unit"] for o in t["orders"]},
+            "Missing active surface, actor or target press")
+    steps = ("yard", "sweeping", "survey", "click", "down", "up", "target", "delayed") if crew else ("target",)
+    cuts = steps + ("motion",) + (("overview", "home") if crew else ())
+    poses = []
+    for i, name in enumerate(cuts):
+        cut = t[name]
+        rotation = [cut["rotation"][k] for k in "xyzw"]
+        require(stops.integers(cut, ("tick", "frame")) and cut["frame"] > 0 and
+                field_stamps(cut, "lensAt", "submission") and 0 < cut["fov"] < 180 and
+                isfinite(cut["distance"]) and cut["distance"] > 0 and
+                all(isfinite(cut["eye"][k]) for k in "xyz") and
+                isclose(sum(v*v for v in rotation), 1, rel_tol=1e-5), "Invalid active camera pose")
+        if i:
+            previous = t[cuts[i-1]]
+            require(all(cut[k] > previous[k] for k in ("frame", "submission", "lensAt")) and
+                    (cut["tick"] >= previous["tick"] if name in ("overview", "home") else cut["tick"] > previous["tick"]),
+                    "Stale camera submission or live report")
+        # The real flight advances by frame delta. Match its exact endpoints
+        # across trials and check the intermediate sample on each trajectory.
+        if name != "sweeping":
+            poses.append((cut["eye"], cut["rotation"], cut["distance"], cut["fov"]))
+    require(t["target"]["lensAt"] <= t["queuedAt"] and t[steps[-1]]["tick"] == t["inputTick"],
+            "Press and dispatch did not use the declared reports")
+    if crew:
+        dx, dy = (t["dragTo"][k] - t["dragFrom"][k] for k in "xy")
+        yard, flight, survey = (t[k]["eye"] for k in ("yard", "sweeping", "survey"))
+        span = [survey[k] - yard[k] for k in "xyz"]
+        step = [flight[k] - yard[k] for k in "xyz"]
+        dot = sum(v*w for v, w in zip(span, step))
+        total = sum(v*v for v in span)
+        # The inset flight retains command pitch, yaw and lens. FlyTo
+        # interpolates range through a float log/exp round trip.
+        distance = t["sweeping"]["distance"]
+        low, high = sorted((t["yard"]["distance"], t["survey"]["distance"]))
+        require(0 < dot < total and t["openingTick"] <= t["yard"]["tick"] and
+                t["cutTick"] == t["survey"]["tick"] and
+                all(t["yard"][k] == t["sweeping"][k] == t["survey"][k] for k in ("rotation", "fov")) and
+                isclose(distance, min(high, max(low, distance)), rel_tol=1e-5) and
+                all(isclose(v*dot/total, w, abs_tol=1e-3) for v, w in zip(span, step)),
+                "Missing live camera flight between matched endpoints")
+        require(isfinite(t["clickTolerance"]) and t["clickTolerance"] > 0 and
+                dx*dx + dy*dy >= t["clickTolerance"]**2 and t["selectedBefore"] == 1 and
+                t["openingTick"] <= t["cutTick"] < t["click"]["tick"] and
+                t["delayed"]["submission"] == t["target"]["submission"] + 1 and
+                t["capturedAt"] <= t["delayed"]["lensAt"] <= t["drainAt"],
+                "Invalid live drag or retained press")
+    return (t["width"], t["height"], t["screenWidth"], t["screenHeight"],
+            poses, [t[k] for k in points], t["selectedUnit"], t["targetX"], t["targetY"],
+            t["clickTolerance"], [(o["sequence"], o["unit"], o["startX"], o["startY"], o["heading"],
+                                  o["x"], o["y"]) for o in t["orders"]])
+
+
+def field_receipt(log, opening, single, resolution, pressure_sha=None):
     """Join local Stopwatch stamps to the verified host inputs and exact rendered reports."""
     from workspace import unique
     rows = re.findall(r"^Watch field verified (.+)$", log, re.M)
-    require(len(rows) == 2, "Expected one single and one crew field trace")
-    control, group = (json.loads(row, object_pairs_hook=unique) for row in rows)
+    require(len(rows) == (2 if pressure_sha is None else 3), "Missing or unexpected field trial")
+    trials = [json.loads(row, object_pairs_hook=unique) for row in rows]
+    control, group = trials[:2]
     # FrameTimingManager has a separate counter. Never mix it with Stopwatch.
     frequency = control["frequency"]
     require(type(frequency) is int and frequency > 0 and control["id"] == single["id"] and control["fingerprint"] == single["fingerprint"] and
             control["endTick"] == single["endTick"] and control["motion"]["tick"] == single["movedTick"] and
             group["id"] not in (opening, control["id"]) and group["crew"] == control["crew"] >= 2,
             "Unmatched opening, crew or save")
-    for trial, size in ((control, 1), (group, group["crew"])):
+    baseline = None
+    for index, trial in enumerate(trials):
+        size = 1 if index == 0 else group["crew"]
         motion, orders = trial["motion"], trial["orders"]
-        require(trial["opening"] == opening and re.fullmatch("[a-f0-9]{32}", trial["id"]) and
+        require((trial["width"], trial["height"]) == resolution,
+                "Field camera size differs from the requested Watch target")
+        require(trial["crew"] == group["crew"] and re.fullmatch("[a-f0-9]{32}", trial["id"]) and
                 re.fullmatch("[0-9A-F]{64}", trial["fingerprint"]) and trial["frequency"] == frequency and
-                0 < trial["inputTick"] < motion["tick"] <= trial["endTick"] and
+                0 < trial["openingTick"] <= trial["inputTick"] < motion["tick"] <= trial["endTick"] and
                 len(orders) == size == len({o["unit"] for o in orders}) and 1 <= trial["firstSequence"] <= size,
                 "Missing or repeated March identity")
+        require(stops.integers(trial, ("openingTick", "inputTick", "cutTick", "visibleTraces", "traceTick",
+                                       "clickTraces", "clickTraceTick", "responseTraces", "responseTraceTick")) and
+                field_stamps(trial, "frequency", "queuedAt", "capturedAt", "drainAt", "ackAt", "observedAt", "motionAt") and
+                0 < trial["queuedAt"] <= trial["capturedAt"] <= trial["drainAt"] and
+                max(o["receivedAt"] for o in orders) <= trial["ackAt"], "Missing or unordered gesture or HUD receipt")
+        gesture = field_gesture(trial, index != 0)
+        if index < 2:
+            require(trial["opening"] == opening and trial["openingTick"] == 1 and trial["pressureSha256"] == "" and
+                    trial["visibleTraces"] == trial["traceTick"] == trial["clickTraces"] ==
+                    trial["clickTraceTick"] == trial["responseTraces"] == trial["responseTraceTick"] == 0,
+                    "Unexpected pressure on calm opening")
+            if index == 1:
+                baseline = gesture
+        else:
+            require(stops.valid_hash(pressure_sha) and trial["pressureSha256"] == pressure_sha and
+                    re.fullmatch("[a-f0-9]{32}", trial["opening"]) and
+                    len({opening, control["id"], group["id"], trial["opening"], trial["id"]}) == 5 and
+                    trial["visibleTraces"] > 0 and trial["clickTraces"] > 0 and 1 < trial["openingTick"] and
+                    trial["cutTick"] < trial["clickTraceTick"] <= trial["click"]["tick"] and
+                    trial["up"]["tick"] < trial["traceTick"] <= trial["target"]["tick"] and
+                    (trial["responseTraces"] == trial["responseTraceTick"] == 0 or trial["responseTraces"] > 0 and
+                     trial["inputTick"] < trial["responseTraceTick"] <= motion["tick"]),
+                    "Missing fresh visible fire on the requested live restore")
+            require(baseline == gesture, "Crew, camera, gesture or formation changed under pressure")
         for seq, order in enumerate(orders, 1):
-            require(stops.integers(order, ("unit", "x", "y", "acceptedTick", "sequence")) and
+            require(stops.integers(order, ("unit", "x", "y", "acceptedTick", "sequence", "startX", "startY", "heading")) and
+                    field_stamps(order, "inputAt", "previewAt", "receivedAt") and
                     order["sequence"] == seq and order["unit"] > 0 and
                     trial["inputTick"] <= order["acceptedTick"] <= trial["endTick"] and
                     isfinite(order["pointerQueueMs"]) and order["pointerQueueMs"] > 0 and
@@ -317,7 +462,7 @@ def field_receipt(log, opening, single):
             for name, stamp in (("previewMs", "previewAt"), ("acceptanceMs", "receivedAt")):
                 order[name] = (order[stamp] - order["inputAt"]) * 1000 / frequency
         first = orders[trial["firstSequence"] - 1]
-        require(first["acceptedTick"] < motion["tick"] and first["receivedAt"] <= motion["beginAt"] and
+        require(first["acceptedTick"] < motion["tick"] and first["receivedAt"] <= trial["observedAt"] <= motion["beginAt"] and
                 motion["lensAt"] <= trial["motionAt"] <= motion["readAt"], "Stale motion frame")
         trial["movementMs"] = (trial["motionAt"] - first["inputAt"]) * 1000 / frequency
         trial["offscreenMs"] = (motion["readAt"] - first["inputAt"]) * 1000 / frequency
@@ -330,22 +475,42 @@ def field_receipt(log, opening, single):
                     isclose(trial["movementMs"], single["movementMs"]), "Single order control changed")
         else:
             overview, home = trial["overview"], trial["home"]
-            require(motion["tick"] <= overview["tick"] == home["tick"] < trial["resumedTick"] <= trial["endTick"]
+            require(trial["ackAt"] <= overview["beginAt"] and
+                    motion["tick"] <= overview["tick"] == home["tick"] < trial["resumedTick"] <= trial["endTick"]
                     and overview["distance"] != home["distance"] and overview["pixels"] != home["pixels"] and
                     all(o["receivedAt"] <= overview["beginAt"] and o["acceptedTick"] <= overview["tick"]
                         for o in orders), "Unconfirmed pause, camera change or resume")
             frames += [overview, home]
         for i, frame in enumerate(frames):
-            require(0 < frame["beginAt"] <= frame["lensAt"] <= frame["readAt"] and
+            require(field_stamps(frame, "beginAt", "readAt") and
+                    0 < frame["beginAt"] <= frame["lensAt"] <= frame["readAt"] and
                     isfinite(frame["distance"]) and frame["distance"] > 0 and
                     re.fullmatch("[a-f0-9]{64}", frame["pixels"]) and frame["frame"] > 0 and
                     (i == 0 or frames[i-1]["frame"] < frame["frame"] and
                      frames[i-1]["readAt"] <= frame["beginAt"]), "Stale or incomplete offscreen sample")
             frame["readMs"] = (frame["readAt"] - frame["beginAt"]) * 1000 / frequency
-    return dict(single=control, group=group, notes=[
-        "Synthetic pointer queue ends at dispatch. Stopwatch intervals start at client send. Preview is HUD layout only.",
+        def intervals(pairs):
+            values = [(end - start) * 1000 / frequency for start, end in pairs]
+            return dict(n=len(values), **summary(values))
+        trial["intervalsMs"] = dict(
+            queueToCapture=intervals([(trial["queuedAt"], trial["capturedAt"])]),
+            captureToDrain=intervals([(trial["capturedAt"], trial["drainAt"])]),
+            drainToOrderSendStart=intervals((trial["drainAt"], o["inputAt"]) for o in orders),
+            sendToPreview=intervals((o["inputAt"], o["previewAt"]) for o in orders),
+            sendToReceipt=intervals((o["inputAt"], o["receivedAt"]) for o in orders),
+            finalReceiptToHud=intervals([(max(o["receivedAt"] for o in orders), trial["ackAt"])]),
+            movingOrderReceiptToMovedReport=intervals([(first["receivedAt"], trial["observedAt"])]),
+            movedReportToLens=intervals([(trial["observedAt"], motion["lensAt"])]),
+            lensToReadback=intervals([(motion["lensAt"], motion["readAt"])]),
+            captureToReadback=intervals([(trial["capturedAt"], motion["readAt"])]))
+    return dict(single=control, group=group, pressure=trials[2] if pressure_sha else None, notes=[
+        "Functional samples only. Capture is a virtual right press with deliberate delay. Preview and acknowledgment are HUD layout.",
+        "One gesture per trial. Per-order samples share a gesture. These samples cannot establish peak load or typical latency.",
+        "Pressure requires distinct fresh visible traces at selection and target. Only responseTraces reports fresh fire at first motion.",
         "Acceptance ends at client receipt. Movement is the first visible moved pose after lens submission.",
-        "Offscreen includes synchronous readback, conversion and PNG encoding. No physical display measurement."])
+        "Offscreen includes synchronous readback, conversion and PNG encoding. The live survey sweep precedes selection.",
+        "Each crew trial checks a distinct in-flight pose. The later overview and home jumps are paused controls.",
+        "Host validation, commit and publication wall clocks, GPU completion, sound and physical display are unobserved."])
 
 
 def check_activity(ref):
@@ -478,6 +643,85 @@ def live_history(log):
     return dict(held=held, rewind=rewind, live=live, viewer=viewer)
 
 
+def workload_clock(text, reference, cycles, snapshots):
+    """WatchDiagnostics stamps the full staged loop on a separate Stopwatch clock."""
+    lines = [s for s in text.splitlines() if s.startswith(("Watch validated", "Watch costs"))]
+    if not lines:
+        for cycle in cycles:
+            cycle["liveLoop"] = dict(status="missing")
+        return dict(status="missing")
+    require(len(lines) == len(cycles)+2 and lines[0].startswith("Watch validated ") and
+            all(s.startswith("Watch costs ") for s in lines[1:]), "Incomplete or reordered Watch costs")
+    validation, = watch_defaults.probes(lines[0], "Watch validated ", "hash canonical start ticks frequency")
+    watch_defaults.numbers(validation, ("ticks", "frequency"))
+    hz = validation["frequency"]
+    require(validation["hash"] == reference["sourceSha256"] and
+            validation["canonical"] == reference["canonicalHash"] and
+            validation["start"] == reference["openingFingerprint"], "Unbound Watch validation clock")
+    require(0 < hz < 2**63 and 0 <= validation["ticks"] < 2**63 and
+            all(row["ClockFrequency"] in (0, hz) for row in snapshots), "Invalid Watch Stopwatch clock")
+    costs = watch_defaults.probes("\n".join(lines[1:]), "Watch costs ",
+                                  "cycle opening restoreAndSetup live verifyAndSave")
+    steps = reference["activity"]["steps"]
+    for i, row in enumerate(costs):
+        fields = ("restoreAndSetup", "live", "verifyAndSave")
+        watch_defaults.numbers(row, fields)
+        require(row["cycle"] == str(i) and row["opening"] == reference["openingFingerprint"] and
+                row["live"] > 0 and all(row[k] < 2**63 for k in fields), "Invalid Watch cycle costs")
+        if i:
+            cycle = cycles[i-1]
+            live = row["live"] / hz
+            require(cycle["cycle"] == i and cycle["pollSpan"]["ticks"] == steps and
+                    live >= cycle["pollSpan"]["seconds"], "Watch live loop disagrees with observed polls")
+            cycle["liveLoop"] = dict(status="measured", ticks=steps, seconds=live,
+                                     simulationTicksPerSecond=steps / live,
+                                     restoreAndSetupSeconds=row["restoreAndSetup"] / hz,
+                                     verifyAndSaveSeconds=row["verifyAndSave"] / hz)
+    return dict(status="measured", frequency=hz, validationSeconds=validation["ticks"] / hz)
+
+
+def walker_periods(folder, result, snapshots):
+    """Use the comparison reader's submission, family, contact and residency proofs."""
+    import compare_measurements
+    verifier = Path(compare_measurements.__file__)
+    result["harness"]["inputs"][verifier.name] = digest(verifier)
+    cycles = result["cycles"]
+    pacing = [dict(c["pollSpan"], cycle=c["cycle"]) for c in cycles]
+    counts = result["configurationComparison"]["executions"]["walkerSnapshots"]
+    # Auxiliary counters are cumulative like the storage totals. Never
+    # subtract last-submission markers, gauges or unrelated report schemas.
+    # RidgeMetalWalkers subscribes to camera completion only during
+    # verification. Production snapshots carry default zeros for these fields.
+    extra = ("RepeatedFallbacks", "Errors")
+    try:
+        require(all(row.keys() == snapshots[0].keys() and
+                    all(type(row.get(k)) is int and 0 <= row[k] < 2**63 for k in extra)
+                    for row in snapshots), "Changed or incomplete walker snapshot schema")
+        require(all(k not in row or type(row[k]) is int and row[k] == 0 for row in snapshots
+                    for k in ("MainRendered", "MirrorRendered")), "Unexpected production walker camera evidence")
+        _, periods = compare_measurements.live_walkers(folder, result, counts, pacing)
+        for period, before, after in zip(periods, snapshots[:-1], snapshots[1:], strict=True):
+            delta = {k: after[k] - before[k] for k in extra}
+            require(min(delta.values()) >= 0 and delta["RepeatedFallbacks"] <= period["Fallbacks"],
+                    "Inconsistent supplementary walker counters")
+            for k in ("Frames", "Fallbacks", "Busy", "Dispatches", "Commands", "Enrolled"):
+                delta[k] = period[k]
+            for k in ("RepeatedFrames", "RetainedInputFrames", "RetainedInputRows", "RetainedPoses",
+                      "RetainedSelections", "NativeDirtyRows", "BytesUploaded", "BytesCopied", "PatchRows",
+                      "SharedInputBytes", "NativeMirrors", "ReleasedMirrors"):
+                delta[k] = period["residency"][k]
+            period["delta"] = delta
+    except ValueError as problem:
+        # A valid ordinary view may have contacts but no eligible walkers.
+        # Keep comparison admission strict without inferring a sampled path.
+        for cycle in cycles:
+            cycle["walkers"] = dict(status="unverified", reason=str(problem))
+        return
+    for cycle, period in zip(cycles, periods, strict=True):
+        cycle["walkers"] = dict(status=period["path"], lastSubmission=period["lastSubmission"],
+                                delta=period["delta"])
+
+
 def live_result(folder, args, player):
     lines = (folder / "player.txt").read_text().splitlines()
     pairs = re.findall(r"\b(\w+)=(\S+)", "\n".join(lines))
@@ -568,8 +812,16 @@ def live_result(folder, args, player):
         require(len(saves) == 1, "Missing private solo save control")
         result["input"] = input_receipt(log, saves[0], fields["board"], digest(HOST))
         if args.verify_field_orders:
-            result["fieldOrders"] = field_receipt(log, saves[0], result["input"])
+            pressure = getattr(args, "field_pressure_sha256", None)
+            result["fieldOrders"] = field_receipt(log, saves[0], result["input"], (args.width, args.height), pressure)
             saves.append(result["fieldOrders"]["group"]["id"])
+            if pressure:
+                copy = Path("field-pressure.rcm")
+                private_file(folder / copy)
+                require(digest(folder / copy) == pressure, "Changed pressure recording")
+                raw.append(copy)
+                trial = result["fieldOrders"]["pressure"]
+                saves.extend((trial["opening"], trial["id"]))
         for key in (*saves, result["input"]["id"]):
             raw.append(Path("live-issues/RidgeMatches") / (key + ".crossing-match"))
         for item in raw:
@@ -577,6 +829,17 @@ def live_result(folder, args, player):
                 private_file(folder / item)
         result["notes"].append("Functional issue verification ran before warmup. Exclude this run from comparisons.")
     result["files"] = {str(path): digest(folder / path) for path in raw}
+    if "cycles" in result:
+        snapshots = [watch_defaults.load(folder / f"walkers-{i}.json") for i in range(args.cycles + 1)]
+        walker_periods(folder, result, snapshots)
+        if result["configurationComparison"]["diagnostic"]:
+            result["notes"].append("Diagnostic Watch configuration. Keep calibration and tagged captures separate "
+                                   "from ordinary offscreen measurements.")
+        if args.workload:
+            log = (folder / "unity.log").read_text(errors="replace")
+            result["workloadClock"] = workload_clock(log, reference, result["cycles"], snapshots)
+            result["notes"].append("liveLoop covers the complete staged loop including the first update and final "
+                                   "frame wait. Validation, restore and verification costs are separate.")
     return result
 
 
@@ -665,6 +928,8 @@ def parse_case(argv=None):
     source.add_argument("--replay", metavar="FILE.rcm", help="local recording for offscreen capture")
     parser.add_argument("--verify-field-orders", action="store_true",
                         help="Include live issue controls, ordered crew March and paused camera jumps before warmup")
+    parser.add_argument("--field-pressure", metavar="SOLO.rcm", default=argparse.SUPPRESS,
+                        help="Repeat the same crew gesture during fresh visible fire after a live solo restore")
     parser.add_argument("--verify-live-issues", action="store_true", help="Check live issue controls before recorded cycles")
     parser.add_argument("--speed", metavar="X", help="Live Watch speed in tenths, e.g. 1.1 or 8")
     parser.add_argument("--seed", type=int)
@@ -690,6 +955,17 @@ def parse_case(argv=None):
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
     args.verify_live_issues |= args.verify_field_orders
+    if hasattr(args, "field_pressure"):
+        if not args.verify_field_orders or args.timing:
+            parser.error("--field-pressure requires functional --verify-field-orders")
+        try:
+            source = Path(args.field_pressure)
+            private_file(source)
+            require(source.suffix == ".rcm" and source.stat().st_size > 0, "Expected a private solo .rcm")
+            args.field_pressure_sha256 = digest(source)
+            args.field_pressure = str(source.resolve(strict=True))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     parse_resolution(parser, args)
     args.width, args.height = args.resolution or ((None, None) if args.verify_sequence else stops.SIZE)
     if args.starts is not None and args.starts < 0:
@@ -837,6 +1113,16 @@ def prepare_case(args, folder, recording, player_hash, issue_endings=None):
     if not (args.replay or args.workload or args.dry_run):
         args.paired_draws = paired_draws(args.starts)
     folder.mkdir(mode=0o700, parents=True)
+    if hasattr(args, "field_pressure"):
+        source = Path(args.field_pressure)
+        private_file(source)
+        data = stops.read(source)
+        require(stops.sha(data) == args.field_pressure_sha256, "Changed pressure recording")
+        copy = folder / "field-pressure.rcm"
+        with copy.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(data)
+        args.field_pressure = str(copy.resolve(strict=True))
     if args.workload:
         bind_workload(args, folder, prepare=True)
     config = dict(vars(args))

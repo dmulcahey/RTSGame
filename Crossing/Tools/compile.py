@@ -114,6 +114,19 @@ def plant_commands(assets):
     return path
 
 
+def editor_test_reference(project, tools):
+    # toolchain.resolve has checked the imported package graph and installed
+    # built-ins against this lock. Use the selected Editor's own NUnit.
+    package = 'com.unity.ext.nunit'
+    pin = toolchain.read(project/'Packages/packages-lock.json')['dependencies'].get(package, {})
+    root = Path(tools['paths']['scripting']).parent/'PackageManager/BuiltInPackages'/package
+    metadata = toolchain.read(root/'package.json')
+    if (pin.get('source') != 'builtin' or metadata.get('name') != package
+            or metadata.get('version') != pin.get('version')):
+        raise ValueError('Use the matching built-in NUnit package for Editor tests')
+    return toolchain.file(root/'net472/unity-custom/nunit.framework.dll', 'Restore the selected Editor’s NUnit package.')
+
+
 def unity(project, target, output, extra, references, defines, env, profile):
     tools = toolchain.resolve('preflight', project, assemblies=references)
     paths = {k:Path(v) for k,v in tools['paths'].items()}
@@ -126,6 +139,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
             if projections.digest(sibling/relative) != projections.digest(project/relative):
                 raise ValueError(f'Incompatible package references: {relative}')
     root, packages = paths['scripting'], paths['assemblies']
+    if target == 'editor':
+        nunit = editor_test_reference(project, tools)
     required = DEFINES[target]
     if defines and set(defines) != set(BASE + required):
         raise ValueError(f"Wrong defines for {target}. Expected {','.join(BASE + required)}")
@@ -162,9 +177,10 @@ def unity(project, target, output, extra, references, defines, env, profile):
     # label need not recompile Core. Input order and symbols are also significant.
     info = {}
     def build(name, assembly, dependencies, engine=False):
-        flags = BASE + required
+        tests = name == 'EditorTests'
+        flags = BASE + required + (('UNITY_INCLUDE_TESTS',) if tests else ())
         refs = [*core_refs, *dependencies, *(player_refs if engine else [])]
-        sources = product[name]
+        sources = product['Editor' if tests else name]
         if not sources:
             raise ValueError(f'No {name} sources')
         inputs = shared + (package_inputs if engine else []) + sources + refs
@@ -177,8 +193,15 @@ def unity(project, target, output, extra, references, defines, env, profile):
                     'versions':tools['versions'], 'sourceOrder':[str(p) for p in sources]}
         before = state()
         checker = name == 'PlayerCalls'
-        out = output/(assembly + ('.exe' if checker else '.dll'))
-        receipt = output/(assembly+'.json')
+        # InternalsVisibleTo requires the same Editor assembly identity.
+        # Separate the outputs, diagnostics and cache receipts by directory.
+        folder = output/'tests' if tests else output
+        if tests:
+            if folder.resolve() != folder:
+                raise ValueError('Editor test compilation requires a separate local output folder')
+            folder.mkdir(exist_ok=True)
+        out = folder/(assembly + ('.exe' if checker else '.dll'))
+        receipt = folder/(assembly+'.json')
         previous = {}
         try:
             previous = toolchain.read(receipt)
@@ -196,8 +219,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
             if name == 'PlantCommands':
                 args.append('-unsafe+')
             args += ['-r:'+str(p) for p in refs] + sources
-            log = output/(assembly+'.log')
-            duration = run(args, output, log, env)
+            log = folder/(assembly+'.log')
+            duration = run(args, folder, log, env)
             if state() != before:
                 raise ValueError(f'{assembly} changed during compilation. Retry on a sealed source.')
             write_json(receipt, dict(inputs=before, digest=projections.digest(out)))
@@ -206,14 +229,16 @@ def unity(project, target, output, extra, references, defines, env, profile):
         if checker:
             return out
         info[name] = dict(sources=len(sources), compiled=bool(reasons), seconds=duration, invalidated=reasons)
-        print(f"{target} {assembly} {len(sources)} files · {reasons[0] if reasons else 'unchanged'}")
+        print(f"{target} {out.relative_to(output).with_suffix('')} {len(sources)} files · {reasons[0] if reasons else 'unchanged'}")
         return out
     core = build('Core','Crossing.Core',[])
     link = build('Link','Crossing.Link',[core])
     commands = build('PlantCommands',plants.stem,[],True)
     app = build('Client','Assembly-CSharp',[core,link,commands],True)
     if target == 'editor':
-        build('Editor','Assembly-CSharp-Editor',[core,link,commands,app],True)
+        dependencies = [core,link,commands,app]
+        build('Editor','Assembly-CSharp-Editor',dependencies,True)
+        build('EditorTests','Assembly-CSharp-Editor',[*dependencies,nunit],True)
     else:
         extensions = root/'BCLExtensions/TargetingPacks/netstandard2.1/ref'
         product['PlayerCalls'] = [Path(__file__).with_name('PlayerCalls.cs')]
@@ -324,7 +349,7 @@ def checked_results(items, rows):
         else:
             layers = {'Core', 'Link', 'Client', 'PlantCommands'}
             if target == 'editor':
-                layers.add('Editor')
+                layers.update(('Editor', 'EditorTests'))
             if set(result.get('assemblies', {})) != layers:
                 raise ValueError(f'Incomplete {target} assembly list')
         results[index] = result
@@ -365,7 +390,9 @@ def _compile(args, cli, project):
     def prerequisites():
         toolchain.scratch(base)
         for operation in dict.fromkeys('scenario' if t in MANAGED else 'preflight' for t in targets):
-            toolchain.resolve(operation, project, assemblies=args.assemblies)
+            tools = toolchain.resolve(operation, project, assemblies=args.assemblies)
+            if operation == 'preflight' and 'editor' in targets:
+                editor_test_reference(project, tools)
         for target in targets:
             if target in MANAGED and not (project/MANAGED[target]).is_file():
                 raise ValueError(f'Missing {project/MANAGED[target]}')

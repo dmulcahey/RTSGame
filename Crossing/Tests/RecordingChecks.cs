@@ -501,6 +501,7 @@ namespace Crossing
             Advance(game, 10); Advance(resumed, 10);
             var continued = again.Capture();
             continued.Verify();
+            FieldContinuation(continued);
             Require(continued.FinalFingerprint == capture.Capture().FinalFingerprint &&
                 continued.InputCount == capture.InputCount && saved.EndTick == 119, "Lost solo history or pending step");
             try { resumed.Continue(saved); throw new Exception("Expected active recorder refusal"); }
@@ -535,6 +536,46 @@ namespace Crossing
             try { staged.Practice(70); throw new Exception("Accepted fixture as practice"); }
             catch (InvalidDataException) { }
             Console.WriteLine("PASS save continuation, pending step, recorded window, sealed prefix, practice and fixture isolation");
+        }
+
+        // Watch compares just this link's commands. The same player may have
+        // moved and paused before restoring, even at the new order's tick.
+        private static void FieldContinuation(RecordedMatch seed)
+        {
+            var game=seed.Fork(seed.EndTick);
+            using var history=game.Continue(seed);
+            var crew=game.View(0).Units.Where(u=>u.Seat==0 && u.Kind==Hull.Worker).Take(2).ToArray();
+            var march=new Directive(Maneuver.March,crew[0].Id,crew[1].X,crew[1].Y,flags:OrderFlags.Direct);
+            var pause=new Directive(Maneuver.Pause,1);
+            var resume=new Directive(Maneuver.Pause,0);
+            Require(game.Apply(0,march) && game.Apply(0,pause) && game.Apply(0,resume),"Prior field controls");
+            var prior=RecordedMatch.Decode(history.Capture().Encode());
+            prior.Verify();
+            var live=prior.Fork(prior.EndTick);
+            using var capture=live.Continue(prior);
+            Require(live.Apply(0,march) && live.Apply(0,pause) && live.Apply(0,resume),"Fresh field controls");
+            var saved=RecordedMatch.Decode(capture.Capture().Encode());
+            saved.Verify();
+            var expected=new[]{march,pause,resume};
+            var fresh=saved.VerifiedPlayerSuffix(prior,0,expected);
+            Require(fresh.Length==3 && fresh.All(row=>row.Tick==prior.EndTick),"Lost same-tick continuation");
+            RejectRecording(()=>prior.VerifiedPlayerSuffix(prior,0,expected),"historical orders masking no new input");
+            RejectRecording(()=>saved.VerifiedPlayerSuffix(prior,1,expected),"other seat masking no new input");
+            var plain=new Directive(Maneuver.March,march.Unit,march.X,march.Y);
+            RejectRecording(()=>saved.VerifiedPlayerSuffix(prior,0,new[]{plain,pause,resume}),"lost March intent");
+            RejectRecording(()=>saved.VerifiedPlayerSuffix(prior,0,new[]{march,resume,pause}),"reordered continuation");
+            Require(live.Apply(0,new Directive(Maneuver.Stop,crew[0].Id)),"Unrelated post-restore order");
+            var extra=capture.Capture();
+            extra.Verify();
+            RejectRecording(()=>extra.VerifiedPlayerSuffix(prior,0,expected),"extra unrelated player input");
+            RejectRecording(()=>extra.VerifiedPlayerSuffix(prior,0,new[]{march,pause,resume,march}),
+                "unrelated input replacing a missing move");
+            // Deliberately corrupt an old directive without touching the
+            // published endpoint. Equality of end ticks and hashes is insufficient.
+            var wrong=RecordedMatch.Decode(prior.Encode());
+            wrong.Inputs[^1]=wrong.Inputs[^2];
+            RejectRecording(()=>saved.VerifiedPlayerSuffix(wrong,0,expected),"changed restored prefix");
+            Console.WriteLine("PASS exact restored field history and same-tick player suffix");
         }
 
         private static void PausedRecording()

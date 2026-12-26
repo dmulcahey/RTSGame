@@ -42,8 +42,8 @@ namespace Crossing
         private AudioSource audioBus = null!;
         private AudioClip orderSound = null!;
         private static string NameOf(Side value) => value == Side.Custodians ? "Custodians" : "Far Shore";
-        private Vector2 Pointer => new Vector2(FieldPixel.x, Screen.height - FieldPixel.y);
-        private float Scale => FieldHud.LayoutScale(Screen.width, Screen.height);
+        private Vector2 Pointer => ui.HudPixel(FieldPixel);
+        private float Scale => ui.PixelScale;
         private static string ElapsedPlay(int ticks)
         {
             int seconds=ticks/Duel.Rate;

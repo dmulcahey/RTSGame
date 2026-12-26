@@ -42,6 +42,7 @@ namespace Crossing
         }
 
         internal int PublicationSites => units.Sites.Count;
+        internal int OwnerMaskBytes => units.Hot.OwnerMaskBytes;
         internal int OwnerSites(int seat) => units.Sites.Count(actor=>actor.Seat==seat);
 
         // Staged history transition. Use the real crew roster and service
@@ -147,6 +148,43 @@ namespace Crossing
             return tail;
         }
 
+        // Deliberately invalid. The route is absent from a private row,
+        // but the existing boarding check must also run on pose refresh.
+        internal void CheckIdleProcessionRoute()
+        {
+            int id=CapacityFixture(0,Hull.Procession,1).Single();
+            var actor=Find(id)!;
+            var publish=LivePublisher();
+            var parked=publish(0).View(0).ReportedContact(id)!;
+            StageRevertedPosition(id);
+            var valid=publish(0);
+            if(parked.State!=Work.Idle || valid.Workload.OwnerReuses!=1 ||
+                valid.View(0).ReportedContact(id)!=parked)
+                throw new Exception("Parked Procession missed presentation reuse");
+            using var edit=new Scenario.Edit(this);
+            actor.SetPreparedPath(new[]{(actor.MapX,actor.MapY)});
+            StageRevertedPosition(id);
+            try { publish(0); }
+            catch(InvalidOperationException e) when(e.Message=="Idle Procession still has a route at publication.") { return; }
+            finally { actor.SetPath(null); }
+            throw new Exception("Private reuse skipped idle boarding validation");
+        }
+
+        internal void StageFiringTarget(int id,int target)
+        {
+            using var edit=new Scenario.Edit(this);
+            Find(id)!.FiringAt=target;
+        }
+
+        internal void StageRevertedPosition(int id)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=Find(id)!;
+            double x=actor.X;
+            actor.X=x+1;
+            actor.X=x;
+        }
+
         internal void StageDensePresentation()
         {
             using var edit=new Scenario.Edit(this);
@@ -246,9 +284,14 @@ namespace Crossing
         internal static void WorldPublication()
         {
             PublicationLeases();
+            RecordedPoseChanges();
             RecordedOwnerDetails();
             RecordedInspections();
             RetiredOwnerDetails();
+            var staged=MatchFixtures.Create(RidgeCapacity.PairedSeats);
+            Scenario.Audience(staged);
+            CommitRoster(staged);
+            staged.CheckIdleProcessionRoute();
             foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
                 var game=MatchFixtures.Create(seats,teamSize:seats/2,sight:true);
@@ -326,6 +369,65 @@ namespace Crossing
                 SeatPacket(expired).SequenceEqual(SeatPacket(shelter.View(0))),
                 "An unpublished tick lost the evacuation deadline or changed the held alarm");
             Console.WriteLine("PASS frozen worlds, one requested report, concurrent delayed lenses, transfer, authorized demand");
+        }
+
+        // Drive ordinary march commands through the Watch publication path.
+        // Every seat still receives its own byte-exact report when opened late.
+        // Compare the owner's retained values separately from physical movement.
+        private static void RecordedPoseChanges()
+        {
+            const int seats=RidgeCapacity.Participants;
+            var game=MatchFixtures.Create(seats,teamSize:2,sight:true);
+            using var record=Scenario.Record(game,watch:true);
+            CommitRoster(game);
+            var publish=game.LivePublisher();
+            var opening=game.WatchReport(RidgeWatch.All);
+            foreach(var group in opening.Units.Where(c=>c.Kind==Hull.Worker).GroupBy(c=>c.Seat))
+            {
+                var actors=group.ToArray();
+                for(int i=0;i<actors.Length;i++)
+                {
+                    var goal=actors[(i+1)%actors.Length];
+                    Scenario.Order(game,group.Key,new Directive(Maneuver.March,actors[i].Id,
+                        goal.X,goal.Y,flags:OrderFlags.Direct));
+                }
+            }
+            var start=publish(RidgeWatch.All);
+            var first=start.View(RidgeWatch.All);
+            long reads=0,reused=0,normalized=0,pageBytes=0,selected=0,sources=0;
+            var held=new (Duel.WorldGeneration World,byte[] Packet)[seats];
+            for(int seat=0;seat<seats;seat++)
+            {
+                game.Step();
+                var world=publish(RidgeWatch.All);
+                var current=world.View(RidgeWatch.All);
+                SameFullRows(current,game.WatchReport(RidgeWatch.All));
+                held[seat]=(world,SeatPacket(game.WatchReport(seat)));
+                var work=world.Workload;
+                Require(work.Lenses==1 && work.Reports==1 && work.Deferred==0,"unused private lens opened");
+                reads+=work.OwnerRows; reused+=work.OwnerReuses; normalized+=work.Normalizations;
+                pageBytes+=work.PageBytes; selected+=work.SelectionVisits; sources+=work.Sources;
+            }
+            var last=held[^1].World.View(RidgeWatch.All);
+            int moved=first.Units.Count(old=>last.ReportedContact(old.Id)
+                is Contact row && (row.X!=old.X || row.Y!=old.Y) && row.SharesPrivate(old));
+            Parallel.For(0,seats,i=>
+            {
+                var view=held[i].World.View(i);
+                Require(PrivateRows(view) && SeatPacket(view).SequenceEqual(held[i].Packet),
+                    "held pose, target or owner projection drift");
+            });
+            var raw=record.Capture().Encode();
+            var replay=RecordedMatch.Decode(raw,game.Scale,game.Config);
+            replay.Verify();
+            Require(!replay.Staged && replay.FinalFingerprint==ScenarioFiles.Hash(game.SaveState()),
+                "movement publication changed replay");
+            Console.WriteLine($"pose cuts={seats} moved={moved} normalized={normalized} reads={reads} reused={reused} "+
+                $"sources={sources} selected={selected} pageBytes={pageBytes} ownerMask={game.OwnerMaskBytes} "+
+                $"recording={ScenarioFiles.Hash(raw)} "+
+                $"packets={ScenarioFiles.Hash(held.SelectMany(p=>p.Packet).ToArray())}");
+            Require(moved>0 && reused>=moved && reads+reused==normalized,
+                "pose-only updates rebuilt every private owner input");
         }
 
         // Follow a real order through a held, unopened world and a seek
@@ -883,6 +985,19 @@ namespace Crossing
                 a.VisibilityTests==b.VisibilityTests && a.SightScratchBytes==b.SightScratchBytes &&
                 a.Surveys==b.Surveys && a.PageBytes==b.PageBytes,
                 "Diagnostic visibility work interfered with the next identical publication");
+            // Deliberate same-cut change and reversion. A private write
+            // between two pose edits must defeat reuse even after rollback.
+            var subject=steady.Units.First(c=>c.Seat==1 && c.Kind==Hull.Worker);
+            game.StageRevertedPosition(subject.Id);
+            var reverted=capture();
+            Require(reverted.View(1).ReportedContact(subject.Id)==subject && reverted.Workload.OwnerReuses==1 &&
+                reverted.Workload.Sources==0,"reverted pose replaced its owner input");
+            game.StageColdDetail(subject.Id,subject.Detail.Charge+1);
+            game.StageRevertedPosition(subject.Id);
+            var edited=capture();
+            Require(edited.View(1).ReportedContact(subject.Id)!.Detail.Charge==subject.Detail.Charge+1 &&
+                edited.Workload.OwnerReuses==0 && SeatPacket(edited.View(1)).SequenceEqual(SeatPacket(game.WatchReport(1))),
+                "reverted pose hid a private change");
             var before=steady.ReportedContact(id)!;
             game.StageProjection(id,true,before.Heading==0 ? 1 : 0);
             var local=capture();
@@ -907,6 +1022,19 @@ namespace Crossing
                 dense.Workload.ActorPages>0 && dense.Workload.SelectionPages>0 &&
                 changed.ReportedContact(id)!.Health!=moved.ReportedContact(id)!.Health,
                 "Dense activation reused stale rows");
+
+            // Deliberately change only the firing reference, outside the
+            // shared public body. The next seat must still filter that ID.
+            var full=dense.View(RidgeWatch.All);
+            var shooter=full.Units.First(c=>c.Seat==1 && c.Kind==Hull.Patrol);
+            int target=shooter.FiringAt>0 ? -1 : full.Units.First(c=>c.Seat!=1).Id;
+            game.StageFiringTarget(shooter.Id,target);
+            var firing=capture();
+            var aim=firing.View(RidgeWatch.All).ReportedContact(shooter.Id)!;
+            Require(aim!=shooter && aim.FiringAt==target && shooter.FiringAt!=target &&
+                aim.SharesPresentation(shooter) && aim.SharesPrivate(shooter) && firing.Workload.OwnerReuses==1 &&
+                SeatPacket(firing.View(1)).SequenceEqual(SeatPacket(game.WatchReport(1))),
+                "firing change retained a stale target or bypassed owner redaction");
 
             // A different world can have the same row numbers and counters.
             // Even an incorrectly handed-off predecessor cannot cross it.

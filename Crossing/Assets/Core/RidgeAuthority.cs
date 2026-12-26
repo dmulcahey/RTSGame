@@ -298,11 +298,12 @@ namespace Crossing
         // and private exploration. A discarded survey still consumed rays.
         internal struct DetectionWork
         {
-            internal long Full,Remap,Dirty,Changes,Shared,Points,Private,Unchanged;
+            internal long Full,Remap,Dirty,Changes,Shared,Points,Private,Unchanged,BlockerCuts;
         }
         internal struct ExplorationWork
         {
             internal long Sources,Rows,Skipped,Words,ProofReads,ProofWrites,Rays,Writes,Discarded;
+            internal long RepairVisits,RepairSources;
         }
         internal DetectionWork Detection => dependencies.Knowledge?.Cost??default;
         internal ExplorationWork ExplorationCost(int seat) => sightings![seat]!.Survey.Cost;
@@ -341,6 +342,52 @@ namespace Crossing
                 Scanner!=other.Scanner || Emitter!=other.Emitter;
             internal bool Changed(in EyeState other) => Alive!=other.Alive || Optics(other) ||
                 Heading!=other.Heading || FX!=other.FX || FY!=other.FY;
+        }
+
+        // Use the same integer rectangles as RidgeMap.Footprints(0).
+        // Buildings can move, rotate, appear or retire in one cut. Strip
+        // the common ordered ends and cover both versions of the middle.
+        // The physical map and a seat's remembered map have distinct edits.
+        private struct SightBlockers
+        {
+            internal bool Any;
+            internal int L,T,R,B;
+
+            internal static bool Between(RidgeMap prior,RidgeMap map,out SightBlockers span)
+            {
+                span=default;
+                if(!prior.FreePlacement || !map.FreePlacement || !map.WorldScale ||
+                    !prior.SameSurvey(map) || prior.OpenMask!=map.OpenMask ||
+                    prior.ClearedMask!=map.ClearedMask) return false;
+                // Travelling equipment contributes only to movement walls.
+                if(prior.Structures.SameStorage(map.Structures)) return true;
+                var old=prior.Structures;
+                var next=map.Structures;
+                int i=0,a=old.Length,b=next.Length;
+                while(i<a && i<b && old[i].SameOccupancy(next[i])) i++;
+                while(i<a && i<b && old[a-1].SameOccupancy(next[b-1])) { a--; b--; }
+                for(int j=i;j<a;j++) span.Add(old[j]);
+                for(int j=i;j<b;j++) span.Add(next[j]);
+                return true;
+            }
+
+            private void Add(in RidgeSite site)
+            {
+                int l=site.X-site.HalfX,r=site.X+site.HalfX,t=site.Y-site.HalfY,b=site.Y+site.HalfY;
+                L=Any ? Math.Min(L,l) : l;
+                T=Any ? Math.Min(T,t) : t;
+                R=Any ? Math.Max(R,r) : r;
+                B=Any ? Math.Max(B,b) : b;
+                Any=true;
+            }
+
+            internal void Expand(int reach)
+            {
+                L-=reach; T-=reach; R+=reach; B+=reach;
+            }
+
+            internal bool InReach(int x,int y,int reach) =>
+                x+reach>=L && x-reach<=R && y+reach>=T && y-reach<=B;
         }
 
         private readonly struct SightChange
@@ -1167,10 +1214,22 @@ namespace Crossing
                 return old!=cell;
             }
 
-            private void Affected(Span<uint> rows,Span<int> cells,in EyeState eye,int reach)
+            internal int KnowledgeReach => sight;
+
+            internal Span<uint> NearBlockers(in SightBlockers span)
             {
-                int first=Row(eye.Y-reach),last=Row(eye.Y+reach);
-                int a=Column(eye.X-reach),b=Column(eye.X+reach);
+                var rows=Selection();
+                Query(rows,span.L-sight,span.T-sight,span.R+sight,span.B+sight);
+                return rows;
+            }
+
+            private void Affected(Span<uint> rows,Span<int> cells,in EyeState eye,int reach) =>
+                Affected(rows,cells,eye.X-reach,eye.Y-reach,eye.X+reach,eye.Y+reach);
+
+            private void Affected(Span<uint> rows,Span<int> cells,int left,int top,int right,int bottom)
+            {
+                int first=Row(top),last=Row(bottom);
+                int a=Column(left),b=Column(right);
                 for(int r=first;r<=last;r++)
                 for(int c=a;c<=b;c++)
                 {
@@ -1190,13 +1249,15 @@ namespace Crossing
                 DropPointHints();
             }
 
-            internal Span<uint> KnowledgeRows(Duel game,int? seat,ReadOnlySpan<SightChange> changes,int rim)
+            internal Span<uint> KnowledgeRows(Duel game,int? seat,ReadOnlySpan<SightChange> changes,int rim,
+                SightBlockers walls=default)
             {
                 var rows=Selection();
                 rows.Slice(0,roots==0 ? summary : roots).Clear();
                 var cells=knowledgeCells.Reserve(game,checked(width*height));
                 if(knowledgeVisit==int.MaxValue) { cells.Clear(); knowledgeVisit=0; }
                 knowledgeVisit++;
+                if(walls.Any) Affected(rows,cells,walls.L,walls.T,walls.R,walls.B);
                 foreach(ref readonly var change in changes)
                 {
                     int i=change.Rank;
@@ -1312,6 +1373,8 @@ namespace Crossing
                 finally { paintRules=null; }
             }
 
+            internal SightBlockers Blockers;
+
             private bool Full(Duel game)
             {
                 int now=RidgeTactics.Light(game.Config,game.Tick);
@@ -1319,8 +1382,12 @@ namespace Crossing
                 // SensorStamp still admits every revision. Only changes to
                 // live shared optics force all eyes to refresh here. Future
                 // quotes leave Config alone and actor changes use dirty rows.
-                bool changed=ground!=game.CurrentPassages ||
-                    active!=game.ActiveMask || light!=now || observationRules!=game.Config.ObservationIdentity || opening!=proposal;
+                Blockers=default;
+                bool changed=active!=game.ActiveMask || light!=now ||
+                    observationRules!=game.Config.ObservationIdentity || opening!=proposal;
+                if(ground!=game.CurrentPassages)
+                    changed|=ground==null || proposal || !game.Config.Fog ||
+                        !SightBlockers.Between(ground,game.CurrentPassages,out Blockers);
                 ground=game.CurrentPassages;
                 membership=game.units.MembershipVersion;
                 active=game.ActiveMask;
@@ -1341,6 +1408,7 @@ namespace Crossing
                     changed|=current!=grants[i];
                     grants[i]=current;
                 }
+                if(changed) Blockers=default;
                 return changed;
             }
 
@@ -1471,9 +1539,10 @@ namespace Crossing
                 var hot=game.units.Hot;
                 int count=game.units.Count;
                 if(full || !roster) journal.Begin(game,count);
+                // A wall can invalidate an otherwise stationary witness.
+                if(roster || Blockers.Any) Grid.ResetKnowledgeHints();
                 if(full || roster)
                 {
-                    if(roster) Grid.ResetKnowledgeHints();
                     Grid.BuildKnowledge(game);
                     // FillOrigins with no audience indexes every roster row,
                     // including dead and unfinished targets with range -1.
@@ -1510,12 +1579,29 @@ namespace Crossing
                         }
                     }
                 }
+                if(Blockers.Any)
+                {
+                    // A changed line ends within one observer range of the
+                    // wall. Include the far side of a body, fixed relays
+                    // and the second leg of a concealed scout's jam check.
+                    int reach=Grid.KnowledgeReach;
+                    if(game.Participants.Paired)
+                    {
+                        reach=Math.Max(reach,RidgeTactics.Ambient(game.Config,game.Tick,game.Config.RelaySight));
+                        foreach(var grant in grants) reach=Math.Max(reach,grant.Shop);
+                    }
+                    int jam=game.Config.JamRadius+Math.Max(game.Config.ScanRadius,game.Config.CloseDetect);
+                    Blockers.Expand(Math.Max(reach+rim,jam));
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Cost.BlockerCuts++;
+#endif
+                }
                 var sensors=game.Config.Fog && game.layout.WorldScale && Grid.Sensors ? Grid : null;
                 var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words??0]);
                 var active=journal.Rows;
                 // A sparse edit keeps the existing per-seat witness path.
                 // Paired relays and shops are not roster observers.
-                SharedPoints=!full && !opening && sensors!=null && !game.Participants.Paired &&
+                SharedPoints=!full && !opening && !Blockers.Any && sensors!=null && !game.Participants.Paired &&
                     active.Length>=CandidateGrid.MinRoster;
 #if CROSSING_CHECKS
                 SharedPoints&=!IndependentPoints;
@@ -1972,7 +2058,7 @@ namespace Crossing
             {
                 Updates++;
                 int mask=game.SightMask(seat);
-                bool review=full || !changes.IsEmpty || grants!=mask || layer!=game.TravelFor(seat);
+                bool review=full || index.Blockers.Any || !changes.IsEmpty || grants!=mask || layer!=game.TravelFor(seat);
                 full|=grants!=mask || layer==null;
                 opening=game.layout.FreePlacement && !game.BothReady;
                 grants=mask;
@@ -1980,6 +2066,7 @@ namespace Crossing
                 {
                     Survey.Begin(game,seat,eyes,full);
                     full|=Survey.AllSources;
+                    if(!full) Survey.Repair(game,seat,index,inputs);
                     if(collect && !full)
                     {
                         moved.Begin(game,changes.Length);
@@ -2011,7 +2098,7 @@ namespace Crossing
                         var revisions=pages.Span;
                         var selected=members.Span;
                         var rows=index.SharedPoints ? index.Grid.PointRows(seat) :
-                            index.Grid.KnowledgeRows(game,seat,changes,rim);
+                            index.Grid.KnowledgeRows(game,seat,changes,rim,index.Blockers);
                         var selection=new CandidateRows(rows,game.units.Count);
                         // A footprint can reach many unchanged friendly
                         // rows. Their grant is independent of other eyes,
@@ -2141,6 +2228,7 @@ namespace Crossing
             private RidgeMap? prior,map;
             private int last=-1,left,bottom,width,height,high;
             private bool reray;
+            private SightBlockers blockers;
             internal bool AllSources => reray;
             // Frozen exploration planes are retained by arbitrary readers,
             // including readers outliving the match's native storage lease.
@@ -2187,6 +2275,7 @@ namespace Crossing
 
             internal void Begin(Duel game,int seat,MapSight eyes,bool full)
             {
+                blockers=default;
                 if(!game.Config.Fog)
                 {
                     map=prior=null;
@@ -2207,10 +2296,9 @@ namespace Crossing
                 bool replacement=prior!=null && !prior.SameSurvey(map);
                 reray=prior==null || high!=game.Config.HighSight || replacement ||
                     prior.OpenMask!=map.OpenMask || prior.ClearedMask!=map.ClearedMask ||
-                    prior.FreePlacement!=map.FreePlacement || prior.Structures.Length!=map.Structures.Length;
-                if(!reray && prior!=map)
-                    for(int i=0;i<map.Structures.Length;i++)
-                        if(!prior!.Structures[i].SameOccupancy(map.Structures[i])) { reray=true; break; }
+                    prior.FreePlacement!=map.FreePlacement;
+                if(!reray && !full && prior!=map && !prior!.Structures.SameStorage(map.Structures))
+                    reray=!game.BothReady || !SightBlockers.Between(prior,map,out blockers);
                 high=game.Config.HighSight;
                 bool reset=game.Tick==0 && last==0 && !game.BothReady;
                 if(replacement || cells.Length==0 || game.Tick<last || reset)
@@ -2222,7 +2310,31 @@ namespace Crossing
                     reray=true;
                 }
                 if(filled.Length==0) filled=new uint[CandidateWords(checked((height+StripHeight-1)/StripHeight*width))];
-                if(reray || full) { previousShop=previousRelay=null; changed=true; }
+                if(reray || full || blockers.Any) { previousShop=previousRelay=null; changed=true; }
+            }
+
+            // Exploration only grows. Repaint the stationary sources whose
+            // rays could cross a wall on this seat's map. The ordered pass
+            // handles new and moved sources, and Finish handles fixed sites.
+            internal void Repair(Duel game,int seat,KnowledgeIndex index,ReadOnlySpan<EyeState> inputs)
+            {
+                if(!blockers.Any) return;
+                var grid=index.Grid;
+                var rows=new CandidateRows(grid.NearBlockers(blockers),game.units.Count,grid.ExcludeObservers(seat));
+                for(int i=rows.Next();i>=0;i=rows.Next())
+                {
+                    index.Work.Visits++;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Cost.RepairVisits++;
+#endif
+                    ref readonly var eye=ref inputs[i];
+                    if(eye.SensorKey<0 || eye.Exposure==index.Generation ||
+                        !blockers.InReach(eye.X,eye.Y,game.Config.SensorAt(eye.SensorKey).Range.Limit)) continue;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Cost.RepairSources++;
+#endif
+                    Observer(game.Config,seat,eye);
+                }
             }
 
             internal PhaseList<int>? Collect;

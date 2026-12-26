@@ -274,7 +274,16 @@ namespace Crossing
                 columns?.ClaimChanged(this);
             }
             internal int ResupplyId { get => report.ResupplyId; set => SetServiceClaim(ref report.ResupplyId,value); }
-            internal int AimSite { get => report.AimSite; set => SetReport(ref report.AimSite,value); }
+            internal int AimSite
+            {
+                get => report.AimSite;
+                set
+                {
+                    bool changed=(report.AimSite<0)!=(value<0);
+                    SetReport(ref report.AimSite,value);
+                    if(changed) columns?.FieldChanged(this,spans:false);
+                }
+            }
             internal bool Capturing { get => report.Capturing; set => SetReport(ref report.Capturing,value); }
             internal Quarters? Room { get => report.Room; set => SetReport(ref report.Room,value); }
             internal int RallyX { get => report.RallyX; set => SetReport(ref report.RallyX,value); }
@@ -297,7 +306,16 @@ namespace Crossing
             internal int RallyNode { get => report.RallyNode; set => SetReport(ref report.RallyNode,value); }
             internal RidgeConfig? Stats { get => report.Stats; set { if(report.Stats!=value) { report.Stats=value; ReportChanged(); } } }
             internal bool RouteHeld { get => report.RouteHeld; set => SetReport(ref report.RouteHeld,value); }
-            internal int Span { get => report.Span; set => SetReport(ref report.Span,value); }
+            internal int Span
+            {
+                get => report.Span;
+                set
+                {
+                    bool changed=(report.Span<0)!=(value<0);
+                    SetReport(ref report.Span,value);
+                    if(changed) columns?.FieldChanged(this,spans:true);
+                }
+            }
             internal int DeployTicks { get => report.DeployTicks; set => SetReport(ref report.DeployTicks,value); }
             internal CrewRecord? Crew { get => report.Crew; set => SetReport(ref report.Crew,value); }
 

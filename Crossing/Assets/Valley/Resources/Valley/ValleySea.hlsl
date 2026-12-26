@@ -43,7 +43,7 @@ float2 SeaChop(float2 p, float2 curl, float4 ripples, float4 groups,
 // The windward fairway absorbs the bed to a cooler blue. A visible pile
 // or shallow bottom always shortens the *actual* refracted path.
 float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float sun,
-              float daylight, float caustic, float irradiance)
+              float daylight, float caustic, float irradiance, float sky)
 {
     float deep = smoothstep(.85,6.5,depth);
     float open = deep * (.31+.69*fetch);
@@ -71,8 +71,8 @@ float3 SeaBed(float2 p, float3 bed, float path, float depth, float fetch, float 
     scatter = lerp(scatter,lerp(weed,sand,silt*silt),.91*tongue);
     // The surface shadow covers only part of a deep scattering column.
     // Keep diffuse daylight in the volume and direct shadow on the bed.
-    float bodyLight = lerp(sun, daylight, .5*deep);
-    scatter *= (.24+.76*bodyLight) * (.72+.46*irradiance);
+    float bodyLight = lerp(sun, daylight*sky, .5*deep);
+    scatter *= (.24*sky+.76*bodyLight) * (.72+.46*irradiance);
     float dapple = caustic * sun * smoothstep(.08,.58,depth) * exp(-.51*depth);
     return lerp(scatter, bed * (1 + 1.34*dapple), beam);
 }

@@ -69,6 +69,38 @@ namespace Crossing
             }
             internal int Indexed => byId?.Count ?? 0;
 
+            // Keep only active references. Removal swaps the last entry
+            // into the gap. An order-sensitive reader must project these
+            // through roster ranks before acting on them.
+            internal sealed class ActiveOrders
+            {
+                internal readonly List<Unit> Members=new();
+                private readonly Dictionary<int,int> slots=new();
+                internal void Set(Unit actor,bool active)
+                {
+                    if(active)
+                    {
+                        if(slots.TryAdd(actor.Id,Members.Count)) Members.Add(actor);
+                    }
+                    else if(slots.Remove(actor.Id,out int slot))
+                    {
+                        int last=Members.Count-1;
+                        if(slot!=last)
+                        {
+                            Members[slot]=Members[last];
+                            slots[Members[slot].Id]=slot;
+                        }
+                        Members.RemoveAt(last);
+                    }
+                }
+
+                internal void Clear()
+                {
+                    Members.Clear();
+                    slots.Clear();
+                }
+            }
+
             // Kind and seat are fixed at creation. Keep ordered references,
             // never copies of health, orders, production or equipment. A
             // capture, boarding or release changes the roster itself.
@@ -80,27 +112,14 @@ namespace Crossing
                 // Only a repair or salvage order may hide its destination.
                 // Keep the exceptional members compact, even just after mass
                 // cancellation. Their order is immaterial to a blocked stand.
-                internal readonly List<Unit> Sensitive=new();
-                private readonly Dictionary<int,int> sensitiveSlots=new();
+                private readonly ActiveOrders sensitive=new();
+                internal List<Unit> Sensitive => sensitive.Members;
                 internal void RefreshDestination(Unit u)
                 {
 #if CROSSING_CHECKS
                     DestinationRefreshes++;
 #endif
-                    if(SensitiveDestination(u) && RidgeHarvestFacts.Stand.Reserves(u.Kind))
-                    {
-                        if(sensitiveSlots.TryAdd(u.Id,Sensitive.Count)) Sensitive.Add(u);
-                    }
-                    else if(sensitiveSlots.Remove(u.Id,out int slot))
-                    {
-                        int last=Sensitive.Count-1;
-                        if(slot!=last)
-                        {
-                            Sensitive[slot]=Sensitive[last];
-                            sensitiveSlots[Sensitive[slot].Id]=slot;
-                        }
-                        Sensitive.RemoveAt(last);
-                    }
+                    sensitive.Set(u,SensitiveDestination(u) && RidgeHarvestFacts.Stand.Reserves(u.Kind));
                 }
 
                 // Valid only for the owning StandingStep after its first
@@ -175,7 +194,7 @@ namespace Crossing
                 internal void Clear()
                 {
                     emitters.Clear(); changed=placed=false;
-                    Producers.Clear(); Sensitive.Clear(); sensitiveSlots.Clear();
+                    Producers.Clear(); sensitive.Clear();
                     Approaches=null;
                     Actors.Clear(); Sites.Clear(); Depots.Clear(); Clinics.Clear(); Wards.Clear();
                     Parasols.Clear(); Thimbles.Clear(); Industrial.Clear(); Landmarks.Clear(); Civic.Clear();
@@ -195,6 +214,20 @@ namespace Crossing
             private readonly List<Unit> sites=new();
             internal List<Unit> Sites { get { EnsureGroups(); return sites; } }
 
+            // The same feature may be under fire or being cleared. These
+            // memberships only select candidates. The phase owns visibility,
+            // eligibility and the exact completion or cancellation.
+            private readonly ActiveOrders terrainOrders=new(), spanOrders=new();
+            internal List<Unit>? FieldOrders(bool spans) =>
+                grouped ? (spans ? spanOrders : terrainOrders).Members : null;
+
+            internal void FieldChanged(Unit actor,bool spans)
+            {
+                if(!grouped) return;
+                if(spans) spanOrders.Set(actor,actor.Span>=0);
+                else terrainOrders.Set(actor,actor.AimSite>=0 || actor.State==Work.Fell);
+            }
+
             // Landing checks need all seats, in live roster order. Include
             // traveling crews too. Only the exact live predicate can tell
             // whether work has actually started or the deck moved.
@@ -213,6 +246,8 @@ namespace Crossing
             {
                 teams[actor.Seat].Include(actor);
                 if(actor.State==Work.Engineer) bridgeCrews.Add(actor);
+                if(actor.Span>=0) spanOrders.Set(actor,true);
+                if(actor.AimSite>=0 || actor.State==Work.Fell) terrainOrders.Set(actor,true);
                 if(!RidgeStats.Mobile(actor.Kind)) sites.Add(actor);
             }
 
@@ -262,6 +297,8 @@ namespace Crossing
                 if(!grouped) return;
                 sites.Clear();
                 bridgeCrews.Clear();
+                terrainOrders.Clear();
+                spanOrders.Clear();
                 foreach(var team in teams) team.Clear();
                 grouped=false;
             }

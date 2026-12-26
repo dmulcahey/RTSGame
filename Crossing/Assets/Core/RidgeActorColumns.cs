@@ -441,7 +441,7 @@ namespace Crossing
                 internal readonly Column<int> FaceY, EscortId;
                 internal readonly Column<Work> State;
 
-                internal readonly Column<uint> Knowledge, Report, Building, Escort;
+                internal readonly Column<uint> Knowledge, Report, OwnerWrites, Building, Escort;
 
                 internal Storage(int size,int count,Storage? old,IActorAllocator? allocator)
                 {
@@ -506,6 +506,8 @@ namespace Crossing
                         Knowledge.Span.Slice(CandidateWords(count)).Clear();
                         Report=Create<uint>(old?.Report ?? default,CandidateWords(size),CandidateWords(count),true);
                         Report.Span.Slice(CandidateWords(count)).Clear();
+                        OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size),CandidateWords(count),true);
+                        OwnerWrites.Span.Slice(CandidateWords(count)).Clear();
                         Building=Create<uint>(old?.Building ?? default,CandidateWords(size),CandidateWords(count),true);
                         Building.Span.Slice(CandidateWords(count)).Clear();
                         Escort=Create<uint>(old?.Escort ?? default,CandidateWords(size),CandidateWords(count),true);
@@ -558,14 +560,15 @@ namespace Crossing
 
                 internal DirtyCursor Read(ActorColumns owner,int length) => new(owner,groups,shift,length);
 
-                internal void Clear(ActorColumns owner,Span<uint> words)
+                internal void Clear(ActorColumns owner,Span<uint> words,Span<uint> paired=default)
                 {
                     var cursor=Read(owner,words.Length);
                     while(cursor.Range(out int start,out int end))
                     {
                         words.Slice(start,end-start).Clear();
+                        if(!paired.IsEmpty) paired.Slice(start,end-start).Clear();
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR || CROSSING_CHECKS
-                        owner.DirtyBytesCleared+=(end-start)*sizeof(uint);
+                        owner.DirtyBytesCleared+=(end-start)*sizeof(uint)*(paired.IsEmpty ? 1 : 2);
 #endif
                     }
                     groups=0;
@@ -644,27 +647,39 @@ namespace Crossing
             internal ulong ReportVersion { get; private set; }
             internal ulong ClearedReportVersion { get; private set; }
             internal ReadOnlySpan<uint> ReportDirty => data.Report.Span.Slice(0,CandidateWords(count));
+            // A subset of Report. A general write wins over any number of
+            // presentation writes until a successful publication clears both.
+            internal ReadOnlySpan<uint> OwnerWrites => data.OwnerWrites.Span.Slice(0,CandidateWords(count));
+#if CROSSING_CHECKS
+            internal int OwnerMaskBytes => checked(data.OwnerWrites.Span.Length*sizeof(uint));
+#endif
             internal void ClearReportDirty()
             {
-                reportGroups.Clear(this,data.Report.Span.Slice(0,CandidateWords(count)));
+                reportGroups.Clear(this,data.Report.Span.Slice(0,CandidateWords(count)),data.OwnerWrites.Span);
                 ClearedReportVersion=ReportVersion;
             }
-            internal void DirtyReport(int row)
+            internal void DirtyReport(int row) => DirtyReport(row,presentationOnly:false);
+
+            private void DirtyReport(int row,bool presentationOnly)
             {
                 if((uint)row>=(uint)count) throw new ArgumentOutOfRangeException(nameof(row));
                 ref uint word=ref data.Report.Span[row>>5];
                 if(word==0) reportGroups.Touch(row>>5);
-                word|=1u<<(row&31);
+                uint bit=1u<<(row&31);
+                word|=bit;
+                if(!presentationOnly) data.OwnerWrites.Span[row>>5]|=bit;
                 ReportVersion++;
             }
 
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            private bool Write(Unit actor,Span<int> column,int value)
+            // Leave the general owner invalidation in place for every new
+            // column. Only public fields and writer-only bookkeeping opt out.
+            private bool Write(Unit actor,Span<int> column,int value,bool presentationOnly=false)
             {
                 int row=Live(actor);
                 if(column[row]==value) return false;
                 column[row]=value;
-                DirtyReport(row);
+                DirtyReport(row,presentationOnly);
                 return true;
             }
 
@@ -697,7 +712,7 @@ namespace Crossing
                 ref var current=ref data.X.Span[Live(actor)];
                 if(current!=value)
                 {
-                    DirtyReport(actor.Row);
+                    DirtyReport(actor.Row,presentationOnly:true);
                     PositionVersion++;
                     if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
                     if(actor.Emitting) owner.SignalMoved(actor);
@@ -710,7 +725,7 @@ namespace Crossing
                 ref var current=ref data.Y.Span[Live(actor)];
                 if(current!=value)
                 {
-                    DirtyReport(actor.Row);
+                    DirtyReport(actor.Row,presentationOnly:true);
                     PositionVersion++;
                     if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
                     if(actor.Emitting) owner.SignalMoved(actor);
@@ -725,10 +740,10 @@ namespace Crossing
                 if(current==value) return;
                 current=value;
                 DirtyKnowledge(row);
-                DirtyReport(row);
+                DirtyReport(row,presentationOnly:true);
             }
             internal ReadOnlySpan<int> Maximum => data.Maximum.Span.Slice(0,count);
-            internal void SetMaximum(Unit actor,int value) => Write(actor,data.Maximum.Span,value);
+            internal void SetMaximum(Unit actor,int value) => Write(actor,data.Maximum.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> Damage => data.Damage.Span.Slice(0,count);
             internal void SetDamage(Unit actor,int value) => Write(actor,data.Damage.Span,value);
             internal ReadOnlySpan<int> Speed => data.Speed.Span.Slice(0,count);
@@ -742,13 +757,13 @@ namespace Crossing
             {
                 ref var current=ref data.Health.Span[Live(actor)];
                 if((current<=0)!=(value<=0)) DirtyKnowledge(actor.Row);
-                if(current!=value) { DirtyReport(actor.Row); VitalVersion++; }
+                if(current!=value) { DirtyReport(actor.Row,presentationOnly:true); VitalVersion++; }
                 current=value;
             }
             internal ReadOnlySpan<int> Pending => data.Pending.Span.Slice(0,count);
-            internal void SetPending(Unit actor,int value) => Write(actor,data.Pending.Span,value);
+            internal void SetPending(Unit actor,int value) => Write(actor,data.Pending.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> Cooldown => data.Cooldown.Span.Slice(0,count);
-            internal void SetCooldown(Unit actor,int value) => Write(actor,data.Cooldown.Span,value);
+            internal void SetCooldown(Unit actor,int value) => Write(actor,data.Cooldown.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> TargetX => data.TargetX.Span.Slice(0,count);
             internal void SetTargetX(Unit actor,int value)
             {
@@ -760,19 +775,19 @@ namespace Crossing
                 if(Write(actor,data.TargetY.Span,value)) owner.Reservations?.Changed(this,actor);
             }
             internal ReadOnlySpan<int> FiringAt => data.FiringAt.Span.Slice(0,count);
-            internal void SetFiringAt(Unit actor,int value) => Write(actor,data.FiringAt.Span,value);
+            internal void SetFiringAt(Unit actor,int value) => Write(actor,data.FiringAt.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> Retry => data.Retry.Span.Slice(0,count);
-            internal void SetRetry(Unit actor,int value) => Write(actor,data.Retry.Span,value);
+            internal void SetRetry(Unit actor,int value) => Write(actor,data.Retry.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> Stalled => data.Stalled.Span.Slice(0,count);
-            internal void SetStalled(Unit actor,int value) => Write(actor,data.Stalled.Span,value);
+            internal void SetStalled(Unit actor,int value) => Write(actor,data.Stalled.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> AvoidId => data.AvoidId.Span.Slice(0,count);
-            internal void SetAvoidId(Unit actor,int value) => Write(actor,data.AvoidId.Span,value);
+            internal void SetAvoidId(Unit actor,int value) => Write(actor,data.AvoidId.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> Turn => data.Turn.Span.Slice(0,count);
-            internal void SetTurn(Unit actor,int value) => Write(actor,data.Turn.Span,value);
+            internal void SetTurn(Unit actor,int value) => Write(actor,data.Turn.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> AttackId => data.AttackId.Span.Slice(0,count);
             internal void SetAttackId(Unit actor,int value) => Write(actor,data.AttackId.Span,value);
             internal ReadOnlySpan<int> PursueAt => data.PursueAt.Span.Slice(0,count);
-            internal void SetPursueAt(Unit actor,int value) => Write(actor,data.PursueAt.Span,value);
+            internal void SetPursueAt(Unit actor,int value) => Write(actor,data.PursueAt.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> NodeId => data.NodeId.Span.Slice(0,count);
             internal void SetNodeId(Unit actor,int value)
             {
@@ -814,9 +829,9 @@ namespace Crossing
                 if(actor.ResupplyId>0) ClaimChanged(actor);
             }
             internal ReadOnlySpan<int> ServiceAt => data.ServiceAt.Span.Slice(0,count);
-            internal void SetServiceAt(Unit actor,int value) => Write(actor,data.ServiceAt.Span,value);
+            internal void SetServiceAt(Unit actor,int value) => Write(actor,data.ServiceAt.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> GatherLoad => data.GatherLoad.Span.Slice(0,count);
-            internal void SetGatherLoad(Unit actor,int value) => Write(actor,data.GatherLoad.Span,value);
+            internal void SetGatherLoad(Unit actor,int value) => Write(actor,data.GatherLoad.Span,value,presentationOnly:true);
             internal ReadOnlySpan<int> FaceX => data.FaceX.Span.Slice(0,count);
             internal void SetFaceX(Unit actor,int value)
             {
@@ -825,7 +840,7 @@ namespace Crossing
                 if(current==value) return;
                 current=value;
                 DirtyKnowledge(row);
-                DirtyReport(row);
+                DirtyReport(row,presentationOnly:true);
             }
             internal ReadOnlySpan<int> FaceY => data.FaceY.Span.Slice(0,count);
             internal void SetFaceY(Unit actor,int value)
@@ -835,7 +850,7 @@ namespace Crossing
                 if(current==value) return;
                 current=value;
                 DirtyKnowledge(row);
-                DirtyReport(row);
+                DirtyReport(row,presentationOnly:true);
             }
             internal ReadOnlySpan<int> EscortId => data.EscortId.Span.Slice(0,count);
             internal void SetEscortId(Unit actor,int value)
@@ -843,6 +858,8 @@ namespace Crossing
                 if(Write(actor,data.EscortId.Span,value)) Mark(data.Escort.Span,actor.Row,value!=0);
             }
             internal ReadOnlySpan<Work> State => data.State.Span.Slice(0,count);
+            internal void FieldChanged(Unit actor,bool spans) => owner.FieldChanged(actor,spans);
+
             internal void SetState(Unit actor,Work value)
             {
                 int row=Live(actor);
@@ -851,7 +868,9 @@ namespace Crossing
                 if(current==Work.Build || value==Work.Build) MarkBuilding(row,value);
                 if(current==Work.Engineer || value==Work.Engineer) owner.EngineeringChanged(actor,value);
                 bool salvage=current==Work.Salvage || value==Work.Salvage;
+                bool cutting=current==Work.Fell || value==Work.Fell;
                 current=value;
+                if(cutting && actor.AimSite<0) FieldChanged(actor,spans:false);
                 if(salvage) owner.DestinationChanged(actor);
                 DirtyKnowledge(row);
                 DirtyReport(row);
@@ -1001,6 +1020,7 @@ namespace Crossing
                 }
                 else ReportVersion++;
                 data.Report.Span[last>>5]&=~(1u<<(last&31));
+                data.OwnerWrites.Span[last>>5]&=~(1u<<(last&31));
                 Knowledge[last>>5]&=~(1u<<(last&31));
                 Mark(data.Building.Span,last,false);
                 Mark(data.Escort.Span,last,false);

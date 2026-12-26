@@ -48,6 +48,7 @@ def scene_log(size):
 def walker_snapshot(frames, session, busy=0):
     """One family, one lens, three levels. Counters include every prior cycle."""
     return dict(Mode="production", Errors=0, Pending=0, Session=session if frames else 0, Sequence=frames,
+                RepeatedFallbacks=0, MainRendered=0, MirrorRendered=0,
                 Families=[dict(Id=key, Primary=n, Mirror=0, Rows=4*n, Levels=3 if n else 0) for key, n in
                           (("WorkerCU", frames), ("WorkerFS", 0), ("WalkerCU", 0), ("WalkerFS", 0),
                            ("PatrolCU", 0), ("HeavyCU", 0), ("HeavyFS", 0))],
@@ -210,33 +211,125 @@ class ReplayTests(unittest.TestCase):
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 watch.parse_case(args + [flag])
         opening = "a"*32
-        first = dict(unit=42, x=49000, y=3000, acceptedTick=8, sequence=1, pointerQueueMs=16,
-                     inputAt=100, previewAt=101, receivedAt=107)
-        motion = dict(frame=1, tick=9, beginAt=110, lensAt=115, readAt=119, distance=32, pixels="c"*64)
-        ctrl = dict(opening=opening, id="b"*32, fingerprint="D"*64, crew=2, orders=[first], inputTick=7,
-                    endTick=10, motion=motion, firstSequence=1, drainAt=99, motionAt=116, frequency=1000,
+        first = dict(unit=42, x=49000, y=3000, acceptedTick=18, sequence=1, pointerQueueMs=16,
+                     inputAt=100, previewAt=101, receivedAt=107, startX=40000, startY=2000, heading=0)
+        def cut(frame, tick, lens):
+            return dict(frame=frame, tick=tick, lensAt=lens, submission=frame, distance=32, fov=50,
+                        eye=dict(x=0, y=4, z=1), rotation=dict(x=0, y=0, z=0, w=1))
+        motion = dict(cut(9, 19, 115), beginAt=110, readAt=119, pixels="c"*64)
+        ctrl = dict(opening=opening, id="b"*32, fingerprint="D"*64, crew=2, orders=[first], inputTick=17,
+                    endTick=20, motion=motion, firstSequence=1, drainAt=99, motionAt=116, frequency=1000,
+                    openingTick=1, cutTick=0, visibleTraces=0, traceTick=0, pressureSha256="",
+                    clickTraces=0, clickTraceTick=0, responseTraces=0, responseTraceTick=0,
+                    selectedUnit=42, select=dict(x=327, y=275), target=cut(7, 17, 72), width=1440, height=900,
+                    screenWidth=640, screenHeight=480, hudWidth=1440, hudHeight=900, hudPress=dict(x=713, y=600),
+                    capturedPress=dict(x=713, y=300), clickTolerance=6,
+                    queuedAt=89, capturedAt=90, ackAt=116, observedAt=109, press=dict(x=713, y=300),
                     targetX=first["x"], targetY=first["y"])
-        single = dict(first, id=ctrl["id"], fingerprint=ctrl["fingerprint"], endTick=10, movedTick=9,
+        single = dict(first, id=ctrl["id"], fingerprint=ctrl["fingerprint"], endTick=20, movedTick=19,
                       acceptanceMs=7, movementMs=16)
-        crew = dict(ctrl, id="e"*32, firstSequence=2, endTick=12, resumedTick=11,
+        crew = dict(ctrl, id="e"*32, firstSequence=2, endTick=22, resumedTick=21,
+                    selectedBefore=1, dragFrom=dict(x=320, y=270), dragTo=dict(x=694, y=300),
+                    yard=dict(cut(1, 10, 12), eye=dict(x=-6, y=4, z=1)),
+                    sweeping=dict(cut(2, 11, 18), eye=dict(x=-4, y=4, z=1)),
+                    survey=cut(3, 12, 30), cutTick=12, click=cut(4, 13, 40), down=cut(5, 14, 50),
+                    up=cut(6, 15, 60), target=cut(7, 16, 72), delayed=cut(8, 17, 94),
                     orders=[first, dict(first, sequence=2, unit=43, x=48000)],
-                    overview=dict(motion, frame=2, tick=10, beginAt=140, lensAt=142, readAt=145,
+                    overview=dict(motion, frame=10, submission=10, tick=20, beginAt=140, lensAt=142, readAt=145,
                                   distance=92, pixels="f"*64),
-                    home=dict(motion, frame=3, tick=10, beginAt=155, lensAt=160, readAt=170))
-        def check(**changes):
-            log = "".join("Watch field verified " + json.dumps(row) + "\n" for row in (ctrl, dict(crew, **changes)))
-            return watch.field_receipt(log, opening, single)
+                    home=dict(motion, frame=11, submission=11, tick=20, beginAt=155, lensAt=160, readAt=170))
+        resolution = ctrl["width"], ctrl["height"]
+        def check(individual=ctrl, **changes):
+            log = "".join("Watch field verified " + json.dumps(row) + "\n" for row in (individual, dict(crew, **changes)))
+            return watch.field_receipt(log, opening, single, resolution)
         proof = check()["group"]
         self.assertEqual((proof["movementMs"], proof["offscreenMs"], proof["orders"][1]["previewMs"]), (16, 19, 1))
+        # A 1440x900 Watch target can extend past the 640x480 batch window.
+        # Reject projection or hit testing against the window, even for a
+        # press whose coordinates also happen to fit inside that window.
+        self.assertGreater(proof["press"]["x"], proof["screenWidth"])
+        inner = dict(x=599.75, y=294.75)
+        check(press=inner, capturedPress=inner, hudPress=dict(x=599.75, y=605.25))
+        for individual, group in ((dict(ctrl, width=1330, hudWidth=1330), {}),
+                                  (dict(ctrl, width=1441, hudWidth=1441), dict(width=1441, hudWidth=1441))):
+            with self.assertRaisesRegex(ValueError, "requested Watch target"):
+                check(individual, **group)
+        # The game exports the actual click boundary. Equality starts a drag.
+        check(dragTo=dict(x=320 + crew["clickTolerance"], y=270))
         for bad in (dict(orders=list(reversed(crew["orders"]))), dict(orders=[first, dict(first, sequence=2)]),
                     dict(orders=[dict(first, previewAt=0), crew["orders"][1]]), dict(firstSequence=3),
+                    dict(orders=[dict(first, previewAt=100.5), crew["orders"][1]]),
+                    dict(press=dict(x=-10, y=-1), capturedPress=dict(x=-10, y=-1)),
+                    dict(press=dict(x=1440, y=1), capturedPress=dict(x=1440, y=1)),
+                    dict(capturedPress=ctrl["select"]), dict(ackAt=116.5),
+                    dict(dragTo=dict(x=319 + crew["clickTolerance"], y=270)),
+                    dict(screenWidth=0), dict(hudWidth=640, hudHeight=480),
+                    dict(press=inner, capturedPress=inner, hudPress=dict(x=599.75, y=185.25)),
+                    dict(hudPress=dict(x=710, y=600)), dict(sweeping=cut(2, 11, 18)),
+                    dict(sweeping=dict(crew["sweeping"], eye=dict(x=-3, y=7, z=1))),
+                    dict(down=crew["click"]), dict(up=cut(6, 14, 61)), dict(target=cut(7, 15, 72)),
+                    dict(delayed=cut(8, 17, 89)), dict(delayed=dict(crew["delayed"], submission=7)),
+                    dict(click=dict(crew["click"], lensAt=40.1)), dict(motion=dict(motion, readAt=119.5)),
                     dict(frequency=10), dict(opening=ctrl["id"]), dict(id=ctrl["id"]),
-                    dict(motion=dict(motion, tick=8)), dict(motion=dict(motion, lensAt=109)),
-                    dict(motionAt=120), dict(home=dict(crew["home"], tick=11)),
+                    dict(motion=dict(motion, tick=18)), dict(motion=dict(motion, lensAt=109)),
+                    dict(motionAt=120), dict(home=dict(crew["home"], tick=21)),
                     dict(home=dict(crew["home"], frame=2)), dict(home=dict(crew["home"], pixels="f"*64)),
-                    dict(resumedTick=10)):
+                    dict(resumedTick=20), dict(selectedBefore=2), dict(dragFrom=crew["dragTo"]),
+                    dict(visibleTraces=1), dict(capturedAt=88), dict(observedAt=111), dict(ackAt=104)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check(**bad)
+
+        # A replayed effect from the checkpoint or an unrelated crew command
+        # must fail before these functional samples can be compared.
+        digest = "c"*64
+        stress = dict(crew, id="f"*32, opening="d"*32, openingTick=2, traceTick=16,
+                      clickTraces=2, clickTraceTick=13, visibleTraces=1, pressureSha256=digest)
+        def paired(**changes):
+            log = "".join("Watch field verified " + json.dumps(row) + "\n"
+                          for row in (ctrl, crew, dict(stress, **changes)))
+            return watch.field_receipt(log, opening, single, resolution, digest)
+        proof = paired()["pressure"]["intervalsMs"]
+        self.assertEqual((proof["sendToReceipt"]["n"], proof["captureToReadback"]["median"]), (2, 29))
+        paired(responseTraces=1, responseTraceTick=18)
+        paired(sweeping=dict(crew["sweeping"], eye=dict(x=-2, y=4, z=1), distance=32.00001))
+        for bad in (dict(visibleTraces=0), dict(traceTick=15), dict(traceTick=18), dict(openingTick=16),
+                    dict(width=1441, hudWidth=1441),
+                    dict(clickTraces=0), dict(clickTraceTick=12), dict(responseTraces=1, responseTraceTick=17),
+                    dict(motion=dict(motion, distance=4)), dict(overview=dict(crew["overview"], distance=500)),
+                    dict(sweeping=dict(crew["sweeping"], distance=999)), dict(sweeping=dict(crew["sweeping"], fov=99)),
+                    dict(sweeping=dict(crew["sweeping"], rotation=dict(x=1, y=0, z=0, w=0))),
+                    dict(target=dict(crew["target"], eye=dict(x=1, y=4, z=1))),
+                    dict(up=dict(crew["up"], rotation=dict(x=1, y=0, z=0, w=0))),
+                    dict(orders=[dict(first, startY=2100), crew["orders"][1]]),
+                    dict(select=dict(x=326, y=275)), dict(selectedUnit=43),
+                    dict(id=ctrl["id"]), dict(opening=opening), dict(pressureSha256="a"*64),
+                    dict(targetX=42), dict(press=dict(x=724, y=300)), dict(dragTo=dict(x=699, y=300)),
+                    dict(orders=[dict(first, unit=41), crew["orders"][1]]), dict(ackAt=143)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                paired(**bad)
+
+    def test_field_pressure_requires_private_functional_input(self):
+        self.source.chmod(0o600)
+        argv = ["--output", str(self.folder / "case"), "--field-pressure", str(self.source)]
+        for extra in ([], ["--verify-field-orders", "--timing"], ["--verify-field-orders", "--no-record"]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                watch.parse_case(argv + extra)
+        argv.append("--verify-field-orders")
+        live = watch.parse_case(argv)
+        with patch.object(watch, "paired_draws", return_value=TEST_DRAWS):
+            config, _ = watch.prepare_case(live, Path(live.output), None, None)
+            copy = Path(config["field_pressure"])
+            watch.private_file(copy)
+            self.assertNotEqual(copy, self.source)
+            self.assertEqual(watch.digest(copy), watch.digest(self.source))
+            self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_FIELD_PRESSURE_SHA256"], watch.digest(copy))
+            stale = watch.parse_case(argv)
+            self.source.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Changed pressure"):
+                watch.prepare_case(stale, self.folder / "stale", None, None)
+        self.source.chmod(0o644)
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            watch.parse_case(argv)
 
     def test_private_match_permissions(self):
         self.source.chmod(0o600)
@@ -1041,6 +1134,92 @@ class WorkloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "full observation window"):
             watch.live_result(self.folder, args, "player")
 
+    def test_staged_loop_binds_all_costs_to_the_recorded_start(self):
+        # Synthetic Stopwatch frequency is deliberately unlike the GPU timer.
+        # Skip a full-loop claim for absent logs. Fail a partial or foreign clock.
+        self.reference(self.paired, watch.MIN_TIMING_TICKS)
+        args = self.stage("all")
+        result = lambda: watch.live_result(self.folder, args, "player")
+        missing = result()
+        self.assertFalse(any(n.startswith("Diagnostic Watch") for n in missing["notes"]))
+        self.assertEqual(missing["workloadClock"], {"status": "missing"})
+        self.assertEqual(missing["cycles"][0]["liveLoop"], {"status": "missing"})
+        log = self.folder / "unity.log"
+        original = log.read_text()
+        r = self.ref
+        stamp = (f"Watch validated hash={r['sourceSha256']} canonical={r['canonicalHash']} "
+                 f"start={r['openingFingerprint']} ticks=5000000 frequency=10000000\n")
+        costs = [f"Watch costs cycle={i} opening={r['openingFingerprint']} restoreAndSetup=2500000 "
+                 f"live={seconds*10000000} verifyAndSave=1000000\n" for i, seconds in enumerate((6, 4))]
+        complete = stamp + "".join(costs)
+        log.write_text(original + complete)
+        data = result()
+        self.assertEqual(data["workloadClock"], dict(status="measured", frequency=10000000, validationSeconds=.5))
+        cycle, = data["cycles"]
+        self.assertEqual(cycle["simulationRateScope"], "post-transition")
+        self.assertAlmostEqual(cycle["simulationTicksPerSecond"], 30)
+        self.assertAlmostEqual(cycle["pollSpan"]["simulationTicksPerSecond"], 30)
+        self.assertEqual(cycle["liveLoop"], dict(status="measured", ticks=args.ticks, seconds=4,
+                                                simulationTicksPerSecond=args.ticks/4,
+                                                restoreAndSetupSeconds=.25, verifyAndSaveSeconds=.1))
+        for changed in (stamp, "".join(costs), stamp+costs[1]+costs[0], complete+costs[1], stamp+complete,
+                        complete.replace("cycle=1", "cycle=0"), complete.replace(r["sourceSha256"], "0"*64),
+                        complete.replace(r["canonicalHash"], "0"*64), complete.replace("opening=C", "opening=F"),
+                        complete.replace("start=C", "start=F"), complete.replace("ticks=5", "ticks=-5"),
+                        complete.replace("frequency=10000000", "frequency=1000"),
+                        complete.replace("frequency=10000000", "frequency=0"),
+                        complete.replace("live=40000000", "live=10000000"),
+                        complete.replace("live=60000000", "live=0"), complete.replace("live=4", "live=true"),
+                        complete.replace("verifyAndSave=1000000", f"verifyAndSave={2**63}")):
+            with self.subTest(clock=changed), self.assertRaises(ValueError):
+                log.write_text(original + changed)
+                result()
+
+    def test_cumulative_walkers_cannot_prove_cycle_activation(self):
+        self.reference(self.paired, watch.MIN_TIMING_TICKS)
+        args = self.stage("all")
+        before = walker_snapshot(50, 2, busy=10)
+        after = walker_snapshot(109, 35, busy=11)
+        first = self.folder / "walkers-0.json"
+        first.write_text(json.dumps(before))
+        def read(snapshot):
+            (self.folder / "walkers-1.json").write_text(json.dumps(snapshot))
+            result = watch.live_result(self.folder, args, "player")
+            saved = result["configurationComparison"]["executions"]["walkerSnapshots"]
+            self.assertEqual(saved[1]["Dispatches"], snapshot["Dispatches"])
+            return result["cycles"][0]["walkers"]
+        valid = read(after)
+        self.assertEqual(valid["status"], "active")
+        self.assertEqual(valid["lastSubmission"], dict(Session=35, Sequence=109))
+        # Production leaves verification-only cameras disabled. Preserve
+        # the raw values and withhold camera completion from measured work.
+        for key in ("MainRendered", "MirrorRendered"):
+            self.assertEqual(after[key], 0)
+            self.assertNotIn(key, valid["delta"])
+            invalid = read(dict(after, **{key: 1}))
+            self.assertEqual(invalid["status"], "unverified")
+            self.assertNotIn("delta", invalid)
+        for key in ("Frames", "Busy", "Fallbacks", "Dispatches", "Commands", "Enrolled", "BytesUploaded",
+                    "NativeDirtyRows", "RetainedInputFrames", "RepeatedFallbacks"):
+            self.assertEqual(valid["delta"][key], after[key]-before[key])
+        for change in (before, dict(after, Session=2), dict(after, Sequence=108), dict(after, Busy=10),
+                       dict(after, MainRendered=-1), dict(after, RepeatedFallbacks=2),
+                       dict(after, Dispatches=0), dict(after, UnknownField=0)):
+            with self.subTest(snapshot=change):
+                sample = read(change)
+                self.assertEqual(sample["status"], "unverified")
+                self.assertNotIn("delta", sample)
+        with self.assertRaisesRegex(ValueError, "backwards"):
+            read(dict(after, BytesUploaded=0))
+        # Flat counters can prove zero submissions only with empty views.
+        frames = self.folder / "frames.csv"
+        frames.write_text(frames.read_text().replace(",90,2,.4,", ",0,2,.4,"))
+        empty = read(before)
+        self.assertEqual(empty["status"], "no-contacts")
+        self.assertEqual(empty["delta"]["Frames"], 0)
+        self.assertIsNone(empty["lastSubmission"])
+        self.assertTrue({"MainRendered", "MirrorRendered"}.isdisjoint(empty["delta"]))
+
     def test_clean_pair_rechecks_raw_logs_controls_and_scoped_outcomes(self):
         root = self.folder.parent
         def retain(label, configuration, width):
@@ -1512,6 +1691,10 @@ class WatchTests(unittest.TestCase):
         header = "cycle,tick,winner,seat,hash\n"
         table.write_text(header + "".join(rows))
         result = watch.live_result(self.folder, args, "player")
+        self.assertTrue(any(n.startswith("Diagnostic Watch") for n in result["notes"]))
+        self.assertNotIn("workloadClock", result)
+        self.assertNotIn("liveLoop", result["cycles"][0])
+        self.assertEqual([cycle["walkers"]["status"] for cycle in result["cycles"]], ["active"]*args.cycles)
         self.assertEqual(len(result["seats"]), (args.cycles+1)*count)
         self.assertEqual(result["seats"][-1]["seat"], str(count-1))
         self.assertEqual(result["files"]["seats.csv"], watch.digest(table))
@@ -1587,6 +1770,39 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(1, cycle["native"]["gpuMs"]["valid"])
             self.assertIsNone(cycle["native"]["gpuMs"]["timing"])
             self.assertAlmostEqual(30, cycle["simulationTicksPerSecond"])
+
+    def test_poll_span_includes_transition_and_splits_repeats_from_batches(self):
+        # A repeated initial view can predate the first completed worker batch.
+        rows = [dict(tick=str(tick), wallSeconds=str(wall), contacts="2", reportAgeMs=str(age),
+                     readyToPollMs="0")
+                for tick, wall, age in [(1, 1, -1), (1, 1.5, -1), (4, 2, 1), (4, 3, 17), (5, 5, 3)]]
+        sample = watch.poll_span(rows)
+        self.assertEqual(sample["ticks"], 4)
+        self.assertEqual(sample["seconds"], 4)
+        self.assertEqual(sample["intervals"], 4)
+        self.assertEqual(sample["publications"], 2)
+        self.assertEqual(sample["multiStepPublications"], 1)
+        self.assertEqual(sample["lastBatchSteps"], 1)
+        self.assertEqual(sample["publishedAge"]["measured"], 2)
+        self.assertEqual(sample["publishedAge"]["ms"]["max"], 3)
+        self.assertEqual(sample["repeatedAge"]["measured"], 1)
+        self.assertEqual(sample["repeatedAge"]["eligiblePolls"], 2)
+        self.assertEqual(sample["repeatedAge"]["ms"]["max"], 17)
+        self.assertIsNone(watch.poll_span(rows[:2])["repeatedAge"]["ms"])
+        for change in (dict(wallSeconds="1"), dict(wallSeconds="nan"), dict(reportAgeMs="-1"), dict(tick="0")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                watch.poll_span([*rows[:2], dict(rows[2], **change), *rows[3:]])
+        # Slow only the first poll interval. Preserve the independent steady sample.
+        raw = self.frames.read_text().splitlines()
+        for i, line in enumerate(raw):
+            fields = line.split(",")
+            if fields[0] == "1" and fields[1] != "0":
+                fields[3] = str(float(fields[3])+1)
+                raw[i] = ",".join(fields)
+        self.frames.write_text("\n".join(raw))
+        sample = watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)["cycles"][0]
+        self.assertAlmostEqual(sample["simulationTicksPerSecond"], 30)
+        self.assertAlmostEqual(sample["pollSpan"]["simulationTicksPerSecond"], 58/(1+58/30))
 
     def test_gpu_clock_bounds_and_old_unseen_stamp(self):
         raw = self.frames.read_text()

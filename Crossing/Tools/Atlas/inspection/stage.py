@@ -87,7 +87,7 @@ def glass(s):
 
 def walker(s):
     s=before(s,'half4 WalkerFragment(WalkerVarying i)',common)
-    fill = 'ambient * ArcadeSky(i.world,n)'
+    fill = 'ambient * RidgeSkyFill(i.world,n)'
     s=patch(s,'float3 tactical = f.paint * ('+fill+' +',
             'float3 atlasSky = '+fill+';\n        float3 tactical = f.paint * (atlasSky +')
     s=before(s,'return half4(WalkerHaze(tactical,',"""

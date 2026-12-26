@@ -589,6 +589,9 @@ namespace Crossing.Editor
             const string clock="_ValleySeconds";
             float savedSeconds=Shader.GetGlobalFloat(clock);
             var savedClimate=Shader.GetGlobalVector(RidgeWeather.Climate);
+            var deckRows=Shader.GetGlobalTexture(DeckShelter.RowsId);
+            var deckBounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
+            var cover=new DeckShelter();
             try
             {
                 probe.enabled=lens.enabled=false;
@@ -640,6 +643,12 @@ namespace Crossing.Editor
                 observers.Add(sun); // Already disabled, must remain disabled.
                 observers.Add(null);
                 var strips=new List<Transform>{inspection.transform};
+                cover.Begin();
+                cover.Add(lip,Vector3.right,1);
+                cover.Publish();
+                var liveRows=Shader.GetGlobalTexture(DeckShelter.RowsId);
+                var liveBounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
+                Check(liveRows!=null && liveBounds.x==1,"Missing viewer shelter for the cut control.");
                 var publicMap=report.Layout.Survey;
                 var reported=publicMap.WithPassages(publicMap.OpenMask^1);
                 inspection.SetActive(reported.Open(0));
@@ -650,12 +659,16 @@ namespace Crossing.Editor
                     Check(leaves.GetVector("_WearGrid")==Vector4.zero && !outgoing.enabled &&
                         !sun.enabled && lamp.enabled && sun.color.Equals(warmKey) && sun.intensity==publicLight && Shader.GetGlobalFloat(clock)==0 &&
                         Shader.GetGlobalVector(RidgeWeather.Climate).Equals(Vector4.zero) &&
+                        Shader.GetGlobalVector(DeckShelter.BoundsId).Equals(Vector4.zero) &&
+                        Shader.GetGlobalTexture(DeckShelter.RowsId)==null &&
                         inspection.activeSelf==publicMap.Open(0),
                         "Retained survey inherited the first observer's lighting, bridge, weather or landscape clock.");
                 void CheckViewerLight() =>
                     Check(leaves.GetVector("_WearGrid").Equals(wearGrid) && outgoing.enabled &&
                         !sun.enabled && lamp.enabled && sun.color.Equals(cool) && sun.intensity==liveLight && Shader.GetGlobalFloat(clock)==late &&
                         Shader.GetGlobalVector(RidgeWeather.Climate).Equals(climate) &&
+                        Shader.GetGlobalVector(DeckShelter.BoundsId).Equals(liveBounds) &&
+                        Shader.GetGlobalTexture(DeckShelter.RowsId)==liveRows &&
                         inspection.activeSelf==reported.Open(0),
                         "Returning observer lost the live lighting, bridge, weather or landscape clock.");
                 bool reserved=false;
@@ -830,6 +843,9 @@ namespace Crossing.Editor
             {
                 Shader.SetGlobalFloat(clock,savedSeconds);
                 Shader.SetGlobalVector(RidgeWeather.Climate,savedClimate);
+                cover.Dispose();
+                Shader.SetGlobalTexture(DeckShelter.RowsId,deckRows);
+                Shader.SetGlobalVector(DeckShelter.BoundsId,deckBounds);
                 direct.Clear();
                 supported.Clear();
                 Object.DestroyImmediate(owner);Object.DestroyImmediate(probe.gameObject);

@@ -281,7 +281,7 @@ Crossing/Tools/host.sh
 benchmark/run-comparison.sh --watch --lobby --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --verify-live-issues --output "$evidence/live-controls"
 ```
 
-For individual and crew orders, substitute `--verify-field-orders` for `--verify-live-issues` in the second command with a fresh output directory. It includes the live controls. In `summary.json`, check `fieldOrders` for both the individual and the opening crew. Match input, HUD preview and server acceptance by order sequence and unit. Use `firstSequence` to tie the first moving pose to its accepted order. Check the overview and home jumps at the same paused tick. Preview marks HUD layout. Offscreen completion includes synchronous readback, conversion and PNG encoding. It does not measure physical display latency.
+For individual and crew March orders, substitute `--verify-field-orders` for `--verify-live-issues` in the second command with a fresh output directory. It includes the live controls. In `summary.json`, check `fieldOrders.single` and `fieldOrders.group`. Match the press, HUD preview and server receipt by sequence and unit. Use `firstSequence` to tie the first moving pose to its accepted order.
 
 The second run uses the matching native helper. Before recording the cycles, it tests the live issue controls and opens a historical view while the match advances. Check `history` in `summary.json` for the held tick, one-tick rewind, later live tick and return to seat zero. These are synthetic offscreen interactions. Keep the issue bundles private.
 
@@ -319,7 +319,27 @@ memory.csv records Unity allocated and reserved bytes, managed memory from Unity
 
 The first eight polls of each measured cycle are reported under `transitionCpuHitches`. This keeps expensive load and camera setup visible separately from the stable sample window. Native timings arrive late and can include the preceding lobby. Repeated spikes in this window warrant a targeted Unity Profiler capture. They do not by themselves identify the cause. A missing frame breaks a measured hitch streak.
 
+For a measured staged workload, read `cycles[].liveLoop.simulationTicksPerSecond` for the full live loop, including the first update and last frame wait. Restore and setup, verification and saving, and the one-time `workloadClock.validationSeconds` are separate. A missing clock leaves the full-loop rate unknown. `pollSpan` spans the first through last poll. The cycle’s existing `simulationTicksPerSecond` excludes the first eight polls.
+
+Compare `pollSpan.publishedAge` with `repeatedAge` and check measured and eligible polls. A worker batch may advance several ticks. Its age belongs to the whole publication. Read `cycles[].walkers.status` before using `delta`. An `active` cycle reports measured work. A `no-contacts` cycle confirms zero eligible contacts. An `unverified` cycle has no delta. Production submission counters do not measure camera completion. The raw walker JSON and `walkerSnapshots` include warm-up and previous cycles. Keep tagged diagnostics separate from normal offscreen timings.
+
 Use [the diagnostic comparison command](../Diagnostics/README.md#normal-speed-verification) to check seats.csv against a worker run with matching survey generation, starts, tick and rules. Pair Watch’s `--lobby` with the worker’s `--lobby 1`. Omit both for the original diagnostic board. Failed or incomplete player runs keep their raw evidence and cannot pass that comparison.
+
+#### Check crew orders under fire
+
+Start with a private [solo recording](../Tests/SCENARIOS.md) for West with a host-controlled opponent. Match the opening survey, factions, seats and starts. The example uses standard rules without `--lobby`, Custodians West, seed 68231 and starts 0.
+
+For a scripted approach set `"ai": []` and issue legal East orders. Restore an unpaused, unstaged save after tick 1 with the opening West crew in the same positions and headings. Verify the recording and check West’s report independently. Choose a position that permits fresh, disclosed damage near the crew at selection and again after the drag. Earlier recorded March and pause commands belong to the verified history. Only the new West player orders count toward the gesture check.
+
+From the sealed root with the matching diagnostic player and native helper, set `pressure` to the absolute path of that private `.rcm` file. Use a fresh output path. Keep both outside Git. The recording must be owner-only (0600) in an owner-only directory (0700).
+
+```sh
+benchmark/run-comparison.sh --watch --verify-field-orders --field-pressure "$pressure" --west Custodians --seed 68231 --starts 0 --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --output "$evidence/crew-pressure"
+```
+
+Compare `fieldOrders.group` and `fieldOrders.pressure`. The two live flights must use the same camera endpoints, crew, gesture and formation. Check the click, drag and target against their submitted camera samples and ticks. The captured press must survive the next submission. The lens and HUD must match the requested dimensions even when the batch window is smaller. `clickTraces` and `visibleTraces` count fresh damage traces whose endpoints project inside the lens and clear the HUD at selection and targeting. Only `responseTraces` describes fresh fire at the first moving pose. Inspect the paired overview and home jumps at their shared paused tick separately.
+
+Use `intervalsMs` for functional diagnosis. Each arm samples one virtual gesture, with a deliberate delay before draining the captured press. Preview and acknowledgment describe HUD layout. Offscreen completion includes synchronous readback, conversion and PNG encoding. The projection checks leave pixel visibility, tactical contrast, accessibility and sound open. Test typical and peak latency, sustained combat, GPU completion and physical display separately. Omit `--timing`. The ordinary live cycles still use the exclusive measurement window.
 
 ## Use a stop as a scale fixture
 

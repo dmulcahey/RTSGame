@@ -379,6 +379,7 @@ namespace Crossing
         {
             internal RidgePresentationFrame Frame;
             internal readonly List<Contact> Company=new(),Fleet=new(),Industry=new(),Specialists=new();
+            internal bool HasFerry { get; private set; }
             private readonly Dictionary<int,(Contact Mover,bool Crane)> lifts=new();
 
             private readonly HashSet<int> restrained=new();
@@ -390,6 +391,7 @@ namespace Crossing
                 Company.Clear();
                 restrained.Clear();
                 Fleet.Clear();
+                HasFerry=false;
                 Industry.Clear();
                 Specialists.Clear();
                 lifts.Clear();
@@ -401,7 +403,13 @@ namespace Crossing
                 bool specialist=RidgeDesigns.Added(unit.Kind);
                 bool afloat=RidgeFleetView.Afloat(unit.Kind);
                 if(mobile && !afloat && !specialist && unit.Kind!=Hull.Lead) Company.Add(unit);
-                if(afloat) Fleet.Add(unit);
+                if(afloat)
+                {
+                    Fleet.Add(unit);
+                    // Fleet.Present still updates every hull. Only ferries
+                    // can add riders or ramp receivers to the company.
+                    if(unit.Kind==Hull.Ferry) HasFerry=true;
+                }
                 if(!mobile && unit.Kind!=Hull.Dock && !specialist) Industry.Add(unit);
                 if(!specialist) return;
                 Specialists.Add(unit);

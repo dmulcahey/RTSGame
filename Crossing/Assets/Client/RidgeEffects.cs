@@ -69,7 +69,9 @@ namespace Crossing
         private readonly int[] lit = new int[LightCount];
         private readonly float[] coverage = new float[LightCount];
         internal const int VoicesPerClass = 2, NearbyVoice = -2, FullVoices = -1;
+        private const float VoiceSpacing = 5; // metres shared by near suppression and the listener's terrain probes
         private readonly AudioSource[] voices;
+        private readonly VoiceSet playing;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         private WatchCombatAudio? watchAudio;
 #endif
@@ -118,6 +120,7 @@ namespace Crossing
                 voices = Array.Empty<AudioSource>();
             }
             else (clips, voices) = Audio();
+            playing = new VoiceSet(voices.Length, slot => voices[slot].Stop());
             shots = new TracePool(batched);
             try { if (batched) batch = new TraceBatch(); }
             catch { shots.Dispose(); throw; }
@@ -396,7 +399,7 @@ namespace Crossing
         partial void ClearInfrastructureCues();
 
         private int window = FreshTicks;
-        internal void Present(DuelView? view, int speed=RidgeWatch.Minimum, bool playbackPaused=false)
+        internal void Present(DuelView? view, RidgeMotion motion, int speed, bool playbackPaused)
         {
             window = Math.Min(BattleEvent.PresentationTicks, (FreshTicks*speed+RidgeWatch.Scale-1)/RidgeWatch.Scale);
             if (view == null || view.Map != Arena.Ridge)
@@ -425,9 +428,11 @@ namespace Crossing
                 watchAudio = desk.GetComponentInParent<WatchCombatAudio>();
 #endif
             }
-            bool sound = controls != null && !controls.mute && voices.Length != 0;
-            if (audible && !sound) Silence();
+            bool sound = controls != null && !controls.mute && voices.Length != 0 &&
+                ReferenceEquals(motion.Frame.Report, view);
+            if (playing.ChangeSession(motion.Frame.Session) || audible && !sound) Silence();
             audible = sound;
+            if (sound) RefreshVoices(view, motion);
             float now = Advance(view,playbackPaused);
             bool advancing = !paused || view.Tick != previous?.Tick;
             bool checkSight = view != previous && (now < lastTrace || emitters.Count != 0 || struck.Count != 0);
@@ -841,11 +846,7 @@ namespace Crossing
                 if (port.HasValue && (hit - port.Value).sqrMagnitude > .001f)
                 {
                     Discharge(view, actor, origin, port.Value, hit, now, shot);
-                    Sound(0, port.Value
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                        , view.PublicAudience ? RidgeWatch.All : view.Seat, shot
-#endif
-                    );
+                    Sound(0, port.Value, view, shot, actor);
                 }
             }
             else if (marine)
@@ -878,11 +879,8 @@ namespace Crossing
                 }
             }
             // The fracture report stays centred on the lost land actor.
-            Sound(shot.Lethal ? 2 : 1, shot.Lethal && !marine ? target + Vector3.up * height : hit
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                , view.PublicAudience ? RidgeWatch.All : view.Seat, shot
-#endif
-            );
+            Sound(shot.Lethal ? 2 : 1, shot.Lethal && !marine ? target + Vector3.up * height : hit,
+                view, shot, shot.Lethal ? null : victim);
         }
 
         private void Burst(ParticleSystem system, Vector3 point, Vector3 direction, in Response response)
@@ -1049,36 +1047,173 @@ namespace Crossing
         // even when the other slot in this pair is still available.
         internal static int VoiceSlot(int kind, Vector3 point, Vector3? first, Vector3? second)
         {
-            const float spacingMetres = 5;
-            bool Near(Vector3? p) => p.HasValue && (p.Value - point).sqrMagnitude < spacingMetres * spacingMetres;
+            bool Near(Vector3? p) => p.HasValue && (p.Value - point).sqrMagnitude < VoiceSpacing * VoiceSpacing;
             if (Near(first) || Near(second)) return NearbyVoice;
             int start = kind * VoicesPerClass;
             if (!second.HasValue) return start + 1;
             return first.HasValue ? FullVoices : start;
         }
 
-        private void Sound(int kind, Vector3 point
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            , int seat, BattleEvent? shot
-#endif
-        )
+        // One listener owns the accepted event positions. Snapshot playback once
+        // per presentation, then reserve immediately even if the audio thread has
+        // not started that source yet. A dense volley cannot repeatedly steal it.
+        internal sealed class VoiceSet
+        {
+            private struct Entry
+            {
+                internal Vector3? Point;
+                internal RidgeActorKey? Actor;
+                internal int Feature;
+            }
+
+            private readonly Entry[] active;
+            private readonly Action<int> stop;
+
+            internal VoiceSet(int slots, Action<int> stop)
+            {
+                active = new Entry[slots];
+                this.stop = stop;
+            }
+
+            internal int Count { get; private set; }
+            internal Vector3? this[int slot] => active[slot].Point;
+
+            private ulong session;
+
+            internal bool ChangeSession(ulong current)
+            {
+                bool cut = Count != 0 && session != current;
+                session = current;
+                return cut;
+            }
+
+            internal int Reserve(int kind, Vector3 point, DuelView view, Contact? actor, int feature = -1)
+            {
+                int start = kind * VoicesPerClass;
+                int slot = VoiceSlot(kind, point, active[start].Point, active[start + 1].Point);
+                if (slot >= 0)
+                {
+                    active[slot] = new Entry { Point = point, Feature = feature,
+                        Actor = actor == null ? null : new RidgeActorKey(view, actor) };
+                    Count++;
+                }
+                return slot;
+            }
+
+            // An event fixes the position. Never follow a moving actor. Only
+            // an authorized loss may finish after the victim has disappeared.
+            internal bool Disclosed(int slot, DuelView view, RidgeMotion motion)
+            {
+                ref readonly var entry = ref active[slot];
+                if (!entry.Point.HasValue || !ReferenceEquals(motion.Frame.Report, view) ||
+                    motion.Frame.Session != session) return false;
+                if (entry.Feature >= 0)
+                    return entry.Feature < view.Features.Length && view.Features[entry.Feature].Seen;
+                // Read the existing authorized track, never build a whole report
+                // membership index for a short tail. Boarding changes the key.
+                if (entry.Actor is not RidgeActorKey actor) return slot / VoicesPerClass == 2;
+                return motion.Actor(actor.Id) is RidgeActorKey current && actor.Equals(current);
+            }
+
+            internal bool Refresh(int slot, bool running, DuelView? publication, RidgeMotion motion)
+            {
+                if (running && (publication == null || Disclosed(slot, publication, motion))) return true;
+                Release(slot);
+                return false;
+            }
+
+            internal void Release(int slot)
+            {
+                if (!active[slot].Point.HasValue) return;
+                // Even a dormant source can have a queued start. Stop before
+                // forgetting its owner or offering the slot to another cue.
+                stop(slot);
+                active[slot] = default;
+                Count--;
+            }
+
+            internal void Clear()
+            {
+                for (int i = 0; i < active.Length; i++) Release(i);
+            }
+        }
+
+        // Broad terrain shadow, not tactical line of sight. Probe at most seven
+        // interior points per admitted source when the listener moves. Use only
+        // public survey grade. Physics and mutable deck state could reveal fogged
+        // geometry. Thin obstacles between samples do not suppress the cue.
+        private static bool TerrainShadow(RidgeMap map, Vector3 point, Vector3 eye)
+        {
+            const int maxIntervals = 8;
+            Vector3 path = eye - point;
+            int intervals = Math.Min(maxIntervals, Mathf.CeilToInt(
+                Mathf.Max(Mathf.Abs(path.x), Mathf.Abs(path.z)) / VoiceSpacing));
+            for (int i = 1; i < intervals; i++)
+            {
+                Vector3 p = point + path * (i / (float)intervals);
+                int x = RidgeLayout.OriginX + Mathf.RoundToInt(p.x * 1000);
+                int y = map.MainY - Mathf.RoundToInt(p.z * 1000);
+                if (map.Contains(x, y) && map.Grade(x, y) > p.y * 1000) return true;
+            }
+            return false;
+        }
+
+        internal static (float Pan, float Gain) VoiceMix(RidgeMap map, Vector3 point, Vector3 eye, Vector3 viewport)
+        {
+            float pan = Mathf.Clamp((viewport.x - .5f) * 1.35f, -.85f, .85f) * (viewport.z < 0 ? -1 : 1);
+            bool distant = viewport.z <= 0 || viewport.x < 0 || viewport.x > 1 || viewport.y < 0 || viewport.y > 1;
+            float gain = distant || TerrainShadow(map, point, eye)
+                ? .28f : Mathf.Lerp(1, .54f, Mathf.InverseLerp(12, 135, viewport.z));
+            return (pan, gain);
+        }
+
+        private Matrix4x4 listenerView, listenerProjection;
+        private Vector3 listenerEye;
+
+        private bool UpdateLens(Camera lens)
+        {
+            var view = lens.worldToCameraMatrix;
+            var projection = lens.projectionMatrix;
+            if (listenerView.Equals(view) && listenerProjection.Equals(projection)) return false;
+            listenerView = view;
+            listenerProjection = projection;
+            listenerEye = lens.transform.position;
+            return true;
+        }
+
+        private void Mix(AudioSource source, RidgeMap map, Vector3 point)
+        {
+            var mix = VoiceMix(map, point, listenerEye, field.Lens.WorldToViewportPoint(point));
+            source.panStereo = mix.Pan;
+            source.volume = mix.Gain;
+        }
+
+        private void RefreshVoices(DuelView view, RidgeMotion motion)
+        {
+            if (playing.Count == 0) return;
+            bool moved = UpdateLens(field.Lens);
+            for (int i = 0; i < voices.Length; i++)
+            {
+                if (playing[i] is not Vector3 point) continue;
+                var voice = voices[i];
+                if (playing.Refresh(i, voice.isPlaying, view != previous ? view : null, motion) && moved)
+                    Mix(voice, view.Layout, point);
+            }
+        }
+
+        private void Sound(int kind, Vector3 point, DuelView view, in BattleEvent shot, Contact? actor, int feature = -1)
         {
             if (!audible) return;
-            static Vector3? Playing(AudioSource source) => source.isPlaying ? source.transform.position : null;
-            int start = kind * VoicesPerClass;
-            int slot = VoiceSlot(kind, point, Playing(voices[start]), Playing(voices[start + 1]));
+            int slot = playing.Reserve(kind, point, view, actor, feature);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            watchAudio?.Decision(slot, slot < 0 ? null : voices[slot], seat, shot, kind);
+            watchAudio?.Decision(slot, slot < 0 ? null : voices[slot], view.PublicAudience ? RidgeWatch.All : view.Seat,
+                feature < 0 ? shot : null, kind);
 #endif
             if (slot < 0) return;
+            if (playing.Count == 1) UpdateLens(field.Lens);
             var free = voices[slot];
-            // The listener lives on DuelDesk, not the movable camera. Follow
-            // the field mix's stereo approach and pan from the active lens.
-            Vector3 p = field.Lens.WorldToViewportPoint(point);
             free.transform.position = point;
-            free.panStereo = Mathf.Clamp((p.x - .5f) * 1.35f, -.85f, .85f) * (p.z < 0 ? -1 : 1);
-            free.volume = p.z <= 0 || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1
-                ? .28f : Mathf.Lerp(1, .54f, Mathf.InverseLerp(12, 135, p.z));
+            Mix(free, view.Layout, point);
             free.Play();
         }
 
@@ -1087,7 +1222,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             watchAudio?.Retire();
 #endif
-            foreach (var voice in voices) voice.Stop();
+            playing.Clear();
         }
 
         private void Clear(int through = 0)

@@ -14,7 +14,7 @@ namespace Crossing
 
         private sealed class DueWork
         {
-            private const int WorkGroup=0, StandingGroup=1, FarGroups=2;
+            private const int WorkGroup=0, StandingGroup=1, BoardingGroup=2, FarGroups=3;
             private readonly PhaseColumn<uint> bits=new(ColumnUse.Due,bits:true);
             private int words, tick, count;
             private ulong version,scheduled;
@@ -58,7 +58,7 @@ namespace Crossing
 
             private ulong Classify(Duel game,Unit u,int row,Span<uint> output)
             {
-                // Work and Standing, then one Far and one harvest group per
+                // Work, Standing, Boarding, then Far and harvest groups per
                 // seat. The summary is only an empty-group shortcut. A bit
                 // alias could only add a scan of a separate, empty mask.
                 ulong ready=0;
@@ -75,6 +75,16 @@ namespace Crossing
                     return (1UL<<WorkGroup)|(1UL<<StandingGroup)|(1UL<<(FarGroups+u.Seat));
                 }
 #endif
+                // Admission runs from the end of the settled roster. A
+                // successful boarding removes only that row, so all lower
+                // ranks are still valid. Reverse both page and bit to keep
+                // one writer per word, including a partial last page.
+                if(u.State==Work.Board)
+                {
+                    output[(BoardingGroup+1)*words-1-page]|=1u<<(31-(row&31));
+                    ready|=1UL<<BoardingGroup;
+                }
+
                 // Between casualty settlement and Work, earlier phases may
                 // cancel jobs. New orders and standing assignments cannot
                 // start until after Work. Recheck live state when dispatched.
@@ -173,12 +183,37 @@ namespace Crossing
                     version!=game.units.MembershipVersion || game.Phase!=phase) Rebuild(game);
                 int group=phase switch
                 {
+                    RidgePhase.Shelter => BoardingGroup,
                     RidgePhase.Work => WorkGroup,
                     RidgePhase.Standing => StandingGroup,
                     RidgePhase.Economy when game.Player(seat) => FarGroups+seat+(harvest ? game.SeatCount : 0),
                     _ => throw new ArgumentOutOfRangeException(nameof(phase))
                 };
                 return new Rows(bits.Span,group*words,(scheduled&(1UL<<group))==0 ? 0 : words);
+            }
+
+            // Features and Engineering precede casualties. Reuse the same
+            // scratch before Begin replaces it. Copy ranks, never references,
+            // since settling a row can cancel it and compact the active set.
+            // A cold roster keeps the original ordered pass.
+            internal Rows Field(Duel game,bool spans)
+            {
+                var active=game.units.FieldOrders(spans);
+#if CROSSING_CHECKS
+                if(Scan) active=null;
+#endif
+                if(active==null || active.Count==game.units.Count) return Rows.All(game.units.Count);
+                if(active.Count==0) return default;
+                int pages=CandidateWords(game.units.Count);
+                committed=false;
+                var scratch=bits.Reserve(game,pages);
+                scratch.Clear();
+                foreach(var actor in active)
+                {
+                    int rank=game.units.Hot.Rank(actor.Row);
+                    scratch[rank>>5]|=1u<<(rank&31);
+                }
+                return new Rows(scratch,0,pages);
             }
 
             // The mask is frozen until the next phase, so a just-completed
@@ -196,9 +231,18 @@ namespace Crossing
                     pending=0;
                 }
 
+                internal static Rows All(int count) => new(default,0,count);
                 internal bool Empty => words==0;
+
+                // Only groups encoded from the high end use this cursor.
+                internal int Previous()
+                {
+                    int offset=Next();
+                    return offset<0 ? -1 : (words<<5)-1-offset;
+                }
                 internal int Next()
                 {
+                    if(bits.IsEmpty) return ++page<words ? page : -1;
                     while(pending==0)
                     {
                         if(++page>=words) return -1;

@@ -61,6 +61,8 @@ BINDINGS = {
                           'Backlog=RidgeCapacity.Wire.Contacts>RidgeCapacity.ObserverFloor'
                           '?RidgeCapacity.Wire.Contacts:RidgeCapacity.ObserverFloor;'),
     'Core/Ridge.cs': ('words=CandidateWords(game.units.Count);','membership.Reserve(game,checked(3*words));'),
+    'Core/RidgeActorColumns.cs': ('OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size),CandidateWords(count),true);',
+                                  'OwnerWrites=>data.OwnerWrites.Span.Slice(0,CandidateWords(count));'),
     'Core/RidgeRoster.cs': ('int words=CandidateWords(Count),handlers=0;', 'masks[2*words+word]=land;'),
     'Core/RidgeCandidates.cs': ('ResetMasks(3*game.SeatCount);','int count=game.SeatCount*hulls*2;', 'opticsProfiles.Reserve(game,count);','FitsCandidateGrid(int count)=>(uint)count<=RidgeCapacity.Contacts;',
                                 'int capacity=routes.Length<n ? Math.Max(n,Math.Min(RidgeCapacity.Contacts,routes.Length*2)) : n;',
@@ -152,6 +154,12 @@ BINDINGS = {
     'Client/RidgeMotion.cs': ('Capacity=RidgeCapacity.Render.Contacts;',),
     'Client/RidgeIntent.cs': ('Limit=RidgeCapacity.Render.Walkers;',),
     'Client/ViewRig.cs': ('apertures=new Vector4[RidgeCapacity.Render.Apertures];', 'apertureIndex.Upload(apertures,Apertures)', 'TextureFormat.RGBAFloat'),
+    'Valley/DeckShelter.cs': ('Capacity=RidgeMap.MaxPassages*ValleyCollapse.Sections;', 'Columns=2;',
+                              'new Vector4[Columns*Capacity]', 'if(count>=Capacity) throw',
+                              'new Texture2D(Columns,Capacity,TextureFormat.RGBAFloat,',
+                              'new Vector4(count,top,right,0)'),
+    'Valley/Resources/Valley/RidgeWeather.hlsl': ('TEXTURE2D(_DeckRoofs);', 'i<(int)_DeckBounds.x;',
+                                                 'LOAD_TEXTURE2D(_DeckRoofs,int2(1,i))'),
     'Valley/Resources/Valley/RidgeAperture.hlsl': ('#include"RidgeCapacity.hlsl"', 'TEXTURE2D(_RidgeApertures);', '_RidgeApertureCount<=RIDGE_APERTURES'),
     'Client/RidgeImpulses.cs': ('BurstCapacity=TracePool.BatchLimit;',),
     'Client/RidgeTraceBatch.cs': ('BatchLimit=Math.Max(BattleEvent.Limit,BattleEvent.Backlog);',
@@ -208,6 +216,30 @@ def inspect(root, capacity):
     for key, fragments in BINDINGS.items():
         for fragment in fragments:
             demand(''.join(fragment.split()) in readers[key], f'{key} must bind {fragment}')
+
+    # Each deck reader must reach both columns at the last visible row.
+    # Checking the file once lets a correct rain loop hide a short light loop.
+    weather = readers['Valley/Resources/Valley/RidgeWeather.hlsl']
+    for function, row, bound in (
+        ('DeckLight', 'i', 'for(inti=0;i<(int)_DeckBounds.x;i++)'),
+        ('DeckRain', 'i', 'for(inti=0;i<(int)_DeckBounds.x;i++)'),
+        ('DeckOverlap', 'next', 'if(next<0||next>=(int)_DeckBounds.x)return0;'),
+    ):
+        start = weather.partition('float' + function + '(')[2]
+        # Count only inside this function. Another reader may use the same loads.
+        depth = 0
+        for index, char in enumerate(start):
+            if char == '{':
+                depth += 1
+            elif char == '}':
+                depth -= 1
+                if not depth:
+                    break
+        else:
+            raise ValueError(f'Missing RidgeWeather {function} body')
+        body = start[:index]
+        for token in (bound, *(f'LOAD_TEXTURE2D(_DeckRoofs,int2({col},{row}))' for col in (0, 1))):
+            demand(body.count(token) == 1, f'RidgeWeather {function} must bind {token}')
 
     def number(name, field):
         values = re.findall(r'(?:constint|,)' + field + r'=([0-9_]+)[,;]', readers['Core/' + name + '.cs'])

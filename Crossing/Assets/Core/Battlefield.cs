@@ -323,9 +323,15 @@ namespace Crossing
             internal bool Eligible(RidgeMap map,int wall)=>Earned && Network?.Overflow!=true &&
                 halfX==wall && halfY==wall && owner.TryGetTarget(out var saved) && saved==map;
 
+            internal TurnTiles.Publisher? ReserveTiles(Duel game,RidgeMap map)
+            {
+                if(Prepared<=SmallGraph || Tiles?.Ready==true) return null;
+                return new TurnTiles.Publisher(Tiles??=new TurnTiles(Corners),game,map,Prepared);
+            }
+
             // A single sector costs one linear pass. Arm only on a real
-            // integration. Parallel lanes return demand at the join, so a
-            // direct march never triggers an unused build on its own.
+            // integration. Parallel sectors return demand at the join.
+            // A reverse solve can publish the shared ranges within the cut.
             internal void PrepareTiles(Duel? game,RidgeMap map,bool parallel)
             {
                 if(Prepared<=SmallGraph) return;
@@ -858,7 +864,7 @@ namespace Crossing
                         cache.Distance.Reserve(game,points.Length,keep);
                     var next=frozen!=null ? batch!.Successors.Span.Slice(0,points.Length) :
                         cache.Successors.Reserve(game,points.Length,keep);
-                    int visits=0;
+                    int visits=0,bounds=0;
                     if(build)
                     {
                         // A traffic suffix can replace static tangents. It
@@ -871,11 +877,16 @@ namespace Crossing
                                 cache.SectorSeen=true;
                                 cache.PrepareTiles(game,oriented!,parallel:false);
                             }
-                            else batch!.Field.Integrated=true; // request at writer join
+                            else
+                            {
+                                batch!.Field.Integrated=true;
+                                batch.Publisher?.Publish(points);
+                            }
                             tiles=cache.Tiles;
                         }
                         var work=IntegrateTurns(points,new Turn(tx,ty,-1),tiles,nodes,cost,next,Edge);
                         visits=work.Visits;
+                        bounds=work.Bounds;
                         if(batch!=null && walls.Length==fixedWalls)
                         {
                             if(frozen!=null) batch.Demand+=work.Visits+work.Bounds;
@@ -884,7 +895,7 @@ namespace Crossing
                         shared.Guided=true;
                     }
                     RouteGuided(build);
-                    batch?.Guided(build,visits);
+                    batch?.Guided(build,visits,bounds);
                     guide=cost;
                     successors=next;
                 }

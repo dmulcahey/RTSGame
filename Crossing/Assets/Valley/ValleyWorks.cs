@@ -20,6 +20,7 @@ namespace Crossing
         private const uint Safety = 0xea6727;
         private const uint Ochre = 0xc78a45;
         // Alpha 1 identifies dry cast surfaces. Higher values encode emission.
+        internal const float PanelWidth = 9.77f;
         private const uint Concrete = 0x0189877f;
         private const uint Pier = 0x01bdbcae;
         private const uint Pale = 0xbdbcae;
@@ -329,7 +330,7 @@ namespace Crossing
             var span = new ValleyMesh();
             // Under the road skin, cross members and longitudinal box beams
             // keep their connection plates when a slab turns over in the fall.
-            span.Box(0, -.225f, 0, 3.98f, .257f, 9.77f, Carbon);
+            span.Box(0, -.225f, 0, 3.98f, .257f, PanelWidth, Carbon);
             foreach (int sign in new[] { -1, 1 })
             {
                 float x = sign * 1.793f;

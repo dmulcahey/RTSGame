@@ -84,6 +84,93 @@ namespace Crossing.Editor
             Group();
             Check(rows.Lift(crane,out _)==null && rows.Industry.Count+rows.Company.Count+rows.Fleet.Count==0,
                 "Same-tick replacement kept prior members");
+            HeldDockEquipment();
+        }
+
+        // Exercise the production publication barrier and actual fitting
+        // pool. Only the ferry can add passengers or a ramp to the company.
+        private static void HeldDockEquipment()
+        {
+            var root=new GameObject("Held dock equipment");
+            try
+            {
+                using var roles=new RidgeRoles(root.transform);
+                var groups=new RidgeMotion.ReportGroups();
+                var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+                Contact Worker(int id,int rounds=0) => new Contact { Id=id,Kind=Hull.Worker,Health=1,Maximum=1,
+                    WorldScale=true,AmmoPack=rounds };
+                Contact Site(int id,Hull kind) => new Contact { Id=id,Kind=kind,Health=1,Maximum=1 };
+                DuelView Published(params Contact[] actors) => DuelView.EditorAudience(roster,0,actors);
+                ulong sequence=0;
+                void Present(DuelView report,bool retain=false,bool reel=false)
+                {
+                    if(!ReferenceEquals(groups.Frame.Report,report))
+                    {
+                        groups.Clear();
+                        foreach(var unit in report.Units) groups.Add(report,unit,RidgeStats.Mobile(unit.Kind));
+                    }
+                    groups.Frame=new RidgePresentationFrame(report,++sequence,1,0,0);
+                    roles.Begin(report,groups);
+                    Check(roles.CanRetain==retain,"Wrong held equipment admission at sample "+sequence);
+                    if(!roles.CanRetain)
+                    {
+                        foreach(var unit in groups.Company)
+                            roles.Add(unit,report.FactionOf(unit.Seat),Vector3.zero,Quaternion.identity,0,0);
+                        foreach(var rider in report.Residents)
+                            roles.Aboard(RidgeActorKey.Passenger(report,rider),Vector3.right,Quaternion.identity,0,0);
+                        roles.Draw();
+                    }
+                    Check(roles.DamagePoint(report,report.Units[0]).HasValue &&
+                        roles.SupplySocket(report,report.Units[0]).HasValue==reel,
+                        "Held equipment lost its worker or retained an old attachment.");
+                    // SupplySocket rejects a private query before it inspects
+                    // the fitting. Check the active equipment independently.
+                    int visible=Array.FindAll(root.GetComponentsInChildren<LODGroup>(),
+                        group=>group.name=="QuayReel" && group.transform.parent.name=="Load").Length;
+                    Check(visible==(reel ? 1 : 0),"Wrong active reel count at sample "+sequence);
+                }
+                var land=Published(Worker(1));
+                Present(land);
+                Present(land,true);
+                var mixed=Published(Worker(1,1),Site(2,Hull.Dock));
+                Present(mixed,reel:true);
+                Check(groups.Fleet.Count==1 && groups.Fleet[0].Kind==Hull.Dock,"Missing dock draw.");
+                Present(mixed,true,true);
+                // Leave the ammo value populated across the viewer cut.
+                Present(new DuelView { Seat=1,Units=new[]{Worker(1,1),Site(2,Hull.Dock)} }.PairedView());
+                Present(mixed,reel:true);
+                Present(mixed,true,true);
+                var unloaded=Published(Worker(1),Site(2,Hull.Dock));
+                Present(unloaded);
+                Present(unloaded,true);
+                foreach(var kind in new[]{Hull.Skimmer,Hull.Cutter,Hull.Ferry})
+                {
+                    var boat=Published(Worker(1),Site(2,Hull.Dock),Site(3,kind));
+                    Present(boat);
+                    Present(boat,retain:kind!=Hull.Ferry);
+                }
+                var traffic=Published(Worker(1,1),Site(2,Hull.Dock),Site(3,Hull.Skimmer),Site(4,Hull.Cutter));
+                Present(traffic,reel:true);
+                Check(groups.Company.Count==1 && groups.Fleet.Count==3 &&
+                    groups.Fleet[1].Kind==Hull.Skimmer && groups.Fleet[2].Kind==Hull.Cutter,
+                    "Held traffic changed the fleet or land roster.");
+                Present(traffic,true,true);
+                // Even an empty ferry can supply a moving ramp receiver.
+                var berth=Published(Worker(1,1),Site(2,Hull.Dock),Site(3,Hull.Skimmer),
+                    Site(4,Hull.Ferry),Site(5,Hull.Cutter));
+                Present(berth,reel:true);
+                Present(berth,reel:true);
+                Present(traffic,reel:true);
+                Present(traffic,true,true);
+                // A deliberately staged passenger must retire before the
+                // land roster can be retained again.
+                var aboard=new DuelView { Units=new[]{Worker(1),Site(3,Hull.Ferry)},
+                    Residents=new[]{new Resident { Id=4,Host=3,DeckSlot=1,Kind=Hull.Worker,Health=1,Maximum=1 }} }.PairedView();
+                Present(aboard);
+                Present(mixed,reel:true);
+                Present(mixed,true,true);
+            }
+            finally { Object.DestroyImmediate(root); }
         }
 
 #if UNITY_INCLUDE_TESTS

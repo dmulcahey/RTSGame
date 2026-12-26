@@ -6,8 +6,57 @@ using System.Linq;
 
 namespace Crossing
 {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+    internal sealed partial class MatchKnowledge
+    {
+        internal bool SameWindow(MatchKnowledge prior) => window.AsSpan().SequenceEqual(prior.window);
+    }
+#endif
+
     public sealed partial class RecordedMatch
     {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+        // Both archives have passed Verify. Continue retains the whole journal,
+        // including the last mark and any commands at the restore tick. Compare
+        // it in place rather than replaying or recompressing another window.
+        public MatchInput[] VerifiedPlayerSuffix(RecordedMatch prior,int seat,IReadOnlyList<Directive> expected)
+        {
+            if (prior.InputCount>InputCount || prior.Marks.Length>Marks.Length ||
+                Seed!=prior.Seed || SnapshotEvery!=prior.SnapshotEvery || FingerprintEvery!=prior.FingerprintEvery ||
+                StateVersion!=prior.StateVersion || StagedAtStart!=prior.StagedAtStart ||
+                !Timeline.Knowledge.SameWindow(prior.Timeline.Knowledge))
+                throw new InvalidDataException("Host save lost the restored recording.");
+            for (int i=0;i<prior.Marks.Length;i++)
+            {
+                var a=prior.Marks[i];
+                var b=Marks[i];
+                if (a.Tick!=b.Tick || a.Applied!=b.Applied || !a.Hash.AsSpan().SequenceEqual(b.Hash) ||
+                    !a.State.AsSpan().SequenceEqual(b.State))
+                    throw new InvalidDataException($"Changed restored mark {i}.");
+            }
+            for (int i=0;i<prior.InputCount;i++)
+            {
+                var a=prior.Inputs[i];
+                var b=Inputs[i];
+                if (a.Tick!=b.Tick || a.Seat!=b.Seat || a.Origin!=b.Origin || a.Accepted!=b.Accepted ||
+                    !a.Order.Equals(b.Order) || !a.Data.AsSpan().SequenceEqual(b.Data))
+                    throw new InvalidDataException($"Changed restored input {i}.");
+            }
+            var result=new MatchInput[expected.Count];
+            int n=0;
+            for (int i=prior.InputCount;i<InputCount;i++)
+            {
+                var input=Inputs[i];
+                if (input.Origin!=InputOrigin.Player || input.Seat!=seat) continue;
+                if (n>=expected.Count || !input.Accepted || !input.Order.Equals(expected[n]))
+                    throw new InvalidDataException($"Unexpected post-restore input {i}.");
+                result[n++]=input;
+            }
+            if (n!=expected.Count) throw new InvalidDataException($"Missing post-restore input {n+1}.");
+            return result;
+        }
+#endif
+
         // Inclusive endpoints. An operation ordinal disambiguates multiple
         // commands and pauses at one tick. Both boundaries are checked by
         // replay. The resulting clip owns an opening state and all later orders.

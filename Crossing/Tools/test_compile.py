@@ -15,6 +15,79 @@ import projections
 import capacity_contract as limits
 
 
+class EditorTestCompilation(unittest.TestCase):
+    # The Editor preflight owns both assembly shapes. Simulate the compiler
+    # boundary in milliseconds, without requiring an import in managed CI.
+    # Revisit when the test package, assembly layout or friend names change.
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.project = root/'Crossing'
+        self.output = root/'build'
+        self.output.mkdir()
+        self.scripting = root/'Resources/Scripting'
+        paths = dict(scripting=self.scripting, assemblies=root/'Library/ScriptAssemblies',
+                     netstandard=root/'standard.dll', csc=root/'csc.dll', dotnet=root/'dotnet')
+        self.enterContext(patch.object(preflight.toolchain, 'resolve', return_value=dict(paths=paths, versions={'sdk':'test'})))
+        package = 'com.unity.ext.nunit'
+        self.package = self.scripting.parent/'PackageManager/BuiltInPackages'/package
+        (self.project/'Packages').mkdir(parents=True)
+        self.package.mkdir(parents=True)
+        self.nunit = self.package/'net472/unity-custom/nunit.framework.dll'
+        preflight.write_json(self.package/'package.json', dict(name=package, version='one'))
+        preflight.write_json(self.project/'Packages/packages-lock.json',
+                             dict(dependencies={package: dict(source='builtin', version='one')}))
+
+    def test_missing_or_mismatched_nunit_blocks_before_admission(self):
+        with patch.object(preflight.isolation, 'slot') as slot:
+            for reason in ('Missing', 'matching built-in NUnit'):
+                with self.assertRaisesRegex(ValueError, reason):
+                    preflight.main(['--project', str(self.project), '--target', 'editor'])
+                preflight.write_json(self.package/'package.json', dict(name='com.unity.ext.nunit', version='other'))
+            slot.assert_not_called()
+
+    def test_preserve_ordinary_compilation_and_typecheck_test_sources_separately(self):
+        assets = self.project/'Assets'
+        plants = assets/preflight.PLANTS
+        editor = assets/'Editor/Suite.cs'
+        for path in (self.nunit, self.output.parent/'standard.dll', self.output.parent/'csc.dll',
+                     self.output.parent/'dotnet', self.project/'ProjectSettings/ProjectVersion.txt',
+                     self.project/'Packages/manifest.json', assets/'Core/Crossing.Core.asmdef',
+                     assets/'Link/Crossing.Link.asmdef', assets/'Core/Game.cs', assets/'Link/Link.cs',
+                     assets/'Client/Game.cs', plants.with_suffix('.cs'), editor):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture')
+        shutil.copyfile(preflight.PROJECT/'Assets'/preflight.PLANTS, plants)
+        commands = {}
+        def emit(command, cwd, log, env):
+            path = Path(next(arg[5:] for arg in command if str(arg).startswith('-out:')))
+            path.write_bytes(str(path).encode())
+            commands[path.relative_to(self.output).as_posix()] = command
+            return 1
+        def compile_layers():
+            commands.clear()
+            with patch.object(preflight, 'run', emit), patch('builtins.print'):
+                return preflight.unity(self.project, 'editor', self.output, [], None, [], {}, 'Release')['assemblies']
+        assembly = 'Assembly-CSharp-Editor.dll'
+        dedicated = 'tests/' + assembly
+        layers = compile_layers()
+        self.assertEqual(set(layers), {'Core', 'Link', 'Client', 'PlantCommands', 'Editor', 'EditorTests'})
+        self.assertEqual(len(commands), len(layers))
+        for name, command in commands.items():
+            defines = next(arg for arg in command if str(arg).startswith('-define:'))
+            self.assertEqual('UNITY_INCLUDE_TESTS' in defines, name == dedicated)
+            self.assertEqual('-r:' + str(self.nunit) in command, name == dedicated)
+            self.assertEqual(editor in command, name in (assembly, dedicated))
+        self.assertIn('-r:' + str(self.output/'Assembly-CSharp.dll'), commands[dedicated])
+        compile_layers()
+        self.assertEqual(commands, {})
+        self.nunit.write_bytes(b'changed NUnit')
+        compile_layers()
+        self.assertEqual(list(commands), [dedicated])
+        editor.write_text('changed editor source')
+        compile_layers()
+        self.assertEqual(list(commands), [assembly, dedicated])
+
+
 class Catalogue(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory(prefix="compile probe ")
@@ -264,6 +337,7 @@ class ServerProcess {{
                 ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
                 ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
                 ("Core/RidgeRoster.cs", "2*words+word"),
+                ("Core/RidgeActorColumns.cs", "OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size)"),
                 ("Core/RidgeCandidates.cs", "opticsProfiles.Reserve(game,count)"),
                 ("Core/RidgeCandidates.cs", "CandidateWords(capacity)"),
                 ("Core/RidgeCandidates.cs", "checked((allocatedPages+requestedPages)*PageRanks)"),
@@ -420,7 +494,8 @@ class ServerProcess {{
                     preflight.main(["--project", str(self.project), *flags])
             compiler.assert_not_called()
 
-    def test_each_compiler_uses_selected_queue_wait(self):
+    @patch.object(preflight, 'editor_test_reference')
+    def test_each_compiler_uses_selected_queue_wait(self, _reference):
         for args, wait in (([], 600), (["--wait", "0"], 0), (["--wait", "86400"], 86400)):
             with self.subTest(wait=wait), patch.object(preflight.toolchain, "resolve"), \
                     patch.object(preflight.isolation, "slot", side_effect=InterruptedError) as slot:
@@ -440,7 +515,8 @@ class ServerProcess {{
             slot.assert_not_called()
         self.assertFalse(output.exists())
 
-    def test_multiple_targets_require_distinct_outputs_and_all_results(self):
+    @patch.object(preflight, 'editor_test_reference')
+    def test_multiple_targets_require_distinct_outputs_and_all_results(self, _reference):
         release = self.project/'Builds/Preflight/Release'
         (release/'editor').mkdir(parents=True)
         (release/'client').symlink_to(release/'editor', target_is_directory=True)
@@ -451,13 +527,14 @@ class ServerProcess {{
         result = release/'editor/result.json'
         client = dict(target='client', profile='Release', versions={'sdk':'test'},
                       assemblies=dict.fromkeys(('Core', 'Link', 'Client', 'PlantCommands')))
-        editor = dict(client, target='editor', assemblies=dict(client['assemblies'], Editor={}))
+        editor = dict(client, target='editor', assemblies=dict(client['assemblies'], Editor={}, EditorTests={}))
         for fault, rows in {
             'Missing compilation targets': [(0, editor)],
             'duplicate': [(1,client), (0,editor), (1,client)],
             'Wrong compilation result': [(1, editor), (0, client)],
             'Wrong compilation result for editor': [(0,dict(editor, profile='Debug')), (1,client)],
             'Incomplete': [(0,dict(editor, assemblies=client['assemblies'])), (1,client)],
+            'Incomplete editor': [(0,dict(editor, assemblies=dict(client['assemblies'], Editor={}))), (1, client)],
             'Incomplete client': [(0,editor), (1,dict(client, assemblies=dict.fromkeys(('Core', 'Link', 'Client'))))],
             'Unexpected': [(False,editor), (1,client)],
         }.items():

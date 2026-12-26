@@ -27,6 +27,7 @@ namespace Crossing
                 var full=new uint[words.Length];
                 foreach(int row in expected) full[row>>5]|=1u<<(row&31);
                 Check(words.SequenceEqual(full),"stale physical bit");
+                if(!knowledge) Check(hot.OwnerWrites.SequenceEqual(full),"missing private write");
                 long read=hot.DirtyBytesVisited,clear=hot.DirtyBytesCleared;
                 int last=-1;
                 foreach(int word in cursor)
@@ -40,8 +41,11 @@ namespace Crossing
                 read=hot.DirtyBytesVisited-read;
                 clear=hot.DirtyBytesCleared-clear;
                 int bytes=words.Length*sizeof(uint);
-                Check(clear==read && (sparse ? clear<bytes : clear==bytes),"unexpected byte balance");
-                Check(words.SequenceEqual(full),"stale bit after clear");
+                // Report ranges clear both the normal and owner subsets.
+                Check(clear==read*(knowledge ? 1 : 2) && (sparse ? read<bytes : read==bytes),
+                    "unexpected byte balance");
+                Check(words.SequenceEqual(full) && (knowledge || hot.OwnerWrites.SequenceEqual(full)),
+                    "stale bit after clear");
             }
             try
             {
@@ -52,7 +56,11 @@ namespace Crossing
                 CheckRows(false,false,Enumerable.Range(0,hot.Count).ToArray());
                 CheckRows(true,true,0,tail);
                 CheckRows(false,true);
-                hot.DirtyReport(tail);
+                hot.At(tail).Heading++;
+                Check(hot.OwnerWrites[tail>>5]==0,"pose dirtied a private tail");
+                hot.At(tail).TargetX++;
+                hot.At(tail).FaceX++;
+                Check(hot.OwnerWrites[tail>>5]==1,"later pose cleared an owner write");
                 hot.DirtyKnowledge(tail);
                 if(bind)
                 {
@@ -164,13 +172,16 @@ namespace Crossing
         {
             internal readonly GridAllocator Store=new();
             internal readonly List<IActorColumn<int>> Columns=new();
-            internal int ShortAt=-1;
+            internal readonly List<IActorColumn<uint>> Masks=new();
+            internal int ShortAt=-1,ShortMaskAt=-1;
             public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged =>
                 Store.AllocateList<T>(capacity);
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
                 if(typeof(T)==typeof(int) && Columns.Count==ShortAt) length--;
+                if(typeof(T)==typeof(uint) && Masks.Count==ShortMaskAt) length--;
                 var column=Store.Allocate<T>(length,bits);
+                if(column is IActorColumn<uint> words) Masks.Add(words);
                 if(column is IActorColumn<int> integers) Columns.Add(integers);
                 return column;
             }
@@ -210,6 +221,7 @@ namespace Crossing
             if(storage.Store.Live!=0) throw new Exception("Failed attachment leaked columns.");
             Verify();
             storage.Columns.Clear();
+            storage.Masks.Clear();
             using(var lease=OwnActorColumns(storage))
             {
                 Verify();
@@ -222,6 +234,16 @@ namespace Crossing
                 old.Span[order.Length]=storage.Columns[inverse].Span[rank.Length]=-1;
                 hot.Reserve(size);
                 if(storage.Store.Issued!=issued) throw new Exception("Warm reservation replaced actor maps.");
+                int owner=storage.Masks.FindIndex(c=>hot.OwnerWrites.Overlaps(c.Span));
+                if(owner<0) throw new Exception("Private changes bypassed leased storage.");
+                var mask=storage.Masks[owner];
+                storage.Masks.Clear();
+                storage.ShortMaskAt=owner;
+                try { hot.Reserve(size+1); throw new Exception("Accepted a short owner mask."); }
+                catch(InvalidOperationException e) when(e.Message=="Invalid actor column capacity.") { }
+                if(storage.Store.Live!=live || !hot.OwnerWrites.Overlaps(mask.Span))
+                    throw new Exception("Short owner mask replaced the writer or leaked storage.");
+                storage.ShortMaskAt=-1;
                 storage.Columns.Clear();
                 storage.ShortAt=Math.Max(forward,inverse);
                 try { hot.Reserve(size+1); throw new Exception("Accepted a short actor map."); }
@@ -306,13 +328,15 @@ namespace Crossing
             ulong knowledge=hot.KnowledgeVersion;
             tail.X=tail.X+0.25;
             Check(hot.KnowledgeVersion==knowledge && hot.KnowledgeDirty[row>>5]==0,"sub-cell move dirtied rounded sight");
-            Check(hot.ReportVersion!=mark && hot.ReportDirty[row>>5]==(1u<<(row&31)),"missed subcell motion");
+            Check(hot.ReportVersion!=mark && hot.ReportDirty[row>>5]==(1u<<(row&31)) &&
+                hot.OwnerWrites[row>>5]==0,"missed or over-invalidated subcell motion");
             tail.BuildTicks++;
             Check(hot.PositionVersion==at+1 && hot.VitalVersion==condition+1 &&
                 hot.X[row]==tail.X && hot.BuildTicks[row]==tail.BuildTicks,"write-through or revision");
             Check(hot.KnowledgeVersion>knowledge && hot.KnowledgeDirty[row>>5]==(1u<<(row&31)),"completion edge did not dirty sight");
             hot.ClearKnowledgeDirty();
-            Check(hot.ReportDirty[row>>5]!=0 && hot.ClearedReportVersion==mark,"knowledge consumed publication");
+            Check(hot.ReportDirty[row>>5]!=0 && hot.OwnerWrites[row>>5]==(1u<<(row&31)) &&
+                hot.ClearedReportVersion==mark,"knowledge consumed publication");
             hot.ClearReportDirty();
             mark=hot.ReportVersion;
             knowledge=hot.KnowledgeVersion;
@@ -324,7 +348,12 @@ namespace Crossing
             Check(hot.ReportDirty[row>>5]==(1u<<(row&31)),"private update skipped publication");
             hot.ClearReportDirty();
             tail.Heading++;
-            Check(hot.KnowledgeDirty[row>>5]==(1u<<(row&31)),"heading change missed its reader");
+            tail.FiringAt=actor.Id; tail.Cooldown++; tail.Pending++; tail.Maximum++;
+            tail.Turn++; tail.Stalled++; tail.AvoidId++; tail.Retry++; tail.PursueAt++;
+            tail.GatherLoad++; tail.ServiceAt++;
+            Check(hot.KnowledgeDirty[row>>5]==(1u<<(row&31)) && hot.OwnerWrites[row>>5]==0 &&
+                hot.ReportDirty[row>>5]==(1u<<(row&31)),"incorrect presentation dependency");
+            tail.GatherLoad--;
             tail.State=Work.Build;
             Check(Builders()==builders+1,"dispatched builder missing");
             var iter=units.GetEnumerator();

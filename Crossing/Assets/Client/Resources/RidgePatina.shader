@@ -161,7 +161,7 @@ Shader "Crossing/RidgePatina"
                 data.normalWS=bumped;
                 data.viewDirectionWS=view;
                 data.shadowCoord=TransformWorldToShadowCoord(v.world,false);
-                data.bakedGI=SampleSH(bumped)*ArcadeSky(v.world,bumped);
+                data.bakedGI=SampleSH(bumped)*RidgeSkyFill(v.world,bumped);
                 data.shadowMask=1;
                 data.normalizedScreenSpaceUV=GetNormalizedScreenSpaceUV(v.clipPos);
                 data.preExposureMultiplier=GetPreExposureMultiplier();

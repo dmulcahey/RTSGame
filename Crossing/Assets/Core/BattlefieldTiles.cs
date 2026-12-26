@@ -15,8 +15,9 @@ namespace Crossing
                 internal int L,T,R,B,First;
             }
 
-            // Only the writer builds directories. All graph slots in a match
-            // share this scratch. Detached previews never borrow it.
+            // The route storage lease covers exactly one clearance layer
+            // through the join. Only its directory builder borrows this
+            // scratch. Detached previews never share it with a match.
             internal sealed class Scratch
             {
                 internal readonly Duel.RouteColumn<ushort> Bins=new();
@@ -52,7 +53,9 @@ namespace Crossing
             // columns stay with their bounded graph slot across evictions.
             private readonly Duel.RouteColumn<Range> ranges=new();
             private readonly Duel.RouteColumn<ushort> ids=new();
-            private int occupied;
+            // A nonzero count publishes the immutable ranges, IDs and end
+            // offset to all lanes. Retirement waits for their writer join.
+            private volatile int occupied;
             internal bool Ready=>occupied!=0;
             internal ReadOnlySpan<Range> Ranges=>occupied==0 ? default : ranges.Span.Slice(0,occupied+1);
             internal ReadOnlySpan<ushort> Ids=>occupied==0 ? default : ids.Span.Slice(0,ranges.Span[occupied].First);
@@ -63,6 +66,46 @@ namespace Crossing
                 // A recycled column can have the same address and length.
                 // Its effective map, permissions or cost cut changed.
                 Revision=checked(Revision+1);
+            }
+
+            // A single publication belongs to one frozen clearance cut.
+            // Reserve on the writer, fill only on actual reverse demand and
+            // release the reference at the join. A later cut cannot publish
+            // a different column, a shorter prefix or a retired revision.
+            internal sealed class Publisher
+            {
+                private readonly TurnTiles directory;
+                private readonly Scratch scratch;
+                private readonly RidgeMap map;
+                private readonly int count;
+                private readonly long revision;
+                internal Publisher(TurnTiles directory,Duel game,RidgeMap map,int count)
+                {
+                    if(count<=1 || count>CornerRows.Limit || count>directory.owner.Span.Length)
+                        throw new ArgumentOutOfRangeException(nameof(count));
+                    this.directory=directory;
+                    this.map=map;
+                    this.count=count;
+                    revision=directory.Revision;
+                    int cells=new Raster(map).Cells;
+                    scratch=game.Navigation.TileScratch;
+                    scratch.Bins.Reserve(game,cells);
+                    scratch.Mask.Reserve(game,(cells+31)>>5);
+                    // One range per static turn plus the end offset.
+                    directory.ranges.Reserve(game,count);
+                    directory.ids.Reserve(game,count-1);
+                }
+
+                internal void Publish(ReadOnlySpan<Turn> turns)
+                {
+                    if(revision!=directory.Revision || turns!=directory.owner.Span.Slice(0,count))
+                        throw new ArgumentException("Turn directory does not cover this graph.",nameof(turns));
+                    if(directory.Ready) return;
+                    lock(this)
+                    {
+                        if(!directory.Ready) directory.Fill(null,map,count,scratch,reserved:true);
+                    }
+                }
             }
 
             // Only the writer binds storage. The first native bind after
@@ -77,15 +120,21 @@ namespace Crossing
                     return;
                 }
                 if(length<=0 || pointCount>CornerRows.Limit) return;
+                Fill(game,map,pointCount,game?.Navigation.TileScratch ?? (preview??=new Scratch()),reserved:false);
+            }
+
+            private void Fill(Duel? game,RidgeMap map,int pointCount,Scratch scratch,bool reserved)
+            {
+                int length=pointCount-1;
                 var points=owner.Span.Slice(0,pointCount);
 
                 // Use the public survey's half-open tile convention. Even
                 // the widest coastal chart needs only a few KiB of counts.
                 var raster=new Raster(map);
                 int cells=raster.Cells;
-                var scratch=game?.Navigation.TileScratch ?? (preview??=new Scratch());
-                var bins=scratch.Bins.Reserve(game,cells);
-                var mask=scratch.Mask.Reserve(game,(cells+31)>>5);
+                var bins=reserved ? scratch.Bins.Span.Slice(0,cells) : scratch.Bins.Reserve(game,cells);
+                int words=(cells+31)>>5;
+                var mask=reserved ? scratch.Mask.Span.Slice(0,words) : scratch.Mask.Reserve(game,words);
                 bins.Clear();
                 mask.Clear();
                 int Cell(Turn p)=>raster.Cell(p.X,p.Y);
@@ -102,8 +151,8 @@ namespace Crossing
                     }
                 }
 
-                var blocks=ranges.Reserve(game,count+1);
-                var turns=ids.Reserve(game,length);
+                var blocks=reserved ? ranges.Span.Slice(0,count+1) : ranges.Reserve(game,count+1);
+                var turns=reserved ? ids.Span.Slice(0,length) : ids.Reserve(game,length);
                 int end=0,n=0;
                 for(int word=0;word<mask.Length;word++)
                 {
@@ -231,8 +280,8 @@ namespace Crossing
             if(!ranges.IsEmpty && turns!=tiles!.Points)
                 throw new ArgumentException("Turn directory does not cover this graph.",nameof(tiles));
             // A missing directory means one unbounded tile. It is never
-            // evidence of an unreachable point. Parked and first-pass
-            // parallel graphs use this exact path.
+            // evidence of an unreachable point. Parked traffic and
+            // unindexable graphs still use this exact path.
             int active=ranges.IsEmpty ? 1 : ranges.Length-1;
             for(int i=0;i<length;i++)
             {
@@ -673,9 +722,11 @@ namespace Crossing
             // Each parallel lane owns a field. Bind before dispatch so even
             // the first tiled integration on a worker only borrows words.
             private readonly Duel.RouteColumn<uint> selection=new(bits:true);
-            internal void Bind(Duel? game,CornerRows graph,int words)
+            internal void Bind(Duel? game,int words,bool tiled)
             {
-                if(graph.Tiles is {Ready:true}) selection.Reserve(game,words);
+                // A sibling can publish after this lane starts. Reserve
+                // the selection mask before either lane borrows columns.
+                if(tiled) selection.Reserve(game,words);
                 Integrated=false;
             }
 

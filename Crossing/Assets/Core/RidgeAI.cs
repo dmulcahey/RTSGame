@@ -1777,6 +1777,7 @@ namespace Crossing
                 if (army.Length >= strength ||
                     fielded >= view.Config.Capacity ||
                     !producer || (!incoming && !CanPay(Hull.Patrol) && !ours.Any(c => c.Queued > 0))) advancing = true;
+                bool priorSurvey=observedTick>0;
                 Survey(view, seen);
                 ScoutOrders(plan,scouts,apply,writer);
                 var wave=new WaveObjective(plan,army.Length,Destination(view,null),
@@ -1787,6 +1788,7 @@ namespace Crossing
                 // commands. Reuse those bytes for the settled group roles.
                 Span<byte> roles=scratch==null ? new byte[army.Length] : scratch.Tags.Span.Slice(0,army.Length);
                 wave.Assign(view,army,roles,writer,scratch?.Guards);
+                GuardBerths? berths=null;
                 bool hostileWorks=false;
                 for (int owner=0; owner<view.SeatCount; owner++)
                     if (view.Hostile(owner) && view.WorksFor(owner).Health>0) { hostileWorks=true; break; }
@@ -1824,14 +1826,16 @@ namespace Crossing
                     // Form up at both mouths, covering the exposed north haul.
                     // A lead stays near the workshops while replacements exist.
                     bool blocked=false;
-                    var point = !defend ? Lookout(view,unit,wave.Destination,i,out blocked)
-                        : free ? GuardPoint(view, unit, guard ? baseWorks ?? wave.Site : wave.Site, i)
+                    if(defend && free)
+                    {
+                        berths??=new GuardBerths(view,priorSurvey);
+                        berths.Assign(unit,guard ? baseWorks ?? wave.Site : wave.Site,i,apply);
+                        continue;
+                    }
+                    var point=!defend ? Lookout(view,unit,wave.Destination,i,out blocked)
                         : guard ? view.Layout.StartAt(homeBank, home, 0)
                         : Reserve(view,wave.ReservePad,i);
                     if(blocked) Retry(view,wave.Destination);
-                    if (defend && free && unit.State==Work.Idle && unit.Kind is Hull.Patrol or Hull.Heavy &&
-                        unit.TargetX==point.X && unit.TargetY==point.Y && !unit.Detail.Deployed)
-                        Operate(view,unit,FieldOp.Deploy,0,apply);
                     if (Reposition(view,unit,point.X,point.Y))
                         apply(seat, new Directive(Maneuver.March, unit.Id, point.X, point.Y));
                 }

@@ -408,8 +408,26 @@ namespace Crossing
         // evacuation cannot outrun lethal fire or release a casualty twice.
         private void ShelterStep()
         {
-            for (int i = units.Count - 1; i >= 0; i--)
-                if (units[i].State == Work.Board) Admit(units[i]);
+#if CROSSING_CHECKS
+            if(dueWork.Scan)
+            {
+                for(int i=units.Count-1;i>=0;i--)
+                {
+                    DueVisit(RidgePhase.Shelter);
+                    if(units[i].State==Work.Board) Admit(units[i]);
+                }
+            }
+            else
+#endif
+            {
+                var incoming=dueWork.Select(this,RidgePhase.Shelter);
+                for(int i=incoming.Previous();i>=0;i=incoming.Previous())
+                {
+                    DueVisit(RidgePhase.Shelter);
+                    var actor=units[i];
+                    if(actor.State==Work.Board) Admit(actor);
+                }
+            }
             for (int i = quarters.Count - 1; i >= 0; i--)
             {
                 var q = quarters[i];

@@ -35,8 +35,16 @@ namespace Crossing
             // Per-phase selections, work counters, query stamps and borrowed
             // movement storage are reconstructed on the next consumer cut.
             if (owner==typeof(Duel) && field is "dueWork" or "controllerScratch" or "routeStorage" or "WorkVisits" or "StandingVisits" or "FarVisits" or
+                "TerrainVisits" or "SpanVisits" or "BoardingVisits" or
                 "dependencies" or "idleObstacles" or "repairCells" or "ammunitionCells" or "serviceCandidates" or
                 "ReportConstructions" or "RuleRowsVisited" or "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
+            // Only the checks assembly implements these observation hooks.
+            // They count live target lookups and rounded collision tests.
+            if (owner == typeof(Duel) && field is "reusedRanks" or "resolvedRanks" or "RoundedExecuted" or "RoundedSkipped")
+            {
+                var kind = field is "reusedRanks" or "resolvedRanks" ? typeof(int) : typeof(long);
+                return owner.GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)?.FieldType == kind;
+            }
             // Cold attack counts only select when to build the observer index.
             // Both searches validate current sight and a restore starts cold.
             if (owner == typeof(Duel) && field is "attackTick" or "coldAttacks") return true;
@@ -144,7 +152,7 @@ namespace Crossing
                     var storage=hot.GetNestedType("Storage",BindingFlags.NonPublic)!;
                     // Membership, dirty words and both directions of the packed
                     // permutation are rebuilt from the archived roster order.
-                    var words=new[]{"Knowledge","Report","Building","Escort"};
+                    var words=new[]{"Knowledge","Report","OwnerWrites","Building","Escort"};
                     var maps=new[]{"Order","Rank"};
                     var column=hot.GetNestedType("Column`1",BindingFlags.NonPublic)!;
                     foreach(var name in words)
@@ -228,12 +236,15 @@ namespace Crossing
                     {
                         var rows = stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)
                             .Where(f => f.Name is not ("byId" or "scanOnly" or "screens" or "arrivals" or "links" or "teams" or "sites" or "bridgeCrews" or "grouped" or
-                                "Hot" or "Reservations" or "Services" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
+                                "terrainOrders" or "spanOrders" or "Hot" or "Reservations" or "Services" or "Staging" or "MembershipVersion" or "SignalVersion")).ToArray();
                         var row=stored.GetProperty("Item")?.PropertyType;
+                        var active=stored.GetNestedType("ActiveOrders",BindingFlags.NonPublic);
                         var links=type.GetNestedType("LaneReservations",BindingFlags.NonPublic);
                         if(links==null || stored.GetField("Reservations",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=links ||
                             stored.GetField("Services",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=links ||
                             rows.Length!=0 || row==null || row.Name!="Unit" || row.DeclaringType!=type ||
+                            active==null || stored.GetField("terrainOrders",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=active ||
+                            stored.GetField("spanOrders",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=active ||
                             stored.GetField("bridgeCrews",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType!=typeof(List<>).MakeGenericType(row) ||
                             stored.GetField("Hot",BindingFlags.Instance|BindingFlags.NonPublic)?.FieldType.Name!="ActorColumns")
                             throw new InvalidOperationException("Review the actor roster persistence contract.");

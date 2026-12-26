@@ -1293,7 +1293,7 @@ internal static class SharedRouteChecks
         double radius=Math.Ceiling(Math.Sqrt(RidgeFormation.RegionalMinimum))*RidgeFormation.DefaultPitch/2;
         var field=new Battlefield.SectorField();
         selected.Reserve(null,limit);
-        field.Bind(null,graph,(limit+31)>>5);
+        field.Bind(null,(limit+31)>>5,tiled:true);
         int Compare(double x,double y,int tx,int ty)
         {
             field.Reset();
@@ -1375,18 +1375,47 @@ internal static class SharedRouteChecks
             live.Bind(game,board,limit);
             Require(allocator.Issued==issued+2 && allocator.Masks==masks+1,
                 "Tile writer missed its reusable bins or occupancy mask");
+            // A cold dispatch needs storage even when the directory
+            // is still empty. No worker can grow a sibling's selection.
+            live.Clear();
+            try
+            {
+                _=new Battlefield.TurnTiles.Publisher(live,game,board,limit+1);
+                throw new Exception("A cold cut admitted a turn beyond its last slot");
+            }
+            catch(ArgumentOutOfRangeException e) when(e.ParamName=="count") { }
+            var publication=row.ReserveTiles(game,board)!;
+            Require(!live.Ready,"Reservation constructed an unused directory");
             int active=allocator.Live;
             allocator.ShortMask=true;
             try
             {
-                lane.Bind(game,row);
-                throw new Exception("Tiled lane accepted an undersized selection mask");
+                lane.Bind(game,row,publication);
+                throw new Exception("Cold lane accepted an undersized selection mask");
             }
             catch(InvalidOperationException error) when(error.Message=="Incomplete phase column.") { }
             Require(!allocator.ShortMask && allocator.Live==active,"Failed tile selection leaked a mask");
-            lane.Bind(game,row);
+            lane.Bind(game,row,publication);
+            Require(lane.Field.SelectionWords.Length==(limit+31)/32 && !live.Ready,
+                "A cold sibling can observe tiles without a selection mask");
             issued=allocator.Issued;
             masks=allocator.Masks;
+            void Reject(ReadOnlySpan<Battlefield.Turn> foreign)
+            {
+                try
+                {
+                    publication.Publish(foreign);
+                    throw new Exception("Foreign or retired turns published a directory");
+                }
+                catch(ArgumentException e) when(e.ParamName=="turns") { }
+            }
+            Reject(turns.AsSpan(0,limit));
+            Reject(row.Corners.Span.Slice(0,limit-1));
+            Require(!live.Ready,"Rejected turn range installed a directory");
+            publication.Publish(row.Corners.Span.Slice(0,limit));
+            publication.Publish(row.Corners.Span.Slice(0,limit));
+            Require(live.Ids.SequenceEqual(ids) && live.Ranges.ToArray().SequenceEqual(ranges.ToArray()) &&
+                allocator.Issued==issued,"Publication changed the directory or grew worker storage");
             CheckSelection(true);
             // The integration scratch aliases the next forward search only
             // until it returns. The last turn must retain a goal code on
@@ -1406,6 +1435,7 @@ internal static class SharedRouteChecks
             issued=allocator.Issued;
             for(int i=1;i<=Battlefield.CornerRows.Tables;i++)
                 Battlefield.CornerRows.Get(game,board,boxes,i,i);
+            Reject(row.Corners.Span.Slice(0,limit));
             Require(game.Navigation.Tables[0]==row && row.Field==serial && !live.Ready && live.Points.IsEmpty && !row.SectorSeen,
                 "Eviction dropped field storage or retained a stale directory");
             game.Navigation.TileScratch.Bins.Span.Fill(ushort.MaxValue);
@@ -1857,7 +1887,7 @@ internal static class SharedRouteChecks
                     var same=(delta.Scans,delta.Turns,delta.NoPath);
                     reference??=same;
                     Require(reference.Value==same,$"Joined march work {same} differs from {reference}");
-                    if(multi==0 && (!scheduled || !batch.ShortArena))
+                    if(multi==0)
                     {
                         tiledRows??=delta.Rows;
                         Require(delta.Rows==tiledRows && delta.Rows<dense,
@@ -1896,8 +1926,12 @@ internal static class SharedRouteChecks
                 batch.ShortArena=true;
                 try { Compare(2); }
                 finally { batch.ShortArena=false; }
-                Require(game.Navigation.Tables.Any(t=>t is {SectorSeen:true} && t.Tiles==null),
-                    "Parallel first use built too early or failed to return demand at the join");
+                var first=game.PreparedMarchWork;
+                Require(first.SharedTileBuilds==1 && first.Guides==2 && first.ReverseTileBounds>0 &&
+                    game.Navigation.Tables.Any(t=>t is {SectorSeen:true} && t.Tiles?.Ready==true),
+                    "Parallel guides did not share their first directory before the join");
+                Console.WriteLine($"Cold parallel {first.SharedTileBuilds} directory, {first.Guides} guides, "+
+                    $"{first.ReverseRows} turns + {first.ReverseTileBounds} tile bounds");
             }
             // Hold the first completed group until its peer also completes.
             // A contended global budget can still admit just one lane.

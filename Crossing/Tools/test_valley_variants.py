@@ -132,9 +132,9 @@ class PublicReflectionInputs(unittest.TestCase):
         def body(text):
             return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
         shader = body(walker).split('half4WalkerFragment(', 1)[-1]
-        tactical = 'f.paint*(ambient*ArcadeSky(i.world,n)+sun.color'
-        loss = 'ambient*=ArcadeSky(i.world,f.normal);'
-        if tactical not in shader or shader.count(loss) != 1 or shader.count('ArcadeSky(') != 2:
+        tactical = 'f.paint*(ambient*RidgeSkyFill(i.world,n)+sun.color'
+        loss = 'ambient*=RidgeSkyFill(i.world,f.normal);'
+        if tactical not in shader or shader.count(loss) != 1 or shader.count('RidgeSkyFill(') != 2:
             raise ValueError('Missing or repeated public sky on a walker tier')
         if not (0 <= shader.find('ProbeReflection(f.normal,1)') < shader.find('ambient=lerp(ambient,diffuseProbe,') <
                 shader.index(loss) < shader.find('ambient+=bounce') < shader.find('EnvironmentBRDF(brdf,ambient,')):
@@ -143,16 +143,46 @@ class PublicReflectionInputs(unittest.TestCase):
         if scope.count('{') - scope.count('}') != 1:
             raise ValueError('Apply sky outside the detailed finish block')
         rider = body(rider)
-        if (rider.count('data.bakedGI=SampleSH(bumped)*ArcadeSky(v.world,bumped);') != 1 or
-                rider.count('ArcadeSky(') != 1):
+        if (rider.count('data.bakedGI=SampleSH(bumped)*RidgeSkyFill(v.world,bumped);') != 1 or
+                rider.count('RidgeSkyFill(') != 1):
             raise ValueError('Missing or repeated public sky on the rider')
+
+    # A terrain-only fix leaves moving actors lit below the same bed, or
+    # rain on sheltered water. Revisit these cheap binding checks if the
+    # shader entry points change. Verify lighting in the packaged player.
+    @staticmethod
+    def reported_shelter(weather, river, stone, glass):
+        for shader, terms in (
+            (weather, ('min(ArcadeSky(world,n),DeckLight(world,n))',
+                       'float open = DeckRain(world,edgeRange);',
+                       'PolygonFormFactor(corners,', 'dot(up,sky)')),
+            (river, ('RidgeRainContact(i.world,_ValleySeconds,pixel) * RidgeOpenSky(i.world)',
+                     'DeckLight(i.world,n)', 'lerp(deep,shallows,shelf)')),
+            (stone, ('ambient *= RidgeSkyFill(i.world,n);',)),
+            (glass, ('RidgeSkyFill(i.world,n)*max(0, SampleSH(n))',)),
+        ):
+            active = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', shader, flags=re.S)
+            if any(active.count(''.join(t.split())) != 1 for t in terms):
+                raise ValueError('Missing or repeated deck shelter binding')
+
+    def test_reported_shelter(self):
+        source = PROJECT / 'Assets/Valley/Resources/Valley'
+        files = [(source / name).read_text() for name in
+                 ('RidgeWeather.hlsl', 'ValleyRiver.shader', 'ValleySurface.shader', 'RidgeGlass.shader')]
+        self.reported_shelter(*files)
+        for i, lost in ((0, 'DeckRain(world,edgeRange)'), (1, ' * RidgeOpenSky(i.world)'),
+                        (1, 'DeckLight(i.world,n)'), (2, 'RidgeSkyFill('), (3, 'RidgeSkyFill(')):
+            changed = files.copy()
+            changed[i] = changed[i].replace(lost, '')
+            with self.subTest(lost=lost), self.assertRaisesRegex(ValueError, 'deck shelter'):
+                self.reported_shelter(*changed)
 
     def test_shared_sky(self):
         assets = PROJECT / 'Assets'
         walker = (assets / 'Walkers/Resources/WalkerSurface.hlsl').read_text()
         rider = (assets / 'Client/Resources/RidgePatina.shader').read_text()
         self.shared_sky(walker, rider)
-        loss = 'ambient *= ArcadeSky(i.world,f.normal);'
+        loss = 'ambient *= RidgeSkyFill(i.world,f.normal);'
         before = walker.replace(loss, '').replace('FinishWalker(i, v, f);', loss+' FinishWalker(i, v, f);')
         blend = 'ambient = lerp(ambient, diffuseProbe, .52);'
         detailed = walker.replace(loss, '').replace(blend, blend+loss)
@@ -161,13 +191,13 @@ class PublicReflectionInputs(unittest.TestCase):
             'detailed only': detailed,
             'missing': walker.replace(loss, '// '+loss),
             'twice': walker.replace(loss, loss+loss),
-            'no tactical': walker.replace('ambient * ArcadeSky(i.world,n)', 'ambient'),
+            'no tactical': walker.replace('ambient * RidgeSkyFill(i.world,n)', 'ambient'),
         }.items():
             with self.subTest(walker=name), self.assertRaisesRegex(ValueError, 'sky'):
                 self.shared_sky(changed, rider)
         for name, changed in {
-            'missing': rider.replace('*ArcadeSky(v.world,bumped)', ''),
-            'twice': rider.replace('data.shadowMask=1;', 'data.bakedGI*=ArcadeSky(v.world,bumped); data.shadowMask=1;'),
+            'missing': rider.replace('*RidgeSkyFill(v.world,bumped)', ''),
+            'twice': rider.replace('data.shadowMask=1;', 'data.bakedGI*=RidgeSkyFill(v.world,bumped); data.shadowMask=1;'),
         }.items():
             with self.subTest(rider=name), self.assertRaisesRegex(ValueError, 'rider'):
                 self.shared_sky(walker, changed)

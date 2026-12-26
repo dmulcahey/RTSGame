@@ -287,7 +287,7 @@ Shader "Crossing/ValleyRiver"
             }
 
             float3 Refracted(float2 uv, float3 world, float depth, float3 n, float3 v, float shadow, float daylight,
-                             float light, float caustic, float3 sea, out float path, out float shorePath, out float shelfDepth)
+                             float light, float caustic, float sky, float3 sea, out float path, out float shorePath, out float shelfDepth)
             {
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
@@ -370,8 +370,12 @@ Shader "Crossing/ValleyRiver"
                     // Keep the extra depth optical. Foam and wash still
                     // follow the measured shallows at the waterline.
                     float shelf = exp(-.80*(shelfDepth+wallDrop));
-                    float3 deep = lerp(float3(.013,.038,.042),float3(.036,.111,.116),shadow);
-                    float3 shallows = lerp(float3(.049,.063,.049),float3(.161,.191,.116),shadow);
+                    // Only remove the diffuse sky part of scattering. The
+                    // refracted bed and the direct beam already own their light.
+                    float3 baseDeep = float3(.013,.038,.042);
+                    float3 baseShelf = float3(.049,.063,.049);
+                    float3 deep = lerp(baseDeep,float3(.036,.111,.116),shadow) - baseDeep*(1-sky);
+                    float3 shallows = lerp(baseShelf,float3(.161,.191,.116),shadow) - baseShelf*(1-sky);
                     float3 haze = lerp(deep,shallows,shelf) * (.80+.39*light);
                     float3 silt = bed * (1 + 1.08*shadow*caustic*shelf*smoothstep(.02,.32,shorePath));
                     result = lerp(haze,silt,transmission);
@@ -379,7 +383,7 @@ Shader "Crossing/ValleyRiver"
                     if (sea.x > 0)
                     {
                         float3 estuary = SeaBed(world.xz, bed, path, min(sea.z,shelfDepth),
-                                                sea.y, shadow, daylight, caustic, light);
+                                                sea.y, shadow, daylight, caustic, light, sky);
                         result = lerp(result,estuary,sea.x);
                     }
                 }
@@ -387,7 +391,8 @@ Shader "Crossing/ValleyRiver"
                 {
                     float3 absorption = exp(-float3(.99,.405,.32)*path);
                     bed = bed * float3(.61,.85,.92) * (1+caustic*shadow*1.8);
-                    float3 scattering = lerp(float3(.011,.057,.073),float3(.032,.161,.177),shadow);
+                    float3 darkWater = float3(.011,.057,.073);
+                    float3 scattering = lerp(darkWater,float3(.032,.161,.177),shadow) - darkWater*(1-sky);
                     scattering *= lerp(.58,1.38,light) * (.59+.41*saturate(dot(n,v)));
                     scattering += float3(.075,.144,.12) * caustic * shadow * exp(-.37*path);
                     result = absorption * bed + (1-absorption) * scattering;
@@ -500,7 +505,7 @@ Shader "Crossing/ValleyRiver"
                 UNITY_BRANCH if (_RidgeClimate.x > 0 && _RainDetail > 0 && _Still < .5)
                 {
                     float pixel = max(length(ddx(i.world.xz)),length(ddy(i.world.xz)));
-                    float3 contact = RidgeRainContact(i.world,_ValleySeconds,pixel);
+                    float3 contact = RidgeRainContact(i.world,_ValleySeconds,pixel) * RidgeOpenSky(i.world);
                     slope += contact.xy * .095;
                     rainTip = contact.z;
                 }
@@ -522,7 +527,7 @@ Shader "Crossing/ValleyRiver"
                 float path, shorePath, shelfDepth;
                 float daylight = lerp(1, saturate(dot(sun.color,float3(.25,.50,.25))), _Sheltered);
                 float3 water = Refracted(uv,i.world,i.depth,n,v,shadow*daylight,daylight,irradiance,caustic,
-                                         sea,path,shorePath,shelfDepth);
+                                         DeckLight(i.world,n),sea,path,shorePath,shelfDepth);
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
                 float trail = pow(saturate(wake.a),.71);
                 // Separate floating bubbles from submerged milkiness.

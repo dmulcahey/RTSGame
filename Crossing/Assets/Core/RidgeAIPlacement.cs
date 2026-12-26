@@ -780,16 +780,107 @@ namespace Crossing
                 return best;
             }
 
-            private static (int X,int Y) GuardPoint(DuelView view,Contact guard,Contact? producer,int index)
+            // One frozen seat report plus the guard marches accepted since
+            // that report. A later guard can wrap onto the same station.
+            private sealed class GuardBerths
             {
-                if (producer==null) return (guard.X,guard.Y);
-                var site=ReportedSite(view,producer);
-                for (int slot=0;slot<BerthCount;++slot)
+                private readonly DuelView view;
+                private readonly bool priorSurvey;
+                private readonly Dictionary<(Hull,int,int),(bool Occupied,int Reserved)> slots=new();
+                private readonly List<(Hull Kind,int X,int Y)> claims=new();
+
+                internal GuardBerths(DuelView view,bool priorSurvey)
                 {
-                    var p=site.Muster((slot+index)%BerthCount);
-                    if (!view.Layout.Blocked(p.X,p.Y)) return p;
+                    this.view=view;
+                    this.priorSurvey=priorSurvey;
                 }
-                return (guard.X,guard.Y);
+
+                private bool Overlaps(Hull kind,(int X,int Y) p,Hull other,int x,int y) =>
+                    RidgeSpan(p.X,p.Y,x,y)<Squared(view.Layout.Scale.Gap(kind,other));
+
+                private (bool Occupied,int Reserved) Inspect(Hull kind,(int X,int Y) p)
+                {
+                    if(!RidgeConvoy.Fits(view.Layout,kind,p.X,p.Y)) return (true,-1);
+                    bool occupied=false;
+                    int reserved=0;
+                    foreach(var c in view.Units)
+                    {
+                        if(!RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
+                        bool here=Overlaps(kind,p,c.Kind,c.X,c.Y);
+                        // A nearby shuttle is traffic, not a claim on a
+                        // legal station. Give new substitutes full clearance
+                        // from both it and its known destination. Only our
+                        // own orders are known to this commander.
+                        bool own=c.Seat==view.Seat;
+                        bool marching=own && c.State==Work.Move;
+                        bool passing=own && c.State is Work.Move or Work.Gather or Work.Return;
+                        occupied|=here || marching && Overlaps(kind,p,c.Kind,c.TargetX,c.TargetY);
+                        if(here && !passing || marching && p==(c.TargetX,c.TargetY))
+                            reserved=reserved==0 ? c.Id : -1;
+                    }
+                    return (occupied,reserved);
+                }
+
+                private bool Available(Contact guard,(int X,int Y) p,bool substitute)
+                {
+                    var key=(guard.Kind,p.X,p.Y);
+                    if(!slots.TryGetValue(key,out var slot)) slots[key]=slot=Inspect(guard.Kind,p);
+                    if(slot.Reserved!=0 && slot.Reserved!=guard.Id || substitute && slot.Occupied) return false;
+                    foreach(var prior in claims)
+                    {
+                        if(!Overlaps(guard.Kind,p,prior.Kind,prior.X,prior.Y)) continue;
+                        slots[key]=(true,-1);
+                        return false;
+                    }
+                    return true;
+                }
+
+                private bool Find(Contact guard,Contact producer,int index,out (int X,int Y) point)
+                {
+                    var site=ReportedSite(view,producer);
+                    bool substitute=false;
+                    for(int slot=0;slot<BerthCount;slot++)
+                    {
+                        var p=site.Muster((slot+index)%BerthCount);
+                        if(view.Layout.Blocked(p.X,p.Y)) continue;
+                        // Keep the original first open centre when legal.
+                        // Only new substitutes must avoid passing traffic.
+                        if(!view.Layout.WorldScale || Available(guard,p,substitute))
+                        {
+                            point=p;
+                            return true;
+                        }
+                        // Arrival clears Move. After the opening survey
+                        // an idle guard exactly at a legal station of this
+                        // same site can deploy there rather than turn back.
+                        var current=(guard.TargetX,guard.TargetY);
+                        bool settled=priorSurvey && guard.State==Work.Idle && (guard.X,guard.Y)==current;
+                        if(!substitute && (settled || guard.State==Work.Move || guard.Detail.Deployed))
+                        {
+                            for(int i=0;i<BerthCount;i++)
+                                if(site.Muster(i)==current && Available(guard,current,false))
+                                {
+                                    point=current;
+                                    return true;
+                                }
+                        }
+                        substitute=true;
+                    }
+                    point=default;
+                    return false;
+                }
+
+                internal void Assign(Contact guard,Contact? producer,int index,Func<int,Directive,bool> apply)
+                {
+                    var point=(guard.X,guard.Y);
+                    if(producer!=null && !Find(guard,producer,index,out point)) return;
+                    if(guard.State==Work.Idle && guard.Kind is Hull.Patrol or Hull.Heavy &&
+                        guard.TargetX==point.X && guard.TargetY==point.Y && !guard.Detail.Deployed)
+                        Operate(view,guard,FieldOp.Deploy,0,apply);
+                    if(!Reposition(view,guard,point.X,point.Y)) return;
+                    if(apply(view.Seat,new Directive(Maneuver.March,guard.Id,point.X,point.Y)) && view.Layout.WorldScale)
+                        claims.Add((guard.Kind,point.X,point.Y));
+                }
             }
         }
     }

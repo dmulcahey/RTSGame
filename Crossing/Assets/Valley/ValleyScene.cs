@@ -66,6 +66,7 @@ namespace Crossing
         private int? freeBankStation;
         private readonly Transform[] spans = new Transform[ValleyCollapse.Sections];
         private readonly Transform[][]? crossings;
+        private readonly DeckShelter? shelter;
         private readonly Transform?[] sills = new Transform?[RidgeMap.MaxPassages];
         private Transform? sillSource;
         private readonly Material?[] fieldPlates = new Material?[ValleyCollapse.Sections];
@@ -291,6 +292,7 @@ namespace Crossing
 
             if (flushDeck)
             {
+                shelter=new DeckShelter();
                 crossings=new Transform[RidgeMap.MaxPassages][];
                 crossings[0]=spans;
                 crossings[1]=new Transform[spans.Length];
@@ -389,6 +391,8 @@ namespace Crossing
             private readonly Color warmKey,viewerColor;
             private readonly List<(Transform lamp,bool active)> inspection;
             private readonly bool publicSpan;
+            private readonly Vector4 deckBounds;
+            private readonly Texture? deckRows;
 
             internal ProbeTerrain(MeshFilter? filter,Mesh? original,Material stone,Material apron,
                                   List<(Light lamp,Vector3 centre)> lights,Vector3 viewer,
@@ -402,6 +406,8 @@ namespace Crossing
                 // Freeze the original survey during all six faces.
                 inspection=strips.ConvertAll(t=>(t,t.gameObject.activeSelf));
                 publicSpan=layout.Survey.Open(0);
+                deckBounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
+                deckRows=Shader.GetGlobalTexture(DeckShelter.RowsId);
                 viewerLight=sun.intensity;
                 viewerColor=sun.color;
                 seconds=Shader.GetGlobalFloat(Clock);
@@ -425,6 +431,10 @@ namespace Crossing
                 sun.intensity=show ? daylight : viewerLight;
                 sun.color=show ? warmKey : viewerColor;
                 Shader.SetGlobalFloat(Clock,show ? 0 : seconds);
+                // Layer 8 is absent from these faces. Its lighting and
+                // sheltered weather must also be independent of the viewer.
+                Shader.SetGlobalVector(DeckShelter.BoundsId,show ? Vector4.zero : deckBounds);
+                Shader.SetGlobalTexture(DeckShelter.RowsId,show ? null : deckRows);
                 foreach(var (lamp,active) in inspection) Active(lamp,show ? publicSpan : active);
                 if(filter!=null && visible!=original) filter.sharedMesh=show ? original : visible;
                 // Reacquiring lost graphics resources can happen on a
@@ -612,6 +622,7 @@ namespace Crossing
                 for (int j = 0; j < fieldPlates.Length; j++)
                     if (fieldPlates[j] is { } plate) MarkPlate(plate, j);
             }
+            bool coverChanged=false;
             elevatedCount=0;
             foreach (var lamp in inspection) Active(lamp, map.Open(0));
             for (int i = 0; i < crossings.Length; i++)
@@ -625,6 +636,7 @@ namespace Crossing
                         foreach(var part in crossings[i])Active(part,false);
                         if(sills[i] is { } sill) Active(sill,false);
                         for(int k=0;k<2;k++)if(service[i,k]!=null)Active(service[i,k]!,false);
+                        coverChanged=true;
                         shown[i]=null;
                     }
                     continue;
@@ -664,6 +676,7 @@ namespace Crossing
                 var pose = (open, bank, faction, progress, deck.Origin.z, deck.Origin.y, ends,
                     lane, deck.Rotation.y, deck.FieldShoes, serviceOffset);
                 if (shown[i] is { } old && old == pose) continue;
+                coverChanged=true;
                 shown[i] = pose;
                 StageService(i, deck, bank, faction, progress, serviceOffset);
                 SeatSills(i, deck, deck.FieldShoes && ends);
@@ -698,6 +711,12 @@ namespace Crossing
                     }
                     Active(part, show);
                 }
+            }
+            if(coverChanged)
+            {
+                shelter!.Begin();
+                foreach(var parts in crossings) shelter.Gather(parts);
+                shelter.Publish();
             }
         }
 
@@ -1627,6 +1646,7 @@ namespace Crossing
         public void Dispose()
         {
             SetWardDrives(default,default);
+            shelter?.Dispose();
             waves.Dispose();
             ValleyComposite.Release(fieldStone,parcelTint,parcelRelief);
             if (RenderSettings.sun == sun) RenderSettings.sun = priorSun;

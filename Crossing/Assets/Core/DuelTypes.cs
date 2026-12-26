@@ -345,6 +345,21 @@ namespace Crossing
             }
         }
 
+        // The publisher proved that only public presentation can differ.
+        // Preserve the sealed, unredacted private input and its inspection pins.
+        // Redaction still runs independently on each authorized selection.
+        internal Contact WithPresentation(in Presentation current,int firing)
+        {
+            if(!published || facts==null || current.Id!=Id || current.Seat!=Seat || current.Kind!=Kind)
+                throw new InvalidOperationException("Invalid owner presentation basis.");
+            bool same=body.Data.Same(current);
+            if(same && firing==FiringAt) return this;
+            var next=(Contact)MemberwiseClone();
+            if(!same) next.body=new Body { Data=current,Frozen=true };
+            next.storedFiringAt=firing;
+            return next;
+        }
+
         internal bool SharesPresentation(Contact other) => ReferenceEquals(body,other.body);
         public int Id { get => body.Data.Id; set => Write.Id=value; }
         public int Seat { get => body.Data.Seat; set => Write.Seat=value; }

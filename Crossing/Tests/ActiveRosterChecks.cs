@@ -679,6 +679,34 @@ namespace Crossing
                 $"{advancing} AI-directed non-workers displaced by tick {sample.Tick}.");
         }
 
+        // Both armies already deploy here. Follow the ordering seat's visible
+        // attack on a forward patrol, then demand damage after the checkpoint.
+        // Revisit this witness if the survey or opening assignments change.
+        private static HashSet<(int Guard,int Patrol)> MusterAttacks(RecordedMatch history,Duel game)
+        {
+            var deployment=game.Deployment ?? throw new InvalidDataException("Missing Watch deployment.");
+            var pairs=new HashSet<(int,int)>();
+            foreach(var input in history.Inputs.TakeWhile(i=>i.Tick==history.StartTick))
+            {
+                if(input.Origin!=InputOrigin.Controller || !input.Accepted || input.Order.Action!=Maneuver.Attack)
+                    continue;
+                var view=game.View(input.Seat);
+                var guard=view.Units.FirstOrDefault(c=>c.Id==input.Order.Unit && c.Seat==input.Seat && c.Kind==Hull.Lead);
+                if(guard==null || (guard.X,guard.Y)!=deployment.Home(input.Seat).Site.Muster(0)) continue;
+                var foe=view.Units.FirstOrDefault(c=>c.Id==input.Order.X && c.Kind==Hull.Patrol && view.Hostile(c.Seat));
+                if(foe==null) continue;
+                var home=deployment.Home(foe.Seat);
+                long Distance(int x,int y)
+                {
+                    long dx=(long)x-guard.X,dy=(long)y-guard.Y;
+                    return dx*dx+dy*dy;
+                }
+                if(home.Crew.Contains((foe.X,foe.Y)) && Distance(foe.X,foe.Y)<Distance(home.Site.X,home.Site.Y))
+                    pairs.Add((guard.Id,foe.Id));
+            }
+            return pairs;
+        }
+
         // The first queued return proves movement. This compact replay also
         // covers repeated decisions, combat and an actual second harvest.
         // Revisit the sample interval if standard planning or haul times change.
@@ -687,6 +715,13 @@ namespace Crossing
             var cursor=history.Open(history.StartTick,0);
             var prior=cursor.Game.WatchReport(RidgeWatch.All);
             int seats=prior.SeatCount,interval=prior.Config.ThinkTicks;
+            var guards=MusterAttacks(history,cursor.Game);
+            void CheckGuard(DuelView sample)
+            {
+                if(!sample.Events.Any(e=>e.Tick>history.StartTick && e.Damage>0 && guards.Contains((e.Source,e.Target))))
+                    throw new InvalidDataException("No confirmed opening guard hit on an assigned forward patrol.");
+            }
+            RejectRecording(()=>CheckGuard(prior),"opening damage before the guard assignment");
             var founders=prior.Units.Where(c=>c.Kind==Hull.Worker && c.NodeId>=0)
                 .ToDictionary(c=>c.Id,c=>c.NodeId);
             var delivered=new HashSet<int>();
@@ -721,6 +756,15 @@ namespace Crossing
                 cursor.Advance(tick,end);
                 var report=cursor.Game.WatchReport(RidgeWatch.All);
                 var old=prior.Units.ToDictionary(c=>c.Id);
+                if(rounds==0)
+                {
+                    if(seats==RidgeCapacity.Participants)
+                    {
+                        CheckGuard(report);
+                        Console.WriteLine($"PASS guard fire after {guards.Count} forward patrol assignments.");
+                    }
+                    else RejectRecording(()=>CheckGuard(report),"unrelated fire as an assigned guard hit");
+                }
                 if(decisions.Count!=seats || !report.Events.Any(e=>e.Tick>prior.Tick && e.Damage>0) ||
                     !report.Units.Any(c=>c.Kind is Hull.Patrol or Hull.Scout or Hull.Heavy &&
                         directed.Contains(c.Id) && old.TryGetValue(c.Id,out var before) && (c.X!=before.X || c.Y!=before.Y)))

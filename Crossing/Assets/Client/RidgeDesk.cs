@@ -463,7 +463,7 @@ namespace Crossing
         private void DispatchRidge(DuelView v,Vector2 pixel)
         {
             if (!CanCommand || view!=v || ridge!.InputReport(v)==null ||
-                !ConfirmPinned && ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false)) return;
+                !ConfirmPinned && ui.Hit(ui.HudPixel(pixel),false)) return;
             if (placement.HasValue && v.Layout.FreePlacement && placementRevision!=v.ConfigRevision)
             { CancelBuild(); Notice("Rules changed. Choose the action again."); return; }
             if (placement==Hull.Ferry && !SelectedFerry(v,landingFerry))
@@ -671,7 +671,7 @@ namespace Crossing
         private bool ApplyPointer(DuelView v,RidgeField fieldView,RidgeInputAcquisition.Edge edge)
         {
             var pixel=edge.Pixel;
-            var pointer=new Vector2(pixel.x,Screen.height-pixel.y);
+            var pointer=ui.HudPixel(pixel);
             bool over=ui.Hit(pointer,false);
             if(fieldView.Borrowed is { } prior && !ui.SameHit(prior.Hud,pointer))
             {

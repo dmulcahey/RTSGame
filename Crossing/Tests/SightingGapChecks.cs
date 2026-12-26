@@ -110,6 +110,15 @@ namespace Crossing
                 Console.WriteLine($"PASS point resets cleared={PointClearBytes} prior={PointFullClearBytes}");
             }
 
+            // Inspect the real geometric proof without suggesting an observer.
+            internal bool HasSurveyRay(Duel game,int observer,Unit target)
+            {
+                ref readonly var ray=ref hints[target.Id%hints.Length];
+                int i=ray.Slot-1;
+                return (uint)i<(uint)game.units.Count && game.units[i].Id==observer &&
+                    ray.Covers(Origin(game,i),target.MapX,target.MapY);
+            }
+
             internal int Resumed;
             internal int FailPointBlock=-1;
             internal int CompletedPointBlocks;
@@ -477,6 +486,19 @@ namespace Crossing
         internal void PlantSurveyProof(int seat) => sightings![seat]!.Survey.PlantFull();
         internal int SurveyProofBytes(int seat) => sightings![seat]!.Survey.ProofBytes;
 
+        // Isolate the production observation between a pose write and
+        // the next publication. No physical wall changes on this cut.
+        internal void ApproachSurveyWall(int id,(int X,int Y) point)
+        {
+            using var edit=new Scenario.Edit(this);
+            var eye=Find(id)!;
+            if(!RidgeConvoy.Fits(CurrentPassages,eye.Kind,point.X,point.Y))
+                throw new InvalidOperationException("Blocked survey approach");
+            eye.X=point.X;
+            eye.Y=point.Y;
+            ObserveBuildings();
+        }
+
         internal void RetireSurveyWall(int id)
         {
             using var edit=new Scenario.Edit(this);
@@ -486,6 +508,9 @@ namespace Crossing
             if(units.RetireDead()!=1) throw new InvalidOperationException("Wrong intervening casualty");
             RefreshBuildings();
         }
+
+        internal bool HasSurveyRay(int observer,int target) =>
+            dependencies.Knowledge!.Grid.HasSurveyRay(this,observer,Find(target)!);
 
         internal void CheckKnowledgeRows()
         {
@@ -887,7 +912,7 @@ namespace Crossing
                     end.Changes-cost.Changes==(game==direct ? 0 : 1) && end.Points==cost.Points &&
                     end.Private-cost.Private==tests && (game==direct ? unchanged==0 : unchanged>0),
                     $"Unattributed private work on {path}, unchanged={unchanged}");
-                Console.WriteLine($"Sight {path} visits={visits} tests={tests} origins={origins} rows={rows} skippedGrants={skipped}");
+                Console.WriteLine($"Sight {path} visits={visits} tests={tests} origins={origins} rows={rows} skippedGrants={skipped} unchanged={unchanged}");
                 Require(origins==(game==dirty ? 1 : game.ActorMembership.Field) &&
                     after.Full-before.Full==(game==direct ? seats : 0) &&
                     after.Local-before.Local==(game==direct ? 0 : seats),"Wrong sight path "+path);
@@ -1256,9 +1281,13 @@ namespace Crossing
 
         // Both endpoints stay still. Inserting and retiring an intervening
         // structure must re-evaluate live rays even on fully explored land.
-        private static void SurveyWall()
+        private static (long Tests,long Visits,long Sources) SurveyWall(bool reserve)
         {
             var game=ScaleBattle(CapacityRules(("fog",1)));
+            // The reserve is far from the changed wall. Keep both the
+            // nearby rays and the distant witnesses on the same field.
+            if(reserve) game.StageSensorReserve();
+            long totalTests=0,totalVisits=0,totalSources=0;
             int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
             var lot=ScaleLot(game,Hull.Depot,gap);
             var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
@@ -1271,7 +1300,39 @@ namespace Crossing
             Require(before.ReportedContact(target)!=null && before.Exploration!.Explored(b.X,b.Y),
                 "Missing open survey lane");
             var initial=game.Detection;
-            int wall=game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+            var direct=game.CaptureCheckpoint().Restore();
+            direct.RestoreKnowledge(game.CaptureKnowledge());
+            void Edit(string label,Action<Duel> change)
+            {
+                var work=game.KnowledgeWork;
+                var scan=direct.KnowledgeWork;
+                var old=game.ExplorationCost(0);
+                var baseline=direct.ExplorationCost(0);
+                change(game);
+                change(direct);
+                game.PrepareKnowledge();
+                direct.CheckUnpublished(scan:true);
+                long tests=game.KnowledgeWork.Tests-work.Tests,forced=direct.KnowledgeWork.Tests-scan.Tests;
+                long sources=game.ExplorationCost(0).Sources-old.Sources,all=direct.ExplorationCost(0).Sources-baseline.Sources;
+                long repairs=game.ExplorationCost(0).RepairSources-old.RepairSources;
+                long probes=game.ExplorationCost(0).RepairVisits-old.RepairVisits;
+                totalTests+=tests;
+                totalVisits+=probes;
+                totalSources+=sources;
+                Console.WriteLine($"Survey {label} rows={game.ActorMembership.Field} tests={tests}/{forced} sources={sources}/{all} repairs={repairs}/{probes}");
+                Require(tests>0 && tests<forced && probes>=repairs && repairs>0 && sources<all,
+                    $"Wall {label} did not exercise local detection and exploration");
+                Require(game.SaveState().SequenceEqual(direct.SaveState()),"Wall repair changed gameplay");
+                for(int seat=0;seat<game.SeatCount;seat++)
+                    Require(SameSurveyCut(game.View(seat),direct.View(seat)),$"Wall {label} changed private survey for seat {seat}");
+            }
+            int wall=0;
+            Edit("closure",d=>
+            {
+                int id=d.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+                if(d==game) wall=id;
+                else Require(id==wall,"Mismatched wall identity");
+            });
             var closed=game.View(0);
             game.CheckKnowledgeRows();
             Require(!game.KnowsActor(0,target) && closed.Exploration!.Explored(b.X,b.Y) &&
@@ -1288,13 +1349,106 @@ namespace Crossing
                 if(expected) clear++; else blocked++;
             }
             rays.Clear();
-            game.RetireSurveyWall(wall);
+            // A deliberately fresh survey of the closed position lacks
+            // the earlier coverage. Losing the same wall must expose new
+            // ground even with both endpoints and their sensor keys fixed.
+            var fresh=game.CaptureCheckpoint().Restore();
+            var hidden=fresh.View(0).Exploration!;
+            Require(!hidden.Explored(b.X,b.Y),"Missing unexplored area behind the wall");
+            fresh.RetireSurveyWall(wall);
+            Require(fresh.View(0).Exploration!.Explored(b.X,b.Y) && !hidden.Explored(b.X,b.Y),
+                "Stationary observer failed to explore the reopened lane");
+            Edit("reopening",d=>d.RetireSurveyWall(wall));
             var open=game.View(0);
             game.CheckKnowledgeRows();
-            Require(blocked>0 && clear>0 && game.Detection.Full>=initial.Full+2 &&
+            Require(blocked>0 && clear>0 && game.Detection.Full==initial.Full &&
+                game.Detection.BlockerCuts==initial.BlockerCuts+2 &&
                 game.KnowsActor(0,target) && !open.ReportedContact(target)!.SameSighting(before.ReportedContact(target)!) &&
                 closed.ReportedContact(target)==null,"Retired wall kept a stale ray or cue");
-            Console.WriteLine($"Survey wall blocked={blocked} clear={clear} live rebuilds={game.Detection.Full-initial.Full}");
+            Console.WriteLine($"Survey wall blocked={blocked} clear={clear} local cuts={game.Detection.BlockerCuts-initial.BlockerCuts}");
+            return (totalTests,totalVisits,totalSources);
+        }
+
+        // Moving a depot keeps the roster intact. A positive line between
+        // stationary endpoints is valid only until a wall crosses it.
+        private static void SurveyRelocation()
+        {
+            var game=ScaleBattle(CapacityRules(("fog",1)));
+            int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
+            var lot=ScaleLot(game,Hull.Depot,gap);
+            var away=new RidgeSite(true,0,1,Hull.Depot,2*RidgeLayout.OriginX-lot.X,lot.Y);
+            Require(game.View(1).Layout.Fits(away),"Occupied survey staging lot");
+            int wall=game.StageScaleActor(1,Hull.Depot,(away.X,away.Y));
+            var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
+            var b=lot.ToWorld(lot.LocalHalfX+gap,0);
+            int eye=game.StageScaleActor(0,Hull.Scout,a);
+            int target=game.StageScaleActor(1,Hull.Worker,b);
+            var before=game.View(0);
+            game.CheckUnpublished();
+            Require(before.ReportedContact(target)!=null && game.HasSurveyRay(eye,target),
+                "Missing warm line before wall relocation");
+            var direct=game.CaptureCheckpoint().Restore();
+            direct.RestoreKnowledge(game.CaptureKnowledge());
+            var initial=game.Detection;
+            DuelView Move(RidgeSite site,bool visible)
+            {
+                game.StageKnowledgeSite(wall,site);
+                direct.StageKnowledgeSite(wall,site);
+                game.PrepareKnowledge();
+                direct.CheckUnpublished(scan:true);
+                game.CheckKnowledgeRows();
+                Require(game.KnowsActor(0,target)==visible && game.SaveState().SequenceEqual(direct.SaveState()),
+                    "Relocated wall retained stale sight or changed gameplay");
+                for(int seat=0;seat<game.SeatCount;seat++)
+                    Require(SameSurveyCut(game.View(seat),direct.View(seat)),"Relocated wall changed private survey");
+                return game.View(0);
+            }
+            var closed=Move(lot,false);
+            var opened=Move(away,true);
+            var end=game.Detection;
+            Require(end.BlockerCuts==initial.BlockerCuts+2 && end.Dirty==initial.Dirty+2 &&
+                end.Full==initial.Full && end.Remap==initial.Remap && closed.ReportedContact(target)==null &&
+                opened.ReportedContact(target)!=null && !opened.ReportedContact(target)!.SameSighting(before.ReportedContact(target)!),
+                "Same-roster wall failed to invalidate a warm ray and renew the cue");
+            Console.WriteLine("Survey relocation invalidated a warm line on two dirty cuts");
+        }
+
+        // A newly spotted building changes only one seat's remembered
+        // map. Physical disclosure must neither rebuild that seat's whole
+        // roster nor repaint the moving eye twice.
+        private static void SurveyDiscovery()
+        {
+            var game=ScaleBattle(CapacityRules(("fog",1)));
+            game.StageSensorReserve();
+            int gap=game.Scale.Gap(Hull.Heavy,Hull.Patrol);
+            var lot=ScaleLot(game,Hull.Depot,gap);
+            int wall=game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
+            var held=game.View(0);
+            int id=held.Units.First(c=>c.Seat==0 && c.Kind==Hull.Patrol).Id;
+            Require(!held.Layout.Structures.Any(s=>s.Id==wall) && held.ReportedContact(wall)==null,
+                "Private discovery already disclosed");
+            var direct=game.CaptureCheckpoint().Restore();
+            direct.RestoreKnowledge(game.CaptureKnowledge());
+            var work=game.KnowledgeWork;
+            var old=game.ExplorationCost(0);
+            var other=game.ExplorationCost(1);
+            var initial=game.Detection;
+            var point=lot.ToWorld(-lot.LocalHalfX-gap,0);
+            game.ApproachSurveyWall(id,point);
+            direct.ApproachSurveyWall(id,point);
+            game.PrepareKnowledge();
+            direct.CheckUnpublished(scan:true);
+            var result=game.ExplorationCost(0);
+            var row=game.View(0);
+            Require(game.KnowledgeWork.Full==work.Full && game.Detection.BlockerCuts==initial.BlockerCuts &&
+                result.RepairVisits>old.RepairVisits && result.RepairSources==old.RepairSources &&
+                game.ExplorationCost(1).RepairVisits==other.RepairVisits &&
+                row.ReportedContact(wall)!=null && row.Layout.Structures.Any(s=>s.Id==wall) &&
+                held.ReportedContact(wall)==null,"Private discovery rebuilt, repeated or leaked its observer");
+            game.CheckKnowledgeRows();
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Require(SameSurveyCut(game.View(seat),direct.View(seat)),"Private discovery differs from the full survey");
+            Console.WriteLine($"Survey discovery tests={game.KnowledgeWork.Tests-work.Tests} visits={result.RepairVisits-old.RepairVisits} repaint={result.RepairSources-old.RepairSources}");
         }
 
         // Stage two nonoverlapping allied scanners. Remove one contributor,
@@ -1379,7 +1533,9 @@ namespace Crossing
         internal static void SightingGapChecks()
         {
             SurveySaturation();
-            SurveyWall();
+            Require(SurveyWall(false)==SurveyWall(true),"A distant reserve amplified local wall repair");
+            SurveyRelocation();
+            SurveyDiscovery();
             SurveyContributors();
             Scenario.Isolated(SurveyRetry);
             StationarySightings();

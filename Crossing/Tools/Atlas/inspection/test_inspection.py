@@ -38,13 +38,13 @@ class Inspection(unittest.TestCase):
                      'reflectionTerm=env*reflected*scale + atlasInternal*k;',
                      'opacity,lit-reflectionTerm-indirectTerm-glint*k'):
             self.assertTrue(term in sheet, term)
-        for term in ('float3 atlasSky = ambient * ArcadeSky(i.world,n);',
+        for term in ('float3 atlasSky = ambient * RidgeSkyFill(i.world,n);',
                      'float3 tactical = f.paint * (atlasSky +',
                      'float3 atlasAmbient = f.paint * atlasSky;',
                      'tactical-atlasAmbient,atlasAmbient,0,1,0'):
             self.assertTrue(term in distant, term)
         for fn, anchor in [(glass,'guide += bounce *'), (glass,'_LightGuide * guide * density'),
-                           (walker,'ambient * ArcadeSky(i.world,n)')]:
+                           (walker,'ambient * RidgeSkyFill(i.world,n)')]:
             with self.subTest(anchor=anchor), self.assertRaises(AssertionError):
                 fn(shaders[fn].replace(anchor, '0'))
 

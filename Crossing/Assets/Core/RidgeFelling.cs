@@ -154,11 +154,14 @@ namespace Crossing
         // Combat has already resolved casualties. A completed cut provides
         // the remaining work to the ordinary feature volley. The existing
         // witness and movement layers publish a single opening per grove.
-        private void ResolveFelling()
+        private void ResolveFelling(DueWork.Rows crews)
         {
             bool active=false;
-            foreach (var u in units)
+            var follow=crews;
+            for(int row=crews.Next();row>=0;row=crews.Next())
             {
+                DueVisit(RidgePhase.Features);
+                var u=units[row];
                 if (u.State!=Work.Fell || u.Health<=0) continue;
                 active=true;
                 if (u.Path?.Count>0)
@@ -189,11 +192,15 @@ namespace Crossing
             if (!active) return;
             // A rival or gun may finish first. Only an authorized observation
             // can retire a remote worker's still valid approach.
-            foreach (var u in units)
+            for(int row=follow.Next();row>=0;row=follow.Next())
+            {
+                DueVisit(RidgePhase.Features);
+                var u=units[row];
                 if (u.State==Work.Fell && u.Health>0 &&
                     (TravelFor(u.Seat).Cleared(u.AimSite) ||
                      siteVolley[u.AimSite]>=FeatureHealth(u.AimSite) && SeesFeature(u.Seat,u.AimSite)))
                     FinishFelling(u,Standby.Ready);
+            }
         }
     }
 }

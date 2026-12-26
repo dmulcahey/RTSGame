@@ -90,7 +90,7 @@ namespace Crossing
             CanRetain = view!=null && view.IsPublished && ReferenceEquals(view,report) &&
                 ReferenceEquals(view,current.Frame.Report) && current.Frame.Follows(frame) &&
                 current.Frame.Delta==0 && current.Frame.Seconds==frame.Seconds &&
-                retired==view.EffectsThrough && current.Fleet.Count==0 && view.Residents.Length==0 &&
+                retired==view.EffectsThrough && !current.HasFerry && view.Residents.Length==0 &&
                 next.Count==0 && live.Count==current.Company.Count;
             groups = current;
             // The only sample without an actor can fall between two reads

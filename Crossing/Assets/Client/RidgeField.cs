@@ -117,6 +117,9 @@ namespace Crossing
         private readonly RidgeCampusScene campuses;
         private readonly RidgeRoles roles;
         private readonly RidgeEffects effects;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        internal ReadOnlySpan<RidgeEffects.Trace> FieldTraces => effects.FieldTraces;
+#endif
         private readonly RidgeSurfaceWear wear;
         private readonly RidgeShroud shroud = new RidgeShroud();
         private readonly RidgeWeather weather = new RidgeWeather();
@@ -1173,7 +1176,7 @@ namespace Crossing
                 if (!retained) roles.Draw();
             }
             // Authorized exposures now sample this frame's mounted sockets.
-            effects.Present(match,speed,playbackPaused);
+            effects.Present(match,motion,speed,playbackPaused);
         }
 
         public void Dispose()

@@ -187,9 +187,12 @@ namespace Crossing
             return null;
         }
 
+        internal static float ClickTolerance(Camera lens) =>
+            Mathf.Max(4,6*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
+
         internal static bool Click(Camera lens,Vector2 from,Vector2 to)
         {
-            float tolerance=Mathf.Max(4,6*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
+            float tolerance=ClickTolerance(lens);
             return (from-to).sqrMagnitude<tolerance*tolerance;
         }
 

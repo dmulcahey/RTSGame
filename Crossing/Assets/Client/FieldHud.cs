@@ -145,7 +145,30 @@ namespace Crossing
         // Watch and Editor checks exercise the real controls, repaint
         // focus and handler ordering outside an IMGUI drawing context.
         internal bool LayoutOnly { get; set; }
+        private float layoutHeight;
 #endif
+        // A layout-only camera can render to a larger surface than the
+        // batch window. Its hit areas and projected marks share the exact
+        // same surface as the pointer. A window keeps its live dimensions.
+        internal float PixelScale
+        {
+            get
+            {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if (LayoutOnly && scale>0) return scale;
+#endif
+                return LayoutScale(Screen.width,Screen.height);
+            }
+        }
+
+        internal Vector2 HudPixel(Vector2 pixel)
+        {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if (LayoutOnly && scale>0) return new Vector2(pixel.x,layoutHeight-pixel.y);
+#endif
+            return new Vector2(pixel.x,Screen.height-pixel.y);
+        }
+
         private readonly List<Rect> pins = new List<Rect>(15);
         public void Reserve(Rect area) => pins.Add(area);
         public bool Place(ref Rect tag)
@@ -192,6 +215,9 @@ namespace Crossing
         internal void BeginLayout(float width,float height,Vector2 mouse)
         {
             layout++;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            layoutHeight=height;
+#endif
             scale = LayoutScale(width,height);
             W = width / scale;
             H = height / scale;
@@ -386,7 +412,7 @@ namespace Crossing
         public bool Project(Camera camera, Vector3 world, out Vector2 point)
         {
             Vector3 screen = camera.WorldToScreenPoint(world);
-            point = new Vector2(screen.x, Screen.height - screen.y) / scale;
+            point = HudPixel(screen) / scale;
             return screen.z > 0 && point.x > 12 && point.x < W - 12 && point.y > 74 && point.y < H - 142;
         }
     }

@@ -224,7 +224,7 @@ namespace Crossing
                 var pixel=lens.WorldToScreenPoint(pose+Vector3.up*RidgeField.Height(v,u));
                 bool visible=pixel.z>=lens.nearClipPlane && pixel.z<=lens.farClipPlane &&
                     lens.pixelRect.Contains(pixel) && !ridge.CameraPath.Covered(v,u.Id) &&
-                    !ui.Hit(new Vector2(pixel.x,Screen.height-pixel.y),false);
+                    !ui.Hit(ui.HudPixel(pixel),false);
                 marchIntent.Movement(i,v,u,pose,visible,now);
             }
         }

@@ -35,6 +35,136 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void DenseAdmissionKeepsTheLossPairAndReleasesOnlyFinishedVoices()
+        {
+            // Staged 50k volley. No DSP or frame timing. Exercise the production
+            // reservation loop without waiting for a source to start playing.
+            const int volley = 50_000;
+            const int classes = 3;
+            int pair = RidgeEffects.VoicesPerClass;
+            var active = new RidgeEffects.VoiceSet(classes * pair, _ => { });
+            var source = new Contact { Id = 1, Health = 1 };
+            var target = new Contact { Id = 2, Health = 1, Seat = 1 };
+            var view = new DuelView { Units = new[] { source, target } }.PairedView();
+            for (int n = 0; n < volley; n++)
+            {
+                var point = Vector3.right * (10 * (n % 3));
+                for (int kind = 0; kind < 2; kind++)
+                {
+                    int slot = active.Reserve(kind, point, view, kind == 0 ? source : target);
+                    int expected = n < pair ? (kind + 1) * pair - n - 1 :
+                        n % 3 == 2 ? RidgeEffects.FullVoices : RidgeEffects.NearbyVoice;
+                    Check(slot == expected, "A repeated impact stole an active voice.");
+                }
+            }
+            Check(active.Count == 2 * pair, "Dense impacts consumed the loss reserve.");
+            int loss = active.Reserve(2, Vector3.zero, view, null);
+            Check(loss == classes * pair - 1 && active.Reserve(2, Vector3.right * 10, view, null) == loss - 1 &&
+                  active.Count == classes * pair, "Loss pair unavailable.");
+            active.Release(loss);
+            Check(active.Count == classes * pair - 1 && active.Reserve(2, Vector3.zero, view, null) == loss,
+                "The completed source stayed reserved.");
+            active.Clear();
+            Check(active.Count == 0 && active[loss] == null && active.Reserve(0, Vector3.zero, view, source) == pair - 1,
+                "A listener cut left an occupied slot.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void OnlyDisclosedEmittersSurviveANewReportAtAHeldTick()
+        {
+            // Synthetic reports isolate disclosure revocation. A redacted source
+            // cannot erase a lawful impact or turn a later sighting into a launch.
+            const int tick = 12;
+            var gun = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 1, Sighting = 1 };
+            var body = new Contact { Id = 2, Kind = Hull.Cutter, Health = 1 };
+            var reacquired = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 1, Sighting = 2 };
+            var transferred = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 0, Sighting = 1 };
+            DuelView Report(bool seen, params Contact[] units) =>
+                new DuelView { Tick = tick, Map = Arena.Ridge, Layout = RidgeMap.Reference, Units = units,
+                    Features = new[] { new RidgeFeature { Seen = seen } } }.PairedView();
+            // Afloat contacts need no land surface. Observe real presentation tracks.
+            var motion = new RidgeMotion();
+            void Observe(DuelView view) => motion.Advance(view, null!, 0, 0, true);
+            var stopped = new System.Collections.Generic.List<int>();
+            var active = new RidgeEffects.VoiceSet(3 * RidgeEffects.VoicesPerClass, stopped.Add);
+            var visible = Report(true, gun, body);
+            var hidden = Report(false, body);
+            Observe(visible);
+            Check(!active.ChangeSession(motion.Frame.Session), "New listener was already active.");
+            int launch = active.Reserve(0, Vector3.zero, visible, gun);
+            int impact = active.Reserve(1, Vector3.zero, visible, body);
+            int site = active.Reserve(1, Vector3.right * 10, visible, null, 0);
+            int loss = active.Reserve(2, Vector3.zero, visible, null);
+            bool Heard(int slot, DuelView view) => active.Disclosed(slot, view, motion);
+            Check(Heard(launch, visible) && Heard(impact, visible) && Heard(site, visible),
+                "A disclosed emitter disappeared.");
+            Observe(visible);
+            Check(!active.ChangeSession(motion.Frame.Session) && Heard(launch, visible) && !Heard(launch, hidden),
+                "A held report restarted or accepted an unsampled view.");
+            var moving = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 1, Sighting = 1,
+                X = RidgeLayout.OriginX + RidgeLayout.Bank };
+            var moved = Report(true, moving, body);
+            Observe(moved);
+            Check(active.Refresh(launch, true, moved, motion) && active[launch] == Vector3.zero &&
+                active.Reserve(0, Vector3.zero, moved, moving) == RidgeEffects.NearbyVoice && stopped.Count == 0,
+                "An event followed a moving actor or lost its original position.");
+            foreach (var actor in new[] { reacquired, transferred })
+            {
+                var newer = Report(false, actor);
+                Observe(newer);
+                Check(!Heard(launch, newer) && !Heard(impact, newer) && Heard(loss, newer),
+                    "Revoked or reassigned actor kept an old bearing.");
+            }
+            Observe(hidden);
+            Check(!active.Refresh(launch, false, hidden, motion) && !active.Refresh(site, true, hidden, motion) &&
+                  active.Refresh(impact, true, hidden, motion) && active.Refresh(loss, true, hidden, motion) &&
+                  stopped.Count == 2 && stopped[0] == launch && stopped[1] == site && active.Count == 2,
+                "Delayed launch or revoked active site survived, or lawful impact and loss were stopped.");
+            Observe(visible);
+            Check(active.Reserve(0, Vector3.zero, visible, gun) == launch &&
+                  active.Reserve(1, Vector3.right * 10, visible, null, 0) == site,
+                "A retired emitter blocked source reuse.");
+
+            // The same IDs, report and tick cannot revive cues across a match swap.
+            motion.Clear();
+            Observe(visible);
+            Check(!Heard(loss, visible) && active.ChangeSession(motion.Frame.Session), "Match swap retained a voice.");
+            active.Clear();
+            Check(stopped.Count == 6 && active.Count == 0, "Match cut did not stop every active slot.");
+            active.Reserve(0, Vector3.zero, visible, gun);
+            var other = Report(true, gun, body);
+            other.SwitchPairedViewer(1);
+            Observe(other);
+            Check(active.ChangeSession(motion.Frame.Session), "Viewer cut retained old cues.");
+            active.Clear();
+            Check(stopped.Count == 7 && stopped[6] == launch, "Viewer cut did not stop the last source.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public void PublicTerrainAttenuatesWithoutSilencingAndPanFollowsTheLens()
+        {
+            // The near approach rises above this low sight line, while a higher
+            // lens clears the same ridge without moving the source.
+            var map = RidgeMap.Reference;
+            var point = new Vector3(RidgeLayout.InnerToe * .001f, .1f, 0);
+            var eye = new Vector3(RidgeLayout.OuterToe * .001f, 2, 0);
+            var projected = new Vector3(.25f, .5f, 35);
+            var low = RidgeEffects.VoiceMix(map, point, eye, projected);
+            var high = RidgeEffects.VoiceMix(map, point, eye + Vector3.up * 20, projected);
+            var right = RidgeEffects.VoiceMix(map, point, eye + Vector3.up * 20, projected + Vector3.right * .5f);
+            var behind = RidgeEffects.VoiceMix(map, point, eye, new Vector3(.25f, .5f, -35));
+            Check(low.Gain > 0 && low.Gain < high.Gain && low.Gain == behind.Gain, "Terrain ignored or cue silenced.");
+            Check(high.Pan < 0 && right.Pan == -high.Pan && behind.Pan == right.Pan && high.Gain == right.Gain,
+                "Held cue did not follow the lens.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void OfflinePullCannotOpenARealTimeThread()
         {
             float[] samples = { .3f, -.2f };

@@ -440,8 +440,11 @@ namespace Crossing
                 }
                 spanVolley[i] = 0;
             }
-            foreach (var u in units)
+            var active=dueWork.Field(this,spans:true);
+            for(int row=active.Next();row>=0;row=active.Next())
             {
+                DueVisit(RidgePhase.Engineering);
+                var u=units[row];
                 if (u.Span < 0) continue;
                 if (!InPlay(u.Seat) || u.Health <= 0 || u.State == Work.Breach && !BreachPresent(u.Seat,u.Span,u.SpanSite))
                     AbortEngineering(u);

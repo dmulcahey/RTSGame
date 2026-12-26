@@ -15,14 +15,17 @@ namespace Crossing
         public static bool Obstructs(double x,double y,double ax,double ay,double bx,double by) =>
             Obstructs(x,y,ax,ay,bx,by,Separation);
 
-        internal static bool Obstructs(double x,double y,double ax,double ay,double bx,double by,int separation)
+        internal static bool Obstructs(double x,double y,double ax,double ay,double bx,double by,int separation) =>
+            SegmentDistanceSquared(x,y,ax,ay,bx,by)<(long)separation*separation;
+
+        internal static double SegmentDistanceSquared(double x,double y,double ax,double ay,double bx,double by)
         {
             double dx=bx-ax,dy=by-ay;
             x-=ax; y-=ay;
             double step=dx*dx+dy*dy;
             double t=step==0?0:Math.Clamp((x*dx+y*dy)/step,0,1);
             x-=t*dx; y-=t*dy;
-            return x*x+y*y<(long)separation*separation;
+            return x*x+y*y;
         }
 
         public static bool InApproach(ShoreSite site,double x,double y)=>

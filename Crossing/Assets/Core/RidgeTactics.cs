@@ -532,11 +532,18 @@ namespace Crossing
         }
         private void ResolveFeatures()
         {
-            ResolveFelling();
-            foreach(var u in units)
+            // Clearing can retire a claim. Keep the same ranks for fire
+            // cleanup, then consult the live target and authorized sight.
+            var targets=dueWork.Field(this,spans:false);
+            ResolveFelling(targets);
+            for(int row=targets.Next();row>=0;row=targets.Next())
+            {
+                DueVisit(RidgePhase.Features);
+                var u=units[row];
                 if(u.State!=Work.Fell && u.AimSite>=0 &&
                     (!MayFireOnFeature(u.Seat,u.AimSite) || !HasRound(u) ||
                     siteVolley[u.AimSite]>=FeatureHealth(u.AimSite))) u.AimSite=-1;
+            }
             ulong open=CurrentPassages.ClearedMask;
             for(int i=0;i<RidgeFeature.Limit;i++)
             {

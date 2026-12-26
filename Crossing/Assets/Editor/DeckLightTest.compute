@@ -1,0 +1,15 @@
+// Exercise the actual material functions on Metal without a test branch
+// in any production shader. The Editor supplies a single viewer's binding.
+#pragma kernel Probe
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "../Valley/Resources/Valley/RidgeWeather.hlsl"
+
+float4 _Receiver, _Direction;
+RWStructuredBuffer<float2> _Sample;
+
+[numthreads(1,1,1)]
+void Probe(uint3 id : SV_DispatchThreadID)
+{
+    _Sample[id.x]=float2(DeckLight(_Receiver.xyz,_Direction.xyz),
+                         DeckRain(_Receiver.xyz,float2(-.04,.02)));
+}

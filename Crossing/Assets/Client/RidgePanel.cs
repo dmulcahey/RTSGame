@@ -14,6 +14,9 @@ namespace Crossing
 
         private void Line(Vector2 p, Vector2 q, Color color, float width = 1)
         {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (ui.LayoutOnly) return;
+#endif
             var old = GUI.matrix;
             Vector2 d = q-p;
             GUIUtility.RotateAroundPivot(Mathf.Atan2(d.y,d.x)*Mathf.Rad2Deg, p*Scale);
@@ -1108,6 +1111,9 @@ namespace Crossing
                     else if(side==v.FactionOf(j)) sign=i<j ? -1 : 1;
                     if(overlaps) { split=true; break; }
                 }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                if (ui.LayoutOnly) split=false;
+#endif
                 if (split)
                 {
                     var half=body;
@@ -1431,6 +1437,9 @@ namespace Crossing
             // Keep the physical machine at scale. Retire oversized selection
             // rings smoothly before they obscure the inspection view.
             float ringAlpha=chosen ? Mathf.InverseLerp(.52f,.32f,2*r/ui.H) : 0;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (ui.LayoutOnly) ringAlpha=0;
+#endif
             if (ringAlpha>0)
             {
                 Rect ring=ui.Actual(Center(p,r*2));

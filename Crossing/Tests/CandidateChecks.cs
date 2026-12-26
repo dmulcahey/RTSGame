@@ -290,14 +290,15 @@ namespace Crossing
                 }
             }
 
-            // Retained backing payload, including unused pool capacity.
-            // No object headers, transient query stack or timing estimates.
-            internal void CheckStorage(string label,int rectangles=0,int cornerCells=0)
+            // Synthetic cell and fog-off march comparisons only. Review
+            // under fog can retain a focus dictionary on the combat grid.
+            // Count backing payload including unused pool capacity, excluding
+            // object headers and transient query stack.
+            internal void CheckStorageWithoutFocus(string label,int rectangles=0,int cornerCells=0)
             {
                 int cells=width*height, words=Words-summary;
-                // Focus queries use a separate grid. Fail if their dictionary
-                // ever starts retaining storage in this comparison.
-                if(Focus.EnsureCapacity(0)!=0) throw new InvalidOperationException("Uncounted focus storage");
+                int focusCapacity=Focus.EnsureCapacity(0);
+                if(focusCapacity!=0) throw new InvalidOperationException("Storage comparison requires no focus capacity.");
                 static long HeadBytes(CellHeads cells) =>
                     (long)(cells.Short?.Length ?? 0)*sizeof(ushort)+(long)cells.Full.Length*sizeof(int);
                 long buffered=BufferedBytes;
@@ -314,7 +315,8 @@ namespace Crossing
                 long prior=2L*((width*Pitch+defaultPitch-1)/defaultPitch)*
                     ((height*Pitch+defaultPitch-1)/defaultPitch)*words*sizeof(uint);
                 Console.WriteLine($"Candidate storage {label} pitch={Pitch} cells={cells} words={words} " +
-                    $"links={used}/{links.Length} rectangles={wideCount} payload={retained} prior={prior} neighbors={buffered}");
+                    $"links={used}/{links.Length} rectangles={wideCount} payload={retained} prior={prior} neighbors={buffered} " +
+                    $"focusCapacity={focusCapacity}");
                 if (wideCount!=rectangles || retained>=prior || cornerCells!=0 && used>cornerCells*(words+2))
                     throw new InvalidOperationException($"Unexpected candidate storage for {label}");
             }
@@ -988,9 +990,86 @@ namespace Crossing
             if(grid.Alone(0) || grid.OpenGround(0) || Walkable(a,a.X,a.Y))
                 throw new InvalidOperationException("Changed walls kept stale clearance");
             physicalSpans=priorMap;
+            CheckTravelRounding();
             CheckSweepMasks(y,step);
             CheckHeldTravel(x,y,step);
             CheckBufferedTravel(x,y,step);
+        }
+
+        // Test-only counters. Keep the unindexed scan as the full oracle.
+        internal long RoundedExecuted,RoundedSkipped;
+        partial void CountTravelRounding(bool skipped)
+        {
+            if(skipped) ++RoundedSkipped; else ++RoundedExecuted;
+        }
+
+        // Staged geometry, including deliberately overlong sweeps across the
+        // signed wire envelope. Earlier movement is synthetic. Neither motion
+        // policy nor a map route is being exercised by these probes.
+        private void CheckTravelRounding()
+        {
+            units.Clear();
+            quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            const Hull kind=Hull.Worker;
+            int gap=Scale.Gap(kind,kind);
+            var a=RidgeAdd(0,kind,(0,0));
+            var b=RidgeAdd(1,kind,(0,0));
+            var prior=new (double X,double Y)[2];
+            void Probe(double x,double y,double ax,double ay,double bx,double by,
+                bool hit,bool skip=false,bool raw=false)
+            {
+                // Reverse which member has committed. This also reverses
+                // the sign of the relative segment and the rank ordering.
+                foreach(bool earlier in new[]{false,true})
+                {
+                    prior[0]=(a.X=x+ax,a.Y=y+ay);
+                    prior[1]=(b.X=x,b.Y=y);
+                    grid.Build(this,RidgePhase.Travel);
+                    if(earlier)
+                    {
+                        a.X=x+bx;a.Y=y+by;
+                        grid.Moved(this,0,a,prior[0].X,prior[0].Y);
+                    }
+                    var mover=earlier ? b:a;
+                    var expected=hit ? (earlier ? a:b) : null;
+                    double tx=earlier ? b.X:x+bx,ty=earlier ? b.Y:y+by;
+                    long full=RoundedExecuted,omitted=RoundedSkipped;
+                    if(ConflictRows(mover,tx,ty,true,prior,grid)!=expected ||
+                        RoundedExecuted-full!=(raw || skip ? 0:1) || RoundedSkipped-omitted!=(skip?1:0))
+                        throw new InvalidOperationException($"Wrong rounded sweep for ({ax},{ay}) to ({bx},{by}), earlier={earlier}");
+                    full=RoundedExecuted;omitted=RoundedSkipped;
+                    if(ConflictRows(mover,tx,ty,true,prior,null)!=expected ||
+                        RoundedSkipped!=omitted || RoundedExecuted-full!=(raw?0:1))
+                        throw new InvalidOperationException("Direct sweep skipped the unfiltered oracle");
+                }
+            }
+
+            // Pick the worst pair of independently rounded even neighbours
+            // for this clearance. At 1702 mm the rounded delta (1062,1330)
+            // hits even though the exact delta (1063,1331) clears by >1 mm.
+            int dx=0,dy=0;
+            double maximum=(gap+1d)*(gap+1d);
+            for(int i=2;i<gap;i+=2)
+            {
+                int j=(int)Math.Sqrt((long)gap*gap-1-(long)i*i)&~1;
+                double d=(i+1d)*(i+1d)+(j+1d)*(j+1d);
+                if(d>maximum) { maximum=d;dx=i;dy=j; }
+            }
+            if(dx==0 || dy==0) throw new InvalidOperationException("Missing one-mm radial counterexample");
+            Probe(-.5,-.5,dx+2,dy+1,dx+1,dy+1,true);
+            Probe(-.5,-.5,dx+1,dy+1,dx+1,dy+1,true);
+            Probe(0,0,gap,gap,gap,gap,false,skip:true);
+            Probe(0,0,gap+.25,0,gap+.25,0,false);
+            Probe(0,0,gap-.25,0,gap-.25,0,true,raw:true);
+
+            // Clear endpoints with a possible interior hit. Cover exact
+            // tangency, either side of the boundary, and a far diagonal.
+            int lo=RidgeLayout.MinX,hi=RidgeLayout.MaxX;
+            Probe(0,0,lo,gap,hi,gap,false);
+            Probe(0,0,hi,gap,lo,gap,false);
+            Probe(0,0,lo,gap-1,hi,gap-1,true,raw:true);
+            Probe(0,0,lo,RidgeMap.LowestY,hi,RidgeLayout.MaxY,false,skip:true);
         }
 
         // Focused staged geometry. The second tangent can hit a row missed
@@ -1606,7 +1685,7 @@ namespace Crossing
             Tick=2*Config.WeatherTicks;
             InvalidateDerived();
         }
-        internal void CheckCandidateStorage(bool dense) => candidates!.CheckStorage(dense ? "dense" : "spread");
+        internal void CheckCandidateStorageWithoutFocus(bool dense) => candidates!.CheckStorageWithoutFocus(dense ? "dense" : "spread");
 
         // Synthetic broad-phase only. Pack the field onto an interior corner
         // (one cell per patrol, four per tower) except for the two map edges.
@@ -1624,16 +1703,16 @@ namespace Crossing
                 if (units.Count==Limit.Walkers/2 || units.Count==Limit.Walkers)
                 {
                     grid.Build(this,RidgePhase.Combat);
-                    grid.CheckStorage($"corner-{units.Count}",cornerCells:4);
+                    grid.CheckStorageWithoutFocus($"corner-{units.Count}",cornerCells:4);
                 }
             }
             grid.Build(this,RidgePhase.Combat);
-            grid.CheckStorage("corner",cornerCells:4);
+            grid.CheckStorageWithoutFocus("corner",cornerCells:4);
             var fine=new CandidateGrid(grid.Pitch/2);
             fine.Build(this,RidgePhase.Combat);
             // On the finer grid the tower's diagonal reaches the outer
             // ring of a 4x4 block. A patrol needs only its rounded centre.
-            fine.CheckStorage("corner",cornerCells:16);
+            fine.CheckStorageWithoutFocus("corner",cornerCells:16);
             var rows=new uint[grid.Words];
             void Expect(int first,int count)
             {
@@ -1683,7 +1762,7 @@ namespace Crossing
             int span=Gap(probe,parked)+WalkerGap+2*(Scale.Wall(probe.Kind)+1);
             local.X=x+(1+(span+grid.Pitch-1)/grid.Pitch)*grid.Pitch;
             grid.Moved(this,33,local,x,y);
-            grid.CheckStorage("local");
+            grid.CheckStorageWithoutFocus("local");
             grid.Obstructions(rows,this,probe,local.X,local.Y,false);
             Expect(33,1);
             grid.Obstructions(rows,this,probe,x,y,false);
@@ -1697,7 +1776,7 @@ namespace Crossing
             Expect(1,Limit.Walkers-1);
             mover.Y=layout.Bottom;
             grid.Moved(this,0,mover,west,layout.Top);
-            grid.CheckStorage("diagonal",rectangles:2);
+            grid.CheckStorageWithoutFocus("diagonal",rectangles:2);
             grid.Obstructions(rows,this,probe,x,y,false);
             Expect(0,Limit.Walkers);
             grid.Obstructions(rows,this,probe,west,layout.Top,false);
@@ -1705,9 +1784,19 @@ namespace Crossing
             grid.Obstructions(rows,this,probe,east,layout.Bottom,false);
             Expect(0,1);
             grid.Build(this,RidgePhase.Travel);
-            grid.CheckStorage("rebuilt");
+            grid.CheckStorageWithoutFocus("rebuilt");
             grid.Obstructions(rows,this,probe,west,layout.Top,false);
             Expect(0,0);
+            // A cleared dictionary still owns its backing arrays. The same
+            // rebuilt grid must now be rejected by the comparison above.
+            grid.Focus[(probe.Seat,parked.Id)]=true;
+            grid.Focus.Clear();
+            try
+            {
+                grid.CheckStorageWithoutFocus("retained-focus");
+                throw new InvalidOperationException("Reported storage with omitted focus capacity.");
+            }
+            catch(InvalidOperationException e) when(e.Message=="Storage comparison requires no focus capacity.") { }
             CheckMixedCells();
         }
 
@@ -2693,6 +2782,9 @@ namespace Crossing
             }
             Require(hits>attempts && changed>0 && clipped>0 && sweeps>0 && passed<attempts && attempts<=blocked,
                 "Opposing files never exercised both tangents and a fresh sweep");
+            Require(game.RoundedSkipped>0 && game.RoundedExecuted>0 && direct.RoundedSkipped==0 && direct.RoundedExecuted>0,
+                "Missing filtered and unfiltered rounded collision paths");
+            Console.WriteLine($"Rounded sweeps skipped={game.RoundedSkipped} kept={game.RoundedExecuted} direct={direct.RoundedExecuted}");
             Console.WriteLine($"Opposing {count} blocked={blocked} attempts={attempts} passed={passed} " +
                 $"hits={hits} changes={changed} queries={queries} clipped={clipped} visits={visits} sweeps={sweeps}");
             CapacityReplay(history,game);
@@ -2763,7 +2855,9 @@ namespace Crossing
                 long peakBytes=0,populated=0;
                 for (int i=0;i<32;++i)
                 {
-                    game.Step(); reference.Step(); moveOnly.Step(); fireOnly.Step();
+                    game.Step(); reference.Step();
+                    using(RidgePreparation.Control(2,reverse:true)) moveOnly.Step();
+                    fireOnly.Step();
                     var work=game.TravelNeighborhoods;
                     peakBytes=Math.Max(peakBytes,game.BufferedTravelBytes);
                     populated+=work.ReusedPopulated;
@@ -2789,7 +2883,7 @@ namespace Crossing
                             moveOnly.LastCandidateBuild==RidgePhase.Travel &&
                             fireOnly.LastCandidateBuild==RidgePhase.Combat &&
                             game.LastCandidateBuild==RidgePhase.Combat, "Expected query path was not exercised");
-                        game.CheckCandidateStorage(dense);
+                        game.CheckCandidateStorageWithoutFocus(dense);
                     }
                     var state=reference.SaveState();
                     Require(game.SaveState().SequenceEqual(state) && moveOnly.SaveState().SequenceEqual(state) &&

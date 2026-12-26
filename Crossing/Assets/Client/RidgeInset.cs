@@ -474,6 +474,11 @@ namespace Crossing
                 insetLarge = !insetLarge;
                 painted = Sheet.None;
             },enabled:!planning,binding:survey);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            // The inset surface already blocks this entire area. Offscreen
+            // field gestures never enter the inset or issue a map action.
+            if (ui.LayoutOnly) return null;
+#endif
             GUI.DrawTexture(ui.Actual(box),insetLand!);
             if(!ridge!.Survey.DrawOverlay(v,ui.Actual(box)) && !v.PublicAudience && v.Config.Fog)
                 ui.Fill(box,RidgeShroud.Unknown);

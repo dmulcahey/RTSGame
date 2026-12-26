@@ -150,6 +150,7 @@ namespace Crossing
             public long Scheduled,Retries,Overflows,NoPath,Aliases,Refills,Stored;
             public long PortalTests,PortalArcs,CrossTile,PortalOverflow,LandmarkEdges,LandmarkHits;
             public long PortalProbes,PortalEvictions,UnsharedGroups;
+            public long SharedTileBuilds,ReverseTileBounds;
             public long SharedGoals,SharedBuilds,SharedReuses,SharedRepairs,SharedSamples;
             public long Invalidated,SharedSeeds,SharedEdges,SharedRelaxed;
             public int Peak;
@@ -199,6 +200,7 @@ namespace Crossing
             {
                 internal readonly Stack<(int X,int Y)> Working=new();
                 internal Battlefield.CornerRows? Graph;
+                internal Battlefield.TurnTiles.Publisher? Publisher;
                 internal Battlefield.PortalGraph? Shared;
                 internal int Owner,Terminal;
                 internal long Demand;
@@ -260,7 +262,7 @@ namespace Crossing
                     initialized|=bit;
                 }
 
-                internal void Bind(Duel game,Battlefield.CornerRows graph)
+                internal void Bind(Duel game,Battlefield.CornerRows graph,Battlefield.TurnTiles.Publisher? publisher=null)
                 {
                     // Grow each lane by complete membership words. Small
                     // differences between seat surveys stay in one bucket.
@@ -270,8 +272,9 @@ namespace Crossing
                     Successors.Reserve(game,n);
                     Distance.Reserve(game,n);
                     Portals.Reserve(game,n);
-                    Field.Bind(game,graph,words);
+                    Field.Bind(game,words,publisher!=null || graph.Tiles?.Ready==true);
                     Graph=graph;
+                    Publisher=publisher;
                 }
 
                 internal void Reset()
@@ -306,11 +309,11 @@ namespace Crossing
 
                 // Count actual candidate turns visited by integration.
                 // Bounds checks and unexpanded turns are not reverse rows.
-                internal void Guided(bool built,int visits)
+                internal void Guided(bool built,int visits,int bounds)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     Work.Guided++;
-                    if(built) { Work.Guides++; Work.ReverseRows+=visits; }
+                    if(built) { Work.Guides++; Work.ReverseRows+=visits; Work.ReverseTileBounds+=bounds; }
 #endif
                 }
 
@@ -338,6 +341,7 @@ namespace Crossing
                 Work.Guided+=work.Guided;
                 Work.Scans+=work.Scans;
                 Work.ReverseRows+=work.ReverseRows;
+                Work.ReverseTileBounds+=work.ReverseTileBounds;
                 Work.SharedSamples+=work.SharedSamples;
                 Work.LandmarkHits+=work.LandmarkHits;
                 Work.UnsharedGroups+=work.UnsharedGroups;
@@ -519,10 +523,11 @@ namespace Crossing
                 try
                 {
                     Share(game,graph,geometry,blocks.Slice(0,n));
+                    var publisher=graph.ReserveTiles(game,layer);
                     for(int i=0;i<width;i++)
                     {
                         var lane=lanes[i]??=new Lane();
-                        lane.Bind(game,graph);
+                        lane.Bind(game,graph,publisher);
                         lane.Reset();
                     }
                     Run(n);
@@ -550,13 +555,14 @@ namespace Crossing
                     }
                     foreach(int head in blocks.Slice(0,n)) requests[head].Preparation=Plan.Joined;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    if(publisher!=null && graph.Tiles!.Ready) Work.SharedTileBuilds++;
                     Work.Scheduled+=n;
 #endif
                 }
                 finally
                 {
                     for(int i=0;i<width;i++)
-                        if(lanes[i] is { } lane) { lane.Graph=null; lane.Reset(); }
+                        if(lanes[i] is { } lane) { lane.Graph=null; lane.Publisher=null; lane.Reset(); }
                     shared?.Close();
                     shared=null;
                     surface=null;
@@ -967,6 +973,8 @@ namespace Crossing
             return ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex);
         }
 
+        partial void CountTravelRounding(bool skipped);
+
         private static bool Separated(double ax,double ay,double bx,double by,double r) =>
             ax>r && bx>r || ax< -r && bx< -r || ay>r && by>r || ay< -r && by< -r;
 
@@ -1036,10 +1044,20 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     if(grid!=null) ++grid.TrafficWork.Sweeps;
 #endif
-                    if ((RidgeFleet.Obstructs(0,0,ax,ay,bx,by,r) ||
-                        RidgeFleet.Obstructs(0,0,u.MapX-Round(from.X),u.MapY-Round(from.Y),
-                            Round(x)-v.MapX,Round(y)-v.MapY,r)) &&
-                        !AlignedTrafficClear(u,x,y,v,from)) return v;
+                    double distance=RidgeFleet.SegmentDistanceSquared(0,0,ax,ay,bx,by);
+                    if(!(distance<(long)r*r))
+                    {
+                        // Each relative endpoint can shift by one mm per axis.
+                        // Interpolation stays within sqrt(2) mm of the raw
+                        // segment. Two mm also cover projection roundoff on
+                        // the signed survey. Keep the direct scan unfiltered.
+                        double bound=r+2d;
+                        bool skip=grid!=null && distance>=bound*bound;
+                        CountTravelRounding(skip);
+                        if(skip || !RidgeFleet.Obstructs(0,0,u.MapX-Round(from.X),u.MapY-Round(from.Y),
+                            Round(x)-v.MapX,Round(y)-v.MapY,r)) continue;
+                    }
+                    if(!AlignedTrafficClear(u,x,y,v,from)) return v;
                     continue;
                 }
                 if (sweep && (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Large(v.Kind)))

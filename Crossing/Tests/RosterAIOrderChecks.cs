@@ -6,6 +6,88 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal void CheckGuardReservations(DuelView view,Contact guard,RidgeSite site,int preferred,int first) =>
+            RidgeOpponent.CheckGuardReservations(view,guard,site,preferred,first);
+
+        private sealed partial class RidgeOpponent
+        {
+            // Focused report controls for the cyclic slot order. Keep
+            // another actor's private destination out of our reservations.
+            internal static void CheckGuardReservations(DuelView view,Contact guard,RidgeSite site,int preferred,int first)
+            {
+                var producer=view.Units.Single(c=>c.Seat==view.Seat && c.Kind==Hull.Base);
+                int nextId=view.Units.Max(c=>c.Id)+1;
+                int foe=Enumerable.Range(0,view.SeatCount).First(view.Hostile);
+                Contact Patrol(int seat,(int X,int Y) at,(int X,int Y) goal) => new Contact(view.Layout.Scale)
+                {
+                    Seat=seat,Id=nextId++,Kind=Hull.Patrol,Health=guard.Health,
+                    X=at.X,Y=at.Y,TargetX=goal.X,TargetY=goal.Y,State=at==goal ? Work.Idle : Work.Move
+                };
+                var p=site.Muster(first);
+                var home=(guard.X,guard.Y);
+                var q=Enumerable.Range(1,RidgeLayout.BerthCount-1).Select(i=>site.Muster((first+i)%RidgeLayout.BerthCount))
+                    .First(t=>t!=home && RidgeConvoy.Fits(view.Layout,guard.Kind,t.X,t.Y) &&
+                        RidgeSpan(p.X,p.Y,t.X,t.Y)>=Squared(view.Layout.Scale.Gap(guard.Kind,guard.Kind)));
+                var other=site.Muster(preferred+1);
+                var second=Patrol(view.Seat,other,other);
+                bool priorSurvey=false;
+                GuardBerths Plan(params Contact[] blockers)
+                {
+                    view.Units=new[]{producer,guard,second}.Concat(blockers).ToArray();
+                    return new GuardBerths(view,priorSurvey);
+                }
+                void Check(GuardBerths seats,Contact unit,(int X,int Y)? expected,bool accept=true,int? start=null)
+                {
+                    int count=0;
+                    seats.Assign(unit,producer,(start??preferred)+RidgeLayout.BerthCount,(seat,order)=>
+                    {
+                        if(expected==null || seat!=view.Seat || order.Unit!=unit.Id ||
+                            order.Action!=Maneuver.March || expected.Value!=(order.X,order.Y))
+                            throw new Exception($"Unexpected guard order to {order.X},{order.Y}, expected {expected}");
+                        count++;
+                        return accept;
+                    });
+                    if(count!=(expected.HasValue ? 1 : 0)) throw new Exception("Missing or repeated guard order");
+                }
+                var shared=Plan();
+                Check(shared,guard,p,accept:false);
+                Check(shared,second,p);
+                Check(shared,guard,q);
+                Check(Plan(Patrol(view.Seat,home,p)),guard,q);
+                Check(Plan(Patrol(foe,p,home)),guard,q);
+                Check(Plan(Patrol(foe,home,p)),guard,p);
+                Check(Plan(Patrol(view.Seat,p,home)),guard,p,start:first);
+                Check(Plan(Patrol(foe,p,p)),guard,q,start:first);
+                Check(Plan(Patrol(view.Seat,p,p)),guard,q,start:first);
+                int gap=view.Layout.Scale.Gap(guard.Kind,guard.Kind);
+                var near=(p.X+gap-1,p.Y);
+                Check(Plan(Patrol(foe,near,near)),guard,q);
+                Check(Plan(Patrol(view.Seat,near,near)),guard,q,start:first);
+                Check(Plan(Patrol(view.Seat,home,near)),guard,p,start:first);
+                Check(Plan(Patrol(view.Seat,home,near)),guard,q);
+                Check(Plan(Patrol(view.Seat,home,p)),guard,q,start:first);
+                var full=Enumerable.Range(0,RidgeLayout.BerthCount)
+                    .Select(i=>Patrol(view.Seat,site.Muster(i),site.Muster(i))).ToArray();
+                Check(Plan(full),guard,null);
+                Check(Plan(full),guard,null,start:first);
+
+                // A later survey must still reject a former assignment
+                // away from the station, at a blocked position or when
+                // another order now has the same claim.
+                priorSurvey=true;
+                var away=Patrol(view.Seat,near,near);
+                Check(Plan(away),away,q);
+                var bad=site.Muster(preferred);
+                var invalid=Patrol(view.Seat,bad,bad);
+                Check(Plan(invalid),invalid,p);
+                var arrived=Patrol(view.Seat,p,p);
+                Check(Plan(arrived,Patrol(view.Seat,home,p)),arrived,q);
+                Check(Plan(arrived,Patrol(foe,p,p)),arrived,q);
+                int open=Enumerable.Range(0,RidgeLayout.BerthCount).Single(i=>site.Muster(i)==q);
+                Check(Plan(arrived),arrived,q,start:open);
+            }
+        }
+
         // Compare the actual planner inputs against a direct scan of the
         // private report and the host's relationships. Preserve report order.
         internal void CheckBotContacts(DuelView view)
@@ -24,6 +106,7 @@ namespace Crossing
     {
         internal static void RosterAIOrders()
         {
+            GuardBerthOrders();
             const int seats=RidgeCapacity.Participants;
             CheckControllerOrders(ActiveRoster(100,seats,2),allBots:true);
             var mixed=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(seats,mixed:true)));
@@ -41,6 +124,123 @@ namespace Crossing
                 first.Memory.SequenceEqual(hidden.Memory),"Unseen movement influenced AI orders or memory");
             BotFocus(sameCloser:false,hiddenDirection:1);
             Console.WriteLine("PASS 100 active actors across eight AI seats, mixed controllers, private orders and multi-hostile focus");
+        }
+
+        // Fresh planning regression on the mixed eight-seat survey. A
+        // patrol's preferred berth admits a point but clips its chassis.
+        // Revisit the witness when changing the survey or opening formation.
+        private static void GuardBerthOrders()
+        {
+            const int seat=2,preferred=3,start=5,next=6,earlier=2;
+            var history=ActiveRoster(2*RidgeCapacity.InitialMobile,RidgeCapacity.Participants,
+                RidgeConfig.Standard.ThinkTicks+1,maneuvers:true);
+            history.Verify();
+            var game=history.Fork(history.StartTick,0);
+            var view=game.View(seat);
+            var site=game.Deployment!.Home(seat).Site;
+            var guard=view.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Patrol && (c.X,c.Y)==site.Muster(start));
+            var bad=site.Muster(preferred);
+            var goal=site.Muster(next);
+            bool Taken(int slot) => view.Units.Any(c=>(c.X,c.Y)==site.Muster(slot));
+            Require(view.Config.Fog && !view.Layout.Blocked(bad.X,bad.Y) &&
+                !RidgeConvoy.Fits(view.Layout,guard.Kind,bad.X,bad.Y) &&
+                Taken(preferred+1) && Taken(start) && !Taken(next) &&
+                RidgeConvoy.Fits(view.Layout,guard.Kind,goal.X,goal.Y),"Missing guard clearance and occupancy controls");
+            var issued=history.Inputs.Where(row=>row.Origin==InputOrigin.Controller && row.Seat==seat &&
+                row.Order.Unit==guard.Id && row.Order.Action==Maneuver.March).ToArray();
+            Require(issued.Length==1 && issued[0].Tick==history.StartTick && issued[0].Accepted && (issued[0].Order.X,issued[0].Order.Y)==goal,
+                $"Expected accepted guard march to berth {next}, got "+
+                string.Join(",",issued.Select(row=>$"{row.Order.X}/{row.Order.Y}/{row.Accepted}")));
+            var neighbor=view.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Patrol &&
+                (c.X,c.Y)==site.Muster(preferred+1));
+            var prior=history.Inputs.Where(row=>row.Origin==InputOrigin.Controller && row.Seat==seat &&
+                row.Order.Unit==neighbor.Id && row.Order.Action==Maneuver.March).ToArray();
+            Require(prior.Length==1 && prior[0].Accepted && prior[0].Tick==history.StartTick &&
+                (prior[0].Order.X,prior[0].Order.Y)==site.Muster(earlier),"Legal guard destination displaced");
+            var after=history.Fork(history.StartTick).View(seat).ReportedContact(guard.Id)!;
+            Require((after.TargetX,after.TargetY)==goal && after.State==Work.Move,"Guard march did not install");
+            var continuing=history.Fork(history.EndTick).View(seat).ReportedContact(guard.Id)!;
+            Require((continuing.X,continuing.Y)!=(guard.X,guard.Y) &&
+                (continuing.TargetX,continuing.TargetY)==goal,"Guard reversed while marching to its substitute");
+            GuardArrival(history,guard,goal,contested:true);
+            const int sheltered=8;
+            GuardArrival(history,guard,site.Muster(sheltered),contested:false);
+            GuardPrivacy(history,guard,goal);
+            game.CheckGuardReservations(view,guard,site,preferred,next);
+            // The host must still reject the unchanged bad destination.
+            var signals=new System.Collections.Generic.List<RidgeRouteSignal>();
+            game.RouteObserved+=(id,signal)=>{ if(id==guard.Id) signals.Add(signal); };
+            using var control=Scenario.Record(game,watch:true);
+            Require(!game.Apply(seat,new Directive(Maneuver.March,guard.Id,bad.X,bad.Y)) &&
+                signals.Contains(RidgeRouteSignal.DestinationInvalid) &&
+                game.Apply(seat,new Directive(Maneuver.March,guard.Id,goal.X,goal.Y)),
+                "Guard fix changed march validation");
+            control.Capture().Verify();
+            Console.WriteLine($"PASS guard clearance and occupied alternatives, berth {preferred} refused, {next} accepted");
+        }
+
+        // Stage a short final approach after the opening assignment. Let
+        // the production route finish. A visible threat takes priority.
+        // Without one, a guard at a legal station should stay and deploy.
+        private static void GuardArrival(RecordedMatch history,Contact guard,(int X,int Y) goal,bool contested)
+        {
+            int seat=guard.Seat;
+            var game=history.Fork(history.StartTick);
+            int stride=game.Config.Speed(guard.Kind,game.View(seat).Own)/Duel.Rate;
+            Require(stride>0,"Missing guard travel step");
+            game.StageReach(guard.Id,(goal.X+stride,goal.Y));
+            using var control=Scenario.Record(game,watch:true);
+            Scenario.Order(game,seat,new Directive(Maneuver.March,guard.Id,goal.X,goal.Y));
+            Scenario.Advance(game,game.Config.ThinkTicks);
+            var view=game.View(seat);
+            var before=view.ReportedContact(guard.Id)!;
+            Require(before.State==Work.Idle && (before.X,before.Y)==goal && (before.TargetX,before.TargetY)==goal &&
+                !before.Detail.Deployed,"Guard never arrived at the substitute");
+            game.ThinkSelectedControllers(new[]{seat});
+            var match=control.Capture();
+            match.Verify();
+            var orders=match.Inputs.Where(i=>i.Origin==InputOrigin.Controller && i.Seat==seat &&
+                i.Order.Unit==guard.Id).ToArray();
+            Require(orders.Length==1 && orders[0].Accepted,"Missing or repeated arrival decision");
+            var order=orders[0].Order;
+            if(contested)
+                Require(order.Action==Maneuver.Attack && view.ReportedContact(order.X) is Contact foe &&
+                    view.Hostile(foe.Seat),"Guard lost priority on a visible threat");
+            else
+                Require(order.Action==Maneuver.Operate && order.X==(int)FieldOp.Deploy &&
+                    game.View(seat).ReportedContact(guard.Id)!.Detail.Deployed,
+                    $"Arrived guard left its legal station for {order.Action} {order.X},{order.Y}");
+        }
+
+        private static void GuardPrivacy(RecordedMatch history,Contact guard,(int X,int Y) goal)
+        {
+            int seat=guard.Seat;
+            var first=history.Fork(history.StartTick,0);
+            var changed=history.Fork(history.StartTick,0);
+            var view=first.View(seat);
+            var away=first.WatchReport(RidgeWatch.All).Units.Where(c=>view.Hostile(c.Seat) &&
+                c.Kind==Hull.Patrol && view.ReportedContact(c.Id)==null);
+            int gap=first.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            var move=away.SelectMany(c=>new[]{(c.Id,X:c.X+gap,Y:c.Y),(c.Id,X:c.X-gap,Y:c.Y)})
+                .First(d=>!RidgeVision.Current(view,d.X,d.Y) && changed.PressureStand(d.Id,d.X,d.Y));
+            changed.StageReach(move.Id,(move.X,move.Y));
+            Require(changed.View(seat).ReportedContact(move.Id)==null &&
+                SeatPacket(view).SequenceEqual(SeatPacket(changed.View(seat))),"Hidden guard control changed the seat report");
+            MatchInput[] Think(Duel branch)
+            {
+                using var record=Scenario.Record(branch,watch:true);
+                branch.ThinkSelectedControllers(new[]{seat});
+                var match=record.Capture();
+                match.Verify();
+                Require(match.Inputs.Any(i=>i.Origin==InputOrigin.Controller && i.Accepted &&
+                    i.Order.Unit==guard.Id && i.Order.Action==Maneuver.March &&
+                    (i.Order.X,i.Order.Y)==goal),"Missing fresh guard choice");
+                return match.Inputs;
+            }
+            var a=Think(first); var b=Think(changed);
+            Require(a.Length==b.Length && a.Zip(b,(x,y)=>SameReceipt(x,y)).All(x=>x) &&
+                first.OpponentBytes(seat).SequenceEqual(changed.OpponentBytes(seat)),
+                "Concealed patrol changed guard assignments, acceptance or controller memory");
         }
 
         private static void ReadyHumans(Duel game)

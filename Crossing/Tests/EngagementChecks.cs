@@ -110,7 +110,8 @@ namespace Crossing
             internal void CheckRay(Duel game)
             {
                 if(rays.Count<=CandidateGrid.MinRoster) throw new Exception("Missing directed fire blocks.");
-                var (slot,_,line)=rays.Rows.ToArray().First(r=>r.Target>=0);
+                var (slot,_,ray)=rays.Rows.ToArray().First(r=>r.Shot.HasValue);
+                var line=ray!.Value;
                 var moved=new RidgeShotLine(line.X,line.Y,line.TX+1,line.TY);
                 if(Known(slot,game.Tick,game.CurrentPassages,line)!=
                     game.CurrentPassages.FireLine(line.X,line.Y,line.TX,line.TY) ||
@@ -594,6 +595,51 @@ namespace Crossing
             if(batch.Selection(0,out _)) throw new InvalidOperationException("Released choice survived");
         }
 
+        private int reusedRanks,resolvedRanks;
+        partial void CountFocusRank(bool reused)
+        {
+            if(reused) ++reusedRanks; else ++resolvedRanks;
+        }
+
+        // A depot can change a different observer's sight without moving it.
+        // Prime the live volley eyes before destroying one of a linked pair.
+        internal void CheckReviewNetwork()
+        {
+            using var edit=new Scenario.Edit(this);
+            StageEngagementComparison(false);
+            int seat=Array.IndexOf(sides,Side.FarShore);
+            var home=units.First(u=>u.Seat==seat && u.Kind==Hull.Base);
+            int separation=Scale.Gap(Hull.Depot,Hull.Depot);
+            var first=RidgeAdd(seat,Hull.Depot,(home.MapX-separation,home.MapY));
+            var second=RidgeAdd(seat,Hull.Depot,(home.MapX+separation,home.MapY));
+            StageLink(first.Id,true);
+            first.Pending=first.Health;
+            try
+            {
+                EnterPhase(RidgePhase.Pursuit);
+                RidgePursuit();
+                EnterPhase(RidgePhase.Travel);
+                RidgeTravel();
+                EnterPhase(RidgePhase.Combat);
+                PrepareCandidates(Phase);
+                var batch=PrepareEngagements();
+                var grid=candidates!;
+                grid.VolleyOrigins(this);
+                int slot=units.Hot.Rank(second.Row);
+                var before=grid.Origin(this,slot).Sensor;
+                if(!NetworkOn(seat) || before!=FieldSensor(second))
+                    throw new Exception("Missing linked observer before combat.");
+                ResolveVolley(batch);
+                if(NetworkOn(seat) || before==FieldSensor(second) || grid.Origin(this,slot).Sensor!=FieldSensor(second))
+                    throw new Exception("Review reused a surviving depot's obsolete linked sight.");
+            }
+            finally
+            {
+                impacts?.Release(); engagements?.Release(); focusLines?.Release();
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
         internal void CheckDirectedReview()
         {
             using var edit=new Scenario.Edit(this);
@@ -613,18 +659,39 @@ namespace Crossing
                 if(lines.ForCombat(this)!=null) throw new Exception("Borrowed ranks across a command.");
 
                 stale.AttackId=int.MaxValue;
+                reusedRanks=resolvedRanks=0;
                 EnterPhase(RidgePhase.Pursuit);
                 RidgePursuit();
+                if(reusedRanks!=lines.Orders.Length-1 || resolvedRanks!=1)
+                    throw new Exception("Pursuit did not preserve valid ranks or retry a missing target.");
                 if(stale.AttackId>0 || !lines.Orders.ToArray().Any(r=>r.Slot==units.Hot.Rank(stale.Row)))
                     throw new Exception("Missing pursuit cancellation control.");
                 EnterPhase(RidgePhase.Travel);
                 RidgeTravel();
                 EnterPhase(RidgePhase.Combat);
                 PrepareCandidates(Phase);
+                reusedRanks=resolvedRanks=0;
                 var batch=PrepareEngagements();
                 if(batch==null || batch.Directed!=lines || gun.AttackId!=target.Id)
                     throw new Exception("A sparse live order was not carried through travel.");
+                int active=units.Count(u=>u.AttackId>0);
+                if(reusedRanks!=active || resolvedRanks!=0)
+                    throw new Exception("Firing re-resolved an unchanged focus.");
+                var other=units.First(u=>u.AttackId>0 && u!=gun);
+                int id=other.AttackId;
+                if(FocusTarget(id,units.Hot.Rank(target.Row))!=Find(id) || resolvedRanks!=1)
+                    throw new Exception("An old rank displaced the live focus ID.");
+                resolvedRanks=0;
+                var grid=candidates!;
+                grid.Focus[(other.Seat,id)]=false;
+                grid.VolleyOrigins(this);
+                long rows=grid.OriginRows + focusOrigins!.OriginRows;
+                reusedRanks=0;
                 ResolveVolley(batch);
+                if(reusedRanks!=active || resolvedRanks!=0 || rows!=grid.OriginRows+focusOrigins.OriginRows ||
+                    other.AttackId!=id || !grid.Focus.TryGetValue((other.Seat,id),out bool seen) || !seen)
+                    throw new Exception("Review rebuilt an unchanged index, re-resolved a rank or inherited stale sight.");
+                Console.WriteLine($"PASS focused order ranks reused={active} per firing and review, new observer rows=0");
                 if(target.Health>0 || gun.AttackId!=-1 || stale.AttackId!=-1)
                     throw new Exception("Review lost a death or restored a cancelled order.");
             }
@@ -793,20 +860,28 @@ namespace Crossing
                 // The next pass must refresh the same slots after travel,
                 // damage and even a same-position change of ownership.
                 EnterPhase(RidgePhase.Combat);
+                counters.Build(this,Phase);
                 eye.X-=Config.ScanRadius;
-                focus=null;
+                focus=counters.ReviewOrigins(this,false);
+                if(focus!=null) throw new Exception("Review accepted a moved observer.");
                 Check(false,"travel");
                 eye.X+=Config.ScanRadius;
-                focus=null;
+                if(counters.ReviewOrigins(this,false)!=null)
+                    throw new Exception("A reversed move restored a stale review cut.");
+                counters.Build(this,Phase);
+                focus=counters.ReviewOrigins(this,false);
+                if(focus!=counters) throw new Exception("Current review rows unavailable.");
                 Check(true,"restored position");
                 eye.Health=0;
-                focus=null;
+                focus=counters.ReviewOrigins(this,false);
+                if(focus!=counters) throw new Exception("Lost stable geometry on observer death.");
                 Check(false,"observer death");
                 eye.Health=eye.Maximum;
                 units.Remove(eye);
                 var replacement=new Unit(eye.Id,target.Seat,eye.Kind,eye.MapX,eye.MapY,sides[target.Seat]);
                 units.Add(replacement);
-                focus=null;
+                focus=counters.ReviewOrigins(this,false);
+                if(focus!=null) throw new Exception("Review accepted a hostile replacement under the same ID.");
                 Check(false,"hostile replacement");
                 units.Remove(replacement);
                 units.Add(eye);
@@ -1082,6 +1157,7 @@ namespace Crossing
             CompareVolley(true,true,firstHit);
             Start().CheckEngagementPreparation();
             Start().CheckDirectedReview();
+            Start().CheckReviewNetwork();
             Start().CheckPickReuse();
             Start().CheckVolleyGrowth(Start());
             Start().CheckBlockedEngagement();

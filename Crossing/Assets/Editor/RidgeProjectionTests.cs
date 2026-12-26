@@ -647,6 +647,172 @@ namespace Crossing.Editor
             Pair(camera,reflected,boxes,requireBurst);
         }
 
+        // A raised repair leaf hides part of the sky from BOTH banks.
+        // Compare the actual Metal function with a cosine-weighted area
+        // integral. Only the upward hemisphere contributes to a floor.
+        private static void CheckPanelLight(DeckShelter cover)
+        {
+            const string path="Assets/Editor/DeckLightTest.compute";
+            var shader=UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>(path);
+            Check(shader && shader.HasKernel("Probe"),"Missing deck light probe.");
+            int kernel=shader.FindKernel("Probe");
+            using var sample=new ComputeBuffer(1,2*sizeof(float));
+            var result=new Vector2[1];
+            void Probe(Vector3 position,Vector3 centre,Vector3 u,Vector3 v,bool dry,Vector3? receiver=null,bool stub=false)
+            {
+                cover.Begin();
+                // Make the last legal row the only one near this receiver.
+                for(int j=stub ? 2 : 1;j<DeckShelter.Capacity;j++)
+                    cover.Add(Vector3.forward*(4*ValleyCollapse.HalfSteel+j),Vector3.right,1);
+                Vector3 stubCentre=new Vector3(-6,0,0);
+                Vector3 stubAxis=Vector3.right*4;
+                if(stub) cover.Add(stubCentre,stubAxis,v.magnitude);
+                cover.Add(centre,u,v.magnitude);
+                cover.Publish();
+                shader.SetTexture(kernel,DeckShelter.RowsId,Shader.GetGlobalTexture(DeckShelter.RowsId));
+                shader.SetVector(DeckShelter.BoundsId,Shader.GetGlobalVector(DeckShelter.BoundsId));
+                shader.SetVector("_Receiver",position);
+                var facing=receiver ?? Vector3.up;
+                shader.SetVector("_Direction",facing);
+                shader.SetBuffer(kernel,"_Sample",sample);
+                shader.Dispatch(kernel,1,1,1);
+                sample.GetData(result);
+                const int grid=128;
+                double loss=0;
+                // The oracle intersects each ray with the fixed bed.
+                // A leaf point behind it cannot remove the same light twice.
+                void Integrate(Vector3 origin,Vector3 half,bool testBed)
+                {
+                    var normal=Vector3.Cross(v,half);
+                    for(int a=0;a<grid;a++)
+                    for(int b=0;b<grid;b++)
+                    {
+                        var r=origin-position+half*((2*a+1f)/grid-1)+v*((2*b+1f)/grid-1);
+                        if(testBed && r.y>0)
+                        {
+                            var hit=position-r*(position.y/r.y);
+                            if(Math.Abs(hit.x-stubCentre.x)<=stubAxis.x && Math.Abs(hit.z)<=v.magnitude)
+                                continue;
+                        }
+                        double r2=r.sqrMagnitude;
+                        loss+=Math.Max(0,Vector3.Dot(facing,r))*Math.Abs(Vector3.Dot(r,normal))/(r2*r2);
+                    }
+                }
+                if(stub) Integrate(stubCentre,stubAxis,false);
+                Integrate(centre,u,stub);
+                double expected=1-loss*4/(Math.PI*grid*grid);
+                // Includes Metal's real precision and finite quadrature error.
+                Check(Math.Abs(result[0].x-expected)<.005 && result[0].y==(dry ? 0 : 1),
+                      $"Deck shelter at {position} gave {result[0]:F5}, expected sky {expected:F5}, dry {dry}.");
+            }
+            float half=ValleyWorks.PanelWidth*.5f;
+            var yaw=Quaternion.Euler(0,36,0);
+            var along=yaw*(Vector3.right*ValleyCollapse.HalfSteel);
+            var across=yaw*(Vector3.forward*half);
+            Probe(Vector3.down*2,Vector3.zero,along,across,true);
+            Probe(Vector3.down*2+across*1.25f,Vector3.zero,along,across,false);
+            Probe(Vector3.up,Vector3.zero,along,across,false);
+            var x=Vector3.right*ValleyCollapse.HalfSteel;
+            var z=Vector3.forward*half;
+            foreach(float offset in new[]{-.002f,.002f,ValleyCollapse.HalfSteel})
+                Probe(Vector3.down*4-x+Vector3.right*offset,Vector3.zero,x,z,true,Vector3.right);
+            foreach(var facing in new[]{new Vector3(1,-.6f,.4f),new Vector3(-1,.6f,-.4f),
+                                        new Vector3(.4f,-.6f,1),new Vector3(-.4f,.6f,-1)})
+                Probe(Vector3.down*4,Vector3.zero,x,z,true,facing.normalized);
+            var raised=Quaternion.AngleAxis(77,Vector3.forward)*Vector3.right*2;
+            foreach(var p in new[]{new Vector3(-6,-4,0),new Vector3(-4,-2.5f,0),new Vector3(-6,-4,6)})
+                Probe(p,Vector3.left*2+raised,raised,z,p.z==0,stub:true);
+            foreach(float bank in new[]{-1f,1f})
+            {
+                Vector3 hinge=Vector3.right*(bank*2);
+                var axis=Quaternion.AngleAxis(-bank*69,Vector3.forward)*(Vector3.right*2);
+                Vector3 centre=hinge-axis*bank;
+                Probe(hinge+Vector3.right*bank,centre,axis,Vector3.forward*half,false);
+                Probe(centre+Vector3.down*2,centre,axis,Vector3.forward*half,true);
+            }
+        }
+
+        // Every seat can report every panel separately. Check the actual
+        // point-loaded bytes at both ends and after losing the last grant.
+        private static void ReportedShelter()
+        {
+            var saved=Shader.GetGlobalTexture(DeckShelter.RowsId);
+            var bounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
+            var cover=new DeckShelter();
+            var root=new GameObject("Reported shelter test");
+            try
+            {
+                cover.Begin();
+                int limit=RidgeMap.MaxPassages*ValleyCollapse.Sections;
+                for(int i=0;i<limit;i++) cover.Add(new Vector3(1,2,i),Vector3.right,4);
+                bool rejected=false;
+                try { cover.Add(Vector3.zero,Vector3.right,1); }
+                catch(InvalidOperationException) { rejected=true; }
+                Check(rejected && cover.Count==limit,"Deck overflow overwrote a visible passage.");
+                cover.Publish();
+                var field=(Texture2D)Shader.GetGlobalTexture(DeckShelter.RowsId);
+                Vector4 Load(int column,int row) => field.GetPixel(column,row);
+                Check(field.width==2 && field.height==limit &&
+                    Load(0,limit-1).Equals(new Vector4(1,2,limit-1,4)) &&
+                    Load(1,limit-1).Equals(new Vector4(1,0,0,1)) &&
+                    Shader.GetGlobalVector(DeckShelter.BoundsId).x==limit,
+                    "Last reported panel was not uploaded.");
+                var parts=new Transform[ValleyCollapse.Sections];
+                var yaw=Quaternion.Euler(0,33,0);
+                var pivot=new Vector3(3,2,-8);
+                for(int i=0;i<parts.Length;i++)
+                {
+                    var part=parts[i]=new GameObject("Visible bed").transform;
+                    part.SetParent(root.transform,false);
+                    part.SetPositionAndRotation(pivot+yaw*(ValleyCollapse.Center(i)*2),yaw);
+                    part.localScale=new Vector3(2,1,.5f);
+                }
+                void Bind()
+                {
+                    cover.Begin();
+                    cover.Gather(parts);
+                    cover.Publish();
+                }
+                Bind();
+                Check(cover.Count==1 && (Vector3)Load(0,0)==pivot &&
+                    (Vector3)Load(1,0)==yaw*(Vector3.right*(2*ValleyCollapse.HalfSteel)) &&
+                    Load(0,0).w==ValleyWorks.PanelWidth*.25f && Load(1,limit-1)==Vector4.zero,
+                    "Installed diagonal did not merge, or retained the previous viewer.");
+                var generation=field.updateCount;
+                Bind();
+                Check(field.updateCount==generation,"Held panels repeated a texture upload.");
+                var partway=parts[parts.Length/2];
+                partway.gameObject.SetActive(false);
+                Bind();
+                Check(cover.Count==2 && Load(0,0).x<pivot.x && Load(0,1).x>pivot.x,
+                    "A missing leaf still occludes the breach.");
+                partway.gameObject.SetActive(true);
+                partway.rotation=yaw*Quaternion.AngleAxis(77,Vector3.forward);
+                Bind();
+                Check(cover.Count==3 && Load(1,1).y>0 &&
+                    Shader.GetGlobalVector(DeckShelter.BoundsId).y>pivot.y,
+                    "Moving hinge flattened or lost the raised edge.");
+                foreach(var t in parts)t.gameObject.SetActive(false);
+                Bind();
+                Check(cover.Count==0 && Load(0,0)==Vector4.zero && Load(1,2)==Vector4.zero &&
+                    Shader.GetGlobalTexture(DeckShelter.RowsId)==null &&
+                    Shader.GetGlobalVector(DeckShelter.BoundsId)==Vector4.zero,
+                    "Closed deck retained seat lighting.");
+                CheckPanelLight(cover);
+                cover.Dispose();
+                Check(Shader.GetGlobalTexture(DeckShelter.RowsId)==null &&
+                    Shader.GetGlobalVector(DeckShelter.BoundsId)==Vector4.zero,
+                    "Released panel buffer remains bound.");
+            }
+            finally
+            {
+                cover.Dispose();
+                Shader.SetGlobalVector(DeckShelter.BoundsId,bounds);
+                Shader.SetGlobalTexture(DeckShelter.RowsId,saved);
+                Object.DestroyImmediate(root);
+            }
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen river target")]
 #endif
@@ -654,6 +820,7 @@ namespace Crossing.Editor
         {
             VerifyManaged();
             ArcadeSkyBake.Verify();
+            ReportedShelter();
             River(false);
         }
 

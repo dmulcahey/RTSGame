@@ -16,6 +16,18 @@ using UnityEngine.InputSystem.LowLevel;
 
 namespace Crossing
 {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+    internal sealed partial class RidgeEffects
+    {
+        internal ReadOnlySpan<Trace> FieldTraces => shots.Live.Slice(0,shots.Allocated);
+    }
+
+    internal sealed partial class RidgeCamera
+    {
+        internal bool FieldSweepFinished => progress>=1 && distance==targetDistance;
+    }
+#endif
+
     internal sealed partial class DuelDesk
     {
         private IssueDraft? issueDraft;
@@ -585,7 +597,7 @@ namespace Crossing
                     throw new InvalidDataException("Private library round trip changed the solo position.");
                 Debug.Log($"Private solo save verified id={entry.Id} tick={loaded.EndTick}");
                 Leave();
-                foreach (var frame in VerifyFieldOrder(entry,render)) yield return frame;
+                foreach (var frame in VerifyFieldOrder(entry,loaded,render)) yield return frame;
             }
             finally
             {
@@ -598,32 +610,53 @@ namespace Crossing
 
         // The host resumes the IL2CPP save over the normal private pipe. Only
         // the mouse is virtual. The player has to read the resulting host save.
-        private IEnumerable VerifyFieldOrder(MatchEntry opening, Action render)
+        private IEnumerable VerifyFieldOrder(MatchEntry opening,RecordedMatch prior,Action render)
         {
             var project=new FileInfo(Environment.GetCommandLineArgs()[0]).Directory!.Parent!.Parent!.Parent!.Parent!;
             var helper=Path.Combine(project.FullName,"Host","CrossingServer");
             string binary=WatchDigest(File.ReadAllBytes(helper));
             foreach (var frame in VerifyDrill(helper)) yield return frame;
             bool measure=Setting("VERIFY_FIELD_ORDERS")=="1";
-            foreach (var frame in FieldTrial(opening,render,helper,binary,measure,false)) yield return frame;
+            foreach (var frame in FieldTrial(opening,prior,render,helper,binary,measure,false)) yield return frame;
             if (measure)
-                foreach (var frame in FieldTrial(opening,render,helper,binary,true,true)) yield return frame;
+                foreach (var frame in FieldTrial(opening,prior,render,helper,binary,true,true)) yield return frame;
+            if (measure && Environment.GetEnvironmentVariable("CROSSING_WATCH_FIELD_PRESSURE") is string path)
+            {
+                var bytes=File.ReadAllBytes(path);
+                string digest=WatchDigest(bytes);
+                if (digest!=Setting("FIELD_PRESSURE_SHA256")) throw new InvalidDataException("Changed pressure recording.");
+                var archive=RecordedMatch.Decode(bytes);
+                archive.Verify();
+                var pressure=library!.Store("Field pressure",archive);
+                if (!pressure.CanResume || pressure.Board!=opening.Board || pressure.West!=opening.West ||
+                    pressure.EndTick<=opening.EndTick || pressure.SeatCount!=opening.SeatCount)
+                    throw new InvalidDataException("Expected a later, resumable solo position on the same board and seat.");
+                foreach (var frame in FieldTrial(pressure,archive,render,helper,binary,true,true,digest)) yield return frame;
+            }
         }
 
         [Serializable]
         private sealed class FieldOrderSample
         {
-            public int unit,x,y,acceptedTick;
+            public int unit,x,y,acceptedTick,startX,startY,heading;
             public long sequence,inputAt,previewAt,receivedAt;
             public double pointerQueueMs;
         }
 
         [Serializable]
-        private sealed class FieldFrame
+        private class FieldCut
         {
             public int tick,frame;
-            public long beginAt,lensAt,readAt;
-            public float distance;
+            public long submission,lensAt;
+            public Vector3 eye;
+            public Quaternion rotation;
+            public float distance,fov;
+        }
+
+        [Serializable]
+        private sealed class FieldFrame : FieldCut
+        {
+            public long beginAt,readAt;
             public string pixels="";
         }
 
@@ -633,43 +666,138 @@ namespace Crossing
             public string opening="",id="",fingerprint="";
             public int crew,inputTick,endTick,resumedTick,targetX,targetY;
             public long frequency=Clock.Frequency,drainAt,firstSequence,motionAt;
+            public string pressureSha256="";
+            public int openingTick,cutTick,traceTick,visibleTraces,selectedBefore,selectedUnit,width,height;
+            public int screenWidth,screenHeight,hudWidth,hudHeight;
+            public int clickTraces,clickTraceTick,responseTraces,responseTraceTick;
+            public float clickTolerance;
+            public Vector2 select,dragFrom,dragTo,press,capturedPress,hudPress;
+            public long queuedAt,capturedAt,ackAt,observedAt;
             public FieldOrderSample[] orders=Array.Empty<FieldOrderSample>();
+            public FieldCut click=new(),down=new(),up=new(),target=new(),delayed=new();
+            public FieldCut yard=new(),sweeping=new(),survey=new();
             public FieldFrame motion=new FieldFrame(),overview=new FieldFrame(),home=new FieldFrame();
         }
 
-        private IEnumerable FieldTrial(MatchEntry opening,Action render,string helper,string binary,bool measure,bool group)
+        private FieldTrace? activeField;
+        partial void OrderDisplayed(OrderReceipt receipt,long paintedAt)
+        {
+            if (activeField is { ackAt: 0 } trace && receipt.Decision && receipt.Sequence==trace.orders.Length &&
+                receipt.Order.Action==Maneuver.March && receipt.Result.Stage==RidgeOrderStage.Accepted)
+                trace.ackAt=paintedAt;
+        }
+
+        private sealed class FireWait
+        {
+            internal int reports,damage,active,stale,redacted,covered,offLens,outsideHud,blocked,unmatched;
+            public override string ToString() =>
+                $"reports={reports} damage={damage} active={active} stale={stale} redacted={redacted} covered={covered} offLens={offLens} outsideHud={outsideHud} blocked={blocked} unmatched={unmatched}";
+        }
+
+        // Match a fresh seat-authorized damage event to a live rendered trace.
+        // Never export actor IDs or positions from combat, even in the private receipt.
+        private int FieldPressure(RidgeField field,DuelView shown,int cut,out int tick,FireWait? wait=null)
+        {
+            tick=0;
+            int count=0;
+            if (wait!=null)
+            {
+                wait.reports++;
+                foreach (var hit in shown.Events)
+                    if (hit.Tick>cut && hit.Tick<=shown.Tick && hit.Damage>0 && hit.Serial>shown.EffectsThrough)
+                        wait.damage++;
+            }
+            bool Visible(Vector3 world)
+            {
+                var lens=field.Lens;
+                var pixel=lens.WorldToScreenPoint(world);
+                if (pixel.z<lens.nearClipPlane || pixel.z>lens.farClipPlane || !lens.pixelRect.Contains(pixel))
+                { if (wait!=null) wait.offLens++; return false; }
+                if (!ui.Project(lens,world,out var p)) { if (wait!=null) wait.outsideHud++; return false; }
+                if (ui.Hit(p*Scale,false)) { if (wait!=null) wait.blocked++; return false; }
+                return true;
+            }
+            foreach (ref readonly var line in field.FieldTraces)
+            {
+                var shot=line.Sample;
+                if (line.Until<=0 || shot.Duration<=0) continue;
+                if (wait!=null) wait.active++;
+                if (shot.Tick<=cut || shot.Tick>shown.Tick || shot.Serial<=shown.EffectsThrough)
+                { if (wait!=null) wait.stale++; continue; }
+                if (line.Source<=0 || line.Target<=0 || RidgeSelection.Find(shown,line.Source)==null ||
+                    RidgeSelection.Find(shown,line.Target)==null)
+                { if (wait!=null) wait.redacted++; continue; }
+                if (field.CameraPath.Covered(shown,line.Source) || field.CameraPath.Covered(shown,line.Target))
+                { if (wait!=null) wait.covered++; continue; }
+                if (!Visible(shot.Start) || !Visible(shot.End)) continue;
+                bool matched=false;
+                foreach (var hit in shown.Events)
+                    if (hit.Serial==shot.Serial && hit.Tick==shot.Tick && hit.Source==line.Source &&
+                        hit.Target==line.Target && hit.Damage>0)
+                    {
+                        tick=Math.Max(tick,shot.Tick);
+                        count++;
+                        matched=true;
+                        break;
+                    }
+                if (!matched && wait!=null) wait.unmatched++;
+            }
+            return count;
+        }
+
+        private IEnumerable FieldTrial(MatchEntry opening,RecordedMatch prior,Action render,string helper,string binary,bool measure,bool group,
+            string pressure="")
         {
             var local=library!;
             var fieldView=ridge!;
             var lens=fieldView.Lens;
             var priorSolo=solo;
             var existing=new HashSet<string>(local.List().Select(entry=>entry.Id));
-            var trace=new FieldTrace{opening=opening.Id};
+            var trace=new FieldTrace{opening=opening.Id,openingTick=opening.EndTick,pressureSha256=pressure};
+            var wait=new FireWait();
             var texture=lens.targetTexture;
-            int completions=0;
+            int completions=0,completedFrame=0;
             long lensAt=0;
             void Completed(ScriptableRenderContext _,Camera camera)
             {
                 if (camera!=lens || camera.targetTexture!=texture) return;
                 completions++;
+                completedFrame=Time.frameCount;
                 lensAt=Clock.GetTimestamp();
+            }
+            void Stamp(FieldCut cut,DuelView shown)
+            {
+                if (!texture || !texture.IsCreated() || lens.targetTexture!=texture || completions!=1 ||
+                    view!=shown || fieldView.InputReport(shown)!=shown)
+                    throw new InvalidDataException($"Missing submitted field sample at {shown.Tick}.");
+                cut.tick=shown.Tick;
+                cut.frame=completedFrame;
+                cut.submission=checked((long)fieldView.SubmittedSequence);
+                cut.lensAt=lensAt;
+                cut.eye=lens.transform.position;
+                cut.rotation=lens.transform.rotation;
+                cut.fov=lens.fieldOfView;
+                cut.distance=fieldView.CameraPath.Distance;
             }
             // Only a completed request for this exact lens and report can
             // supply pixels. WatchImage synchronizes, converts and encodes.
             void Capture(FieldFrame sample,DuelView shown,int unit)
             {
                 var contact=RidgeSelection.Find(shown,unit);
-                if (!texture || !texture.IsCreated() || lens.targetTexture!=texture || completions!=1 ||
-                    lensAt<sample.beginAt || view!=shown || contact==null || !fieldView.PresentedPose(shown,contact))
+                Stamp(sample,shown);
+                if (lensAt<sample.beginAt || contact==null || !fieldView.PresentedPose(shown,contact))
                     throw new InvalidDataException($"Stale field frame unit={unit} tick={shown.Tick} completions={completions}.");
-                sample.tick=shown.Tick;
-                sample.frame=Time.frameCount;
-                sample.lensAt=lensAt;
-                sample.distance=fieldView.CameraPath.Distance;
                 WatchImage(texture,out sample.pixels);
                 sample.readAt=Clock.GetTimestamp();
             }
             var mouse=InputSystem.AddDevice<Mouse>();
+            void Captured(InputEventPtr edge,InputDevice device)
+            {
+                if (device==mouse && trace.capturedAt==0 && edge.IsA<StateEvent>() &&
+                    mouse.rightButton.ReadValueFromEvent(edge,out var down) && down>.5f &&
+                    mouse.position.ReadValueFromEvent(edge,out trace.capturedPress))
+                    trace.capturedAt=Clock.GetTimestamp();
+            }
             if (measure) RenderPipelineManager.endCameraRendering+=Completed;
             try
             {
@@ -683,7 +811,7 @@ namespace Crossing
                 void Poll()
                 {
                     if (!PollSession(host) || Time.realtimeSinceStartupAsDouble>until)
-                        throw new InvalidDataException($"Input host failed at tick={view?.Tick} submitted={submitted} decided={decided} {message}");
+                        throw new InvalidDataException($"Field timeout or lost host tick={view?.Tick} submitted={submitted} decided={decided} lens={trace.width}x{trace.height} screen={trace.screenWidth}x{trace.screenHeight} survey={trace.survey.tick} clickFire={trace.clickTraceTick} targetFire={trace.traceTick} {wait} {message}");
                 }
                 while (view==null)
                 {
@@ -693,12 +821,45 @@ namespace Crossing
                 var start=view;
                 if (!start.Solo || start.Seat!=0 || start.Tick<opening.EndTick || start.Paused || !CanCommand)
                     throw new InvalidDataException("The restored input seat cannot issue orders.");
+                void BeginField()
+                {
+                    if (!ui.LayoutOnly || !texture || lens.targetTexture!=texture ||
+                        lens.pixelWidth!=trace.width || lens.pixelHeight!=trace.height ||
+                        texture.width!=trace.width || texture.height!=trace.height)
+                        throw new InvalidDataException("Changed offscreen field input surface.");
+                    ui.BeginLayout(lens.pixelWidth,lens.pixelHeight,Vector2.zero);
+                    trace.hudWidth=Mathf.RoundToInt(ui.W*Scale);
+                    trace.hudHeight=Mathf.RoundToInt(ui.H*Scale);
+                    if (trace.hudWidth!=trace.width || trace.hudHeight!=trace.height)
+                        throw new InvalidDataException("Field HUD and camera use different input surfaces.");
+                }
+                void Layout()
+                {
+                    BeginField();
+                    DrawRidge();
+                    if (measure && painted!=Sheet.Command) throw new InvalidDataException("Missing field HUD.");
+                }
+                clean=!measure;
+                trace.width=lens.pixelWidth;
+                trace.height=lens.pixelHeight;
+                trace.screenWidth=Screen.width;
+                trace.screenHeight=Screen.height;
+                trace.clickTolerance=RidgeSelection.ClickTolerance(lens);
                 render();
                 yield return null;
                 events.Submitted=fieldView.Submitted;
-                ui.Begin(Vector2.zero);
-                clean=true;
-                DrawRidge();
+                Layout();
+                if (measure)
+                {
+                    // Check an unobstructed point in the right half of the
+                    // lens and a blocked point in the real selection card.
+                    var pixel=new Vector3(trace.width*.75f,trace.height*.5f,fieldView.CameraPath.Distance);
+                    var card=SelectionArea.center*Scale;
+                    if (!ui.Project(lens,lens.ScreenToWorldPoint(pixel),out var point) ||
+                        Vector2.Distance(point*Scale,new Vector2(pixel.x,trace.height-pixel.y))>=1 ||
+                        ui.Hit(point*Scale,false) || !ui.Hit(ui.HudPixel(new Vector2(card.x,trace.height-card.y)),false))
+                        throw new InvalidDataException("Field projection or HUD hit controls failed.");
+                }
                 // RidgeSnapshot selects the living crew on the opening report.
                 // A cancelled gesture must preserve that exact selection.
                 var crew=start.Units.Where(u=>u.Seat==start.Seat && u.Kind==Hull.Worker && u.Health>0)
@@ -710,7 +871,7 @@ namespace Crossing
                 }
                 CheckOpening("opening");
                 var expected=new List<Directive>();
-                var (actor,select,press,target)=PickMarch(fieldView,start,group ? crew : null,measure ? expected : null);
+                var (actor,select,press,target)=PickMarch(fieldView,start,group ? crew : null,expected);
                 int display=lens.targetDisplay;
                 void MouseAt(Vector2 point,int screen,MouseButton? button=null)
                 {
@@ -740,21 +901,126 @@ namespace Crossing
                 yield return null;
                 Drain(2);
                 CheckOpening("other display");
-                if (!group)
+
+                // A press and its release belong to the surface actually
+                // submitted at that edge. Advance the real host and present
+                // between steps, without manufacturing ticks or held shots.
+                IEnumerable NextReport(FieldCut cut,bool requireFire=false)
                 {
-                    MouseAt(select,display,MouseButton.Left);
-                    MouseAt(select,display);
+                    int after=start.Tick;
+                    while (true)
+                    {
+                        Poll();
+                        if (view!.Tick<=start.Tick) { yield return null; continue; }
+                        start=view!;
+                        if (!start.Solo || start.Seat!=0 || start.Paused || !CanCommand)
+                            throw new InvalidDataException("Lost live seat during field input.");
+                        completions=0;
+                        render();
+                        events.Submitted=fieldView.Submitted;
+                        Layout();
+                        Stamp(cut,start);
+                        if (!requireFire || FieldPressure(fieldView,start,after,out _,wait)>0) yield break;
+                        yield return null;
+                    }
                 }
-                else if (crew.Length<2 || crew.Length!=start.Config.StartingWorkers)
-                    throw new InvalidDataException("Incomplete opening crew.");
+                bool combat=pressure.Length!=0;
+                if (group)
+                {
+                    // Use the real inset flight. Aim only from our own opening
+                    // units, so aiming cannot depend on a rival or its fire.
+                    Stamp(trace.yard,start);
+                    var lead=start.Units.First(u=>u.Seat==start.Seat && u.Kind==Hull.Lead && u.Health>0);
+                    fieldView.CameraPath.SurveyFocus(lead.X,(lead.Y+actor.Y)/2);
+                    do
+                    {
+                        foreach (var frame in NextReport(trace.survey)) yield return frame;
+                        if (!fieldView.CameraPath.FieldSweepFinished && trace.sweeping.frame==0 &&
+                            !trace.survey.eye.Equals(trace.yard.eye)) Stamp(trace.sweeping,start);
+                        yield return null;
+                    } while (!fieldView.CameraPath.FieldSweepFinished);
+                    if (trace.sweeping.frame==0) throw new InvalidDataException("Missing in-flight field camera sample.");
+                    trace.cutTick=start.Tick;
+                    foreach (var frame in NextReport(trace.click,combat)) yield return frame;
+                    CheckOpening("live click");
+                    trace.clickTraces=FieldPressure(fieldView,start,trace.cutTick,out trace.clickTraceTick);
+                    (actor,select,press,target)=PickMarch(fieldView,start,crew,expected);
+                }
+                else if (measure) Stamp(trace.target,start);
+                trace.select=select;
+                trace.selectedUnit=actor.Id;
+                MouseAt(select,display,MouseButton.Left);
+                MouseAt(select,display);
+                if (group)
+                {
+                    if (crew.Length<2 || crew.Length!=start.Config.StartingWorkers)
+                        throw new InvalidDataException("Incomplete opening crew.");
+                    yield return null;
+                    Drain(2);
+                    if (selected.Count!=1 || !selected.Contains(actor.Id))
+                        throw new InvalidDataException("Worker click did not narrow the selection.");
+                    trace.selectedBefore=selected.Count;
+                    foreach (var frame in NextReport(trace.down)) yield return frame;
+                    // Drag projected centres through the same two HUD hit tests
+                    // and selection code as a real player. Include one pixel of
+                    // margin since Rect excludes its upper edges.
+                    Vector2 lo=select,hi=select;
+                    for (int i=0;i<start.Units.Length;i++)
+                    {
+                        if (!crew.Contains(start.Units[i].Id)) continue;
+                        Vector2 p=RidgeSelection.Pixel(fieldView,start,i);
+                        lo=Vector2.Min(lo,p);
+                        hi=Vector2.Max(hi,p);
+                    }
+                    trace.dragFrom=lo-Vector2.one;
+                    trace.dragTo=hi+Vector2.one;
+                    if (RidgeSelection.Click(lens,trace.dragFrom,trace.dragTo))
+                        throw new InvalidDataException("Crew drag would be a click.");
+                    MouseAt(trace.dragFrom,display,MouseButton.Left);
+                    yield return null;
+                    Drain(1);
+                    if (!dragging || !this.start.Equals(trace.dragFrom) || !events.LeftHeld)
+                        throw new InvalidDataException("Missing field drag press.");
+                    foreach (var frame in NextReport(trace.up)) yield return frame;
+                    if (!dragging || !events.LeftHeld)
+                        throw new InvalidDataException("Field drag interrupted before release.");
+                    MouseAt(trace.dragTo,display);
+                    yield return null;
+                    Drain(1);
+                    CheckOpening("crew drag");
+                    foreach (var frame in NextReport(trace.target,combat)) yield return frame;
+                    CheckOpening("live target");
+                    var current=PickMarch(fieldView,start,crew,expected);
+                    if (current.Item1.Id!=actor.Id || !current.Item2.Equals(select) || !current.Item3.Equals(press) ||
+                        current.Item4.X!=target.X || current.Item4.Y!=target.Y)
+                        throw new InvalidDataException("Crew pick or destination changed during selection.");
+                }
+                trace.visibleTraces=FieldPressure(fieldView,start,trace.up.tick,out trace.traceTick);
+                if (measure && ((trace.visibleTraces>0)!=combat || (trace.clickTraces>0)!=combat ||
+                    fieldView.InputReport(start)!=start))
+                    throw new InvalidDataException("Field pressure did not match the submitted gesture.");
+                trace.press=press;
+                trace.hudPress=ui.HudPixel(press);
+                if (measure) InputSystem.onEvent+=Captured;
                 double queued=Time.realtimeSinceStartupAsDouble;
+                trace.queuedAt=Clock.GetTimestamp();
                 MouseAt(press,display,MouseButton.Right);
                 MouseAt(select,display);
                 yield return null;
                 // Drain after a second frame. The pointer is back on the actor.
                 double heldUntil=Time.realtimeSinceStartupAsDouble;
+                if (group)
+                {
+                    // A pending right press now belongs to the previous
+                    // submission. Exercise production retention and hit checks.
+                    foreach (var frame in NextReport(trace.delayed)) yield return frame;
+                    if (trace.delayed.submission!=trace.target.submission+1 || events.Count!=2)
+                        throw new InvalidDataException("Lost pending press or previous field submission.");
+                }
                 yield return null;
                 double stalledMs=(Time.realtimeSinceStartupAsDouble-heldUntil)*1000;
+                if (measure && (trace.capturedAt<trace.queuedAt || !trace.capturedPress.Equals(press)))
+                    throw new InvalidDataException("Missing field capture or changed press coordinates.");
                 trace.drainAt=Clock.GetTimestamp();
                 trace.targetX=target.X;
                 trace.targetY=target.Y;
@@ -767,8 +1033,7 @@ namespace Crossing
                 // never assume the latest preview describes a whole gesture.
                 if (measure)
                 {
-                    ui.Begin(Vector2.zero);
-                    DrawMarchIntent(start); // Layout only, before draining host replies.
+                    Layout(); // Includes March previews before draining host replies.
                 }
                 var slots=Enumerable.Range(0,RidgeIntent.Limit).Where(i=>marchIntent[i].Sequence!=0)
                     .OrderBy(i=>marchIntent[i].Sequence).ToArray();
@@ -784,19 +1049,26 @@ namespace Crossing
                         s.Start.Id!=expected[i].Unit || s.RequestedX!=expected[i].X || s.RequestedY!=expected[i].Y))
                         throw new InvalidDataException($"Missing field preview or invalid queue seq={s.Sequence} unit={s.Start.Id}.");
                     trace.orders[i]=new FieldOrderSample { sequence=s.Sequence,unit=s.Start.Id,
+                        startX=s.Start.X,startY=s.Start.Y,heading=s.Start.Heading,
                         x=s.RequestedX,y=s.RequestedY,inputAt=s.InputAt,previewAt=s.PreviewAt,pointerQueueMs=s.PointerQueueMs };
                 }
+                if (measure) activeField=trace;
                 MatchIssue.FlightFrame timing=default;
                 DuelView? moved=null;
                 do
                 {
                     Poll();
+                    long observed=Clock.GetTimestamp();
                     var shown=view!;
                     completions=0;
                     if (moved==null) trace.motion.beginAt=Clock.GetTimestamp();
                     render();
-                    ui.Begin(Vector2.zero);
-                    DrawMarchIntent(shown);
+                    if (measure) Layout();
+                    else
+                    {
+                        BeginField();
+                        DrawMarchIntent(shown);
+                    }
                     for (int i=0;i<count;i++)
                     {
                         var s=marchIntent[slots[i]];
@@ -810,14 +1082,20 @@ namespace Crossing
                         if (s.AcceptedAt<s.InputAt || s.MovementAt<s.AcceptedAt || shown.Tick<=s.DecisionTick)
                             throw new InvalidDataException("Invalid decision or movement clock.");
                         moved=shown;
+                        trace.observedAt=observed;
                         trace.firstSequence=s.Sequence;
                         trace.motionAt=s.MovementAt;
-                        if (measure) Capture(trace.motion,shown,o.unit);
+                        if (measure)
+                        {
+                            Capture(trace.motion,shown,o.unit);
+                            trace.responseTraces=FieldPressure(fieldView,shown,start.Tick,out trace.responseTraceTick);
+                        }
                     }
                     if (!group && (!marchIntent.RecordTiming(shown,ref timing) || timing.march!=submitted))
                         throw new InvalidDataException($"Unconfirmed March tick={shown.Tick} actor={actor.Id} {message}");
                     yield return null;
                 } while (moved==null || decided!=count);
+                if (measure && trace.ackAt==0) throw new InvalidDataException("Missing accepted March HUD acknowledgment.");
                 if (group)
                 {
                     TogglePlanning();
@@ -849,9 +1127,13 @@ namespace Crossing
                     throw new InvalidDataException("Host input save failed. "+host.SaveStatus);
                 var result=local.Read(saved.Id);
                 result.Verify();
-                var inputs=Enumerable.Range(0,result.InputCount).Select(result.Input).Where(r=>
-                    r.Origin==InputOrigin.Player && r.Seat==start.Seat && r.Order.Action is Maneuver.March or Maneuver.Pause).ToArray();
-                if (inputs.Length!=submitted) throw new InvalidDataException("Missing or repeated field input.");
+                if (group)
+                {
+                    expected.Add(new Directive(Maneuver.Pause,1));
+                    expected.Add(new Directive(Maneuver.Pause,0));
+                }
+                if (expected.Count!=submitted) throw new InvalidDataException("Field input count disagrees with submission.");
+                var inputs=result.VerifiedPlayerSuffix(prior,start.Seat,expected);
                 var replay=result.Fork(moved.Tick).View(start.Seat);
                 for (int i=0;i<count;i++)
                 {
@@ -888,7 +1170,12 @@ namespace Crossing
             }
             finally
             {
-                if (measure) RenderPipelineManager.endCameraRendering-=Completed;
+                activeField=null;
+                if (measure)
+                {
+                    RenderPipelineManager.endCameraRendering-=Completed;
+                    InputSystem.onEvent-=Captured;
+                }
                 InputSystem.RemoveDevice(mouse);
                 Leave();
                 FinishRetiring();
@@ -926,36 +1213,42 @@ namespace Crossing
         }
 
         private (Contact,Vector2,Vector2,RidgeSelection.Target) PickMarch(RidgeField field,DuelView report,
-            int[]? crew,List<Directive>? expected)
+            int[]? crew,List<Directive> expected)
         {
             // Pick from the real mounted geometry, then find nearby permitted
             // ground. Never inject an actor id or a model-space destination.
+            bool Blocked(Vector2 pixel) => !field.Lens.pixelRect.Contains(pixel) ||
+                ui.Hit(ui.HudPixel(pixel),false);
             for (int i=0;i<report.Units.Length;i++)
             {
                 var u=report.Units[i];
                 if (u.Kind!=Hull.Worker || u.Seat!=report.Seat || !RidgeSelection.CanSelect(report,u)) continue;
                 var p=RidgeSelection.Pixel(field,report,i);
                 var pick=RidgeSelection.TargetAt(field,report,p);
-                if (p.z<=0 || pick.What!=RidgeSelection.Subject.Unit || pick.Id!=u.Id || field.CameraPath.Covered(report,u.Id)) continue;
+                if (p.z<=0 || pick.What!=RidgeSelection.Subject.Unit || pick.Id!=u.Id || field.CameraPath.Covered(report,u.Id) ||
+                    Blocked(p)) continue;
                 var ids=crew ?? new[]{u.Id};
                 foreach (var direction in new[]{Vector2.right,Vector2.left,Vector2.up,Vector2.down})
                 {
                     var pixel=(Vector2)p+direction*(field.Lens.pixelHeight/12f);
                     var t=RidgeSelection.TargetAt(field,report,pixel);
-                    if (t.What!=RidgeSelection.Subject.Ground) continue;
+                    if (t.What!=RidgeSelection.Subject.Ground || Blocked(pixel)) continue;
                     var order=RidgeOrders.Resolve(report,ids,t);
                     if (!order.Allowed || order.Action!=Maneuver.March) continue;
-                    if (expected!=null)
-                    {
-                        // Select a reachable press with a complete, projected
-                        // formation. This planner pass has no live sender.
-                        expected.Clear();
-                        int sent=RidgeOrders.Issue(report,ids,order,d=>{ expected.Add(d); return true; },
-                            _=>{},preferences:localSettings);
-                        if (sent!=ids.Length || expected.Exists(d=>d.Action!=Maneuver.March ||
-                            crew==null && (d.X!=t.X || d.Y!=t.Y) ||
-                            !ui.Project(field.Lens,field.Ground(d.X,d.Y),out _))) continue;
-                    }
+                    // Match the unmodified context press used by this trial,
+                    // including the desk's travel intent on world-scale maps.
+                    if (report.Layout.WorldScale)
+                        order=order.WithIntent(HumanFlags(order.Action,FieldGesture.Context,Travel,autoRally,
+                            exactGroup,append:false));
+                    // Select a reachable press with a complete, projected
+                    // formation. This planner pass has no live sender.
+                    expected.Clear();
+                    int sent=RidgeOrders.Issue(report,ids,order,d=>{ expected.Add(d); return true; },
+                        _=>{},order.Eligible>1 ? rows=>{ expected.AddRange(rows); return rows.Count; } : null,
+                        localSettings);
+                    if (sent!=ids.Length || expected.Exists(d=>d.Action!=Maneuver.March ||
+                        crew==null && (d.X!=t.X || d.Y!=t.Y) ||
+                        !ui.Project(field.Lens,field.Ground(d.X,d.Y),out var end) || ui.Hit(end*Scale,false))) continue;
                     return (u,p,pixel,t);
                 }
             }

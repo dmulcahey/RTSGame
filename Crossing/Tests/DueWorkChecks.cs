@@ -9,9 +9,13 @@ namespace Crossing
     public sealed partial class Duel
     {
         internal int WorkVisits, StandingVisits, FarVisits;
+        internal int TerrainVisits, SpanVisits, BoardingVisits;
         partial void DueVisit(RidgePhase phase)
         {
-            if(phase==RidgePhase.Work) WorkVisits++;
+            if(phase==RidgePhase.Features) TerrainVisits++;
+            else if(phase==RidgePhase.Engineering) SpanVisits++;
+            else if(phase==RidgePhase.Shelter) BoardingVisits++;
+            else if(phase==RidgePhase.Work) WorkVisits++;
             else if(phase==RidgePhase.Standing) StandingVisits++;
             else if(phase==RidgePhase.Economy) FarVisits++;
         }
@@ -19,7 +23,73 @@ namespace Crossing
         internal void CountDueWork(bool scan)
         {
             WorkVisits=StandingVisits=FarVisits=0;
+            TerrainVisits=SpanVisits=BoardingVisits=0;
             dueWork.Scan=scan;
+        }
+
+        // Deliberate transition controls. Use sparse and dense selections,
+        // invalid simultaneous jobs and an omitted live member only here.
+        // No order may settle by slot or activation order after compaction.
+        internal void CheckFieldSelection()
+        {
+            units.ForSeat(0);
+            int n=units.Count;
+            if(n<=sizeof(uint)*8 || n%32==0) throw new InvalidOperationException("Need a partial final page");
+            bool Matches(bool spans)
+            {
+                var rows=dueWork.Field(this,spans);
+                for(int i=0;i<units.Count;i++)
+                {
+                    var u=units[i];
+                    if((spans ? u.Span>=0 : u.AimSite>=0 || u.State==Work.Fell) && rows.Next()!=i)
+                        return false;
+                }
+                return rows.Next()<0;
+            }
+            for(int i=n-1;i>=0;i--)
+            {
+                var u=units[i];
+                u.Span=0;
+                u.AimSite=0;
+                u.State=Work.Board;
+            }
+            if(!Matches(true) || !Matches(false)) throw new InvalidOperationException("Dense field order lost");
+            for(int i=n-2;i>0;i--)
+            {
+                var u=units[i];
+                if(i%2==0) u.Span=-1;
+                u.AimSite=-1;
+                if(i%3!=0) u.State=Work.Idle;
+            }
+            var first=units[0];
+            first.State=Work.Fell;
+            first.AimSite=-1;
+            if(!Matches(true) || !Matches(false)) throw new InvalidOperationException("Compact field order lost");
+            var selected=units.FieldOrders(true)!;
+            var missing=selected[^1];
+            selected.RemoveAt(selected.Count-1);
+            if(Matches(true)) throw new InvalidOperationException("Omitted active span did not diverge");
+            selected.Add(missing);
+            var frozen=dueWork.Field(this,false);
+            first.State=Work.Idle;
+            if(frozen.Next()!=0 || frozen.Next()!=n-1 || frozen.Next()>=0 || !Matches(false))
+                throw new InvalidOperationException("Settling a row skipped its successor or kept a cancelled order");
+            if(!units.Remove(first) || selected.Count!=0) throw new InvalidOperationException("Held crew retained");
+            first.AimSite=0;
+            units.Add(first);
+            units.ForSeat(0);
+            if(!Matches(true) || !Matches(false)) throw new InvalidOperationException("Rebound rank mismatch");
+            // Removing a higher rank can move a physical row but cannot
+            // change any lower rank. Exercise that property across pages.
+            var boarding=dueWork.Select(this,RidgePhase.Shelter);
+            for(int i=units.Count-1;i>=0;i--)
+                if(units[i].State==Work.Board && (boarding.Previous()!=i || !units.Remove(units[i])))
+                    throw new InvalidOperationException("Wrong reverse boarding priority");
+            if(boarding.Previous()>=0 || units.Count==n) throw new InvalidOperationException("Unexpected arrivals");
+            first.Health=0;
+            if(units.RetireDead()!=1) throw new InvalidOperationException("Missing retired active rank");
+            units.ForSeat(0);
+            if(!Matches(true) || !Matches(false)) throw new InvalidOperationException("Casualty kept a field order");
         }
 
         internal int StrengthBuilds => dueWork.StrengthBuilds;
@@ -283,8 +353,48 @@ namespace Crossing
                 $"ordered={ordered} fatal={fatal} fatalRetry={fatalRetry}");
         }
 
+        // Start both competitors from the same verified production cut.
+        // Closing their orders again must immediately suppress both scans.
+        private static void RecordedFieldOrders()
+        {
+            var board=RidgeMap.Generate(IndustrialSeed,false).WithFrontier(true,true).WithWilds().AtScale();
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,board,worldScale:true);
+            using var setup=Scenario.Record(game,seed:IndustrialSeed);
+            CapacityStart(game);
+            int builder=Own(game,0,Hull.Worker).Id, passenger=Own(game,1,Hull.Worker).Id, home=Own(game,1,Hull.Base).Id;
+            int span=RidgeBridgePermit.NextSpan(game.View(0));
+            const int y=RidgeLayout.SouthY-156347;
+            var place=RidgeBridgePermit.Place(builder,span,y,y+10501);
+            var ready=setup.Capture();
+            ready.Verify();
+            byte[] Run(bool scan)
+            {
+                var branch=ready.Fork(game.Tick,ready.InputCount);
+                using var journal=Scenario.Record(branch,Duel.Rate,1);
+                int stock=branch.View(0).Stock;
+                Scenario.Order(branch,0,place);
+                Order(branch,1,Maneuver.Shelter,passenger,home);
+                branch.CountDueWork(scan);
+                branch.Step();
+                int expected=scan ? game.ActorMembership.Field : 1;
+                Require(branch.SpanVisits==expected && branch.BoardingVisits==expected &&
+                    Actor(branch,0,builder).State==Work.Engineer && branch.IsWalkingToPost(passenger),
+                    "An assigned approach missed its first check");
+                Order(branch,0,Maneuver.Stop,builder);
+                Order(branch,1,Maneuver.Stop,passenger);
+                branch.Step();
+                Require(branch.View(0).Stock==stock && !branch.IsWalkingToPost(passenger) &&
+                    branch.SpanVisits==(scan ? 2*expected : 1) && branch.BoardingVisits==branch.SpanVisits,
+                    "Cancellation retained a pending order or bridge payment");
+                CapacityReplay(journal,branch);
+                return journal.Capture().Encode();
+            }
+            Require(Run(true).SequenceEqual(Run(false)),"Boarding or engineering changed a recorded result");
+        }
+
         internal static void DueWorkChecks()
         {
+            RecordedFieldOrders();
             PreparationGraph();
             PreparationCancellation();
             // Two producers enter on the same tick. A stale count would
@@ -364,7 +474,11 @@ namespace Crossing
                 Require(game.StandingVisits==(scan ? count : 2) && game.WorkVisits==(scan ? count : 0) &&
                     game.FarVisits==(scan ? game.View(1).Units.Count(c=>c.Seat==1) : 0),
                     "Idle rows or a final-page posting escaped the work selection");
+                int baseline=scan ? count : 0;
+                Require(game.TerrainVisits==2*baseline && game.SpanVisits==baseline && game.BoardingVisits==baseline,
+                    "Idle terrain, engineering or boarding scan");
                 CapacityReplay(journal,game);
+                Console.WriteLine($"DUE fields scan={scan} actors={count} terrain={game.TerrainVisits} span={game.SpanVisits} board={game.BoardingVisits}");
                 Console.WriteLine($"DUE idle scan={scan} actors={count} work={game.WorkVisits} standing={game.StandingVisits} far={game.FarVisits}");
                 return journal.Capture().Encode();
             }
@@ -378,6 +492,10 @@ namespace Crossing
             }
             Scenario.Isolated(() =>
             {
+                var field=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+                CapacityStart(field);
+                field.StageActiveRoster();
+                using(var reverse=RidgePreparation.Control(2,reverse:true)) field.CheckFieldSelection();
                 foreach(bool stale in new[]{true,false})
                 {
                     var game=CapacityGame(solo:false);

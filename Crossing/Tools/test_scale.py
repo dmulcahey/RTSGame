@@ -438,6 +438,34 @@ class ScaleEdits(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'RidgeCandidates'):
                     limits.inspect(self.root, current)
         cells.write_text(bound)
+        roof = self.root / "Crossing/Assets/Valley/DeckShelter.cs"
+        full = roof.read_text()
+        for token in ('Columns*Capacity]', 'Columns,Capacity,TextureFormat.RGBAFloat'):
+            with self.subTest(reader=token):
+                self.assertIn(token, full)
+                roof.write_text(full.replace(token, token.replace('Capacity', 'Capacity-1')))
+                with self.assertRaisesRegex(ValueError, 'DeckShelter'):
+                    limits.inspect(self.root, current)
+        roof.write_text(full)
+        weather = roof.parent / "Resources/Valley/RidgeWeather.hlsl"
+        code = weather.read_text()
+        for name in ("DeckLight", "DeckRain"):
+            for token, short in (("_DeckBounds.x;i++", "_DeckBounds.x-1;i++"),
+                                 ("int2(0,i)", "int2(0,0)"), ("int2(1,i)", "int2(1,0)")):
+                with self.subTest(function=name, reader=token):
+                    begin = code.index("float " + name + "(")
+                    changed = code[:begin] + code[begin:].replace(token, short, 1)
+                    self.assertNotEqual(code, changed)
+                    weather.write_text(changed)
+                    with self.assertRaisesRegex(ValueError, name):
+                        limits.inspect(self.root, current)
+        for token in ('next>=(int)_DeckBounds.x', 'int2(0,next)', 'int2(1,next)'):
+            with self.subTest(reader=token):
+                self.assertEqual(code.count(token), 1)
+                weather.write_text(code.replace(token, token.replace('next', 'next+1')))
+                with self.assertRaisesRegex(ValueError, 'DeckOverlap'):
+                    limits.inspect(self.root, current)
+        weather.write_text(code)
         self.invoke("check")
 
     def test_active_scale_overlay(self):

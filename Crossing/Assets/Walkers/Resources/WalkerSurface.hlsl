@@ -503,7 +503,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     if (i.local.w > 1.5 && _HeavyFinish < .5)
     {
         RidgeScar(i.local.xyz,_RidgeScar,i.identity.z,f.paint,f.metal,f.roughness);
-        float3 tactical = f.paint * (ambient * ArcadeSky(i.world,n) + sun.color * saturate(dot(n, sun.direction)) * shadow);
+        float3 tactical = f.paint * (ambient * RidgeSkyFill(i.world,n) + sun.color * saturate(dot(n, sun.direction)) * shadow);
         return half4(WalkerHaze(tactical, i.world, v, sun.direction), 1);
     }
     // At reduced size retain the broad finish response without the
@@ -542,7 +542,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     float3 bounce = lerp(float3(.204,.158,.109),float3(.08,.17,.188),onBridge);
     // The diffuse cube is the global sky. Both detail paths must
     // lose its covered lobe before the separate ground return.
-    ambient *= ArcadeSky(i.world,f.normal);
+    ambient *= RidgeSkyFill(i.world,f.normal);
     ambient += bounce * saturate(.65-.65*f.normal.y);
     reflection = lerp(reflection, bounce, .46*smoothstep(.07,.79,-reflected.y));
     half fresnel = Pow4(1 - saturate(dot(f.normal, v)));

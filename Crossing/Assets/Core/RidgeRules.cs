@@ -969,15 +969,18 @@ namespace Crossing
 
         // A dirty or dependent row is compared exactly before any viewer
         // uses it, including changes made without a clock advance.
-        private Contact CommonRow(Unit actor,Contact? previous,SurveyCost? cost=null,bool owner=false)
-        {
-            var common=new Contact.Presentation
+        private Contact.Presentation PresentationRow(Unit actor,SurveyCost? cost) =>
+            new Contact.Presentation
             {
                 Id=actor.Id,Seat=actor.Seat,Kind=actor.Kind,X=actor.MapX,Y=actor.MapY,
                 FaceX=actor.FaceX,FaceY=actor.FaceY,Heading=actor.Heading,WorldScale=layout.WorldScale,
                 Faction=sides[actor.Seat],Health=actor.Health,Maximum=actor.Maximum,
                 BuildTicks=actor.BuildTicks,FieldStage=FieldStatus(actor,cost)
             };
+
+        private Contact CommonRow(Unit actor,Contact? previous,SurveyCost? cost=null,bool owner=false)
+        {
+            var common=PresentationRow(actor,cost);
             int pad=RidgeStats.Mobile(actor.Kind) ? -1 : actor.Pad;
             return Contact.Observe(Scale,common,pad,actor.FiringAt,actor.Detail.Observed(actor.Kind),previous,owner);
         }
@@ -1307,11 +1310,23 @@ namespace Crossing
             {
                 internal readonly ulong Attachment;
                 internal readonly Contact Source;
-                internal Actor(Duel game,Unit actor,in Actor prior,bool owner,SurveyCost? cost,
+                internal Actor(Duel game,Unit actor,in Actor prior,bool owner,bool presentationOnly,SurveyCost? cost,
                     ref Contact?[]? templates,ref PublicationWork work)
                 {
                     Attachment=actor.Generation;
                     var old=Attachment==prior.Attachment ? prior.Source : null;
+                    if(presentationOnly && old!=null)
+                    {
+#if CROSSING_CHECKS
+                        // Preserve DescribeShelter's assertion on this path too.
+                        if(actor.Kind==Hull.Procession)
+                            RidgeShelter.CheckBoardingReport(actor.Kind,actor.State,actor.Path?.Count>0);
+#endif
+                        Source=old.WithPresentation(game.PresentationRow(actor,cost),actor.FiringAt);
+                        if(Source!=old) work.Sources++;
+                        work.OwnerReuses++;
+                        return;
+                    }
                     var template=owner ? templates?[actor.Seat] : null;
                     Source=game.ProjectSource(actor,old,owner,false,cost,ref work.Sources,template);
                     if(!owner) return;
@@ -1354,7 +1369,9 @@ namespace Crossing
                 internal QueryWork Refresh,Projection;
                 internal long WorldVisits,KnowledgeVisits,DisclosureVisits,SelectionVisits,VisibilityTests,AssemblyChecks;
                 internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
-                internal long DeferredCrews,SharedOwners,OwnerAllocations;
+                // OwnerRows counts captures. OwnerReuses bypasses capture
+                // entirely when only presentation or bookkeeping changed.
+                internal long DeferredCrews,SharedOwners,OwnerAllocations,OwnerReuses;
                 // Actual source replacements and newly stamped foreign
                 // contacts. Grid/target edits are separate from these counts.
                 internal long Sources,ForeignRows,RankProbes,Rematched,PriorLookups;
@@ -2112,6 +2129,7 @@ namespace Crossing
                 concealment=game.dependencies.Concealment;
                 signals=game.units.SignalVersion;
                 bool patch=CanPatch(previous,hot);
+                var ownerWrites=hot.OwnerWrites;
                 work.WorldDense=!patch;
                 if(patch && version!=previous!.version) MarkWrites(hot,count,deltas);
                 // Scouts depend on moving emitters, map cover, weather,
@@ -2217,7 +2235,14 @@ namespace Crossing
                         work.Normalizations++;
                         var queries=unit.Kind is Hull.Depot or Hull.Scout
                             ? (costs[unit.Seat+1]??=new SurveyCost()) : null;
-                        var actor=new Actor(game,unit,prior,owner,queries,ref templates,ref work);
+                        // A matching patch proves the same world, roster, rules
+                        // and light. Scouts and depots depend on external facts.
+                        // Open queues, rooms and veteran records can change in
+                        // place. Never promote a foreign or previously absent row.
+                        bool presentationOnly=patch && owner && (priorMask.Owners&bit)!=0 &&
+                            ((mask.Nested|mask.Dependent|priorMask.Nested)&bit)==0 &&
+                            (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0;
+                        var actor=new Actor(game,unit,prior,owner,presentationOnly,queries,ref templates,ref work);
                         if(sameSize && actor.Source==occupant.Source) continue;
                         // Deltas are positional. A shifted survivor still
                         // invalidates its destination, even on exact reuse.
