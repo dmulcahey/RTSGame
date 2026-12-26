@@ -12,6 +12,15 @@ namespace Crossing
         internal bool DirectReview => review!=null && review.World.Workload is { Lenses:1,Deferred:0 };
     }
 
+    internal sealed partial class MatchKnowledge
+    {
+        // Stage retention pressure without allocating a state budget.
+        internal void RetainForCheck(int count)
+        {
+            lock(saved) while(order.Count>count) EvictOldest();
+        }
+    }
+
     public static partial class DuelChecks
     {
         private static void ReviewPressure()
@@ -187,9 +196,108 @@ namespace Crossing
             reader.Seek(opening);
             Require(SeatPacket(early).SequenceEqual(SeatPacket(reader.Observe(last))),
                 "Closing the journal invalidated an independent reader");
+            SparseCheckpointChecks();
+            RetainedKnowledgeChecks();
             WindowKnowledgeChecks();
             Console.WriteLine("PASS timeline operation fences, held readers, seat knowledge, cold seek and byte parity");
         });
+
+        // A sparse legal history exercises both seek and terrain warm-up.
+        // Check retained offsets against the full journal independently.
+        private static void SparseCheckpointChecks()
+        {
+            const int gap=64,seats=4;
+            var game=MatchFixtures.Create(seats,teamSize:2,sight:true);
+            using var journal=game.Record(gap,1,watch:true);
+            CommitRoster(game);
+            for(int i=game.Tick;i<gap;++i) game.Step();
+            var held=journal.Freeze();
+            var prior=held.End;
+            Require(game.Apply(seats-1,new Directive(Maneuver.Concede)),"Missing same-tick operation");
+            var changed=game.SaveState();
+            var after=journal.InputCount;
+            for(int i=1;i<gap;++i) game.Step();
+            var live=journal.Freeze();
+            var saved=live.Export();
+            var file=saved.Encode();
+            var decoded=RecordedMatch.Decode(file);
+            int[] offsets=Enumerable.Range(0,decoded.Marks.Length).Where(i=>decoded.Marks[i].State!=null).ToArray();
+            Require(offsets.Length==2 && decoded.Marks.Length==2*gap &&
+                decoded.Timeline.Checkpoints.Span.SequenceEqual(offsets) &&
+                held.Checkpoints.Equals(live.Checkpoints) && live.Checkpoints.Equals(saved.Timeline.Checkpoints),
+                "Hash-only marks entered the index or a publication rebuilt it");
+            var cold=decoded.Open(game.Tick);
+            var warm=decoded.Open(game.Tick);
+            Require(cold.RestoredTick==prior.Tick && warm.RestoredTick==prior.Tick &&
+                cold.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                warm.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                cold.Observe(0).Exploration!.SameCoverage(warm.Observe(0).Exploration),
+                "Sparse checkpoint restore changed state or terrain");
+            var branch=decoded.Fork(game.Tick);
+            using var resumed=branch.Continue(decoded);
+            branch.Step();
+            var next=resumed.Freeze();
+            Require(next.Checkpoints.Length==offsets.Length+1 && live.Checkpoints.Length==offsets.Length &&
+                next.Open(next.End).Game.SaveState().SequenceEqual(branch.SaveState()) &&
+                held.Open(prior).Applied==prior.Applied && saved.Encode().SequenceEqual(file),
+                "A resumed branch reused or extended the wrong checkpoint prefix");
+            try { warm.Seek(next.At(game.Tick)); throw new Exception("Accepted a foreign branch stamp"); }
+            catch(ArgumentException) { }
+
+            // Stage a second valid checkpoint at a later operation of the
+            // same tick. A tick-only index would select it before surrender.
+            var marks=decoded.Marks.ToList();
+            marks.Insert(offsets[1]+1,new MatchMark(prior.Tick,after,MatchRecording.Fingerprint(changed),changed));
+            var paired=new RecordedMatch(decoded.Inputs,marks.ToArray(),gap,1,decoded.Seed,scale:decoded.Scale);
+            paired.Verify();
+            Require(paired.Timeline.Checkpoint(prior.Tick,prior.Applied)==1 &&
+                paired.Timeline.Checkpoint(prior.Tick,after)==2 &&
+                paired.Open(prior.Tick,prior.Applied).Game.SaveState().SequenceEqual(held.Open(prior).Game.SaveState()) &&
+                paired.Open(prior.Tick,after).Game.SaveState().SequenceEqual(changed),
+                "Crossed the applied-input fence at a shared checkpoint tick");
+
+            // Neither cold reconstruction nor a warm retry may skip a
+            // damaged hash just because it is absent from the seek index.
+            var broken=RecordedMatch.Decode(file);
+            broken.Marks[offsets[1]-1].Hash[0]^=1;
+            RejectRecording(()=>broken.Open(game.Tick),"missing cold digest verification");
+            decoded.Marks[^1].Hash[0]^=1;
+            RejectRecording(()=>decoded.Open(game.Tick),"missing warm digest verification");
+        }
+
+        private static void RetainedKnowledgeChecks()
+        {
+            const int middle=4,last=2*middle;
+            var game=MatchFixtures.Create(4,teamSize:2,sight:true);
+            using var journal=game.Record(1,1,watch:true);
+            CommitRoster(game);
+            for(int i=game.Tick;i<last-1;++i) game.Step();
+            var cut=journal.Freeze();
+            var expected=SeatPacket(game.WatchReport(0));
+            game.Step();
+            var retained=cut.Knowledge;
+            void Expect(int through,int basis)
+            {
+                // One state per tick makes the mark offset independently known.
+                var prefix=cut.Checkpoints.Span.Slice(0,through+1);
+                var actual=retained.Nearest(prefix,default,out int at);
+                Require(at==basis && actual!=null && actual==retained.At(basis),
+                    $"Wrong retained basis {at} for checkpoint {through}, expected {basis}");
+            }
+            Expect(cut.End.Tick,cut.End.Tick);
+            retained.RetainForCheck(last-1);
+            Expect(1,0); // Short prefix, many future entries.
+            retained.RetainForCheck(1);
+            Require(retained.At(last)!=null,"Missing future knowledge control");
+            Expect(cut.End.Tick,0); // Long prefix, only a future entry.
+            cut.Open(cut.At(middle));
+            Expect(cut.End.Tick,middle);
+            retained.RetainForCheck(2);
+            cut.Open(cut.At(1)); // The most recent insertion is now older.
+            Expect(cut.End.Tick,middle);
+            Require(SeatPacket(cut.Open(cut.End).Observe(0)).SequenceEqual(expected),
+                "A rewind after eviction restored the wrong seat or knowledge");
+        }
 
         private static void WindowKnowledgeChecks()
         {

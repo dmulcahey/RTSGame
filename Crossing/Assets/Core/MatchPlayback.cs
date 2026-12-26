@@ -32,6 +32,47 @@ namespace Crossing
             lock(saved) return saved.TryGetValue(mark,out var snapshot) ? snapshot : null;
         }
 
+        // Resolve a nonempty checkpoint prefix under one eviction lock.
+        // Only verified checkpoints of this journal enter order. A fork
+        // retains just the opening, and a later publication only appends.
+        internal Duel.KnowledgeSnapshot? Nearest(ReadOnlySpan<int> checkpoints,CancellationToken token,out int start)
+        {
+            lock(saved)
+            {
+                token.ThrowIfCancellationRequested();
+                int last=checkpoints.Length-1;
+                start=checkpoints[last];
+                if(saved.TryGetValue(start,out var snapshot) || start==0) return snapshot;
+                if(order.Count<last)
+                {
+                    // A rewind can warm old marks after newer ones. Check
+                    // retained keys by mark offset, never by insertion time.
+                    int target=start;
+                    start=0;
+                    foreach(int mark in order)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(mark<target && mark>start) start=mark;
+                    }
+                    return saved.TryGetValue(start,out snapshot) ? snapshot : null;
+                }
+                for(int i=last-1;i>=0;--i)
+                {
+                    token.ThrowIfCancellationRequested();
+                    start=checkpoints[i];
+                    if(saved.TryGetValue(start,out snapshot)) return snapshot;
+                }
+                return null;
+            }
+        }
+
+        private void EvictOldest()
+        {
+            int expired=order.Dequeue();
+            bytes-=saved[expired].Bytes;
+            saved.Remove(expired);
+        }
+
         internal void Remember(int mark,Duel game)
         {
             if(At(mark)!=null) return;
@@ -42,12 +83,7 @@ namespace Crossing
                 if(saved.ContainsKey(mark)) return;
                 if(mark!=0)
                 {
-                    while(bytes+snapshot.Bytes>Duel.StateLimit)
-                    {
-                        int expired=order.Dequeue();
-                        bytes-=saved[expired].Bytes;
-                        saved.Remove(expired);
-                    }
+                    while(bytes+snapshot.Bytes>Duel.StateLimit) EvictOldest();
                     order.Enqueue(mark);
                     bytes+=snapshot.Bytes;
                 }
@@ -69,6 +105,9 @@ namespace Crossing
         private readonly object source;
         private readonly ArraySegment<MatchInput> inputs;
         internal readonly ArraySegment<MatchMark> Marks;
+        // Immutable prefix of mark offsets. No state, perspective or
+        // retention decision is cached in this index.
+        internal readonly ReadOnlyMemory<int> Checkpoints;
         internal readonly MatchKnowledge Knowledge;
         internal readonly RidgeScaleSnapshot Scale;
         internal readonly int? Seed;
@@ -80,12 +119,14 @@ namespace Crossing
         public MatchPosition End { get; }
 
         internal MatchTimeline(object identity,ArraySegment<MatchInput> entries,ArraySegment<MatchMark> marks,
-            int tick,bool staged,int? seed,RidgeScaleSnapshot scale,MatchKnowledge knowledge,int snapshot,int fingerprint,
+            ReadOnlyMemory<int> checkpoints,int tick,bool staged,int? seed,RidgeScaleSnapshot scale,
+            MatchKnowledge knowledge,int snapshot,int fingerprint,
             bool packed=false,bool? openingStaged=null,byte[]? finalHash=null)
         {
             source=identity;
             inputs=entries;
             Marks=marks;
+            Checkpoints=checkpoints;
             Staged=staged;
             this.packed=packed;
             this.openingStaged=openingStaged??staged;
@@ -160,6 +201,22 @@ namespace Crossing
             nested?.CompleteMarch(start,first.Data!);
         }
 
+        // Return an ordinal into the state-bearing subsequence. Equal
+        // ticks can straddle several paused operations or a clip cut.
+        internal int Checkpoint(int tick,int applied)
+        {
+            var offsets=Checkpoints.Span;
+            int left=0,right=offsets.Length;
+            while(left+1<right)
+            {
+                int mid=left+(right-left)/2;
+                var candidate=Marks[offsets[mid]];
+                if(candidate.Tick<=tick && candidate.Applied<=applied) left=mid;
+                else right=mid;
+            }
+            return left;
+        }
+
         internal int Position(int tick,bool beforeOrders=false)
         {
             if(tick<StartTick || tick>End.Tick) throw new ArgumentOutOfRangeException(nameof(tick));
@@ -210,7 +267,8 @@ namespace Crossing
                 var hash=finalHash??MatchRecording.Fingerprint(Open(End).VerifiedGame);
                 marks[marks.Length-1]=new MatchMark(End.Tick,End.Applied,hash,null);
             }
-            return new RecordedMatch(rows,marks,interval,frequency,Seed,openingStaged,Scale,Knowledge);
+            // Only a hash-only tail can have been appended above.
+            return new RecordedMatch(rows,marks,interval,frequency,Seed,openingStaged,Scale,Knowledge,Checkpoints);
         }
     }
 
@@ -423,7 +481,7 @@ namespace Crossing
         public int InputCount => Inputs.Length;
         public MatchTimeline Timeline { get; }
         public MatchInput Input(int index) => Inputs[index];
-        public int CheckpointCount => Marks.Count(m => m.State != null);
+        public int CheckpointCount => Timeline.Checkpoints.Length;
         public int FingerprintCount => Marks.Length;
         public bool Staged { get; }
         public int SourceVersion => ArchiveFor(StateVersion);
@@ -435,7 +493,8 @@ namespace Crossing
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
 
         internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed,
-            bool stagedAtStart = false, RidgeScaleSnapshot? scale = null, MatchKnowledge? knowledge=null)
+            bool stagedAtStart = false, RidgeScaleSnapshot? scale = null, MatchKnowledge? knowledge=null,
+            ReadOnlyMemory<int>? checkpoints=null)
         {
             Inputs = inputs;
             Marks = marks;
@@ -447,7 +506,8 @@ namespace Crossing
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
             Timeline=new MatchTimeline(new object(),new ArraySegment<MatchInput>(Inputs),
-                new ArraySegment<MatchMark>(Marks),EndTick,Staged,Seed,Scale,knowledge??new MatchKnowledge(),
+                new ArraySegment<MatchMark>(Marks),checkpoints??MatchRecording.IndexCheckpoints(Marks),
+                EndTick,Staged,Seed,Scale,knowledge??new MatchKnowledge(),
                 SnapshotEvery,FingerprintEvery,openingStaged:StagedAtStart);
         }
 
@@ -524,34 +584,26 @@ namespace Crossing
         {
             match.Check(point);
             int tick=point.Tick,applied=point.Applied;
-            int mark=0,right=match.Marks.Count;
-            while(mark+1<right)
-            {
-                int mid=mark+(right-mark)/2;
-                var candidate=match.Marks[mid];
-                if(candidate.Tick<=tick && candidate.Applied<=applied) mark=mid;
-                else right=mid;
-            }
-            while(mark>0 && match.Marks[mark].State==null) --mark;
-            if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick) Restore(mark,token);
+            token.ThrowIfCancellationRequested();
+            int checkpoint=match.Checkpoint(tick,applied);
+            int mark=match.Checkpoints.Span[checkpoint];
+            if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick) Restore(checkpoint,token);
             Advance(tick, applied,token);
         }
 
-        private void Restore(int at,CancellationToken token=default)
+        private void Restore(int checkpoint,CancellationToken token=default)
         {
-            var mark = match.Marks[at];
-            var snapshot=match.Knowledge.At(at);
-            if(at>0 && snapshot==null)
+            var candidates=match.Checkpoints.Span.Slice(0,checkpoint+1);
+            int at=candidates[checkpoint];
+            var snapshot=match.Knowledge.Nearest(candidates,token,out int start);
+            if(start!=at)
             {
                 // A decoded save has canonical state but no derived terrain
                 // history. Warm the missing prefix with this cursor itself,
                 // checking every intervening digest before using any result.
-                int start=at-1;
-                Duel.KnowledgeSnapshot? basis;
-                while((basis=match.Marks[start].State==null ? null : match.Knowledge.At(start))==null && start>0)
-                    --start;
+                var mark=match.Marks[at];
                 if(!ready || Tick>mark.Tick || Applied>mark.Applied || match.Marks[start].Tick>Tick)
-                    LoadCheckpoint(start,basis);
+                    LoadCheckpoint(start,snapshot);
                 Advance(mark.Tick,mark.Applied,token);
                 // Advance verified both canonical state and checkpoint bytes.
                 // Keep that exact world, its knowledge and its next mark.

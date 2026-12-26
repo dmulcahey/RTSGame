@@ -267,6 +267,7 @@ namespace Crossing
         }
         private readonly Journal<MatchInput> inputs = new();
         private readonly Journal<MatchMark> marks = new();
+        private readonly Journal<int> checkpoints = new();
         private readonly MatchKnowledge knowledge=new();
         private readonly object identity=new();
         private int size;
@@ -280,8 +281,8 @@ namespace Crossing
             return item.Origin == InputOrigin.Decision ? WithState(item, Expand(inputs.Prefix,index)) : item;
         }
         public int StartTick => marks[0].Tick;
-        public int LastCheckpoint { get; private set; }
-        public int CheckpointCount { get; private set; }
+        public int LastCheckpoint => marks[checkpoints[CheckpointCount-1]].Tick;
+        public int CheckpointCount => checkpoints.Count;
         public int CapturedBytes => size;
         public int LastSealedTick => marks[marks.Count - 1].Tick;
         public int LastSealedInput => marks[marks.Count - 1].Applied;
@@ -331,8 +332,7 @@ namespace Crossing
             foreach (var mark in prior.Marks)
             {
                 if (!Reserve(RecordedMatch.MarkBytes + (mark.State?.Length ?? 0), true)) break;
-                marks.Add(mark);
-                if (mark.State != null) { ++CheckpointCount; LastCheckpoint = mark.Tick; }
+                AppendMark(mark);
             }
             if (Error != null) throw new InvalidDataException(Error);
         }
@@ -680,14 +680,29 @@ namespace Crossing
             catch (Exception e) when (CannotRecord(e)) { }
         }
 
+        private void AppendMark(MatchMark mark)
+        {
+            if(mark.State!=null) checkpoints.Add(marks.Count);
+            marks.Add(mark);
+        }
+
+        // Decoded archives and clips have their own mark numbering. Use
+        // actual states, never the advertised cadence or another branch.
+        internal static ReadOnlyMemory<int> IndexCheckpoints(MatchMark[] source)
+        {
+            var index=new Journal<int>();
+            for(int i=0;i<source.Length;++i)
+                if(source[i].State!=null) index.Add(i);
+            return index.Prefix;
+        }
+
         private void Mark(bool checkpoint)
         {
             var state = checkpoint ? game.SaveState() : null;
             var hash = state == null ? Fingerprint(game) : Fingerprint(state);
             if (!Reserve(RecordedMatch.MarkBytes + (state?.Length ?? 0))) return;
-            marks.Add(new MatchMark(game.Tick, inputs.Count, hash, state));
+            AppendMark(new MatchMark(game.Tick, inputs.Count, hash, state));
             if(checkpoint) knowledge.Remember(marks.Count-1,game);
-            if (checkpoint) { CheckpointCount++; LastCheckpoint = game.Tick; }
         }
 
         // Recovery never certifies the half-applied step that raised an
@@ -702,7 +717,8 @@ namespace Crossing
         private MatchTimeline Prefix(int tick,int count,byte[]? hash=null)
         {
             published=Math.Max(published,count);
-            return new MatchTimeline(identity,inputs.Prefix.Slice(0,count),marks.Prefix,tick,game.StagedSource,
+            return new MatchTimeline(identity,inputs.Prefix.Slice(0,count),marks.Prefix,checkpoints.Prefix,
+                tick,game.StagedSource,
                 seed,game.Scale,knowledge,interval,frequency,packed:true,openingStaged:stagedAtStart,finalHash:hash);
         }
 
