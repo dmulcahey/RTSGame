@@ -172,6 +172,7 @@ namespace Crossing
             var straight=ground.WithGround(3|bit,id,west,0);
             var narrow=straight.WithGround(3|bit,id,west,0,cable:true);
             var closed=straight.WithPassages(0);
+            CheckBridgePortals(bridge.WithPassages(bit),id,west,east,seat);
             int edge=OriginX+RidgeMap.BreakHalf;
             Require(closed.RiverClear(right,ground.MainY,edge+1,ground.MainY) &&
                 !closed.RiverClear(right,ground.MainY,edge,ground.MainY) &&
@@ -207,6 +208,93 @@ namespace Crossing
             try { ground.WithWorks(3|1<<6|1<<19,ys,3|1<<6|1<<19,0,0,far); }
             catch(ArgumentException) { refused=true; }
             Require(refused,"Packet accepted intersecting decks in one report");
+        }
+
+        // A closed report may cut the unheaded search only. A narrow
+        // bridge can still take a vehicle moving in line. Compare the
+        // actual order of every turn against a fresh, uncached graph.
+        private static void CheckBridgePortals(RidgeMap open,int id,int west,int east,int seat)
+        {
+            var shut=open.WithPassages(0);
+            var reopened=shut.WithPassages(open.OpenMask);
+            var cable=open.WithGround(open.OpenMask,id,west,0,cable:true,farY:east);
+            var cleared=open.WithClearings(1UL<<RidgeFeature.Grove(0,0));
+            var lot=open.WithSites(new[]{new RidgeSite(true,97,seat,Hull.Tower,
+                OriginX-Bank*3,west,0,open.Scale)});
+            for(int h=0;h<RidgeConfig.RoleCount;h++)
+            {
+                var kind=(Hull)h;
+                if(!RidgeStats.Mobile(kind) || RidgeStats.Marine(kind)) continue;
+                var saved=open.ConvoyWalls(kind).Portals!;
+                Require(saved!=null && saved==cleared.ConvoyWalls(kind).Portals &&
+                    saved==lot.ConvoyWalls(kind).Portals && saved!=shut.ConvoyWalls(kind).Portals &&
+                    saved!=cable.ConvoyWalls(kind).Portals,"A placement edit rebuilt portals or an altered bridge reused them");
+                int r=open.Scale.Wall(kind);
+                foreach(var map in new[]{open,shut,cable,reopened})
+                {
+                    var p=map.ConvoyWalls(kind).Portals!;
+                    Require(p.Matches(map,r,r) && !p.Matches(map,r+1,r) &&
+                        p.Through==(map.Open(id) && map.LaneClearance(id)>=r) &&
+                        p.Corners.SequenceEqual(map.RiverCorners(r,r).ToArray()) &&
+                        p.Straight.Length==(map.Open(id) && map.LaneClearance(id)<r ? 1 : 0),
+                        $"Wrong installed approaches for {kind}");
+                }
+            }
+
+            const Hull van=Hull.Shuttle;
+            var narrow=cable.ConvoyWalls(van).Portals!;
+            int reach=RidgeMap.ThirdHalf+open.Scale.Wall(van)+Battlefield.CornerPad;
+            double slope=(east-west)/(2.0*Bank),centre=(west+east)*.5;
+            double side=seat==0 ? -1 : 1;
+            int entry=OriginX+(int)side*reach,exit=OriginX-(int)side*reach;
+            int x=entry+(int)side*6000,tx=exit-(int)side*6000;
+            int a=(int)Math.Round(centre+side*reach*slope),b=(int)Math.Round(centre-side*reach*slope);
+            int y=a+4000,ty=b+4000;
+            Require(narrow.Reach==reach && !narrow.Through && narrow.Straight.Length==1 &&
+                narrow.Straight[0].Id==id && narrow.Straight[0].Width==RidgeMap.CableHalfWidth &&
+                Math.Abs(narrow.Straight[0].West-(centre-reach*slope))<1e-7 &&
+                Math.Abs(narrow.Straight[0].East-(centre+reach*slope))<1e-7 &&
+                cable.TurnRoute(van,x,y,tx,ty,null)==null &&
+                RidgeConvoy.Plan(cable,van,x,y,tx,ty) is { } across &&
+                across.SequenceEqual(new[]{(entry,a),(exit,b),(tx,ty)}),
+                "In-line traversal lost an angled cable or the turning disc fitted through it");
+            int offset=seat==0 ? 61 : -61;
+            int nearY=(int)Math.Round(centre+offset);
+            double bias=nearY-centre;
+            int farY=(int)Math.Round(centre-side*reach*slope+bias);
+            Require(RidgeConvoy.Plan(cable,van,OriginX,nearY,tx,ty) is { } resume &&
+                resume.SequenceEqual(new[]{(exit,farY),(tx,ty)}),
+                "A vehicle resuming on a slope lost its displacement before rounding");
+
+            const Hull walker=Hull.Worker;
+            var stale=shut.ConvoyWalls(walker).Portals!;
+            Require(!stale.Disconnected(shut,x,shut.ShelfTop-1,tx,ty) &&
+                !stale.Disconnected(shut,x,y,tx,shut.Bottom+1),"A point outside the map claimed connectivity");
+            try
+            {
+                foreach(var map in new[]{open,shut,reopened})
+                {
+                    int r=map.Scale.Wall(walker);
+                    var layer=map.ConvoyWalls(walker);
+                    Battlefield.ColdRoutes();
+                    var exact=Battlefield.Route(x,y,tx,ty,null,map,layer.Boxes,halfX:r,halfY:r,index:layer.Index);
+                    Require(Battlefield.DirectPortals==1 && Battlefield.PortalCount>0 &&
+                        (exact!=null)==(map!=shut),"The exact resolver did not traverse the intended detour");
+                    Battlefield.ColdRoutes();
+                    var fast=map.TurnRoute(walker,x,y,tx,ty,null);
+                    Require(Battlefield.DirectPortals==0 && (map==shut ?
+                        fast==null && Battlefield.CompiledPortals==0 && Battlefield.PortalCount==0 :
+                        fast!=null && Battlefield.CompiledPortals==1 && fast.SequenceEqual(exact!)),
+                        "Published portals changed route order or searched a sealed bank");
+                    if(map==shut) continue;
+                    Battlefield.ColdRoutes();
+                    var recovered=Battlefield.Route(x,y,tx,ty,null,map,layer.Boxes,halfX:r,halfY:r,
+                        index:layer.Index,portals:stale);
+                    Require(Battlefield.DirectPortals==1 && recovered!=null && recovered.SequenceEqual(exact!),
+                        "A stale closed bridge stranded a legal order");
+                }
+            }
+            finally { Battlefield.ColdRoutes(); }
         }
 
         private static void ScaledBridgeWork(RidgeMap survey,int west,int east,int seat)

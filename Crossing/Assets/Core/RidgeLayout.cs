@@ -390,7 +390,7 @@ namespace Crossing
             if(FreeSpans)
                 lanes=survey.FreeSpans && ReferenceEquals(deckSites,survey.deckSites) &&
                     OpenMask==survey.OpenMask && BuiltMask==survey.BuiltMask && CableMask==survey.CableMask
-                    ? survey.lanes : TravelLanes();
+                    ? survey.lanes : new RiverLayer(this);
             Structures=structures??survey.Structures;
             Supports=supports??survey.Supports;
             // A free bank removes static necks as well as changing the
@@ -461,7 +461,8 @@ namespace Crossing
             Battlefield.Clear(walls,x,y,tx,ty,survey:WorldScale ? this : null,index:movementIndex);
         internal Stack<(int X,int Y)>? Route(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked = null,Duel? game=null) =>
-            Battlefield.Route(x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance,index:movementIndex,game:game);
+            Battlefield.Route(x,y,tx,ty,parked,this,walls,halfX:Clearance,halfY:Clearance,index:movementIndex,
+                game:game,portals:CompilePortals(Clearance));
 
         private static int BankSign(int seat) => seat switch
         {

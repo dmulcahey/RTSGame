@@ -89,24 +89,26 @@ namespace Crossing
         private static Stack<(int X,int Y)>? AcrossDeck(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
             int heading,List<(int L,int T,int R,int B)>? traffic)
         {
-            int dir=Math.Sign(tx-x),r=map.Scale.Wall(kind);
-            int reach=RidgeMap.ThirdHalf+r+Corner;
-            if (dir==0 || dir*(x-OriginX)>reach || dir*(tx-OriginX)< -reach) return null;
+            int dir=Math.Sign(tx-x);
+            if(dir==0) return null;
+            var portals=map.ConvoyWalls(kind).Portals!;
+            int reach=portals.Reach;
+            if (dir*(x-OriginX)>reach || dir*(tx-OriginX)< -reach) return null;
             int entry=OriginX-dir*reach,exit=OriginX+dir*reach;
+            var narrow=portals.Straight;
+            if(narrow.IsEmpty) return null;
             var parked=traffic?.ToArray();
             Stack<(int X,int Y)>? best=null;
             double length=double.PositiveInfinity;
-            bool wide=false;
-            for (int i=0;i<map.SpanCount;i++)
+            for(int row=0;row<narrow.Length;row++)
             {
-                if (!map.Open(i)) continue;
-                int lane=map.LaneClearance(i);
-                if (lane>=r) { wide=true; continue; }
-                if (lane<map.Scale.Site(kind).HalfX) continue;
+                ref readonly var lane=ref narrow[row];
+                if(lane.Width<map.Scale.Site(kind).HalfX) continue;
+                int i=lane.Id;
                 bool on=dir*(x-entry)>0,end=dir*(tx-exit)<0;
                 double offset=on ? y-map.SpanYAt(i,x) : end ? ty-map.SpanYAt(i,tx) : 0;
-                int approachY=(int)Math.Round(map.SpanYAt(i,entry)+offset);
-                int outX=end ? tx : exit,outY=end ? ty : (int)Math.Round(map.SpanYAt(i,exit)+offset);
+                int approachY=(int)Math.Round((dir>0 ? lane.West : lane.East)+offset);
+                int outX=end ? tx : exit,outY=end ? ty : (int)Math.Round((dir>0 ? lane.East : lane.West)+offset);
                 double startX=on ? x : entry,startY=on ? y : approachY;
                 if (!Aligned(map,kind,startX,startY,outX,outY,on ? heading : -1) ||
                     parked!=null && !Battlefield.Clear(parked,startX,startY,outX,outY)) continue;
@@ -121,7 +123,7 @@ namespace Crossing
             }
             // A Shuttle can use either kind of deck. Do not divert it
             // to a distant cable just because that run fits straight.
-            if (best!=null && wide && map.TurnRoute(kind,x,y,tx,ty,traffic,game) is { } road &&
+            if (best!=null && portals.Through && map.TurnRoute(kind,x,y,tx,ty,traffic,game) is { } road &&
                 RidgeStanding.RouteLength(x,y,road)<length) return road;
             return best;
         }
@@ -143,7 +145,8 @@ namespace Crossing
         {
             int r=Scale.Wall(kind);
             var layer=ConvoyWalls(kind);
-            return Battlefield.Route(x,y,tx,ty,traffic,this,layer.Boxes,halfX:r,halfY:r,index:layer.Index,game:game);
+            return Battlefield.Route(x,y,tx,ty,traffic,this,layer.Boxes,halfX:r,halfY:r,index:layer.Index,game:game,
+                portals:layer.Portals);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks

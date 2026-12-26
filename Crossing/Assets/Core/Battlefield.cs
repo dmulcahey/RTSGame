@@ -292,6 +292,7 @@ namespace Crossing
         static partial void RouteGuided(bool built);
         static partial void SectorWork(bool built);
         static partial void PortalVisits(int visits);
+        static partial void BridgeCandidates(bool compiled);
         internal sealed class CornerRows
         {
             // Four tables share at most 1 MiB of edge bits. Two bits per
@@ -418,6 +419,9 @@ namespace Crossing
             }
         }
 
+        // Wire millimetres beyond a closed wall. Every bank, hull and
+        // rectangular tangent uses the same forward-graph corner convention.
+        internal const int CornerPad=8;
         internal const int SmallGraph=32;
         private const double Discount=255.0/256;
         private static double Length(double dx,double dy) => Math.Sqrt(dx*dx+dy*dy);
@@ -591,7 +595,7 @@ namespace Crossing
             if(table==null) return null;
             if(table.Prepared==0)
                 Route(tx,ty,tx,ty,null,map,layer.Boxes,halfX:wall,halfY:wall,index:layer.Index,
-                    game:game,batch:scratch,prime:table);
+                    game:game,batch:scratch,prime:table,portals:layer.Portals);
             if(table.Prepared==0) return null;
             table.Corners.Reserve(game,table.Prepared,table.Prepared);
             return table;
@@ -601,13 +605,14 @@ namespace Crossing
             List<(int L, int T, int R, int B)>? parked, RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry, RidgeCoast? sea = null,
             int halfX=-1,int halfY=-1,RidgeSite[]? piers=null,WallIndex? index=null,Duel? game=null,
-            Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null)
+            Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null,RidgeMap.BridgePortals? portals=null)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
             bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
                 oriented!=null ? !oriented.Contains(px,py) : survey!.Blocked(px,py);
             if (Forbidden(tx,ty)) return null;
+            if(portals!=null && !portals.Matches(oriented,halfX,halfY)) portals=null;
             var walls = geometry;
             if (parked != null && parked.Count > 0)
             {
@@ -632,14 +637,23 @@ namespace Crossing
             }
             if(prime==null)
             {
-                if (Free(x,y,tx,ty)) return route;
+                bool separated=portals!=null && portals.Disconnected(oriented!,x,y,tx,ty);
+                if(separated)
+                {
+                    if(batch==null) return null;
+                    batch.Separated();
+                }
+                else if(Free(x,y,tx,ty)) return route;
+                // Even a disconnected group owes the installer a goal test.
+                // It distinguishes an invalid point from a valid but sealed
+                // destination and keeps the last open layer's answer warm.
                 if(oriented!=null || piers!=null)
                 {
                     bool? prior=batch?.GoalClear;
                     batch?.Clearance(true,prior.HasValue);
                     bool clear=prior ?? Free(tx,ty,tx,ty);
                     if(batch!=null) batch.GoalClear=clear;
-                    if(!clear) return null;
+                    if(!clear || separated) return null;
                 }
             }
 
@@ -722,17 +736,20 @@ namespace Crossing
                         continue;
                     }
                     var w=walls[i];
-                    Add(w.L - 8, w.T - 8);
-                    Add(w.R + 8, w.T - 8);
-                    Add(w.L - 8, w.B + 8);
-                    Add(w.R + 8, w.B + 8);
+                    Add(w.L - CornerPad, w.T - CornerPad);
+                    Add(w.R + CornerPad, w.T - CornerPad);
+                    Add(w.L - CornerPad, w.B + CornerPad);
+                    Add(w.R + CornerPad, w.B + CornerPad);
                 }
                 traffic=false;
                 if (piers!=null)
                     foreach (var pier in piers)
                         SiteCorners(pier,pier.Marine.HullRadius,pier.Marine.HullRadius);
-                if (oriented!=null)
-                    foreach (var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
+                if(oriented?.FreeSpans==true) BridgeCandidates(portals!=null);
+                if(portals!=null)
+                    foreach(var p in portals.Corners) Add(p.X,p.Y);
+                else if(oriented!=null)
+                    foreach(var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
             }
 
             // A* keeps the original distance-then-index predecessor choice.

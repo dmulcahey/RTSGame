@@ -143,7 +143,7 @@ namespace Crossing
         public struct MarchWork
         {
             public long EndpointTests,EndpointHits,PreparedFits;
-            public long GoalTests,GoalHits,ApproachTests,ApproachHits;
+            public long GoalTests,GoalHits,ApproachTests,ApproachHits,Disconnected;
             public long Hints,Groups,Prepared,Guides,Guided,Scans,ReverseRows,Turns,Used,Stale;
             // Prepared includes negative answers. NoPath is the subset
             // with zero turns, distinct from an unprepared overflow.
@@ -265,6 +265,13 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 internal MarchWork Work;
 #endif
+                internal void Separated()
+                {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    Work.Disconnected++;
+#endif
+                }
+
                 internal void Clearance(bool goal,bool hit)
                 {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -294,6 +301,7 @@ namespace Crossing
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 var work=lane.Work;
+                Work.Disconnected+=work.Disconnected;
                 Work.GoalTests+=work.GoalTests;
                 Work.GoalHits+=work.GoalHits;
                 Work.ApproachTests+=work.ApproachTests;
@@ -473,7 +481,7 @@ namespace Crossing
                         continue;
                     }
                     var path=Battlefield.Route(r.SX,r.SY,r.X,r.Y,null,layer,geometry.Boxes,
-                        halfX:wall,halfY:wall,index:geometry.Index,game:writer,batch:lane);
+                        halfX:wall,halfY:wall,index:geometry.Index,game:writer,batch:lane,portals:geometry.Portals);
                     lane.Remaining--;
                     lane.Samples++;
                     r.Count=path?.Count ?? -1;

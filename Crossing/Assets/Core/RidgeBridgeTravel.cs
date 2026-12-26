@@ -23,15 +23,98 @@ namespace Crossing
             }
         }
 
-        private readonly RiverLane[] lanes=Array.Empty<RiverLane>();
-        private RiverLane[] TravelLanes()
+        // This layer knows only the reported deck anchors, rating and state.
+        // Terrain and occupant changes do not move the entrances. Tests of
+        // obstacles, traffic and actual alignment still belong to the caller.
+        private sealed class RiverLayer
         {
-            uint active=(uint)(BuiltMask&(OriginalPassages|OpenMask));
-            int count=0;
-            for(uint bits=active;bits!=0;bits&=bits-1) count++;
-            var result=new RiverLane[count];
-            for(int i=0;i<count;i++) result[i]=new RiverLane(this,RidgeBits.TakeBit(ref active));
-            return result;
+            internal readonly RiverLane[] Rows;
+            // At most one aligned and one turning width per installed hull,
+            // plus ordinary pedestrian clearance. Equal widths share a row.
+            internal readonly BridgePortals?[] Profiles=new BridgePortals?[ClearanceSlots+1];
+
+            internal RiverLayer(RidgeMap map)
+            {
+                uint active=(uint)(map.BuiltMask&(OriginalPassages|map.OpenMask));
+                int count=0;
+                for(uint bits=active;bits!=0;bits&=bits-1) count++;
+                Rows=new RiverLane[count];
+                for(int i=0;i<count;i++) Rows[i]=new RiverLane(map,RidgeBits.TakeBit(ref active));
+            }
+        }
+
+        private readonly RiverLayer? lanes;
+
+        // Do not round a sloping entrance before adding the offset of an
+        // actor already on the deck. Reversing a journey swaps these ends.
+        internal readonly struct StraightPassage
+        {
+            internal readonly int Id,Width;
+            internal readonly double West,East;
+            internal StraightPassage(RidgeMap map,int id,int reach)
+            {
+                Id=id;
+                Width=map.LaneClearance(id);
+                West=map.SpanYAt(id,OriginX-reach);
+                East=map.SpanYAt(id,OriginX+reach);
+            }
+        }
+
+        internal sealed class BridgePortals
+        {
+            private readonly RiverLayer source;
+            private readonly (int X,int Y)[] corners;
+            private readonly StraightPassage[] straight;
+            internal readonly int Radius,Reach;
+            internal readonly bool Through;
+            internal ReadOnlySpan<(int X,int Y)> Corners=>corners;
+            internal ReadOnlySpan<StraightPassage> Straight=>straight;
+
+            internal BridgePortals(RidgeMap map,int radius)
+            {
+                source=map.lanes!;
+                Radius=radius;
+                Reach=ThirdHalf+radius+Battlefield.CornerPad;
+                // Retain broken fixed approaches and the exact forward
+                // insertion order, including any coincident endpoints.
+                corners=new List<(int,int)>(map.RiverCorners(radius,radius)).ToArray();
+                int count=0;
+                foreach(var lane in source.Rows)
+                {
+                    if(lane.Broken) continue;
+                    if(lane.Width>=radius) Through=true;
+                    else count++;
+                }
+                straight=count==0 ? Array.Empty<StraightPassage>() : new StraightPassage[count];
+                int n=0;
+                foreach(var lane in source.Rows)
+                    if(!lane.Broken && lane.Width<radius)
+                        straight[n++]=new StraightPassage(map,lane.Id,Reach);
+            }
+
+            internal bool Matches(RidgeMap? map,int hx,int hy) =>
+                hx==Radius && hy==Radius && source==map?.lanes;
+
+            // Every continuous land path across an inland map must cross
+            // the river within the map. Endpoints outside it and coastal
+            // alternatives stay on the exact resolver until proved separate.
+            internal bool Disconnected(RidgeMap map,double x,double y,int tx,int ty) =>
+                !Through && map.Coast==null && y>=map.ShelfTop && y<=map.Bottom &&
+                x>=OriginX-map.Margin && x<=OriginX+map.Margin && map.Contains(tx,ty) &&
+                (x<OriginX && tx>OriginX || x>OriginX && tx<OriginX);
+        }
+
+        private BridgePortals? CompilePortals(int radius)
+        {
+            if(lanes==null) return null;
+            BridgePortals? created=null;
+            foreach(ref var slot in lanes.Profiles.AsSpan())
+            {
+                var row=System.Threading.Volatile.Read(ref slot) ??
+                    PublishGeometry(ref slot,created??=new BridgePortals(this,radius));
+                if(row.Radius==radius) return row;
+            }
+            throw new InvalidOperationException("More bridge profiles than installed clearances.");
         }
 
         // Clip the swept centre line to the water interval, then test it
@@ -88,7 +171,7 @@ namespace Crossing
 
         public bool RiverClear(double x,double y,double tx,double ty,int halfX=0,int halfY=0,int heading=-1)
         {
-            if(!FreeSpans) return true;
+            if(lanes==null) return true;
             if(halfX<0 || halfY<0 || heading< -1 || heading>=RidgeHeading.Turn) return false;
             bool turning=heading<0 && halfX==halfY;
             double c=1,s=0;
@@ -106,7 +189,7 @@ namespace Crossing
                 !WaterClip(y,dy,ShelfTop-ey,Bottom+ey,ref a,ref b)) return true;
             double x0=x-OriginX+dx*a,x1=x-OriginX+dx*b;
             double y0=y+dy*a,y1=y+dy*b;
-            foreach(var lane in lanes)
+            foreach(var lane in lanes.Rows)
             {
                 if(lane.Broken && Math.Min(x0,x1)<=BreakHalf+ex && Math.Max(x0,x1)>=-BreakHalf-ex)
                     continue;
@@ -122,19 +205,18 @@ namespace Crossing
 
         public IEnumerable<(int X,int Y)> RiverCorners(int halfX=0,int halfY=0)
         {
-            if(!FreeSpans) yield break;
-            const int margin=8; // same offset as Battlefield's other graph corners
-            foreach(var lane in lanes)
+            if(lanes==null) yield break;
+            foreach(var lane in lanes.Rows)
             {
                 int i=lane.Id;
                 var deck=lane.Deck;
                 double allowance=lane.Width-(halfX==halfY ? halfX :
                     Math.Abs(deck.Sin)*halfX+deck.Cos*halfY);
                 if(allowance<0) continue;
-                int shift=(int)Math.Floor(allowance/deck.Cos)-margin;
+                int shift=(int)Math.Floor(allowance/deck.Cos)-Battlefield.CornerPad;
                 for(int sign=-1;sign<=1;sign+=2)
                 {
-                    int x=OriginX+sign*(ThirdHalf+halfX+margin);
+                    int x=OriginX+sign*(ThirdHalf+halfX+Battlefield.CornerPad);
                     int centre=(int)Math.Round(SpanYAt(i,x));
                     yield return (x,centre);
                     if(shift<=0) continue;

@@ -237,23 +237,22 @@ namespace Crossing
         // Its tangent pair is needed only when the square is obstructed.
         internal (int X,int Y) RouteCorner(int hx,int hy,int sx,int sy)
         {
-            if(hx==hy) return ToWorld(sx*(LocalHalfX+hx+CornerPad),sy*(LocalHalfY+hy+CornerPad));
-            return (X+sx*(HalfX+hx+CornerPad),Y+sy*(HalfY+hy+CornerPad));
+            if(hx==hy) return ToWorld(sx*(LocalHalfX+hx+Battlefield.CornerPad),sy*(LocalHalfY+hy+Battlefield.CornerPad));
+            return (X+sx*(HalfX+hx+Battlefield.CornerPad),Y+sy*(HalfY+hy+Battlefield.CornerPad));
         }
 
-        private const int CornerPad=8;
         internal ((int X,int Y) A,(int X,int Y) B) RouteTangents(int hx,int hy,int sx,int sy)
         {
             if(hx==hy)
             {
-                int turn=(int)Math.Ceiling(hx*(Math.Sqrt(2)-1))+CornerPad;
-                return (ToWorld(sx*(LocalHalfX+hx+CornerPad),sy*(LocalHalfY+turn)),
-                    ToWorld(sx*(LocalHalfX+turn),sy*(LocalHalfY+hy+CornerPad)));
+                int turn=(int)Math.Ceiling(hx*(Math.Sqrt(2)-1))+Battlefield.CornerPad;
+                return (ToWorld(sx*(LocalHalfX+hx+Battlefield.CornerPad),sy*(LocalHalfY+turn)),
+                    ToWorld(sx*(LocalHalfX+turn),sy*(LocalHalfY+hy+Battlefield.CornerPad)));
             }
             // Each outward normal selects a support corner of the vehicle.
             var p=ToWorld(sx*LocalHalfX,sy*LocalHalfY);
-            return ((p.X+sx*Math.Sign(cosine)*(hx+CornerPad),p.Y+sx*Math.Sign(sine)*(hy+CornerPad)),
-                (p.X-sy*Math.Sign(sine)*(hx+CornerPad),p.Y+sy*Math.Sign(cosine)*(hy+CornerPad)));
+            return ((p.X+sx*Math.Sign(cosine)*(hx+Battlefield.CornerPad),p.Y+sx*Math.Sign(sine)*(hy+Battlefield.CornerPad)),
+                (p.X-sy*Math.Sign(sine)*(hx+Battlefield.CornerPad),p.Y+sy*Math.Sign(cosine)*(hy+Battlefield.CornerPad)));
         }
 
         // Each bank rises inland and can fall away again at the outer crest.

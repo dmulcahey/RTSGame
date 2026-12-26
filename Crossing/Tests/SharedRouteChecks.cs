@@ -584,7 +584,10 @@ namespace Crossing
                     // installation. A hull crossing the map boundary fails
                     // the earlier destination check before installation.
                     int installs=goal==edge && !fits ? 0 : pair.Length;
-                    Require(work.Groups==prior.Groups+1 && work.Prepared==prior.Prepared+pair.Length &&
+                    bool separated=layer==closed;
+                    Require(work.Disconnected-prior.Disconnected==(separated ? pair.Length : 0) &&
+                        (!separated || work.Scans==prior.Scans && work.ApproachTests==prior.ApproachTests) &&
+                        work.Groups==prior.Groups+1 && work.Prepared==prior.Prepared+pair.Length &&
                         work.Used==prior.Used+installs && work.Stale==prior.Stale &&
                         work.EndpointTests-prior.EndpointTests+work.GoalTests-prior.GoalTests==(restored ? 0 : 1) &&
                         work.PreparedFits-prior.PreparedFits+work.EndpointHits-prior.EndpointHits+
@@ -827,6 +830,12 @@ namespace Crossing
         [ThreadStatic] internal static int RouteCopies,RouteBuilds,RouteUses;
         [ThreadStatic] internal static int SectorBuilds,SectorUses,PortalCount;
         static partial void PortalVisits(int visits) => PortalCount+=visits;
+        [ThreadStatic] internal static int CompiledPortals,DirectPortals;
+        static partial void BridgeCandidates(bool compiled)
+        {
+            if(compiled) CompiledPortals++;
+            else DirectPortals++;
+        }
         static partial void SectorWork(bool built)
         {
             if(built) SectorBuilds++;
@@ -843,6 +852,7 @@ namespace Crossing
             recent=null;
             RouteCopies=RouteBuilds=RouteUses=0;
             SectorBuilds=SectorUses=PortalCount=0;
+            CompiledPortals=DirectPortals=0;
         }
     }
 }

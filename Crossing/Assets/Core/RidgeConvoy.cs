@@ -78,12 +78,11 @@ namespace Crossing
         // The two feeder roads are straight but too narrow to turn a long
         // chassis around. Enter and leave in line. An interrupted trip can
         // continue or back out, never turn broadside against a hillside.
-        private const int Corner = 8;
         internal static int Half(int size) => (size+1)/2 + Rounding;
         private static bool InGate(RidgeMap map,Hull kind,double x,double y,double ty)
         {
             if (!map.Extended || !RidgeDesigns.Landmark(kind)) return false;
-            int pad = map.Scale.Radius(kind)+Corner;
+            int pad = map.Scale.Radius(kind)+Battlefield.CornerPad;
             if (Math.Min(y,ty)<SouthY-RidgeMap.ShelfEntry-pad || Math.Max(y,ty)>MinY+pad) return false;
             int room = RidgeMap.GateHalf-Half(map.Scale.Site(kind).Width);
             double r = Math.Abs(x-OriginX);
@@ -132,7 +131,8 @@ namespace Crossing
             }
             if (!map.Extended || !RidgeDesigns.Landmark(kind) || Math.Sign(x-OriginX)!=Math.Sign(tx-OriginX))
                 return null;
-            int radius = map.Scale.Radius(kind), north = SouthY-RidgeMap.ShelfEntry-radius-Corner, south = MinY+radius+Corner;
+            int pad=map.Scale.Radius(kind)+Battlefield.CornerPad;
+            int north=SouthY-RidgeMap.ShelfEntry-pad,south=MinY+pad;
             if (ty>north && ty<south || turning && (ty<=north)==(y<=(north+south)/2)) return null;
             int enter = ty<=north ? south : north, leave = ty<=north ? north : south;
             var parked = traffic?.ToArray();
@@ -182,9 +182,11 @@ namespace Crossing
             internal readonly int HalfX,HalfY;
             internal readonly (int L,int T,int R,int B)[] Boxes;
             internal readonly Battlefield.WallIndex? Index;
-            internal ClearanceLayer(int hx,int hy,(int,int,int,int)[] boxes)
+            internal readonly BridgePortals? Portals;
+            internal ClearanceLayer(RidgeMap map,int hx,int hy,(int,int,int,int)[] boxes)
             {
                 HalfX=hx; HalfY=hy;
+                if(hx==hy) Portals=map.CompilePortals(hx);
                 Boxes=boxes;
                 Index=Battlefield.WallIndex.Build(boxes);
             }
@@ -195,12 +197,13 @@ namespace Crossing
                 Battlefield.Clear(Boxes,x,y,tx,ty,index:Index);
         }
 
+        private const int ClearanceSlots=RidgeConfig.RoleCount*2;
         private ClearanceLayer?[]? convoyWalls;
         internal ClearanceLayer ConvoyWalls(Hull kind,bool aligned=false)
         {
             int index = (int)kind*2 + (aligned ? 1 : 0);
             var cache = Volatile.Read(ref convoyWalls) ??
-                PublishGeometry(ref convoyWalls,new ClearanceLayer?[((int)RidgeDesigns.Last + 1)*2]);
+                PublishGeometry(ref convoyWalls,new ClearanceLayer?[ClearanceSlots]);
             if (Volatile.Read(ref cache[index]) is { } prior) return prior;
             int hx = WorldScale ? Scale.Wall(kind) : Scale.Radius(kind), hy = hx;
             if (aligned)
@@ -231,7 +234,7 @@ namespace Crossing
             result[i++] = (right - hx + 1,Top,right,Bottom);
             result[i++] = (left,Top,right,Top + hy - 1);
             result[i] = (left,Bottom - hy + 1,right,Bottom);
-            return PublishGeometry(ref cache[index],new ClearanceLayer(hx,hy,result));
+            return PublishGeometry(ref cache[index],new ClearanceLayer(this,hx,hy,result));
         }
     }
 
