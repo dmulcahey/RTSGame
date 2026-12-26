@@ -445,6 +445,7 @@ namespace Crossing
             RecordedOwnerDetails();
             RecordedInspections();
             RetiredOwnerDetails();
+            RemappedNetworkOrders();
             var staged=MatchFixtures.Create(RidgeCapacity.PairedSeats);
             Scenario.Audience(staged);
             CommitRoster(staged);
@@ -1036,7 +1037,51 @@ namespace Crossing
                 SeatPacket(replay.Observe(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))),
                 "Branch, seek or grant loss changed a held inspection");
             RetainedQueues(history.Fork(game.Tick,at),owner,baseId);
+            RecordedRosterGrowth(history.Fork(game.Tick,at),owner,ally,baseId);
             Console.WriteLine($"inspection recording={ScenarioFiles.Hash(raw)} one={ScenarioFiles.Hash(before)} two={ScenarioFiles.Hash(doublePacket)}");
+        }
+
+        // Continue the same verified paid production order through its
+        // actual completion. Hold the ally's cut unopened past the birth.
+        private static void RecordedRosterGrowth(Duel game,int owner,int ally,int producer)
+        {
+            using var record=Scenario.Record(game,watch:true);
+            var opening=game.View(owner).ReportedContact(producer)!;
+            var job=opening.Jobs.Single();
+            int remaining=opening.QueueTicks+job.DeployTicks;
+            for(int i=1;i<remaining;i++) game.Step();
+            var publish=game.LivePublisher();
+            var prior=publish(ally);
+            var expected=game.WatchReport(owner);
+            var held=SeatPacket(expected);
+            var seen=SeatPacket(game.WatchReport(ally));
+            int count=game.ActorMembership.Field;
+            game.Step();
+            var next=publish(RidgeWatch.All);
+            var full=next.View(RidgeWatch.All);
+            var work=next.Workload;
+            SameFullRows(full,game.WatchReport(RidgeWatch.All));
+            Require(prior.Materialized==0 && work.WorldDense && work.OwnerReuses>0 &&
+                work.OwnerRows+work.OwnerReuses==work.Normalizations && work.Normalizations==count+1 &&
+                work.ShiftedOwners==0 && full.Contacts.Length==count+1 &&
+                full.ReportedContact(producer)!.Jobs.Length==0 && expected.ReportedContact(producer)!.Queued==1 &&
+                full.Contacts[^1].Kind==job.Kind && full.Contacts[^1].Seat==owner &&
+                full.Contacts[^1].Crew.Lineage==full.Contacts[^1].Id &&
+                SeatPacket(next.View(owner)).SequenceEqual(SeatPacket(game.WatchReport(owner))) &&
+                SeatPacket(next.View(ally)).SequenceEqual(SeatPacket(game.WatchReport(ally))),
+                "A paid birth recaptured every owner or reused its producer or new actor");
+            Require(held.SequenceEqual(SeatPacket(prior.View(owner))) &&
+                seen.SequenceEqual(SeatPacket(prior.View(ally))) &&
+                prior.View(ally).ReportedContact(producer) is {HasOwnerFacts:false,Queued:0},
+                "A held grant followed the birth or disclosed a ticket");
+            var raw=record.Capture().Encode();
+            var history=RecordedMatch.Decode(raw,game.Scale,game.Config);
+            history.Verify();
+            Require(!history.Staged && history.FinalFingerprint==ScenarioFiles.Hash(game.SaveState()) &&
+                SeatPacket(history.Fork(game.Tick).WatchReport(owner)).SequenceEqual(SeatPacket(next.View(owner))),
+                "Production replay changed a birth report");
+            Console.WriteLine($"roster birth total={work.Normalizations} captured={work.OwnerRows} "+
+                $"reused={work.OwnerReuses} recording={ScenarioFiles.Hash(raw)}");
         }
 
         // A changing clock or stance replaces the contact, not the paid
@@ -1116,6 +1161,72 @@ namespace Crossing
                     !row.SharesPresentation(current) && entry.Packet.SequenceEqual(SeatPacket(view)),
                     "A delayed reader resolved crew from a later record or replacement");
             });
+        }
+
+        // Deliberately shift a page without changing its external IDs.
+        // Reusing the new rank's old private bit, clearing the writer's
+        // cursor on failure, or promoting a formerly public row is unsafe.
+        private static void RemappedNetworkOrders()
+        {
+            const int owner=1,ally=0;
+            var game=MatchFixtures.Create(RidgeCapacity.Participants,teamSize:2,sight:true);
+            CommitRoster(game);
+            int front=game.StageObservedTransfer(owner);
+            int tail=game.StageShiftedRows(owner,front);
+            var rows=game.View(owner).Units;
+            int held=rows[^2].Id,edited=rows[^3].Id,veteran=rows[^4].Id;
+            game.StageProjection(held,false,1);
+            game.StageProjection(edited,false,1);
+            game.StagePublishedService(veteran);
+            byte[] Direct(int seat) => SeatPacket(game.View(seat).WithEvents(Array.Empty<BattleEvent>()));
+            var publish=game.NetworkPublisher();
+            var original=publish(1<<owner);
+            var old=Direct(owner);
+            game.StageObservedTransfer(owner,front);
+            game.StageProjection(edited,false,0);
+            game.StagePublicationFacing(held,edited);
+            game.StagePublishedService(veteran);
+            bool failed=false;
+            try { game.CheckedCut(()=>publish(1<<owner),(_,_)=>throw new InvalidOperationException("reject remap")); }
+            catch(InvalidOperationException e) when(e.Message=="reject remap") { failed=true; }
+            var retry=publish(1<<owner);
+            var active=retry.View(owner);
+            var work=retry.Workload;
+            Require(failed && retry.Number==original.Number+1 && work.WorldDense && work.ShiftedOwners>0 &&
+                original.Materialized==0 && active.ReportedContact(held)!.OrderInputs.Pending &&
+                active.ReportedContact(edited)!.Orders.Single().Heading==0 &&
+                active.ReportedContact(veteran)!.Crew.Rank==CrewInfo.TopRank &&
+                Direct(owner).SequenceEqual(SeatPacket(active)),
+                "Shifted order, service history or reserved cursor drifted after retry");
+            var prior=original.View(owner);
+            var saved=prior.ReportedContact(held)!;
+            var moved=active.ReportedContact(held)!;
+            Require(saved!=moved && saved.FaceX!=moved.FaceX && saved.Orders==moved.Orders &&
+                saved.SharesPrivate(moved) && prior.ReportedContact(edited)!.Orders.Single().Heading==1 &&
+                old.SequenceEqual(SeatPacket(prior)),"A shifted queue was opened twice or mutated a held view");
+            game.StageObservedTransfer(ally,tail);
+            var revoked=publish(1<<ally);
+            var publicView=revoked.View(ally);
+            bool denied=false;
+            try { revoked.View(owner); } catch(InvalidOperationException) { denied=true; }
+            Require(denied && publicView.ReportedContact(held) is {HasOwnerFacts:false,Orders:{Length:0}} &&
+                Direct(ally).SequenceEqual(SeatPacket(publicView)),"A switched viewer inherited a private route");
+            game.StageObservedTransfer(owner,front);
+            var rejoined=publish(1<<owner);
+            var returned=rejoined.View(owner);
+            Require(rejoined.Workload.OwnerReuses==0 && returned.ReportedContact(held)!.Orders.Single().Heading==1 &&
+                Direct(owner).SequenceEqual(SeatPacket(returned)),"Reconnected owner inherited a public projection");
+            game.StageProjection(edited,false,1);
+            game.StageObservedTransfer(owner,front);
+            var other=game.NetworkPublisher()(1<<owner);
+            var stale=publish(1<<owner);
+            Require(stale.Workload.OwnerReuses==0 && stale.View(owner).ReportedContact(edited)!.Orders.Single().Heading==1 &&
+                SeatPacket(stale.View(owner)).SequenceEqual(SeatPacket(other.View(owner))) &&
+                Direct(owner).SequenceEqual(SeatPacket(stale.View(owner))) &&
+                active.ReportedContact(edited)!.Orders.Single().Heading==0,
+                "A second publisher consumed an edit during compaction");
+            Console.WriteLine($"roster retry shifted={work.ShiftedOwners} reused={work.OwnerReuses} captured={work.OwnerRows} "+
+                $"rejoined={rejoined.Workload.OwnerReuses} competing={stale.Workload.OwnerReuses}");
         }
 
         private static bool SameAttachments(Duel.WorldGeneration world,ulong[] expected)
@@ -1298,6 +1409,8 @@ namespace Crossing
                 work.AttachmentWrites<=work.ActorWrites,
                 "A recycled ID kept an old attachment or rewrote untouched pages");
             Require(work.WorldDense && work.Rematched==Duel.PublicationWidth &&
+                work.ShiftedOwners==Duel.PublicationWidth-1 &&
+                work.Normalizations==work.OwnerReuses+work.OwnerRows &&
                 work.RankProbes==Duel.PublicationWidth+1 && work.Sources==1 && work.ForeignRows==1 &&
                 whole.ReportedContact(tail)==prior && filtered.ReportedContact(tail)==stranger &&
                 filtered.ReportedContact(first)!=exposed.ReportedContact(first) &&
@@ -1357,6 +1470,8 @@ namespace Crossing
             Require(storage.Issued>0 && storage.Live==0 && SeatPacket(dense.View(owner)).SequenceEqual(delayed) &&
                 dense.View(owner).ReportedContact(tail)!.Orders.Single().Heading==0,
                 "Delayed publication kept a live column or followed a replacement");
+            Console.WriteLine($"roster shift seats={seats} total={work.Normalizations} captured={work.OwnerRows} "+
+                $"reused={work.OwnerReuses} shifted={work.ShiftedOwners}");
             Console.WriteLine($"projection seats={seats} rankProbes={work.RankProbes} rematched={work.Rematched} "+
                 $"sources={work.Sources} stamped={work.ForeignRows} previousReads={work.PriorLookups}");
         }

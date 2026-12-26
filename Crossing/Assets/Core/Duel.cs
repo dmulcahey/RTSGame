@@ -73,9 +73,13 @@ namespace Crossing
             internal bool AimWorks;
             private bool Jamming;
             internal bool Emitting => Jamming;
-            internal void ScanChanged()
+            // Only deployment changes a scout's own sensor. Paths, orders
+            // and emission still invalidate the broader disclosure index.
+            internal void ScanChanged(bool deploymentChanged=false)
             {
-                if(Kind==Hull.Scout && Row>=0) columns?.DirtyKnowledge(Row);
+                if(Kind!=Hull.Scout || Row<0 || columns==null) return;
+                if(deploymentChanged) columns.DeploymentVersion++;
+                columns.DirtyKnowledge(Row);
             }
             // Archive rows are restored before joining the active roster.
             internal void TransferSignal(MatchStream stream) => stream.Field(ref Jamming);
@@ -232,7 +236,17 @@ namespace Crossing
                 }
             }
 
-            internal FieldDetail Detail { get => report.Detail; set { report.Detail=value; ReportChanged(); ScanChanged(); } }
+            internal FieldDetail Detail
+            {
+                get => report.Detail;
+                set
+                {
+                    bool deploymentChanged=report.Detail.Deployed!=value.Deployed;
+                    report.Detail=value;
+                    ReportChanged();
+                    ScanChanged(deploymentChanged);
+                }
+            }
             // An empty route lets a stationary scout hide and detect
             // other scouts. Neither a retained plan nor the
             // archive's cold row can hand out a writable stack.
@@ -420,7 +434,17 @@ namespace Crossing
             internal int FieldHealth { get => report.Detail.Health; set => SetReport(ref report.Detail.Health,value); }
             internal int FieldMaximum { get => report.Detail.Maximum; set => SetReport(ref report.Detail.Maximum,value); }
             internal Hull FieldPayload { get => report.Detail.Payload; set => SetReport(ref report.Detail.Payload,value); }
-            internal bool FieldDeployed { get => report.Detail.Deployed; set { if(report.Detail.Deployed!=value) { report.Detail.Deployed=value; ReportChanged(); ScanChanged(); } } }
+            internal bool FieldDeployed
+            {
+                get => report.Detail.Deployed;
+                set
+                {
+                    if(report.Detail.Deployed==value) return;
+                    report.Detail.Deployed=value;
+                    ReportChanged();
+                    ScanChanged(deploymentChanged:true);
+                }
+            }
             internal bool FieldFitted { get => report.Detail.Fitted; set => SetReport(ref report.Detail.Fitted,value); }
             internal bool FieldOffline { get => report.Detail.Offline; set => SetReport(ref report.Detail.Offline,value); }
             internal bool FieldReturning { get => report.Detail.Returning; set => SetReport(ref report.Detail.Returning,value); }

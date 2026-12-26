@@ -62,7 +62,7 @@ namespace Crossing
         private Quaternion firingTurn;
         private float shotTime = float.NegativeInfinity;
         private int load = -1;
-        private bool second;
+        private bool second, tubeSeated;
 
 
         // Fixed rig anchor. The native kits and their socket transforms are
@@ -79,7 +79,7 @@ namespace Crossing
         // Keep head travel independent of the undercarriage. The race
         // stays round at every yaw and the bore recoils on its own axis.
         private readonly Vector3 seatOffset;
-        private readonly float recoilScale;
+        private readonly float recoilScale, headDepth;
         private readonly GuardTube tube;
 
         // The sliding tube and its turned lip use one round section. Extend
@@ -131,7 +131,10 @@ namespace Crossing
             if (!heavy) recoilScale *= RidgeCompany.Armoured(kind,faction) ? .5f : fit.Scaled ? 1 : 0;
             seatOffset = Vector3.Scale(SeatOffset(kind,faction),fit.Body);
             head.localPosition = seatOffset;
+            // Traversal and magazine fill never resize the head. A new
+            // physical scale replaces the entire fitting.
             head.localScale = fit.Head;
+            headDepth = fit.Head.z;
             muzzle = Socket(head, "Muzzle");
             if (fit.Scaled && !heavy && faction==Side.Custodians)
             {
@@ -200,9 +203,18 @@ namespace Crossing
             if (barrel!=null)
             {
                 head.localRotation = turn;
-                barrel.localPosition = tube.Origin + kick*tube.Scale.z;
+                Slide(kick,firing);
             }
-            else head.SetLocalPositionAndRotation(station + turn * (kick * head.localScale.z),turn);
+            else head.SetLocalPositionAndRotation(station + turn * (kick * headDepth),turn);
+        }
+
+        private void Slide(Vector3 kick,bool firing)
+        {
+            // The head traverses every frame. Only recoil moves its child
+            // along the bore. Re-seat once after each shot or rebind.
+            if (tubeSeated && !firing) return;
+            barrel!.localPosition = tube.Origin + kick*tube.Scale.z;
+            tubeSeated = !firing;
         }
 
         internal void Track(Vector3 position, Vector3 aim, int rounds, float seconds)
@@ -255,6 +267,7 @@ namespace Crossing
             shotTime = float.NegativeInfinity;
             eventAim = Vector3.zero;
             second = false;
+            tubeSeated = false;
         }
 
         // Simultaneous losses may remove both bodies in one update. No old

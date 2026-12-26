@@ -1421,7 +1421,7 @@ namespace Crossing
                 internal long Normalizations,OwnerRows,AggregateVisits,ReviewPages;
 #if CROSSING_CHECKS
                 internal long WordRows,MappedRows,SurveyedWords,InvertedRows,ColumnRows;
-                internal long ActorWrites,AttachmentWrites,KnownRows,ReusedBodies;
+                internal long ActorWrites,AttachmentWrites,KnownRows,ReusedBodies,ShiftedOwners;
 #endif
                 // OwnerRows counts captures. OwnerReuses bypasses capture
                 // entirely when only presentation or bookkeeping changed.
@@ -1546,11 +1546,20 @@ namespace Crossing
             // In that case, or after compaction, normalize in roster order.
             // Rule replacement and changing ambient sight can affect every
             // actor's reported reach, including actors without a local write.
-            private bool CanPatch(WorldGeneration? old,ActorColumns hot) =>
-                old!=null && old.membership==membership && old.count==count &&
-                old.version==hot.ClearedReportVersion && old.clock.Rules==clock.Rules &&
+            private bool OwnsChanges(WorldGeneration? old,ActorColumns hot) =>
+                old!=null && old.version==hot.ClearedReportVersion && old.clock.Rules==clock.Rules &&
                 (!clock.Rules.Fog || RidgeTactics.Light(clock.Rules,clock.Tick)==
                     RidgeTactics.Light(clock.Rules,old.clock.Tick));
+
+            // After compaction this rank is in the *previous* directory.
+            // Only the same attachment can supply it. A visible public row
+            // cannot become the basis for a newly authorized private one.
+            private bool PlainOwner(int rank)
+            {
+                ref readonly var page=ref review[rank/Width];
+                ulong bit=1UL<<(rank%Width);
+                return (page.Owners&bit)!=0 && ((page.Nested|page.Dependent|page.Aggregate)&bit)==0;
+            }
 
             private void MarkWrites(ActorColumns hot,int count,int prefix,Span<Delta> deltas)
             {
@@ -2250,7 +2259,8 @@ namespace Crossing
                 optics=game.dependencies.Optics;
                 concealment=game.dependencies.Concealment;
                 signals=game.units.SignalVersion;
-                bool patch=CanPatch(previous,hot);
+                bool ownsChanges=OwnsChanges(previous,hot);
+                bool patch=ownsChanges && previous!.membership==membership && previous.count==count;
                 var ownerWrites=hot.OwnerWrites;
                 work.WorldDense=!patch;
                 PresentationInputs inputs=default;
@@ -2401,6 +2411,7 @@ namespace Crossing
                             if(unit.Training.Count!=0 || owner && (unit.Crew!=null || unit.Room!=null))
                                 mask.Nested|=bit;
                             if(unit.Kind is Hull.Scout or Hull.Depot) mask.Dependent|=bit;
+                            int priorRank=index;
                             if(rekey)
                             {
                                 ulong oldAttachment=keys.Before!=null && k<keys.Before.Length ? keys.Before[k] : 0;
@@ -2411,7 +2422,11 @@ namespace Crossing
                                     if(remap)
                                     {
                                         prior=previous!.Survivor(current,index,ref survivorCursor,ref work.RankProbes);
-                                        if(prior.Source!=null) work.Rematched++;
+                                        if(prior.Source!=null)
+                                        {
+                                            priorRank=survivorCursor-1;
+                                            work.Rematched++;
+                                        }
                                     }
                                 }
                                 if(!sameSize || current!=oldAttachment) keys.Put(k,current);
@@ -2433,7 +2448,19 @@ namespace Crossing
                                     prior.Source.Concealed==game.Concealed(unit) &&
                                     prior.Source.JammerId==game.KnownJammer(unit,queries) &&
                                     prior.Source.Reach==game.LiveReach(unit,queries);
-                            actor=new Actor(game,unit,prior,owner,presentationOnly,queries,cut,ref templates,ref work);
+                            // Keep remaps dense. Rebuild every membership,
+                            // overlay and positional delta in current order.
+                            // Owner writes use physical slots: insertion or
+                            // moving the last slot into a gap dirties it. A
+                            // rank shift alone need not reopen private data.
+                            bool retain=remap && ownsChanges && owner && prior.Source!=null &&
+                                ((mask.Nested|mask.Dependent|mask.Aggregate)&bit)==0 &&
+                                (ownerWrites[unit.Row>>5]&(1u<<(unit.Row&31)))==0 &&
+                                previous!.PlainOwner(priorRank);
+#if CROSSING_CHECKS
+                            if(retain && priorRank!=index) work.ShiftedOwners++;
+#endif
+                            actor=new Actor(game,unit,prior,owner,presentationOnly || retain,queries,cut,ref templates,ref work);
                         }
                         if(sameSize && actor.Source==occupant.Source) continue;
                         // Deltas are positional. A shifted survivor still

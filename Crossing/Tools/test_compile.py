@@ -730,15 +730,35 @@ class ServerProcess {{
                 ("Core/RidgeWatchWorkload.cs", "checked(u.Key.Slot+1)"),
                 ("Core/RidgeWatchWorkload.cs", "new Entry[extent]"),
                 ("../Tests/ActiveRosterChecks.cs", "(ticks-1)/leg>DirectiveCodec.QueueLimit"),
+                ("Core/RidgeCandidates.cs", "cut!.Slots.Slice(0,marchCount)"),
+                ("Core/RidgeCandidates.cs", "var travelLinks=travel ? links.Span : default"),
+                ("Core/RidgeCandidates.cs", "MarkPrefix(boxes.Slice(0,i),ref travelLinks,ref fine)"),
+                ("Core/RidgeCandidates.cs", "MarkPrefix(routes.Span.Slice(0,marchCount),ref entries,ref fine)"),
+                ("Core/RidgeCandidates.cs", "MarkTravel(i,in box,ref travelLinks,ref fine)"),
+                ("Core/RidgeCandidates.cs", "Column(sx+r),Row(sy+r),ref travelLinks"),
+                ("Core/RidgeCandidates.cs", "Column(rider.X+r),Row(rider.Y+r),ref travelLinks"),
+                ("Core/RidgeCandidates.cs", "var writer=new Writer(this)"),
+                ("Core/RidgeCandidates.cs", "cells.Short.Span.Slice(0,cells.length)"),
+                ("Core/RidgeCandidates.cs", "cells.Full.Span.Slice(0,cells.length)"),
+                ("Core/RidgeCandidates.cs", "full=cells.Full.Reserve(cells.owner,cells.length)"),
+                ("Core/RidgeCandidates.cs", "full[i]=narrow[i]"),
+                ("Core/RidgeCandidates.cs", "var fine=new CellHeads.Writer(heads)"),
+                ("Core/RidgeCandidates.cs", "var large=new CellHeads.Writer(coarse)"),
+                ("Core/RidgeCandidates.cs", "var writer=new CellHeads.Writer(cells)"),
+                ("Core/RidgeCandidates.cs", "MarkCell(ref cells,y*stride+x,word,bit,ref entries)"),
                 ("Core/RidgeCandidates.cs", "var combatLinks=travel ? default : links.Span"),
                 ("Core/RidgeCandidates.cs", "int word=i>>5;"),
                 ("Core/RidgeCandidates.cs", "points[word]|=bit"),
-                ("Core/RidgeCandidates.cs", "Column(x+bound),Row(y+bound),ref combatLinks"),
+                ("Core/RidgeCandidates.cs", "Column(x+bound),Row(y+bound),ref combatLinks,ref fine"),
                 ("Core/RidgeCandidates.cs", "Math.Max(MaxCells,used+used/2),used"),
                 ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
                 ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
                 ("Core/RidgeRoster.cs", "2*words+word"),
                 ("Core/RidgeAuthority.cs", "int count=hot.Count;"),
+                ("Core/RidgeAuthority.cs", "height=RidgeExploration.Rows(survey)"),
+                ("Core/RidgeAuthority.cs", "plane[row*width+col]"),
+                ("Core/RidgeAuthority.cs", "ref grade,heights,spot"),
+                ("Core/RidgeTactics.cs", "grade-samples[spot]"),
                 ("Core/RidgeAuthority.cs", "var actor=hot.At(row);"),
                 ("Core/RidgeAuthority.cs", "int bound=checked(count+removed);"),
                 ("Core/RidgeAuthority.cs", "return rows.Slice(0,bound);"),
@@ -754,6 +774,13 @@ class ServerProcess {{
                 ("Core/RidgeActorColumns.cs", "Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size)"),
                 ("Core/RidgeActorColumns.cs", "data.Intent.Span.Slice(0,CandidateWords(count))"),
                 ("Core/RidgeActorColumns.cs", "Order=Create<int>(old?.Order ?? default,size,count)"),
+                ("Core/RidgeActorColumns.cs", "Coordinate(actor,row,ref xs[row],x,ref marks);"),
+                ("Core/RidgeActorColumns.cs", "Coordinate(actor,row,ref data.Y.Span[row],y,ref marks);"),
+                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.AvoidId.Span[row],0,false,ref marks);"),
+                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.Turn.Span[row],0,false,ref marks);"),
+                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.Stalled.Span[row],0,false,ref marks);"),
+                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.FaceX.Span[row],x,true,ref marks);"),
+                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.FaceY.Span[row],y,true,ref marks);"),
                 ("Core/RidgeActorColumns.cs", "prefix=identityPrefix"),
                 ("Core/RidgeActorColumns.cs", "prefix==count ? default : data.Order.Span.Slice(0,count)"),
                 ("Core/Ridge.cs", "Rows=hot.RosterRows"),
@@ -772,6 +799,15 @@ class ServerProcess {{
                 ("Link/ReportChanges.cs", "RidgeCapacity.Participants"),
                 ("Core/MatchPlan.cs", "RidgeCapacity.Command.Orders"),
                 ("Core/RidgeConfig.cs", "profile.Mobile"),
+                ("Core/RidgeCandidates.cs", "new FiringColumns(hot)"),
+                ("Core/RidgeCandidates.cs", "FiringClass(game,actor,i,in firing)"),
+                ("Core/RidgeCombat.cs", "Damage=hot.Damage"),
+                ("Core/RidgeCombat.cs", "Cue=hot.FiringAt"),
+                ("Core/RidgeCombat.cs", "Pending=hot.Pending"),
+                ("Core/RidgeCombat.cs", "int row=actor.Row;"),
+                ("Core/RidgeCombat.cs", "firing.Damage[row]"),
+                ("Core/RidgeCombat.cs", "firing.Cue[row]"),
+                ("Core/RidgeCombat.cs", "firing.Pending[row]"),
                 ("Core/RidgeCombat.cs", "rows=hot.RosterRows"),
                 ("Core/RidgeCombat.cs", "attacks=hot.AttackId"),
                 ("Core/RidgeCombat.cs", "i : rows[i]"),
@@ -859,6 +895,17 @@ class ServerProcess {{
                 with self.assertRaisesRegex(ValueError, "Capacity contract"):
                     projections.check(self.project)
                 path.write_bytes(data)
+        # The last survey sample must fit. The one-short allocation
+        # still compiles, so catch it before opening a private survey.
+        path = base / "Core/RidgeAuthority.cs"
+        data, stamp = path.read_bytes(), path.stat().st_mtime_ns
+        symbol = b"var plane=new int[checked(width*height)]"
+        self.assertEqual(data.count(symbol), 1)
+        path.write_bytes(data.replace(symbol, b"var plane=new int[checked(width*height-1)]"))
+        os.utime(path, ns=(stamp, stamp))
+        with self.assertRaisesRegex(ValueError, "RidgeAuthority.*must bind.*var plane"):
+            projections.check(self.project)
+        path.write_bytes(data)
         # FiringClass must use this actor's eligibility. Both mistakes
         # below compile, including a valid index into the wrong row.
         path = base / "Core/RidgeCombat.cs"

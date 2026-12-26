@@ -338,6 +338,19 @@ namespace Crossing
                 set { if(columns==null) Parked.Values.State=value; else columns.SetState(this,value); }
             }
 
+            internal void CompleteStride(double x,double y)
+            {
+                if(columns!=null) { columns.CompleteStride(this,x,y); return; }
+                X=x; Y=y;
+                Stalled=Turn=AvoidId=0;
+            }
+
+            internal void SetFacing(int x,int y)
+            {
+                if(columns!=null) { columns.SetFacing(this,x,y); return; }
+                FaceX=x; FaceY=y;
+            }
+
             internal ValuesRow ArchiveRow()
             {
                 if(columns==null) return Parked.Values;
@@ -393,7 +406,7 @@ namespace Crossing
             // span acquisition there without caching a pointer across a grow.
             private int firstFree=-1, count, identityPrefix;
             private ulong issued;
-            internal ulong PositionVersion, VitalVersion;
+            internal ulong PositionVersion, VitalVersion, DeploymentVersion;
             internal int Count => count;
             internal Unit At(int row) => packed[row]!;
             // Bound the map by live rows. Before
@@ -717,32 +730,81 @@ namespace Crossing
                 old.Dispose();
             }
 
-            internal ReadOnlySpan<double> X => data.X.Span.Slice(0,count);
-            internal void SetX(Unit actor,double value)
+            // Each group is one synchronous publication on a live row.
+            // Set the mask on the first actual change, at the original
+            // write site. Further changes still advance every version.
+            // No lease or dirty state survives a call or crosses a pop.
+            private struct PoseWrites
             {
-                ref var current=ref data.X.Span[Live(actor)];
+                private bool reported,known;
+
+                internal void Report(ActorColumns columns,int row)
+                {
+                    if(reported) columns.ReportVersion++;
+                    else { columns.DirtyReport(row,presentationOnly:true); reported=true; }
+                }
+
+                internal void Observe(ActorColumns columns,int row)
+                {
+                    if(known) columns.KnowledgeVersion++;
+                    else { columns.DirtyKnowledge(row); known=true; }
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private void Coordinate(Unit actor,int row,ref double current,double value,ref PoseWrites marks)
+            {
                 if(current!=value)
                 {
-                    DirtyReport(actor.Row,presentationOnly:true);
+                    marks.Report(this,row);
                     PositionVersion++;
-                    if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
+                    if(Round(current)!=Round(value)) marks.Observe(this,row);
                     if(actor.Emitting) owner.SignalMoved(actor);
                 }
                 current=value;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private void PoseField(int row,ref int current,int value,bool visible,ref PoseWrites marks)
+            {
+                if(current==value) return;
+                current=value;
+                if(visible) marks.Observe(this,row);
+                marks.Report(this,row);
+            }
+
+            internal ReadOnlySpan<double> X => data.X.Span.Slice(0,count);
+            internal void SetX(Unit actor,double value)
+            {
+                var xs=data.X.Span;
+                int row=Live(actor);
+                PoseWrites marks=default;
+                Coordinate(actor,row,ref xs[row],value,ref marks);
             }
             internal ReadOnlySpan<double> Y => data.Y.Span.Slice(0,count);
             internal void SetY(Unit actor,double value)
             {
-                ref var current=ref data.Y.Span[Live(actor)];
-                if(current!=value)
-                {
-                    DirtyReport(actor.Row,presentationOnly:true);
-                    PositionVersion++;
-                    if(Round(current)!=Round(value)) DirtyKnowledge(actor.Row);
-                    if(actor.Emitting) owner.SignalMoved(actor);
-                }
-                current=value;
+                var ys=data.Y.Span;
+                int row=Live(actor);
+                PoseWrites marks=default;
+                Coordinate(actor,row,ref ys[row],value,ref marks);
             }
+
+            // Match the setter order of X, Y and Stalled = Turn = AvoidId = 0.
+            // Earlier ranks and both visibility cursors see the whole stride
+            // before a path pop, heading, observer or other actor can run.
+            internal void CompleteStride(Unit actor,double x,double y)
+            {
+                var xs=data.X.Span;
+                int row=Live(actor);
+                PoseWrites marks=default;
+                Coordinate(actor,row,ref xs[row],x,ref marks);
+                Coordinate(actor,row,ref data.Y.Span[row],y,ref marks);
+                PoseField(row,ref data.AvoidId.Span[row],0,false,ref marks);
+                PoseField(row,ref data.Turn.Span[row],0,false,ref marks);
+                PoseField(row,ref data.Stalled.Span[row],0,false,ref marks);
+            }
+
             internal ReadOnlySpan<int> Heading => data.Heading.Span.Slice(0,count);
             internal void SetHeading(Unit actor,int value)
             {
@@ -847,21 +909,22 @@ namespace Crossing
             internal void SetFaceX(Unit actor,int value)
             {
                 int row=Live(actor);
-                ref var current=ref data.FaceX.Span[row];
-                if(current==value) return;
-                current=value;
-                DirtyKnowledge(row);
-                DirtyReport(row,presentationOnly:true);
+                PoseWrites marks=default;
+                PoseField(row,ref data.FaceX.Span[row],value,true,ref marks);
             }
             internal ReadOnlySpan<int> FaceY => data.FaceY.Span.Slice(0,count);
             internal void SetFaceY(Unit actor,int value)
             {
                 int row=Live(actor);
-                ref var current=ref data.FaceY.Span[row];
-                if(current==value) return;
-                current=value;
-                DirtyKnowledge(row);
-                DirtyReport(row,presentationOnly:true);
+                PoseWrites marks=default;
+                PoseField(row,ref data.FaceY.Span[row],value,true,ref marks);
+            }
+            internal void SetFacing(Unit actor,int x,int y)
+            {
+                int row=Live(actor);
+                PoseWrites marks=default;
+                PoseField(row,ref data.FaceX.Span[row],x,true,ref marks);
+                PoseField(row,ref data.FaceY.Span[row],y,true,ref marks);
             }
             internal ReadOnlySpan<int> EscortId => data.EscortId.Span.Slice(0,count);
             internal void SetEscortId(Unit actor,int value)

@@ -159,10 +159,15 @@ namespace Crossing
                 actor.FieldMode=preserve ? FieldOp.Transfer : FieldOp.None;
                 actor.Flags=Direct;
                 var queue=actor.Orders=new Unit.PendingOrders(actor);
-                queue.Enqueue(new Directive(Maneuver.March,foreign,actor.MapX,actor.MapY,flags:Append));
+                queue.Enqueue(new Directive(Maneuver.March,foreign,actor.MapX,actor.MapY,flags:Direct|Append));
                 var next=new Directive(Maneuver.March,actor.Id,actor.MapX,actor.MapY,flags:Direct|Append);
                 if(keep) queue.Enqueue(next);
                 var token=queue.Mark();
+                hot.ClearReportDirty();
+                int word=actor.Row>>5;
+                uint bit=1u<<(actor.Row&31);
+                if(((hot.ReportDirty[word]|hot.OwnerWrites[word])&bit)!=0)
+                    throw new InvalidOperationException("Stale owner bit before queue handoff");
                 ulong before=hot.ReportVersion;
                 AdvanceIntents();
                 ulong writes=hot.ReportVersion-before;
@@ -174,11 +179,38 @@ namespace Crossing
                     throw new InvalidOperationException("Invalid queue head leaked a leg, policy or stale rank");
                 // The reference dirties on dequeue, detach and any flag
                 // change. A merged handoff must still publish exactly once.
+                if((hot.ReportDirty[word]&hot.OwnerWrites[word]&bit)==0)
+                    throw new InvalidOperationException("Lost owner bit at queue handoff");
                 if(writes!=(scan ? preserve ? 2UL : 3UL : 1UL))
                     throw new InvalidOperationException($"Queue handoff published {writes} times");
                 queue.Clear();
                 if(hot.ReportVersion-before!=writes)
                     throw new InvalidOperationException("Detached queue still writes its owner");
+            }
+
+            // A lost ID target has no hold. A matching policy on an ID
+            // order must be gone before the synchronous failure notice.
+            actor.FieldMode=FieldOp.None;
+            foreach(bool scan in new[]{true,false})
+            {
+                CountDueWork(scan);
+                actor.Flags=Direct;
+                var pending=actor.Orders=new Unit.PendingOrders(actor);
+                pending.Enqueue(new Directive(Maneuver.Attack,actor.Id,int.MaxValue,flags:Direct|Append));
+                pending.Enqueue(new Directive(Maneuver.March,actor.Id,actor.MapX,actor.MapY,flags:Direct|Append));
+                int failures=0;
+                void Fail(RidgeOrderResult result)
+                {
+                    if(result.Unit!=actor.Id || result.Reason!=RidgeReason.QueueEnded) return;
+                    if(actor.Flags!=OrderFlags.None || actor.Orders!=null || hot.NextIntent(rank)!=units.Count)
+                        throw new InvalidOperationException("Refused ID retained a policy or pending rank");
+                    failures++;
+                }
+                OrderChanged+=Fail;
+                try { AdvanceIntents(); }
+                finally { OrderChanged-=Fail; }
+                if(failures!=1 || actor.RouteHeld || actor.State!=Work.Idle || pending.Count!=1)
+                    throw new InvalidOperationException("Lost ID attempted the return leg or a held point");
             }
         }
 
@@ -200,6 +232,7 @@ namespace Crossing
             // work removed, separately from the existing active-rank pass.
             UseActorScan();
             ulong directWrites=0;
+            foreach(bool samePolicy in new[]{false,true})
             foreach(bool scan in new[]{true,false})
             {
                 CountDueWork(scan);
@@ -207,7 +240,7 @@ namespace Crossing
                 tail.TargetX=tail.MapX;
                 tail.TargetY=tail.MapY;
                 tail.State=Work.Idle;
-                tail.Flags=Direct;
+                tail.Flags=samePolicy ? Direct|Exact : Direct;
                 var pending=tail.Orders=new Unit.PendingOrders(tail);
                 var first=new Directive(Maneuver.March,tail.Id,march.X,march.Y,flags:Direct|Exact|Append);
                 var next=new Directive(Maneuver.March,tail.Id,tail.MapX,tail.MapY,flags:Direct|Append);
@@ -219,7 +252,8 @@ namespace Crossing
                 void ObserveLeg(int id,RidgeRouteSignal signal)
                 {
                     if(id!=tail.Id) return;
-                    Check(tail.Orders==null && tail.Flags==(Direct|Exact) && pending.Version==version &&
+                    Check(units.Hot.NextIntent(units.Count-1)==units.Count-1 &&
+                        tail.Orders==null && tail.Flags==(Direct|Exact) && pending.Version==version &&
                         pending.Count==1 && pending.Peek().Equals(next),"route observed a partial handoff");
                     atRoute=units.Hot.ReportVersion-start;
                 }
@@ -227,11 +261,14 @@ namespace Crossing
                 try { AdvanceIntents(); }
                 finally { RouteObserved-=ObserveLeg; }
                 if(scan) directWrites=atRoute;
-                Check(atRoute>0 && (scan || directWrites==atRoute+2),"extra or missing writes before routing");
+                // The direct path clears flags, dequeues and detaches
+                // separately, then reapplies the leg policy for routing.
+                Check(atRoute>0 && (scan || directWrites==atRoute+(samePolicy ? 3UL : 2UL)),
+                    "extra or missing writes before routing");
                 Check(tail.State==Work.Move && tail.TargetX==march.X && tail.Flags==(Direct|Exact) &&
                     tail.Orders==pending && pending.Count==1 && pending.Peek().Equals(next) &&
                     pending.Version==version,"lost or reordered the next leg");
-                Console.WriteLine($"ORDER_ACTOR scan={scan} roster={units.Count} rows={reads.Rows}");
+                Console.WriteLine($"ORDER_ACTOR scan={scan} roster={units.Count} rows={reads.Rows} samePolicy={samePolicy} beforeRoute={atRoute}");
                 Check(scan ? reads.Rows>units.Count : reads.Rows==1,"repeated or skipped actor scan");
                 tail.Orders=null;
             }

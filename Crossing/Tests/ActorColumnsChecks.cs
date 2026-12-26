@@ -304,6 +304,120 @@ namespace Crossing
                 throw new Exception("Retired actor maps or keys still live.");
         }
 
+        // Staged last-row, relocation and partial writes. A repeated
+        // invalidation may reuse its bit, never its change number.
+        internal static void CheckPoseWrites(bool bind)
+        {
+            var roster=new ActorRoster(2);
+            var hot=roster.Hot;
+            var meter=new TravelMeter();
+            int n=CandidateGrid.MinRoster+1;
+            Unit Scout(int id) => new Unit(id,0,Hull.Scout,0,0,Side.Custodians) { Health=1 };
+            void Require(bool ok,string reason)
+            {
+                if(!ok) throw new InvalidOperationException("Pose writes: "+reason);
+            }
+            void Reject(Action call,string expected)
+            {
+                try { call(); throw new Exception("Accepted "+expected); }
+                catch(InvalidOperationException e) when(e.Message==expected) { }
+            }
+            void Short<T>(ReadOnlySpan<T> values,Action call) where T:unmanaged
+            {
+                var block=meter.Find(values);
+                block.Short=values.Length-1;
+                try { call(); throw new Exception("Accepted short pose column"); }
+                catch(IndexOutOfRangeException) { }
+                finally { block.Short=0; }
+            }
+            try
+            {
+                for(int i=0;i<n;i++) roster.Add(Scout(i+1));
+                if(bind) hot.Bind(meter);
+                var tail=hot.At(n-1);
+                var report=bind ? meter.Find(hot.ReportDirty) : null;
+                var scan=bind ? meter.Find(hot.KnowledgeDirty) : null;
+                tail.SetJamming(roster,true);
+                tail.Stalled=3; tail.Turn=-1; tail.AvoidId=2;
+                void Move(double x,double y,int fx,int fy,bool owned=false)
+                {
+                    hot.ClearReportDirty(); hot.ClearKnowledgeDirty();
+                    if(owned) ++tail.TargetX;
+                    ulong r=hot.ReportVersion,k=hot.KnowledgeVersion,p=hot.PositionVersion,s=roster.SignalVersion;
+                    int shift=(tail.X!=x ? 1 : 0)+(tail.Y!=y ? 1 : 0);
+                    int aim=(tail.FaceX!=fx ? 1 : 0)+(tail.FaceY!=fy ? 1 : 0);
+                    int grid=(Math.Round(tail.X)!=Math.Round(x) ? 1 : 0)+(Math.Round(tail.Y)!=Math.Round(y) ? 1 : 0);
+                    int reset=(tail.AvoidId!=0 ? 1 : 0)+(tail.Turn!=0 ? 1 : 0)+(tail.Stalled!=0 ? 1 : 0);
+                    int nr=report?.Reads??0,nk=scan?.Reads??0;
+                    tail.CompleteStride(x,y);
+                    tail.SetFacing(fx,fy);
+                    if(bind)
+                        Require(report!.Reads-nr==(shift+reset>0 ? 1 : 0)+(aim>0 ? 1 : 0) &&
+                            scan!.Reads-nk==(grid>0 ? 1 : 0)+(aim>0 ? 1 : 0),"duplicate dirty word access");
+                    Require(hot.ReportVersion-r==(ulong)(shift+reset+aim) && hot.KnowledgeVersion-k==(ulong)(grid+aim) &&
+                        hot.PositionVersion-p==(ulong)shift && roster.SignalVersion-s==(ulong)shift,"lost field update");
+                    Require(tail.X==x && tail.Y==y && tail.FaceX==fx && tail.FaceY==fy && tail.Stalled==0 &&
+                        tail.Turn==0 && tail.AvoidId==0 && tail.Emitting,"incorrect values");
+                    for(int word=0;word<hot.ReportDirty.Length;word++)
+                    {
+                        uint bit=word==tail.Row>>5 ? 1u<<(tail.Row&31) : 0u;
+                        Require(hot.ReportDirty[word]==(owned || shift+reset+aim>0 ? bit : 0u) &&
+                            hot.OwnerWrites[word]==(owned ? bit : 0u) &&
+                            hot.KnowledgeDirty[word]==(grid+aim>0 ? bit : 0u),"wrong mask");
+                    }
+                }
+                Move(1.75,-1.75,4,-5);
+                Move(1.75,-1.75,4,-5);
+                Move(2.125,-2.125,4,-5);
+                Move(-2.5,2.5,-3,7,true);
+                Move(-0.0,0.0,-3,7);
+                Move(0.0,-0.0,-3,7);
+                Require(BitConverter.DoubleToInt64Bits(tail.Y)==long.MinValue,"dropped signed zero");
+                if(bind)
+                {
+                    Short(hot.X,()=>tail.CompleteStride(1,2));
+                    Require(tail.X==0 && tail.Y==0,"failed X changed pose");
+                    Short(hot.Y,()=>tail.CompleteStride(1,2));
+                    Require(tail.X==1 && tail.Y==0,"failed Y lost earlier X");
+                    tail.Stalled=7; tail.Turn=1; tail.AvoidId=3;
+                    Short(hot.AvoidId,()=>tail.CompleteStride(2,3));
+                    Require(tail.X==2 && tail.Y==3 && tail.AvoidId==3 && tail.Turn==1 && tail.Stalled==7,"short avoidance");
+                    Short(hot.Turn,()=>tail.CompleteStride(2,3));
+                    Require(tail.AvoidId==0 && tail.Turn==1 && tail.Stalled==7,"reset order");
+                    Short(hot.Stalled,()=>tail.CompleteStride(2,3));
+                    Require(tail.Turn==0 && tail.Stalled==7,"short stall");
+                    Short(hot.FaceX,()=>tail.SetFacing(8,9));
+                    Require(tail.FaceX==-3 && tail.FaceY==7,"short facing");
+                    Short(hot.FaceY,()=>tail.SetFacing(8,9));
+                    Require(tail.FaceX==8 && tail.FaceY==7,"facing order");
+                }
+                var first=hot.At(0);
+                Require(roster.Remove(first) && tail.Row==0,"missing relocation");
+                Move(7,8,3,2,true);
+                first.CompleteStride(5,6); first.SetFacing(1,3);
+                Require(first.Detached && first.X==5 && first.FaceY==3 && tail.X==7,"detached authority");
+                var foreign=new ActorRoster(2);
+                foreign.Add(first);
+                Reject(()=>hot.CompleteStride(first,9,9),"Wrong actor owner.");
+                Reject(()=>hot.SetFacing(first,9,9),"Wrong actor owner.");
+                Require(tail.X==7 && tail.FaceY==2,"foreign write");
+                foreign.Hot.Close();
+                long bytes=GC.GetAllocatedBytesForCurrentThread();
+                for(int i=0;i<n;i++)
+                {
+                    tail.CompleteStride(i,-i); tail.SetFacing(-i,i);
+                }
+                Require(GC.GetAllocatedBytesForCurrentThread()==bytes,"warm allocation");
+                tail.Health=0;
+                Require(roster.RetireDead()==1,"casualty");
+                Reject(()=>tail.CompleteStride(3,4),"Retired actor.");
+                Reject(()=>tail.SetFacing(2,1),"Retired actor.");
+            }
+            finally { hot.Close(); }
+            Require(meter.Host.Live==0,"lease leak");
+            Console.WriteLine($"Pose writes bound={bind} tail={n-1} short={(bind?7:0)}");
+        }
+
         internal void CheckActorColumns()
         {
             void Check(bool value,string message)
@@ -506,6 +620,8 @@ namespace Crossing
             game.CheckActorColumns();
             Duel.CheckDirtyGroups(false);
             Duel.CheckDirtyGroups(true);
+            Duel.CheckPoseWrites(false);
+            Duel.CheckPoseWrites(true);
             Console.WriteLine("PASS packed actor authority, stable identity, compaction, release, stale writes and restore");
         }
     }

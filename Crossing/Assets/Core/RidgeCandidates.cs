@@ -105,21 +105,50 @@ namespace Crossing
                     else Full.Reserve(game,length,length);
                 }
 
+                // Individual observer repairs also use the promoting writer.
                 internal int this[int cell]
                 {
                     get => Short!=null ? Short[cell] : Full[cell];
                     set
                     {
-                        if(Short!=null)
+                        var writer=new Writer(this);
+                        writer[cell]=value;
+                    }
+                }
+
+                // Serial insertion and prefixing each own one borrow. Reset,
+                // enrollment and other writers cannot overlap it. Promotion
+                // first reserves the full tier, then replaces this borrow
+                // before retiring its source. A failed reserve leaves the
+                // narrow prefix untouched for inspection or a fresh build.
+                internal ref struct Writer
+                {
+                    private readonly CellHeads cells;
+                    private Span<ushort> narrow;
+                    private Span<int> full;
+                    internal Writer(CellHeads cells)
+                    {
+                        this.cells=cells;
+                        narrow=cells.Short==null ? default : cells.Short.Span.Slice(0,cells.length);
+                        full=cells.Short!=null ? default : cells.Full.Span.Slice(0,cells.length);
+                    }
+
+                    internal int this[int cell]
+                    {
+                        get => narrow.IsEmpty ? full[cell] : narrow[cell];
+                        set
                         {
-                            if(value<=ushort.MaxValue) { Short[cell]=(ushort)value; return; }
-                            var dest=Full.Reserve(owner,length);
-                            var source=Short.Span;
-                            for(int i=0;i<length;i++) dest[i]=source[i];
-                            Short.Dispose();
-                            Short=null;
+                            if(!narrow.IsEmpty)
+                            {
+                                if(value<=ushort.MaxValue) { narrow[cell]=(ushort)value; return; }
+                                full=cells.Full.Reserve(cells.owner,cells.length);
+                                for(int i=0;i<narrow.Length;i++) full[i]=narrow[i];
+                                narrow=default;
+                                cells.Short!.Dispose();
+                                cells.Short=null;
+                            }
+                            full[cell]=value;
                         }
-                        Full[cell]=value;
                     }
                 }
             }
@@ -222,6 +251,7 @@ namespace Crossing
             private void Reset(Duel game,bool travel=false,int? count=null,bool combat=false)
             {
                 Enroll(game);
+                pendingCells=false;
                 kernel=game.CandidateKernel;
                 revision = sensorRevision = preparedRevision = -1;
                 originStamp=default;
@@ -867,7 +897,9 @@ namespace Crossing
 
                 internal readonly bool Contains(double x,double y) => x>=L && x<=R && y>=T && y<=B;
                 internal readonly bool Covers(Hull kind,bool moves,double x,double y) =>
-                    Kind==kind && Mobile==moves && (!moves || Contains(x,y));
+                    Kind==kind && CoversPose(moves,x,y);
+                internal readonly bool CoversPose(bool moves,double x,double y) =>
+                    Mobile==moves && (!moves || Contains(x,y));
             }
 
             private readonly PhaseColumn<TravelBox> routes=new(ColumnUse.Movement);
@@ -1066,6 +1098,8 @@ namespace Crossing
             // cancelled step or changed route cannot publish a partial list.
             private ushort GatherNeighbors(Span<uint> rows,int slot,out int visited)
             {
+                // Worker lanes must never publish or read deferred cells.
+                if(pendingCells) throw new InvalidOperationException("Unindexed travel proposal.");
                 ref readonly var box=ref routes[slot];
                 var scale=routeMap!.Scale;
                 int r=Pad(scale,box.Kind);
@@ -1154,6 +1188,7 @@ namespace Crossing
                 }
                 else if(box.Traffic==0)
                 {
+                    if(pendingCells) PublishCells();
                     ushort result=GatherNeighbors(Selection(),slot,out int visited);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     ++TrafficWork.Ordered;
@@ -1193,6 +1228,46 @@ namespace Crossing
                     var ranks=NeighborRow(slot);
                     first=ranks[0];
                     remaining=ranks.Slice(1,traffic-ListStart);
+                }
+            }
+
+            // Only a complete, unchanged travel cut can omit the index.
+            // The frozen boxes already include every position covered by a
+            // prior stride. Index that same cut before any live delta, even
+            // one that never crosses a cell boundary.
+            private bool pendingCells;
+
+            private void MarkTravel(int slot,in TravelBox box,ref Span<Link> entries,ref CellHeads.Writer fine)
+            {
+                int r=Pad(routeMap!.Scale,box.Kind);
+                Mark(slot,Column(box.L-r),Row(box.T-r),Column(box.R+r),Row(box.B+r),ref entries,ref fine);
+            }
+
+            private void MarkPrefix(ReadOnlySpan<TravelBox> boxes,ref Span<Link> entries,ref CellHeads.Writer fine)
+            {
+                for(int i=0;i<boxes.Length;i++)
+                    if(boxes[i].Mobile) MarkTravel(i,in boxes[i],ref entries,ref fine);
+            }
+
+            private void PublishCells()
+            {
+                if(!routesSealed) throw new InvalidOperationException("Unsealed travel cells.");
+                routesSealed=false;
+                try
+                {
+                    var entries=links.Span;
+                    var fine=new CellHeads.Writer(heads);
+                    MarkPrefix(routes.Span.Slice(0,marchCount),ref entries,ref fine);
+                    SealRanges();
+                    pendingCells=false;
+                    routesSealed=true;
+                }
+                catch
+                {
+                    // An aborted writer cannot expose a partial index or
+                    // reuse those proofs on the next capture.
+                    revision=-1;
+                    throw;
                 }
             }
 
@@ -1249,8 +1324,10 @@ namespace Crossing
                 var points=pointTargets.Span;
                 // Both insertion paths update this borrow if the pool grows.
                 // No link span survives the ordered build.
+                var fine=new CellHeads.Writer(heads);
                 var combatLinks=travel ? default : links.Span;
                 var hot=game.units.Hot;
+                var firing=travel ? default : new FiringColumns(hot);
                 var speeds=travel && cut==null ? hot.Speed : default;
                 var positionsX=travel && cut==null ? hot.X : default;
                 var positionsY=travel && cut==null ? hot.Y : default;
@@ -1265,6 +1342,9 @@ namespace Crossing
                     land.CopyTo(excluded.Span.Slice(Words-summary));
                 }
                 var boxes=travel ? routes.Span.Slice(0,marchCount) : default;
+                bool defer=reuse && cut!=null && Passengers==0 && touchedCount==0 && !allChanged;
+                ReadOnlySpan<int> proposals=defer ? cut!.Slots.Slice(0,marchCount) : default;
+                var travelLinks=travel ? links.Span : default;
                 int horizon=Math.Min(Pitch,ushort.MaxValue)/2;
                 for (int i=0; i<game.units.Count; ++i)
                 {
@@ -1281,7 +1361,7 @@ namespace Crossing
                             ObserveMotion(actor,i,x,y);
                             fastest=Math.Max(fastest,actor.Speed);
                         }
-                        var classification=FiringClass(game,actor,i);
+                        var classification=FiringClass(game,actor,i,in firing);
                         classifications[i]=classification;
                         if((classification&AimClass.PreparedGun)!=0) PreparedGuns++;
                         // A classified point has zero broad-phase radius.
@@ -1291,54 +1371,63 @@ namespace Crossing
                             int word=i>>5;
                             uint bit=1u<<(i&31);
                             points[word]|=bit;
-                            MarkCell(heads,Row(y)*width+Column(x),word,bit,ref combatLinks);
+                            MarkCell(ref fine,Row(y)*width+Column(x),word,bit,ref combatLinks);
                             PointCell(i);
                             continue;
                         }
                         if(classification!=AimClass.Dead) FiringParts+=RidgeBody.FiringParts(actor.Kind);
                         int bound=RidgeBody.Bound(actor.Kind,game.Scale);
-                        Mark(i,Column(x-bound),Row(y-bound),Column(x+bound),Row(y+bound),ref combatLinks);
+                        Mark(i,Column(x-bound),Row(y-bound),Column(x+bound),Row(y+bound),ref combatLinks,ref fine);
                         continue;
                     }
-                    // Bind movement boxes while visiting the very same
-                    // roster slots for broad-phase membership. Include idle
-                    // blockers even when they need no ordered state update.
-                    int row=hot.RosterRow(i);
-                    var unit=hot.At(row);
+                    // Membership binds each rank to one immutable hull. Read
+                    // the actor and its current goal only to replace a box.
+                    int row=cut==null ? hot.RosterRow(i) : 0;
                     bool mobile=cut==null ? speeds[row]>0 : ((sea[i>>5]|land[i>>5])&(1u<<(i&31)))!=0;
                     var (sx,sy)=cut==null ? (positionsX[row],positionsY[row]) : origins[i];
-                    if(!boxes.IsEmpty)
+                    if(boxes.IsEmpty)
                     {
-                        ref var box=ref boxes[i];
-                        if(!reuse || !box.Covers(unit.Kind,mobile,sx,sy))
+                        if(!mobile) continue;
+                        var kind=hot.At(cut==null ? row : hot.RosterRow(i)).Kind;
+                        if(cut==null) Exclude(RidgeStats.Marine(kind) ? 0 : 1,i);
+                        int r=Pad(game.Scale,kind);
+                        Mark(i,Column(sx-r),Row(sy-r),Column(sx+r),Row(sy+r),ref travelLinks,ref fine);
+                        continue;
+                    }
+                    ref var box=ref boxes[i];
+                    bool keep=reuse && box.CoversPose(mobile,sx,sy);
+                    if(!keep)
+                    {
+                        if(reuse) MarkChangedRoute(box);
+                        var unit=hot.At(cut==null ? row : hot.RosterRow(i));
+                        box=new TravelBox(unit,horizon,mobile,sx,sy);
+                        if(reuse)
                         {
-                            if(reuse) MarkChangedRoute(box);
-                            box=new TravelBox(unit,horizon,mobile,sx,sy);
-                            if(reuse)
-                            {
-                                MarkChangedRoute(box);
+                            MarkChangedRoute(box);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                                ++TrafficWork.Changed;
+                            ++TrafficWork.Changed;
 #endif
-                            }
                         }
-                        else
-                        {
+                    }
+                    else
+                    {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                            box.Fresh=false;
+                        box.Fresh=false;
 #endif
-                            if(box.Traffic==Pending) box.Traffic=0;
-                        }
+                        if(box.Traffic==Pending) box.Traffic=0;
+                    }
+                    if(defer)
+                    {
+                        // Positive slots are exactly the worker proposals.
+                        // Recreate a skipped prefix before invalidation or
+                        // a possible gather. Include every idle blocker.
+                        if(keep && (box.Traffic!=0 || box.Deferred || proposals[i]<=0)) continue;
+                        MarkPrefix(boxes.Slice(0,i),ref travelLinks,ref fine);
+                        defer=false;
                     }
                     if(!mobile) continue;
-                    if(cut==null) Exclude(RidgeStats.Marine(unit.Kind) ? 0 : 1,i);
-                    int r=Pad(game.Scale,unit.Kind);
-                    if(!boxes.IsEmpty)
-                    {
-                        ref readonly var box=ref boxes[i];
-                        Mark(i,Column(box.L-r),Row(box.T-r),Column(box.R+r),Row(box.B+r));
-                    }
-                    else Mark(i,Column(sx-r),Row(sy-r),Column(sx+r),Row(sy+r));
+                    if(cut==null) Exclude(RidgeStats.Marine(box.Kind) ? 0 : 1,i);
+                    MarkTravel(i,in box,ref travelLinks,ref fine);
                 }
                 // Ramp walkers are considered after every field actor in
                 // shelter order. They can only block ground movement.
@@ -1348,8 +1437,9 @@ namespace Crossing
                     var rider=passengers[j];
                     int r=Pad(game.Scale,rider.Kind);
                     Exclude(1,i);
-                    Mark(i,Column(rider.X-r),Row(rider.Y-r),Column(rider.X+r),Row(rider.Y+r));
+                    Mark(i,Column(rider.X-r),Row(rider.Y-r),Column(rider.X+r),Row(rider.Y+r),ref travelLinks,ref fine);
                 }
+                pendingCells=defer;
                 if(!travel) FinishOwnerMasks(game);
                 SealRanges();
                 if(travel && marchCount!=0)
@@ -1391,15 +1481,14 @@ namespace Crossing
             private void Mark(int index,int a,int first,int b,int last)
             {
                 var entries=links.Span;
-                Mark(index,a,first,b,last,ref entries);
+                var fine=new CellHeads.Writer(heads);
+                Mark(index,a,first,b,last,ref entries,ref fine);
             }
 
-            private void Mark(int index,int a,int first,int b,int last,ref Span<Link> entries)
+            private void Mark(int index,int a,int first,int b,int last,ref Span<Link> entries,ref CellHeads.Writer fine)
             {
                 // A tier covers the whole padded rectangle, including at
                 // coarse boundaries. Only exceptional long sweeps spill.
-                var cells=heads;
-                int stride=width;
                 if ((b-a+1)*(last-first+1)>MaxCells)
                 {
                     int ca=a>>TierShift,cf=first>>TierShift,cb=b>>TierShift,cl=last>>TierShift;
@@ -1418,18 +1507,24 @@ namespace Crossing
                         coarse.Reset(owner,coarseWidth*coarseHeight);
                         hasCoarse=true;
                     }
-                    cells=coarse;
-                    stride=coarseWidth;
-                    a=ca;first=cf;b=cb;last=cl;
+                    var large=new CellHeads.Writer(coarse);
+                    FillCells(index,ca,cf,cb,cl,coarseWidth,ref large,ref entries);
+                    return;
                 }
+                FillCells(index,a,first,b,last,width,ref fine,ref entries);
+            }
+
+            private void FillCells(int index,int a,int first,int b,int last,int stride,
+                ref CellHeads.Writer cells,ref Span<Link> entries)
+            {
                 int word=index>>5;
                 uint bit=1u<<(index&31);
                 for (int y=first;y<=last;++y)
                 for (int x=a;x<=b;++x)
-                    MarkCell(cells,y*stride+x,word,bit,ref entries);
+                    MarkCell(ref cells,y*stride+x,word,bit,ref entries);
             }
 
-            private void MarkCell(CellHeads cells,int cell,int word,uint bit,ref Span<Link> entries)
+            private void MarkCell(ref CellHeads.Writer cells,int cell,int word,uint bit,ref Span<Link> entries)
             {
                 int head=cells[cell];
                 if(head!=0 && entries[head-1].Word==word)
@@ -1454,6 +1549,7 @@ namespace Crossing
                 ++TrafficWork.Moved;
 #endif
                 if(covered || routesSealed && ranks.Read(this,index).Contains(mx,my)) return;
+                if(pendingCells) PublishCells();
                 ReopenOrigins();
                 int r=Pad(game.Scale,kind);
                 int a=Column(Math.Min(x,mx)-r), b=Column(Math.Max(x,mx)+r);
@@ -1610,6 +1706,7 @@ namespace Crossing
 
             private void Query(Span<uint> rows,(int L,int T,int R,int B) cells,ReadOnlySpan<uint> omit=default)
             {
+                if(pendingCells) PublishCells();
                 rows.Slice(0,roots==0 ? summary : roots).Clear();
                 var (a,first,b,last)=cells;
                 ReadCells(rows,heads,width,a,first,b,last,omit);
@@ -1626,12 +1723,13 @@ namespace Crossing
             // No second occupant pool or per-cell cursor array is retained.
             private void Prefix(CellHeads cells,int length,ref int offset)
             {
+                var writer=new CellHeads.Writer(cells);
                 var entries=links.Span;
                 for(int i=0;i<length;i++)
                 {
-                    int head=cells[i];
+                    int head=writer[i];
                     if(head==0) continue;
-                    cells[i]=offset+1;
+                    writer[i]=offset+1;
                     while(head!=0)
                     {
                         ref int next=ref entries[head-1].Next;

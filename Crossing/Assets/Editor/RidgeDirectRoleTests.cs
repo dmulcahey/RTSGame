@@ -84,6 +84,85 @@ namespace Crossing.Editor
             }
         }
 
+        // The sliding CU guard keeps one local stroke across all its native
+        // levels. A parent write marks the child changed, so probe the local
+        // writer separately while the head is stationary.
+        private static void SlidingTubeFollowsHead()
+        {
+            var deck=new GameObject("Sliding guard").transform;
+            try
+            {
+                using var parts=new RidgeRigParts();
+                var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Patrol,true);
+                var material=Resources.Load<Material>("Valley/RidgeWorks");
+                var weapon=new RidgeCombatMount(deck,Hull.Patrol,Side.Custodians,material,material,fit,parts);
+                var head=deck.GetChild(0);
+                var tube=head.Find("Sliding tube");
+                var muzzle=tube.Find("Muzzle");
+                var rest=tube.localPosition;
+                var origin=new Vector3(2,.5f,-3);
+                var aim=new Vector3(-2,.4f,9);
+                var slide=typeof(RidgeCombatMount).GetMethod("Slide",Instance)!;
+                void CheckRest(bool write)
+                {
+                    Assert.AreEqual(rest,tube.localPosition);
+                    // An equal assignment can leave hasChanged false. Stage a
+                    // distinct position so both a skip and a reset are observable.
+                    var displaced=rest+Vector3.back;
+                    try
+                    {
+                        tube.localPosition=displaced;
+                        slide.Invoke(weapon,new object[] {Vector3.zero,false});
+                        Assert.AreEqual(write ? rest : displaced,tube.localPosition);
+                    }
+                    finally { tube.localPosition=rest; }
+                }
+                deck.SetPositionAndRotation(origin+Vector3.up,Quaternion.Euler(5,49,0));
+                weapon.Track(origin,aim,0,1);
+                CheckRest(false);
+                var first=muzzle.position;
+                deck.SetPositionAndRotation(origin+Vector3.right,Quaternion.Euler(12,-34,0));
+                weapon.Track(origin,-aim,0,2);
+                Assert.AreNotEqual(first,muzzle.position);
+                CheckRest(false);
+                var ground=origin+Vector3.forward;
+                var port=weapon.Fire(ground,aim,2);
+                Assert.AreEqual(ground+(muzzle.position-origin),port);
+                var sight=head.localRotation;
+                const float now=2.0625f;
+                float t=(now-2)/.16f;
+                var kick=Vector3.back*(.68f*(.014f*(4*t*(1-t))));
+                weapon.Track(origin,-aim,0,now);
+                Assert.AreEqual(sight,head.localRotation);
+                Assert.AreEqual(rest+kick*tube.localScale.z,tube.localPosition);
+                var held=tube.localPosition;
+                weapon.Track(origin+Vector3.up,aim,0,now);
+                Assert.AreEqual(held,tube.localPosition);
+                Assert.AreEqual(sight,head.localRotation);
+                var levels=head.GetComponent<LODGroup>().GetLODs();
+                Assert.AreEqual(RidgeLod.Count(head.name),levels.Length);
+                foreach (var level in levels)
+                {
+                    Assert.AreEqual(2,level.renderers.Length);
+                    Assert.AreEqual(tube,level.renderers[1].transform.parent);
+                }
+                weapon.Track(origin,Vector3.zero,0,2.25f);
+                Assert.AreEqual(rest,tube.localPosition);
+                CheckRest(false);
+                weapon.Reset();
+                CheckRest(true);
+                weapon.Fire(ground,aim,3);
+                weapon.Track(origin,-aim,0,3.0625f);
+                Assert.AreNotEqual(rest,tube.localPosition);
+                weapon.Reset();
+                weapon.Track(origin,Vector3.zero,0,3.0625f);
+                Assert.AreEqual(rest,tube.localPosition);
+                Assert.AreEqual(Quaternion.identity,head.localRotation);
+                CheckRest(false);
+            }
+            finally { RidgeRoles.DestroyOwned(deck.gameObject); }
+        }
+
         // Replay the previous two writes on a sibling with the same parent.
         // The firing solution stays owned by the mount. Exercise both a
         // traversing head and a partially recoiled one with a moving origin.
@@ -94,7 +173,11 @@ namespace Crossing.Editor
             foreach (Hull kind in new[] { Hull.Heavy,Hull.Patrol })
             foreach (bool scaled in new[] { true,false })
             {
-                if (scaled && kind==Hull.Patrol && side==Side.Custodians) continue; // Independent sliding tube.
+                if (scaled && kind==Hull.Patrol && side==Side.Custodians)
+                {
+                    SlidingTubeFollowsHead();
+                    continue;
+                }
                 var deck=new GameObject("Moving bearing").transform;
                 try
                 {

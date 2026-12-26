@@ -50,11 +50,26 @@ namespace Crossing
             internal bool Contains(RidgeMap map,int x,int y,int tx,int ty,long distanceSquared,
                 out bool sampled)
             {
-                sampled=false;
-                if(distanceSquared<=inner) return true;
-                if(distanceSquared>outer) return false;
-                sampled=true;
+                sampled=NeedsGrade(distanceSquared,out bool inside);
+                if(!sampled) return inside;
                 int reach=Elevated(bonus,map,x,y,tx,ty,Radius);
+                return distanceSquared<=(long)reach*reach;
+            }
+
+            private bool NeedsGrade(long distanceSquared,out bool inside)
+            {
+                inside=distanceSquared<=inner;
+                return !inside && distanceSquared<=outer;
+            }
+
+            // A prepared plane uses the same radial ties and height rule.
+            // The caller starts a fresh grade for each exact eye position.
+            internal bool Contains(RidgeMap map,int x,int y,long distanceSquared,ref int grade,
+                ReadOnlySpan<int> samples,int spot)
+            {
+                if(!NeedsGrade(distanceSquared,out bool inside)) return inside;
+                if(grade==int.MinValue) grade=SightGrade(map,x,y);
+                int reach=GradedSight(bonus,grade-samples[spot],Radius);
                 return distanceSquared<=(long)reach*reach;
             }
         }
@@ -66,7 +81,10 @@ namespace Crossing
             map.Extended ? map.Grade(x,y) : Ground(x);
 
         internal static int GradedSight(RidgeConfig c,int high,int low,int sight) =>
-            Raised(c.HighSight,sight,Math.Clamp(high-low,0,FirstRise));
+            GradedSight(c.HighSight,high-low,sight);
+
+        private static int GradedSight(int bonus,int rise,int sight) =>
+            Raised(bonus,sight,Math.Clamp(rise,0,FirstRise));
 
         public static int Downhill(RidgeConfig c,int x,int tx,int sight)
         {
@@ -80,7 +98,7 @@ namespace Crossing
         {
             int rise=!layout.Extended || !layout.Flanks && Math.Min(y,ty)>=MinY
                 ? Ground(x)-Ground(tx) : layout.Grade(x,y)-layout.Grade(tx,ty);
-            return Raised(bonus,sight,Math.Clamp(rise,0,FirstRise));
+            return GradedSight(bonus,rise,sight);
         }
         public static int Sector(int fx,int fy,int x,int y)
         {
@@ -334,8 +352,7 @@ namespace Crossing
         {
             double divisor=Math.Max(Math.Abs(dx),Math.Abs(dy));
             if(divisor<=0) return;
-            u.FaceX=Round(dx*1000000/divisor);
-            u.FaceY=Round(dy*1000000/divisor);
+            u.SetFacing(Round(dx*1000000/divisor),Round(dy*1000000/divisor));
             u.SetJamming(units,false);
         }
         internal static bool Stationary(Work state,bool onRoute) => state==Work.Idle && !onRoute;

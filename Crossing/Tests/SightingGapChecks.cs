@@ -465,7 +465,71 @@ namespace Crossing
             }
         }
 
-        internal void CheckGradeEnvelope() => CandidateGrid.CheckGradeEnvelope(this);
+        internal void CheckGradeEnvelope()
+        {
+            CandidateGrid.CheckGradeEnvelope(this);
+            CheckSurveyGrades();
+        }
+
+        // Deliberately stage enough prior endpoint queries to open the
+        // public plane. Test its exact limit and the first invalid index.
+        private void CheckSurveyGrades()
+        {
+            var terrain=new SurveyGrades();
+            var map=layout.Survey;
+            var other=map.AtScale(!map.WorldScale);
+            int width=RidgeExploration.Columns(map),height=RidgeExploration.Rows(map);
+            int count=checked(width*height);
+            terrain.Prepare(map);
+            terrain.Credit(other,count);
+            terrain.Credit(map,count-1);
+            terrain.Prepare(map);
+            if(!terrain.For(map).IsEmpty)
+                throw new InvalidOperationException("A cold survey charged another terrain's work.");
+            terrain.Credit(map,1);
+            terrain.Prepare(map);
+            var held=terrain.For(map);
+            if(held.Length!=count || !terrain.For(other).IsEmpty)
+                throw new InvalidOperationException("Prepared grades crossed survey bounds.");
+            var values=held.Span;
+            bool rejected=false;
+            try { _=values[count]; }
+            catch(IndexOutOfRangeException) { rejected=true; }
+            if(!rejected) throw new InvalidOperationException("Accepted an out-of-plane survey sample.");
+
+            const int cell=RidgeExploration.Cell;
+            int radius=RidgeLayout.InnerCrest-RidgeLayout.InnerToe;
+            var range=new RidgeTactics.SightRange(Config,radius);
+            int ox=RidgeLayout.OriginX+RidgeLayout.InnerCrest;
+            int oy=RidgeLayout.SouthY;
+            int grade=int.MinValue;
+            for(int spot=0;spot<count;spot++)
+            {
+                int x=RidgeLayout.OriginX-map.Margin+spot%width*cell+cell/2;
+                int y=map.Bottom-spot/width*cell-cell/2;
+                if(values[spot]!=RidgeTactics.SightGrade(map,x,y))
+                    throw new InvalidOperationException($"Mismatched survey grade at {spot}.");
+                // Supply the exact squared tie and its two neighbours to
+                // both branches. Direct elevation does not read the plane.
+                int reach=RidgeTactics.Elevated(Config,map,ox,oy,x,y,radius);
+                long tie=(long)reach*reach;
+                for(long square=tie-1;square<=tie+1;square++)
+                    if(range.Contains(map,ox,oy,square,ref grade,values,spot)!=(square<=tie) ||
+                        range.Contains(map,ox,oy,x,y,square)!=(square<=tie))
+                        throw new InvalidOperationException($"Prepared survey range lost a grade tie at {spot}.");
+            }
+            if((range.Limit>range.Radius)!=(grade!=int.MinValue))
+                throw new InvalidOperationException("Survey sampled an unambiguous range or missed an annulus.");
+            terrain.Prepare(other);
+            if(!terrain.For(map).IsEmpty || !terrain.For(other).IsEmpty)
+                throw new InvalidOperationException("A changed survey retained prepared endpoints.");
+            terrain.Credit(other,count);
+            terrain.Prepare(other);
+            if(terrain.For(other).IsEmpty || terrain.For(other).Equals(held) ||
+                held.Span[count-1]!=RidgeTactics.SightGrade(map,RidgeLayout.OriginX-map.Margin+(width-1)*cell+cell/2,
+                    map.Bottom-(height-1)*cell-cell/2))
+                throw new InvalidOperationException("A changed survey overwrote retained grades.");
+        }
 
         // Use the candidate controls' offset-slice owner. Route 64-bit
         // membership separately so a bad sighting block cannot fail earlier
@@ -1045,6 +1109,22 @@ namespace Crossing
             }
             PrepareKnowledge();
         }
+
+        internal void StageSurveyDemand()
+        {
+            var terrain=dependencies.Knowledge!.Grades;
+            // The initial roster can already have requested heights.
+            // Rebind the public plane before staging the exact boundary.
+            terrain.Prepare(layout.Survey.AtScale(!layout.WorldScale));
+            terrain.Prepare(layout);
+            terrain.Credit(layout,checked(RidgeExploration.Columns(layout)*RidgeExploration.Rows(layout))-1);
+            terrain.Prepare(layout);
+            if(!terrain.For(layout).IsEmpty)
+                throw new InvalidOperationException("A short survey demand built a full plane.");
+        }
+
+        internal bool PreparedSurvey => !dependencies.Knowledge!.Grades.For(layout).IsEmpty;
+        internal long PreparedEyes => sightings!.Sum(viewer=>viewer!.Survey.PreparedEyes);
 
         internal void ScanExploration()
         {
@@ -2215,14 +2295,19 @@ namespace Crossing
             for(int seat=0;seat<game.SeatCount;seat++)
                 Require(SameSurveyCut(game.View(seat),direct.View(seat)),$"Unmatched retry origin for seat {seat}");
             var held=game.View(0);
+            var retained=direct.View(0);
             int attempts=game.SurveyAttempts(0);
             var before=game.ExplorationCost(0);
             var masks=game.SurveySamples(0);
+            // Leave one direct height request outstanding. Count only
+            // the committed retry and open the plane on the next cut.
+            game.StageSurveyDemand();
             game.SurveyFault(0,1);
             using(RidgePreparation.Control(game.SeatCount,reverse:true))
                 game.KnowledgePose(0,RidgeExploration.Cell,0);
             direct.KnowledgePose(0,RidgeExploration.Cell,0);
             direct.CheckUnpublished(scan:true);
+            Require(!game.PreparedSurvey,"A discarded survey admitted prepared heights.");
             var work=game.ExplorationCost(0);
             Require(work.Discarded==before.Discarded+1 && game.SurveyAttempts(0)-attempts==2 &&
                 work.Writes>before.Writes && !held.Exploration!.SameCoverage(game.Exploration(0)) &&
@@ -2255,6 +2340,10 @@ namespace Crossing
                     $"Survey growth changed the private report for seat {seat}");
                 game.CheckTerrainSamples(seat);
             }
+            Require(game.PreparedSurvey && !direct.PreparedSurvey,
+                "The committed survey did not admit the prepared public grades.");
+            Require(game.PreparedEyes>0 && direct.PreparedEyes==0 && SameSurveyCut(held,retained),
+                "Prepared grades missed active eyes or changed a retained survey.");
             var growth=game.ExplorationCost(0);
             var next=game.SurveySamples(0);
             long words=growth.Words-work.Words,reads=next.Reads-after.Reads,writes=growth.Writes-work.Writes;

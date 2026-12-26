@@ -46,6 +46,10 @@ namespace Crossing
         {
             private const int Bins = 32;
             private readonly uint[] masks;
+            // A local segment uses one cell of this same quantizer. Its first
+            // and past-last possible mask words fit in two bytes or we retain
+            // the original full range. Zero denotes an empty static prefix.
+            private readonly ushort[]? local;
             private readonly int words, left, top;
             private readonly double sx, sy;
             internal readonly int Count;
@@ -67,15 +71,27 @@ namespace Crossing
                 sx=Bins/Math.Max(1.0,(double)right-left+1);
                 sy=Bins/Math.Max(1.0,(double)bottom-top+1);
                 masks=new uint[4*Bins*words];
+                if(words>1 && words<=byte.MaxValue) local=new ushort[Bins*Bins];
                 for(int i=0;i<Count;i++)
                 {
                     var w=boxes[i];
                     uint bit=1u<<(i&31);
                     int word=i>>5;
-                    masks[X(w.L-.5)*words+word]|=bit;
-                    masks[(Bins+X(w.R+.5))*words+word]|=bit;
-                    masks[(2*Bins+Y(w.T-.5))*words+word]|=bit;
-                    masks[(3*Bins+Y(w.B+.5))*words+word]|=bit;
+                    int l=X(w.L-.5),r=X(w.R+.5),t=Y(w.T-.5),b=Y(w.B+.5);
+                    masks[l*words+word]|=bit;
+                    masks[(Bins+r)*words+word]|=bit;
+                    masks[(2*Bins+t)*words+word]|=bit;
+                    masks[(3*Bins+b)*words+word]|=bit;
+                    if(local==null) continue;
+                    // These are exactly the cells whose four masks include
+                    // this box. Input order gives increasing word numbers.
+                    for(int y=t;y<=b;y++)
+                    for(int cell=y*Bins+l;cell<=y*Bins+r;cell++)
+                    {
+                        int prior=local[cell];
+                        int start=prior==0 ? word : prior&byte.MaxValue;
+                        local[cell]=(ushort)(((word+1)<<8)|start);
+                    }
                 }
                 // Prefixes for left/top, suffixes for right/bottom.
                 for(int axis=0;axis<4;axis++)
@@ -106,14 +122,27 @@ namespace Crossing
                     masks=index.masks;
                     words=index.words;
                     count=index.Count;
-                    l=index.X(Math.Max(x,tx))*words;
-                    r=(Bins+index.X(Math.Min(x,tx)))*words;
-                    t=(2*Bins+index.Y(Math.Max(y,ty)))*words;
-                    b=(3*Bins+index.Y(Math.Min(y,ty)))*words;
+                    int x0=index.X(Math.Min(x,tx)),x1=index.X(Math.Max(x,tx));
+                    int y0=index.Y(Math.Min(y,ty)),y1=index.Y(Math.Max(y,ty));
+                    l=x1*words;
+                    r=(Bins+x0)*words;
+                    t=(2*Bins+y1)*words;
+                    b=(3*Bins+y0)*words;
                     word=-1;
                     bits=0;
+                    // Offsets above always use the full stride. End the
+                    // narrowed scan at count so appended traffic still runs.
+                    if(x0==x1 && y0==y1 && index.local!=null)
+                    {
+                        int span=index.local[y0*Bins+x0];
+                        word=(span&byte.MaxValue)-1;
+                        words=span>>8;
+                    }
                 }
 
+#if CROSSING_CHECKS
+                internal int RemainingWords => words-word-1;
+#endif
                 internal int Next()
                 {
                     while(bits==0)

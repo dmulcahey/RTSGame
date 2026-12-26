@@ -870,6 +870,97 @@ namespace Crossing
             finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
         }
 
+        // Stage one packed removal. The held gun owns the last physical row,
+        // the worker with an obsolete cue owns the last rank, and an unarmed
+        // depot already carries damage. No fresh shot or pick is needed.
+        internal void CheckFiringColumns()
+        {
+            using var edit=new Scenario.Edit(this);
+            units.Clear();
+            int count=CandidateGrid.MinRoster+1;
+            int x=RidgeLayout.OriginX,y=layout.MainY;
+            var spare=RidgeAdd(0,Hull.Worker,(x,y));
+            while(units.Count<count-2) RidgeAdd(0,Hull.Worker,(x,y));
+            var depot=RidgeAdd(1,Hull.Depot,(x,y));
+            var gun=RidgeAdd(0,Hull.Patrol,(x,y));
+            var stale=RidgeAdd(0,Hull.Worker,(x,y));
+            if(!units.Remove(spare) || units.Count!=count || stale.Row!=0 || gun.Row!=count-1 ||
+                units[count-1]!=stale || units[count-2]!=gun || units[count-3]!=depot)
+                throw new Exception("Missing remapped combat rows.");
+            gun.Fire=FirePolicy.Hold; gun.Cooldown=1;
+            stale.FiringAt=depot.Id;
+            depot.Pending=1;
+            int health=depot.Health;
+            var meter=new TravelMeter();
+            using(var lease=OwnActorColumns(meter))
+            {
+                var hot=units.Hot;
+                var damage=meter.Find(hot.Damage);
+                var cue=meter.Find(hot.FiringAt);
+                var pending=meter.Find(hot.Pending);
+                var grid=candidates=new CandidateGrid();
+                void Gather()
+                {
+                    damage.Reads=cue.Reads=pending.Reads=0;
+                    grid.Build(this,Phase);
+                    if(damage.Reads!=1 || cue.Reads!=1 || pending.Reads!=1)
+                        throw new Exception($"Combat column reads {damage.Reads}/{cue.Reads}/{pending.Reads} for {count} actors.");
+                }
+                void CheckWord(ReadOnlySpan<uint> words,params Unit[] expected)
+                {
+                    var marks=new uint[CandidateWords(count)];
+                    foreach(var actor in expected) marks[actor.Row>>5]|=1u<<(actor.Row&31);
+                    if(!words.SequenceEqual(marks)) throw new Exception("Combat changed the wrong report rows.");
+                }
+                EnterPhase(RidgePhase.Combat);
+                try
+                {
+                    hot.ClearReportDirty();
+                    hot.ClearKnowledgeDirty();
+                    // A general owner write must survive presentation changes.
+                    stale.Damage++; stale.Damage--;
+                    ulong report=hot.ReportVersion,vital=hot.VitalVersion,knowledge=hot.KnowledgeVersion;
+                    Gather();
+                    if(grid.PreparedGuns!=0 || !grid.Volley.SequenceEqual(new[]{count-2,count-1}) ||
+                        (grid.Classification(count-2)&AimClass.Armed)==0 ||
+                        (grid.Wounded[(count-3)>>5]&(1u<<((count-3)&31)))==0)
+                        throw new Exception("Packed combat columns changed roster membership.");
+                    foreach(var block in new[]{damage,cue,pending})
+                    {
+                        block.Short=count-1;
+                        try { Gather(); throw new Exception("A short combat column was accepted."); }
+                        catch(ArgumentOutOfRangeException) { }
+                        finally { block.Short=0; }
+                        if(grid.Ready(this,Phase)) throw new Exception("Failed gather exposed the previous volley.");
+                        Gather();
+                    }
+                    if(PrepareEngagements()!=null || hot.ReportVersion!=report)
+                        throw new Exception("Empty combat preparation published an effect.");
+                    ResolveVolley(null);
+                    if(stale.FiringAt!=-1 || gun.Cooldown!=0 || depot.Health!=health-1 || depot.Pending!=0 ||
+                        hot.ReportVersion!=report+4 || hot.VitalVersion!=vital+1 || hot.KnowledgeVersion!=knowledge)
+                        throw new Exception("Combat lost a previous cue, cooldown or prior hit.");
+                    CheckWord(hot.OwnerWrites,stale);
+                    CheckWord(hot.ReportDirty,stale,gun,depot);
+                    CheckWord(hot.KnowledgeDirty);
+                    gun.Damage=0;
+                    hot.ClearReportDirty();
+                    report=hot.ReportVersion;
+                    Gather();
+                    if(!grid.Volley.IsEmpty || grid.Wounded.ToArray().Any(word=>word!=0))
+                        throw new Exception("Reused stale combat rows.");
+                    ResolveVolley(null);
+                    if(hot.ReportVersion!=report || hot.VitalVersion!=vital+1 || hot.KnowledgeVersion!=knowledge)
+                        throw new Exception("An empty volley republished old damage.");
+                    CheckWord(hot.OwnerWrites);
+                    CheckWord(hot.ReportDirty);
+                    Console.WriteLine($"PASS staged combat columns {count} actors, one borrow each, remap, short retry, dirty masks and empty volley");
+                }
+                finally { impacts?.Release(); engagements?.Release(); EnterPhase(RidgePhase.Idle); }
+            }
+            if(meter.Host.Live!=0) throw new Exception("Combat column borrow outlived its owner.");
+        }
+
         // Keep the whole staged volley cooling. Only cooldowns and changed
         // firing cues may dirty actor reports during these combat cuts.
         internal void CheckVolleyCues(bool direct)
@@ -1103,8 +1194,15 @@ namespace Crossing
             StageSensorReserve();
             var eye=Find(StageRosterGun(0,0))!;
             var target=Find(StageRosterGun(3,Config.Reach(Hull.Patrol)))!;
+            var scout=RidgeAdd(2,Hull.Scout,(eye.MapX-FieldSight(eye),eye.MapY));
+            int seat=Array.IndexOf(sides,Side.FarShore);
+            var home=units.First(u=>u.Seat==seat && u.Kind==Hull.Base);
+            int gap=Scale.Gap(Hull.Depot,Hull.Depot);
+            var depot=RidgeAdd(seat,Hull.Depot,(home.MapX-gap,home.MapY));
+            RidgeAdd(seat,Hull.Depot,(home.MapX+gap,home.MapY));
             var grid=candidates??=new CandidateGrid();
-            void Cut(string change,Action mutate,bool borrow,bool expected)
+            void Cut(string change,Action mutate,bool borrow,bool expected,bool retain=false,
+                bool final=true,Unit? changedSensor=null)
             {
                 EnterPhase(RidgePhase.Combat);
                 grid.Build(this,Phase);
@@ -1115,10 +1213,14 @@ namespace Crossing
                 ObservePassages();
                 EnterPhase(RidgePhase.Observation);
                 ObserveBuildings();
-                EnterPhase(RidgePhase.FinalObservation);
-                ObserveBuildings();
+                if(final)
+                {
+                    EnterPhase(RidgePhase.FinalObservation);
+                    ObserveBuildings();
+                }
                 if(!grid.CommandOrigins(this))
-                    throw new Exception("The final observation did not refresh shared eyes.");
+                    throw new Exception("Observation did not refresh shared eyes.");
+                var prior=changedSensor==null ? null : FieldSensor(changedSensor);
                 grid.Focus[(eye.Seat,target.Id)]=!expected;
                 long rows=grid.OriginRows;
                 int comparisons=grid.ShapeComparisons;
@@ -1127,24 +1229,57 @@ namespace Crossing
                 mutate();
                 EnterPhase(RidgePhase.Pursuit);
                 CandidateGrid? focus=null;
+                if(changedSensor!=null && prior==FieldSensor(changedSensor))
+                    throw new Exception($"Missing sensor change after {change}.");
                 bool exact=RidgeVisible(eye.Seat,target);
                 bool seen=FocusVisible(eye.Seat,target,ref focus);
                 if(exact!=expected || seen!=exact || focus==null || (focus==grid)!=borrow)
                     throw new Exception($"Pursuit after {change}: expected={expected} ordered={exact} " +
                         $"indexed={seen} borrowed={focus==grid}.");
-                if(borrow && (grid.OriginRows-rows!=units.Count || grid.ShapeComparisons!=comparisons ||
-                    !grid.CommandOrigins(this) || grid.LiveObserver(this,eye.Seat,units.Hot.Rank(eye.Row))!=expected))
-                    throw new Exception($"Pursuit rebuilt the roster or retained stale eyes after {change}.");
+                if(!borrow) return;
+                for(int i=0;i<units.Count;i++)
+                {
+                    var u=units[i];
+                    bool live=u.Health>0 && u.BuildTicks==0 && InPlay(u.Seat);
+                    if(grid.LiveObserver(this,u.Seat,i)!=live || live && grid.Origin(this,i).Sensor!=FieldSensor(u))
+                        throw new Exception($"Pursuit kept a stale eye at rank {i} after {change}.");
+                }
+                if(grid.OriginRows-rows!=(retain ? 0 : units.Count) || grid.ShapeComparisons!=comparisons ||
+                    !grid.CommandOrigins(this) || grid.PreparePursuitOrigins(this))
+                    throw new Exception($"Pursuit origin work after {change}: retained={retain} rows={grid.OriginRows-rows}.");
             }
             try
             {
-                Cut("final observation",()=>{},true,true);
+                Cut("final observation",()=>{},true,true,retain:true);
+                // Order and concealment writes invalidate knowledge but do
+                // not change a scout's own range. Deployment changes both.
+                Cut("work order",()=>scout.State=Work.Move,true,true,retain:true);
+                Cut("changed deployment",()=>scout.FieldDeployed=true,true,true,changedSensor:scout);
+                Cut("replaced detail",()=>scout.Detail=default,true,true,changedSensor:scout);
+                Cut("reversed deployment",()=>{ scout.FieldDeployed=true; scout.Detail=default; },true,true);
+                Cut("study",()=>CompleteStudy(scout.Seat,RidgeAdvance.Optics),true,true,changedSensor:scout);
+                Cut("depot network",()=>CompleteStudy(seat,RidgeAdvance.Network),true,true,changedSensor:depot);
+                Cut("explicit invalidation",InvalidateDerived,true,true);
+                Cut("partial observation",()=>{},true,true,final:false);
+                Cut("skipped tick",()=>Tick++,true,true);
+                Cut("nonlethal hit",()=>eye.Health--,true,true);
+                Cut("foundation",()=>depot.BuildTicks=1,true,true);
+                Cut("completed foundation",()=>depot.BuildTicks=0,true,true);
+                var cold=scout.ArchiveReport();
+                cold.Detail.Deployed=true;
+                try { scout.RestoreReport(cold); throw new Exception("Cold repair rewrote a live scout."); }
+                catch(InvalidOperationException) { }
+                if(scout.FieldDeployed) throw new Exception("Failed repair changed live optics.");
                 Cut("private audience",()=>grid.BuildSensors(this,eye.Seat),false,true);
                 Cut("booked row",()=>grid.Book(this,units.Hot.Rank(eye.Row)),false,true);
                 Cut("changed mask",grid.ClearObserverMasks,false,true);
                 Cut("lost observer",()=>eye.Health=0,true,false);
                 Cut("restored observer",()=>eye.Health=eye.Maximum,true,true);
                 Cut("reversed move",()=>{ eye.X++; eye.X--; },false,true);
+                Tick=2*Config.WeatherTicks-1;
+                target.X=eye.X+FieldSight(eye);
+                if(!RidgeVisible(eye.Seat,target)) throw new Exception("Missing pre-night observer.");
+                Cut("changed light",()=>{},true,false,changedSensor:eye);
                 Cut("replaced owner",()=>
                 {
                     units.Remove(eye);
@@ -1171,6 +1306,12 @@ namespace Crossing
                 !Apply(gun.Seat,new Directive(Maneuver.Attack,gun.Id,target.Id)))
                 throw new Exception("Missing visible point order on clear ground.");
             var grid=candidates??=new CandidateGrid();
+            if(scout)
+            {
+                var branch=CaptureCheckpoint().Restore();
+                branch.RestoreKnowledge(CaptureKnowledge());
+                branch.CheckWarmScout(gun.Id,target.Id,hideEarly);
+            }
             var key=(gun.Seat,target.Id);
             if(hideEarly) target.State=Work.Idle;
             try
@@ -1207,6 +1348,69 @@ namespace Crossing
                 impacts?.Release(); engagements?.Release(); focusLines?.Release();
                 EnterPhase(RidgePhase.Idle);
             }
+        }
+
+        // Private staged witness. The exact same live attack is visible
+        // at the prior observation, then hides before or after pursuit.
+        private void CheckWarmScout(int id,int enemy,bool early)
+        {
+            var gun=Find(id)!;
+            var target=Find(enemy)!;
+            var shared=candidates??=new CandidateGrid();
+            try
+            {
+                EnterPhase(RidgePhase.FinalObservation);
+                ObserveBuildings();
+                if(!shared.CommandOrigins(this) || !RidgeVisible(gun.Seat,target) || gun.AttackId!=enemy)
+                    throw new Exception("Missing prior visible scout and ordered attack.");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+            var state=CaptureCheckpoint();
+            var history=CaptureKnowledge();
+            var cold=state.Restore();
+            var scan=state.Restore();
+            cold.RestoreKnowledge(history);
+            scan.RestoreKnowledge(history);
+            scan.UseCandidateScans(true,true);
+            scan.candidates!.Sensors=false;
+            DuelChecks.CompareScoutCuts(this,cold,scan,gun.Seat,enemy,true);
+            var key=(gun.Seat,enemy);
+            shared.Focus[key]=early; // stale opposite result on both paths
+            long opened=shared.OriginRows;
+            void Run(Duel game,string mode)
+            {
+                var observer=game.Find(id)!;
+                var other=game.Find(enemy)!;
+                int decisions=0;
+                void Boundary(RidgePhase phase)
+                {
+                    if(phase==RidgePhase.Pursuit && early) other.State=Work.Idle;
+                    if(phase==RidgePhase.Travel)
+                    {
+                        decisions++;
+                        bool truth=game.RidgeVisible(observer.Seat,other);
+                        if(truth==early || observer.AttackId!=(truth ? enemy : -1))
+                            throw new Exception($"Scout pursuit leaked mode={mode} early={early} exact={truth} attack={observer.AttackId}.");
+                        if(game==this && (shared.OriginRows!=opened || shared.Focus.ContainsKey(key) ||
+                            !ReferenceEquals(game.candidates,shared)))
+                            throw new Exception("Warm scout skipped disclosure or rescanned the roster.");
+                        if(game==cold && (game.focusOrigins==null || game.focusOrigins.OriginRows<game.units.Count))
+                            throw new Exception("Cold restore did not build independent pursuit eyes.");
+                    }
+                    if(phase==RidgePhase.Combat && !early) other.State=Work.Idle;
+                }
+                game.PhaseChanged+=Boundary;
+                try { game.Step(); }
+                finally { game.PhaseChanged-=Boundary; }
+                if(decisions!=1 || observer.AttackId!=-1 || observer.FiringAt!=-1 ||
+                    game.RidgeVisible(observer.Seat,other) || other.Health!=other.Maximum)
+                    throw new Exception($"Unexpected scout review in {mode}.");
+            }
+            Run(this,"warm");
+            Run(cold,"cold");
+            Run(scan,"scan");
+            DuelChecks.CompareScoutCuts(this,cold,scan,gun.Seat,enemy,false);
+            Console.WriteLine($"PASS private scout early={early} prior=True pursuit={!early} final=False warmWalk=0 coldWalk={cold.focusOrigins!.OriginRows} seats={SeatCount}");
         }
 
         // Tune sight below weapon range. Stage the sole allied eye in
@@ -1905,6 +2109,23 @@ namespace Crossing
             Console.WriteLine($"PASS staged prior damage lethal={lethal} direct and indexed deployment, crew and power");
         }
 
+        internal static void CompareScoutCuts(Duel warm,Duel cold,Duel scan,int viewer,int target,bool expected)
+        {
+            var state=scan.SaveState();
+            Require(warm.SaveState().SequenceEqual(state) && cold.SaveState().SequenceEqual(state),"Scout authority changed.");
+            for(int seat=0;seat<scan.SeatCount;seat++)
+            {
+                var truth=scan.View(seat);
+                if(seat==viewer) Require(truth.Units.Any(u=>u.Id==target)==expected,"Direct scout exposure disagrees.");
+                foreach(var game in new[]{warm,cold})
+                {
+                    var view=game.View(seat);
+                    Require(SeatPacket(view).SequenceEqual(SeatPacket(truth)) &&
+                        view.Exploration!.SameCoverage(truth.Exploration),$"Scout seat {seat} disclosure differs.");
+                }
+            }
+        }
+
         internal static void EngagementComparison()
         {
             static Duel Start()
@@ -1966,6 +2187,7 @@ namespace Crossing
             Start().CheckDirectedReview();
             Start().CheckPursuitOrigins();
             Start().CheckReviewNetwork();
+            Start().CheckFiringColumns();
             Start().CheckVolleyCues(true);
             Start().CheckVolleyCues(false);
             Start().CheckPickReuse();
@@ -2016,6 +2238,18 @@ namespace Crossing
             int writes=0;
             for(int tick=0;tick<2;tick++)
             {
+                // As in playback, exploration travels separately from the
+                // authority bytes. Neither checkpoint inherits a live grid.
+                Duel? cold=null,bare=null;
+                if(tick!=0)
+                {
+                    var checkpoint=game.CaptureCheckpoint();
+                    bare=checkpoint.Restore();
+                    cold=checkpoint.Restore();
+                    cold.RestoreKnowledge(game.CaptureKnowledge());
+                    bare.Step();
+                    cold.Step();
+                }
                 game.Step();
                 baseline.Step();
                 if(tick==0)
@@ -2029,15 +2263,37 @@ namespace Crossing
                 }
                 else recovered.Step();
                 var expected=baseline.SaveState();
-                Require(game.SaveState().SequenceEqual(expected) && recovered.SaveState().SequenceEqual(expected),
-                    "Prepared or recovered volley changed state or death order");
+                Require(game.SaveState().SequenceEqual(expected) && recovered.SaveState().SequenceEqual(expected) &&
+                    (cold==null || cold.SaveState().SequenceEqual(expected) && bare!.SaveState().SequenceEqual(expected)),
+                    "Prepared, recovered or restored volley changed state or death order");
+                bool missingHistory=false;
                 for(int seat=0;seat<game.SeatCount;seat++)
                 {
-                    var packet=SeatPacket(baseline.View(seat));
-                    Require(SeatPacket(game.View(seat)).SequenceEqual(packet) &&
-                        SeatPacket(recovered.View(seat)).SequenceEqual(packet),
-                        $"Prepared shots changed seat {seat} disclosure");
+                    var directView=baseline.View(seat);
+                    var packet=SeatPacket(directView);
+                    void CheckView(Duel match,string path)
+                    {
+                        var view=match.View(seat);
+                        bool samePacket=SeatPacket(view).SequenceEqual(packet);
+                        bool sameLand=directView.Exploration!.SameCoverage(view.Exploration);
+                        Require(samePacket && sameLand,$"Volley {path} seat={seat} tick={game.Tick} " +
+                            $"packet={samePacket} exploration={sameLand}");
+                    }
+                    CheckView(game,"indexed");
+                    CheckView(recovered,"retry");
+                    if(cold==null) continue;
+                    CheckView(cold,"restored");
+                    // Negative control. Restoring only authority must not
+                    // silently pass this particular remembered-land check.
+                    var incomplete=bare!.View(seat);
+                    if(!directView.Exploration!.SameCoverage(incomplete.Exploration))
+                    {
+                        missingHistory=true;
+                        Console.WriteLine($"Partial checkpoint seat={seat} tick={game.Tick} " +
+                            $"packet={SeatPacket(incomplete).SequenceEqual(packet)} exploration=False");
+                    }
                 }
+                Require(bare==null || missingHistory,"Missing exploration control for a partial checkpoint.");
             }
             Require(game.View(0).Events.Count(e=>e.Lethal && e.Source==shot.Gun && e.Target==shot.Target)==1,
                 "The prepared volley must credit exactly one lethal hit");

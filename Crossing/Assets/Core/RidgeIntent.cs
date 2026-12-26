@@ -141,14 +141,21 @@ namespace Crossing
 
         private sealed partial class Unit
         {
-            // A finished leg owns a nonempty queue until this handoff.
-            // Detaching it always publishes the actor and updates its rank.
-            // Include the finished policy in that write. Removing the head
-            // privately still advances the queue token before any callback.
-            internal Directive DetachIntentLeg()
+            // The head cannot change during the codec's read-only shape
+            // check. A valid march uses its policy both while routing and
+            // while held on refusal. Keep a matching policy across the
+            // detach instead of clearing and re-publishing it. ID orders
+            // must still roll back to the finished policy on refusal.
+            internal Directive DetachIntentLeg(out bool valid)
             {
                 var pending=report.Orders!;
-                if(report.Detail.Mode==FieldOp.None) report.Flags=OrderFlags.None;
+                var head=pending.Peek();
+                valid=DirectiveCodec.Queued(head,Id);
+                if(report.Detail.Mode==FieldOp.None &&
+                    (!valid || head.Action!=Maneuver.March || (head.Flags & ~OrderFlags.Append)!=report.Flags))
+                    report.Flags=OrderFlags.None;
+                // Publish the changed queue and rank even if flags match.
+                // Remove the head privately before any observer can run.
                 Orders=null;
                 return pending.Dequeue();
             }
@@ -180,21 +187,23 @@ namespace Crossing
                     continue;
                 }
                 Directive d;
+                bool valid;
 #if CROSSING_CHECKS
-                // Retain the original observable state at command entry as
-                // the direct reference for queue and publication checks.
+                // Independent reference, including the original transient
+                // policy clear before command execution.
                 if(dueWork.Scan)
                 {
                     if (u.Detail.Mode == FieldOp.None) u.Flags = OrderFlags.None;
                     d=pending.Dequeue();
                     u.Orders=null;
+                    valid=DirectiveCodec.Queued(d,u.Id);
                 }
                 else
 #endif
-                    d=u.DetachIntentLeg();
+                    d=u.DetachIntentLeg(out valid);
                 // Never submit a second recorded input, reinterpret an ID as a
                 // location, or run a second leg in the same simulation tick.
-                if (!DirectiveCodec.Queued(d, u.Id))
+                if (!valid)
                 {
                     u.Standby = Standby.NoWork;
                     continue;

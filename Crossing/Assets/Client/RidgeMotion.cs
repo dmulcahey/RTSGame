@@ -67,22 +67,28 @@ namespace Crossing
         {
             if(!Stroke.Prepare(contact,flight,swaps,delta,previous,current,id,rig,lintelStride,
                 kind,side,worldScale,snapshot,default,out var step)) return;
+            step.Orient();
             step.Solve();
             step.Apply(dt,ref contact,ref flight,ref swaps);
         }
 
-        // Everything in a stroke is numeric. Compute the author-space scales
-        // and trigonometric endpoints on the owner for identical angle rounding
-        // with the unscheduled ferry ramp. Only the recurrence runs in a job.
+        // The owner binds the authored fit and accepts only active strokes.
+        // Orient runs under the same math runtime as the direct ferry path.
+        // The recurrence alone uses Burst.
         private struct Stroke
         {
             internal int Row;
             internal byte Completed;
-            private int swaps,steps;
+            // Pack the bounded subdivision count beside Completed so the
+            // initial heading fits in the original native row. Zero means
+            // the row has not passed through orientation this frame.
+            private ushort steps;
+            private int swaps;
             private Rig rig;
             private float sx,sz,radius,limit,length,diagonal,edge,lead,extent;
             private Vector2 shift,swing,move;
-            private float tilt,elapsed,angle,step,c,s,lift,remaining;
+            private float tilt,elapsed,angle,step,c,s,lift,remaining,initial;
+            internal readonly bool Oriented => steps!=0;
 
             internal static bool Prepare(Vector4 contact,Vector4 flight,int swaps,Vector3 delta,
                 float previous,float current,int id,Rig rig,float lintelStride,Hull kind,Side side,
@@ -112,27 +118,37 @@ namespace Crossing
                 stroke.lift=Mathf.Abs(contact.w);
                 stroke.shift=new Vector2(contact.x*stroke.sx,contact.y*stroke.sz);
                 stroke.swing=new Vector2(flight.x*stroke.sx,flight.y*stroke.sz);
-                stroke.tilt=Mathf.Asin(flight.z);
+                stroke.tilt=flight.z;
                 stroke.elapsed=rig!=Rig.Heavy && length<=.00001f ? 0 : flight.w;
                 float cycle=small ? lintelStride : rig==Rig.Heavy ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle;
                 stroke.limit=cycle*frame.Stride*.25f;
-                stroke.edge=stroke.limit-(small ? .0002f : .002f);
-                stroke.lead=stroke.limit-(small ? .001f : .009f);
-                stroke.angle=Mathf.Asin(contact.z);
-                stroke.extent=stroke.Reach(stroke.shift,stroke.angle,small);
+                stroke.angle=contact.z;
+                stroke.initial=previous*Mathf.Deg2Rad;
+                stroke.step=yaw;
+                stroke.move=new Vector2(delta.x,delta.z);
+                return true;
+            }
+
+            // Convert the contact sines to angles and the world movement
+            // and yaw to one body-local subdivision, in place, exactly once.
+            internal void Orient()
+            {
+                bool small=rig==Rig.Lintel;
+                tilt=Mathf.Asin(tilt);
+                edge=limit-(small ? .0002f : .002f);
+                lead=limit-(small ? .001f : .009f);
+                angle=Mathf.Asin(angle);
+                extent=Reach(shift,angle,small);
                 // Subdivide only at a possible touchdown. Bound Lintel's
                 // shorter outward reach by the same ellipse in every step.
                 float bound=small ? length*1.3f : length;
-                stroke.steps=bound+stroke.extent<stroke.edge ? 1 :
-                    Mathf.Clamp(Mathf.CeilToInt(bound/(small ? .001f : .004f)),1,192);
-                stroke.step=yaw/stroke.steps;
-                stroke.c=Mathf.Cos(stroke.step);
-                stroke.s=Mathf.Sin(stroke.step);
-                float initial=previous*Mathf.Deg2Rad;
+                steps=checked((ushort)(bound+extent<edge ? 1 :
+                    Mathf.Clamp(Mathf.CeilToInt(bound/(small ? .001f : .004f)),1,192)));
+                step/=steps;
+                c=Mathf.Cos(step);
+                s=Mathf.Sin(step);
                 float cosine=Mathf.Cos(initial),sine=Mathf.Sin(initial);
-                stroke.move=new Vector2(cosine*delta.x-sine*delta.z,
-                    sine*delta.x+cosine*delta.z)/stroke.steps;
-                return true;
+                move=new Vector2(cosine*move.x-sine*move.y,sine*move.x+cosine*move.y)/steps;
             }
 
             private readonly Vector2 Rotate(Vector2 v,bool wide) => wide
@@ -225,6 +241,9 @@ namespace Crossing
             internal NativeArray<Stroke> Work;
             internal JobHandle Reader;
             internal bool Scheduled;
+#if UNITY_EDITOR
+            internal int Oriented;
+#endif
 
             internal void Join()
             {
@@ -254,8 +273,25 @@ namespace Crossing
 #endif
 #if UNITY_EDITOR
         internal bool WithoutWorkers;
-        internal Action? AfterSchedule;
+        internal Action? AfterOrientSchedule,AfterSchedule;
+        internal int SubmittedStrokes { get; private set; }
+        internal int LeadOriented => first.Oriented;
+        internal int TailOriented => second.Oriented;
 #endif
+
+        // Keep the ferry's runtime for transcendental functions. Schedule
+        // the independent calculations as a prerequisite on the same page
+        // without a copy, a second owner or a mid-page join.
+        private struct OrientStrokes : IJobParallelFor
+        {
+            public NativeArray<Stroke> Rows;
+            public void Execute(int i)
+            {
+                var row=Rows[i];
+                row.Orient();
+                Rows[i]=row;
+            }
+        }
 
         [BurstCompile(CompileSynchronously=true,FloatMode=FloatMode.Strict)]
         private struct SolveStrokes : IJobParallelFor
@@ -268,6 +304,7 @@ namespace Crossing
             public void Execute(int i)
             {
                 var input=Work[i];
+                if(!input.Oriented) return;
                 input.Solve(Wide);
                 input.Completed=2;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -288,8 +325,14 @@ namespace Crossing
 
         private void Schedule(ref StrokePage page,int length)
         {
-            page.Reader=new SolveStrokes { Work=page.Work,Wide=RidgeArithmetic.WideExpressions }.Schedule(length,StrokeBatch);
+            // If the second schedule fails the first handle still belongs
+            // to the page. Clear joins it before releasing either array.
+            page.Reader=new OrientStrokes { Rows=page.Work }.Schedule(length,StrokeBatch);
             page.Scheduled=true;
+#if UNITY_EDITOR
+            AfterOrientSchedule?.Invoke();
+#endif
+            page.Reader=new SolveStrokes { Work=page.Work,Wide=RidgeArithmetic.WideExpressions }.Schedule(length,StrokeBatch,page.Reader);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             ScheduledStrokes+=length;
 #endif
@@ -355,8 +398,15 @@ namespace Crossing
             for(int i=0;i<length;i++)
             {
                 var stroke=page.Work[i];
-                if(!parallel) stroke.Solve();
+                if(!parallel)
+                {
+                    stroke.Orient();
+                    stroke.Solve();
+                }
                 else if(stroke.Completed==0) throw new InvalidOperationException("Unfinished motion stroke.");
+#if UNITY_EDITOR
+                if(parallel && stroke.Oriented) page.Oriented++;
+#endif
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if(stroke.Completed==2) BurstStrokes++;
 #endif
@@ -983,6 +1033,9 @@ namespace Crossing
                     RidgeCompany.Armoured(pose.Kind,pose.Faction) ? Rig.Heavy : Rig.Light;
                 if(!Stroke.Prepare(pose.ContactPlane,pose.Flight,pose.Transfers,delta,previous,pose.Heading,
                     id,rig,lintelStride,pose.Kind,pose.Faction,worldScale,scale,ground,out var step)) return;
+#if UNITY_EDITOR
+                SubmittedStrokes++;
+#endif
                 if(workers)
                 {
                     step.Row=row;
@@ -990,6 +1043,7 @@ namespace Crossing
                 }
                 else
                 {
+                    step.Orient();
                     step.Solve();
                     step.Apply(dt,ref pose.ContactPlane,ref pose.Flight,ref pose.Transfers);
                 }
@@ -1017,6 +1071,9 @@ namespace Crossing
             if(disposed) throw new ObjectDisposedException(nameof(RidgeMotion));
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             ScheduledStrokes=BurstStrokes=0;
+#endif
+#if UNITY_EDITOR
+            SubmittedStrokes=first.Oriented=second.Oriented=0;
 #endif
             try { return AdvanceFrame(view,valley,frameDelta,lintelStride,sampleTick); }
             catch
@@ -1058,21 +1115,23 @@ namespace Crossing
             {
                 int row=order[rank];
                 ref var track=ref rows[row];
-                bool reported = unit.WorldScale && RidgeDesigns.Added(unit.Kind);
+                var kind=unit.Kind;
+                bool worldScale=unit.WorldScale;
+                bool reported = worldScale && RidgeDesigns.Added(kind);
                 ref Pose pose = ref track.Pose;
                 Vector3 p = track.Sample(History(row),clock,out float bearing,out pose.Interpolation,reported);
                 Vector3 delta = p - pose.Position;
                 delta.y = 0;
                 bool moving = delta.sqrMagnitude > 1e-12f;
                 float previous = pose.Heading;
-                if (RidgeStats.Marine(unit.Kind))
+                if (RidgeStats.Marine(kind))
                 {
                     // A vessel backs out of a slip without swinging its stern
                     // through a pier. Gun aim is independent of hull bearing.
                     p.y = RidgeFleetView.Water;
                     pose.Position = p;
                     float heading=RidgeFleetView.Heading(view.Layout,unit,previous);
-                    if(unit.Kind==Hull.Ferry) Ferry(view,unit,ref pose,heading,dt,false);
+                    if(kind==Hull.Ferry) Ferry(view,unit,ref pose,heading,dt,false);
                     else pose.Heading=heading;
                     pose.Facing = pose.Heading;
                     pose.Weight = moving ? 1 : 0;
@@ -1086,16 +1145,20 @@ namespace Crossing
                 else
                 {
                     Vector3 facing = delta;
-                    int target = unit.FiringAt > 0 ? unit.FiringAt : unit.AttackId;
-                    bool cutting=unit.Kind==Hull.Worker && unit.State==Work.Fell &&
-                        unit.AimSite>=0 && unit.WorkTicks>0 && !moving;
+                    bool cutting=!moving && kind==Hull.Worker && unit.State==Work.Fell &&
+                        unit.AimSite>=0 && unit.WorkTicks>0;
                     // Extraction and transfers have an observed bearing at rest.
                     // The other seat need not know the seam or transfer partner.
-                    bool working = !moving && RidgeDesigns.Industrial(unit.Kind);
-                    if ((unit.Kind==Hull.Heavy || cutting || working) && (unit.FaceX!=0 || unit.FaceY!=0))
+                    bool working = !moving && RidgeDesigns.Industrial(kind);
+                    if ((kind==Hull.Heavy || cutting || working) && (unit.FaceX!=0 || unit.FaceY!=0))
                         facing=new Vector3(unit.FaceX,0,-unit.FaceY);
-                    else if (!moving && target > 0 && Field(target,out int opponent))
-                        facing = rows[opponent].Sample(History(opponent),clock,out _,out _) - p;
+                    else if (!moving)
+                    {
+                        int target=unit.FiringAt;
+                        if(target<=0) target=unit.AttackId;
+                        if(target>0 && Field(target,out int opponent))
+                            facing = rows[opponent].Sample(History(opponent),clock,out _,out _) - p;
+                    }
                     if(BackingIn(view,unit,p,out float bow)) pose.Facing=bow;
                     else if (facing.sqrMagnitude > 1e-12f)
                         pose.Facing = Mathf.Atan2(facing.x,facing.z) * Mathf.Rad2Deg;
@@ -1104,11 +1167,11 @@ namespace Crossing
 
                 // Stopped actors retain the sampled height. Advance the feet
                 // along the physical incline, not its shorter plan projection.
-                p.y = moving ? Surface(valley,p,unit.Kind) : pose.Position.y;
+                p.y = moving ? Surface(valley,p,kind) : pose.Position.y;
                 var ground=default(RidgeWalkerFit);
                 if (moving && Walker(unit))
                 {
-                    ground=RidgeWalkerFit.For(pose.Faction,unit.Kind,true,view.Layout.Scale);
+                    ground=RidgeWalkerFit.For(pose.Faction,kind,true,view.Layout.Scale);
                     pose.Incline = Incline(view.Layout,p,ground.PlantRadius);
                     if (pose.Incline.w!=0)
                     {
@@ -1116,7 +1179,7 @@ namespace Crossing
                         delta.y = 0;
                     }
                 }
-                AnimateWalker(workers,row,ref pose,unit.Id,unit.WorldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale,ground);
+                AnimateWalker(workers,row,ref pose,track.Key.Id,worldScale,delta,previous,moving,dt,lintelStride,view.Layout.Scale,ground);
                 pose.Position = p;
             }
             for(int i=fieldCount;i<count;i++)

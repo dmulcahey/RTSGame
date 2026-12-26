@@ -1945,9 +1945,7 @@ namespace Crossing
                 if(!passed || u.Stalled>=Rate) Detour(u,blocker);
                 return false;
             }
-            u.X = x;
-            u.Y = y;
-            u.Stalled = u.Turn = u.AvoidId = 0;
+            u.CompleteStride(x,y);
             if (stride.End && x == p.X && y == p.Y) { path.Pop(); }
             if(covered) { mx=x; my=y; }
             return covered;

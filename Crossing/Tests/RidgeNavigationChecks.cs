@@ -26,6 +26,7 @@ namespace Crossing
             CornerReuse();
             LongerDetour();
             EnclosedDestination();
+            LocalWallWords();
             WallQueries();
             RouteClearance();
             RouteWithdrawal();
@@ -87,6 +88,45 @@ namespace Crossing
                 Require(Travel(-140)!=null,"Leaving traffic did not reopen the approach");
             }
             finally { Battlefield.PassSample=null; Battlefield.RoutingSample=null; }
+        }
+
+        // The local range belongs to one immutable index. Exercise both
+        // byte limits and the first fallback, including an empty prefix and
+        // a moving blocker. Row order matters to other users of this index.
+        private static void LocalWallWords()
+        {
+            const int last=byte.MaxValue*32;
+            foreach(int count in new[] { 32,33,97,last,last+1 })
+            {
+                var walls=Enumerable.Repeat((3100,3100,3111,3111),count).ToArray();
+                walls[0]=(0,0,2,2);
+                walls[count-1]=(1000,1000,1050,1050);
+                var index=Battlefield.WallIndex.Build(walls)!;
+                int words=(count+31)>>5;
+                bool local=count>32 && count<=last;
+                var rows=new Battlefield.WallIndex.Rows(index,1010,1010,1020,1010);
+                Require(rows.RemainingWords==(local ? 1 : words) && rows.Next()==count-1 &&
+                    rows.Next()==count && !Battlefield.Clear(walls,1020,1010,1010,1010,index:index),
+                    "Local clearance lost the final wall word");
+                rows=new Battlefield.WallIndex.Rows(index,400,400,401,400);
+                var traffic=walls.Append((401,400,402,401)).ToArray();
+                Require(rows.RemainingWords==(local ? 0 : words) && rows.Next()==count &&
+                    Battlefield.Clear(walls,400,400,401,400,index:index) &&
+                    !Battlefield.Clear(traffic,400,400,401,400,index:index),
+                    "Empty local prefix bypassed current traffic");
+                rows=new Battlefield.WallIndex.Rows(index,1600,1010,400,1010);
+                Require(rows.RemainingWords==words && rows.Next()==count-1 && rows.Next()==count,
+                    "Cross-bin segment lost its interior wall");
+                if(count!=97) continue;
+                var edit=walls.ToArray();
+                edit[32]=edit[33]=edit[count-1];
+                var changed=Battlefield.WallIndex.Build(edit)!;
+                rows=new Battlefield.WallIndex.Rows(changed,1010,1010,1010,1010);
+                Require(rows.RemainingWords==3 && rows.Next()==32 && rows.Next()==33 &&
+                    rows.Next()==96 && rows.Next()==count,"Local wall order or intervening word changed");
+                rows=new Battlefield.WallIndex.Rows(index,1010,1010,1010,1010);
+                Require(rows.Next()==96 && rows.Next()==count,"A replacement index changed a prior survey");
+            }
         }
 
         private static void WallQueries()

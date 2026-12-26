@@ -729,9 +729,10 @@ namespace Crossing
 
         // The roster, health and weapon profile stay fixed until damage lands.
         [Flags] private enum AimClass : byte { Dead=0, Live=1, Armed=2, Point=4, PreparedGun=8 }
-        private static AimClass ClassifyAim(Unit unit,bool ready=false) => !ready && unit.Health<=0 ? AimClass.Dead :
-            AimClass.Live | (unit.Damage>0 && (ready || unit.BuildTicks==0) ? AimClass.Armed : 0) |
-            (RidgeBody.IsPoint(unit.Kind) ? AimClass.Point : 0);
+        private static AimClass ClassifyAim(Unit unit) => unit.Health<=0 ? AimClass.Dead :
+            LiveAim(unit.Kind,unit.Damage>0 && unit.BuildTicks==0);
+        private static AimClass LiveAim(Hull kind,bool armed) => AimClass.Live |
+            (armed ? AimClass.Armed : 0) | (RidgeBody.IsPoint(kind) ? AimClass.Point : 0);
 
         private bool ShotPermitted(Unit u,Unit other,RidgeShotLine shot,MapSight eyes,bool potential=false)
         {
@@ -875,17 +876,19 @@ namespace Crossing
             }
 
             // Only a completed shared index can lend its buckets and owner
-            // masks. The next tick may have different weather, power or
-            // completed foundations. Refresh every eye before any query.
+            // masks. Keep the final observation's eyes only if all inputs
+            // still match. Consume the seal once, even on a refresh.
             internal bool PreparePursuitOrigins(Duel game)
             {
                 if(audience.HasValue || indexedOrigins!=game.units.Count ||
                     originRoster!=game.Participants || originActive!=game.ActiveMask ||
                     !sharedLayout.Current(game)) return false;
                 Enroll(game);
+                bool current=CurrentSensors(game,null,pursuit:true);
                 revision=sensorRevision=preparedRevision=-1;
                 sharedLayout=default;
-                FillOrigins(game,null,false,refreshEligibility:true);
+                if(current) SealOrigins(game);
+                else FillOrigins(game,null,false,refreshEligibility:true);
                 return true;
             }
 
@@ -919,18 +922,34 @@ namespace Crossing
                 wounded.Reserve(game,capacity).Slice(0,words).Clear();
             }
 
-            private AimClass FiringClass(Duel game,Unit actor,int slot)
+            // Only the ordered combat gather borrows these packed columns.
+            // Release them before any targeting, damage or membership edits.
+            private readonly ref struct FiringColumns
+            {
+                internal readonly ReadOnlySpan<int> Damage,Cue,Pending;
+                internal FiringColumns(ActorColumns hot)
+                {
+                    Damage=hot.Damage;
+                    Cue=hot.FiringAt;
+                    Pending=hot.Pending;
+                }
+            }
+
+            private AimClass FiringClass(Duel game,Unit actor,int slot,in FiringColumns firing)
             {
                 // IndexOrigin just read this slot. An eligible observer
                 // is alive and complete. Other rows still distinguish
                 // unfinished targets from casualties.
-                var type=ClassifyAim(actor,originTraits[slot].Eligible);
+                // Removal can leave the packed row far from its roster slot.
+                int row=actor.Row;
+                var type=originTraits[slot].Eligible ? LiveAim(actor.Kind,firing.Damage[row]>0) :
+                    ClassifyAim(actor);
                 // Held, empty and cooling guns still advance their timers.
                 // A retired weapon may also have a firing cue to clear.
-                if((type&AimClass.Armed)!=0 || actor.FiringAt!=-1) volley.Add(slot);
+                if((type&AimClass.Armed)!=0 || firing.Cue[row]!=-1) volley.Add(slot);
                 // A restored cut can carry damage into combat even when
                 // the victim has no weapon and takes no fresh hit.
-                if(actor.Pending!=0) MarkWounded(slot);
+                if(firing.Pending[row]!=0) MarkWounded(slot);
                 const AimClass weapon=AimClass.Point|AimClass.Armed;
                 return (type&weapon)==weapon && (actor.AttackId>0 || actor.Fire!=FirePolicy.Hold) &&
                     game.InPlay(actor.Seat) && HasRound(actor) ? type|AimClass.PreparedGun : type;

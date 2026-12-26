@@ -53,6 +53,27 @@ namespace Crossing
             internal int RouteBytes => System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>();
             internal long BufferedBytes => (long)(neighbors.Length+pages.Length+dirtyWords.Length)*sizeof(int)+
                 (long)edits.Length*sizeof(uint);
+            internal bool WaitingCells => pendingCells && used==0 && wideCount==0 && !hasCoarse;
+            internal void CheckCellFailure(Duel game,TravelMeter meter)
+            {
+                var box=meter.Find<TravelBox>(routes.Span);
+                box.Short=marchCount-1;
+                try
+                {
+                    PublishCells();
+                    throw new InvalidOperationException("Accepted truncated deferred cells");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                finally { box.Short=0; }
+                if(Ready(game,RidgePhase.Travel) || routesSealed)
+                    throw new InvalidOperationException("Published an aborted travel index");
+                try
+                {
+                    PublishCells();
+                    throw new InvalidOperationException("Read a failed travel index");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Unsealed travel cells.") { }
+            }
             internal bool Unpublished(int index) => routes[index].Traffic==0;
             internal bool Alone(int index) => routesSealed && routes[index].Traffic==Empty && !EscapedNear(routes[index]);
             internal bool Proven(int index) => marchCount!=0 && routes[index].Terrain==Clearance.Clear && Alone(index);
@@ -240,6 +261,67 @@ namespace Crossing
                 return true;
             }
 
+            internal static void CheckHeadWriter(Duel game,TravelMeter meter)
+            {
+                var cells=new CellHeads();
+                const int length=3;
+                cells.Reset(game,length);
+                var block=meter.Find<ushort>(cells.Short!.Span);
+                block.Short=length-1;
+                try
+                {
+                    _=new CellHeads.Writer(cells);
+                    throw new InvalidOperationException("A short narrow tier was writable");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                finally { block.Short=0; }
+                int opened=block.Reads;
+                {
+                    var writer=new CellHeads.Writer(cells);
+                    writer[0]=ushort.MaxValue;
+                    writer[length-1]=1;
+                    if(writer[0]!=ushort.MaxValue || writer[length-1]!=1 || block.Reads!=opened+1)
+                        throw new InvalidOperationException("Reopened a narrow head during insertion");
+                    meter.ShortInt=length;
+                    try
+                    {
+                        writer[1]=ushort.MaxValue+1;
+                        throw new InvalidOperationException("Accepted an incomplete promoted tier");
+                    }
+                    catch(InvalidOperationException e) when(e.Message=="Incomplete phase column.") { }
+                    if(writer[0]!=ushort.MaxValue || writer[length-1]!=1 || cells.Short==null)
+                        throw new InvalidOperationException("Failed promotion lost a head");
+                    writer[1]=ushort.MaxValue+1;
+                    if(cells.Short!=null || writer[1]!=ushort.MaxValue+1 || writer[0]!=ushort.MaxValue ||
+                        writer[length-1]!=1 || cells[length-1]!=1)
+                        throw new InvalidOperationException("Borrowed head lost promotion");
+                }
+                cells[length-1]=ushort.MaxValue+1;
+                if(cells[length-1]!=ushort.MaxValue+1)
+                    throw new InvalidOperationException("An individual cell repair lost its head");
+                cells.Reset(game,length-1);
+                var wide=meter.Find<int>(cells.Full.Span);
+                wide.Short=length-2;
+                try
+                {
+                    _=new CellHeads.Writer(cells);
+                    throw new InvalidOperationException("A short full tier was writable");
+                }
+                catch(ArgumentOutOfRangeException) { }
+                finally { wide.Short=0; }
+                opened=wide.Reads;
+                var current=new CellHeads.Writer(cells);
+                current[length-2]=int.MaxValue;
+                if(current[length-2]!=int.MaxValue || wide.Reads!=opened+1)
+                    throw new InvalidOperationException("Reopened a full head during insertion");
+                try
+                {
+                    current[length-1]=0;
+                    throw new InvalidOperationException("Accepted a retired head");
+                }
+                catch(IndexOutOfRangeException) { }
+            }
+
             internal void CheckSparseRows(Duel game)
             {
                 Enroll(game);
@@ -254,9 +336,12 @@ namespace Crossing
                 // A one-based link at the narrow limit, its first successor
                 // and a full index must survive promotion, reset and growth.
                 heads.Reset(game,3);
-                heads[0]=ushort.MaxValue;
-                heads[1]=ushort.MaxValue+1;
-                heads[2]=int.MaxValue;
+                {
+                    var writer=new CellHeads.Writer(heads);
+                    writer[0]=ushort.MaxValue;
+                    writer[1]=ushort.MaxValue+1;
+                    writer[2]=int.MaxValue;
+                }
                 if(heads[0]!=ushort.MaxValue || heads[1]!=ushort.MaxValue+1 || heads[2]!=int.MaxValue)
                     throw new InvalidOperationException("Truncated an occupied word during head promotion");
                 heads.Reset(game,3);
@@ -925,6 +1010,171 @@ namespace Crossing
             throw new InvalidOperationException($"No isolated service contact relay={relay}");
         }
 
+        private (int X,int Y,int Step) TravelLane()
+        {
+            const Hull kind=Hull.Worker;
+            int gap=Scale.Gap(kind,kind),step=(Config.Speed(kind,sides[0])+Rate-1)/Rate;
+            for(int x=RidgeLayout.OriginX-layout.Margin+gap;x<RidgeLayout.OriginX-RidgeLayout.Bank;x+=gap)
+            for(int y=layout.Top+gap;y<layout.Bottom-gap;y+=gap)
+                if(CurrentPassages.OpenTravel(kind,x-1,y-1,x+2*step+1,y+1)) return (x,y,step);
+            throw new InvalidOperationException("No clear travel bounds");
+        }
+
+        // Staged ranks exercise the production origin cut and worker join.
+        // The final field rank is an idle mobile blocker with no proposal.
+        // The unindexed, live roster remains the first-contact oracle.
+        internal void CheckDeferredTravel()
+        {
+            units.Clear();
+            quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            var (x,y,step)=TravelLane();
+            int far=x+3*grid.Pitch;
+            var a=RidgeAdd(0,Hull.Worker,(x,y));
+            var crossing=RidgeAdd(1,Hull.Worker,(far,y+grid.Pitch));
+            int last=CandidateGrid.MinRoster+1;
+            while(units.Count<last) RidgeAdd(0,Hull.Worker,(far,y));
+            var idle=RidgeAdd(1,Hull.Worker,(x,y));
+            for(int i=0;i<last;i++)
+            {
+                if(i==1) continue;
+                var actor=units[i];
+                actor.SetPath(new());
+                actor.Path!.Push((actor.MapX+step,actor.MapY));
+            }
+            var meter=new TravelMeter();
+            using var lease=OwnActorColumns(meter);
+            CandidateGrid.CheckHeadWriter(this,meter);
+            var batch=new MarchBatch();
+            EnterPhase(RidgePhase.Travel);
+            void Capture(bool deferred,bool publish=false,bool abort=false,bool truncate=false)
+            {
+                var origins=travelOrigins.Reserve(this,units.Count);
+                batch.Begin(this,travelOrigins);
+                try
+                {
+                    int moving=units.PrepareTravel(origins,batch);
+                    if(truncate)
+                    {
+                        var slots=meter.Find<int>(batch.Slots);
+                        slots.Short=units.Count-1;
+                        try
+                        {
+                            PrepareCandidates(Phase,moving,batch);
+                            throw new InvalidOperationException("Accepted truncated travel proposals");
+                        }
+                        catch(ArgumentOutOfRangeException) { }
+                        finally { slots.Short=0; }
+                        if(grid.Ready(this,Phase)) throw new InvalidOperationException("Published short proposals");
+                        return;
+                    }
+                    PrepareCandidates(Phase,moving,batch);
+                    if(!grid.Ready(this,Phase) || grid.WaitingCells!=deferred)
+                        throw new InvalidOperationException("Unexpected travel cell publication");
+                    batch.AfterWrite=abort ? _=>throw new OperationCanceledException() : null;
+                    batch.Prepare(this);
+                    if(deferred && (!grid.WaitingCells || grid.TrafficWork.Prepared!=0))
+                        throw new InvalidOperationException("Worker opened deferred travel cells");
+                    if(!publish) return;
+                    for(int i=0;i<last;i++)
+                    {
+                        if(i==1) continue;
+                        var actor=units[i];
+                        var hit=ConflictRows(actor,actor.X,actor.Y,true,origins,grid,i);
+                        if(hit!=ConflictRows(actor,actor.X,actor.Y,true,origins,null) || grid.Unpublished(i))
+                            throw new InvalidOperationException("Unverified deferred travel seed");
+                    }
+                }
+                finally { batch.AfterWrite=null; batch.Release(); }
+            }
+            void Hit(Unit expected,bool direct=false)
+            {
+                var origins=travelOrigins.Span.Slice(0,units.Count);
+                if(ConflictRows(a,x+step,y,true,origins,grid,direct ? -1 : 0)!=expected ||
+                    ConflictRows(a,x+step,y,true,origins,null)!=expected)
+                    throw new InvalidOperationException("Lost occupied travel cells or rank priority");
+            }
+            try
+            {
+                Capture(false,true);
+                Capture(true);
+                Capture(false,truncate:true);
+                Capture(false,true);
+                Capture(true);
+                Hit(idle);
+                if(!grid.WaitingCells) throw new InvalidOperationException("A retained list opened the grid");
+                Hit(idle,true);
+                if(grid.WaitingCells) throw new InvalidOperationException("Direct obstruction missed publication");
+                Capture(true);
+                idle.SetPath(new());
+                idle.Path!.Push((x+step,y));
+                Capture(false);
+                idle.Path!.Clear();
+                Capture(true);
+                {
+                    var cut=travelOrigins.Span.Slice(0,units.Count);
+                    var hit=ConflictRows(idle,x,y,true,cut,grid,last);
+                    if(hit!=a || hit!=ConflictRows(idle,x,y,true,cut,null) || grid.WaitingCells ||
+                        grid.TrafficWork.Ordered!=1 || grid.Unpublished(last))
+                        throw new InvalidOperationException("First ordered gather lost the deferred blocker");
+                }
+                Capture(true);
+                var before=(crossing.X,crossing.Y);
+                crossing.X=x; crossing.Y=y;
+                grid.Moved(this,1,crossing,before.X,before.Y);
+                if(grid.WaitingCells || grid.TrafficWork.Escaped!=1)
+                    throw new InvalidOperationException("An early escape missed deferred cells");
+                Hit(crossing);
+                Capture(false);
+                Hit(crossing);
+                crossing.X=before.X; crossing.Y=before.Y;
+                Capture(false,true);
+                Capture(true);
+                // An escape inside one cell still dirties the next cut.
+                idle.Y+=1;
+                grid.Moved(this,last,idle,x,y);
+                if(grid.WaitingCells || grid.TrafficWork.Escaped!=1)
+                    throw new InvalidOperationException("Same-cell escape missed publication");
+                Hit(idle);
+                idle.Y=y;
+                Capture(false,true);
+                Capture(true);
+                grid.CheckCellFailure(this,meter);
+                Capture(false,true);
+                Capture(true);
+                try
+                {
+                    using var order=RidgePreparation.Control(1,reverse:true);
+                    Capture(true,abort:true);
+                    throw new InvalidOperationException("Missing proposal abort");
+                }
+                catch(OperationCanceledException) { }
+                Capture(true);
+                Hit(idle,true);
+                EnterPhase(RidgePhase.Idle);
+                units.Remove(idle);
+                idle=RidgeAdd(1,Hull.Worker,(x,y));
+                EnterPhase(RidgePhase.Travel);
+                Capture(false,true);
+                Capture(true);
+                int speed=idle.Speed;
+                idle.Speed=0;
+                Capture(false,true);
+                idle.Speed=speed;
+                Capture(false,true);
+                Capture(true);
+                var map=physicalSpans;
+                physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(true,idle.Id,1,Hull.Tower,x,y,scale:Scale)});
+                Capture(false);
+                physicalSpans=map;
+                Capture(false,true);
+                Capture(true);
+                Hit(idle,true);
+                Console.WriteLine($"Travel cells finalRank={last} direct=1 early=1 local=1 rollback=1");
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+        }
+
         // A clear stretch of a march must survive ordinary movement, never
         // a new occupant, a crossing mover, or a change to the physical map.
         internal void CheckMarchBounds()
@@ -933,15 +1183,8 @@ namespace Crossing
             new CandidateGrid().CheckMarchGrowth(this);
             var grid=new CandidateGrid();
             const Hull kind=Hull.Worker;
-            int gap=Scale.Gap(kind,kind),step=(Config.Speed(kind,sides[0])+Rate-1)/Rate;
-            (int X,int Y) Lane()
-            {
-                for(int x=RidgeLayout.OriginX-layout.Margin+gap;x<RidgeLayout.OriginX-RidgeLayout.Bank;x+=gap)
-                for(int y=layout.Top+gap;y<layout.Bottom-gap;y+=gap)
-                    if(CurrentPassages.OpenTravel(kind,x-1,y-1,x+2*step+1,y+1)) return (x,y);
-                throw new InvalidOperationException("No clear travel bounds");
-            }
-            var (x,y)=Lane();
+            int gap=Scale.Gap(kind,kind);
+            var (x,y,step)=TravelLane();
             var a=RidgeAdd(0,kind,(x,y));
             var b=RidgeAdd(1,kind,(x,y+2*gap));
             a.SetPath(new());
@@ -1119,11 +1362,13 @@ namespace Crossing
         // by overlap, independent of actor schema and allocation order.
         private sealed class TravelMeter : IActorAllocator
         {
+            internal int ShortInt;
             internal readonly GridAllocator Host=new();
             private readonly System.Collections.Generic.List<object> issued=new();
             public IActorList<T> AllocateList<T>(int capacity) where T:unmanaged => new WorkRows<T>(Allocate<T>(capacity));
             public IActorColumn<T> Allocate<T>(int length,bool bits=false) where T:unmanaged
             {
+                if(length>0 && typeof(T)==typeof(int) && length==ShortInt) { ShortInt=0; return Host.Allocate<T>(length-1,bits); }
                 var block=new Block<T>(Host.Allocate<T>(length,bits));
                 issued.Add(block);
                 return block;
@@ -3387,6 +3632,7 @@ namespace Crossing
                 CapacityGame().CheckCandidateCells();
                 CapacityGame().CheckBookingChanges();
                 MarchingField(RidgeConfig.Standard,false).CheckMarchBounds();
+                MarchingField(RidgeConfig.Standard,false).CheckDeferredTravel();
                 MarchingField(RidgeConfig.Standard,false).CheckTravelBorrow();
                 MarchingField(RidgeConfig.Standard,false).CheckRotatingTravel();
                 MarchingField(RidgeConfig.Standard,false).CheckTravelMembership();

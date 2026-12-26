@@ -97,7 +97,11 @@ namespace Crossing.Editor
                 float expected=direct.Advance(report,valley,.5f/Tick,0,sampled);
                 Check(scheduled.Advance(report,valley,.5f/Tick,0,sampled)==expected &&
                     fallback.Advance(report,valley,.5f/Tick,0,sampled)==expected,"Worker changed the pose clock.");
-                Check(!scheduled.Working && !fallback.HasStrokes && fallback.ScheduledStrokes==0,
+                Check(!scheduled.Working && !fallback.HasStrokes && fallback.ScheduledStrokes==0 &&
+                    scheduled.SubmittedStrokes==direct.SubmittedStrokes &&
+                    fallback.SubmittedStrokes==direct.SubmittedStrokes &&
+                    scheduled.LeadOriented+scheduled.TailOriented==scheduled.ScheduledStrokes &&
+                    scheduled.ScheduledStrokes<=scheduled.SubmittedStrokes,
                     "A reader crossed the join or a disabled worker acquired storage.");
                 foreach(var unit in report.Contacts)
                 {
@@ -115,12 +119,14 @@ namespace Crossing.Editor
             Check(!scheduled.HasStrokes,"A cold report scheduled animation.");
             var turn=Moving(Tick+2,600,true);
             Compare(turn,false);
-            Check(scheduled.ScheduledStrokes==width && scheduled.BurstStrokes==width,
+            Check(scheduled.ScheduledStrokes==width && scheduled.BurstStrokes==width &&
+                scheduled.LeadOriented==width && scheduled.TailOriented==0,
                 "The full motion partition and tail must execute through Burst.");
             Compare(turn,false);
             Compare(turn);
             Compare(turn);
-            Check(scheduled.ScheduledStrokes==0 && scheduled.HasStrokes,"A settled hold dispatched or dropped its workspace.");
+            Check(scheduled.SubmittedStrokes==0 && scheduled.ScheduledStrokes==0 && scheduled.HasStrokes,
+                "A settled hold dispatched or dropped its workspace.");
             Compare(Moving(Tick+3,-100));
             Check(scheduled.ScheduledStrokes==width && scheduled.BurstStrokes==width,"A reversal skipped the joint solver.");
 
@@ -178,7 +184,9 @@ namespace Crossing.Editor
             var moved=Moving(Tick+1,500,true,length:dense);
             try { Compare(moved); }
             finally { scheduled.AfterSchedule=null; }
-            Check(dispatches==2 && scheduled.BurstStrokes==dense,"Missing worker partition or tail.");
+            Check(dispatches==2 && scheduled.BurstStrokes==dense && scheduled.SubmittedStrokes==dense &&
+                scheduled.LeadOriented==prefix && scheduled.TailOriented==dense-prefix,
+                "Missing orientation or Burst solve on the lead or tail.");
             // Plant independently resolves the authored fit without the
             // ground survey. Compare each signed contact, including turns.
             for(int i=0;i<dense;i++)
@@ -202,7 +210,8 @@ namespace Crossing.Editor
             // interrupt with both handles owned. Neither may survive the cut.
             StartDense();
             Compare(Moving(Tick+1,500,length:dense,active:prefix+1));
-            Check(scheduled.ScheduledStrokes==prefix && scheduled.BurstStrokes==prefix,
+            Check(scheduled.SubmittedStrokes==prefix+1 && scheduled.ScheduledStrokes==prefix &&
+                scheduled.BurstStrokes==prefix && scheduled.LeadOriented==prefix && scheduled.TailOriented==0,
                 "A single-row suffix scheduled or reused a previous launch.");
             interrupted=false;
             dispatches=0;
@@ -222,6 +231,56 @@ namespace Crossing.Editor
             Compare(reverse);
             Compare(Moving(Tick+3,0,length:dense));
             Check(scheduled.BurstStrokes==dense,"A cancelled partition poisoned a later frame.");
+            // Fail between the tail's prerequisite and its dependent solve.
+            // The page still owns the first handle when the second is absent.
+            interrupted=false;
+            dispatches=0;
+            scheduled.AfterOrientSchedule=() =>
+            {
+                if(++dispatches==2)
+                {
+                    Check(scheduled.Working && scheduled.SubmittedStrokes==dense &&
+                        scheduled.ScheduledStrokes==prefix,"The unscheduled tail claimed a solved row.");
+                    throw new OperationCanceledException();
+                }
+            };
+            var retryAngles=Moving(Tick+4,400,true,length:dense);
+            try { scheduled.Advance(retryAngles,valley,0,0,true); }
+            catch(OperationCanceledException) { interrupted=true; }
+            finally { scheduled.AfterOrientSchedule=null; }
+            Check(interrupted && !scheduled.Working && !scheduled.HasStrokes && scheduled.Frame.Report==null,
+                "A failed dependency left a live reader or a published pose.");
+            direct.Clear();
+            fallback.Clear();
+            Compare(retryAngles);
+            Compare(Moving(Tick+5,0,length:dense));
+            Check(scheduled.BurstStrokes==dense && scheduled.LeadOriented==prefix &&
+                scheduled.TailOriented==dense-prefix,"Retry failed to orient both partitions.");
+            Debug.Log($"MOTION submitted={scheduled.SubmittedStrokes} lead={scheduled.LeadOriented} "+
+                $"tail={scheduled.TailOriented} scheduled={scheduled.ScheduledStrokes} Burst={scheduled.BurstStrokes}");
+
+            // A moving worker faces travel. At rest the visible firing
+            // contact outranks the attack order. A lost target supplies no turn.
+            DuelView Facing(int tick,int x,int fire,bool show)
+            {
+                var worker=Actor(x);
+                worker.FiringAt=fire;
+                worker.AttackId=3;
+                var north=Actor(100,1,id:2);
+                north.Y-=500;
+                var west=Actor(-400,1,id:3);
+                return show ? Report(tick,worker,north,west) : Report(tick,worker);
+            }
+            Compare(Facing(Tick,0,2,true));
+            Compare(Facing(Tick+1,100,2,true));
+            Check(Mathf.Abs(direct[1].Facing-90)<.001f,"A target displaced the moving actor's heading.");
+            Compare(Facing(Tick+2,100,2,true));
+            Check(direct[1].Facing==0,"A stopped actor ignored its current firing target.");
+            Compare(Facing(Tick+3,100,0,true));
+            Check(Mathf.Abs(direct[1].Facing+90)<.001f,"A stopped actor ignored its attack order.");
+            Compare(Facing(Tick+4,100,2,false));
+            Check(Mathf.Abs(direct[1].Facing+90)<.001f && !scheduled.Visible(2),
+                "A hidden target steered an old presentation.");
             scheduled.Dispose();
             scheduled.Dispose();
             bool rejected=false;

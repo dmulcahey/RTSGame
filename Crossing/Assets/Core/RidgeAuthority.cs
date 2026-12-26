@@ -107,7 +107,7 @@ namespace Crossing
         // new pickup, rally or queue entry need not invalidate a sensor.
         private struct QueryDependencies
         {
-            internal ulong Optics, Concealment, PageVersion;
+            internal ulong Optics, OpticsChanges, Concealment, PageVersion;
             internal TickGraph Graph;
             internal KnowledgeIndex? Knowledge;
             internal WeaponProjection[]? North;
@@ -121,6 +121,8 @@ namespace Crossing
             private readonly RidgeMap terrain;
             private readonly int rules, active, tick;
             private readonly ulong membership, position, vitality, optics;
+            private readonly ulong deployments, changes;
+            private readonly bool finalObservation;
 
             internal SensorStamp(Duel game)
             {
@@ -133,6 +135,9 @@ namespace Crossing
                 position=game.units.Hot.PositionVersion;
                 vitality=game.units.Hot.VitalVersion;
                 optics=game.dependencies.Optics;
+                deployments=game.units.Hot.DeploymentVersion;
+                changes=game.dependencies.OpticsChanges;
+                finalObservation=game.Phase==RidgePhase.FinalObservation;
             }
 
             internal bool Matches(Duel game) => Matches(game,game.units.Hot.PositionVersion);
@@ -143,10 +148,30 @@ namespace Crossing
 
             // A building observation can cross the broad phase epoch only
             // with a separate proof for every seat and deployed optic.
-            internal bool SameSensorRows(Duel game,ulong recordedPosition) => owner==game && tick==game.Tick &&
-                rules==game.ConfigRevision && active==game.ActiveMask && terrain==game.CurrentPassages &&
+            internal bool SameSensorRows(Duel game,ulong recordedPosition) =>
+                tick==game.Tick && SameBodies(game,recordedPosition);
+
+            // Only the completed final observation can lend eyes across
+            // the clock. SensorPhase selects the exact FieldSensor table.
+            // CurrentSensors also checks grants, research and live links.
+            internal bool PursuitRows(Duel game) =>
+                finalObservation && game.Phase==RidgePhase.Pursuit && tick==game.Tick-1 &&
+                changes==game.dependencies.OpticsChanges && deployments==game.units.Hot.DeploymentVersion &&
+                SameBodies(game,game.units.Hot.PositionVersion) &&
+                game.Config.SensorPhase(tick)==game.Config.SensorPhase(game.Tick);
+
+            private bool SameBodies(Duel game,ulong recordedPosition) =>
+                owner==game && rules==game.ConfigRevision && active==game.ActiveMask && terrain==game.CurrentPassages &&
                 membership==game.units.MembershipVersion && position==recordedPosition &&
                 vitality==game.units.Hot.VitalVersion;
+        }
+
+        // Phase changes expire ordinary readers. Explicit edits and
+        // unclassified commands also break cross-tick pursuit reuse.
+        private void InvalidateOptics()
+        {
+            dependencies.Optics++;
+            dependencies.OpticsChanges++;
         }
 
         // Explicit fixture edits, restoration and replacement can change
@@ -155,7 +180,7 @@ namespace Crossing
         {
             Revision++;
             dependencies.Knowledge?.Expire();
-            dependencies.Optics++;
+            InvalidateOptics();
         }
 
         // Called by the direct writer and by execution of queued legs.
@@ -171,7 +196,7 @@ namespace Crossing
                 Maneuver.RallyNode) return;
             // Unclassified orders, including deployment and scope changes,
             // must reestablish sensor eligibility before another query.
-            dependencies.Optics++;
+            InvalidateOptics();
         }
         internal bool SameFixture(Duel other) => map == other.map &&
             layout.Fingerprint == other.layout.Fingerprint && layout.WorldScale == other.layout.WorldScale &&
@@ -466,12 +491,19 @@ namespace Crossing
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
             internal long ReusedSensors;
 #endif
-            private bool CurrentSensors(Duel game,int? seat)
+            private bool CurrentSensors(Duel game,int? seat,bool pursuit=false)
             {
                 if(preparedRevision<0 || sensorRevision!=preparedRevision || audience!=seat ||
                     preparedRoster!=game.Participants || positionCount!=game.units.Count ||
-                    !seat.HasValue && indexedOrigins!=positionCount ||
-                    preparedKnowledge!=game.units.Hot.KnowledgeVersion) return false;
+                    !seat.HasValue && indexedOrigins!=positionCount) return false;
+                // A change to orders or concealment need not move a sensor.
+                // Pursuit proves each input to GatherSensor independently
+                // and always rechecks detection at the ordered decision.
+                if(pursuit)
+                {
+                    if(seat.HasValue || game.candidates!=this || !originStamp.PursuitRows(game)) return false;
+                }
+                else if(preparedKnowledge!=game.units.Hot.KnowledgeVersion) return false;
                 // Nonlethal hits advance VitalVersion without losing an eye.
                 // Only this tick's sealed combat gather can prove geometry,
                 // authority and optics independently of that counter. Death,
@@ -480,7 +512,7 @@ namespace Crossing
                 bool volley=!seat.HasValue && game.Phase==RidgePhase.Engineering && game.candidates==this &&
                     pass==RidgePhase.Combat && revision==sensorRevision && sharedLayout.Bound &&
                     FiringInputs.SameOrigins(game);
-                if(!volley)
+                if(!volley && !pursuit)
                 {
                     if(!originStamp.SameSensorRows(game,game.units.Hot.PositionVersion)) return false;
                     // Unknown edits outside the production observation window
@@ -1738,21 +1770,23 @@ namespace Crossing
             private Action? discardSeats;
             private RidgeConfig? paintRules;
 
-            private void PaintSeat(int seat) => owners[seat]!.Paint(paintRules!,origins.Span,Grid);
+            internal readonly SurveyGrades Grades=new();
+            private void PaintSeat(int seat) => owners[seat]!.Paint(paintRules!,origins.Span,Grid,Grades);
 
             private void DiscardSeats()
             {
                 foreach(var owner in owners) owner!.Survey.Discard();
             }
 
-            internal void PaintSeats(RidgeConfig rules,int busy)
+            internal void PaintSeats(Duel game,int busy)
             {
-                paintRules=rules;
+                if(game.Config.HighSight!=0) Grades.Prepare(game.layout);
+                paintRules=game.Config;
                 try
                 {
                     if(busy>1) RidgePreparation.Run(owners.Length,paintSeat??=PaintSeat,discardSeats??=DiscardSeats,PreparationSite.Survey);
                     else for(int i=0;i<owners.Length;i++) PaintSeat(i);
-                    for(int seat=0;seat<owners.Length;seat++) owners[seat]!.Survey.Commit(seat);
+                    for(int seat=0;seat<owners.Length;seat++) owners[seat]!.Survey.Commit(seat,Grades);
                 }
                 finally { paintRules=null; }
             }
@@ -2453,7 +2487,7 @@ namespace Crossing
                         viewer.Update(game,eyes,index,inputs,changes,rim,full,collect);
                         if(collect && viewer.PendingPaint(index.Grid)) busy++;
                     }
-                    if(busy!=0) index.PaintSeats(game.Config,busy);
+                    if(busy!=0) index.PaintSeats(game,busy);
                 }
                 catch
                 {
@@ -2479,9 +2513,9 @@ namespace Crossing
             private bool PendingPaint(CandidateGrid grid) =>
                 Survey.Collect!=null && (moved.Count!=0 || grid.HasPaint(seat));
 
-            internal void Paint(RidgeConfig rules,ReadOnlySpan<EyeState> inputs,CandidateGrid grid)
+            internal void Paint(RidgeConfig rules,ReadOnlySpan<EyeState> inputs,CandidateGrid grid,SurveyGrades grades)
             {
-                if(PendingPaint(grid)) Survey.Paint(rules,seat,inputs,moved.Rows,grid);
+                if(PendingPaint(grid)) Survey.Paint(rules,seat,inputs,moved.Rows,grid,grades);
             }
 
             private void Update(Duel game,MapSight eyes,KnowledgeIndex index,ReadOnlySpan<EyeState> inputs,
@@ -2649,6 +2683,46 @@ namespace Crossing
                 }
             }
         }
+        // Match-owned public topography only. Wait for a plane's worth of
+        // actual annulus lookups before building it, on the writer before
+        // the join. Clearing, blockers and all exploration stay seat-local.
+        private sealed class SurveyGrades
+        {
+            private RidgeMap? survey;
+            private long remaining;
+            private int[]? samples;
+
+            internal void Prepare(RidgeMap map)
+            {
+                if(survey==null || !survey.SameSurvey(map))
+                {
+                    survey=map.Survey;
+                    remaining=checked(RidgeExploration.Columns(survey)*RidgeExploration.Rows(survey));
+                    samples=null;
+                }
+                if(remaining>0 || samples!=null) return;
+                const int cell=RidgeExploration.Cell;
+                int width=RidgeExploration.Columns(survey),height=RidgeExploration.Rows(survey);
+                var plane=new int[checked(width*height)];
+                int left=OriginX-survey.Margin;
+                for(int row=0;row<height;row++)
+                {
+                    int y=survey.Bottom-row*cell-cell/2;
+                    for(int col=0;col<width;col++)
+                        plane[row*width+col]=RidgeTactics.SightGrade(survey,left+col*cell+cell/2,y);
+                }
+                samples=plane;
+            }
+
+            internal ReadOnlyMemory<int> For(RidgeMap layer) =>
+                samples!=null && survey!.SameSurvey(layer) ? samples : default;
+
+            internal void Credit(RidgeMap layer,long requests)
+            {
+                if(remaining>0 && requests!=0 && survey!.SameSurvey(layer)) remaining-=requests;
+            }
+        }
+
         // Exploration is an append-only bit plane during play. Only a
         // changed authorized source, wall or range can expose a new cell.
         // A deployment rehearsal may be replaced before the clock starts.
@@ -2680,6 +2754,7 @@ namespace Crossing
 #endif
 #if CROSSING_CHECKS
             internal bool ScanAll;
+            internal long PreparedEyes;
             internal long SampleReads,FullWords,SeedWords,PrunedWords,PartialProofs;
 #endif
             internal RidgeExploration? Frozen { get; private set; }
@@ -2810,22 +2885,29 @@ namespace Crossing
 
             internal PhaseList<int>? Collect;
             private uint[]? draft;
+            private ReadOnlyMemory<int> grades;
+            private long requests;
             partial void Painted();
 
             // Building centres, fixed facilities and eyes only set bits.
             // Taking the union in two passes preserves the exact coverage.
             // Workers borrow the writer's plane until the first new cell.
             internal void Paint(RidgeConfig rules,int seat,ReadOnlySpan<EyeState> inputs,ReadOnlySpan<int> ranks,
-                CandidateGrid grid)
+                CandidateGrid grid,SurveyGrades terrain)
             {
                 if(draft!=null) throw new InvalidOperationException("Unretired survey draft.");
+                grades=terrain.For(map!);
+#if CROSSING_CHECKS
+                if(ScanAll) grades=default;
+#endif
+                requests=0;
                 draft=cells;
                 try
                 {
                     grid.PaintSurvey(this,rules,seat,inputs,ranks);
                     Painted();
                 }
-                finally { rays.Clear(); }
+                finally { grades=default; rays.Clear(); }
             }
 
             internal void Discard()
@@ -2843,9 +2925,11 @@ namespace Crossing
                 draft=null;
             }
 
-            internal void Commit(int seat)
+            internal void Commit(int seat,SurveyGrades terrain)
             {
-                if(draft==null || draft==cells) return;
+                if(draft==null) return;
+                terrain.Credit(map!,requests);
+                if(draft==cells) return;
                 Frozen=new RidgeExploration(map!,seat,draft,marks);
                 cells=draft;
             }
@@ -3041,6 +3125,8 @@ namespace Crossing
             private void Source(RidgeConfig rules,RidgeVision.Source origin)
             {
                 var range=origin.Range(rules);
+                var heights=grades.Span;
+                int grade=int.MinValue;
                 const int cell=RidgeExploration.Cell;
                 int ox=origin.X,oy=origin.Y,bound=range.Limit;
                 int x0=Math.Max(0,(ox-left-bound)/cell),x1=Math.Min(width-1,(ox-left+bound)/cell);
@@ -3112,7 +3198,14 @@ namespace Crossing
                                 int spot=(k<<5)+RidgeBits.TakeBit(ref pending);
                                 int x=left+(spot-j*width)*cell+cell/2;
                                 long dx=x-ox;
-                                if(!range.Contains(map!,ox,oy,x,y,dx*dx+dy*dy)) continue;
+                                long square=dx*dx+dy*dy;
+                                if(heights.IsEmpty)
+                                {
+                                    bool inside=range.Contains(map!,ox,oy,x,y,square,out bool sampled);
+                                    if(sampled && draft!=null) requests++;
+                                    if(!inside) continue;
+                                }
+                                else if(!range.Contains(map!,ox,oy,square,ref grade,heights,spot)) continue;
                                 if(!started) { rays.Begin(map!,ox,oy,bound); started=true; }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                                 Cost.Rays++;
@@ -3129,6 +3222,9 @@ namespace Crossing
 #endif
                     MarkSaturated(row+x0,row+x1,narrow,complete);
                 }
+#if CROSSING_CHECKS
+                if(grade!=int.MinValue) PreparedEyes++;
+#endif
             }
         }
     }
