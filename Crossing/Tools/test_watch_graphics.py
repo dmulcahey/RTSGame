@@ -129,6 +129,23 @@ class GraphicsReceipt(unittest.TestCase):
                 (output / "passes.jsonl").write_text("".join(json.dumps(r)+"\n" for r in entries))
                 return graphics.walker_passes(folder,"a"*64,[dict(name="test",frame=100)],callbacks)["passes"]
             self.assertEqual([v["result"] for v in verify(rows).values()], ["verified"]*4)
+            # Seven retained four-slot frames fit inside the eight adjacent
+            # vector-free pairs. Aggregate counts alone also admit 27 or 29.
+            held = dict(report, RepeatedFrames=8, RepeatedSelections=32, RepeatedEnrolled=32,
+                        RepeatedInversesReused=32, RepeatedStablePublishes=16, RetainedSelections=32,
+                        RetainedPoses=32, RetainedInputFrames=7, RetainedInputRows=28, NativeDirtyRows=8,
+                        BytesCopied=512, BytesUploaded=512, SweepBytes=512, SweepCalls=2,
+                        DensePublishes=2, DirtyRanges=2, StablePublishes=18)
+            self.assertEqual(verify(rows,saved=held)["primary"]["result"], "verified")
+            for slots in (27,29):
+                with self.subTest(slots=slots), self.assertRaisesRegex(ValueError, "adjacent"):
+                    verify(rows,saved=dict(held,RetainedInputRows=slots))
+            vectors = log.replace("camera=main mirror=False side=Custodians motion=False",
+                                  "camera=main mirror=False side=Custodians motion=True")
+            vectors = vectors.replace("camera=main mirror=False side=FarShore motion=False",
+                                      "camera=main mirror=False side=FarShore motion=True")
+            with self.assertRaisesRegex(ValueError, "adjacent"):
+                verify(rows,vectors,dict(held,Motion=31))
             # A partial reservation can still seal one extra page before the held arms.
             reserved = dict(report, Fallbacks=1, PageMarkers=11, TailMarkers=11, Readbacks=95, BytesRead=8356)
             self.assertEqual(verify(rows,saved=reserved)["primary"]["result"], "verified")

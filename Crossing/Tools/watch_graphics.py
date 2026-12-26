@@ -73,6 +73,7 @@ RESIDENT_COUNTERS = ("Frames Enrolled NativeSelections NativeMirrors ReleasedMir
                      "InputSeeds SharedPublishes SharedInputBytes MergedRanges MergeExtraBytes StagingMisses "
                      "PoseCalls SweepCalls PoseBytes SweepBytes PatchDispatches PatchRows PatchCopyBytes PatchIndexBytes "
                      "AcquireTicks PlanTicks CopyTicks SetDataTicks PatchTicks PatchObserved PatchCompletedPages "
+                     "RetainedPoses RetainedSelections RetainedInputFrames RetainedInputRows "
                      "PatchObservedTicks RepeatedFrames RepeatedSelections RepeatedEnrolled RepeatedInterpolated "
                      "RepeatedInversesReused RepeatedPoseBytes RepeatedSweepBytes RepeatedStablePublishes "
                      "RepeatedDirtyRows RepeatedDenseExtraBytes RepeatedDenseTrimmedBytes").split()
@@ -159,6 +160,22 @@ def residency(row, previous=None):
             and tables == 2 * frames and rows % 2 == 0 and (frames or not rows) and row["Waits"] == 0
             and delta["Interpolated"] <= delta["Enrolled"] and row["PositionMismatches"] == 0,
             "Inconsistent native walker publication")
+    # A busy attempt can retain selection without submitting. Only completed
+    # input pairs count here, including the inactive slots in each prefix.
+    held, slots = delta["RetainedInputFrames"], delta["RetainedInputRows"]
+    other = rows // 2 - slots
+    require(bool(held) == bool(slots) and held <= slots <= delta["RetainedSelections"] <=
+            delta["RetainedPoses"] <= delta["RepeatedSelections"] and
+            held <= delta["RepeatedInversesReused"] and
+            2 * held <= delta["RepeatedStablePublishes"] <= 2 * delta["RepeatedFrames"] and
+            other >= frames - held and bool(other) == bool(frames - held) and
+            delta["NativeDirtyRows"] + delta["DenseExtraRows"] <= 2 * other and
+            (row["Mode"] != "omit" or not held), "Invalid retained walker inputs")
+    if held and held == delta["RepeatedFrames"]:
+        require(delta["RepeatedInversesReused"] == delta["RepeatedEnrolled"] <= slots and
+                not any(delta["Repeated" + k] for k in ("PoseBytes", "SweepBytes", "DirtyRows",
+                                                       "DenseExtraBytes", "DenseTrimmedBytes")),
+                "Rebuilt or transferred inputs during a fully held repeat")
     if frames:
         require(row["NativeMirrors"] > 0 and delta["Enrolled"] >= frames
                 and delta["Readbacks"] + delta["Fences"] >= frames,
@@ -239,7 +256,8 @@ def _walker_callbacks(report, log):
     # color/caster bin and a uint per slot. Only the first primary family
     # reads the two XZ words per slot. All lenses share that slot count.
     slots = reflected = 0
-    for frame in frames.values():
+    eligible = []
+    for (session,sequence), frame in frames.items():
         direct = [name for name in families if (name, False) in frame]
         river = [name for name in families if (name, True) in frame]
         require(direct and (not river or river == direct), "Incomplete walker camera families")
@@ -256,7 +274,17 @@ def _walker_callbacks(report, log):
             counts.add(count)
         require(len(counts) == 1 and (not river or cameras[False][0] != cameras[True][0]),
                 "Different walker slot counts or duplicate lenses")
-        slots += counts.pop()
+        count = counts.pop()
+        slots += count
+        # A retained pair has the same complete camera/family signatures
+        # as its immediate predecessor, with no primary motion recording.
+        if cameras[False][1] == "False" and frame == frames.get((session,sequence-1)):
+            eligible.append(count)
+    held = report["RetainedInputFrames"]
+    if held:
+        eligible.sort()
+        require(held <= len(eligible) and sum(eligible[:held]) <= report["RetainedInputRows"] <= sum(eligible[-held:]),
+                "Retained walker inputs do not fit adjacent camera submissions")
     require(len(frames) == report["Frames"] and slots == report["VerifiedPositions"] and
             report["MainRendered"] <= len(frames) and report["MirrorRendered"] <= reflected and
             all(seen[name, False] == row["Primary"] and seen[name, True] == row["Mirror"]

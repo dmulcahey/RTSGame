@@ -45,6 +45,7 @@ Shader "Crossing/RidgePatina"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DistanceFog.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Random.hlsl"
+            #include "../../Valley/Resources/Valley/RidgeWeather.hlsl"
             TEXTURE2D(_Wear);
             SAMPLER(sampler_Wear);
             struct SurfaceVertex
@@ -160,7 +161,7 @@ Shader "Crossing/RidgePatina"
                 data.normalWS=bumped;
                 data.viewDirectionWS=view;
                 data.shadowCoord=TransformWorldToShadowCoord(v.world,false);
-                data.bakedGI=SampleSH(bumped);
+                data.bakedGI=SampleSH(bumped)*ArcadeSky(v.world,bumped);
                 data.shadowMask=1;
                 data.normalizedScreenSpaceUV=GetNormalizedScreenSpaceUV(v.clipPos);
                 data.preExposureMultiplier=GetPreExposureMultiplier();

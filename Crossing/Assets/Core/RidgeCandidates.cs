@@ -35,7 +35,10 @@ namespace Crossing
         {
             public int Prepared,Ordered,Published,Rejected,Invalidated,Used,Reused,ReusedPopulated;
             public int Changed,Escaped,Moved,Overflow,DirectQueries,OverflowQueries,PendingQueries,EscapeQueries;
-            public long Gathered,Visits,Sweeps;
+            // Blocked advances can queue or try passing. Mask hits save
+            // actual queries. Clipped counts cleared bits, not visits saved.
+            public int Blocked,Passing,Passed,MaskHits,MaskChanges;
+            public long Gathered,Visits,Sweeps,Clipped;
             public int Built => Prepared+Ordered;
             public int Unused => Built-Published-Rejected;
             public int Fallback => OverflowQueries+PendingQueries+EscapeQueries;
@@ -1330,11 +1333,58 @@ namespace Crossing
                 Mark(index,Column(x-r),Row(y-r),Column(x+r),Row(y+r));
             }
 
+            // One ordered mover can try the forward sweep and both tangents.
+            // The mask borrows Selection only between those probes. No search,
+            // movement, callback or other grid writer can intervene there.
+            internal ref struct SweepMask
+            {
+                internal readonly double Reach;
+                internal bool Last;
+                internal (int L,int T,int R,int B)? Cells;
+                internal SweepMask(double step)
+                {
+                    Last=false;
+                    Reach=step+1; // cover rounding on a tangent at full speed
+                    Cells=null;
+                }
+            }
+
             internal void Obstructions(Span<uint> rows,Duel game,Unit u,double x,double y,bool sweep)
             {
+                Query(rows,ObstructionBounds(game,u,x,y,sweep));
+            }
+
+            private (int L,int T,int R,int B) ObstructionBounds(Duel game,Unit u,double x,double y,bool sweep)
+            {
                 int r=Pad(game.Scale,u.Kind);
-                Query(rows,sweep ? Math.Min(x,u.X)-r : x-r,sweep ? Math.Min(y,u.Y)-r : y-r,
+                return Bounds(sweep ? Math.Min(x,u.X)-r : x-r,sweep ? Math.Min(y,u.Y)-r : y-r,
                     sweep ? Math.Max(x,u.X)+r : x+r,sweep ? Math.Max(y,u.Y)+r : y+r);
+            }
+
+            internal bool Obstructions(Span<uint> rows,Duel game,Unit u,double x,double y,bool sweep,ref SweepMask mask)
+            {
+                var cells=ObstructionBounds(game,u,x,y,sweep);
+                if(mask.Reach>0 && Math.Abs(x-u.X)<=mask.Reach && Math.Abs(y-u.Y)<=mask.Reach)
+                {
+                    if(mask.Cells==cells) return true;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                    if(mask.Cells!=null) ++TrafficWork.MaskChanges;
+#endif
+                    mask.Cells=cells;
+                }
+                else mask.Cells=null;
+                Query(rows,cells);
+                return false;
+            }
+
+            // Clearing a leaf does not change iteration order. Its summary
+            // may still ask the next probe to inspect a now empty word.
+            internal void Clip(Span<uint> rows,int i)
+            {
+                rows[summary+(i>>5)]&=~(1u<<(i&31));
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                ++TrafficWork.Clipped;
+#endif
             }
 
             // Each waiting body already covers its own pad. Adding the
@@ -1371,10 +1421,16 @@ namespace Crossing
                 present|=bit;
             }
 
-            private void Query(Span<uint> rows,double x0,double y0,double x1,double y1)
+            private (int L,int T,int R,int B) Bounds(double x0,double y0,double x1,double y1) =>
+                (Column(x0),Row(y0),Column(x1),Row(y1));
+
+            private void Query(Span<uint> rows,double x0,double y0,double x1,double y1) =>
+                Query(rows,Bounds(x0,y0,x1,y1));
+
+            private void Query(Span<uint> rows,(int L,int T,int R,int B) cells)
             {
                 rows.Slice(0,roots==0 ? summary : roots).Clear();
-                int a=Column(x0), b=Column(x1), first=Row(y0), last=Row(y1);
+                var (a,first,b,last)=cells;
                 ReadCells(rows,heads,width,a,first,b,last);
                 if(hasCoarse)
                     ReadCells(rows,coarse,coarseWidth,a>>TierShift,first>>TierShift,b>>TierShift,last>>TierShift);

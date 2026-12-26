@@ -213,7 +213,7 @@ Shader "Crossing/RidgeGlass"
                 // The one-shot probes precede weather changes. Respond to
                 // the live key while leaving the lit interior untouched.
                 float key = saturate(Luminance(sun.color));
-                float3 fill = max(0, SampleSH(n)) + .17*sun.color*saturate(dot(n,sun.direction))*sun.shadowAttenuation;
+                float3 fill = ArcadeSky(i.world,n)*max(0, SampleSH(n)) + .17*sun.color*saturate(dot(n,sun.direction))*sun.shadowAttenuation;
                 float reflected = lerp(finish.specular.r, 1, Pow4(edge)*edge);
                 if (_LiftLaminate > .5)
                 {

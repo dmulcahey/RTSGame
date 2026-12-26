@@ -266,14 +266,14 @@ def maintenance(project=None):
                     pass
 
 
-def _descendant(pid, owner, parents):
+def _nearest_owner(pid, owners, parents):
     seen = set()
     while pid > 1 and pid not in seen:
-        if pid == owner:
-            return True
+        if pid in owners:
+            return pid
         seen.add(pid)
         pid = parents.get(pid, 0)
-    return False
+    return None
 
 
 def _inherited():
@@ -293,7 +293,8 @@ def _authenticate():
             rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid='], text=True)
         except (OSError, subprocess.CalledProcessError):
             raise SystemExit(invalid) from None
-        if not _descendant(os.getppid(), pid, dict(map(int, row.split()) for row in rows.splitlines() if row.strip())):
+        parents = dict(map(int, row.split()) for row in rows.splitlines() if row.strip())
+        if _nearest_owner(os.getppid(), {pid}, parents) is None:
             raise SystemExit(invalid)
     with _registry() as state:
         for job in state['jobs']:
@@ -953,11 +954,14 @@ def _other_blockers(*, trial):
             if name in BLOCKERS and (trial or name not in MEASUREMENT_ONLY):
                 tasks.append((int(pid), name))
     with _registry() as state:
-        owners = [(job['pid'], job['resource']) for job in state['jobs']
-                  if job['active'] and job['resource'] in INITIAL
-                  and job['ticket'] != os.environ['MERIDIAN_TICKET']]
-    return [name for pid, name in tasks if not any(
-        _supports(resource, name) and _descendant(pid, owner, parents) for owner, resource in owners)]
+        owners = {job['pid']: job for job in state['jobs'] if job['active'] and job['resource'] in INITIAL}
+    busy = []
+    for pid, name in tasks:
+        # An outer peer must not hide this launcher's own exiting helpers.
+        owner = owners.get(_nearest_owner(pid, owners, parents))
+        if not owner or owner['ticket'] == os.environ['MERIDIAN_TICKET'] or not _supports(owner['resource'], name):
+            busy.append(name)
+    return busy
 
 
 def check(label):
@@ -975,10 +979,10 @@ def _check(label, functional, *, trial=False):
             busy = _other_blockers(trial=trial)
         else:
             busy = blockers(subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True))
-        # The last Editor can release its lease while its processes are still
-        # exiting. Recheck before a functional Watch launch only. A blocker
-        # during capture or an isolated measurement still invalidates the run.
-        draining = (functional and label == 'watch-start' and attempt < 2 and
+        # Hold the functional Editor slot through helper teardown. Watch
+        # retains its startup guard. Never retry a timing or capture here.
+        draining = (functional and not trial and attempt < 2 and
+                    label in ('crossing-editor-exit-preview', 'watch-start') and
                     set(busy) <= {'Unity', 'UnityShaderCompiler', 'UnityPackageManager'})
         if busy and (draining or set(busy) == {'zenserver'} or
                      (attempt < 10 and set(busy) == {'UnityPackageManager'})):

@@ -2048,6 +2048,7 @@ Shader "Crossing/ValleySurface"
                 }
                 // Cool reflected sky under the span, warm indirect road light
                 // on the structure above. Both use the animated surface normal.
+                ambient *= ArcadeSky(i.world,n);
                 float facingGround = saturate(.52-.52*n.y);
                 float pool = (1-smoothstep(7,12,abs(i.world.x)))*(1-smoothstep(-1.7,2.5,i.world.y));
                 ambient += facingGround * lerp(float3(.115,.077,.039),float3(.049,.154,.164),pool);

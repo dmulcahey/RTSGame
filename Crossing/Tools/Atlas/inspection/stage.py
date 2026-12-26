@@ -65,12 +65,21 @@ def shell(s):
 def glass(s):
     s=before(s,'half4 Fragment(Varying i, FRONT_FACE_TYPE',common)
     s=before(s,'float3 lit = (env*reflected', 'env=AtlasEnv(env);')
+    # The second, internal return samples the district. Preserve the guide's
+    # production sum, but attribute the returned part to the probe. Use the
+    # very same attenuation for both parts, including the gasket below.
+    s=before(s,'float3 guide = 0;', 'float3 atlasReturn = 0, atlasInternal = 0;')
+    s=patch(s,'guide += bounce *','atlasReturn = bounce *')
+    coat = '_LightGuide * guide * density * (1-.65*reflected)'
+    s=patch(s,'lit += '+coat+';',
+            'atlasInternal = '+coat.replace('guide','atlasReturn')+';\n'
+            '                    lit += '+coat.replace('guide','(guide + atlasReturn)')+';')
     return before(s,'return half4(pane * opacity, opacity);',"""
     if (_AtlasChannel>.5)
     {
         float k=(1-.76*gasket);
         float scale=k*lerp(.38,1,key);
-        float3 reflectionTerm=env*reflected*scale;
+        float3 reflectionTerm=env*reflected*scale + atlasInternal*k;
         float3 indirectTerm=fill*tint*coating*scale;
         return AtlasDebug(tint,side*i.normal,n,0,rough,1,glint*k,indirectTerm,reflectionTerm,
             opacity,lit-reflectionTerm-indirectTerm-glint*k);
@@ -78,8 +87,15 @@ def glass(s):
 
 def walker(s):
     s=before(s,'half4 WalkerFragment(WalkerVarying i)',common)
+    fill = 'ambient * ArcadeSky(i.world,n)'
+    s=patch(s,'float3 tactical = f.paint * ('+fill+' +',
+            'float3 atlasSky = '+fill+';\n        float3 tactical = f.paint * (atlasSky +')
     s=before(s,'return half4(WalkerHaze(tactical,',"""
-    if (_AtlasChannel>.5) return AtlasDebug(f.paint,n,n,0,1,1,tactical-f.paint*ambient,f.paint*ambient,0,1,0);""")
+    if (_AtlasChannel>.5)
+    {
+        float3 atlasAmbient = f.paint * atlasSky;
+        return AtlasDebug(f.paint,n,n,0,1,1,tactical-atlasAmbient,atlasAmbient,0,1,0);
+    }""")
     s=before(s,'float3 color = EnvironmentBRDF(brdf, ambient, reflection, fresnel)', 'reflection=AtlasEnv(reflection);')
     return before(s,'color += f.paint * f.emission;',"""
     if (_AtlasChannel>.5)

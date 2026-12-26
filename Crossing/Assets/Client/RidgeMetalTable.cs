@@ -476,6 +476,38 @@ namespace Crossing
             return rows.IsCreated && count<=rows.Length && Prepare(rows,count,sample,out buffer);
         }
 
+        // The producer proved this entire prefix immutable. Borrow the last
+        // submitted input, never a prior page's writable outputs. Even an
+        // idle resident needs a new reader until this camera tail retires.
+        internal bool TryRetain(int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer)
+        {
+            buffer=null!;
+            var input=recent;
+            if (input==null || input.Retired || input.Sequence+1!=sample.Sequence || input.Data.Valid!=count ||
+                !owner.Claim(sample,ref written,out var storage)) return false;
+            storage[column]?.Dispose();
+            storage[column]=input;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            Stable(count,input.Readers!=0);
+#endif
+            input.Readers++;
+            input.Sequence=sample.Sequence;
+            buffer=input.Data.Buffer;
+            owner.Bind(buffer);
+            return true;
+        }
+
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        private void Stable(int count,bool shared)
+        {
+            owner.NativeRows+=count;
+            owner.StablePublishes++;
+            if (!shared) return;
+            owner.SharedPublishes++;
+            owner.SharedInputBytes+=(long)count*stride;
+        }
+#endif
+
         // GPU-only outputs have no CPU mirror and are never seeded with
         // visible indices or indirect commands by the upload path.
         internal bool TryOutput(int count,in RidgePresentationFrame sample,out GraphicsBuffer buffer) =>
@@ -559,10 +591,7 @@ namespace Crossing
                     .SequenceEqual(MemoryMarshal.AsBytes(last.Data.Prior.AsReadOnlySpan().Slice(0,count))))
             {
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                owner.SharedPublishes++;
-                owner.SharedInputBytes+=(long)count*stride;
-                owner.NativeRows+=count;
-                owner.StablePublishes++;
+                Stable(count,true);
 #endif
                 return last;
             }

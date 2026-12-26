@@ -91,6 +91,7 @@ namespace Crossing.Editor
             CheckBuildSettings();
             ValleyProfiles.Prepare();
             WaterDetail.Prepare();
+            ArcadeSkyBake.Prepare();
             AssetDatabase.SaveAssets();
             string folder = diagnostics ? "Diagnostics" : "Stage";
             Directory.CreateDirectory("Builds/" + folder);

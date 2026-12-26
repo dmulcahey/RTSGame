@@ -6,6 +6,40 @@ using Object = UnityEngine.Object;
 
 namespace Crossing
 {
+    // Low-frequency public irradiance, in the canonical opaque arcade's
+    // local metres. Two samples across the narrow entrance pier. Pad the
+    // footprint by the shell height to retain the open-street transition.
+    internal static class RidgeCourtSky
+    {
+        internal const string Resource = "ArcadeSky";
+        internal const float Step = .4f;
+        internal static Vector3Int Grid(Bounds bounds)
+        {
+            int border=Mathf.CeilToInt(bounds.size.y/Step)+1;
+            return Vector3Int.CeilToInt(bounds.size/Step)+new Vector3Int(2*border,2,2*border);
+        }
+        internal static Vector3 Point(Bounds b,Vector3Int grid,int x,int y,int z) =>
+            b.center+Step*(new Vector3(x+.5f,y+.5f,z+.5f)-.5f*(Vector3)grid);
+
+        internal static float Fade(Bounds b,Vector3 point)
+        {
+            var p=point-b.center;
+            float outside=Mathf.Max(Mathf.Abs(p.x)-b.extents.x,Mathf.Abs(p.z)-b.extents.z);
+            return Mathf.SmoothStep(1,0,outside/b.extents.y-1);
+        }
+
+        // The installed courts have positive, independently editable scale
+        // on each axis and a street bearing of 0 or 180 degrees. The centre
+        // of the renderer bounds is the world centre of the local volume.
+        internal static Vector4 Frame(Transform source,Texture3D field,float height)
+        {
+            var scale=source.lossyScale;
+            float turn=source.forward.z<0 ? -1 : 1;
+            return new Vector4(turn/(Step*field.width*scale.x),1/(Step*field.height*scale.y),
+                turn/(Step*field.depth*scale.z),height);
+        }
+    }
+
     // Only the public sky, fixed streets and the field clock drive weather.
     // In particular the rain never queries colliders or a list of occupants.
     internal sealed class RidgeWeather : IDisposable
@@ -17,6 +51,10 @@ namespace Crossing
         private static readonly int Ceiling = Shader.PropertyToID("_RainCeiling");
         private readonly Material drops = new Material(Resources.Load<Shader>("Valley/RidgeRain"));
         private readonly Vector4[] roof = new Vector4[RidgeMap.Banks];
+        private static readonly int Sky = Shader.PropertyToID("_ArcadeSky");
+        private static readonly int Frame = Shader.PropertyToID("_ArcadeFrame");
+        private static readonly int Bias = Shader.PropertyToID("_ArcadeBias");
+        private readonly Vector4[] frame = new Vector4[RidgeMap.Banks];
         private Transform? courts;
 
         // The two public arcades face opposite ways but both are on the street
@@ -25,8 +63,9 @@ namespace Crossing
         internal void BindCourts(Transform? current)
         {
             if (ReferenceEquals(courts,current)) return;
-            courts = current;
             Array.Clear(roof,0,roof.Length);
+            Array.Clear(frame,0,frame.Length);
+            Texture3D? sky=null;
             Vector4 ceiling = Vector4.zero;
             int count = 0;
             if (current != null)
@@ -37,13 +76,24 @@ namespace Crossing
                     var socket = group.transform.Find(RidgeMarketLighting.Centre);
                     var levels = group.GetLODs();
                     if (!socket || levels.Length == 0 || levels[0].renderers.Length == 0) continue;
-                    var box = levels[0].renderers[0].bounds;
+                    sky??=Resources.Load<Texture3D>(RidgeCourtSky.Resource);
+                    if(!sky) throw new InvalidOperationException("Missing public arcade sky.");
+                    var renderer=levels[0].renderers[0];
+                    var box=renderer.bounds;
+                    frame[count]=RidgeCourtSky.Frame(renderer.transform,sky,box.center.y);
                     roof[count] = new Vector4(box.center.x,box.center.z,box.extents.x,box.extents.z);
                     ceiling[count++] = socket.position.y + .12f;
                 }
             }
+            Shader.SetGlobalTexture(Sky,sky);
+            Shader.SetGlobalVectorArray(Frame,frame);
+            // Offset half a voxel along the receiver normal. Use the actual
+            // local field dimensions after a map or authoring change.
+            Shader.SetGlobalVector(Bias,sky==null ? Vector4.zero :
+                new Vector4(.5f/sky.width,.5f/sky.height,.5f/sky.depth,0));
             Shader.SetGlobalVectorArray(Roof,roof);
             Shader.SetGlobalVector(Ceiling,ceiling);
+            courts=current;
         }
 
         // Keep whole, centred cells in both vertical layers. The same
@@ -80,7 +130,8 @@ namespace Crossing
             Shader.SetGlobalVector(Climate,Vector4.zero);
             Shader.SetGlobalFloat(Detail,0);
             BindCourts(null);
-            Object.Destroy(drops);
+            if(Application.isPlaying) Object.Destroy(drops);
+            else Object.DestroyImmediate(drops);
         }
     }
 }

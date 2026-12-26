@@ -679,6 +679,80 @@ namespace Crossing
                 $"{advancing} AI-directed non-workers displaced by tick {sample.Tick}.");
         }
 
+        // The first queued return proves movement. This compact replay also
+        // covers repeated decisions, combat and an actual second harvest.
+        // Revisit the sample interval if standard planning or haul times change.
+        private static void CheckRenewals(RecordedMatch history)
+        {
+            var cursor=history.Open(history.StartTick,0);
+            var prior=cursor.Game.WatchReport(RidgeWatch.All);
+            int seats=prior.SeatCount,interval=prior.Config.ThinkTicks;
+            var founders=prior.Units.Where(c=>c.Kind==Hull.Worker && c.NodeId>=0)
+                .ToDictionary(c=>c.Id,c=>c.NodeId);
+            var delivered=new HashSet<int>();
+            var renewed=new HashSet<int>();
+            var directed=new HashSet<int>();
+            // The fourth seat on each bank shares a district. Keep per-seat
+            // credits visible even when only one crew serves that source.
+            var districts=Enumerable.Range(0,seats).Select(s=>RidgeLayout.HomeNode(prior.HomeFor(s))).ToHashSet();
+            int[] Credits() => Enumerable.Range(0,seats).Select(s=>cursor.Game.View(s).Delivered).ToArray();
+            var ledger=Credits();
+            void CheckDistricts()
+            {
+                if(!districts.SetEquals(renewed.Select(id=>founders[id])))
+                    throw new InvalidDataException($"Expected renewed harvest in each district. Alloy credits {string.Join(',',ledger)}.");
+            }
+
+            int input=0,rounds=0;
+            bool unpaid=false;
+            while(prior.Tick+interval<=history.EndTick)
+            {
+                int tick=prior.Tick+interval;
+                int end=history.Position(tick,beforeOrders:true);
+                var decisions=new HashSet<int>();
+                while(input<end)
+                {
+                    var item=history.Inputs[input++];
+                    if(item.Origin==InputOrigin.Decision && item.Tick==prior.Tick) decisions.Add(item.Seat);
+                    if(item.Origin!=InputOrigin.Controller || !item.Accepted) continue;
+                    if(item.Order.Action is Maneuver.March or Maneuver.Attack) directed.Add(item.Order.Unit);
+                    else directed.Remove(item.Order.Unit);
+                }
+                cursor.Advance(tick,end);
+                var report=cursor.Game.WatchReport(RidgeWatch.All);
+                var old=prior.Units.ToDictionary(c=>c.Id);
+                if(decisions.Count!=seats || !report.Events.Any(e=>e.Tick>prior.Tick && e.Damage>0) ||
+                    !report.Units.Any(c=>c.Kind is Hull.Patrol or Hull.Scout or Hull.Heavy &&
+                        directed.Contains(c.Id) && old.TryGetValue(c.Id,out var before) && (c.X!=before.X || c.Y!=before.Y)))
+                    throw new InvalidDataException($"Missing decisions, AI-directed travel or damage through tick {tick}.");
+
+                var credit=Credits();
+                bool loaded=false;
+                foreach(var crew in report.Units)
+                {
+                    if(!founders.TryGetValue(crew.Id,out int node) || crew.NodeId!=node) continue;
+                    if(crew.State==Work.Return && crew.Cargo>0) loaded=true;
+                    if(crew.State!=Work.Gather || crew.Cargo!=0) continue;
+                    if(old.TryGetValue(crew.Id,out var carrier) && carrier.NodeId==node &&
+                        carrier.State==Work.Return && carrier.Cargo>0 && carrier.CargoKind==0 &&
+                        credit[crew.Seat]>ledger[crew.Seat]) delivered.Add(crew.Id);
+                    if(delivered.Contains(crew.Id) && crew.WorkTicks>0) renewed.Add(crew.Id);
+                }
+                prior=report;
+                ledger=credit;
+                rounds++;
+                if(!unpaid && loaded && ledger.All(c=>c==0))
+                {
+                    RejectRecording(CheckDistricts,"a load in transit as renewed harvest");
+                    unpaid=true;
+                }
+            }
+            Require(unpaid,"Missed the negative control before the first alloy delivery.");
+            CheckDistricts();
+            Console.WriteLine($"PASS {rounds} mixed intervals on {seats} seats, {renewed.Count} returning harvesters " +
+                $"across {districts.Count} districts. Alloy credits {string.Join(',',ledger)}.");
+        }
+
         internal static void ActiveRosterChecks()
         {
             const int active=100,ticks=2;
@@ -731,6 +805,10 @@ namespace Crossing
                 Require(spread.Minimum>baseline.Minimum && spread.ActorTicks>baseline.ActorTicks,
                     $"Maneuvers lost sustained activity on {participants} seats. Minimum {spread.Minimum} vs " +
                     $"{baseline.Minimum}, actor ticks {spread.ActorTicks} vs {baseline.ActorTicks}.");
+                // A half-column keeps the multi-decision control small.
+                // Allow time for pickup, transport and another harvest.
+                var renewed=ActiveRoster(columnSize/2,participants,3*RidgeConfig.Standard.GatherTicks,maneuvers:true);
+                CheckRenewals(RecordedMatch.Read(renewed.Encode()));
                 var bytes=ActiveRoster(active,participants,ticks).Encode();
                 var history=RecordedMatch.Read(bytes);
                 history.Verify();

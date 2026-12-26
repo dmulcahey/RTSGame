@@ -653,6 +653,7 @@ namespace Crossing.Editor
         public static void Verify()
         {
             VerifyManaged();
+            ArcadeSkyBake.Verify();
             River(false);
         }
 

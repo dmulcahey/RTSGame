@@ -47,6 +47,7 @@ namespace Crossing
         {
             internal static int RowBudget => NeighborSlots;
             internal int Slots => neighbors.Length;
+            internal int SweepPad(Hull kind) => Pad(owner.Scale,kind);
             internal int RouteBytes => System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>();
             internal long BufferedBytes => (long)(neighbors.Length+pages.Length+dirtyWords.Length)*sizeof(int)+
                 (long)edits.Length*sizeof(uint);
@@ -987,8 +988,73 @@ namespace Crossing
             if(grid.Alone(0) || grid.OpenGround(0) || Walkable(a,a.X,a.Y))
                 throw new InvalidOperationException("Changed walls kept stale clearance");
             physicalSpans=priorMap;
+            CheckSweepMasks(y,step);
             CheckHeldTravel(x,y,step);
             CheckBufferedTravel(x,y,step);
+        }
+
+        // Focused staged geometry. The second tangent can hit a row missed
+        // by the first. Force a new search on a changed cell or a deliberately
+        // oversized step, even when the other bound still matches.
+        private void CheckSweepMasks(int y,int step)
+        {
+            units.Clear();
+            quarters.Clear();
+            var grid=candidates=new CandidateGrid();
+            const Hull kind=Hull.Worker;
+            int left=RidgeLayout.OriginX-layout.Margin,centre=left+grid.Pitch/2;
+            int gap=Scale.Gap(kind,kind);
+            var a=RidgeAdd(0,kind,(centre,y));
+            var b=RidgeAdd(1,kind,(centre+gap+step-1,y));
+            void Probe(ref CandidateGrid.SweepMask mask,int dx,Unit? expected)
+            {
+                double x=a.X+dx;
+                var hit=ConflictRows(a,x,y,true,default,grid,ref mask,-1);
+                if(hit!=expected || hit!=ConflictRows(a,x,y,true,default,null))
+                    throw new InvalidOperationException($"Passing mask lost first blocker at {a.X} + {dx}");
+            }
+
+            grid.Build(this,RidgePhase.Travel);
+            var mask=new CandidateGrid.SweepMask(step);
+            Probe(ref mask,-step,null);
+            Probe(ref mask,step,b);
+            if(TravelNeighborhoods.MaskHits!=1 || TravelNeighborhoods.Clipped!=0)
+                throw new InvalidOperationException("Same-cell tangent discarded a reachable row");
+
+            long allocated=GC.GetAllocatedBytesForCurrentThread();
+            for(int i=0;i<CandidateGrid.MinRoster;i++)
+            {
+                mask=new CandidateGrid.SweepMask(step);
+                Probe(ref mask,-step,null);
+                Probe(ref mask,step,b);
+            }
+            if(GC.GetAllocatedBytesForCurrentThread()!=allocated)
+                throw new InvalidOperationException("Warmed passing probes allocated storage");
+
+            int far=3*(step+1);
+            b.X=centre+gap+far;
+            grid.Build(this,RidgePhase.Travel);
+            mask=new CandidateGrid.SweepMask(step);
+            Probe(ref mask,-step,null);
+            Probe(ref mask,step,null);
+            Probe(ref mask,far+1,b);
+            var w=TravelNeighborhoods;
+            if(w.DirectQueries!=2 || w.MaskHits!=1 || w.Clipped!=1 || w.Visits!=2*units.Count+1)
+                throw new InvalidOperationException("Overlong sweep kept clipped rows or ordinary tangents repeated them");
+
+            // Only the second probe reaches the adjacent cell. Align its
+            // blocker to the first millimetre of that cell after padding.
+            int edge=left+grid.Pitch,pad=grid.SweepPad(kind);
+            a.X=edge-pad-1;
+            b.X=edge+pad;
+            int cross=b.MapX-a.MapX-gap+1;
+            grid.Build(this,RidgePhase.Travel);
+            mask=new CandidateGrid.SweepMask(cross);
+            Probe(ref mask,-cross,null);
+            Probe(ref mask,cross,b);
+            if(TravelNeighborhoods.MaskChanges!=1 || TravelNeighborhoods.DirectQueries!=2 ||
+                TravelNeighborhoods.MaskHits!=0 || TravelNeighborhoods.Visits!=units.Count+1)
+                throw new InvalidOperationException("Passing across a cell boundary did not refresh the mask");
         }
 
         // Staged tie at a ferry ramp. Only these two boarding legs have
@@ -1832,6 +1898,43 @@ namespace Crossing
             Console.WriteLine($"Combat candidate visits dense={dense} before={before} after={after}");
         }
 
+        // Staged opposing Scout files. Each centre starts at legal contact.
+        // Place destinations beyond the opposing file so that a blocked
+        // advance tries passing instead of holding for a shared endpoint.
+        internal int StageOpposingFiles()
+        {
+            const Hull kind=Hull.Scout;
+            int side=(int)Math.Ceiling(Math.Sqrt(CandidateGrid.MinRoster));
+            if((side&1)!=0) ++side;
+            int gap=Scale.Gap(kind,kind),reach=3*gap;
+            (int X,int Y) ClearGround()
+            {
+                for(int x=RidgeLayout.OriginX+RidgeLayout.Bank+reach;x+(side-1)*gap+reach<RidgeLayout.OriginX+layout.Margin;x+=gap)
+                for(int y=layout.Top+gap;y+side*gap<layout.Bottom;y+=gap)
+                    if(CurrentPassages.OpenTravel(kind,x-reach,y-gap,x+(side-1)*gap+reach,y+side*gap))
+                        return (x,y);
+                throw new InvalidOperationException("No open crossing for opposing files");
+            }
+            var start=ClearGround();
+            var orders=new Directive[side*side];
+            using(var edit=new Scenario.Edit(this))
+            {
+                for(int row=0;row<side;row++)
+                for(int col=0;col<side;col++)
+                {
+                    int x=start.X+col*gap,y=start.Y+row*gap;
+                    var actor=RidgeAdd(0,kind,(x,y));
+                    int target=x+((col&1)==0 ? reach : -reach);
+                    if(!RidgeOpen(actor,x,y) || !ClearWatchLane(0,kind,x,y,target,y))
+                        throw new InvalidOperationException("Illegal Scout approach");
+                    orders[row*side+col]=new Directive(Maneuver.March,actor.Id,target,y,flags:OrderFlags.Direct);
+                }
+            }
+            foreach(var order in orders)
+                if(!Apply(0,order)) throw new InvalidOperationException("Rejected Scout crossing");
+            return orders.Length;
+        }
+
         // Staged deployments only. Every destination is a legal player order.
         internal int StageMarchingLines(int crew, bool dense)
         {
@@ -2560,6 +2663,41 @@ namespace Crossing
             Console.WriteLine($"Travel sight lost={lost} regained={regained} withdrawnBuilt={rebuilt} warm={warm}");
         }
 
+        private static void OpposingFiles()
+        {
+            var game=MarchingField(RidgeConfig.Standard,true);
+            using var history=Scenario.Record(game,watch:true);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            int count=game.StageOpposingFiles();
+            var start=history.Capture();
+            Require(start.Staged && count>=Duel.IndexedRoster,"Missing staged Scout crossing");
+            var direct=start.Fork(game.Tick);
+            direct.UseCandidateScans(blockers:true,shooters:true);
+            long hits=0,changed=0,queries=0,clipped=0,visits=0,sweeps=0,passed=0,blocked=0,attempts=0;
+            for(int i=0;i<Duel.Rate;++i)
+            {
+                game.Step(); direct.Step();
+                var w=game.TravelNeighborhoods;
+                Require(game.SaveState().SequenceEqual(direct.SaveState()),$"Opposing files diverged at {i}");
+                for(int seat=0;seat<game.SeatCount;++seat)
+                    Require(SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(direct.View(seat))),
+                        $"Crossing changed seat {seat} at {i}");
+                hits+=w.MaskHits; changed+=w.MaskChanges; queries+=w.DirectQueries+w.Fallback;
+                clipped+=w.Clipped; visits+=w.Visits; sweeps+=w.Sweeps;
+                blocked+=w.Blocked; attempts+=w.Passing; passed+=w.Passed;
+                if(i==0)
+                    Require(w.Blocked==count && w.Passing==count && w.Passed>0 && w.Passed<count &&
+                        w.Moved==w.Passed && w.MaskHits>0 && w.Clipped>0 && w.EscapeQueries>0 &&
+                        direct.TravelBuilds==0,"Missing blocked and clear tangents after earlier movers escaped");
+            }
+            Require(hits>attempts && changed>0 && clipped>0 && sweeps>0 && passed<attempts && attempts<=blocked,
+                "Opposing files never exercised both tangents and a fresh sweep");
+            Console.WriteLine($"Opposing {count} blocked={blocked} attempts={attempts} passed={passed} " +
+                $"hits={hits} changes={changed} queries={queries} clipped={clipped} visits={visits} sweeps={sweeps}");
+            CapacityReplay(history,game);
+        }
+
         internal static void CandidateChecks()
         {
             TravelKnowledge();
@@ -2587,6 +2725,7 @@ namespace Crossing
                 setup.Reset(1);
                 Require(setup.Current.CheckSweepMembership(),"Reset sweep diverged");
             });
+            OpposingFiles();
             var battle=ScaleBattle(Preset((GridField("fog"),0)));
             var lot=ScaleLot(battle,Hull.Tower,11000,320);
             int post=battle.StageScaleActor(1,Hull.Tower,(lot.X,lot.Y),lot.Heading);

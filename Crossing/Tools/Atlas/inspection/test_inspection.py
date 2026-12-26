@@ -6,7 +6,7 @@ import unittest
 
 from PIL import Image
 
-from stage import patch, stage
+from stage import WATCH_SHADERS, glass, patch, stage, walker
 import hashlib
 from verify import inspect, matches
 from check_workers import check_view
@@ -24,6 +24,29 @@ class Inspection(unittest.TestCase):
         for s in ['n', 'xx']:
             with self.assertRaises(AssertionError):
                 patch(s,'x','y')
+
+    def test_light_channels(self):
+        # A covered walker and the reflected guide on the cobalt canopy exposed
+        # false direct light and emission. Check the installed patches before
+        # a player build. Revisit with the actual channels if the finishes change.
+        assets = Path(__file__).resolve().parents[3] / 'Assets'
+        shaders = {f: (assets / name).read_text() for name, f in WATCH_SHADERS.items()}
+        sheet = glass(shaders[glass])
+        distant = walker(shaders[walker])
+        for term in ('atlasReturn = bounce *', 'guide + atlasReturn',
+                     'atlasInternal = _LightGuide * atlasReturn * density',
+                     'reflectionTerm=env*reflected*scale + atlasInternal*k;',
+                     'opacity,lit-reflectionTerm-indirectTerm-glint*k'):
+            self.assertTrue(term in sheet, term)
+        for term in ('float3 atlasSky = ambient * ArcadeSky(i.world,n);',
+                     'float3 tactical = f.paint * (atlasSky +',
+                     'float3 atlasAmbient = f.paint * atlasSky;',
+                     'tactical-atlasAmbient,atlasAmbient,0,1,0'):
+            self.assertTrue(term in distant, term)
+        for fn, anchor in [(glass,'guide += bounce *'), (glass,'_LightGuide * guide * density'),
+                           (walker,'ambient * ArcadeSky(i.world,n)')]:
+            with self.subTest(anchor=anchor), self.assertRaises(AssertionError):
+                fn(shaders[fn].replace(anchor, '0'))
 
     def test_embed_refresh(self):
         with tempfile.TemporaryDirectory(dir='/private/tmp') as root:

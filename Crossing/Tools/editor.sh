@@ -44,10 +44,18 @@ if [[ ! -e "$plugin" && -f "$plugin.meta" && ! -L "$plugin.meta" ]]; then
   }
   trap restore_plugin_meta EXIT
 fi
+# Survey before releasing the Editor lease, even when batchmode or the
+# pipeline fails under set -e. Keep the original failure if both checks fail.
+run_editor() {
+  local result=0 survey=0
+  "$@" || result=$?
+  ./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-exit-preview || survey=$?
+  if (( result )); then return "$result"; fi
+  return "$survey"
+}
 if [[ "$1" == pipeline ]]; then
   shift
-  ./Tools/python.sh -B Tools/editor_pipeline.py "$@"
-  ./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-exit-preview
+  run_editor ./Tools/python.sh -B Tools/editor_pipeline.py "$@"
   exit
 fi
 engine="$(./Tools/python.sh -B Tools/toolchain.py editor --path editor)"
@@ -79,6 +87,5 @@ esac
 if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
   opts+=(-job-worker-count "$MERIDIAN_JOB_WORKERS")
 fi
-"$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
-./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-exit-preview
+run_editor "$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
 ./Tools/python.sh -B Tools/unity_log.py "Logs/$1.log"

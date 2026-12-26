@@ -813,7 +813,57 @@ class Isolation(unittest.TestCase):
                                 self.assertRaisesRegex(SystemExit, 'blocked by ' + Path(app).name):
                             isolation.check(label)
 
-    def test_watch_start_rechecks_transient_editor_exit_only_before_functional_capture(self):
+    def test_editor_exit_check_runs_even_on_engine_failure(self):
+        # Keep the real launcher's set -e and exit status handling. Stub only
+        # the tools inside this empty project so no Editor or build can start.
+        tools = self.root / 'Tools'
+        tools.mkdir()
+        launcher = tools / 'editor.sh'
+        launcher.write_bytes(Path(__file__).with_name('editor.sh').read_bytes())
+        stub = tools / 'python.sh'
+        stub.write_text("""#!/bin/bash
+set -eu
+case "$*" in
+  '-B ../benchmark/isolation.py owned editor'|'-B ../benchmark/isolation.py check crossing-editor-preview'|'-') ;;
+  '-B Tools/toolchain.py editor --path editor') echo "$PWD/Tools/python.sh";;
+  '-batchmode '*|'-B Tools/editor_pipeline.py') echo engine; exit "$ENGINE_RESULT";;
+  '-B ../benchmark/isolation.py check crossing-editor-exit-preview') echo survey; exit "$SURVEY_RESULT";;
+  '-B Tools/unity_log.py '*) echo log;;
+  *) echo "Unexpected tool $*" >&2; exit 2;;
+esac
+""")
+        stub.chmod(0o700)
+        for mode in ('import', 'pipeline'):
+            for engine, survey in ((0, 0), (0, 17), (13, 0), (13, 17)):
+                with self.subTest(mode=mode, engine=engine, survey=survey):
+                    env = dict(self.env, MERIDIAN_OWNER='fixture', ENGINE_RESULT=str(engine), SURVEY_RESULT=str(survey))
+                    result = subprocess.run(['/bin/bash', launcher, mode], env=env,
+                                            text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, engine or survey, result.stderr)
+                    expected = ['engine', 'survey']
+                    if mode == 'import' and not result.returncode:
+                        expected.append('log')
+                    self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_editor_exit_drains_own_helpers_without_waiting_for_a_peer(self):
+        # A failed launch can outlive the shell child. Keep the lease until
+        # a clean survey. A registered ancestor must never hide our own child.
+        owner, ticket = os.getpid(), 'a' * 48
+        jobs = [dict(pid=21, ticket='b' * 48, active=True, resource='editor'),
+                dict(pid=owner, ticket=ticket, active=True, resource='editor')]
+        peer = '21 1 /python\n77 21 /engine/Unity\n'
+        own = f'{owner} 21 /python\n88 {owner} /engine/UnityShaderCompiler\n'
+        orphan = '88 1 /engine/UnityShaderCompiler\n'
+        with mock.patch.dict(os.environ, MERIDIAN_OWNER=str(owner), MERIDIAN_TICKET=ticket), \
+                mock.patch.object(isolation, '_registry') as registry, \
+                mock.patch.object(isolation.subprocess, 'check_output',
+                                  side_effect=[peer + own, peer + orphan, peer]) as scan, \
+                mock.patch.object(isolation.time, 'sleep') as wait:
+            registry.return_value.__enter__.return_value = dict(jobs=jobs)
+            isolation.check('crossing-editor-exit-preview')
+            self.assertEqual((scan.call_count, wait.call_count), (3, 2))
+
+    def test_only_functional_editor_exit_and_watch_start_recheck_transient_helpers(self):
         # A failed Editor can briefly leave Unity and its shader workers visible
         # after their lease ends. No Watch process may start until both are gone.
         exiting = ['Unity', 'UnityShaderCompiler']
@@ -821,7 +871,10 @@ class Isolation(unittest.TestCase):
                 mock.patch.object(isolation.time, 'sleep') as wait:
             isolation._check('watch-start', True)
             self.assertEqual((scan.call_count, wait.call_count), (3, 2))
-        for phase, busy, delay in [('watch-start', exiting, 2), ('watch-start', ['Blender'], 0),
+        for phase, busy, delay in [('crossing-editor-exit-preview', exiting, 2),
+                                   ('crossing-editor-exit-preview', ['Unity', 'UnrealEditor'], 0),
+                                   ('crossing-editor-preview', exiting, 0),
+                                   ('watch-start', exiting, 2), ('watch-start', ['Blender'], 0),
                                    ('watch-start', ['Unity', 'The Crossing'], 0), ('watch-exit', exiting, 0)]:
             with self.subTest(phase=phase, busy=busy), mock.patch.object(isolation, '_other_blockers', return_value=busy), \
                     mock.patch.object(isolation.time, 'sleep') as wait:
@@ -830,8 +883,14 @@ class Isolation(unittest.TestCase):
                 self.assertEqual(wait.call_count, delay)
         with mock.patch.object(isolation.subprocess, 'check_output', return_value='/engine/Unity'), \
                 mock.patch.object(isolation.time, 'sleep') as wait:
+            for phase in ('watch-start', 'scorecard-start', 'scorecard-exit', 'crossing-editor-exit-preview'):
+                with self.assertRaisesRegex(SystemExit, 'blocked by Unity'):
+                    isolation._check(phase, False)
+            wait.assert_not_called()
+        with mock.patch.object(isolation, '_other_blockers', return_value=exiting), \
+                mock.patch.object(isolation.time, 'sleep') as wait:
             with self.assertRaisesRegex(SystemExit, 'blocked by Unity'):
-                isolation._check('watch-start', False)
+                isolation._check('crossing-editor-exit-preview', True, trial=True)
             wait.assert_not_called()
 
     def test_preview_waits_only_for_the_package_manager_to_exit(self):

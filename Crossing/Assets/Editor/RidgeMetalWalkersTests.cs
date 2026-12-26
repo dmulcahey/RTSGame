@@ -104,6 +104,102 @@ namespace Crossing.Editor
             Check(submitted==actors.Length,"Duplicated enrollment.");
         }
 
+        // Exercise the same immutable report and camera feedback as a held
+        // Watch stop. Read a real command on every frame, including retained
+        // frames. Selection, motion and page ownership are independent gates.
+        private static void HeldInputs(Camera main,Camera mirror)
+        {
+            var watch=new RidgeWatch(Side.Custodians,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
+            var report=watch.Observe(RidgeWatch.All);
+            var worker=report.Units.Find(c=>c.Kind==Hull.Worker && c.Health>0) ??
+                throw new InvalidOperationException("Missing worker in public roster.");
+            var key=new RidgeActorKey(report,worker);
+            int cpu=0, gpu=0;
+            using var company=new RidgeCompany((draw,mesh,n)=>
+            {
+                if (draw.shadowCastingMode!=ShadowCastingMode.ShadowsOnly) cpu+=n;
+            });
+            var holds=new Queue<Action<bool>>();
+            var args=new Args[1];
+            var expected=main;
+            bool pin=false;
+            company.InspectMetal=(draw,mesh,poses,visible,commands,bin,count)=>
+            {
+                if (pin && bin==0) holds.Enqueue(company.HoldMetalInspection());
+                commands.GetData(args,0,bin,1);
+                if (draw.shadowCastingMode==ShadowCastingMode.ShadowsOnly || args[0].instanceCount==0) return;
+                Check(draw.camera==expected && args[0].instanceCount==1,"An old lens consumed the held worker.");
+                gpu++;
+            };
+            ulong sequence=0;
+            void Present(bool retain=true,bool heavy=false,bool fallback=false)
+            {
+                cpu=gpu=0;
+                company.InspectionFrame++;
+                company.Begin(main,mirror,new RidgePresentationFrame(report,++sequence,1,0,0));
+                if (retain) Check(company.TryRetain(1),"The published worker did not retain its pose.");
+                else company.Add(key,Vector3.forward,Quaternion.identity,0,0,default,heavy);
+                company.Draw();
+                Check(fallback ? cpu==1 && gpu==0 : gpu==1 && cpu==0,"Wrong held walker path or draw count.");
+            }
+            var left=main.transform.position;
+            var right=mirror.transform.position;
+            var mode=main.depthTextureMode;
+            try
+            {
+                main.depthTextureMode=DepthTextureMode.None;
+                Present(false);
+                Present(); // Previous detail level settles after the cold draw.
+                var warm=company.Metal;
+                Present();
+                var held=company.Metal;
+                Check(warm.RetainedInputFrames==0 && held.RetainedInputFrames==1 && held.RetainedInputRows==1 &&
+                    held.BytesUploaded==warm.BytesUploaded && held.Dispatches>warm.Dispatches &&
+                    held.StablePublishes==warm.StablePublishes+2,
+                    "Identical held inputs were rebuilt or their dispatch was skipped.");
+                expected=mirror;
+                main.transform.position=right;
+                mirror.transform.position=left;
+                Present();
+                Check(company.Metal.RetainedInputFrames==1,"A lens change reused the old passes.");
+                main.transform.position=left;
+                mirror.transform.position=right;
+                expected=main;
+                main.depthTextureMode=DepthTextureMode.MotionVectors;
+                Present();
+                Present();
+                Present();
+                main.depthTextureMode=DepthTextureMode.None;
+                Present();
+                Check(company.Metal.RetainedInputFrames==1,"A motion transition retained old history.");
+                // Deliberately select an incompatible body for the same row.
+                Present(false,heavy:true,fallback:true);
+                Present(false);
+                Present();
+                Check(company.Metal.RetainedInputFrames==1,"A CPU-only body supplied GPU generation data.");
+                pin=true;
+                for (int i=0;i<company.MetalDepth;i++) Present();
+                pin=false;
+                var full=company.Metal;
+                Check(full.RetainedInputFrames==1+company.MetalDepth && holds.Count==company.MetalDepth &&
+                    full.SharedPublishes>=2*(company.MetalDepth-1),"Held input readers lost their independent pages.");
+                Present(fallback:true);
+                Check(company.Metal.Busy==full.Busy+1 && company.Metal.Frames==full.Frames,
+                    "A held submission overwrote a busy output page.");
+                holds.Dequeue()(false);
+                Present();
+                Check(company.Metal.RetainedInputFrames==full.RetainedInputFrames,
+                    "A busy frame bridged the retained submission sequence.");
+            }
+            finally
+            {
+                while (holds.Count!=0) holds.Dequeue()(false);
+                main.depthTextureMode=mode;
+                main.transform.position=left;
+                mirror.transform.position=right;
+            }
+        }
+
         private static void History(Camera camera)
         {
             DuelView Report(long sighting) => new DuelView { Units=new[] {
@@ -144,6 +240,7 @@ namespace Crossing.Editor
             {
                 History(main);
                 Families(main,mirror);
+                HeldInputs(main,mirror);
                 int cpu = 0;
                 using var company = new RidgeCompany((draw,mesh,n) => cpu+=n);
                 var seen = new HashSet<(int id,bool mirror,bool caster)>();

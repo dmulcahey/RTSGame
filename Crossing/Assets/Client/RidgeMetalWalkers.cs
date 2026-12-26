@@ -86,7 +86,7 @@ namespace Crossing
         {
             public string Mode, MainCamera, MirrorCamera;
             public FamilyUsage[] Families;
-            public long RetainedPoses, RetainedSelections, ColorBatches;
+            public long RetainedPoses, RetainedSelections, RetainedInputFrames, RetainedInputRows, ColorBatches;
             public ulong Session, Sequence;
             public long Frames, Fallbacks, Enrolled, Dispatches, Commands, Verified, Mismatches, Omissions;
             public long Direct, Mirror, ShadowOnly, MirrorShadowOnly, Motion, MainRendered, MirrorRendered;
@@ -165,9 +165,11 @@ namespace Crossing
             private ulong lastSubmitted;
             private readonly Family[] families=new Family[(int)MeshFamily.Count];
             private ulong lastSelection;
-            private int selected;
+            private int selected, selectionCount;
+            private bool retainedSelection, lastWithoutMotion;
             internal bool AllSelected { get; private set; }
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            private int lastInterpolated;
             internal void ColorBatch() => data.ColorBatches++;
 #endif
             internal bool Active { get; private set; }
@@ -213,8 +215,9 @@ namespace Crossing
                 // Only an immutable retained roster without deck receivers
                 // can reuse eligibility. Reclaim, a skipped selection or a
                 // changed authorization forces a fresh membership check.
-                bool reuse = company.retained && lastSelection!=0 && company.frame.Sequence==lastSelection+1;
-                if (!reuse)
+                retainedSelection = company.retained && company.decks.Count==0 && lastSelection!=0 &&
+                    company.frame.Sequence==lastSelection+1 && company.projection.Count==selectionCount;
+                if (!retainedSelection)
                 {
                     selected=0;
                     for (int i = 0; i < company.projection.Count; i++)
@@ -225,10 +228,11 @@ namespace Crossing
                     }
                 }
                 lastSelection=company.frame.Sequence;
-                AllSelected=selected==company.projection.Count;
+                selectionCount=company.projection.Count;
+                AllSelected=selected==selectionCount;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 data.NativeSelections += company.projection.Count;
-                if (reuse) data.RetainedSelections+=company.projection.Count;
+                if (retainedSelection) data.RetainedSelections+=company.projection.Count;
                 if (company.retained) data.RetainedPoses+=company.projection.Count;
                 if (company.repeatedReport) data.RepeatedSelections += company.projection.Count;
 #endif
@@ -250,50 +254,60 @@ namespace Crossing
                 var projection = company.projection;
                 int count = projection.Count;
                 var sample = company.frame;
-                Array.Clear(families,0,families.Length);
-                var poseRows = packed.AsSpan();
                 bool adjacent = company.repeatedReport && sample.Sequence == lastSubmitted + 1;
+                // TryRetain froze identity, interpolation and displayed poses.
+                // Both lens jobs and the detail reduction still ran. A vector
+                // draw must record a fresh motion sample, even on a held tick.
+                bool reuse = adjacent && retainedSelection && projection.SameInputs &&
+                    lastWithoutMotion && !company.main.Vectors;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                // The deliberate bad compute input must be applied every time.
+                if (MetalMode=="omit") reuse=false;
                 long startBytes = owner.BytesUploaded, startStable = owner.StablePublishes;
                 long startDirty = owner.NativeDirtyRows, startExtra = owner.DenseExtraBytes, startTrim = owner.DenseTrimmedBytes;
                 int omitted = -1;
-                int interpolated = 0, reusedInverses = 0;
+                int interpolated = reuse ? lastInterpolated : 0, reusedInverses = reuse ? selected : 0;
 #endif
-                for (int i = 0; i < count; i++)
+                if (!reuse)
                 {
-                    if (!Selected.IsSet(i))
+                    Array.Clear(families,0,families.Length);
+                    var poseRows = packed.AsSpan();
+                    for (int i = 0; i < count; i++)
                     {
-                        if (inputs[i].ExtentFamily.w!=0)
+                        if (!Selected.IsSet(i))
                         {
-                            inputs[i] = default;
-                            poseRows[i] = default;
+                            if (inputs[i].ExtentFamily.w!=0)
+                            {
+                                inputs[i] = default;
+                                poseRows[i] = default;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    ref readonly var row = ref company.rows.Current[i];
-                    // Only a successful adjacent submission can supply cached
-                    // normals. Holes, reorder, busy fallback and cuts invalidate it.
-                    bool sameSlot = adjacent && company.rows.SameSlot(i) && inputs[i].ExtentFamily.w != 0;
-                    ref var family=ref families[(int)row.Body.Family];
-                    // One sealed sweep supplies its draw bounds and motion eligibility.
-                    // Input applies the ordered detail promotion only to inspection candidates.
-                    inputs[i] = projection.GpuInput(sample,i,row.Actor,row.Direct == 0,out bool primary,out var bounds);
-                    family.Add(row.Body,bounds);
+                        ref readonly var row = ref company.rows.Current[i];
+                        // Only a successful adjacent submission can supply cached
+                        // normals. Holes, reorder, busy fallback and cuts invalidate it.
+                        bool sameSlot = adjacent && company.rows.SameSlot(i) && inputs[i].ExtentFamily.w != 0;
+                        ref var family=ref families[(int)row.Body.Family];
+                        // One sealed sweep supplies its draw bounds and motion eligibility.
+                        // Input applies the ordered detail promotion only to inspection candidates.
+                        inputs[i] = projection.GpuInput(sample,i,row.Actor,row.Direct == 0,out bool primary,out var bounds);
+                        family.Add(row.Body,bounds);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                    // Drop an otherwise visible actor from the compute input,
-                    // not from the expected commands or the simulation.
-                    if (primary && MetalMode == "omit" && omitted < 0)
-                    {
-                        omitted = i;
-                        primary = false;
-                    }
+                        // Drop an otherwise visible actor from the compute input,
+                        // not from the expected commands or the simulation.
+                        if (primary && MetalMode == "omit" && omitted < 0)
+                        {
+                            omitted = i;
+                            primary = false;
+                        }
 #endif
-                    var pose = company.main.Pack(i,primary,poseRows[i],sameSlot,out bool reused);
-                    poseRows[i] = pose;
+                        var pose = company.main.Pack(i,primary,poseRows[i],sameSlot,out bool reused);
+                        poseRows[i] = pose;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-                    if (reused) reusedInverses++;
-                    if (company.instances[i].Interpolation.Fraction>0) interpolated++;
+                        if (reused) reusedInverses++;
+                        if (company.instances[i].Interpolation.Fraction>0) interpolated++;
 #endif
+                    }
                 }
 
                 int levels=0;
@@ -302,16 +316,19 @@ namespace Crossing
                 int commands = checked(2 * levels * (company.reflecting ? 2 : 1));
                 // Acquire all four buffers before dispatch. A refusal here is
                 // still atomic. No CPU fallback can duplicate a partial draw.
+                GraphicsBuffer poseBuffer, inputBuffer;
                 if (!arguments.TryOutput(commands,sample,out var args) ||
                     !visible.TryOutput(MetalVisibleRows(count,commands),sample,out var indices) ||
-                    !poses.TryUpload(packed,count,sample,out var poseBuffer))
+                    !(reuse ? poses.TryRetain(count,sample,out poseBuffer) :
+                        poses.TryUpload(packed,count,sample,out poseBuffer)))
                     return Refused(company);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 long poseEnd = owner.BytesUploaded;
                 var original = omitted < 0 ? default : inputs[omitted];
                 if (omitted >= 0) inputs[omitted] = default;
 #endif
-                bool uploaded = sweeps.TryUpload(inputs,count,sample,out var inputBuffer);
+                bool uploaded = reuse ? sweeps.TryRetain(count,sample,out inputBuffer) :
+                    sweeps.TryUpload(inputs,count,sample,out inputBuffer);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if (omitted >= 0) inputs[omitted] = original;
 #endif
@@ -375,7 +392,14 @@ namespace Crossing
                 if (company.InspectMetal != null) owner.CompleteInspection();
 #endif
                 lastSubmitted = sample.Sequence;
+                lastWithoutMotion = !company.main.Vectors;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                lastInterpolated=interpolated;
+                if (reuse)
+                {
+                    data.RetainedInputFrames++;
+                    data.RetainedInputRows+=count;
+                }
                 data.Frames++;
                 data.Enrolled += selected;
                 for(int i=1;i<families.Length;i++)
@@ -431,6 +455,7 @@ namespace Crossing
                 retained = 0;
                 lastSubmitted = 0;
                 lastSelection=0;
+                lastWithoutMotion=retainedSelection=false;
                 selected=0;
                 AllSelected=false;
                 props.Clear();

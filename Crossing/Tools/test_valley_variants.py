@@ -123,6 +123,56 @@ class PublicReflectionInputs(unittest.TestCase):
                 self.check_order(bad)
 
 
+    # Cheap source check for this fixed sky cube and the live Patina binding.
+    # The two walker LOD paths and the rider must share public sky loss.
+    # Revisit the order if the diffuse cube becomes a local capture. The
+    # Editor and the two player cameras still have to exercise the material.
+    @staticmethod
+    def shared_sky(walker, rider):
+        def body(text):
+            return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+        shader = body(walker).split('half4WalkerFragment(', 1)[-1]
+        tactical = 'f.paint*(ambient*ArcadeSky(i.world,n)+sun.color'
+        loss = 'ambient*=ArcadeSky(i.world,f.normal);'
+        if tactical not in shader or shader.count(loss) != 1 or shader.count('ArcadeSky(') != 2:
+            raise ValueError('Missing or repeated public sky on a walker tier')
+        if not (0 <= shader.find('ProbeReflection(f.normal,1)') < shader.find('ambient=lerp(ambient,diffuseProbe,') <
+                shader.index(loss) < shader.find('ambient+=bounce') < shader.find('EnvironmentBRDF(brdf,ambient,')):
+            raise ValueError('Diffuse sky must include the global cube and exclude ground bounce')
+        scope = shader[:shader.index(loss)]
+        if scope.count('{') - scope.count('}') != 1:
+            raise ValueError('Apply sky outside the detailed finish block')
+        rider = body(rider)
+        if (rider.count('data.bakedGI=SampleSH(bumped)*ArcadeSky(v.world,bumped);') != 1 or
+                rider.count('ArcadeSky(') != 1):
+            raise ValueError('Missing or repeated public sky on the rider')
+
+    def test_shared_sky(self):
+        assets = PROJECT / 'Assets'
+        walker = (assets / 'Walkers/Resources/WalkerSurface.hlsl').read_text()
+        rider = (assets / 'Client/Resources/RidgePatina.shader').read_text()
+        self.shared_sky(walker, rider)
+        loss = 'ambient *= ArcadeSky(i.world,f.normal);'
+        before = walker.replace(loss, '').replace('FinishWalker(i, v, f);', loss+' FinishWalker(i, v, f);')
+        blend = 'ambient = lerp(ambient, diffuseProbe, .52);'
+        detailed = walker.replace(loss, '').replace(blend, blend+loss)
+        for name, changed in {
+            'before cube': before,
+            'detailed only': detailed,
+            'missing': walker.replace(loss, '// '+loss),
+            'twice': walker.replace(loss, loss+loss),
+            'no tactical': walker.replace('ambient * ArcadeSky(i.world,n)', 'ambient'),
+        }.items():
+            with self.subTest(walker=name), self.assertRaisesRegex(ValueError, 'sky'):
+                self.shared_sky(changed, rider)
+        for name, changed in {
+            'missing': rider.replace('*ArcadeSky(v.world,bumped)', ''),
+            'twice': rider.replace('data.shadowMask=1;', 'data.bakedGI*=ArcadeSky(v.world,bumped); data.shadowMask=1;'),
+        }.items():
+            with self.subTest(rider=name), self.assertRaisesRegex(ValueError, 'rider'):
+                self.shared_sky(walker, changed)
+
+
 class ValleyVariants(unittest.TestCase):
     def test_source(self):
         packages = json.loads((PROJECT / 'Packages/manifest.json').read_text())

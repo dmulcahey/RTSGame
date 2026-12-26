@@ -42,6 +42,13 @@ namespace Crossing
         internal float Height(float height,bool pixels,float depth) =>
             height * ((pixels ? focalPixels : FocalRelative) / depth);
 
+        // Compare the actual selection inputs, including viewport and LOD bias.
+        // Unity's vector == uses a tolerance large enough to cross a threshold.
+        internal bool Same(in RidgeProjection other) =>
+            Eye.Equals(other.Eye) && Forward.Equals(other.Forward) && Orthographic==other.Orthographic &&
+            Mirror==other.Mirror && FocalRelative==other.FocalRelative && focalPixels==other.focalPixels &&
+            detailedHeight==other.detailedHeight && articulatedHeight==other.articulatedHeight;
+
         // Keep inspection promotions in the ordered reduction on the main
         // thread. Only the immediate neighbour of the finest level qualifies.
         internal bool Assist(ref int lod,int articulated,int prior,float projected,float breadth,float depth)
@@ -213,16 +220,25 @@ namespace Crossing
             internal RidgeProjection View { get; private set; }
             private Camera? lens;
             internal bool Continuous { get; private set; }
-            internal void Capture(Camera? camera,bool mirror,bool continuing,int capacity)
+            internal bool Capture(Camera? camera,bool mirror,bool continuing,int capacity,bool compare)
             {
                 Continuous = continuing && camera != null && camera == lens;
+                bool absent = lens is null;
                 lens = camera;
-                if (!camera) return;
+                if (!camera) return compare && absent;
                 if (!frustum.IsCreated) frustum = new NativeArray<Plane>(planes.Length,Allocator.Persistent);
                 if (!Output.IsCreated) Output = new NativeArray<Decision>(capacity,Allocator.Persistent);
                 GeometryUtility.CalculateFrustumPlanes(camera!,planes);
+                var next = new RidgeProjection(camera!,mirror);
+                bool same = compare && Continuous && View.Same(next);
+                for (int i=0;same && i<planes.Length;i++)
+                {
+                    var prior=frustum[i];
+                    same=prior.normal.Equals(planes[i].normal) && prior.distance==planes[i].distance;
+                }
                 frustum.CopyFrom(planes);
-                View = new RidgeProjection(camera!,mirror);
+                View = next;
+                return same;
             }
             internal void CopyPlanes(Vector4[] destination)
             {
@@ -326,6 +342,7 @@ namespace Crossing
         internal RidgeProjection Primary => direct.View;
         internal RidgeProjection Reflection => mirror.View;
         internal int Count => count;
+        internal bool SameInputs { get; private set; }
 #if UNITY_EDITOR
         // Inject a failed second submission after the first reader owns its inputs.
         internal Action? BeforeMirrorSchedule;
@@ -376,8 +393,8 @@ namespace Crossing
             bool continuing = stage == Stage.Ready && sample.Follows(frame);
             available = continuing && ReferenceEquals(sample.Report,frame.Report) ? count : 0;
             stage = Stage.Empty;
-            direct.Capture(primary,false,continuing,actors.Length);
-            mirror.Capture(reflection,true,continuing,actors.Length);
+            SameInputs=direct.Capture(primary,false,continuing,actors.Length,available>0);
+            SameInputs=mirror.Capture(reflection,true,continuing,actors.Length,SameInputs);
             reflecting = reflection != null;
             frame = sample;
             count = 0;
@@ -389,6 +406,7 @@ namespace Crossing
         {
             if (stage != Stage.Collecting || index != count || count == actors.Length)
                 throw new InvalidOperationException("Invalid projection slot.");
+            SameInputs=false;
             var profile = current.Body.Policy;
             if (!policies.TryGetValue(profile,out var policy))
             {
@@ -415,8 +433,13 @@ namespace Crossing
                 !actors[index].Equals(previous.Actor))
                 throw new InvalidOperationException("Stale retained walker projection.");
             var row=rows[index];
-            row.Direct=direct.Continuous ? previous.Direct : -1;
-            row.Mirror=mirror.Continuous ? previous.Mirror : -1;
+            // Same transforms alone do not fix hysteresis or the ordered
+            // detail budget. The previous levels must have settled as well.
+            int primary=direct.Continuous ? previous.Direct : -1;
+            int reflected=mirror.Continuous ? previous.Mirror : -1;
+            SameInputs &= row.Direct==primary && row.Mirror==reflected;
+            row.Direct=primary;
+            row.Mirror=reflected;
             rows[index]=row;
             count++;
         }

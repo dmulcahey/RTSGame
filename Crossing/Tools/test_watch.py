@@ -63,10 +63,43 @@ def walker_snapshot(frames, session, busy=0):
                 PatchDispatches=0, PatchRows=0, PatchCopyBytes=0, PatchIndexBytes=0, PatchObserved=0,
                 PatchCompletedPages=0, PatchObservedTicks=0, PlanTicks=frames, CopyTicks=frames,
                 AcquireTicks=frames, SetDataTicks=frames, PatchTicks=0,
+                RetainedPoses=0, RetainedSelections=0, RetainedInputRows=0, RetainedInputFrames=0,
                 RepeatedFrames=0, RepeatedSelections=0, RepeatedEnrolled=0, RepeatedInterpolated=0,
                 RepeatedInversesReused=0, RepeatedPoseBytes=0, RepeatedSweepBytes=0, RepeatedStablePublishes=0,
                 RepeatedDirtyRows=0, RepeatedDenseExtraBytes=0, RepeatedDenseTrimmedBytes=0,
                 Waits=0, TailMarkers=frames, LateInvalidations=0, PositionMismatches=0, VerifiedPositions=0)
+
+
+class HeldInputTests(unittest.TestCase):
+    def test_retained_slots_are_not_enrollment_or_busy_attempts(self):
+        # One successful retained prefix has four slots, two selected
+        # actors and two stable columns. Neither requires a concurrent reader.
+        from watch_graphics import residency
+        start = dict(walker_snapshot(1, 1), Enrolled=2)
+        held = dict(start, Frames=2, Sequence=2, Enrolled=4, NativeRows=16, NativeSelections=8,
+                    Readbacks=2, TailMarkers=2, BytesRead=8, StablePublishes=3,
+                    RepeatedFrames=1, RepeatedSelections=4, RepeatedEnrolled=2, RepeatedInversesReused=2,
+                    RepeatedStablePublishes=2, RetainedPoses=4, RetainedSelections=4,
+                    RetainedInputRows=4, RetainedInputFrames=1)
+        # Stable uploads alone are insufficient proof of skipped formation.
+        rebuilt = dict(held, RetainedInputFrames=0, RetainedInputRows=0)
+        busy = dict(held, Busy=1, Fallbacks=1, NativeSelections=12, RepeatedSelections=8,
+                    RetainedSelections=8, RetainedPoses=8)
+        for key, value in (("RetainedInputFrames",0), ("RetainedInputFrames",2), ("RetainedInputRows",0),
+                           ("RetainedInputRows",3), ("RetainedInputRows",5), ("RetainedSelections",3), ("RetainedPoses",3),
+                           ("RepeatedStablePublishes",1), ("RepeatedInversesReused",0), ("RepeatedInversesReused",1)):
+            with self.subTest(key=key,value=value), self.assertRaises(ValueError):
+                residency(dict(held, **{key:value}), start)
+        with self.assertRaises(ValueError):
+            residency(dict(busy,RetainedInputRows=8,RetainedInputFrames=2),held)
+        with self.assertRaises(ValueError):
+            residency(dict(held, Mode="omit", VerifiedPositions=8))
+        for key in ("RetainedPoses","RetainedSelections","RetainedInputRows","RetainedInputFrames"):
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                residency({k:v for k,v in rebuilt.items() if k!=key})
+        self.assertEqual(residency(held,start)["RetainedInputRows"], 4)
+        self.assertEqual(residency(rebuilt,start)["RetainedInputFrames"], 0)
+        self.assertEqual(residency(busy,held)["RetainedInputRows"], 0)
 
 
 def live_capture(folder, args, metadata):

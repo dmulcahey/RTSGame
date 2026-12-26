@@ -7,6 +7,35 @@ float _RainDetail;
 float4 _RainRoof[2];    // World XZ and half-widths at the two public markets
 float4 _RainCeiling;
 
+// The static public shell owns only the occluded sky lobe. Ground bounce,
+// punctual lamps, probe reflections and direct solar occlusion remain separate.
+TEXTURE3D(_ArcadeSky);
+float4 _ArcadeBias;
+float4 _ArcadeFrame[2];  // Signed inverse world dimensions, centre Y
+
+float ArcadeSky(float3 world,float3 n)
+{
+    [unroll] for(int i=0;i<2;i++)
+    {
+        float4 frame=_ArcadeFrame[i];
+        float3 centre=float3(_RainRoof[i].x,frame.w,_RainRoof[i].y);
+        float3 p=(world-centre)*frame.xyz;
+        UNITY_BRANCH if(frame.y>0 && all(abs(p)<.5))
+        {
+            float3 local=normalize(n*_ArcadeBias.xyz/frame.xyz);
+            float3 q=p+.5+local*_ArcadeBias.xyz;
+            float4 field=SAMPLE_TEXTURE3D_LOD(_ArcadeSky,sampler_LinearClamp,q,0);
+            // First two spherical harmonic bands of the blocked sky. The
+            // projected contribution from above the horizon
+            // bounds the loss, including on downward-facing surfaces.
+            float2 horizontal=(field.ba*255-128)/127;
+            float loss=.5*(field.r+field.g*local.y+dot(horizontal,local.xz));
+            return 1-clamp(loss,0,.5+.5*local.y);
+        }
+    }
+    return 1;
+}
+
 float RidgeOpenSky(float3 world,float2 edgeRange)
 {
     float open = 1;

@@ -942,13 +942,19 @@ namespace Crossing
             (RidgeStats.Marine(u.Kind) ? RidgeFleet.Navigable(CurrentPassages,x,y,u.Seat) : RidgeConvoy.Fits(CurrentPassages,u.Kind,x,y)) &&
             Conflict(u,x,y,false)==null;
 
-        private Unit? Conflict(Unit u, double x, double y,bool sweep=true,
-            ReadOnlySpan<(double X,double Y)> before=default,int marchIndex=-1)
+        private Unit? Conflict(Unit u,double x,double y,bool sweep=true,int marchIndex=-1)
         {
-            var grid = candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
-            var hit = ConflictRows(u,x,y,sweep,before,grid,marchIndex);
+            var mask=default(CandidateGrid.SweepMask);
+            return Conflict(u,x,y,ref mask,default,marchIndex,sweep);
+        }
+
+        private Unit? Conflict(Unit u,double x,double y,ref CandidateGrid.SweepMask mask,
+            ReadOnlySpan<(double X,double Y)> before,int marchIndex,bool sweep=true)
+        {
+            var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
+            var hit=ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex);
 #if CROSSING_SPATIAL_SHADOW
-            if (grid!=null && hit!=ConflictRows(u,x,y,sweep,before,null))
+            if(grid!=null && hit!=ConflictRows(u,x,y,sweep,before,null))
                 throw new InvalidOperationException($"Blocker mismatch for {u.Id} at {Tick}.");
 #endif
             return hit;
@@ -957,20 +963,38 @@ namespace Crossing
         private Unit? ConflictRows(Unit u,double x,double y,bool sweep,
             ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,int marchIndex=-1)
         {
+            var mask=default(CandidateGrid.SweepMask);
+            return ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex);
+        }
+
+        private static bool Separated(double ax,double ay,double bx,double by,double r) =>
+            ax>r && bx>r || ax< -r && bx< -r || ay>r && by>r || ay< -r && by< -r;
+
+        private Unit? ConflictRows(Unit u,double x,double y,bool sweep,
+            ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,ref CandidateGrid.SweepMask mask,int marchIndex)
+        {
             bool sea=RidgeStats.Marine(u.Kind);
             // Reuse only complete ground lists. The ordinary grid also
             // handles live ferry ramps, unbounded steps and dense overflow.
             int passengers=grid?.Passengers ?? 0;
             int first=-1;
             ReadOnlySpan<int> ranks=default;
-            bool eligible=marchIndex>=0 && passengers==0 && grid!=null && grid.OnRoute(marchIndex,u,x,y);
+            // A gather borrows the same scratch. Once a direct mask exists,
+            // stay on it through the rest of this mover's side attempts.
+            bool eligible=marchIndex>=0 && passengers==0 && mask.Cells==null && grid!=null && grid.OnRoute(marchIndex,u,x,y);
             bool buffered=eligible && grid!.Neighborhood(marchIndex,out first,out ranks);
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-            if(!eligible && grid!=null) ++grid.TrafficWork.DirectQueries;
-#endif
             if(buffered && first<0) return null;
-            Span<uint> rows=grid==null || buffered ? default : grid.Selection();
-            if(!buffered) grid?.Obstructions(rows,this,u,x,y,sweep);
+            Span<uint> rows=default;
+            if(grid!=null && !buffered)
+            {
+                rows=grid.Selection();
+                bool reused=grid.Obstructions(rows,this,u,x,y,sweep,ref mask);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(reused) ++grid.TrafficWork.MaskHits;
+                else if(!eligible) ++grid.TrafficWork.DirectQueries;
+#endif
+            }
+            double clip=rows.IsEmpty || mask.Cells==null || mask.Last ? 0 : 2*(mask.Reach+1);
             var scan=new CandidateRows(rows,units.Count+passengers,grid==null ? default : grid.OtherMedium(sea));
             int p=0;
             for(int i=buffered ? first : scan.Next();i>=0;i=buffered ?
@@ -1000,8 +1024,15 @@ namespace Crossing
                     // rounded endpoints used for player interpolation.
                     var from=before.IsEmpty ? (v.X,v.Y) : before[i];
                     double ax=u.X-from.X,ay=u.Y-from.Y,bx=x-v.X,by=y-v.Y;
-                    if (ax>r+1 && bx>r+1 || ax< -r-1 && bx< -r-1 ||
-                        ay>r+1 && by>r+1 || ay< -r-1 && by< -r-1) continue;
+                    // The relative origin is fixed. The two endpoints can
+                    // differ by at most twice the checked reach on either
+                    // axis. Keep the independent rounding allowance too.
+                    if(clip>0 && Separated(ax,ay,bx,by,r+clip))
+                    {
+                        grid!.Clip(rows,i);
+                        continue;
+                    }
+                    if(Separated(ax,ay,bx,by,r+1)) continue;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     if(grid!=null) ++grid.TrafficWork.Sweeps;
 #endif
@@ -1183,7 +1214,7 @@ namespace Crossing
         // A waiting unit holds its footprint. Keep the same passing side through
         // contact. Opposite directions naturally take opposite sides head-on.
         private bool Pass(Unit u, Unit other, double vx, double vy, double step,
-            ReadOnlySpan<(double X,double Y)> before)
+            ReadOnlySpan<(double X,double Y)> before,ref CandidateGrid.SweepMask mask,int marchIndex)
         {
             double nx = u.X - other.X, ny = u.Y - other.Y;
             double length = Math.Sqrt(nx * nx + ny * ny);
@@ -1210,15 +1241,17 @@ namespace Crossing
                     else if (other.Y - lane > room) u.Turn = -Math.Sign(nx);
                 }
             }
+            bool yieldEarly=!Waiting(other) && u.Stalled<Rate/2;
             for (int side = 0; side < 2; side++)
             {
+                mask.Last=side==1 || yieldEarly;
                 int turn = side == 0 ? u.Turn : -u.Turn;
                 double x = u.X - turn * ny * step / length;
                 double y = u.Y + turn * nx * step / length;
-                if (!Walkable(u, x, y) || Conflict(u,x,y,before:before) != null)
+                if (!Walkable(u, x, y) || Conflict(u,x,y,ref mask,before,marchIndex) != null)
                 {
                     // At a rail, let the oncoming mover take the open side.
-                    if (!Waiting(other) && u.Stalled < Rate / 2) return false;
+                    if(yieldEarly) return false;
                     continue;
                 }
                 u.X = x;
@@ -1542,9 +1575,14 @@ namespace Crossing
                 else return;
             }
             // Both axial fallback steps above stay inside the same box.
-            var blocker = Conflict(u,x,y,before:before,marchIndex:march==null ? -1 : index);
+            int rank=march==null ? -1 : index;
+            var mask=new CandidateGrid.SweepMask(speed);
+            var blocker=Conflict(u,x,y,ref mask,before,rank);
             if (blocker != null)
             {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(candidates?.Ready(this,RidgePhase.Travel)==true) ++candidates.TrafficWork.Blocked;
+#endif
                 u.Stalled++;
                 int gap = Gap(u, blocker);
                 // A shared endpoint stays pending and recovers as soon as the
@@ -1561,7 +1599,15 @@ namespace Crossing
                 // queue forever behind a slow or stationary convoy.
                 if (!Waiting(blocker) && u.Stalled < Rate / 2 &&
                     vx * (blocker.TargetX - blocker.X) + vy * (blocker.TargetY - blocker.Y) > 0) return;
-                if (!Pass(u,blocker,vx,vy,speed,before) || u.Stalled >= Rate) Detour(u, blocker);
+                bool passed=Pass(u,blocker,vx,vy,speed,before,ref mask,rank);
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(candidates?.Ready(this,RidgePhase.Travel)==true)
+                {
+                    ++candidates.TrafficWork.Passing;
+                    if(passed) ++candidates.TrafficWork.Passed;
+                }
+#endif
+                if(!passed || u.Stalled>=Rate) Detour(u,blocker);
                 return;
             }
             u.X = x;
