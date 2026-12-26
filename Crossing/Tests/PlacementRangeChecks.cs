@@ -13,7 +13,7 @@ namespace Crossing
         {
             internal bool Direct;
             internal int Tiled,Masked,GroundFallback,LotFallback,Ground,Lot;
-            internal int Edges,EdgeFallback,AllEdges,Portals,RiverScans;
+            internal int Edges,EdgeFallback,DirectWalls,Portals,RiverScans;
             internal PlacementSample() => placement=this;
             public void Dispose() => placement=null;
         }
@@ -29,7 +29,7 @@ namespace Crossing
             if(cost.Direct)
             {
                 if(indexed) throw new InvalidOperationException("A direct frontage scan still used the index");
-                cost.AllEdges++;
+                cost.DirectWalls++;
             }
             else if(indexed) cost.Edges++;
             else cost.EdgeFallback++;
@@ -197,9 +197,9 @@ namespace Crossing
             Compare(occupied,edgesOnly:true);
             // Even a small survey can have enough movement walls to
             // index. Force the unindexed path for every direct comparison.
-            string visits=$"frontage {frontages} ordered cases, walls {work.Edges}+{work.EdgeFallback}/{work.AllEdges}, "+
+            string visits=$"frontage {frontages} ordered cases, walls {work.Edges}+{work.EdgeFallback}/{work.DirectWalls}, "+
                 $"bridge projections {work.Portals}/{work.RiverScans}";
-            Require(work.Edges>0 && work.Edges+work.EdgeFallback<work.AllEdges &&
+            Require(work.Edges>0 && work.Edges+work.EdgeFallback<work.DirectWalls &&
                 work.Portals>0 && work.Portals==work.RiverScans,"Missing candidate reuse in "+visits);
             Console.WriteLine("PASS "+visits);
             Require(open.TerrainTiles==free.TerrainTiles && open.WithClearings(0).TerrainRows.SequenceEqual(free.TerrainRows),
