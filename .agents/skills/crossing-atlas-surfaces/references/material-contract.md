@@ -27,7 +27,7 @@ These lookup entries identify project implementations to inspect. Their presence
 | Bronze and winding · FS-N12 | Client/RidgeRoles.cs pooled RidgeWorks derivatives → ValleySurface.shader, _BronzeFinish 1 and 2 | Distinguish ring from winding. Keep industrial reel and other factions unchanged as load changes |
 | Rolled ivory · CU-W01 | Valley/ValleyScene.cs shared shell and apron → ValleySurface.shader, _CourtFinish | Pale panel relief, localized runoff, dark ribs and trim, other RidgeWorks consumers |
 | Laminated glass · CU-W01 | Valley/Resources/Valley/RidgeGlassCourt.mat and RidgeGlass.shader with court overrides | Interior visibility, rib depth, restrained cobalt reflection, lift and other glass consumers |
-| Stone, soil and paving · shared terrain | ValleyScene texture setup → ValleySurface.shader | Preserve parcel weights, world scale, route edges and foliage coverage |
+| Stone, soil and paving · shared terrain | ValleyScene texture setup → ValleySurface.shader | Verify channel meanings, physical scale, natural transitions and foliage coverage. Check actual route edges after gameplay adaptation |
 | Water · shared river | Valley/Resources/Valley/ValleyRiver.shader | Reflections, shore contact and moving wake interaction. Test events with effects |
 
 For a new consumer compare its reference at both distances with the library evidence, inspect its actual bindings and record whether it inherits the same physical response. Repeat on a second compatible asset before generalizing a workflow. Track consumers before modifying a master.

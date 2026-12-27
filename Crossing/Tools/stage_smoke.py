@@ -14,6 +14,7 @@ import tempfile
 import feature_evidence
 import player_native
 import toolchain
+import workspace
 from unity_log import check_shutdown
 from watch_graphics import MODES
 from workspace import require, sha, unique
@@ -22,6 +23,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / ".agents/skills/crossing-release/scripts"), str(ROOT / "benchmark")]
 import isolation
 import release
+
+FRESH_CHECKS = "Crossing/Tests/BoardLibraryChecks.cs"
+COAST = "Crossing/Assets/Core/RidgeCoast.cs"
+SCENARIO = "Crossing/Tools/scenario.sh"
+MENU_INPUTS = (FRESH_CHECKS, COAST, SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh")
 
 
 def built(log):
@@ -84,7 +90,29 @@ def results(text):
                 display=feature_evidence.display(text, scope="offscreen"))
 
 
-def menu_result(text, draws=None):
+def fresh_survey(project):
+    """Resolve the independent fresh-roll assertion in the selected build's sources."""
+    def source(name):
+        path = project / name
+        require(path.is_file() and path.resolve() == path, f"Missing or linked survey source: {name}")
+        return re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(encoding="utf-8-sig"), flags=re.S)
+
+    # BoardLibraryChecks independently reconstructs the required fresh coast.
+    # Older families can remain available for saves. A higher version can
+    # exist before promotion. Neither the roll nor the menu sets this oracle.
+    checks = source(FRESH_CHECKS)
+    names = re.findall(r"\bregular\.BoardVersion\s*==\s*RidgeMap\.(\w+)Version\b", checks)
+    require(len(names) == 1, "Need one fresh survey assertion in BoardLibraryChecks")
+    name = names[0]
+    require(re.search(rf"\bregular\.SameSurvey\(\s*basis\.With{name}\(\s*\)\s*\)", checks),
+            "Fresh survey assertion disagrees with its independent construction")
+    coast = source(COAST)
+    versions = re.findall(rf"\b{name}Version\s*=\s*([1-9]\d*)\s*[,;]", coast)
+    require(len(versions) == 1, f"Need one declared {name}Version in RidgeCoast")
+    return dict(family=name, version=int(versions[0]))
+
+
+def menu_result(text, draws=None, *, project=None):
     mode = graphics(text)
     def one(pattern):
         found = re.findall("^"+pattern+"$", text, re.M)
@@ -95,10 +123,10 @@ def menu_result(text, draws=None):
         r"width=(\d+) relief=(True|False) pov=-1 rules=(\S+) sky=(\w+) quality=(.+)")
     require((repeat == "True") == (draws is not None) and
             (draws is None or entropy == ",".join(map(str, draws))), "Wrong entropy source")
-    # Check the live survey independently of the roll's advertised family.
-    # A changed version alone must not admit the old flat shelf.
-    require((survey, relief) == ("22", "True") and sky == "Day",
-            "Unexpected menu map or opening light")
+    expected = fresh_survey(project or ROOT)
+    require(survey == str(expected["version"]) and relief == "True" and sky == "Day",
+            f"Unexpected menu map or opening light: expected {expected['family']} v{expected['version']} "
+            f"with relief and Day, saw v{survey} relief={relief} sky={sky}")
     across, along, rise, dry, x, y = one(
         r"Stage landform acrossMm=(\d+) alongMm=(\d+) shoreRiseMm=(\d+) dry=(True|False) approach=(-?\d+),(-?\d+)")
     require(min(int(across), int(along), int(rise)) > 0 and dry == "True",
@@ -163,8 +191,52 @@ def menu_files(folder, result):
     return {**images, **{name: sha(folder/name) for name in ("settings.txt", "frames.csv", "menu.rcm")}}
 
 
+def verify_menu_recording(project, path, report):
+    # Independent decoder and replay in the selected build workspace. A
+    # relabelled menu log or inherited terrain flag cannot establish identity.
+    require(path.is_file() and path.resolve() == path, "Missing or linked menu recording")
+    digest = report["evidence"]["menu.rcm"]
+    require(sha(path) == digest, "Changed menu recording")
+    raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project)
+    replay = json.loads(raw, object_pairs_hook=unique)
+    require(sha(path) == digest and isinstance(replay, dict), "Invalid or changed menu recording")
+    result = report["result"]
+    expected = fresh_survey(project)
+    require(result["survey"] == expected["version"], "Changed fresh survey contract")
+    for key, value in dict(BoardVersion=expected["version"], BoardCode=result["board"], WorldScale=True,
+                           Staged=False, rules=result["rules"], StartTick=0, EndTick=result["tick"],
+                           InputCount=result["applied"], FinalFingerprint=result["replay"]).items():
+        require(type(replay.get(key)) is type(value) and replay[key] == value,
+                f"Menu recording {key}: expected {value}, saw {replay.get(key)}")
+    return dict(**expected, verifiedRecordingSHA256=digest)
+
+
 def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False):
     project = release.private(project or ROOT)
+    if not menu:
+        return run_player(out, expected, wait, menu, draws, project, installed)
+    # Retain the workspace through both admissions. Release the player
+    # before the scenario launcher reserves its own managed and native slots.
+    with isolation.producer("stage-menu", project) as owner, workspace.lease(project, None, read_only=True) as seal:
+        source = sha(project / workspace.SEAL)
+        def verify_inputs():
+            require(sha(workspace.input_path(project, workspace.SEAL)) == source, "Changed menu workspace seal")
+            for key in MENU_INPUTS:
+                path = workspace.input_path(project, key)
+                require(path.is_file() and sha(path) == seal["files"].get(key) and
+                        bool(path.stat().st_mode & 0o111) == (key in seal["executables"]),
+                        f"Changed sealed menu input: {key}")
+        verify_inputs()
+        report = run_player(out, expected, wait, menu, draws, project, installed)
+        verify_inputs()
+        report["freshSurvey"] = verify_menu_recording(project, out/"menu/menu.rcm", report)
+        verify_inputs()
+        report["freshSurvey"]["sourceSealSHA256"] = source
+        owner["result"] = 0
+        return report
+
+
+def run_player(out, expected, wait, menu, draws, project, installed):
     app = (Path.home() / "Library/Application Support/The Crossing/Current" if installed else
            project / "Crossing/Builds/Stage") / release.APP
     data = app / "Contents"
@@ -204,7 +276,7 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
                 shutil.copytree(home / "Stage", out / "menu", symlinks=True)
         if menu:
             verify()
-            result = menu_result(log.read_text(errors="replace"), draws)
+            result = menu_result(log.read_text(errors="replace"), draws, project=project)
             return dict(version=1, signed=expected, result=result, installed=installed,
                         evidence=menu_files(out/"menu", result), logSHA256=sha(log), harnessSHA256=sha(Path(__file__)))
         result = results(log.read_text(errors="replace"))

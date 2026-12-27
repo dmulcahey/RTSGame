@@ -5,6 +5,8 @@ description: Record, restore, branch, upgrade and verify The Crossing's authorit
 
 # Investigate a simulation
 
+For [world redesign](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) preserve saves and historical controls during visual exploration. Start Phase B only once the landscape meets the visual standard. Derive navigation, cliff traversal, clearing, construction, resource access, sight and elevated fire from the new terrain. Adapt AI and check opportunity and travel for both seats without mirroring geography. Exercise multiplayer, saves and replay. Distinguish intentional rules changes from regressions. Keep full qualification and [ordinary default delivery](../crossing-release/SKILL.md#check-the-live-menu) in Phase C.
+
 Start with the failing bundle or original recording and receipt. Preserve the executable, adjacent libraries, configuration and prior evidence. Histories can expose every participant, including private commands and sightings. Keep them private, outside Git, publications, player libraries and live messages.
 
 Default to private recorded gameplay. When no history exists, use the [offscreen game and Admin recipes](../../../Crossing/Tests/SCENARIOS.md#declare-the-behavior-you-want-to-test). Keep one verified legal setup and reuse its checkpoint and applied count. Assert the intended outcome independently. Label focused staging and invalid controls.

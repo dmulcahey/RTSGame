@@ -1124,7 +1124,7 @@ namespace Crossing.Editor
                 var apronChart=head.WithOutcrops().WithSites(Array.Empty<RidgeSite>());
                 var foreland=head.WithForeland().WithSites(Array.Empty<RidgeSite>());
                 Check(apronChart.BoardVersion==RidgeMap.OutcropVersion &&
-                    foreland.BoardVersion==RidgeMap.ForelandVersion,"Foreland must be opt-in.");
+                    foreland.BoardVersion==RidgeMap.ForelandVersion,"Explicit historical shore profiles changed.");
                 void CheckForeshore(RidgeMap section)
                 {
                     var sea=section.Coast!;
@@ -1915,14 +1915,14 @@ namespace Crossing.Editor
                     cover.ClearOccupied();
                     Check(Submitted()==count,"Understory failed to return.");
                 }
-                // Exercise both a fresh Estuary draw and an explicit old
-                // bight. Occupancy can hide only the public verge on its
-                // own. The whole woodland group retires on a confirmed cut.
+                // Estuary identifies inherited woodland behavior. BoardLibraryChecks
+                // and signed menu replay verify the exact fresh survey separately.
+                // Occupancy hides the public verge. A confirmed cut retires the group.
                 int bankGrowth=0;
                 foreach (var (seed,compact) in new[]{(68231,false),(615,true)})
                 {
                     Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var fresh)
-                        && fresh.Estuary,"Fresh boards lost the Estuary woods.");
+                        && fresh.Estuary,"Fresh boards lost inherited woodland coverage.");
                     var estuary=fresh.AtScale().WithSites(Array.Empty<RidgeSite>());
                     CheckFeederBed(estuary);
                     CheckTidalHillside(estuary);

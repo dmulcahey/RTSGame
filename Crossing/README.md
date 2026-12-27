@@ -61,11 +61,9 @@ An opponent must see both the producer and its bay to see the assembly. Scouting
 
 ### Work the coast
 
-Open **Map**. If an inland board is selected, choose **Random each game** first to return to the coastal default. Then choose **Roll new map**. New coastal surveys are 710 m wide on Compact and 790 m on Standard. Older saved boards keep their original shores.
+Open **Map** and choose **Random each game** for a fresh coast at each start. To preview a map first, choose **Roll new map**. A reroll keeps the selected survey style. New coastal surveys are 710 m wide on Compact and 790 m on Standard. Saved maps and replays keep their original terrain.
 
-Fresh games use the Estuary coast. Ridges and stands of trees affect what your scouts can see and where your crews can pass. **Roll new map** keeps the selected coastal survey style. Choose **Random each game** for a fresh Estuary map. Saved maps and replays keep their original terrain.
-
-The sea runs behind both home districts. Sail round the headland into the northern basin, cross past the islands and turn down the opposite shore to land behind a base. The central river stays separate. Scout the return beach for rare ore and the water for shoals. Two adjoining woodlots screen the direct approach inland. Bring an empty worker to clear a way through, or go around the trees.
+Scout the shoreline for landing sites, rare ore and shoals. Look for a sea route around the headland to the far shore. Ridges and trees affect what scouts can see and where crews can pass. Bring an empty worker to clear a path through woods, or go around them.
 
 Choose a worker, select **Dock** and position it with clear dry access and room for a vessel to leave. Check the berth before ordering. Once construction finishes, select the dock to launch a vessel. A blocked exit can hold a paid job. Move the obstruction and check the queue in **J**.
 
@@ -266,7 +264,7 @@ The dispatcher runs [selected guards](Tools/checks.py) before broader regression
 
 Use [phase-specific scheduling](Tools/Scheduling.md). Let the launchers request resources. Keep projects and output paths independent. If a required process query or host counter is unavailable, preserve the diagnostic and use an authorized environment with that access. Never bypass admission. For exclusive timings, use `../benchmark/run-comparison.sh --crossing` and check [diagnostic evidence](Diagnostics/README.md#investigate-a-case) on failure.
 
-For an art change, begin with [mesh intake](../.agents/skills/crossing-atlas-mesh/SKILL.md). Choose [component preview](Tools/Scale.md#compare-fits-in-one-offscreen-player) for game-owned fits, [guarded source transfer](Tools/KitTransfer/TRANSFER.md) for edited masters and [offscreen inspection](Tools/Watch.md#inspect-a-resized-unit) for a resized unit. The ordinary signed build is a separate verification step.
+For an art change, begin with [mesh intake](../.agents/skills/crossing-atlas-mesh/SKILL.md). For [world generation](../AGENTS.md#world-generation), compare entire landscapes in private development views first. Adapt gameplay to the selected terrain, then [qualify the ordinary default](../.agents/skills/crossing-release/SKILL.md#check-the-live-menu). For individual assets use [component preview](Tools/Scale.md#compare-fits-in-one-offscreen-player) for game-owned fits, [guarded source transfer](Tools/KitTransfer/TRANSFER.md) for edited masters and [offscreen inspection](Tools/Watch.md#inspect-a-resized-unit) for a resized unit.
 
 For changes to dimensions, see [Resizing a Ridge design](Tools/Scale.md). Use the **SCALE** suite for both banks, intentional obstruction, vision, cargo, research, network fields, bridge endpoints and the coast.
 

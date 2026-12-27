@@ -9,7 +9,8 @@ Start at the original Git root. Check `git status -sb`, `git rev-parse HEAD` and
 
 | Request | Scope |
 | --- | --- |
-| Development build | Build and inspect the ordinary signed Stage player. Leave the installed game alone. |
+| Private landscape preview | Follow [mesh intake](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) and use offscreen development views. Skip Stage. |
+| Ordinary Mac build | Build and inspect the signed Stage player. Leave the installed game alone. |
 | Authorized development installation | Verify the candidate and exact target, replace only that application and verify the installed bytes. |
 | Commissioned release | Follow [release qualification](references/qualification.md) for source, package, helper, reader, recovery and delivery checks. Publication requires explicit authority. |
 | Diagnostic capture | Use [offscreen Watch](../../../Crossing/Tools/Watch.md) in a separate copy. Never install or distribute diagnostic players or overlays. |
@@ -36,14 +37,14 @@ On failure preserve the first diagnostic. Fix the missing prerequisite, stale in
 
 ## Check the live menu
 
-For ordinary AI vs AI presentation, also exercise **Watch AI vs AI** in the signed player. From the verified copy root with the same build log, choose a fresh output under a private temporary parent.
+For [world redesign](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) this is Phase C, after visual selection and gameplay adaptation. Qualify the result as the ordinary default across applicable modes. Exercise **Main Menu → Watch AI vs AI** in the signed player without map selection or scenario injection. From the verified copy root with the same build log, choose a fresh output under a private temporary parent.
 
 ```sh
 menu=$(mktemp -d /private/tmp/crossing-menu.XXXXXXXX)
 Crossing/Tools/python.sh -B Crossing/Tools/stage_smoke.py --build-log "${evidence:?}/build.log" --menu --out "${menu:?}/ordinary"
 ```
 
-Require exit zero and inspect `receipt.json`, `unity.log` and `menu/` privately. Start with a fresh roll. The signed check starts live opponents with default settings. Require Estuary v22, actual rises on both axes, a dry shore approach, active bank layers, commands and a recording. Review unedited stills and motion across both yards, woodland, shore and overview. Check the 35 m approach and 5.9 m patrol inspection, then return to overview. A Day inspection only establishes the close view. Check wet contact separately in actual rain. Include another independent map.
+Require exit zero and inspect `receipt.json`, `unity.log` and `menu/` privately. Check the live roll against the intended production default independently of its name or version. Verify actual rises on both axes, a dry shore approach, active ground layers, default settings, live commands and a recording. Demonstrate that the verifier rejects a fallback even with a current label. Include independent fresh rolls. Inspect the weakest unedited views and motion across both territories, woodland, shore and overview. Check the 35 m approach and 5.9 m patrol inspection, then return to overview. Check wet contact separately in actual rain.
 
 Use a fresh output for every run. To repeat a roll add `--draws MAP START` with the first receipt’s two `result.draws` integers. A failure may leave only `Stage menu draws=` in the Unity log. On the same survey match map, rules, settings, ticks, commands, replay fingerprint, camera and effective rendering. Across survey changes repeat the draws, compare comparable views and disclose changed terrain, poses and outcomes. Distinguish missing content, inactive features and shortcomings in active features.
 

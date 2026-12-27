@@ -67,24 +67,34 @@ class StageSmoke(unittest.TestCase):
             with self.subTest(late=late), self.assertRaisesRegex(ValueError, "was not retired"):
                 smoke.graphics(invalid)
 
-    def test_ordinary_menu_needs_real_bank_materials(self):
-        # A valid signed build can ship the assets but skip the floor or
-        # either scan on a default roll. Keep this independent of Watch.
-        text = (LOBBY+
-                "Stage menu draws=-7,1 repeated=False board=A0001111 v=22 width=790 "
+    @staticmethod
+    def menu_log(version):
+        return (LOBBY+
+                f"Stage menu draws=-7,1 repeated=False board=A0001111 v={version} width=790 "
                 "relief=True pov=-1 rules=initial sky=Day quality=PC\n"
                 "Stage landform acrossMm=700 alongMm=1020 shoreRiseMm=3250 dry=True approach=-200000,-389000\n"
                 "Stage ground floor=True litter=True ballast=True shader=Crossing/ValleySurface\n"
                 "Stage inspection patrol=13 seat=0 at=-201000,-32000\n"
                 "Stage menu complete frames=541 tick=541 applied=2 replay="+"A"*64+"\n"
                 "Input System module state changed to: Shutdown.\n")
+
+    @staticmethod
+    def recorded_menu(version):
+        return dict(BoardVersion=version, BoardCode="A0001111", WorldScale=True, Staged=False,
+                    rules="initial", StartTick=0, EndTick=541, InputCount=2, FinalFingerprint="A"*64)
+
+    def test_ordinary_menu_needs_real_bank_materials(self):
+        # A valid signed build can ship the assets but skip the floor or
+        # either scan on a default roll. Keep this independent of Watch.
+        version = smoke.fresh_survey(smoke.ROOT)["version"]
+        text = self.menu_log(version)
         result = smoke.menu_result(text)
         self.assertEqual(result["draws"], [-7, 1])
         self.assertEqual(result["landform"]["alongMm"], 1020)
         self.assertEqual(result["inspection"]["patrol"], 13)
-        for old in (13, 21):
+        for old in (13, version-1):
             with self.subTest(version=old), self.assertRaisesRegex(ValueError, "menu map"):
-                smoke.menu_result(text.replace("v=22", f"v={old}"))
+                smoke.menu_result(self.menu_log(old))
         repeat = text.replace("repeated=False", "repeated=True")
         self.assertTrue(smoke.menu_result(repeat, [-7, 1])["repeated"])
         with self.assertRaisesRegex(ValueError, "entropy"):
@@ -102,6 +112,114 @@ class StageSmoke(unittest.TestCase):
                 smoke.menu_result(text.replace(original, changed))
         with self.assertRaises(ValueError):
             smoke.menu_result(text+text)
+
+    def test_fresh_release_oracle_follows_promotion_not_newest_family(self):
+        # Stage owns delivery evidence. Exercise the real declaration shapes
+        # without a build, including an available but unselected successor.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            checks = project / "Crossing/Tests/BoardLibraryChecks.cs"
+            coast = project / "Crossing/Assets/Core/RidgeCoast.cs"
+            for path in (checks, coast):
+                path.parent.mkdir(parents=True)
+            coast.write_text("public const int EstuaryVersion=22, InletVersion=23, FutureVersion=24;")
+            def oracle(name):
+                return (f"regular.BoardVersion==RidgeMap.{name}Version && "
+                        f"regular.SameSurvey(basis.With{name}())")
+            for family, expected in (("Estuary", 22), ("Inlet", 23)):
+                checks.write_text("// "+oracle("Future")+"\n"+oracle(family))
+                self.assertEqual(smoke.fresh_survey(project), dict(family=family, version=expected))
+                self.assertEqual(smoke.menu_result(self.menu_log(expected), project=project)["survey"], expected)
+                for wrong in (expected-1, 24):
+                    with self.subTest(family=family, version=wrong), self.assertRaisesRegex(ValueError, "menu map"):
+                        smoke.menu_result(self.menu_log(wrong), project=project)
+            for bad in ("", oracle("Inlet")+oracle("Estuary"), oracle("Unknown"),
+                        oracle("Inlet").replace("WithInlet", "WithEstuary")):
+                checks.write_text(bad)
+                with self.subTest(oracle=bad), self.assertRaises(ValueError):
+                    smoke.fresh_survey(project)
+
+    def test_menu_exercise_binds_workspace_through_replay(self):
+        # The package signature cannot detect drift in the independent
+        # oracle or its decoder. Check these small inputs at each handoff.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            for key in smoke.MENU_INPUTS:
+                item = project / key
+                item.parent.mkdir(parents=True, exist_ok=True)
+                item.write_bytes((smoke.ROOT / key).read_bytes())
+                item.chmod((smoke.ROOT / key).stat().st_mode & 0o700)
+            (project / smoke.FRESH_CHECKS).write_text("regular.BoardVersion==RidgeMap.InletVersion && "
+                                                       "regular.SameSurvey(basis.WithInlet())")
+            (project / smoke.COAST).write_text("public const int EstuaryVersion=22, InletVersion=23;")
+            seal = project / smoke.workspace.SEAL
+            seal.write_text(json.dumps(dict(version=1, path=str(project), device=project.stat().st_dev,
+                                            inode=project.stat().st_ino,
+                                            files={k: smoke.sha(project/k) for k in smoke.MENU_INPUTS},
+                                            executables=[k for k in smoke.MENU_INPUTS if os.access(project/k, os.X_OK)])))
+            path = project / "menu/menu.rcm"
+            path.parent.mkdir()
+            path.write_bytes(b"controlled recording")
+            report = dict(result=smoke.menu_result(self.menu_log(23), project=project),
+                          evidence={"menu.rcm": smoke.sha(path)})
+            with patch.object(smoke, "ROOT", project), patch.object(smoke.release, "private", side_effect=lambda p:p), \
+                    patch.object(smoke.isolation, "producer"), patch.object(smoke, "run_player", return_value=report) as run, \
+                    patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.recorded_menu(23))) as verify:
+                receipt = smoke.exercise(project, {}, 0, menu=True)
+                self.assertEqual(receipt["freshSurvey"]["sourceSealSHA256"], smoke.sha(seal))
+                verify.return_value = json.dumps(self.recorded_menu(22))
+                with self.assertRaisesRegex(ValueError, "BoardVersion: expected 23, saw 22"):
+                    smoke.exercise(project, {}, 0, menu=True, project=project, installed=True)
+                run.reset_mock()
+                verify.reset_mock()
+                for key in smoke.MENU_INPUTS:
+                    item = project / key
+                    original = item.read_bytes()
+                    item.write_bytes(original+b"\n")
+                    with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Changed sealed menu input"):
+                        smoke.exercise(project, {}, 0, menu=True)
+                    item.write_bytes(original)
+                run.assert_not_called()
+                def change_seal(*args):
+                    seal.write_bytes(seal.read_bytes()+b"\n")
+                    return report
+                run.side_effect = change_seal
+                with self.assertRaisesRegex(ValueError, "Changed menu workspace seal"):
+                    smoke.exercise(project, {}, 0, menu=True)
+                verify.assert_not_called()
+                def change_launcher(*args, **kwargs):
+                    (project / smoke.SCENARIO).write_bytes(b"changed during replay")
+                    return json.dumps(self.recorded_menu(23))
+                run.side_effect = None
+                verify.side_effect = change_launcher
+                with self.assertRaisesRegex(ValueError, "Changed sealed menu input"):
+                    smoke.exercise(project, {}, 0, menu=True)
+
+    def test_current_label_cannot_hide_older_recording(self):
+        # Both generations have relief and a dry approach. Require the
+        # recorded opening and replay to agree with the independent oracle.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "menu.rcm"
+            path.write_bytes(b"controlled recording")
+            digest = smoke.sha(path)
+            project = smoke.ROOT
+            survey = smoke.fresh_survey(project)
+            version = survey["version"]
+            result = smoke.menu_result(self.menu_log(version))
+            report = dict(result=result, evidence={"menu.rcm": digest})
+            summary = self.recorded_menu(version)
+            with patch.object(smoke.subprocess, "check_output", return_value=json.dumps(summary)) as verify:
+                self.assertEqual(smoke.verify_menu_recording(project, path, report),
+                                 dict(**survey, verifiedRecordingSHA256=digest))
+                verify.assert_called_once_with([project / "Crossing/Tools/scenario.sh", "verify", path], cwd=project)
+                for key, bad in dict(BoardVersion=version-1, BoardCode="B0001111", WorldScale=False, Staged=True,
+                                     rules="other", StartTick=1, EndTick=540, InputCount=3, FinalFingerprint="B"*64).items():
+                    verify.return_value = json.dumps({**summary, key: bad})
+                    with self.subTest(field=key), self.assertRaisesRegex(ValueError, key):
+                        smoke.verify_menu_recording(project, path, report)
+                path.write_bytes(b"different recording")
+                with self.assertRaisesRegex(ValueError, "Changed menu recording"):
+                    smoke.verify_menu_recording(project, path, report)
 
     def test_menu_opens_at_live_yard(self):
         poses = [dict(frame=i, tick=i+1, applied=2, x=i-200 if i>89 else -200,

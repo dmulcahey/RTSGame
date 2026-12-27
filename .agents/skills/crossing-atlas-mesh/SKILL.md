@@ -1,6 +1,6 @@
 ---
 name: crossing-atlas-mesh
-description: Start here to study, review, correct or create The Crossing game assets against their Atlas plates, including assembled Unity views, surfaces and effects. Skip routine builds, unrelated gameplay and reader or illustration work without game-asset evaluation.
+description: Start here for The Crossing landscape redesign, game assets, assembled Unity views, surfaces and effects. Study, review, correct or create against the published Atlas. Skip routine builds, unrelated gameplay and reader or illustration work without game-asset evaluation.
 ---
 
 # The Crossing · Atlas mesh production
@@ -13,12 +13,13 @@ Skip mesh intake for [reader editions](../crossing-atlas-edition/SKILL.md) or il
 
 - **Study** a specific question with private, reversible previews. Preserve approved sources and masters. Use a disposable runtime preview only if explicitly requested. Stop at the requested comparison. No registration, production transfer, gate approval or publication. A commissioned result starts production intake.
 - **Review** existing authorized design evidence first. Capture new offscreen views only within scope. Give a scoped Pass, Hold or Unverified. Never install, author, promote or publish during review.
-- **Correction** starts at the earliest affected stage. Protect approved properties, recheck retained evidence and run the affected owner's controls and dependent consumers.
+- **World redesign** starts with [the whole landscape](#create-the-landscape-first). Replace weak foundations together on the ordinary production path. Add no optional terrain variants.
+- **Local correction** starts at the earliest affected stage. Protect approved properties, recheck retained evidence and run the affected owner's controls and dependent consumers.
 - **New production** needs the [shared contract](references/production-contract.md) and G0–G6. Establish role, defining cues, plate and cameras. Use an accepted peer with a similar role as a control. Never invent a before image, ID, source or approval. Follow [first registration and native import](../../../Crossing/Tools/KitTransfer/Blender/Masters.md#new-designs) through the first runtime consumer and independent readback before using a replacement updater.
 
 Studies and reviews use discovery as needed. Reserve production checks for commissioned work. If scope is unclear, inspect existing evidence and ask only about consequential unresolved choices. For unseen forms compare plausible alternatives against faction designs, mechanics and approved peers. Label inferences, hold disputed defining cues at promotion and continue independent work.
 
-Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md) with one writer per master, project and output. Keep evidence private outside Git. Use **Blender** for all new meshes and substantial visual rework. Keep the best editable master, instances, scale controls, rigs, sockets, material channels and authored LODs. Use scheduled headless recipes for repeatable work. Use [Blender Lab MCP](references/transfer.md#choose-a-blender-process) only with proven phase admission and ownership of both the actual process and exact target. Never attach to a foreground or user session.
+Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md) with one writer per master, project and output. Keep evidence private outside Git. Use **Blender** for new authored meshes and substantial rework of authored assets. Keep runtime geometry and landform generation in production code. Keep the best editable master, instances, scale controls, rigs, sockets, material channels and authored LODs. Use scheduled headless recipes for repeatable work. Use [Blender Lab MCP](references/transfer.md#choose-a-blender-process) only with proven phase admission and ownership of both the actual process and exact target. Never attach to a foreground or user session.
 
 Return the requested artifact or finding, strongest relevant views, evidence, status, unresolved limits and next correction. Identify what remains unaccepted.
 
@@ -32,7 +33,13 @@ Open the full `originals[primary]`, approved details and strongest comparable pl
 
 A plate ID or text query searches the smaller historical library. For empty results, stale reviews or missing data trace the loader and owner. Never infer a rebuild or approval.
 
-## Choose the smallest correction
+## Create the landscape first
+
+In [Phase A](../../../AGENTS.md#world-generation) compare bold, cohesive alternatives in fast private offscreen development views of the real game. Shape connected mountains, cliffs and valleys, branching rivers, ponds, wetlands and irregular shores. Grow expansive forests with layered ground cover across natural transitions. Replace visible grids and symmetry. Old lots, corridors, placement, AI and balance are revisable. Preserve saves, recoverable sources and private evidence.
+
+Judge the weakest areas across fresh maps at command, close and strategic distances before expensive integration. Follow the [assembled review](references/assembly.md#inspect-the-assembled-view). Once the world meets the visual standard, [adapt gameplay](../crossing-simulation/SKILL.md) in Phase B. In Phase C [qualify ordinary play](../crossing-release/SKILL.md#check-the-live-menu) with the result as the default.
+
+## Locate a local defect
 
 | Defect | Change and check |
 |---|---|
@@ -52,7 +59,7 @@ Use the [supported fit keys](references/verification.md#choose-tools-for-the-aff
 
 The district integrator owns the whole picture. Anchor private concepts to legal gameplay. Follow the [gameplay-first review](references/assembly.md#inspect-the-assembled-view) for the district, keeping the first reviewer unprimed. Judge quality and coherence with creative freedom over composition. Start at command distance. Keep concepts separate from unedited captures and check every applicable approved minimum before rollout.
 
-For a district, lock matched views, exposure and a neutral reference with representative shadows, weather, atmosphere, water, reflections, units and HUD active. Settle surveyed ground and access. Block in major occluders, canopy and sightlines together. Prove representative density, contact and materials across woodland, open ground and shore before [finishing light and surfaces](../crossing-atlas-surfaces/SKILL.md#recheck-the-affected-views). Keep independent masters moving under a single shared shader owner.
+For a district, lock matched views, exposure and a neutral reference with representative shadows, weather, atmosphere, water and reflections. Include units and HUD where available. Block in landforms, major occluders and canopy together. Prove representative density, contact and materials across woodland, open ground and shore before [finishing light and surfaces](../crossing-atlas-surfaces/SKILL.md#recheck-the-affected-views). Keep independent masters moving under a single shared shader owner.
 
 Recheck retained evidence and the affected analyzer first. Try a supported fit in one prepared player or inspect the source. Generate only changed geometry or attributes. Follow [native KitTransfer](references/transfer.md#update-a-current-master) with declared changes and the dedicated Heavy and Cutwater routes. Reuse an owned warm workspace for intermediate imports. Rebuild a diagnostic player only for changed dependencies. Independently reopen the chosen production result in a clean project and check every required level and consumer in game.
 
