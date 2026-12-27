@@ -237,6 +237,11 @@ namespace Crossing
             return (Pack(blocked/8),Pack(.5f+concavity/8));
         }
 
+        // Bights introduced the surveyed mainland cuts used by the bank
+        // surface. A different elevation or sight profile is not required.
+        // The floor and its scans must activate and retire together.
+        internal static bool BankSurface(RidgeMap map) => map.Survey.Bights;
+
         // The inland textures stop before the northern woods. Preserve their
         // original grids and mips. The coastal strip carries the same wet
         // hollows as riparian planting in R and historic copse cover in G.
@@ -257,7 +262,7 @@ namespace Crossing
             const int strike=RidgeCoast.RockStrike;
             float basis=1/Mathf.Sqrt(strike*strike+1);
             stone.SetVector("_BankAxes",new Vector4(strike*basis,basis,basis,-strike*basis));
-            if (!survey.Capes || survey.Coast is not { } coast) return;
+            if (!BankSurface(survey) || survey.Coast is not { } coast) return;
 
             // Include the full return width and both straight and oblique
             // mainland shorelines. Keep offshore islands outside the survey.

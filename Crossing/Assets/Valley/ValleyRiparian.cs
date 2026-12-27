@@ -18,7 +18,12 @@ namespace Crossing
             return dune;
         }
 
-        // Only cape woods within one side slope of the windward return,
+        // The level bights and the sculpted capes both have an open strand.
+        // Keep the original relief pilot's planted shelf as surveyed.
+        internal static bool LevelBight(RidgeMap map) => !map.Relief && BankSurface(map);
+        private static bool StrandWoods(RidgeMap map) => map.Capes || LevelBight(map);
+
+        // Only woods within one side slope of the windward return,
         // with at least a full service depth of bare ground before the
         // existing beach growth. Two lot lengths is the maximum sheltered
         // fetch. Only low headland growth can use a shorter shelf.
@@ -27,7 +32,7 @@ namespace Crossing
         internal static int WindwardReach(RidgeMap map,(int X,int Y,int Width,int Depth) lot,
             bool includeShort=false)
         {
-            if (!map.Capes || map.Coast is not { } coast || lot.Y+lot.Depth>=coast.ShelfTop) return 0;
+            if (!StrandWoods(map) || map.Coast is not { } coast || lot.Y+lot.Depth>=coast.ShelfTop) return 0;
             int radius=Mathf.Abs(lot.X-RidgeLayout.OriginX)+lot.Width;
             if (radius>=coast.SideStart || coast.SideStart-radius>coast.SideEnd-coast.SideStart) return 0;
             int apron=RidgePier.For(map.WorldScale,map.Scale).ServiceDistance+Mathf.CeilToInt(1000*StrandRadius);
@@ -1439,6 +1444,7 @@ namespace Crossing
             float Limit(string key)=>(StrandRadius-RidgePlanting.WindMargin)/PlantRadius(key,map.Scale);
             float green=Limit("NurseryGreen"),bloom=Limit("NurseryBloom"),sedge=Limit("StrandSedge");
             float fir=Limit("FirWide"),larch=Limit("LarchWide");
+            bool meadow=LayeredGrowth(map);
             int seed=unchecked(map.Dress(0)*2347+map.Dress(1)*953+4261);
             var sites=new System.Random(seed);
             float Skew(float width)=>width*(2*(float)sites.NextDouble()-1);
@@ -1490,7 +1496,7 @@ namespace Crossing
                         root.y=(map.Grade(u,v)-RiparianSink)*.001f;
                         var turnY=Quaternion.Euler(0,draw.Next(360),0);
                         var size=new Vector3(width,height,width*Range(.72f,1));
-                        if (map.Relief && !sapling) size=MeadowCrown(key,size,heart);
+                        if (meadow && !sapling) size=MeadowCrown(key,size,heart);
                         Vector3? bearing=null;
                         if (!FitsOutcrop(map,coast,key,u,v,gap,ref size,ref bearing)) continue;
                         if (bearing is { } up) turnY=Quaternion.FromToRotation(Vector3.up,up)*turnY;
@@ -1565,7 +1571,7 @@ namespace Crossing
                 var across=new Vector2(-edge.DY,edge.DX);
                 Drift(x,y,(inward+across*Skew(1.62f)).normalized,false);
             }
-            if (map.Capes) WoodlandFringe(map,coast,plants,reserve,apron);
+            if (StrandWoods(map)) WoodlandFringe(map,coast,plants,reserve,apron);
         }
     }
 }

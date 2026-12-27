@@ -567,6 +567,40 @@ namespace Crossing.Editor
             return hits;
         }
 
+        // A level survey used to produce an entirely blank dry mineral
+        // channel. Check its real mesh against the unmodified public chart.
+        private static void CheckBightBeds(RidgeMap map)
+        {
+            var sea=map.Coast!;
+            var chart=new ValleySea.Chart(map,sea);
+            var mesh=ValleyTerrain.Estuary(map,sea,chart:chart).Bank.Ground.Bake("Bight beds",true);
+            try
+            {
+                var vertices=mesh.vertices;
+                var colors=mesh.colors32;
+                int stone=0,sand=0;
+                for(int i=0;i<vertices.Length;i++)
+                {
+                    var p=vertices[i];
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),y=map.MainY-Mathf.RoundToInt(p.z*1000);
+                    var shoal=chart.Band[Array.BinarySearch(chart.X,x),Array.BinarySearch(chart.Y,y)];
+                    var c=colors[i];
+                    var original=shoal.Deposit;
+                    Check(c.r==original.r && c.g==original.g && c.b==original.b &&
+                        Mathf.Abs(p.y-sea.Grade(x,y)*.001f)<.0001f,"Bight dressing changed the survey or sediment.");
+                    int bank=p.x<0 ? 1 : 2;
+                    if (shoal.Gap==0 && shoal.Sand>=ValleyTerrain.BightSand && c.a==0) sand|=bank;
+                    if (c.a==0) continue;
+                    Check(p.y==RidgeCoast.BankHeight*.001f && y<sea.Bottom &&
+                        shoal.Gap<ValleyTerrain.OutcropDepth && shoal.Sand<ValleyTerrain.BightSand,
+                        "Exposed shale escaped the level shoulder.");
+                    if (shoal.Cover<.5f && c.a>=255*ValleyTerrain.CapeSlate) stone|=bank;
+                }
+                Check(stone==3 && sand==3,$"{map.Code} missing level bank contrast, stone={stone} sand={sand}");
+            }
+            finally { Object.DestroyImmediate(mesh); }
+        }
+
         // A replacement can have the exact same mouth and station. Check the
         // generation decision and intersect the production cliff at water level
         // independently of the chart and collapsing-deck splash predicate.
@@ -574,6 +608,7 @@ namespace Crossing.Editor
         {
             var prior=RidgeMap.Generate(compact ? 615 : 68231,compact).WithFrontier(!compact,true)
                 .WithWilds().WithCoast().WithBights().AtScale().WithSites(Array.Empty<RidgeSite>());
+            CheckBightBeds(prior);
             Check(prior.Station==map.Station && prior.ShelfTop==map.ShelfTop &&
                 ValleyScene.RiverChanged(prior,map) && ValleyScene.RiverChanged(map,prior) &&
                 !ValleyScene.RiverChanged(map,map.WithSites(Array.Empty<RidgeSite>())),

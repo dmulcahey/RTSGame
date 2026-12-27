@@ -26,6 +26,7 @@ namespace Crossing
         // The first chord ends no farther than 38.34% of the 12 m
         // return, inside the untouched five-metre quay shoulder.
         internal const float OutcropSetback=5, OutcropReach=42, OutcropDepth=15;
+        internal const float BightSand=.75f; // Chart fraction that buries the last exposed stone.
         private static float OutcropExposure(float radius) =>
             Smooth(OutcropSetback,7,radius)*(1-Smooth(34,OutcropReach,radius));
 
@@ -651,6 +652,7 @@ namespace Crossing
                 }
                 return coast.Grade(x,y)*.001f;
             }
+            bool levelBight=LevelBight(map);
             int Sample(int i,int j,bool land)
             {
                 var lookup=land ? beach : floor;
@@ -662,6 +664,26 @@ namespace Crossing
                 float h=land ? DryHeight(x,y) : Bed(i,j);
                 float gap=land ? StrandDistance(i,j) : 0;
                 var deposit=band[i,j].Deposit;
+                if (levelBight && land && h==lip)
+                {
+                    // A level bight has no surveyed summit. Find its actual
+                    // projecting shoulders by comparing the chart's land
+                    // cover to a straight beach at the same inland distance.
+                    // A square point at the tide has a quarter less land.
+                    // Let the existing sediment tongues bury the shale.
+                    var shoal=band[i,j];
+                    if (shoal.Gap<OutcropDepth)
+                    {
+                        float straight=Smooth(-ValleySea.Shoal.Radius,ValleySea.Shoal.Radius,
+                            ValleySea.Shoal.Radius-shoal.Reach);
+                        float point=Smooth(0,.25f,straight-shoal.Cover);
+                        float bare=1-Smooth(1-BightSand,BightSand,shoal.Sand);
+                        float reach=1-Smooth(.5f*OutcropDepth,OutcropDepth,shoal.Gap);
+                        // Meet the unmodified off-map beach at the south seam.
+                        float end=Smooth(0,OutcropDepth,(coast.Bottom-y)*.001f);
+                        deposit.a=(byte)Mathf.RoundToInt(255*point*bare*reach*end);
+                    }
+                }
                 var tile=land ? dry : submerged;
                 int at;
                 if (land && map.Flanks && h>(map.Headlands ? lip : lip+.001f))

@@ -1081,7 +1081,9 @@ namespace Crossing
         public static ValleyMesh Woodlot(RidgeMap map,int seat,int index,ValleyMesh wood,int variant=0)
         {
             var stand=WoodlotSites(map,seat,index,wood,variant);
-            if (map.Relief)
+            // The public woodlot owns its roots and its clearing lifetime.
+            // Competing crowns do not require a raised terrain survey.
+            if (LayeredGrowth(map))
             {
                 RidgeGrove.LayerWoodlot(stand.Leaves,stand.Pine,stand.Radius);
                 RidgeGrove.DressWoodlot(stand.Leaves,wood,map,map.Grove(seat,index),stand.Pine,stand.Belt,stand.Mature);

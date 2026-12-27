@@ -533,6 +533,10 @@ namespace Crossing
             RidgeScale.For(Side.Custodians,Hull.Patrol).HeightM,
             RidgeScale.For(Side.FarShore,Hull.Patrol).HeightM);
 
+        // Limit planted cover by tactical height on both the relief survey
+        // and the ordinary coastal map. The public slope still owns roots.
+        internal static bool LayeredGrowth(RidgeMap map) => map.Relief || BankSurface(map);
+
         internal static Vector3 MeadowCrown(string key,Vector3 size,float shelter)
         {
             float rise=PlantEnvelope(key).Rise*size.y;
@@ -553,6 +557,7 @@ namespace Crossing
         private static void PlantThickets(RidgeMap map,int seat,ValleyMesh leaves,FieldPlan plan,
             System.Func<int,int,bool> available,System.Func<int,int,float> road)
         {
+            bool meadow=LayeredGrowth(map);
             int climate=map.Dress(seat), sign=seat==0 ? -1 : 1;
             var house=map.Scale.Site(Hull.Base);
             var bays=new Vector2[RidgeMap.StartsPerBank];
@@ -634,7 +639,7 @@ namespace Crossing
                         int grade=map.Grade(RidgeLayout.OriginX+x,map.MainY-z);
                         var root=new Vector3(x,grade-26,z)*.001f;
                         var size=new Vector3(spread,tall,spread*.88f);
-                        if (map.Relief) size=MeadowCrown(key,size,strength);
+                        if (meadow) size=MeadowCrown(key,size,strength);
                         leaves.AddStand(key,Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),size));
                     }
                 }

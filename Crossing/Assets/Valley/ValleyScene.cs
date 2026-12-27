@@ -1667,16 +1667,17 @@ namespace Crossing
         {
             // Physical spans of Forest Leaves 02 and Brown Mud Rocks 01 in metres.
             const float repeat=3.001f, ballast=1.300f;
-            var response=layout.Foreland ? Load<Texture2D>("BankLitterResponse") : null;
+            bool bank=ValleyTerrain.BankSurface(layout);
+            var response=bank ? Load<Texture2D>("BankLitterResponse") : null;
             void Register(Material surface)
             {
-                surface.SetFloat("_LitterMetres",layout.Foreland ? repeat : 0);
+                surface.SetFloat("_LitterMetres",bank ? repeat : 0);
                 surface.SetTexture("_LitterResponse",response);
             }
-            ground.SetTexture("_Litter",layout.Foreland ? Load<Texture2D>("BankLitter") : null);
-            ground.SetFloat("_BallastMetres",layout.Foreland ? ballast : 0);
-            ground.SetTexture("_Ballast",layout.Foreland ? Load<Texture2D>("BankBallast") : null);
-            ground.SetTexture("_BallastResponse",layout.Foreland ? Load<Texture2D>("BankBallastResponse") : null);
+            ground.SetTexture("_Litter",bank ? Load<Texture2D>("BankLitter") : null);
+            ground.SetFloat("_BallastMetres",bank ? ballast : 0);
+            ground.SetTexture("_Ballast",bank ? Load<Texture2D>("BankBallast") : null);
+            ground.SetTexture("_BallastResponse",bank ? Load<Texture2D>("BankBallastResponse") : null);
             Register(ground);
             Register(wood);
             Register(trees);

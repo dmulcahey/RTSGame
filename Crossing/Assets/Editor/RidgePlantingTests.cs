@@ -346,7 +346,8 @@ namespace Crossing.Editor
         public static void SurveyWoodlotsKeepTheirGroundAndCover()
         {
             CheckShelter();
-            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
+            var feeder=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var survey=feeder.WithCoast();
             var map=survey.WithRelief().AtScale().WithSites(Array.Empty<RidgeSite>());
             int planted=0,leaders=0,low=0,high=0,leaning=0,sloped=0;
             float area=0,dressed=0;
@@ -1566,11 +1567,96 @@ namespace Crossing.Editor
                 Check(leaders>0 && low>0 && high>0 && sloped>0 && leaning>0 && dressed>area,
                     "Standing woodlots lacked canopy or ground variation.");
                 Debug.Log($"Woodlots {map.Code} sites={planted} added=0 shorter={leaders} sheltered={low} open={high} leaning={leaning} sloped={sloped} understory scale area={area:F1}->{dressed:F1}");
-                var legacy=survey.WithBights().AtScale();
-                var old=ValleyTerrain.WoodlotSites(legacy,1,0,new ValleyMesh(),0).Leaves.Plants!;
-                var historical=ValleyTerrain.Woodlot(legacy,1,0,new ValleyMesh()).Plants!;
-                Check(old.Count==historical.Count,"Legacy planting count changed.");
-                for (int i=0;i<old.Count;i++) Check(old[i].Equals(historical[i]),"Legacy pose changed.");
+                // A fresh board used to stop at WoodlotSites. Check the
+                // actual submitted layer on both widths, including the
+                // cutting sockets and every native level at the lot edge.
+                int bankGrowth=0;
+                foreach (var (seed,compact) in new[]{(68231,false),(615,true)})
+                {
+                    Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var roll)
+                        && roll.BoardVersion==RidgeMap.BightVersion,"Missing ordinary bight control.");
+                    var plain=roll.AtScale().WithSites(Array.Empty<RidgeSite>());
+                    var extras=new ValleyMesh();
+                    for (int bank=0;bank<RidgeMap.Banks;bank++)
+                    {
+                        int layered=0,added=0;
+                        for (int id=0;id<plain.GroveCount;id++)
+                        {
+                            var sockets=new ValleyMesh();
+                            var source=ValleyTerrain.WoodlotSites(plain,bank,id,sockets,0);
+                            var original=source.Leaves.Plants!;
+                            var wood=new ValleyMesh();
+                            var leaves=ValleyTerrain.Woodlot(plain,bank,id,wood).Plants!;
+                            Check(wood.Plants!.SequenceEqual(sockets.Plants!) && leaves.Count>=original.Count &&
+                                leaves.SequenceEqual(ValleyTerrain.Woodlot(plain,bank,id,new ValleyMesh()).Plants!),
+                                $"Bight {plain.Code}/{bank}/{id} resampled a stand or altered a cut.");
+                            for (int i=0;i<leaves.Count;i++)
+                            {
+                                var (key,m)=leaves[i];
+                                Inside(key,m,bank,id,plain);
+                                int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*m.m03);
+                                int y=plain.MainY-Mathf.RoundToInt(1000*m.m23);
+                                Check(m.determinant>0 && Mathf.RoundToInt(1000*m.m13)==plain.Grade(x,y)-65,
+                                    $"Bight {plain.Code} lost {key} contact at {x},{y}.");
+                                if (i<original.Count)
+                                {
+                                    var (name,before)=original[i];
+                                    Check(name==key && m.GetColumn(3).Equals(before.GetColumn(3)) &&
+                                        (!key.EndsWith("Leaf",StringComparison.Ordinal) || m.Equals(before)),
+                                        "Ordinary canopy moved a root or changed a cutting crown.");
+                                    if (key==source.Pine && !m.Equals(before)) layered++;
+                                    continue;
+                                }
+                                extras.AddStand(key,m);
+                                added++;
+                            }
+                        }
+                        Check(layered>0 && added>0,$"Bare or unlayered bight {plain.Code}/{bank}.");
+                    }
+                    var cover=new RidgePlanting(surface,8);
+                    cover.Add(extras,root.transform);
+                    Check(!cover.TryTrunk(Vector3.zero,true,out _,out _),"Regrowth became a cutting socket.");
+                    int Submitted()
+                    {
+                        int n=0;
+                        cover.Inspect(Vector3.zero,100,box,(_,_,_,_,count)=>n+=count);
+                        return n;
+                    }
+                    int expected=extras.Plants!.Count;
+                    Check(Submitted()==expected,"Lost ordinary understory submissions.");
+                    cover.ClearGround(new List<Rect>{Rect.MinMaxRect(-side,-side,side,side)},true);
+                    Check(Submitted()==0,"Occupied ground retained ordinary understory.");
+                    cover.ClearOccupied();
+                    Check(Submitted()==expected,"Ordinary understory failed to return.");
+
+                    // The older strand stops at the first extraction shelf.
+                    // Only the low public fringe can enter this inner strip.
+                    var sea=plain.Coast!;
+                    int service=RidgePier.For(plain.WorldScale,plain.Scale).ServiceDistance;
+                    int boundary=sea.ShelfTop-RidgeCoast.Slope;
+                    foreach (var seam in sea.Seams)
+                        boundary=Math.Min(boundary,seam.Y-service-Mathf.CeilToInt(1000*ValleyTerrain.StrandRadius));
+                    var spray=new ValleyMesh();
+                    ValleyTerrain.Riparian(plain,sea,spray);
+                    foreach (var (key,m) in spray.Plants!)
+                    {
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*m.m03);
+                        int y=plain.MainY-Mathf.RoundToInt(1000*m.m23);
+                        if (Math.Abs(x-RidgeLayout.OriginX)>=sea.SideStart || y<=boundary) continue;
+                        Check((key is "NurseryGreen" or "NurseryBloom" or "StrandSedge") &&
+                            sea.Dry(x,y,service,service) && Mathf.RoundToInt(1000*m.m13)==plain.Grade(x,y)-44,
+                            $"Bight {plain.Code} obstructed a working shore at {x},{y}.");
+                        bankGrowth++;
+                    }
+                    Debug.Log($"Bight {plain.Code} inspected understory submissions={expected}.");
+                }
+                Check(bankGrowth>0,"No transition from ordinary woods to the dry strand.");
+                foreach (var legacy in new[]{survey.WithFlanks().AtScale(),feeder.AtScale()})
+                {
+                    var old=ValleyTerrain.WoodlotSites(legacy,1,0,new ValleyMesh(),0).Leaves.Plants!;
+                    var historical=ValleyTerrain.Woodlot(legacy,1,0,new ValleyMesh()).Plants!;
+                    Check(old.SequenceEqual(historical),"An earlier or inland survey inherited bank planting.");
+                }
             }
             finally
             {

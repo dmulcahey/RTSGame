@@ -74,9 +74,10 @@ namespace Crossing
             var tree=ValleyTerrain.PlantEnvelope(pine,map.Scale);
             var herb=ValleyTerrain.PlantEnvelope("NurseryGreen",map.Scale);
             var bloom=ValleyTerrain.PlantEnvelope("NurseryBloom",map.Scale);
+            bool level=ValleyTerrain.LevelBight(map);
             bool windward=ValleyTerrain.WindwardReach(map,lot)>0;
             bool pairedRim=windward && map.Headlands && SharedEdge(map,lot).Length>0;
-            if (windward) Shelter(growth,wood,map,lot,paired,pine,tree.Radius,herb.Radius,bloom.Radius);
+            if (windward && !level) Shelter(growth,wood,map,lot,paired,pine,tree.Radius,herb.Radius,bloom.Radius);
             for (int i=0;i<plants.Count;i++)
             {
                 var (key,m)=plants[i];
@@ -89,7 +90,7 @@ namespace Crossing
                     // Constrain the mature leader to its local shelter
                     // width only in narrow, multi-stem belts. Keep the
                     // full horizontal canopy, root and cutting target.
-                    if (paired>1 && exposed>0 && !pairedRim)
+                    if (!level && paired>1 && exposed>0 && !pairedRim)
                     {
                         float limit=Mathf.Max(.54f*m.m11,1.1f*room/mature);
                         m.m11=Mathf.Lerp(m.m11,Mathf.Min(m.m11,limit),exposed);
@@ -136,7 +137,15 @@ namespace Crossing
                 }
                 plants[i]=(key,m);
             }
-            if (windward)
+            if (level)
+            {
+                // Leave every cutting socket and existing root on the level
+                // survey. Saplings seed the light gaps on a real open fetch.
+                // Inland, low runners follow the local trunks and slope.
+                if (windward) UnderCrown(growth,paired,pine,map,lot,-1);
+                else RootBeds(growth,map,lot,pine,paired,belt);
+            }
+            else if (windward)
             {
                 int fallen=YoungGrowth(growth,map,lot,pine,belt,tree.Radius,tree.Rise);
                 RootBeds(growth,map,lot,pine,paired,belt);
@@ -182,7 +191,8 @@ namespace Crossing
                 float gain=Mathf.Min(1,Mathf.Max(tip/m.m11,1/min));
                 if (gain<1) plants[i]=(key,m*Matrix4x4.Scale(Vector3.one*gain));
             }
-            if (map.Foreland) ForestFloor(leaves,map,lot,pine,paired,fallen,shadeTrees);
+            if (map.Foreland || ValleyTerrain.LevelBight(map))
+                ForestFloor(leaves,map,lot,pine,paired,fallen,shadeTrees);
         }
 
         // Real drip lines, bare root plates and windfall form distinct
@@ -195,6 +205,7 @@ namespace Crossing
             var plants=leaves.Plants!;
             int count=plants.Count;
             int climate=map.Dress(lot.X<RidgeLayout.OriginX ? 0 : 1);
+            bool seedGaps=map.Terraces || ValleyTerrain.LevelBight(map);
             // Expose the actual grounded bole through the leaf litter.
             // Suppress only the centre. Keep shelter on its uphill side.
             Vector2 heel=default,branch=default;
@@ -223,14 +234,14 @@ namespace Crossing
                 // A tiny shoot already close to the soil should still
                 // emerge above the buried socket at its final height.
                 gain=Mathf.Max(gain,Mathf.Min(1,.16f/height));
-                if (map.Terraces && name=="NurseryGreen")
+                if (seedGaps && name=="NurseryGreen")
                     gain=Mathf.Min(gain,(.51f+.17f*shade)/width);
                 gain=Mathf.Min(gain,(.84f+.49f*shade)/width);
                 gain=Mathf.Min(gain,(.68f+.34f*shade)/height);
                 plants[i]=(name,m*Matrix4x4.Scale(Vector3.one*gain));
             }
 
-            if (map.Terraces)
+            if (seedGaps)
             {
                 // Seeding only at the old stems stacked big fans against
                 // each trunk but left bare wedges under the outer boughs.
@@ -956,7 +967,7 @@ namespace Crossing
             (int X,int Y,int Width,int Depth) lot,string pine,int paired,Vector2 belt)
         {
             const string key="NurseryGreen";
-            var herb=ValleyTerrain.PlantEnvelope(key);
+            var herb=ValleyTerrain.PlantEnvelope(key,map.Scale);
             var plants=leaves.Plants!;
             int count=plants.Count;
             for (int i=0;i<count;i++)
