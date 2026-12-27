@@ -683,6 +683,12 @@ _CACHE = re.compile(
     r'Crossing/Library/(?:'
     r'BurstCache/(?:JIT|macOS-Arm)/(?:Hashes/[a-f0-9]{32}\.bhc|BurstCacheManifest\.cm'
     r'|([a-f0-9]{32}\.bundle)(?:\.dSYM/Contents/(?:Info\.plist|Resources/DWARF/\1))?)'
+    # Unity writes the type database and a second copy of player data here.
+    # Keep unrecognized neighbours and all sealed or reviewed inputs.
+    r'|BuildPlayerData/(?:Editor|Player)/(?:TypeDb-All|RuntimeInitializeOnLoads)\.json'
+    r'|PlayerDataCache/OSXUniversal2/(?:DataBuildDirtyInfo\.json|ScriptsOnlyCache\.yaml'
+    r'|Data/(?:Resources/unity_builtin_extra|globalgamemanagers|level0|boot\.config'
+    r'|(?:ScriptingAssemblies|RuntimeInitializeOnLoads)\.json))'
     r'|ShaderCache/(?:shader|builtin|compute)/[^/]+/[a-f0-9]{2}/[a-f0-9]{32}\.bin'
     r'|Bee/(?:[A-Za-z0-9]+(?:\.dag(?:\.json|\.payloads)?|-inputdata\.json)'
     r'|tundra\.digestcache|TundraBuildState\.state(?:\.map)?))')

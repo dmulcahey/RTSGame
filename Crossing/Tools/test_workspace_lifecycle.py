@@ -461,6 +461,8 @@ class Ownership(unittest.TestCase):
         backup = 'Builds/Stage/The Crossing_BackUpThisFolder_ButDontShipItWithYourGame/'
         hashed = 'Library/BurstCache/JIT/Hashes/' + '1'*32
         bee = 'Library/Bee/artifacts/MacStandalonePlayerBuildProgram/'
+        database = 'Library/BuildPlayerData/'
+        player = 'Library/PlayerDataCache/OSXUniversal2/'
         bundle = 'a'*32+'.bundle'
         symbols = 'Library/BurstCache/JIT/'+bundle+'.dSYM/Contents/Resources/DWARF/'
         retained = ('Builds/Tools/native-host.json', 'Builds/Tools/scale-verified.json',
@@ -469,12 +471,21 @@ class Ownership(unittest.TestCase):
                     'Library/LastBuild.buildreport', 'Library/BuildHistory/first',
                     'Library/BuildProfiles/active.asset', 'Library/Bee/annotation.txt',
                     'Library/PackageCache/local.cs', 'Logs/player.log', 'Recordings/game.rcm',
+                    player+'Data/recorded-level0', player+'Data/Resources/recovery',
+                    player+'ScriptsOnlyCache.yaml.bak', database+'Player/TypeDb-local.json',
+                    database+'Review/TypeDb-All.json', 'Library/PlayerDataCache/notes.json',
                     'Library/BurstCache/JIT/Hashes/local.bhc', hashed+'.json',
                     nested+'Assets/Edited.cs', nested+'Logs/import.log', nested+'Library/LastBuild.buildreport',
                     backup+'il2cppOutput/artist.cpp', 'Builds/Host/CrossingServer.log',
                     'Library/ShaderCache/shader/local/00/notes.bin',
                     bee+'il2cppOutput/cpp/local.cpp', symbols+'other.bundle')
         products = ('Library/ArtifactDB', 'Library/DataStore/UDSData_0.bin',
+                    database+'Editor/TypeDb-All.json', database+'Player/TypeDb-All.json',
+                    database+'Player/RuntimeInitializeOnLoads.json', nested+database+'Editor/TypeDb-All.json',
+                    player+'DataBuildDirtyInfo.json', player+'ScriptsOnlyCache.yaml',
+                    player+'Data/Resources/unity_builtin_extra', player+'Data/globalgamemanagers',
+                    player+'Data/ScriptingAssemblies.json', player+'Data/RuntimeInitializeOnLoads.json',
+                    player+'Data/level0', player+'Data/boot.config',
                     hashed+'.bhc', nested+hashed+'.bhc', nested+'Library/DataStore/UDSData_0.bin',
                     'Library/ShaderCache/shader/Foliage/00/'+'a'*32+'.bin',
                     bee+'as3cq/GameAssembly.dylib.unsigned', symbols+bundle,
