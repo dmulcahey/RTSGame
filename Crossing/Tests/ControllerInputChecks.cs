@@ -247,11 +247,11 @@ namespace Crossing
                         if(row.HasOwnerFacts) return false;
                         continue;
                     }
-                    // Omit only the unused queue and presentation stat table.
-                    // Seal compares the remaining owner values, crew, jobs,
-                    // action detail, private references and public surface.
+                    // Only skimmers need a pending order head in this cut.
+                    // Keep the rest of the queue and presentation stats out.
                     expected=expected.Fork();
-                    expected.Orders=Array.Empty<Directive>();
+                    expected.Orders=expected.Kind==Hull.Skimmer && expected.Orders.Length>0 ?
+                        new[]{expected.Orders[0]} : Array.Empty<Directive>();
                     expected.ActorStats=null;
                     if(input.Patrol) expected.GridHeld=0;
                 }

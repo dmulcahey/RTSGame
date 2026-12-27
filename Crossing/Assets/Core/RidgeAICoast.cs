@@ -171,6 +171,77 @@ namespace Crossing
                 return true;
             }
 
+            private static bool StepAside(DuelView v,Contact boat,ShoreSite site,Func<int,Directive,bool> apply)
+            {
+                foreach(var p in RidgeFleet.ExitOptions(site))
+                {
+                    if(!OpenStation(v,boat,p)) continue;
+                    if(apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) return true;
+                    if(boat.Kind==Hull.Skimmer) return false;
+                }
+                return false;
+            }
+
+            // Automatic launch plans use only our installed slips and the
+            // obstacles this seat can see. An explicit rally remains exact.
+            private static bool AutomaticSlip(DuelView v,Contact dock,out ShoreSite site)
+            {
+                site=default;
+                return dock.Kind==Hull.Dock && dock.BuildTicks==0 && !dock.HasRally &&
+                    v.Layout.Coast!.TryDock(dock.X,dock.Y,out site,heading:dock.Heading);
+            }
+
+            private static bool WaitingLaunch(Decision plan,Contact dock,ShoreSite site) =>
+                dock.State==Work.Blocked && dock.Queued>0 &&
+                RidgeFleet.CanLaunch(plan.View.Layout,site,plan.View.Seat) && !Blockaded(plan,site);
+
+            // A short haul can stay inside the lane for every tick of the
+            // round trip. An idle hull can block it even without a source.
+            // Give each one safe attempt before selecting any new work.
+            private static bool ClearPaidSlip(Decision plan,Contact boat,Func<int,Directive,bool> apply)
+            {
+                var v=plan.View;
+                if(!v.Layout.WorldScale || boat.State is not (Work.Gather or Work.Idle)) return false;
+                foreach(var dock in plan.Facilities)
+                {
+                    if(dock.State!=Work.Blocked || !AutomaticSlip(v,dock,out var site) ||
+                        !RidgeFleet.InApproach(site,boat.X,boat.Y) || !WaitingLaunch(plan,dock,site)) continue;
+                    if(boat.State==Work.Gather)
+                    {
+                        if(!v.Layout.WetNode(boat.NodeId)) continue;
+                        var source=v.Layout.Site(boat.NodeId);
+                        if(!RidgeFleet.InApproach(site,source.X,source.Y)) continue;
+                    }
+                    StepAside(v,boat,site,apply);
+                    return true;
+                }
+                return false;
+            }
+
+            private static bool LeaveSlipClear(Decision plan,Contact boat,int node)
+            {
+                var v=plan.View;
+                if(!v.Layout.WorldScale || !v.Layout.WetNode(node)) return false;
+                var source=v.Layout.Site(node);
+                foreach(var dock in plan.Facilities)
+                {
+                    if(!AutomaticSlip(v,dock,out var site) || !RidgeFleet.InApproach(site,source.X,source.Y)) continue;
+                    // Keep a waiting collector clear through consecutive
+                    // launches if it cannot even reach ore before the
+                    // next paid departure. Use the accepted deployment.
+                    if(dock.State==Work.Train && dock.Queued>0 && boat.State==Work.Idle &&
+                        !RidgeFleet.InApproach(site,boat.X,boat.Y))
+                    {
+                        int release=dock.QueueTicks>0 ? dock.QueueTicks+dock.Jobs[0].DeployTicks : dock.DeployTicks;
+                        if(Math.Sqrt(Distance(boat,source.X,source.Y))*Rate>(double)boat.Speed*release &&
+                            RidgeFleet.CanLaunch(v.Layout,site,v.Seat) && !Blockaded(plan,site)) return true;
+                    }
+                    if(WaitingLaunch(plan,dock,site) || plan.Team.Any(c=>c.Id!=boat.Id && RidgeStats.Marine(c.Kind) &&
+                        c.State==Work.Move && RidgeFleet.InApproach(site,c.X,c.Y))) return true;
+                }
+                return false;
+            }
+
             // A launch or landing under way belongs to the movement system.
             // Only an idle hull actually obstructing a friendly slip yields.
             private static bool YieldBerth(DuelView v,Contact boat,Func<int,Directive,bool> apply)
@@ -180,9 +251,7 @@ namespace Crossing
                 {
                     if(dock.Seat!=v.Seat || !RidgeSiting.TryShore(v.Layout,dock,out var site) ||
                         !RidgeFleet.InApproach(site,boat.X,boat.Y)) continue;
-                    foreach(var p in RidgeFleet.ExitOptions(site))
-                        if(OpenStation(v,boat,p) &&
-                            apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) return true;
+                    if(StepAside(v,boat,site,apply)) return true;
                 }
                 return false;
             }
@@ -245,8 +314,12 @@ namespace Crossing
                             apply(v.Seat,new Directive(Maneuver.Attack,boat.Id,foe.Id)))) continue;
                         if(YieldBerth(v,boat,apply)) continue;
                     }
-                    else if(boat.Cargo>0 || boat.State is Work.Return or Work.Gather ||
-                        !plan.Dock) continue;
+                    else
+                    {
+                        if(!plan.Dock || boat.Cargo>0 || boat.State==Work.Return || boat.WorkTicks>0 ||
+                            boat.RouteHeld || boat.HoldPost || boat.Flags!=OrderFlags.None || boat.OrderInputs.Length!=0 ||
+                            ClearPaidSlip(plan,boat,apply)) continue;
+                    }
                     if(boat.State is not (Work.Move or Work.Idle)) continue;
 
                     // March to survey. Only the actual observed balance can
@@ -259,6 +332,7 @@ namespace Crossing
                     {
                         var p=v.Layout.Site(id);
                         if(!patrol && plan.UnderFire(p.X,p.Y)) continue;
+                        if(!patrol && LeaveSlipClear(plan,boat,id)) break;
                         if(!patrol && v.Observed(id))
                         {
                             if(apply(v.Seat,new Directive(Maneuver.Gather,boat.Id,id))) break;

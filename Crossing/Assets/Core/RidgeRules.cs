@@ -1063,6 +1063,15 @@ namespace Crossing
             {
                 c.Flags=u.Flags;
                 if(!planning) orders=ReportOrders(u.Orders,previous?.OrderInputs??default,publication);
+                else if(u.Kind==Hull.Skimmer && u.Orders is { Count:>0 } queued)
+                {
+                    // Fleet planning must respect a queued command. Pin only
+                    // the owner's head, never the live queue or its tail.
+                    var head=queued.Peek();
+                    var prior=previous?.OrderInputs??default;
+                    orders=prior.Length==1 && head.Same(prior[0]) ? prior :
+                        new Contact.InspectionRows<Directive>(head);
+                }
                 c.GridMode=u.GridMode;
                 c.Lab=u.Lab;
                 detail.PlannedHeading=u.PlannedHeading;

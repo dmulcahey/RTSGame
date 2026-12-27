@@ -6,10 +6,151 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // A normal arrival at the mouth leaves a genuinely idle blocker.
+        // Refuse a proposed escape, then let the same seat clear it for real.
+        private static void IdleCollector(RecordedMatch cut,int seat,int boat,Contact pier)
+        {
+            var d=Scenario.Fork(cut,cut.EndTick);
+            var v=d.View(seat);
+            Require(v.Layout.Coast!.TryDock(pier.X,pier.Y,out var slip,heading:pier.Heading),"Lost the paid slip");
+            March(d,seat,boat,slip.Exit);
+            int budget=2*60*Duel.Rate;
+            Until(d,budget,()=>d.Config.PlanDue(d.Tick) && Actor(d,seat,boat).State==Work.Idle,"Boat did not reach mouth");
+            var idle=Actor(d,seat,boat);
+            Require(At(idle,slip.Exit) && idle.Cargo==0 && idle.Flags==OrderFlags.None &&
+                Actor(d,seat,pier.Id).State==Work.Blocked,"Expected idle boat blocking the paid launch");
+            int attempts=0;
+            Duel.TrialOpponent()(d.View(seat),(owner,order)=>
+            {
+                if(order.Unit==boat)
+                {
+                    Require(owner==seat && order.Action==Maneuver.March &&
+                        !RidgeFleet.InApproach(slip,order.X,order.Y),"Invalid escape");
+                    attempts++;
+                }
+                return false;
+            });
+            Require(attempts==1 && Actor(d,seat,boat).State==Work.Idle &&
+                Actor(d,seat,pier.Id).Jobs.Single().Equals(pier.Jobs.Single()),"Refused idle escape changed the ticket");
+            d.Think(seat);
+            Require(Actor(d,seat,boat).State==Work.Move,"No idle release");
+            Until(d,budget,()=>Actor(d,seat,pier.Id).Queued==0,"Paid departure did not recover");
+            Require(At(Own(d,seat,Hull.Cutter),slip.Berth),"Paid cutter did not use its berth");
+            int credit=Actor(d,seat,boat).Crew.Credits;
+            int end=d.Tick+budget;
+            while(d.Tick<end && Actor(d,seat,boat).Crew.Credits==credit)
+            {
+                d.Think(seat);
+                d.Step();
+            }
+            Require(Actor(d,seat,boat).Crew.Credits>credit,"Idle collector did not deliver after launch");
+        }
+
+        // Fresh Watch decisions on the original short-haul opening. A
+        // collector can travel the whole round trip inside launch clearance.
+        // The rejected submission is a read-only control on the same cut.
+        private static void ShortHaul()
+        {
+            var cfg=RidgeConfig.Standard;
+            Require(RidgeMap.TryRollBoard(-1241888511,false,cfg.CoverCount,null,out var map) && map.Estuary,
+                "Missing short-haul survey");
+            var d=Scenario.Watch(Side.FarShore,cfg,map,RidgeMap.StartsPerBank).WatchFixture;
+            const int seat=0;
+            int held=0,boat=0,source=-1,credit=0;
+            Job ticket=default;
+            (int X,int Y)? departure=null;
+            bool launched=false,resumed=false;
+            // Use the original nine-minute recording as the upper bound.
+            while(d.Winner<0 && d.Tick<9*60*Duel.Rate)
+            {
+                d.WatchTick();
+                if(!cfg.PlanDue(d.Tick)) continue;
+                var v=d.View(seat);
+                var pier=v.Units.FirstOrDefault(c=>c.Seat==seat && c.Kind==Hull.Dock && c.BuildTicks==0);
+                var skimmer=v.Units.FirstOrDefault(c=>c.Seat==seat && c.Kind==Hull.Skimmer);
+                if(pier==null || skimmer==null) continue;
+                if(held==0)
+                {
+                    if(pier.State!=Work.Blocked) continue;
+                    held=d.Tick; boat=skimmer.Id; source=skimmer.NodeId; credit=skimmer.Crew.Credits;
+                    ticket=pier.Jobs.Single();
+                    Require(ticket.Kind==Hull.Cutter && ticket.Alloy==cfg.Price(ticket.Kind) &&
+                        credit>0 && skimmer.State==Work.Gather && skimmer.Cargo==0 && v.Observed(source),
+                        "Missing productive trip and paid cutter");
+                    int attempts=0;
+                    Directive yieldOrder=default;
+                    Duel.TrialOpponent()(v,(owner,order)=>
+                    {
+                        if(order.Unit==boat && order.Action==Maneuver.March) { attempts++; yieldOrder=order; }
+                        return false;
+                    });
+                    Require(attempts==1 && Actor(d,seat,boat).NodeId==source && Actor(d,seat,pier.Id).Jobs.Single().Equals(ticket),
+                        $"Refused yield lost work or repeated {attempts} proposals");
+                    // Unlike the full seat report above, actual controller
+                    // inputs are compact. Exercise both submission paths.
+                    var cut=(d.Recording??Scenario.Record(d)).Capture();
+                    IdleCollector(cut,seat,boat,pier);
+                    var stopped=Scenario.Fork(cut,held);
+                    Order(stopped,seat,Maneuver.Stop,boat);
+                    stopped.ThinkControllers();
+                    Require(stopped.Participants[seat].Controller==RidgeController.Human &&
+                        Actor(stopped,seat,boat).State==Work.Idle,"A player stop triggered automatic departure");
+                    foreach(var policy in new[]{OrderFlags.Direct,OrderFlags.Cautious})
+                    {
+                        var directed=Scenario.Fork(cut,held);
+                        Scenario.Order(directed,seat,new Directive(Maneuver.Gather,boat,source,flags:policy));
+                        directed.Think(seat);
+                        var protectedJob=Actor(directed,seat,boat);
+                        Require(protectedJob.State==Work.Gather && protectedJob.NodeId==source && protectedJob.Flags==policy,
+                            $"Diverted a {policy} gather");
+                    }
+                    foreach(bool batch in new[]{false,true})
+                    foreach(bool append in new[]{false,true})
+                    {
+                        var fork=Scenario.Fork(cut,held);
+                        var flags=append ? OrderFlags.Append : OrderFlags.Direct|OrderFlags.Exact;
+                        Scenario.Order(fork,seat,new Directive(Maneuver.March,boat,yieldOrder.X,yieldOrder.Y,flags:flags));
+                        if(append) Scenario.Order(fork,seat,new Directive(Maneuver.Gather,boat,source,flags:flags));
+                        fork.CheckControllerInputs();
+                        var before=Actor(fork,seat,boat);
+                        if(batch) fork.ThinkControllers(watch:true); else fork.Think(seat);
+                        var after=Actor(fork,seat,boat);
+                        Require(before.Orders.Length==(append ? 2 : 0) && after.Orders.SequenceEqual(before.Orders) &&
+                            after.State==before.State && after.Flags==before.Flags &&
+                            after.TargetX==before.TargetX && after.TargetY==before.TargetY,
+                            $"Collector intent overwritten, batch={batch} append={append}");
+                    }
+                    continue;
+                }
+                Require(boat==skimmer.Id,"The working collector was replaced");
+                if(!launched)
+                {
+                    launched=v.Units.Any(c=>c.Seat==seat && c.Kind==ticket.Kind);
+                    if(launched) credit=skimmer.Crew.Credits;
+                    else Require(pier.Jobs.Single().Equals(ticket),"Waiting ticket was lost or replaced");
+                }
+                if(skimmer.State==Work.Move)
+                {
+                    departure??=(skimmer.TargetX,skimmer.TargetY);
+                    Require(!resumed && departure.Value==(skimmer.TargetX,skimmer.TargetY),"Repeated collector diversion");
+                }
+                if(launched && skimmer.State==Work.Gather && skimmer.NodeId==source) resumed=true;
+                if(resumed && skimmer.Crew.Credits>credit)
+                {
+                    Require(departure!=null && v.Units.Count(c=>c.Seat==seat && c.Kind==ticket.Kind)==1 &&
+                        pier.Jobs.All(j=>j.Id!=ticket.Id),"Paid ship did not launch once");
+                    Console.WriteLine($"PASS short haul ticket {ticket.Id} held={held} collector={boat} delivered={d.Tick}");
+                    return;
+                }
+            }
+            throw new InvalidOperationException($"Short haul t={d.Tick} held={held} launched={launched} resumed={resumed}");
+        }
+
         // Opt-in opening. Both banks get the same chart and normal economy.
         // Only the tested seat thinks. Its rival commits, then gives no orders.
         internal static void CoastOpening()
         {
+            ShortHaul();
             var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
             var cfg=RidgeConfig.Default;
             var failures=new System.Collections.Generic.List<Exception>();
