@@ -277,6 +277,51 @@ class Fixture(unittest.TestCase):
         self.enterContext(mock.patch.object(toolchain, 'resolve',
                                             return_value=dict(versions=dict(editor='6', revision='abc'))))
 
+    # The seal alone cannot exclude a queued scheduler client. Keep these
+    # cheap fixtures in step with all standalone writers and pin lifetimes.
+    def test_reset_requires_a_registered_idle_workspace_through_deletion(self):
+        result = self.build()
+        owner = result['owner']
+        folder = self.dest/'Crossing/Logs'
+        folder.mkdir()
+        record = life._record(life.home(), self.dest)
+        hidden = record.with_suffix('.unavailable')
+        record.rename(hidden)
+        with self.assertRaisesRegex(ValueError, 'Missing workspace registration'):
+            ws.reset(self.dest, owner)
+        hidden.rename(record)
+        with life.consumer(self.dest, 'light'):
+            with self.assertRaisesRegex(ValueError, 'not idle'):
+                ws.reset(self.dest, owner)
+        self.assertTrue(folder.is_dir())
+        remove = ws.shutil.rmtree
+        def during(path):
+            with self.assertRaisesRegex(BlockingIOError, 'pin busy'):
+                with life.consumer(self.dest, 'light'):
+                    self.fail('reader admitted during reset')
+            remove(path)
+        with mock.patch.object(ws.shutil, 'rmtree', side_effect=during):
+            self.assertTrue(ws.reset(self.dest, owner)['verified'])
+        self.assertFalse(folder.exists())
+        with life.consumer(self.dest, 'light'):
+            pass
+
+    def test_warm_requires_both_registrations_and_both_exclusive_pins(self):
+        self.prepare_warm()
+        for root in (self.donor, self.dest):
+            record = life._record(life.home(), root)
+            hidden = record.with_suffix('.unavailable')
+            record.rename(hidden)
+            with self.assertRaisesRegex(ValueError, 'Missing workspace registration'):
+                ws.main(self.cmd)
+            hidden.rename(record)
+            pin = life.home()/(life._load(record)['id']+'.pin')
+            with life._lock(pin, fcntl.LOCK_SH), self.assertRaisesRegex(BlockingIOError, 'pin busy'):
+                ws.main(self.cmd)
+            self.assertFalse(self.target.exists())
+        self.assertTrue(ws.main(self.cmd))
+        self.assertTrue(self.target.is_dir())
+
     def test_warm_rejects_a_verified_log_with_failed_cleanup(self):
         # A matching hash and successful exit do not prove clean shutdown.
         self.prepare_warm()

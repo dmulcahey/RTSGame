@@ -10,8 +10,10 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -164,8 +166,6 @@ class Ownership(unittest.TestCase):
         record.unlink()
         with self.assertRaisesRegex(ValueError, 'Missing lifecycle'):
             life.retire(self.dest, result['owner'])
-        with self.assertRaisesRegex(ValueError, 'missing lifecycle'):
-            life.retire(self.dest, result['owner'], legacy_sha256=ws.sha(self.dest/ws.SEAL))
         record.write_bytes(private)
         record.chmod(0o600)
         with (self.dest/ws.SEAL).open('a') as stream:
@@ -174,18 +174,30 @@ class Ownership(unittest.TestCase):
             life.retire(self.dest, result['owner'])
         self.assertTrue(self.dest.exists())
 
-    def test_legacy_requires_separate_seal_digest_and_exact_owner(self):
+    def test_seal_without_registration_cannot_bypass_consumers_or_authorize_removal(self):
         result = self.create('held')
         file = self.dest/ws.SEAL
-        legacy = json.loads(file.read_bytes())
-        legacy.pop('lifecycle')
-        file.write_text(json.dumps(legacy))
-        life._record(self.root, self.dest).unlink()
-        with self.assertRaisesRegex(ValueError, 'Wrong legacy'):
-            life.retire(self.dest, result['owner'], legacy_sha256='0'*64)
         with self.assertRaisesRegex(ValueError, 'Wrong workspace'):
-            life.retire(self.dest, '0'*32, legacy_sha256=ws.sha(file))
-        self.assertTrue(life.retire(self.dest, result['owner'], legacy_sha256=ws.sha(file))['archive']['verified'])
+            life.retire(self.dest, '0'*32)
+        seal = json.loads(file.read_bytes())
+        seal.pop('lifecycle')
+        file.write_text(json.dumps(seal))
+        # Even an exact seal digest in a valid record cannot establish a
+        # consumer's generation if the seal itself has no registration.
+        life._save(self.root, dict(self.state(), seal=ws.sha(file)))
+        with self.assertRaisesRegex(ValueError, 'Missing lifecycle'):
+            life.attach(self.dest, 'editor')
+        with self.assertRaisesRegex(ValueError, 'Missing lifecycle'):
+            life.check_seal(self.dest, seal)
+        with self.assertRaisesRegex(ValueError, 'Missing lifecycle'):
+            life.retire(self.dest, result['owner'])
+        self.assertFalse(self.state()['consumers'])
+        record = life._record(self.root, self.dest)
+        record.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing lifecycle'):
+            ws.main(['remove', str(self.dest), '--owner', result['owner']])
+        self.assertFalse(record.exists())
+        self.assertEqual((self.dest/self.key).read_text(), 'sealed')
 
     def test_links_in_generated_directories_and_bad_neighbor(self):
         result = self.create()
@@ -276,6 +288,236 @@ class Ownership(unittest.TestCase):
         self.set_policy(retry_s=0)
         with self.assertRaises(ValueError):
             life.budget(self.directory)
+
+    def temporary_capture(self, retention='held'):
+        # Model a disappearing macOS scratch parent without clearing a real
+        # directory or unmounting anything. Revisit with boot and pin semantics.
+        scratch = self.directory/'system-temp'
+        dest = scratch/'crossing-example'/'project'
+        dest.parent.mkdir(parents=True, mode=0o700)
+        self.enterContext(mock.patch.object(life, 'SYSTEM_TEMP', scratch))
+        self.boot = 'a'*32
+        self.enterContext(mock.patch.object(life, '_boot', side_effect=lambda: self.boot))
+        self.enterContext(mock.patch.object(life, '_process', side_effect=lambda:
+                                          dict(pid=os.getpid(), start='epoch', boot=self.boot)))
+        self.create(retention, path=dest)
+        token = life.attach(dest, 'editor', 17)
+        self.addCleanup(token.pin.close)
+        return dest, token
+
+    def test_prior_boot_missing_scratch_leaves_live_admission_and_history_intact(self):
+        dest, abandoned = self.temporary_capture()
+        abandoned.pin.close()
+        original = self.state(dest)
+        dest.parent.rename(self.directory/'preserved')
+        self.boot = 'b'*32
+        self.create('held')
+        peer = life.attach(self.dest, 'editor', 10)
+        self.addCleanup(life.release, peer, 0)
+        used = self.state()['allocated'] + 10
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0,
+                        soft_bytes=used, intervention_bytes=used + 5)
+        report = life.budget(self.directory)['usage']
+        self.assertEqual((report['scratch_bytes'], report['reserved_bytes']), (used, 10))
+        self.assertFalse(report['pressure'])
+        next_job = life.attach(self.dest, 'editor', 5)
+        self.addCleanup(life.release, next_job, 0)
+        with self.assertRaisesRegex(ValueError, 'defer overlapping'):
+            life.attach(self.dest, 'editor', 1)
+        self.assertEqual(self.state(dest), original)
+        self.assertEqual((self.directory/'preserved/project'/self.key).read_text(), 'sealed')
+
+    def test_absent_temp_accounting_needs_online_storage_dead_owner_and_no_reuse(self):
+        dest, token = self.temporary_capture()
+        life.release(token, 0)
+        original = self.state(dest)
+        used = original['allocated']
+        self.assertGreater(used, 0)
+        def scratch():
+            return life.budget(self.directory)['usage']['scratch_bytes']
+        saved = self.directory/'preserved'
+        dest.parent.rename(saved)
+        self.assertEqual(scratch(), used)  # Temporary absence in the same boot.
+        self.boot = None
+        self.assertEqual(scratch(), used)
+        self.boot = 'b'*32
+        self.assertEqual(scratch(), 0)
+        offline = self.directory/'offline'
+        life.SYSTEM_TEMP.rename(offline)
+        self.assertEqual(scratch(), used)
+        offline.rename(life.SYSTEM_TEMP)
+        dest.parent.mkdir(mode=0o700)
+        self.assertEqual(scratch(), used)  # Replaced parent, even with no new project yet.
+        dest.mkdir(mode=0o700)
+        (dest/'foreign').write_text('untouched')
+        self.assertEqual(scratch(), used)
+        self.assertEqual((dest/'foreign').read_text(), 'untouched')
+        self.assertEqual(self.state(dest), original)
+
+    def test_dead_creator_missing_child_corrects_scratch_warm_logs_and_recovery(self):
+        dest, token = self.temporary_capture('warm')
+        logs = dest/'Crossing/Logs'
+        logs.mkdir()
+        (logs/'editor.log').write_bytes(b'preserved evidence')
+        life.release(token, 0)
+        original = self.state(dest)
+        self.assertGreater(original['logs'], 0)
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, warm_bytes=0,
+                        soft_bytes=0, intervention_bytes=5)
+        preserved = self.directory/'preserved'
+        dest.rename(preserved)
+        with mock.patch.object(life.os, 'kill', side_effect=ProcessLookupError) as probe, \
+                mock.patch.object(life, '_ps', side_effect=AssertionError('unexpected owner scan')):
+            for self.boot in (original['creator']['boot'], None):
+                report = life.budget(self.directory)['usage']
+                with life._gate(self.root):
+                    admission = life._budget(self.root, self.dest, 0)
+                for totals in (report, admission):
+                    for key in ('scratch_bytes', 'reserved_bytes', 'warm_bytes', 'logs_bytes'):
+                        self.assertEqual(totals[key], 0, key)
+                    self.assertFalse(totals['pressure'])
+                self.assertEqual(life.recover(dest.parent), dict(retired=[], protected=[]))
+                self.assertEqual(self.state(dest), original)
+            self.assertTrue(probe.called)
+            for call in probe.call_args_list:
+                self.assertEqual(call.args, (original['creator']['pid'], 0))
+            dest.parent.rename(self.directory/'missing-parent')
+            self.assertEqual(life.budget(self.directory)['usage']['scratch_bytes'], 0)
+        self.assertEqual((preserved/'Crossing/Logs/editor.log').read_bytes(), b'preserved evidence')
+
+    def test_same_boot_absence_does_not_release_a_claim_or_guess_at_storage(self):
+        dest, token = self.temporary_capture()
+        dest.rename(self.directory/'preserved')
+        active = self.state(dest)
+        def scratch():
+            return life.budget(self.directory)['usage']['scratch_bytes']
+        with mock.patch.object(life.os, 'kill', side_effect=ProcessLookupError) as probe:
+            self.assertEqual(scratch(), active['allocated'] + 17)
+            token.pin.close()
+            self.assertEqual(scratch(), active['allocated'] + 17)
+            probe.assert_not_called()
+        self.assertEqual(self.state(dest), active)
+
+    def test_missing_child_requires_private_original_parent_and_confirmed_death(self):
+        dest, token = self.temporary_capture()
+        life.release(token, 0)
+        original = self.state(dest)
+        used = original['allocated']
+        def scratch():
+            return life.budget(self.directory)['usage']['scratch_bytes']
+        with mock.patch.object(life.os, 'kill') as probe:
+            self.assertEqual(scratch(), used)
+            probe.assert_not_called()
+            dest.rename(self.directory/'preserved')
+            self.assertEqual(scratch(), used)  # A live or recycled PID.
+            self.boot = None
+            probe.side_effect = PermissionError
+            self.assertEqual(scratch(), used)
+            probe.side_effect = ProcessLookupError
+            self.assertEqual(scratch(), 0)
+            with mock.patch.object(life, '_absent', side_effect=OSError('storage offline')):
+                self.assertEqual(scratch(), used)
+            dest.parent.chmod(0o755)
+            self.assertEqual(scratch(), used)
+            dest.parent.chmod(0o700)
+            replacement = self.directory/'original-parent'
+            dest.parent.rename(replacement)
+            dest.parent.symlink_to(replacement, target_is_directory=True)
+            self.assertEqual(scratch(), used)
+        self.assertEqual(self.state(dest), original)
+
+    def test_prior_boot_scratch_never_discounts_pins_journals_or_unverified_owners(self):
+        dest, token = self.temporary_capture()
+        dest.parent.rename(self.directory/'preserved')
+        self.boot = 'b'*32
+        item = self.state(dest)
+        used = item['allocated'] + 17
+        def scratch():
+            return life.budget(self.directory)['usage']['scratch_bytes']
+        self.assertEqual(scratch(), used)
+        token.pin.close()
+        self.assertEqual(scratch(), 0)
+        for epoch in (None, self.boot):
+            item['consumers'][token.key]['process']['boot'] = epoch
+            life._save(self.root, item)
+            self.assertEqual(scratch(), used)
+        item['consumers'][token.key]['process']['boot'] = item['creator']['boot']
+        life._save(self.root, item)
+        journal = life._journal(self.root, item)
+        journal.write_bytes(b'pending')
+        self.assertEqual(scratch(), used)
+        self.assertEqual(journal.read_bytes(), b'pending')
+
+    def test_stale_creator_and_consumer_require_bounded_process_identities(self):
+        dest, token = self.temporary_capture()
+        token.pin.close()
+        dest.parent.rename(self.directory/'preserved')
+        self.boot = 'b'*32
+        item = self.state(dest)
+        def scratch():
+            life._save(self.root, item)
+            return life.budget(self.directory)['usage']['scratch_bytes']
+        with mock.patch.object(life.os, 'kill', side_effect=AssertionError('unverified PID')):
+            self.assertEqual(scratch(), 0)
+            for owner in (item['creator'], item['consumers'][token.key]['process']):
+                for invalid in (-1, 0, True, 2**31, '1', None):
+                    with self.subTest(pid=invalid):
+                        owner['pid'] = invalid
+                        self.assertEqual(scratch(), item['allocated'] + 17)
+                owner['pid'] = 2**31 - 1
+                self.assertEqual(scratch(), 0)
+                owner['pid'] = os.getpid()
+            item.update(status='completed', consumers={})
+            self.boot = item['creator']['boot']
+            item['creator']['pid'] = -1
+            self.assertEqual(scratch(), item['allocated'])
+
+    def test_absent_scratch_parent_needs_device_or_verified_prior_volume(self):
+        dest, token = self.temporary_capture()
+        life.release(token, 0)
+        dest.parent.rename(self.directory/'preserved')
+        self.boot = 'b'*32
+        item = self.state(dest)
+        def scratch():
+            life._save(self.root, item)
+            return life.budget(self.directory)['usage']['scratch_bytes']
+        used = item['allocated']
+        item.pop('volume_uuid', None)
+        self.assertEqual(scratch(), 0)
+        item['device'] += 1
+        self.assertEqual(scratch(), used)  # Missing parent on another volume.
+        item['volume_uuid'] = 'c'*32
+        with mock.patch.object(life, '_volume_uuid') as volume:
+            for observed in (None, 'd'*32):
+                volume.return_value = observed
+                self.assertEqual(scratch(), used)
+            volume.return_value = item['volume_uuid']
+            self.assertEqual(scratch(), 0)
+            self.boot = item['creator']['boot']
+            with mock.patch.object(life.os, 'kill', side_effect=ProcessLookupError):
+                self.assertEqual(scratch(), used)  # Same boot cannot renumber a live mount.
+            item['device'] -= 1
+            volume.return_value = 'd'*32
+            self.assertEqual(scratch(), used)  # Reused device number.
+
+    def test_replaced_system_temp_requires_data_alias_and_previous_pin(self):
+        # An arbitrary mount at /private/tmp must never qualify merely because
+        # a boot changed. Model the Data volume and its alias without mounting.
+        item = dict(created=10, last_activity=20, consumers={'job': dict(started=18)})
+        current = SimpleNamespace(st_uid=0, st_dev=3, st_ino=7, st_mode=stat.S_IFDIR | 0o1777,
+                                  st_birthtime=30)
+        pin = SimpleNamespace(st_dev=3, st_birthtime=11)
+        alias = SimpleNamespace(st_dev=3, st_ino=7)
+        def replaced():
+            with mock.patch.object(life.sys, 'platform', 'darwin'), \
+                    mock.patch.object(Path, 'stat', return_value=alias):
+                return life._replaced_system_temp(item, current, pin)
+        self.assertTrue(replaced())
+        for info, field, value in ((alias, 'st_ino', 8), (alias, 'st_dev', 4), (pin, 'st_dev', 4),
+                                   (pin, 'st_birthtime', 30), (current, 'st_birthtime', 20),
+                                   (current, 'st_uid', 501), (current, 'st_mode', stat.S_IFDIR | 0o777)):
+            with self.subTest(field=field, value=value), mock.patch.object(info, field, value):
+                self.assertFalse(replaced())
 
     def test_only_transient_single_held_contention_is_distinguished(self):
         # At the scratch boundary a pending reservation can clear the

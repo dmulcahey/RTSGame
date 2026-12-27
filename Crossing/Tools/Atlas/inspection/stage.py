@@ -371,7 +371,7 @@ def attach_watch(project, prepared, owner, *, lod=False):
     root = project.parent
     ws.require(project.name == 'Crossing' and root.is_relative_to('/private/tmp') and owner,
                'Use an owned private diagnostic workspace')
-    with ws.lease(root,owner) as seal:
+    with ws.mutation(root,owner) as seal:
         ws.verify(root,seal)
         payload = ws.input_path(prepared,ws.STAGED).read_bytes()
         recorded = json.loads(payload,object_pairs_hook=ws.unique)

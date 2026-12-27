@@ -8,6 +8,7 @@ gate serializes only short metadata operations, never archiving or deletion.
 """
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+import ctypes
 import fcntl
 import gzip
 import hashlib
@@ -19,6 +20,7 @@ import pwd
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -38,6 +40,8 @@ DEFAULTS = dict(soft_bytes=40*GIB, intervention_bytes=64*GIB,
                 create_bytes=GIB, editor_bytes=8*GIB, managed_bytes=GIB,
                 grace_s=30, retry_s=900, warn_after=3)
 RETENTION = ('held', 'disposable', 'warm')
+SYSTEM_TEMP = Path('/private/tmp')
+_BOOT_UNSET = object()
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 LOCKS = ('Crossing/Temp/UnityLockfile', 'Crossing/Library/Pipeline/.unity-pipeline-port',
          'Crossing/Library/DataStore/uds.db-lock', 'Crossing/Library/DataStore/uds.lock')
@@ -103,8 +107,9 @@ def _atomic(path, data):
             tmp.unlink(missing_ok=True)
 
 
-def _lock(path, mode, *, downgrade=False):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+def _lock(path, mode, *, downgrade=False, create=True):
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags | (os.O_CREAT if create else 0), 0o600)
     try:
         info = _private(path)
         try:
@@ -342,11 +347,127 @@ class ReservationOverlap(ValueError):
             yield outcome
 
 
-def _budget(root, dest, estimate, *, requester=None):
+def _absent(path):
+    # exists() hides permission and I/O failures. A broken link is still a path.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _scratch_owners_gone(item, boot, *, require_previous=False):
+    def epoch(value):
+        return isinstance(value, str) and re.fullmatch('[a-f0-9]{32}', value) and value != '0'*32
+
+    creator = item['creator']
+    owners = [creator, *(c['process'] for c in item['consumers'].values())]
+    for owner in owners:
+        if (not isinstance(owner, dict) or set(owner) != {'pid', 'start', 'boot'}
+                or type(owner['pid']) is not int or not 0 < owner['pid'] <= 2**31 - 1
+                or owner['boot'] is not None and not epoch(owner['boot'])
+                or owner['start'] is not None and
+                (not isinstance(owner['start'], str) or not owner['start'].strip())):
+            return False
+    if boot is not None and not epoch(boot):
+        return False
+    if boot and all(p['boot'] and p['boot'] != boot for p in owners):
+        return True
+    # Never discount a claim on the basis of a missing PID alone. For an
+    # already completed job, signal 0 checks existence even without ps or
+    # boot telemetry. A reused PID, EPERM or uncertain identity stays charged.
+    if require_previous or item['status'] != 'completed' or item['consumers']:
+        return False
+    try:
+        os.kill(creator['pid'], 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def _volume_uuid(path):
+    """Darwin sys/attr.h ATTR_VOL_INFO | ATTR_VOL_UUID, with no symlink traversal."""
+    if sys.platform != 'darwin':
+        return None
+    attrs = struct.pack('=HHIIIII', 5, 0, 0, 0x80040000, 0, 0, 0)
+    result = ctypes.create_string_buffer(4 + 16)
+    if ctypes.CDLL(None).getattrlist(os.fsencode(path), attrs, result, ctypes.c_size_t(len(result)),
+                                    0x0800) != 0:  # FSOPT_NOFOLLOW_ANY
+        return None
+    size, identity = struct.unpack('=I16s', result.raw)
+    return identity.hex() if size == len(result) and any(identity) else None
+
+
+def _replaced_system_temp(item, current, pin):
+    """Independent proof for a previous boot without a recorded volume UUID.
+
+    The system recreated its sticky temp directory after the private pin and
+    every recorded use. Never infer this from a device number change alone.
+    """
+    if sys.platform != 'darwin' or SYSTEM_TEMP != Path('/private/tmp'):
+        return False
+    data = Path('/System/Volumes/Data')
+    last = max(item['last_activity'], *(c['started'] for c in item['consumers'].values()),
+               item['created'])
+    return (current.st_uid == 0 and bool(current.st_mode & stat.S_ISVTX)
+            and current.st_dev == data.stat().st_dev == pin.st_dev
+            and os.path.samestat(current, (data/'private/tmp').stat())
+            and 0 < item['created'] <= pin.st_birthtime < current.st_birthtime
+            and item['created'] <= last < current.st_birthtime)
+
+
+def _vanished_scratch(root, item, boot):
+    """Adjust accounting only. Keep the registration and recheck on every read."""
+    dest = Path(item['path'])
+    parent = dest.parent
+    if (parent.parent != SYSTEM_TEMP or not parent.name.startswith('crossing-') or dest.name == '..'
+            or item['status'] not in ('active', 'completed') or item.get('reserve')
+            or item.get('staging') or 'inventory' in item or 'archive' in item
+            or ('parent_inode' in item and item['parent_inode'] is None)):
+        return False
+    try:
+        stage = Path(item['stage'])
+        if stage.parent != parent or not stage.name.startswith('.sealing-') or not _absent(dest):
+            return False
+        # Never infer absence from a device mismatch or a missing volume.
+        # An online, canonical system scratch root must still be visible.
+        current = SYSTEM_TEMP.stat()
+        if (SYSTEM_TEMP.resolve(strict=True) != SYSTEM_TEMP or not stat.S_ISDIR(current.st_mode)
+                or type(item['device']) is not int or item['device'] <= 0):
+            return False
+        changed = item['device'] != current.st_dev
+        with _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB, create=False) as pin:
+            if not _absent(_journal(root, item)) or not _scratch_owners_gone(item, boot, require_previous=changed):
+                return False
+            missing = _absent(parent)
+            volume = item.get('volume_uuid')
+            if volume is not None:
+                if volume != _volume_uuid(SYSTEM_TEMP):
+                    return False
+            elif changed and not (missing and _replaced_system_temp(item, current, os.fstat(pin.fileno()))):
+                return False
+            if missing:
+                return os.path.samestat(current, SYSTEM_TEMP.stat()) and _absent(parent)
+            # The scratch parent can outlive a single missing child. Require
+            # its original identity, private permissions and online volume.
+            info = _private(parent, directory=True)
+            if info.st_dev != current.st_dev or info.st_ino != item.get('parent_inode'):
+                return False
+            return (_absent(_tomb(dest, item)) and _absent(stage) and _absent(dest)
+                    and os.path.samestat(info, parent.lstat()))
+    except ERRORS:
+        return False
+
+
+def _accounted(root, boot):
+    records, damaged = _records(root)
+    return [r for r in records if r['status'] != 'retired' and not _vanished_scratch(root, r, boot)], damaged
+
+
+def _budget(root, dest, estimate, *, requester=None, boot=_BOOT_UNSET):
     require(type(estimate) is int and estimate >= 0, 'Invalid disk reservation')
     limits = policy(root)
-    records, damaged = _records(root)
-    active = [r for r in records if r['status'] != 'retired']
+    active, damaged = _accounted(root, _boot() if boot is _BOOT_UNSET else boot)
     device = dest.parent.stat().st_dev
     local = [r for r in active if r['device'] == device]
     promised = sum(r['reserve'] + sum(c['bytes'] for c in r['consumers'].values()) for r in local)
@@ -379,8 +500,12 @@ def _budget(root, dest, estimate, *, requester=None):
 def _new(dest, owner, revision, info, retention, creator):
     require(retention in RETENTION and uuid.UUID(owner).hex == owner, 'Invalid workspace ownership')
     now = time.time()
+    parent = dest.parent.lstat()
+    private = (stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
+               and not parent.st_mode & 0o077 and parent.st_dev == info.st_dev)
     return dict(version=1, id=uuid.uuid4().hex, path=str(dest), owner=owner, revision=revision,
                 created=now, last_activity=now, creator=creator, device=info.st_dev, inode=info.st_ino,
+                parent_inode=parent.st_ino if private else None, volume_uuid=_volume_uuid(dest.parent),
                 status='creating', retention=retention, consumers={}, recovery='pending',
                 attempts=0, retry=0, reserve=0, allocated=0, failures=0, workloads=0)
 
@@ -427,7 +552,8 @@ def _reserve_creation(root, dest, stage, item, estimate, wait, guards):
                     for creator in pending.creators:
                         pending._creating(creator)
                 item['reserve'] = policy(root)['create_bytes'] if estimate is None else estimate
-                _budget(root, dest, item['reserve'], requester=item if wait else None)
+                _budget(root, dest, item['reserve'], requester=item if wait else None,
+                        boot=item['creator']['boot'])
                 if pending:
                     item.update(storage_wait_s=round(wait - remaining(), 4), last_activity=time.time())
                 guards.enter_context(_creator_pin(root, item))
@@ -540,8 +666,6 @@ def attach(project, workload, estimate_bytes=0):
         return source
     try:
         token = _attach(dest, workload, estimate_bytes, single=not separate)
-        if token is None:
-            return source
         token.source = source
         return token
     except BaseException:
@@ -549,13 +673,17 @@ def attach(project, workload, estimate_bytes=0):
         raise
 
 
+def _registration(root, seal):
+    registration = seal.get('lifecycle') if isinstance(seal, dict) else None
+    require(isinstance(registration, dict) and registration.get('id'), 'Missing lifecycle metadata')
+    require(registration.get('home') == str(root), 'Wrong workspace lifecycle store')
+    return registration['id']
+
+
 def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
     seal = json.loads(ws.input_path(dest, ws.SEAL).read_bytes(), object_pairs_hook=unique)
-    if 'lifecycle' not in seal:  # Legacy copies need an explicit reviewed retirement.
-        require(pending is None, 'Changed workspace ownership')
-        return None
     root = home()
-    require(seal['lifecycle']['home'] == str(root), 'Wrong workspace lifecycle store')
+    identity = _registration(root, seal)
     require(isinstance(workload, str) and workload, 'Missing workload identity')
     estimate = 0 if estimate_bytes is None else estimate_bytes or policy(root).get(workload+'_bytes', 0)
     key = uuid.uuid4().hex
@@ -563,7 +691,7 @@ def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
     with _gate(root):
         item = _load(_record(root, dest))
         require(item['status'] in ('ready', 'active', 'completed', 'protected')
-                and item['id'] == seal['lifecycle']['id'], 'Workspace retirement in progress')
+                and item['id'] == identity, 'Workspace retirement in progress')
         _bind(dest, item)
         # _bind verifies the seal digest, which also binds its lifecycle ID.
         # A retry must still name the original held copy under this same gate.
@@ -573,7 +701,7 @@ def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
                     'Changed workspace ownership')
             for creator in pending.creators:
                 pending._creating(creator)
-        _budget(root, dest, estimate, requester=item if held else None)
+        _budget(root, dest, estimate, requester=item if held else None, boot=consumer['process']['boot'])
         pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_SH | fcntl.LOCK_NB)
         try:
             item['consumers'][key] = consumer
@@ -921,7 +1049,7 @@ def _retire(root, dest, item, seal, approved, automatic):
     return _complete(root, dest, item, entries)
 
 
-def retire(dest, owner, *, legacy_sha256=None, approved=None, _automatic=False):
+def retire(dest, owner, *, approved=None, _automatic=False):
     """Explicit final release, or recovery of an already eligible owner."""
     dest = Path(dest)
     root = home()
@@ -931,18 +1059,9 @@ def retire(dest, owner, *, legacy_sha256=None, approved=None, _automatic=False):
             and not root.is_relative_to(dest) and not dest.is_relative_to(root),
             'Unowned workspace')
     with _gate(root):
-        item = _load(path) if os.path.lexists(path) else None
-        if item is None:
-            require(not _automatic and ws.is_digest(legacy_sha256), 'Missing lifecycle metadata or legacy proof')
-            with ws.lease(dest, owner) as seal:
-                require('lifecycle' not in seal and legacy_sha256 == ws.sha(dest/ws.SEAL),
-                        'Wrong legacy seal or missing lifecycle metadata')
-                item = _new(dest, owner, seal['revision'], dest.stat(), 'held', _process())
-                item.update(status='ready', seal=legacy_sha256, legacy=True, overlays=seal['changes'])
-                _save(root, item)
+        require(os.path.lexists(path), 'Missing lifecycle record')
+        item = _load(path)
         require(owner == item['owner'], 'Wrong workspace owner')
-        if item.get('legacy') and item['status'] != 'retiring':
-            require(legacy_sha256 == item['seal'], 'Wrong legacy seal')
         if item['status'] == 'retired':
             require(not os.path.lexists(dest), 'Reused workspace path')
             return dict(removed=str(dest), archive=item['archive'], already_retired=True)
@@ -968,6 +1087,7 @@ def retire(dest, owner, *, legacy_sha256=None, approved=None, _automatic=False):
             if item.get('staging'):
                 return _retire(root, dest, item, None, {}, _automatic)
             with ws.lease(dest, owner) as seal:
+                require(item['id'] == _registration(root, seal), 'Changed workspace ownership')
                 return _retire(root, dest, item, seal, approved if approved is not None else {}, _automatic)
 
 
@@ -1014,13 +1134,14 @@ def recover(parent=None):
     root = home()
     limits = policy(root)
     now = time.time()
+    boot = _boot()
     with _gate(root):
-        records, errors = _records(root)
+        records, errors = _accounted(root, boot)
     result = dict(retired=[], protected=errors)
-    warm = sum(r['allocated'] for r in records if r['retention'] == 'warm' and r['status'] != 'retired')
+    warm = sum(r['allocated'] for r in records if r['retention'] == 'warm')
     for item in sorted(records, key=lambda r: (r['last_activity'], r['id'])):
         dest = Path(item['path'])
-        if parent and dest.parent != parent or item['status'] == 'retired' or item['retry'] > now:
+        if parent and dest.parent != parent or item['retry'] > now:
             continue
         if item['status'] not in ('retiring', 'completed') and now - item['last_activity'] < limits['grace_s']:
             continue
@@ -1054,9 +1175,33 @@ def check_seal(dest, seal):
     root = home()
     with _gate(root):
         item = _load(_record(root, dest))
-        require(item['id'] == seal['lifecycle']['id'] and item['status'] in ('active', 'ready', 'completed'),
+        require(item['id'] == _registration(root, seal) and item['status'] in ('active', 'ready', 'completed'),
                 'Unverified clone donor')
         _bind(dest, item)
+
+
+@contextmanager
+def exclusive_mutation(dest, seal):
+    """Hold the consumer pin while the caller holds the source lease.
+
+    Take it under the registration gate so admission cannot race the check.
+    Other projects can proceed during the potentially long copy or reset.
+    """
+    root = home()
+    with _gate(root):
+        try:
+            item = _load(_record(root, dest))
+        except FileNotFoundError as exc:
+            raise ValueError('Missing workspace registration') from exc
+        require(item['id'] == _registration(root, seal) and item['owner'] == seal['owner'],
+                'Changed workspace ownership')
+        _bind(dest, item)
+        require(item['status'] in ('ready', 'completed') and not item['consumers']
+                and not item['reserve'] and not item.get('staging') and _absent(_journal(root, item)),
+                'Workspace not idle')
+        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with pin:
+        yield
 
 
 def _allocation(path):
@@ -1070,9 +1215,10 @@ def _allocation(path):
 def budget(parent):
     root = home()
     limits = policy(root)
+    boot = _boot()
     with _maintenance():
         with _gate(root):
-            usage = _budget(root, parent/'.request', 0)
+            usage = _budget(root, parent/'.request', 0, boot=boot)
         usage['archive_bytes'] = _allocation(root/'archive')
     usage['review'] = [key for key in ('archive_bytes', 'warm_bytes', 'logs_bytes')
                        if usage[key] > limits[key]]

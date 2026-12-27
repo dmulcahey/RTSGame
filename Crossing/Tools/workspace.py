@@ -7,7 +7,7 @@ recover PARENT | budget PARENT
 plan SEALED_BASE [--overlay PATCH.json]... [--take REPO/PATH]...
 warm FRESH_DEST --owner ID --from IMPORTED_SOURCE --from-owner ID --receipt REVIEWED.json
 verify PATH | reset PATH --owner ID
-remove PATH --owner ID [--legacy-sha256 HASH] [--approve-inputs REVIEWED.json]
+remove PATH --owner ID [--approve-inputs REVIEWED.json]
 
 Default held copies require an explicit final release. Disposable is for a
 single scheduled workload (including any concurrently enrolled readers).
@@ -400,16 +400,26 @@ def verify(dest, seal, *, staged=None):
     return dict(revision=seal['revision'], inputs=len(actual), verified=True)
 
 
-def reset(dest, seal):
+@contextmanager
+def mutation(dest, owner):
+    """For standalone writers, exclude both source users and scheduled readers."""
+    import workspace_lifecycle as life
+    require(owner, 'Missing workspace owner')
+    with lease(dest, owner) as seal, life.exclusive_mutation(dest, seal):
+        yield seal
+
+
+def reset(dest, owner):
     """Only reset fixture state on an intact sealed project. Keep warm imports."""
-    result = verify(dest, seal)
-    require(not (dest/'Crossing/Temp/UnityLockfile').exists(), 'Editor still owns workspace')
-    for key in SESSION:
-        p = dest/key
-        if p.exists():
-            require(p.resolve() == p and p.is_dir(), f'Unexpected cache path {p}')
-            shutil.rmtree(p)
-    return result
+    with mutation(dest, owner) as seal:
+        result = verify(dest, seal)
+        require(not os.path.lexists(dest/'Crossing/Temp/UnityLockfile'), 'Editor still owns workspace')
+        folders = [dest/key for key in SESSION if os.path.lexists(dest/key)]
+        for path in folders:
+            require(path.resolve() == path and path.is_dir(), f'Unexpected cache path {path}')
+        for path in folders:
+            shutil.rmtree(path)
+        return result
 
 
 def idle(*roots, stale_markers=False):
@@ -500,7 +510,7 @@ def warm(dest, owner, donor, donor_owner, receipt):
     require(dest != donor and dest not in donor.parents and donor not in dest.parents
             and donor.resolve() == donor, 'Use separate, direct workspaces')
     receipt = input_path(receipt.parent.resolve(), receipt.name)
-    with lease(donor, donor_owner) as old, lease(dest, owner) as new:
+    with mutation(donor, donor_owner) as old, mutation(dest, owner) as new:
         idle(donor, dest)
         proof = {p:sha(p) for p in (receipt, donor/SEAL, dest/SEAL)}
         record = json.loads(receipt.read_bytes(), object_pairs_hook=unique)
@@ -615,7 +625,6 @@ def main(argv=None):
         elif action not in ('verify', 'recover', 'budget'):
             c.add_argument('--owner', required=True)
         if action == 'remove':
-            c.add_argument('--legacy-sha256')
             c.add_argument('--approve-inputs', type=Path)
         if action == 'warm':
             c.add_argument('--from', dest='donor', type=Path, required=True)
@@ -631,14 +640,16 @@ def main(argv=None):
     if args.action == 'remove':
         approved = (json.loads(input_path(args.approve_inputs.parent.resolve(), args.approve_inputs.name)
                                .read_bytes(), object_pairs_hook=unique) if args.approve_inputs else None)
-        return life.retire(dest, args.owner, legacy_sha256=args.legacy_sha256, approved=approved)
+        return life.retire(dest, args.owner, approved=approved)
     if args.action == 'recover':
         return life.recover(dest)
     if args.action == 'budget':
         return life.budget(dest)
     if args.action == 'warm':
         return warm(dest, args.owner, args.donor.absolute(), args.from_owner, args.receipt)
-    with lease(dest, getattr(args, 'owner', None), read_only=args.action in ('verify', 'plan')) as seal:
+    if args.action == 'reset':
+        return reset(dest, args.owner)
+    with lease(dest, None, read_only=True) as seal:
         if args.action == 'plan':
             result = verify(dest, seal)
             result['base_verified'] = result.pop('verified')
@@ -648,8 +659,6 @@ def main(argv=None):
             return result
         if args.action == 'verify':
             return verify(dest, seal)
-        if args.action == 'reset':
-            return reset(dest, seal)
         raise ValueError('Unknown workspace action')
 
 

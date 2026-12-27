@@ -2,33 +2,37 @@
 
 Stay on Revision 1. Film work is stopped. Third-party AgentSkills stays off.
 
-Keep private records, originals and QA evidence out of Git and publications. Preserve saves and user sessions.
+Keep private records, originals and QA evidence out of Git and publications. Leave user files and sessions untouched.
 
 Use hands-off, offscreen verification. Never control the desktop, cursor or clipboard. Foreground testing requires permission. Isolate benchmarks with benchmark/run-comparison.sh.
 
 Start every game-asset study, review, correction or build with local $crossing-atlas-mesh. This includes surfaces, effects and assembled game views. The published Atlas is the minimum. Reader checks can go straight to $crossing-atlas-edition. Illustration-only work can skip mesh intake. Both exceptions end at any game-asset evaluation. Use $crossing-player-ui for the HUD and player controls.
 
+## Replace superseded systems
+
+The game is unreleased. This rule applies across the entire project on every change. Remove existing superseded paths wherever found. Replace a system and remove its predecessor in the same change unless Dave explicitly asks to keep it. Update all producers, callers, data, tools, tests and guidance together. Delete retired implementations, selectors, flags, aliases, fallbacks, readers, migrations and compatibility tests. Never keep an old path for a previous build, save, recording, fixture or benchmark.
+
+Preserve the behavior and independent checks that still matter. Recreate affected fixtures with the current production path. Reject obsolete input clearly without rewriting user files. Verify the replacement works, retired paths are unreachable and applicable invalid inputs fail. Search consumers before closing the change. Use Git and private evidence for history. Keep distinct current features and safety checks.
+
 ## Project output retention
 
-Apply this rule to new outputs and verified superseded work, including earlier engineering and visual waves, performance experiments and the project’s reboot archive. Keep the smallest sufficient artifact for a named development, recovery, diagnosis, reproducibility, creative or active verification need. Default routine outputs to temporary storage. Release reproducible copies after required checks and the last consumer finish.
+Apply this rule to new outputs, closed work, previous experiments and the project’s reboot archive. Keep the smallest sufficient artifact for a specific current or planned use. Default routine outputs to temporary storage. After required checks and the last consumer, retire obsolete caches and environments, superseded screenshots and evidence from experiments with no remaining use. Never archive old caches or environments. A historical reference alone never justifies retention. Keep a working cache only while a specific consumer needs it.
 
 Protect originals, licenses, user work and saves, live or uncertain dependencies, unique unmerged work, approved references, essential replay and benchmark controls, actionable failures and evidence needed for consequential decisions. Leave personal history, unrelated data, installed tools and film originals untouched.
 
-Before retiring owned outputs, trace direct and indirect readers through reports, tools and the ledger. Preserve historical results and their limits. Migrate live references first, verify hashes, test recovery and recheck affected consumers. Skip uncertain items. No blanket deletion, age cutoffs, wholesale re-archiving or deletion targets.
+Before retiring owned outputs, trace direct and indirect readers through reports, tools and the ledger. Keep consequential results and their limits. Migrate live references first, verify hashes, test required recovery and recheck affected consumers. Resolve uncertainty before removal. No blanket deletion, age cutoffs, wholesale re-archiving or deletion targets.
 
 ## World generation
 
 - **Phase A · Create the landscape first.** Compare bold, coherent alternatives rapidly in private offscreen development previews on the production path. Judge entire generated maps by their weakest views against the approved visual minimum. Replace artificial constraints at their source. Historical routes, land reserves, slope limits, construction, sight, AI and balance must not constrain the terrain or forests. Keep work recoverable and label previews clearly.
 - **Phase B · Adapt gameplay once the landscape meets that standard.** Derive traversal, cliff restrictions, elevated fire, sight, clearing, construction, resources and AI from the terrain. Test strategic fairness without mirrored geography. Verify multiplayer, saves and replay.
-- **Phase C · Integrate and qualify.** Make successful generation the ordinary default across fresh games. No new optional terrain variants. Preserve existing saves and recordings. Independently verify the actual generator and its visible results through the signed menu, reject fallback and confirm installed parity on authorized delivery. Run full regression and isolated milestone measurements.
+- **Phase C · Integrate and qualify.** Use one current generator across fresh games. No optional historical variants. Independently verify the actual generator and its visible results through the signed menu, reject fallback and confirm installed parity on authorized delivery. Verify current saves and recordings. Run full regression and isolated milestone measurements.
 
 ## Engineering policy
 
 Keep one authoritative definition per changeable rule and one editable source per repeated design. Check existing implementations, primary sources and established practice before substantial custom work. Prefer built-in tools. Use production construction and validation for gameplay, scenarios and fixtures. Default scenario tests to private recordings of production gameplay. Use the game and Admin for legal setup, restore verified checkpoints, and check outcomes independently. Select fresh AI decisions explicitly. Label deliberate staging and invalid controls. Tools should call the game or consume its generated outputs. Keep independent test oracles and explicit invalid controls.
 
 Define tunable game values once with a key, units, default, validated range, scope and time of application. Expose them through Admin and the relevant preset, scenario, replay or inspection tools. Keep local preferences separate from host authority. Derive limits from their real consumers and raise or remove them as the whole path is proved. Document technical invariants and test boundaries, including a rejected value. Avoid magic numbers in consumers and tests. Register each new capacity reader in [the shared verifier](Crossing/Tools/Scale.md#verify-capacity-across-systems). Prove the last slot, the first rejected value and a deliberately undersized consumer. Increasing storage must preserve existing match behavior and replay fingerprints.
-
-The game is unreleased. Evolve contracts, callers, data and tests together in place. Do not add compatibility bridges or shims.
 
 - Adopt applicable industry-proven techniques by default. Settle shared architecture first, implement it in the real game path and verify correctness early. Parallelize independent work safely, minimize coordination overhead and stay within the approved quota.
 - Before abandoning a proven technique, check the implementation, configuration, harness and workload. Verify execution, isolate the cause, correct defects and retest. Require strong, reproducible evidence that the remaining cost outweighs the benefit. Record the evidence, scope and conditions for reconsideration. Reopen decisions when their assumptions change. Leave unresolved causes inconclusive.
@@ -38,7 +42,7 @@ The game is unreleased. Evolve contracts, callers, data and tests together in pl
 ## Token efficiency and coordination
 
 - Maintain project tooling proactively during authorized work. When repeated setup, waiting, retries or manual checks waste time, check existing work and extend the smallest suitable tool without waiting for a separate request. Bound the effort by likely savings. Compare equivalent outcomes before and after, separating queue time, execution time and team token cost. Keep the existing safety and acceptance checks.
-- Keep affected project skills, references and tracked Markdown synchronized. For factual checkpoint refreshes alone, check consistency and verify links, source identities and evidence. Exercise operational changes with representative passing and failing controls. For any changed guidance or governing rule, also require independent fresh-context review against the verbatim approved requirements, followed by a separate fresh-context audit against actual code and tools for correctness, usability, efficiency, clarity, consistency and tool coverage. Review for the intended audience. Correct findings and recheck affected guidance before declaring it complete.
+- Keep affected project skills, references and tracked Markdown synchronized. Check facts and links against their sources. Read wording changes in context. Exercise changed commands and workflows with representative passing and failing controls. For governing, acceptance or safety changes, require an independent fresh-context review against the approved wording followed by a separate fresh-context audit of actual code and tools. Exercise meaningful safety failures. Score correctness, usability, efficiency, clarity, consistency and tool coverage for the audience. Correct and recheck affected guidance. Keep skills reusable and put live status in the active checkpoint. Preserve full audits at integration and wave closure.
 - Use existing outputs for routine status. Add management tooling only to prevent a consequential error or eliminate demonstrated recurring waste. Include setup, maintenance and token costs. Avoid duplicate reports and manual summaries.
 - Locate symbols first. Share focused excerpts, failing assertions and relevant paths. Keep full logs private. Batch findings, escalate actionable blockers or interface changes promptly, and prefer completion notifications over polling.
 - Start parallel work from a compiling baseline. Agree on shared interfaces and assign one owner each. Define access, lifetime and retirement before concurrent use. Keep coupled changes together. Expand independent work as dependencies permit. Stagger heavy jobs according to measured resource pressure and useful throughput. Share builds, rendering, materials and camera settings.
