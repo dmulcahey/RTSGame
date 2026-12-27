@@ -479,6 +479,12 @@ namespace Crossing
             internal Vector3 position;
         }
 
+        // Face is part of the disclosed pose, including foreign sightings.
+        // A Transit Guard's fitted armor uses this axis even at rest and in
+        // reverse. Its turret, order and travel displacement are independent.
+        private static bool TransitGuard(DuelView view,Contact unit) =>
+            unit.Kind==Hull.Patrol && unit.WorldScale && view.CombatRules==RidgeCombatRules.Transit;
+
         private struct Track
         {
             public Pose Pose;
@@ -508,12 +514,13 @@ namespace Crossing
                 return point.x != Pose.Position.x || point.z != Pose.Position.z;
             }
 
-            public void Start(DuelView view,Contact unit,ValleyScene valley,in RidgeActorKey key,Vector3 point)
+            public void Start(DuelView view,Contact unit,ValleyScene valley,in RidgeActorKey key,Vector3 point,int? guardBearing)
             {
                 Key=key;
                 count = head = 0;
                 float facing = view.BankOf(unit.Seat) == 0 ? 90 : -90;
-                if (unit.WorldScale && (RidgeDesigns.Added(unit.Kind) || !RidgeStats.Mobile(unit.Kind)))
+                if (guardBearing.HasValue) facing=guardBearing.Value*.1f;
+                else if (unit.WorldScale && (RidgeDesigns.Added(unit.Kind) || !RidgeStats.Mobile(unit.Kind)))
                     facing = unit.Heading * .1f;
                 else if (RidgeDesigns.Added(unit.Kind)) facing = RidgeSpecialistView.Heading(view,unit);
                 // A seek has no previous sample. CommitTravel publishes the
@@ -543,7 +550,7 @@ namespace Crossing
                     RidgeWalkerFit.For(Pose.Faction,unit.Kind,true,view.Layout.Scale).PlantRadius);
             }
 
-            public void Push(int tick,Contact unit,Vector3 point,bool held,Span<Observation> samples)
+            public void Push(int tick,Contact unit,Vector3 point,bool held,Span<Observation> samples,int? guardBearing)
             {
                 // Condition is a current observation. Do not interpolate an
                 // injury, replay an old hit, or delay a same-tick repair.
@@ -556,10 +563,12 @@ namespace Crossing
                     // Seating cargo or opening a parasol changes framing in place.
                     Pose.Height = RidgeSpecialistView.Height(unit);
                     Pose.Radius = RidgeSpecialistView.Radius(unit);
-                    if (held && unit.WorldScale && count > 0 && tick == samples[head].tick)
-                        Pose.Heading = Pose.Facing = unit.Heading * .1f;
                 }
-                Push(tick,point,unit.Heading,samples);
+                int heading=guardBearing ?? unit.Heading;
+                if (held && unit.WorldScale && (guardBearing.HasValue || RidgeDesigns.Added(unit.Kind)) &&
+                    count > 0 && tick == samples[head].tick)
+                    Pose.Heading = Pose.Facing = heading * .1f;
+                Push(tick,point,heading,samples);
             }
 
             private void Push(int tick,Vector3 point,int heading,Span<Observation> samples)
@@ -577,7 +586,7 @@ namespace Crossing
             // Arrival and release happen on a stationary gate. Change
             // coordinates for the whole interpolation window, including
             // the last dry step. Stance and swing are already body-local.
-            private void Reframe(in Pose ship,bool boarding,Span<Observation> samples)
+            private void Reframe(in Pose ship,bool boarding,Span<Observation> samples,int? deckBearing=null)
             {
                 Vector3 origin=ship.Position;
                 Quaternion rotation=boarding ? Quaternion.Inverse(ship.Rotation) : ship.Rotation;
@@ -591,6 +600,9 @@ namespace Crossing
                     // on the surveyed flat bank at the current sole height.
                     if(boarding) sample.position.y=Pose.Position.y;
                     sample.position=Transform(sample.position);
+                    // Deck observations store local zero. On release sample
+                    // from the last visible ramp bearing, not world north.
+                    if (deckBearing.HasValue) sample.heading=deckBearing.Value;
                     samples[index]=sample;
                 }
                 Pose.Position=Transform(Pose.Position);
@@ -622,7 +634,7 @@ namespace Crossing
 
             public void Land(in Pose ship,DuelView view,Contact unit,in RidgeActorKey key,Span<Observation> samples)
             {
-                Reframe(ship,false,samples);
+                Reframe(ship,false,samples,TransitGuard(view,unit) ? Mathf.RoundToInt(ship.Heading*10) : (int?)null);
                 Key=key;
                 Pose.Height=RidgeField.Height(view,unit);
                 Pose.Radius=RidgeField.Radius(view,unit);
@@ -939,20 +951,22 @@ namespace Crossing
                 var samples=History(row);
                 var key=new RidgeActorKey(view,unit);
                 var point=RidgeField.World(unit.X,unit.Y,view.Layout.Station);
+                int? guardBearing=TransitGuard(view,unit) ? Duel.FlightBearing(unit.FaceX,unit.FaceY) : (int?)null;
                 if(!fresh && track.Key.Host!=0 && continuous && view.Reports(unit) &&
                     track.Key.CanTransfer(key,view) && Field(track.Key.Host,out int ship))
                     track.Land(rows[ship].Pose,view,unit,key,samples);
                 else if(fresh || view.Tick==0 && view.Layout.FreePlacement || !track.Key.Equals(key) ||
                     track.Relocated(unit,point,view.Tick,samples))
                     // Forget heading, terrain, stride and every sample on reveal.
-                    track.Start(view,unit,valley,key,point);
-                track.Push(view.Tick,unit,point,view.Paused || view.Winner>=0,samples);
+                    track.Start(view,unit,valley,key,point,guardBearing);
+                bool held=view.Paused || view.Winner>=0 || (guardBearing.HasValue && clock==view.Tick);
+                track.Push(view.Tick,unit,point,held,samples,guardBearing);
                 bool mobile=RidgeStats.Mobile(unit.Kind);
                 int index=Groups.Company.Count;
                 Groups.Add(view,unit,mobile);
                 track.CompanyIndex=Groups.Company.Count>index ? index : -1;
                 if(mobile) movingActors.Add((unit,rank));
-                if(track.First && view.Layout.WorldScale && unit.State==Work.Board) boarding.Add((unit,rank));
+                if(track.First && !guardBearing.HasValue && view.Layout.WorldScale && unit.State==Work.Board) boarding.Add((unit,rank));
                 if(unit.Kind==Hull.Lead) leads[unit.Seat]=unit.Id;
                 rank++;
             }
@@ -1161,7 +1175,7 @@ namespace Crossing
                 ref var track=ref rows[row];
                 var kind=unit.Kind;
                 bool worldScale=unit.WorldScale;
-                bool reported = worldScale && RidgeDesigns.Added(kind);
+                bool reported = (worldScale && RidgeDesigns.Added(kind)) || TransitGuard(view,unit);
                 ref Pose pose = ref track.Pose;
                 Vector3 p = track.Sample(History(row),clock,out float bearing,out pose.Interpolation,reported);
                 Vector3 delta = p - pose.Position;
@@ -1182,8 +1196,8 @@ namespace Crossing
                     pose.Travel += delta.magnitude;
                     continue;
                 }
-                // A convoy can back through a narrow passage or turn in
-                // place. Interpolate its observed hull with its position,
+                // A convoy or Guard can back up or turn in place.
+                // Interpolate its observed hull with its position,
                 // independently of the weapon target and signed travel.
                 if (reported) pose.Heading = pose.Facing = bearing;
                 else

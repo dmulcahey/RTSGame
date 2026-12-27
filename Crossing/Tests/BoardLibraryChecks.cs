@@ -137,9 +137,25 @@ namespace Crossing
                         inner.TryShore(true,out var restored) && restored.SameSurvey(capes) &&
                         RidgeMap.TryBlueprint(inner.Blueprint(),out var loaded) && loaded.WithCoast().SameSurvey(current),
                         "Coastal editor history lost or persisted in the inland survey");
+                    var raised=capes.WithHeadlands();
+                    Require(!capes.Headlands && capes.Code==(compact?"5AE243A9":"C2376D5A") &&
+                        raised.Headlands && raised.BoardVersion==RidgeMap.HeadlandVersion &&
+                        raised.Code==(compact?"D6C6EDB0":"43D6053B") &&
+                        raised.Capes && raised.Relief && raised.Bights && raised.Flanks && raised.Coastal &&
+                        !raised.SameSurvey(capes) && raised.WithCapes()==raised && raised.WithHeadlands()==raised &&
+                        raised.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(raised) &&
+                        changed.WithHeadlands().SameSurvey(raised.AtScale().WithScale(physical)) &&
+                        RidgeMap.TryBlueprint(raised.Blueprint(),out var ridge) && ridge.SameSurvey(raised) &&
+                        !RidgeMap.TryBlueprint(capes.BoardVersion+raised.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(raised.BoardVersion+capes.Blueprint().Substring(2),out _),
+                        "Raised headland lost its survey or replaced earlier terrain");
+                    Require(raised.TryShore(false,out var dry) && dry.SameSurvey(inner) &&
+                        dry.TryShore(true,out var back) && back.SameSurvey(raised) &&
+                        RidgeMap.TryBlueprint(dry.Blueprint(),out var plainRelief) &&
+                        plainRelief.WithCoast().SameSurvey(current),"Raised coast editor round trip");
                 }
             }
-            // Preserve the final v14 survey, cover both ends of v15 and reject the next extension.
+            // Preserve v14 and v15, cover both ends of v16 and reject the next extension.
             var prior=RidgeMap.Generate(RidgeMap.ShelfVariants-1).WithFrontier(true,true).WithCoast().WithRelief();
             var first=RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithCapes();
             int extension=RidgeMap.Fields-1;
@@ -159,8 +175,35 @@ namespace Crossing
             var line=last.Blueprint();
             Require(RidgeMap.TryBlueprint(line,out var final) && last.SameSurvey(final),
                 $"Final headland profile {last.Code} failed to reopen");
-            Require(!RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+(last[extension]+1),out _),
-                $"Unassigned extension {last[extension]+1} was accepted");
+            var start=first.WithHeadlands();
+            var end=last.WithHeadlands();
+            // Both trials still exist on their sealed builds. No endpoint
+            // of either retired family may decode as a current survey.
+            var active=start.Blueprint();
+            var header=active[..(active.LastIndexOf(',')+1)];
+            int count=end[extension]-start[extension]+1;
+            int lower=last[extension]+1;
+            Require(start[extension]-lower==2*count,"Headland trial interval was reused or expanded");
+            foreach(int field in new[]{lower,lower+count-1,lower+count,start[extension]-1})
+            {
+                Require(!RidgeMap.TryBlueprint(header+field,out _),"Retired blueprint accepted");
+                int[] raw=Enumerable.Range(0,RidgeMap.Fields).Select(i=>start[i]).ToArray();
+                raw[extension]=field;
+                bool rejected=false;
+                try { _=new RidgeMap(raw); }
+                catch(ArgumentException) { rejected=true; }
+                Require(rejected,"Retired wire survey accepted");
+            }
+            Require(start[extension]>last[extension] &&
+                RidgeMap.TryBlueprint(start.Blueprint(),out var a) && a.SameSurvey(start) &&
+                RidgeMap.TryBlueprint(end.Blueprint(),out var b) && b.SameSurvey(end),
+                $"Headland profile range {start[extension]} to {end[extension]} did not reopen");
+            var invalid=blocked.WithHeadlands();
+            Require(invalid[extension]==start[extension] && !invalid.Playable() &&
+                !RidgeMap.TryBlueprint(invalid.Blueprint(),out _),"Unplayable headlands accepted");
+            line=end.Blueprint();
+            Require(!RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+(end[extension]+1),out _),
+                $"Unassigned extension {end[extension]+1} was accepted");
         }
 
         public static void BoardLibraryChecks()

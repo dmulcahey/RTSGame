@@ -89,9 +89,10 @@ namespace Crossing
             launch=default;
             var map=CurrentPassages;
             int x=source.MapX,y=source.MapY,reach=LiveReach(source);
-            int floor=RidgeStats.Marine(target.Kind) ? RidgeCoast.Water : map.Grade(target.MapX,target.MapY);
-            int aim=floor+Scale.For(sides[target.Seat],target.Kind).Height/2;
-            var line=FiringLine(source,target);
+            var line=AimSurface(source.Kind,CombatBody(source),target,CombatBody(target),out int section);
+            int floor=target.Kind==Hull.Dock || RidgeStats.Marine(target.Kind)
+                ? RidgeCoast.Water : map.Grade(target.MapX,target.MapY);
+            int aim=floor+(target.Kind==Hull.Dock ? section : Scale.For(sides[target.Seat],target.Kind).Height/2);
             var item=new GuardRound
             {
                 Tick=Tick, Source=source.Id, Seat=source.Seat, Fringe=Fringe(source),

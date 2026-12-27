@@ -690,12 +690,195 @@ namespace Crossing.Editor
             }
         }
 
+        // Exercise the real shroud, independently of the minimap. Behind an
+        // unknown cell, a different opaque silhouette and an opposite colour
+        // must leave exactly the same pixel. Move the camera across opposite
+        // half-visible surveys and return. The moving edge is the positive
+        // control for the depth binding and the hidden-colour comparison.
+        private static void ClosedBankRejectsHiddenDepth()
+        {
+            const int size=32;
+            var mist=new Material(Resources.Load<Shader>("Valley/RidgeShroud"));
+            var sight=new Texture2D(size,size,TextureFormat.RG16,true,true)
+            { filterMode=FilterMode.Trilinear,wrapMode=TextureWrapMode.Clamp };
+            var opaque=new Texture2D(size,size,TextureFormat.RFloat,false,true);
+            var target=RenderTexture.GetTemporary(size,size,0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+            var previous=RenderTexture.active;
+            try
+            {
+                UnityEditor.ShaderUtil.CompilePass(mist,0,true);
+                Check(!UnityEditor.ShaderUtil.ShaderHasError(mist.shader),"Shroud pass failed.");
+                mist.SetTexture("_Sight",sight);
+                mist.SetTexture("_Ground",Texture2D.blackTexture);
+                mist.SetTexture("_Eddies",Resources.Load<Texture2D>("CurrentDetail"));
+                mist.SetVector("_SightGrid",RidgeSurveyMask.Grid(size,size));
+                float extent=size*(RidgeShroud.Cell*.001f);
+                mist.SetVector("_Survey",new Vector4(-.5f*extent,-.5f*extent,extent,extent));
+                mist.SetFloat("_WaterLevel",ValleyFall.Water);
+                mist.SetFloat("_Top",21);
+                mist.SetFloat("_MistSeconds",1);
+
+                using var commands=new CommandBuffer { name="Shroud hidden depth and return" };
+                Color32[] Draw(bool reverse,float z,Color bottom,int detail,bool recalled=false,
+                               bool opening=false,Texture2D? sky=null,float? strategicHeight=null)
+                {
+                    var mask=sight.GetPixelData<byte>(0);
+                    var depth=opaque.GetPixelData<float>(0);
+                    for (int i=0;i<depth.Length;i++)
+                    {
+                        bool surveyed=opening
+                            ? Math.Abs(i%size-size/2)<=1 && Math.Abs(i/size-size/2)<=1
+                            : (i%size>=size/2)!=reverse;
+                        mask[2*i]=(byte)(surveyed && !recalled ? 255 : 0);
+                        mask[2*i+1]=(byte)(surveyed ? 0 : 255);
+                        depth[i]=z;
+                    }
+                    sight.Apply(true,false);
+                    opaque.Apply(false,false);
+                    mist.SetFloat("_MistDetail",detail);
+
+                    // Staged perspective. Linear camera distance is
+                    // 1/(.04+.08*z). Pixel 8 falls at x=-1.8125 for z=.25
+                    // and x=+1.3125 for z=.75 in the west-facing control.
+                    // The strategic control holds the same XZ rays at z=.75,
+                    // with a 130 m vertical drop to the ground or a raised part.
+                    float eyeY=strategicHeight.HasValue ? 130+strategicHeight.Value : opening ? 10 : 18;
+                    var eye=new Vector4(reverse ? -6 : 6,eyeY,0,1);
+                    var inv=Matrix4x4.zero;
+                    inv.m00=inv.m21=1;
+                    inv.m32=.08f; inv.m33=.04f;
+                    inv.m02=eye.x*inv.m32; inv.m03=eye.x*inv.m33;
+                    inv.m12=eye.y*inv.m32; inv.m13=eye.y*inv.m33-(strategicHeight.HasValue ? 13 : 1);
+                    var bindings=new MaterialPropertyBlock();
+                    bindings.SetTexture("_CameraDepthTexture",opaque);
+                    bindings.SetVector("_CameraDepthTexture_TexelSize",new Vector4(1f/size,1f/size,size,size));
+                    bindings.SetVector("_ScaledScreenParams",new Vector4(size,size,1+1f/size,1+1f/size));
+                    bindings.SetVector("_ScreenSize",new Vector4(size,size,1f/size,1f/size));
+                    bindings.SetVector("_WorldSpaceCameraPos",eye);
+                    bindings.SetMatrix("unity_MatrixInvVP",inv);
+                    bindings.SetVector("_ValleySun",new Vector4(.8f,.6f,0,sky==null ? 0 : 1));
+                    if(sky!=null) bindings.SetTexture("_RidgeClouds",sky);
+                    bindings.SetVector("_RidgeClimate",new Vector4(.85f,.85f,0,0));
+                    commands.Clear();
+                    commands.SetRenderTarget(target);
+                    commands.ClearRenderTarget(false,true,bottom);
+                    commands.DrawProcedural(Matrix4x4.identity,mist,0,MeshTopology.Triangles,3,1,bindings);
+                    Graphics.ExecuteCommandBuffer(commands);
+                    var read=AsyncGPUReadback.Request(target,0,TextureFormat.RGBA32);
+                    read.WaitForCompletion();
+                    Check(!read.hasError,"Shroud capture failed.");
+                    return read.GetData<Color32>().ToArray();
+                }
+
+                for (int quality=0;quality<=2;quality++)
+                {
+                    var away=Draw(false,.25f,Color.magenta,quality);
+                    var near=Draw(false,.75f,Color.green,quality);
+                    var other=Draw(true,.25f,Color.green,quality);
+                    var closer=Draw(true,.75f,Color.magenta,quality);
+                    var back=Draw(false,.25f,Color.magenta,quality);
+                    bool rolled=false;
+                    for (int y=0;y<size;y++)
+                    {
+                        int left=y*size,right=left+size-1;
+                        for(int i=left;i<=right;i++)
+                            Check(back[i].Equals(away[i]),"Shroud changed on camera return.");
+                        for (int x=0;x<6;x++)
+                        {
+                            Check(away[left+x].Equals(near[left+x]) && other[right-x].Equals(closer[right-x]),
+                                "Hidden colour or depth escaped the shroud.");
+                            rolled|=!away[left+x].Equals(away[0]);
+                        }
+                        Check(away[right].Equals((Color32)Color.magenta) && near[right].Equals((Color32)Color.green)
+                            && other[left].Equals((Color32)Color.green) && !other[right].Equals((Color32)Color.green),
+                            "A seat cut retained the wrong side.");
+                        Check(!away[left+8].Equals((Color32)Color.magenta) && near[left+8].Equals((Color32)Color.green)
+                            && !other[right-8].Equals((Color32)Color.green) && closer[right-8].Equals((Color32)Color.magenta),
+                            "The depth control did not cross the survey edge.");
+                    }
+                    Check(rolled==(quality>0),"Shroud volume was missing or active at detail Off.");
+                }
+
+                // Same camera, depth and knowledge. Vary just the background
+                // to measure transmission without assuming a particular hue.
+                // With the right half remembered, x=8 is on the near bank
+                // and x=5 still closed. Previously the bank passed over a
+                // fifth of interior contrast, drawing the survey staircase.
+                var lit=Draw(false,.75f,Color.white,0,true);
+                var dark=Draw(false,.75f,Color.black,0,true);
+                for (int y=0;y<size;y++)
+                {
+                    int left=y*size,right=left+size-1;
+                    int bank=lit[left+8].g-dark[left+8].g;
+                    int interior=lit[right].g-dark[right].g;
+                    Check(lit[left+5].Equals(dark[left+5]) && bank>0 && bank*8<interior,
+                        "The remembered bank must taper without erasing memory or leaking the unknown side.");
+                }
+
+                // A three-cell opening, smaller than the first broad mip.
+                // At depth .75 the eye at 10 m puts the receiver on the
+                // ground. More than half its contrast must survive at the
+                // current centre. The unknown side remains opaque.
+                var field=Draw(false,.75f,Color.white,0,opening:true);
+                var blank=Draw(false,.75f,Color.black,0,opening:true);
+                for(int y=size/2-1;y<=size/2;y++)
+                {
+                    int middle=y*size+8,closed=y*size+24;
+                    Check(field[middle].g-blank[middle].g>byte.MaxValue/2 && field[closed].Equals(blank[closed]),
+                        "A narrow visible opening lost the ground or exposed the closed bank.");
+                }
+
+                // Only the strategic ground rim should taper. Four synthetic
+                // draws isolate transmission with the same mask and camera XZ.
+                // A shoulder-only regression gives the same contrast at x=8.
+                var floorLight=Draw(false,.75f,Color.white,0,strategicHeight:0);
+                var floorDark=Draw(false,.75f,Color.black,0,strategicHeight:0);
+                var raisedLight=Draw(false,.75f,Color.white,0,strategicHeight:1);
+                var raisedDark=Draw(false,.75f,Color.black,0,strategicHeight:1);
+                for(int y=0;y<size;y++)
+                {
+                    int edge=y*size+8,hidden=y*size+5,clear=y*size+24;
+                    int ground=floorLight[edge].g-floorDark[edge].g;
+                    int raised=raisedLight[edge].g-raisedDark[edge].g;
+                    Check(ground>0 && 2*ground<raised && raised>byte.MaxValue/6,
+                        "Strategic ground edge stayed square or hid a raised contact.");
+                    Check(floorLight[hidden].Equals(floorDark[hidden]) && raisedLight[hidden].Equals(raisedDark[hidden])
+                        && floorLight[clear].g==byte.MaxValue && floorDark[clear].g==0,
+                        "Strategic blend opened the unknown bank or veiled clear ground.");
+                }
+
+                // These steep rays never see the horizon blend. Only the
+                // broad incident light can change the fully closed bank.
+                var low=Draw(false,.25f,Color.magenta,2,sky:Texture2D.blackTexture);
+                var high=Draw(false,.25f,Color.magenta,2,sky:Texture2D.whiteTexture);
+                var closerLit=Draw(false,.75f,Color.green,2,sky:Texture2D.whiteTexture);
+                bool response=false;
+                for(int y=0;y<size;y++)
+                for(int x=0;x<6;x++)
+                {
+                    int i=y*size+x;
+                    Check(high[i].Equals(closerLit[i]),"Hidden depth reached the lit bank.");
+                    response|=high[i].g>low[i].g;
+                }
+                Check(response,"The wet bank did not receive sky light.");
+            }
+            finally
+            {
+                RenderTexture.active=previous;
+                RenderTexture.ReleaseTemporary(target);
+                Object.DestroyImmediate(opaque);
+                Object.DestroyImmediate(sight);
+                Object.DestroyImmediate(mist);
+            }
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
         public void SurveyMaterialPreservesColorsClampedEdgesAndTint()
         {
             Check(SystemInfo.supportsAsyncGPUReadback,"Requires GPU readback.");
+            ClosedBankRejectsHiddenDepth();
             var material=RidgeShroud.CreateOverlay();
             Check(material!=null,"Missing survey overlay shader.");
             const int width=17,height=4;

@@ -31,6 +31,101 @@ float RidgeCloudReturn()
     return _RidgeClimate.x * (1 - saturate(_ValleySun.y));
 }
 
+// Public rain and night weights, independent of the hue of the key.
+// The former rain light gave .16 of the midnight return in linear RGB.
+// Film persists into the dry spell, so it is not a measure of overcast.
+float3 RidgeEquipmentSky(float3 pigment, float up, float emission, float access)
+{
+    float phase = saturate(.16 * _RidgeClimate.x + _RidgeClimate.z);
+    float dark = 1 - smoothstep(.05,.38,dot(pigment,float3(.2126,.7152,.0722)));
+    float sky = saturate(.52 + .48*up) * saturate(access);
+    // A negative walker emission is an active timed flash.
+    float response = phase * dark * sky * (emission == 0 ? 1 : 0) * step(.5,_ValleySun.w);
+    return float3(.85,.89,1) * (2.05 * response);
+}
+
+// Fill only headroom below diffuse white. Preserve HDR peaks, direct light
+// and emission. Diffuse sky and reflected sky enter their own BRDF lobes.
+float3 RidgeEquipmentFill(float3 incident, float3 sky, float gain)
+{
+    float room = saturate(1-max(incident.r,max(incident.g,incident.b)));
+    return incident + room*saturate(sky*gain);
+}
+
+float3 RidgeEquipmentDiffuse(float3 ambient, float3 sky, float metal)
+{
+    return RidgeEquipmentFill(ambient,sky,.12+.42*metal);
+}
+
+float3 RidgeEquipmentReflection(float3 env, float3 sky, float rayY)
+{
+    return RidgeEquipmentFill(env,sky,.48+.52*saturate(rayY));
+}
+
+#if defined(UNIVERSAL_SHADOWS_INCLUDED)
+// Probe the upper hemisphere in the current viewer's directional shadow map.
+// Two comparisons at the SAME UV bracket a short interval along the light ray.
+// A distant caster wins both tests, so a long evening shadow cannot also
+// black out the sky. Only the first layer visible to the key is available.
+float RidgeSkyBlocker(float3 centre, float radius, float3 lightDir)
+{
+    int layer = _MAIN_LIGHT_SHADOWS_CASCADE ? (int)ComputeCascadeIndex(centre) : 0;
+    float4x4 projection = _MainLightWorldToShadow[layer];
+    float3 q = mul(projection,float4(centre,1)).xyz;
+    // The signed depth derivative also handles reversed Z. Staying on one
+    // ray keeps both comparisons on the same cascade, including at splits.
+    float depth = radius * dot(projection[2].xyz,lightDir);
+    // Clipped intervals and the no-op cascade carry no evidence of cover.
+    float loss = 0;
+    UNITY_BRANCH if (depth != 0 && min(q.z,1-q.z) > abs(depth))
+    {
+        float3 stepZ = float3(0,0,depth);
+        float farLight = SAMPLE_TEXTURE2D_SHADOW(_MainLightShadowmapTexture,sampler_LinearClampCompare,q-stepZ);
+        // A fully lit far endpoint implies an empty interval. Keep the second
+        // comparison for partial coverage as well as fully shadowed endpoints.
+        UNITY_BRANCH if (farLight < 1)
+        {
+            float nearLight = SAMPLE_TEXTURE2D_SHADOW(_MainLightShadowmapTexture,sampler_LinearClampCompare,q+stepZ);
+            loss = saturate(nearLight-farLight);
+        }
+    }
+    return loss;
+}
+
+float RidgeLocalSky(float3 p, float3 normalWS, float3 lightDir, float keyFade)
+{
+    float visibility = 1;
+    UNITY_BRANCH if (_ValleySun.w >= .5 && MainLightShadowsAvailable() &&
+                     !MainLightScreenShadowsAvailable() && keyFade < 1)
+    {
+        // Bias probes into the outward hemisphere. Limit the half chord so
+        // neither endpoint falls behind the receiver's own tangent plane.
+        float3 axis = .5*(float3(0,1,0)+normalWS);
+        float projected = saturate(axis.y);
+        float chord = min(1,projected / max(.001,abs(dot(normalWS,lightDir))));
+        // Log-spaced world metres, from low growth and feet through chassis,
+        // eaves and lower crowns. These depths share one overhead axis.
+        float blocked = 0, overhead = 0;
+        float reach = .125;
+        [unroll] for (int i=0;i<4;i++)
+        {
+            float loss = RidgeSkyBlocker(p+axis*reach, reach*chord, lightDir);
+            blocked += loss;
+            overhead = max(overhead,loss);
+            reach *= 3;
+        }
+        // Half the cosine-weighted dome lies within 45 degrees of its axis.
+        // Approximate that cap with the strongest local obstruction, so a foot
+        // or an eave need not span all four depths to interrupt the skylight.
+        // Use the broad mean outside the cap. Keep the lateral return and the
+        // same shadow strength, fade and fully enclosed limit as before.
+        float cover = .5 * (overhead + blocked * .25);
+        visibility = 1 - cover * .75 * projected * (1-keyFade) * saturate(_MainLightShadowParams.x);
+    }
+    return visibility;
+}
+#endif
+
 float3 Dusk(float3 direction, float lod)
 {
     float3 radiance;
@@ -88,6 +183,21 @@ float3 ValleySky(float3 d)
     return sky;
 }
 
+// Rain scatters a broad patch of the actual cloud deck. Lift the
+// bearing into the sky by the key elevation, continuously through the
+// horizon. Main and reflected views see the same lobe. The roughest
+// surface mip carries its radiance without projecting the solar disc.
+float3 RidgeRainLight(float3 ray)
+{
+    float elevation = length(float2(ray.y,_ValleySun.y));
+    return Dusk(normalize(float3(ray.x,elevation,ray.z)),7.);
+}
+
+float RidgeLowAir(float down)
+{
+    return 1.-.8*smoothstep(.18,.85,down);
+}
+
 float3 LowlandPerspective(float3 color, float depth, float altitude, float3 view, float3 lightDir)
 {
     float haze = saturate((depth - 8) / (170 + altitude * 4));
@@ -138,7 +248,7 @@ float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float rid
         float column = lengthInAir*lengthInAir;
         float optical = column/(1+open*max(0,lengthInAir-.12)*thinning);
         float air = 1 - exp2(-1.78*optical);
-        air *= 1-.8*smoothstep(.18,.85,view.y);
+        air *= RidgeLowAir(view.y);
         // Scatter broad skylight and a warmer forward lobe through the
         // valley. Projecting the clear sky directly onto the haze drew
         // clouds and even the solar disc through the mountains. Converge
@@ -148,7 +258,9 @@ float3 AerialPerspective(float3 color, float3 positionWS, float3 view, float rid
         float forward = lit*lit;
         float3 beyond = lerp(float3(.22,.315,.49),float3(.90,.704,.508),forward*forward);
         float diffuse = open*(1-end);
-        if (diffuse < 1) beyond = lerp(ValleySky(-view),beyond,diffuse);
+        float rain = _ValleySun.w>.5 ? _RidgeClimate.x*(1.-end) : 0.;
+        if (diffuse < 1 && rain < 1) beyond = lerp(ValleySky(-view),beyond,diffuse);
+        if (rain > 0 && air > 0) beyond = lerp(beyond,RidgeRainLight(-view),rain);
         air = lerp(air,1,end);
         result = lerp(color,beyond,air);
     }

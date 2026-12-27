@@ -88,6 +88,11 @@ namespace Crossing
             if (issueDraft != null) { IssueInput(issueDraft); return true; }
             keys.Context=KeyContext();
             if(PresentationInput()) return true;
+            if(showCompany && keys.Context!=RidgeFocus.Text && keys.Down(RidgeKey.Cancel))
+            {
+                CloseMatch();
+                return true;
+            }
             if(FieldPointer ? FieldPressed(input.Events) : Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1))
             { ClearContactAim(); keyboardAim=false; ui.Blur(); }
             if(keys.Context==RidgeFocus.Text) { ui.Blur(); return false; }

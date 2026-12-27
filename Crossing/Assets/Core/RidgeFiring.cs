@@ -215,10 +215,48 @@ namespace Crossing
             return new RidgeShotLine(source.X,source.Y,p.X,p.Y);
         }
 
-        public static (int X,int Y,int TX,int TY) Shot(Contact source,Contact target)
+        // Both the firing solution and the approach bearings need this
+        // exact visible support. It does not replace the obstacle footprint.
+        internal static RidgeFlightPlate? AimPlate(RidgeCombatRules rules,Hull gun,Hull kind,
+            Side side,bool building,in RidgeBody target) =>
+            rules==RidgeCombatRules.Transit && gun==Hull.Patrol && kind==Hull.Dock
+                ? target.Core.Scale.DockPlate(side,building) : null;
+
+        internal static RidgeShotLine PlateLine(RidgeFlightPlate plate,in RidgeBody target,
+            int x,int y,out int up) =>
+            plate.Aim(new RidgeSite.Projection(target.Core),target.X,target.Y,x,y,out up);
+
+        // Occupancy and a legal material hit can have different nearest
+        // points. Use the visible construction stage and faction from this
+        // report, including when the AI traverses its prepared body index.
+        internal static RidgeShotLine AimSurface(RidgeCombatRules rules,Hull gun,in RidgeBody origin,
+            Hull kind,Side side,bool building,in RidgeBody target,out int up)
         {
-            var p=Line(source,target);
-            return (p.X,p.Y,p.TX,p.TY);
+            var plate=AimPlate(rules,gun,kind,side,building,target);
+            if(plate!=null) return PlateLine(plate,target,origin.X,origin.Y,out up);
+            up=0;
+            return origin.To(target);
+        }
+
+        internal static RidgeShotLine FireLine(DuelView view,Contact source,Contact target,
+            in RidgeBody gun,in RidgeBody body)
+        {
+            Side side=target.Kind==Hull.Dock ? target.Faction??view.FactionOf(target.Seat) : default;
+            return AimSurface(view.CombatRules,source.Kind,gun,target.Kind,side,target.BuildTicks!=0,body,out _);
+        }
+
+        internal static RidgeShotLine FireLine(DuelView view,Contact source,Contact target)
+        {
+            if(!source.WorldScale || !target.WorldScale ||
+                (RidgeBody.IsPoint(source.Kind) && RidgeBody.IsPoint(target.Kind)))
+                return Line(source,target);
+            return FireLine(view,source,target,RidgeBody.From(source),RidgeBody.From(target));
+        }
+
+        public static (int X,int Y,int TX,int TY,bool InReach) Shot(DuelView view,Contact source,Contact target)
+        {
+            var p=FireLine(view,source,target);
+            return (p.X,p.Y,p.TX,p.TY,p.Within(view.Layout,source.Reach));
         }
 
         public static bool Within(RidgeMap map,Contact source,Contact target,int reach) =>
@@ -267,6 +305,7 @@ namespace Crossing
         internal const int Spokes=16;
         private readonly Span<(int X,int Y,double DX,double DY)> rays;
         private readonly RidgeBody body;
+        private readonly RidgeFlightPlate? plate;
         private readonly (int X,int Y) near;
         private readonly double bearing;
         private readonly int outer,inset,pitch,extent;
@@ -274,18 +313,26 @@ namespace Crossing
         internal int Slot { get; private set; }
         internal bool Projected { get; private set; }
 
+        private static (int X,int Y) Anchor(in RidgeBody target,RidgeFlightPlate? plate,int x,int y)
+        {
+            if(plate==null) return target.Nearest(x,y);
+            var q=RidgeTargeting.PlateLine(plate,target,x,y,out _);
+            return (q.TX,q.TY);
+        }
+
         internal RidgeSurfaceSearch(int sx,int sy,RidgeBody target,int reach,int edge,int room,int probe,
-            Span<(int X,int Y,double DX,double DY)> rays)
+            Span<(int X,int Y,double DX,double DY)> rays,RidgeFlightPlate? plate=null)
         {
             if(rays.Length!=Spokes) throw new ArgumentException("Incomplete approach directions.",nameof(rays));
             this.rays=rays;
             body=target;
-            near=target.Nearest(sx,sy);
+            this.plate=plate;
+            near=Anchor(target,plate,sx,sy);
             bearing=Math.Atan2(sy-near.Y,sx-near.X);
             outer=reach+edge;
             inset=Math.Min(500,Math.Max(0,(outer-room)/2));
             pitch=Math.Max(2200,reach/4);
-            extent=probe+outer;
+            extent=(plate==null ? probe : Math.Max(probe,plate.Radius))+outer;
             Ring=outer;
             Slot=-1;
             Projected=false;
@@ -316,7 +363,8 @@ namespace Crossing
                 int step=(Slot&1)==0 ? Slot/2 : -(Slot+1)/2;
                 double angle=bearing+step*Math.PI/(Spokes/2);
                 double dx=Math.Cos(angle),dy=Math.Sin(angle);
-                var p=Slot==0 ? near : body.Nearest(body.X+(int)Math.Round(extent*dx),body.Y+(int)Math.Round(extent*dy));
+                var p=Slot==0 ? near : Anchor(body,plate,
+                    body.X+(int)Math.Round(extent*dx),body.Y+(int)Math.Round(extent*dy));
                 ray=(p.X,p.Y,dx,dy);
                 Projected=true;
             }
@@ -332,17 +380,25 @@ namespace Crossing
         private RidgeBody CombatBody(Unit u) =>
             RidgeBody.From(u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY,sides[u.Seat],Scale);
 
+        // The support projected for range, movement and parallel ranking must
+        // also be the launch point's intended target. A construction rack is
+        // the only material present before a Transit dock is commissioned.
+        private RidgeShotLine AimSurface(Hull gun,in RidgeBody origin,Unit other,
+            in RidgeBody target,out int up) =>
+            RidgeTargeting.AimSurface(CombatRules,gun,origin,other.Kind,sides[other.Seat],
+                other.BuildTicks!=0,target,out up);
+
         private bool InWorksRange(Unit u,int seat) =>
             Hostile(u.Seat,seat) && RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
                 .Within(CurrentPassages,LiveReach(u));
 
-        private bool CoversFrom(Unit u,in RidgeBody target,int x,int y,int reach,RidgeMap known)
+        private bool CoversFrom(Unit u,Unit other,in RidgeBody target,int x,int y,int reach,RidgeMap known)
         {
             int dx=u.FaceX,dy=u.FaceY;
             if(RidgeStats.Marine(u.Kind) && (x!=u.MapX || y!=u.MapY))
                 (dx,dy)=(x-u.MapX,y-u.MapY);
             var origin=RidgeBody.From(u.Kind,x,y,u.Heading,dx,dy,sides[u.Seat],Scale);
-            return origin.To(target).Within(known,reach);
+            return AimSurface(u.Kind,origin,other,target,out _).Within(known,reach);
         }
 
         partial void ProjectedSurface(Unit gun);
@@ -362,8 +418,10 @@ namespace Crossing
             int edge=ship ? Scale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
             int clearance=Gap(u,target);
             Span<(int X,int Y,double DX,double DY)> rays=stackalloc (int,int,double,double)[global::Crossing.RidgeSurfaceSearch.Spokes];
+            var plate=RidgeTargeting.AimPlate(CombatRules,u.Kind,target.Kind,sides[target.Seat],
+                target.BuildTicks!=0,body);
             var search=new RidgeSurfaceSearch(u.MapX,u.MapY,body,reach,edge,room,
-                RidgeBody.BearingProbe(target.Kind,Scale),rays);
+                RidgeBody.BearingProbe(target.Kind,Scale),rays,plate);
             while(search.Next(out int x,out int y))
             {
                 if(search.Projected) ProjectedSurface(u);
@@ -381,7 +439,7 @@ namespace Crossing
                     if(taken) continue;
                 }
                 if(ship ? !RidgeFleet.Navigable(known,x,y,u.Seat) : !RidgeConvoy.Fits(known,u.Kind,x,y)) continue;
-                if(!CoversFrom(u,body,x,y,reach,known) || bookings==null && Assigned(u,x,y)) continue;
+                if(!CoversFrom(u,target,body,x,y,reach,known) || bookings==null && Assigned(u,x,y)) continue;
                 if(RidgeRoute(u,x,y)) return;
             }
         }

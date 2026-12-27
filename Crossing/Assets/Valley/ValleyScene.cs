@@ -450,17 +450,24 @@ namespace Crossing
             fieldStone,fieldApron,shopLights,basin.InverseTransformPoint(viewer),sun,daylight,warmKey,
             inspection,chart ?? RidgeMap.Reference);
 
+        // The bank cut and dry approach share this observer boundary.
+        internal static bool InstalledApron(DuelView v,Contact c,out ShoreSite site)
+        {
+            site=default;
+            return c.Kind==Hull.Dock && c.Health>0 && v.Player(c.Seat) &&
+                v.FactionOf(c.Seat)==Side.Custodians && RidgeFleetView.Assembled(v,c) &&
+                v.Layout.Coast is { } coast && coast.TryDock(c.X,c.Y,out site,
+                    heading:v.Layout.WorldScale ? c.Heading : null);
+        }
+
         internal static void ObserveAprons(DuelView? v,List<ValleyMesh.Apron> cuts)
         {
             cuts.Clear();
-            if(v==null || v.Layout.Coast is not { } coast)return;
+            if(v==null || v.Layout.Coast==null)return;
             var map=v.Layout;
             foreach(var c in v.Units)
             {
-                if(c.Kind!=Hull.Dock || c.Health<=0 ||
-                   !v.Player(c.Seat) || v.FactionOf(c.Seat)!=Side.Custodians ||
-                   !RidgeFleetView.Assembled(v,c) ||
-                   !coast.TryDock(c.X,c.Y,out var site,heading:map.WorldScale ? c.Heading : null))continue;
+                if(!InstalledApron(v,c,out var site))continue;
 
                 // BluewayApron in DockCU. Only the tapered shoe and
                 // 4.03 m cheeks replace the ground. Detached strata can
@@ -1106,13 +1113,16 @@ namespace Crossing
         internal static Light Sunlight(Transform basin, bool wideRiver)
         {
             Transform source = Child("Evening sun", basin);
-            // A single northwestern light serves the terraces, mill and river.
-            Vector3 direction = wideRiver ? new Vector3(-.051f, .154f, .987f) : SunDirection;
+            // One grazing key serves the terraces, mill and river. The valley
+            // sky shares its world bearing and elevation with all receivers.
+            Vector3 direction = wideRiver ? new Vector3(.0177f, .2849f, .9584f) : SunDirection;
             source.rotation = Quaternion.LookRotation(-direction, Vector3.up);
             var light = source.gameObject.AddComponent<Light>();
             light.type = LightType.Directional;
             light.color = new Color(1, .87f, .725f);
-            light.intensity = 1.88f;
+            // The key, retained public cube and weather share the same
+            // clear-day reference. Preserve the original rescue light.
+            light.intensity = 1.88f * (wideRiver ? RidgeWeather.Lighting.ClearGain : 1f);
             light.shadowStrength = .91f;
             light.shadowBias = .047f;
             light.shadowNormalBias = .19f;
@@ -1158,7 +1168,7 @@ namespace Crossing
         // The arcade and hall spots see whole blocks of the combined district
         // meshes. Keep their pools of light, fading only their contact shadows
         // between the inspection and tactical views. Crossing lights stay live.
-        private Texture2D? roadMask, parcels, soil;
+        private Texture2D? roadMask, parcels, soil, bankFloor;
         private RenderTexture? parcelTint, parcelRelief;
         private bool speculate=true;
         private ValleyResidency residency;
@@ -1238,6 +1248,7 @@ namespace Crossing
             }
             var habitat=ValleyTerrain.BindParcels(layout,pixels,width,parcelHeight,south,
                 fieldStone,ref parcels,ref soil,owned);
+            ValleyTerrain.BindBankFloor(layout,fieldStone,ref bankFloor,owned);
             // The instanced shoulders sample the neutral road and soil maps.
             // Never read a report, a harvest amount, or a chosen start here.
             if (layout.Extended && northTrees != null)
@@ -1632,6 +1643,15 @@ namespace Crossing
             return paint;
         }
 
+        // Linear channels accompanying the registered pigment and normals.
+        // Only the bank material projects them onto the dry and wet shore.
+        internal static void BindBankHeights(Material paint)
+        {
+            paint.SetTexture("_StoneHeight",Load<Texture2D>("rock_face_03_Displacement"));
+            paint.SetTexture("_SoilHeight",Load<Texture2D>("rocky_terrain_02_Displacement"));
+            paint.SetTexture("_AsphaltHeight",Load<Texture2D>("worn_asphalt_Displacement"));
+        }
+
         private Material Surface(string name, int kind)
         {
             Material paint = Paint("ValleySurface");
@@ -1645,6 +1665,7 @@ namespace Crossing
                 paint.SetTexture("_" + scan.Item1 + "Bump", Load<Texture2D>(scan.Item2 + "_nor_gl"));
                 paint.SetTexture("_" + scan.Item1 + "Rough", Load<Texture2D>(scan.Item2 + "_Rough"));
             }
+            if (kind==1) BindBankHeights(paint);
             paint.SetFloat("_Surface", kind);
             return paint;
         }

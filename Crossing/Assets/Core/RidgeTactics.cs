@@ -138,7 +138,7 @@ namespace Crossing
                 int x=target.X,y=target.Y,dx=source.X-x,dy=source.Y-y;
                 if(v.Layout.WorldScale)
                 {
-                    var shot=RidgeTargeting.Shot(source,target);
+                    var shot=RidgeTargeting.FireLine(v,source,target);
                     dx=shot.X-shot.TX;
                     dy=shot.Y-shot.TY;
                 }
@@ -287,6 +287,14 @@ namespace Crossing
             var grid=ReliefSurface;
             int a=Grade(x,y)+RidgeTactics.SensorHeight,b=Grade(tx,ty)+RidgeTactics.SensorHeight-targetDebit;
             if(Math.Min(a,b)>grid.Maximum) return true;
+            // A grazing line can clear both sides of a folded ledge.
+            // Use the same clipped dry intervals and wire ties as flight.
+            // This also handles any inland span, so do not trace it twice.
+            if(outer && Headlands && Coast!.MayCrossRock(x,y,tx,ty))
+            {
+                var ray=new RidgeFlightSweep.Segment(x,y,a,tx,ty,b);
+                return RidgeFlightSweep.Terrain(ray,this,out _)==RidgeFlightSweep.TerrainResult.Clear;
+            }
             if(outer && !ClearsCoast(x,y,tx,ty,a,b)) return false;
             if(Math.Max(x,tx)<west || Math.Min(x,tx)>east ||
                 Math.Max(y,ty)<north || Math.Min(y,ty)>Bottom) return true;

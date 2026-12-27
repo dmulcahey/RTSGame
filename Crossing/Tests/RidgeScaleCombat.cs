@@ -84,15 +84,15 @@ namespace Crossing
                     Require(dx*dx+dy*dy<=limit*limit,$"Shot escaped {other} search radius");
                     var point=body.To(RidgeBody.Point(b.X,b.Y));
                     var direct=RidgeTargeting.PointLine(a,b.X,b.Y);
-                    Require(RidgeTargeting.Shot(a,b)==(expected.X,expected.Y,expected.TX,expected.TY) &&
+                    Require(RidgeTargeting.Line(a,b).Equals(expected) &&
                         (direct.X,direct.Y,direct.TX,direct.TY)==(point.X,point.Y,point.TX,point.TY),
                         $"Firing surface drift for {kind} against {other}");
                 }
             }
             var gun=ScalePiece(Hull.Heavy,0,0);
             var tower=ScalePiece(Hull.Tower,17500,0,0,1);
-            Require(RidgeTargeting.Shot(tower,gun)==(11500,0,0,0) &&
-                RidgeTargeting.Shot(gun,tower)==(0,0,11500,0),"Tower and Heavy used different faces");
+            Require(RidgeTargeting.Line(tower,gun).Equals(new RidgeShotLine(11500,0,0,0)) &&
+                RidgeTargeting.Line(gun,tower).Equals(new RidgeShotLine(0,0,11500,0)),"Tower and Heavy used different faces");
             var depot=ScalePiece(Hull.Depot,0,0,450,1);
             var site=new RidgeSite(depot);
             gun.X=site.HalfX; gun.Y=site.HalfY;
@@ -103,14 +103,14 @@ namespace Crossing
             var dock=ScalePiece(Hull.Dock,0,0,900,1);
             var pier=RidgePier.For(true);
             gun.X=pier.WetLength+3000; gun.Y=0;
-            var hit=RidgeTargeting.Shot(gun,dock);
+            var hit=RidgeTargeting.Line(gun,dock);
             Require(hit.TX==pier.WetLength && Math.Abs(hit.TY)==pier.SlipHalf,
                 "A shot down the channel hit open water");
             var ship=ScalePiece(Hull.Cutter,0,0);
             gun.X=12000;
-            Require(RidgeTargeting.Shot(ship,gun).X==RidgeScale.Site(Hull.Cutter).HalfY,"Cutter bow");
+            Require(RidgeTargeting.Line(ship,gun).X==RidgeScale.Site(Hull.Cutter).HalfY,"Cutter bow");
             ship.FaceX=0; ship.FaceY=1000;
-            Require(RidgeTargeting.Shot(ship,gun).X==RidgeScale.Site(Hull.Cutter).HalfX,"Cutter beam");
+            Require(RidgeTargeting.Line(ship,gun).X==RidgeScale.Site(Hull.Cutter).HalfX,"Cutter beam");
             var berthed=ScalePiece(Hull.Cutter,pier.BerthDistance,0);
             int room=pier.SlipHalf-RidgeScale.Site(Hull.Cutter).HalfX;
             Require(room>0 && RidgeTargeting.Line(berthed,dock).Square==(long)room*room,
@@ -122,7 +122,7 @@ namespace Crossing
             {
                 var ferry=ScalePiece(Hull.Ferry,0,0);
                 ferry.Faction=side;
-                Require(RidgeTargeting.Shot(ferry,gun).X==RidgeScale.For(side,Hull.Ferry).HalfY,
+                Require(RidgeTargeting.Line(ferry,gun).X==RidgeScale.For(side,Hull.Ferry).HalfY,
                     $"Wrong {side} hull length");
                 var shop=new CampusReport{X=30000,Y=4000,Heading=1110,WorldScale=true,Independent=true,
                     Phase=SitePhase.Active,Health=100};
@@ -138,9 +138,9 @@ namespace Crossing
             for(int i=0;i<3600;i+=73)
             {
                 armed.Heading=i; hall.Heading=(3*i)%3600;
-                var a=RidgeTargeting.Shot(armed,hall);
-                var b=RidgeTargeting.Shot(hall,armed);
-                Require(a==(b.TX,b.TY,b.X,b.Y) && new RidgeSite(armed).Contains(a.X,a.Y) &&
+                var a=RidgeTargeting.Line(armed,hall);
+                var b=RidgeTargeting.Line(hall,armed);
+                Require(a.Equals(new RidgeShotLine(b.TX,b.TY,b.X,b.Y)) && new RidgeSite(armed).Contains(a.X,a.Y) &&
                     new RidgeSite(hall).Contains(a.TX,a.TY),$"Reciprocal rotated shot {i}");
             }
             gun.WorldScale=tower.WorldScale=false;
@@ -321,7 +321,7 @@ namespace Crossing
             Require(owner.ReportedContact(tower)!.Fire==FirePolicy.Hold,"Tower lost hold fire on the owner wire");
             var gun=v.Units.Single(c=>c.Id==tower);
             var target=v.Units.Single(c=>c.Id==heavy);
-            var line=RidgeTargeting.Shot(gun,target);
+            var line=RidgeTargeting.Shot(v,gun,target);
             Require(v.Layout.FireLine(gun.X,gun.Y,target.X,target.Y),"Tower sensor lost the control sighting");
             Require(v.Layout.FireLine(line.X,line.Y,line.TX,line.TY) &&
                 RidgeTargeting.CanAttack(v,gun,target),$"Tower blocked its own shot {line} reach {gun.Reach}");
@@ -350,7 +350,7 @@ namespace Crossing
                 double angle=i*(Math.PI/1800);
                 int dx=(int)Math.Round(17000*Math.Cos(angle)),dy=(int)Math.Round(17000*Math.Sin(angle));
                 var actor=ScalePiece(Hull.Heavy,gun.X+dx,gun.Y+dy,seat:1);
-                var shot=RidgeTargeting.Shot(gun,actor);
+                var shot=RidgeTargeting.Line(gun,actor);
                 Require(!lot.IntersectsPath(shot.X,shot.Y,shot.TX,shot.TY,0,0,true) &&
                     !lot.IntersectsPath(shot.TX,shot.TY,shot.X,shot.Y,0,0,true) &&
                     lot.IntersectsPath(shot.X,shot.Y,gun.X-dx,gun.Y-dy,0,0,true) &&
@@ -514,7 +514,7 @@ namespace Crossing
                     var view=ShelterPacket(game,seat);
                     var a=view.Units.Single(c=>c.Id==gun);
                     var b=view.Units.Single(c=>c.Id==ferry);
-                    var hit=RidgeTargeting.Shot(a,b);
+                    var hit=RidgeTargeting.Shot(view,a,b);
                     Require(b.Faction==faction && hit.X==start.X+bow && hit.TX-hit.X==reach &&
                         view.Events.Any(e=>e.Source==gun && e.Target==ferry && e.TX==hit.TX),
                         $"Wire and authority disagree on {faction} ship extent for seat {seat}");

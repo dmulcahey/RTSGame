@@ -107,18 +107,27 @@ namespace Crossing
         {
             internal const float TransitionSeconds = .5f;
             private const float DryingSeconds = 38f;
-            internal readonly float Strength, Exposure, Saturation, GradeWeight;
+            // One stop more direct sun in clear air. Non-day levels below
+            // are relative to the previous clear key. Keep night and dawn
+            // at their original absolute intensities, including on a seek.
+            internal const float ClearGain = 2f;
+            private const float NightReturn = .82f;
+            internal const float ClearReturn = NightReturn * .25f;
+            internal readonly float Strength, BankReturn, Exposure, Saturation, GradeWeight;
             internal readonly Color Key, Filter;
             internal readonly Vector4 Conditions;
             internal readonly int SettledPhase;
 
-            private static (float strength,Color key,float exposure,float saturation,Color filter)
+            // Rain already returns most of the low beam to the cloud dome
+            // on natural surfaces. Keep its grade cool, with a near-neutral
+            // opening in the cloud and a weaker opposite unshadowed bank.
+            private static (float strength,Color key,float bank,float exposure,float saturation,Color filter)
                 Look(int phase,Color day) => phase switch
             {
-                1 => (.61f,new Color(.8f,.88f,1f),-.25f,-18f,new Color(.83f,.92f,1)),
-                2 => (.38f,new Color(.58f,.72f,1f),-.50f,-12f,new Color(.74f,.84f,1)),
-                3 => (.75f,new Color(1,.75f,.6f),-.33f,0f,new Color(1,.89f,.84f)),
-                _ => (1f,day,0f,0f,Color.white)
+                1 => (.73f/ClearGain,new Color(.95f,.98f,1f),NightReturn*.5f,-.25f,-18f,new Color(.83f,.92f,1)),
+                2 => (.38f/ClearGain,new Color(.58f,.72f,1f),NightReturn,-.50f,-12f,new Color(.74f,.84f,1)),
+                3 => (.75f/ClearGain,new Color(1,.75f,.6f),NightReturn*.5f,-.33f,0f,new Color(1,.89f,.84f)),
+                _ => (1f,day,ClearReturn,0f,0f,Color.white)
             };
 
             internal Lighting(RidgeConfig? rules,int tick,Color day)
@@ -133,6 +142,7 @@ namespace Crossing
                 var target=Look(phase,day);
                 var prior=from==phase ? target : Look(from,day);
                 Strength=Mathf.Lerp(prior.strength,target.strength,t);
+                BankReturn=Mathf.Lerp(prior.bank,target.bank,t);
                 Key=Color.Lerp(prior.key,target.key,t);
 
                 // Day inherits RiverLight and the distance-dependent lens.
@@ -159,7 +169,9 @@ namespace Crossing
             float rain=conditions.x;
             Shader.SetGlobalVector(Climate,conditions);
             Shader.SetGlobalFloat(Detail,detail);
-            if (rain <= 0 || detail == 0 || lens.transform.position.y >= 60) return;
+            // The grid samples the visible column at any camera height.
+            // Projected streak length and the lens frustum limit visibility.
+            if (rain <= 0 || detail == 0) return;
             // One ordered draw before the mandatory shroud, excluded from
             // probes, minimaps, mirror cameras and the Rescue sequence.
             var draw = new RenderParams(drops)

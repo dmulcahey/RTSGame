@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 import transfer as t
+import conifers
+from Blender import masters
 
 
 def copy_lod(root,source=t.ROOT):
@@ -625,6 +627,78 @@ class Guard(unittest.TestCase):
         self.assertEqual(previous,t.sha(first))
         self.assertEqual(self.before,t.workspace.files(self.source))
         self.assertEqual(len(list(self.case.glob('export-*/pending/receipt.json'))),1)
+
+
+class ConiferStudy(unittest.TestCase):
+    """Cheap KitTransfer controls. Revisit on packed format or study changes.
+    A refreshed companion alone must never excuse an unrelated replacement.
+    """
+
+    def test_bound_inventory_and_immutable_history(self):
+        originals = conifers.PROJECT/'SourceAssets/Conifers'
+        retained = conifers.study(originals, originals)
+        self.assertEqual(18, len(retained))
+        self.assertEqual(set(conifers.current()), {key+'.asset' for tree in conifers.TREES
+                                                  for key in t.lod.read().keys(tree)})
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder)/'SourceAssets/Conifers'
+            shutil.copytree(originals, archive)
+            tree = conifers.TREES[0]
+            path = archive/(tree+'_LOD0.asset')
+            path.write_bytes(path.read_bytes()+b'\n')
+            with patch.object(conifers, 'PROJECT', Path(folder)):
+                with self.assertRaisesRegex(ValueError, 'Changed historical'):
+                    conifers.current()
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, 'Incomplete historical'):
+                    conifers.current()
+
+    def test_unrelated_prefix_stale_master_and_unverified_replacement(self):
+        # Substitute one valid stream after binding to exercise the independent
+        # prefix and replacement checks on otherwise consistent registrations.
+        native = t.blend.kit_buffers.native
+        def replace(key, other):
+            path = conifers.KITS/(key+'.asset')
+            wrong = native(conifers.KITS/(other+'.asset'))
+            return patch.object(t.blend.kit_buffers, 'native',
+                    side_effect=lambda p: wrong if p == path else native(p))
+        with replace('FirSlim_LOD0', 'Larch_LOD0'):
+            with self.assertRaisesRegex(ValueError, 'Needle study changed: FirSlim_LOD0'):
+                conifers.current()
+        for tree in conifers.REBUILT:
+            key = tree+'_LOD0'
+            with replace(key, 'Larch_LOD0'):
+                with self.assertRaisesRegex(ValueError, 'Unverified conifer replacement: '+tree):
+                    conifers.current()
+        with patch.dict(conifers.REBUILT, {'Unrelated': 'invalid'}):
+            with self.assertRaisesRegex(ValueError, 'Unknown conifer replacement'):
+                conifers.current()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve()
+            shutil.copyfile(masters.MASTERS/'Fir.json', path/'Fir.json')
+            shutil.copyfile(masters.MASTERS/'FirWide.blend', path/'Fir.blend')
+            with patch.object(masters, 'MASTERS', path):
+                with self.assertRaisesRegex(ValueError, 'Fir companion is stale'):
+                    conifers.current()
+
+    def test_packed_needle_controls(self):
+        key = 'Fir_LOD0'
+        buffers = t.blend.kit_buffers
+        vertices, faces = buffers.decode(buffers.native(conifers.KITS/(key+'.asset')), key)
+        conifers.foliage(key, vertices, faces)
+        first = next(i for i, (kind,) in enumerate(struct.iter_unpack('<40xf', vertices)) if kind == 2)
+        for offset, value in [(28, float('nan')), (32, -1), (36, 2), (40, 1)]:
+            bad = bytearray(vertices)
+            struct.pack_into('<f', bad, first*buffers.stride(key)+offset, value)
+            with self.assertRaisesRegex(ValueError, 'Invalid packed'):
+                conifers.foliage(key, bad, faces)
+        with self.assertRaisesRegex(ValueError, 'Invalid conifer index'):
+            conifers.foliage(key, vertices, b'\xff'*6)
+        with self.assertRaisesRegex(ValueError, 'Collapsed needle UV'):
+            conifers.foliage(key, vertices, struct.pack('<3H', first, first, first))
+        bark = next(i for i, (kind,) in enumerate(struct.iter_unpack('<40xf', vertices)) if kind == 0)
+        with self.assertRaisesRegex(ValueError, 'Mixed bark and needle'):
+            conifers.foliage(key, vertices, struct.pack('<3H', first, first, bark))
 
 
 class MasterExchange(unittest.TestCase):

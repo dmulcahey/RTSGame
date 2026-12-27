@@ -214,7 +214,7 @@ Shader "Crossing/ValleyRiver"
                 return response;
             }
 
-            float3 Reflected(float3 world, float3 normal, float3 v, float foam, float footprint, float anchor)
+            float3 Reflected(float3 world, float3 normal, float3 v, float foam, float footprint, float anchor, float2 leeSlope)
             {
                 float3 ray = reflect(-v, normal);
                 float3 farSky = _Sheltered > .5 ? ValleySky(ray) : Dusk(ray, 1.6);
@@ -223,6 +223,14 @@ Shader "Crossing/ValleyRiver"
                 float tolerance = _Sheltered > .5 ? .0001 : .05;
                 bool overhead = _RiverEyeA.w > .5 && dot(da,da)<tolerance;
                 if (!overhead && !(_RiverEyeB.w > .5 && dot(db,db)<tolerance)) return farSky;
+                // The wall shelters short wind ripples in the mirror. Keep
+                // the long swell, moving wake and rain on the reflected hull.
+                UNITY_BRANCH
+                if (any(leeSlope != 0))
+                {
+                    float3 calm = normal + normal.y * float3(leeSlope.x,0,leeSlope.y);
+                    ray = reflect(-v,normalize(calm));
+                }
                 float3 planeRay = float3(-v.x,v.y,-v.z);
                 float3 offset = (ray - planeRay) * min(6.4, .11 * distance(world,_WorldSpaceCameraPos) + 2.1);
                 // Keep the mirror attached to the foot of each wall. Only
@@ -287,7 +295,7 @@ Shader "Crossing/ValleyRiver"
             }
 
             float3 Refracted(float2 uv, float3 world, float depth, float3 n, float3 v, float shadow, float daylight,
-                             float light, float caustic, float sky, float3 sea, out float path, out float shorePath, out float shelfDepth)
+                             float light, float caustic, float sky, float3 sea, out float path, out float shorePath, out float shelfDepth, out float washPath, out float lee)
             {
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
@@ -295,6 +303,8 @@ Shader "Crossing/ValleyRiver"
                 // drop separately from the path taken by a bent light ray.
                 float rayScale = rcp(max(.25,abs(TransformWorldToViewDir(v,false).z)));
                 shorePath = thickness * rayScale;
+                washPath = shorePath;
+                lee = 0;
                 float drop = shorePath * saturate(v.y);
                 float2 query;
                 float inclination = 1;
@@ -304,7 +314,7 @@ Shader "Crossing/ValleyRiver"
                 {
                     // Project the air-to-water ray to the first bed estimate.
                     // Bound excursions near disocclusions and the image edge.
-                    float3 bent = refract(-v,n,.7502);
+                    float3 bent = refract(-v,n,AirToWater);
                     inclination = max(.35,-bent.y);
                     // A vertical bank stays in the ray longer than a flat
                     // bed. Intersect the visible face, fading out grazing
@@ -315,6 +325,20 @@ Shader "Crossing/ValleyRiver"
                     float incoming = dot(face,v);
                     float entering = dot(face,-bent) * sign(incoming);
                     float steep = 1-smoothstep(.12,.60,abs(face.y));
+                    // A ray along a pier can travel many times the width of
+                    // the wash. Project onto the visible wall at water level.
+                    // Keep the eye distance for uncertain silhouettes, flat
+                    // beds and hits too far below the surface to touch it.
+                    float wall = steep * smoothstep(.06,.20,abs(incoming))
+                               * smoothstep(.04,.22,sea.z-drop) * (1-smoothstep(.5,1.1,drop));
+                    float across = saturate(abs(incoming) * rsqrt(max(.64,dot(face.xz,face.xz))));
+                    float wallWeight = wall * sea.x * (1-_Still);
+                    washPath *= lerp(1,across,wallWeight);
+                    // Orient the visible face toward the eye. Waves travel
+                    // opposite the inlet bearing. Lose its shelter over the
+                    // first metre or so of water beyond the wet face.
+                    float downwind = saturate(-sign(incoming)*dot(face.xz,_Estuary.zw));
+                    lee = wallWeight * downwind * (1-smoothstep(.28,1.42,washPath));
                     float weight = smoothstep(0,.10,entering) * smoothstep(.025,.25,shorePath);
                     float travel = shorePath * min(1.5,abs(incoming)/max(.10,entering));
                     wallDrop = steep * weight * max(0,travel*inclination-drop);
@@ -422,7 +446,7 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (sea.x > 0)
                     {
-                        float3 estuary = SeaBed(world.xz, bed, path, min(sea.z,shelfDepth),
+                        float3 estuary = SeaBed(world.xz, bed, path, inclination, min(sea.z,shelfDepth),
                                                 sea.y, shadow, daylight, caustic, light, sky);
                         result = lerp(result,estuary,sea.x);
                     }
@@ -468,6 +492,7 @@ Shader "Crossing/ValleyRiver"
                 wake *= smoothstep(0,.04,min(i.uv.y,1-i.uv.y));
                 float4 meander, fine, rafts, silk, swirl;
                 float2 slope = i.gradient + wake.gb;
+                float2 facets = 0;
                 float pressure = 0;
                 UNITY_BRANCH
                 if (_Sheltered > .5)
@@ -493,7 +518,8 @@ Shader "Crossing/ValleyRiver"
                     fine = lerp(smallB,smallA,weight);
                     silk = lerp(foamB,foamA,weight);
                     float transit = smoothstep(.07,1.47,length(flow));
-                    slope += fine.xy * (.39+.54*transit+.51*shear+.84*rapid);
+                    facets = fine.xy * (.39+.54*transit+.51*shear+.84*rapid);
+                    slope += facets;
                     // Blend sampled coverage so the outer edges do not
                     // sweep sideways as the two traces exchange weight.
                     float2 drift = q + .62*twist + .27*(silk.rg-.5);
@@ -507,7 +533,11 @@ Shader "Crossing/ValleyRiver"
                         (p + .51*(rafts.rg-.5) + float2(0,t*.13))*float2(.058,.035));
                     UNITY_BRANCH
                     if (i.channel.w < 0)
-                        slope += SeaChop(p,curl,fine,swirl,sea.x,sea.y,sea.z);
+                    {
+                        float2 chop = SeaChop(p,curl,fine,swirl,sea.x,sea.y,sea.z);
+                        slope += chop;
+                        facets += chop;
+                    }
                     UNITY_BRANCH
                     if (_RidgeWaterCount > .5 && i.channel.w >= 0)
                     {
@@ -542,12 +572,17 @@ Shader "Crossing/ValleyRiver"
                 }
                 slope *= 1 - _Still;
                 float rainTip = 0;
+                float3 ring = 0;
                 UNITY_BRANCH if (_RidgeClimate.x > 0 && _RainDetail > 0 && _Still < .5)
                 {
                     float pixel = max(length(ddx(i.world.xz)),length(ddy(i.world.xz)));
                     float3 contact = RidgeRainContact(i.world,_ValleySeconds,pixel) * RidgeOpenSky(i.world);
                     slope += contact.xy * .095;
                     rainTip = contact.z;
+                    // The first splash stays on the primary ray. Resolve
+                    // overlapping fronts only on nearby exposed seawater.
+                    UNITY_BRANCH if (_Sheltered > .5 && sea.x > 0 && pixel < .086)
+                        ring = sea.x * SeaRain(i.world,flow,pixel,_ValleySeconds);
                 }
                 float3 n = normalize(float3(-slope.x,1,-slope.y));
                 // Normal variance over the pixel footprint broadens the
@@ -564,10 +599,10 @@ Shader "Crossing/ValleyRiver"
                 float caustic = saturate((1-abs(silk.b+fine.z-.92)*5.1)*.47+fine.w*.32);
                 float irradiance = saturate(.48+.85*(swirl.b-.5)+.54*(fine.z-.5)+.37*(silk.b-.5)
                                            + dot(n.xz,sun.direction.xz)*.89);
-                float path, shorePath, shelfDepth;
+                float path, shorePath, shelfDepth, washPath, lee;
                 float daylight = lerp(1, saturate(dot(sun.color,float3(.25,.50,.25))), _Sheltered);
                 float3 water = Refracted(uv,i.world,i.depth,n,v,shadow*daylight,daylight,irradiance,caustic,
-                                         DeckLight(i.world,n),sea,path,shorePath,shelfDepth);
+                                         DeckLight(i.world,n),sea,path,shorePath,shelfDepth,washPath,lee);
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
                 float trail = pow(saturate(wake.a),.71);
                 // Separate floating bubbles from submerged milkiness.
@@ -577,6 +612,9 @@ Shader "Crossing/ValleyRiver"
                 float lace = smoothstep(.48,.82,filament*.64 + patchiness*.61);
                 float bubbles = saturate(.15 + .58*fine.w + .27*rafts.a + .48*lace);
                 float foam, fresnel;
+                float3 film = n;
+                float3 sunFacet = n;
+                float3 mirror = n;
                 float grazing = 1-saturate(dot(n,v));
                 if (_Sheltered > .5)
                 {
@@ -604,8 +642,23 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (i.channel.w < 0)
                     {
-                        SeaWash(sea.x,sea.y,sea.z,shelfDepth,shorePath,patches,i.gradient,
+                        SeaWash(sea.x,sea.y,sea.z,shelfDepth,washPath,patches,i.gradient,
                                 swirl.b,fine,shadow*daylight,water,foam);
+                        // Let the advected cross-waves interrupt long rows
+                        // of wind glints. The wet wall shelters the wind but
+                        // only actual overhead cover shelters falling rain.
+                        float2 ripple = (6*facets + 4.5*fine.xy) * (sea.x*(1-.8*lee)*(1-_Still));
+                        ripple *= 1-smoothstep(.32,.8,footprint);
+                        ripple *= rsqrt(1+10*dot(ripple,ripple));
+                        // Wind steers the narrow solar return. Short rings
+                        // turn the broad sky return and the anchored mirror
+                        // without scattering the sun into subpixel sparks.
+                        film = normalize(n - n.y*float3(ripple.x,0,ripple.y));
+                        sunFacet = normalize(lerp(n,film,.20));
+                        float3 tilt = n.y*float3(ring.x,0,ring.y);
+                        mirror = normalize(n-.075*tilt);
+                        film = normalize(n - n.y*float3(ripple.x,0,ripple.y) - tilt);
+                        grazing = 1-saturate(dot(film,v));
                     }
                     // Dielectric water with an integrated sky return for
                     // unresolved facets. Keep the reflected light and bank
@@ -626,16 +679,32 @@ Shader "Crossing/ValleyRiver"
                     foam += (1-foam) * smoothstep(.49,.95,threads) * (.12+.48*eddy+.55*trail)*patchiness;
                 }
                 foam *= (1-_Still);
-                float anchor = smoothstep(.025,.85,min(shorePath,metres));
-                float3 reflection = Reflected(i.world,n,v,max(wake.a,foam*_Sheltered),footprint,anchor);
+                float anchor = smoothstep(.025,.85,min(washPath,metres));
+                float3 reflection = Reflected(i.world,mirror,v,max(wake.a,foam*_Sheltered),footprint,anchor,facets*(.5*lee));
                 float3 light = sun.color * shadow;
                 float3 h = SafeNormalize(sun.direction+v);
                 float spread = 1 + _Sheltered*footprint*footprint*4;
-                float glint = pow(saturate(dot(h,n)),740/spread) * (4.36/spread);
-                glint += pow(saturate(dot(h,n)),48) * .14;
+                // Project the pixel box variance (1/12 per axis) onto
+                // the two slopes. Broaden and dilute the same sun lobe.
+                const float sharpness = 740;
+                float3 sx = ddx(sunFacet), sy = ddy(sunFacet);
+                spread += sea.x * (sharpness/24) * (dot(sx,sx)+dot(sy,sy));
+                float glint = pow(saturate(dot(h,sunFacet)),sharpness/spread) * (4.36/spread);
+                glint += pow(saturate(dot(h,film)),48) * .14;
                 float3 spray = float3(.58,.71,.72)*(.35+shadow*.65+fine.w*.19+.17*irradiance);
                 spray *= daylight;
-                float3 color = lerp(water,reflection,fresnel) + light*glint;
+                float3 color = lerp(water,reflection,fresnel);
+                // A rough patch of microfacets on the impact crest
+                // redistributes sky light around the reflection. Use
+                // the same broad cloud bearing as the wet atmosphere.
+                UNITY_BRANCH if (ring.z > 0)
+                {
+                    // The canopy of fine wavelets reflects a larger patch
+                    // of the same sky where a resolved crest faces the eye.
+                    float spreadSky = ring.z * (.47+.50*abs(dot(v.xz,ring.xy)));
+                    color = lerp(color,RidgeRainLight(reflect(-v,film)),spreadSky);
+                }
+                color += light*glint;
                 color += float3(.75,.86,1) * rainTip;
                 color += float3(.048,.083,.091) * trail * (1-_Still) * (.36+patchiness) * (1-fresnel);
                 #if defined(_ADDITIONAL_LIGHTS)

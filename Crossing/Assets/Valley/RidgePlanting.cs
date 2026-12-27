@@ -101,6 +101,7 @@ namespace Crossing
         }
 #endif
         private List<Rect>? clear, proposed, clearTrees;
+        private List<ServiceLane>? services;
         private (Vector4 west,Vector4 east,Vector4 ends,Vector4 bends) drives;
         internal float Loss { get; private set; }
 
@@ -242,14 +243,47 @@ namespace Crossing
         {
             proposed?.Clear();
             if(clear==null) return;
-            bool restore=clear.Count>0 || drives.west.w!=0 || drives.east.w!=0 || clearTrees!=null;
+            bool restore=PrivateGround || clearTrees!=null;
+            services?.Clear();
             drives=default;
             clear.Clear();
             if(restore) ApplyGround(clearTrees!=null);
             clearTrees=null;
         }
 
-        // Evaluate the two private lanes at the plant's actual depth.
+        // Hold the observed service arc with the strand's occupancy, never
+        // with the public map. Cache closed runs too: testing the shoulders
+        // belongs to a change of dock geometry, not every ferry report.
+        internal readonly struct ServiceLane
+        {
+            private readonly int x,y,heading;
+            private readonly Vector2 sill,right;
+            private readonly float reach,bend;
+
+            internal ServiceLane(RidgeMap map,ShoreSite site)
+            {
+                x=site.X; y=site.Y; heading=site.Heading;
+                var p=site.At(-site.Pier.DryLength);
+                var origin=RidgeField.World(p.X,p.Y,map.Station);
+                sill=new Vector2(origin.x,origin.z);
+                right=new Vector2((float)site.Across(x+1,y),(float)site.Across(x,y-1));
+                RidgeFootingCuts.TryService(map,site,out reach,out bend);
+            }
+
+            internal bool Matches(ShoreSite site) => x==site.X && y==site.Y && heading==site.Heading;
+
+            internal bool Contains(Vector2 foot,float margin)
+            {
+                if (reach<=0) return false;
+                var delta=foot-sill;
+                float d=delta.x*right.y-delta.y*right.x;
+                if (d<RidgeSettlements.DriveHalfWidth-margin || d>reach+margin) return false;
+                float across=Vector2.Dot(delta,right)-RidgeSettlements.DriveOffset(d,reach,bend);
+                return Mathf.Abs(across)<=RidgeSettlements.DriveHalfWidth+margin;
+            }
+        }
+
+        // Evaluate the private lanes at the plant's actual depth.
         // A bent lane must leave the grass beside it and in the gap intact.
         private bool InDrive(Vector2 foot)
         {
@@ -268,6 +302,9 @@ namespace Crossing
                 }
                 return Lane(ramp.y,first) || Lane(ramp.z,first+1);
             }
+            if (services!=null)
+                foreach (var lane in services)
+                    if (lane.Contains(foot,margin)) return true;
             return Ramp(drives.west,0) || Ramp(drives.east,2);
         }
 
@@ -276,13 +313,19 @@ namespace Crossing
 
         // Separate field and shore batches supply their own observed areas.
         // Share the ground-cover test without exchanging either observer's list.
-        internal void ClearGround(List<Rect> areas,bool all=false)
+        internal void ClearGround(List<Rect> areas,bool all=false,List<ServiceLane>? lanes=null)
         {
             // Waterfront reuses the caller's list. Keep the same exclusions
             // if another tile is appended after the ground was occupied.
             clear ??= new List<Rect>();
             clear.Clear();
             clear.AddRange(areas);
+            services?.Clear();
+            if (lanes is { Count:>0 })
+            {
+                services ??= new List<ServiceLane>();
+                services.AddRange(lanes);
+            }
             if (all)
             {
                 clearTrees ??= new List<Rect>();
@@ -346,7 +389,7 @@ namespace Crossing
         }
 
         private bool PrivateGround => clear is { Count:>0 } || clearTrees is { Count:>0 } ||
-            drives.west.w!=0 || drives.east.w!=0;
+            services is { Count:>0 } || drives.west.w!=0 || drives.east.w!=0;
 
 #if UNITY_EDITOR
         internal System.Action<RenderParams,Mesh,Matrix4x4[],int,int>? InspectSubmission;
@@ -956,14 +999,15 @@ namespace Crossing
     {
         // An off-centre crown can be wider at a distant LOD. Use the actual
         // masters and include the paired trunk, independent of planting yaw.
-        private static readonly Dictionary<string,(float Radius,float Rise)> crowns = new();
+        private static readonly Dictionary<string,(float Radius,float Rise,Bounds Shape)> crowns = new();
         internal static float PlantRadius(string key,RidgeScaleSnapshot? scale=null) =>
             PlantEnvelope(key,scale).Radius;
 
-        internal static (float Radius,float Rise) PlantEnvelope(string key,RidgeScaleSnapshot? scale=null)
+        internal static (float Radius,float Rise,Bounds Shape) PlantEnvelope(string key,RidgeScaleSnapshot? scale=null)
         {
             bool standard=scale==null || ReferenceEquals(scale,RidgeScale.Default);
             float radius=0,rise=0;
+            var shape=new Bounds();
             if (standard && crowns.TryGetValue(key,out var cached)) return cached;
             var prefab = RidgeKit.RequirePrefab(key);
             var factor = RidgePlanting.PlantFactor(key,prefab.transform.localScale,scale);
@@ -973,11 +1017,13 @@ namespace Crossing
                 var b = lod.renderers[0].GetComponent<MeshFilter>().sharedMesh.bounds;
                 var corner = new Vector2((Mathf.Abs(b.center.x)+b.extents.x)*factor.x,
                                          (Mathf.Abs(b.center.z)+b.extents.z)*factor.z);
+                shape.Encapsulate(Vector3.Scale(b.min,factor));
+                shape.Encapsulate(Vector3.Scale(b.max,factor));
                 radius = Mathf.Max(radius,corner.magnitude);
                 rise = Mathf.Max(rise,(Mathf.Abs(b.center.y)+b.extents.y)*factor.y);
             }
-            if (standard) crowns[key] = (radius,rise);
-            return (radius,rise);
+            if (standard) crowns[key] = (radius,rise,shape);
+            return (radius,rise,shape);
         }
 
         // Both banks share the same master library. A lot has its own draw,

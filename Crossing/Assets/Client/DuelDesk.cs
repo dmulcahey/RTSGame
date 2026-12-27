@@ -270,6 +270,7 @@ namespace Crossing
 
         private void CancelPointer()
         {
+            CloseMatch();
             ClearContactAim();
             dragging=sliding=seeking=keyboardAim=false;
             fieldGesture=FieldGesture.Context;

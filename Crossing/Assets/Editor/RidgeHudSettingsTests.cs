@@ -109,10 +109,10 @@ namespace Crossing.Editor
                 hud.BeginLayout(width,height,default);
                 // The old rule hid the caption as soon as either number grew.
                 dropped|=hud.LabelWidth("Forces",15,false)+7+hud.LabelWidth("10 / 128",18,true)>158-40;
-                void CheckLine(int span,string label,string amount)
+                void CheckLine(float span,string label,string amount,bool compact=false)
                 {
                     var area=DuelDesk.HeaderLine(new Rect(66,14,span,38),hud.PixelScale,type,false);
-                    var line=new DuelDesk.StockLine(hud,area,label,amount);
+                    var line=new DuelDesk.StockLine(hud,area,label,amount,compact);
                     wrapped|=line.Stacked;
                     var name=hud.Actual(line.Caption);
                     var value=hud.Actual(line.Amount);
@@ -131,6 +131,13 @@ namespace Crossing.Editor
                 CheckLine(158,full.Label,"49999/50000");
                 CheckLine(128,"Queued","50000");
                 CheckLine(113,"Idle PgDn","12500");
+                if(DuelDesk.CompactStrip(hud))
+                {
+                    var strip=new DuelDesk.LedgerFields(hud,false,false);
+                    CheckLine(strip.Rare.width,"Rare",ore,true);
+                    CheckLine(strip.Units.width,full.Label,"49999/50000",true);
+                    CheckLine(strip.Idle.width,"Idle","12500",true);
+                }
                 var alert=DuelDesk.QueueAlert(hud,120,12345,25000);
                 Check(alert.Heading.StartsWith("#12345") && (alert.Reserved??alert.Heading).Contains("25000") &&
                     hud.LabelWidth(alert.Heading,10,false)<=120,"queue count or owner");
@@ -143,6 +150,124 @@ namespace Crossing.Editor
                     Check(hud.LabelWidth(DuelDesk.QueueIssue(hud,120,blocked),10,true)<=120,"queue issue");
             }
             Check(dropped && wrapped && shared,"ledger negative and wrap controls");
+        }
+
+        // A field click left over from the narrower strip must never
+        // activate a control on the expanded layout. Check the same gap
+        // against the production marker reservations and the snapped hits.
+        private static void HeaderGaps(FieldHud hud,int width,int height)
+        {
+            var settings=hud.Display!;
+            bool compact=width>=960 && hud.TextSize==100 && !settings.HighContrast &&
+                !settings.Pinned && settings.Density!=HudDensity.Detailed;
+            var strip=new DuelDesk.LedgerFields(hud,false,false);
+            var stalled=new DuelDesk.LedgerFields(hud,false,true);
+            var full=new DuelDesk.LedgerFields(hud,true,false);
+            Check(DuelDesk.CompactStrip(hud)==compact && !DuelDesk.CompactStrip(hud,true) &&
+                (strip.Area.width<full.Area.width)==compact && strip.Badge.x>strip.Area.xMax &&
+                strip.Badge.xMax<=DuelDesk.CompanySlot.xMax && full.Badge==DuelDesk.CompanySlot &&
+                strip.Queue.x==stalled.Queue.x && strip.Queue.width==full.Queue.width &&
+                strip.Queue.xMax==strip.Idle.x && strip.Idle.xMax==strip.Area.xMax,
+                $"ledger or queue jumped {width}/{hud.TextSize}");
+            if(!compact) return;
+            var crossing=DuelDesk.ToolArea(DuelDesk.CommandTool.Crossings,hud);
+            var tactics=DuelDesk.ToolArea(DuelDesk.CommandTool.Tactics,hud);
+            var field=new Rect(0,0,hud.W,hud.H);
+            var markers=new DuelDesk.MarkerLayout();
+            markers.Begin(field,hud.PixelScale);
+            DuelDesk.ReserveTools(markers,hud,false);
+            markers.EndControls();
+            var free=new Rect((crossing.xMax+tactics.x)*.5f,crossing.center.y,2,2);
+            var left=hud.Actual(crossing);
+            var right=hud.Actual(tactics);
+            var gap=hud.Actual(free).center;
+            var retired=hud.Actual(full.Idle).center;
+            hud.Block(strip.Area);
+            foreach(DuelDesk.CommandTool tool in Enum.GetValues(typeof(DuelDesk.CommandTool)))
+            {
+                var slot=DuelDesk.ToolArea(tool,hud);
+                bool status=(int)tool>=(int)DuelDesk.CommandTool.Tactics;
+                var face=DuelDesk.HeaderTarget(hud,slot,status);
+                Check(status ? face==slot : face.y>strip.Area.yMax && face.yMax<=slot.yMax,
+                    "navigation obscured balances or moved a live status");
+                hud.Cell(face,()=>{});
+            }
+            var saved=new List<FieldHud.HitKey>();
+            hud.SaveHits(saved);
+            Check(markers.OnField(free) && !markers.OnField(crossing) && !markers.OnField(tactics) &&
+                !hud.Hit(gap,false) && !hud.Hit(retired,false) && hud.Hit(hud.Actual(strip.Idle).center,false) &&
+                hud.Hit(new Vector2(left.xMax-.5f,gap.y),false) && hud.Hit(new Vector2(right.x+.5f,gap.y),false),
+                $"strip claimed field or missed an edge at {width}");
+            hud.BeginLayout(width,height,default);
+            hud.Block(full.Area);
+            hud.Cell(DuelDesk.ToolArea(DuelDesk.CommandTool.Crossings,hud,true),()=>{});
+            Check(hud.Hit(gap,false) && hud.Hit(retired,false) && !hud.SameHit(saved,gap) &&
+                !hud.SameHit(saved,retired),$"field press became an action at {width}");
+        }
+
+        // A short balance used to land beside the next resource mark.
+        // Check the native distances and the actual warning focus allowance
+        // on every panel scale. Keep the separate long-value wrap controls.
+        private static void HeaderPairs(FieldHud hud)
+        {
+            bool detached=false;
+            foreach(int width in new[]{640,960,1440,1920})
+            foreach(int type in new[]{100,115,130,150})
+            {
+                hud.TextSize=type;
+                int height=width==640 ? 480 : width*9/16;
+                hud.BeginLayout(width,height,default);
+                HeaderGaps(hud,width,height);
+                float scale=hud.PixelScale;
+                // "Pick supply" reached the last painted row on the narrow
+                // command strip. Reserve at least one real pixel below it.
+                const DuelDesk.CommandTool works=DuelDesk.CommandTool.Works;
+                var target=hud.Actual(DuelDesk.ToolArea(works,hud));
+                var detail=hud.Actual(DuelDesk.ToolText(works,hud).Detail);
+                bool ClearBottom(Rect line)=>line.yMax<=target.yMax-1;
+                var flush=detail;
+                flush.y=target.yMax-flush.height;
+                Check(ClearBottom(detail) && !ClearBottom(flush),$"Works lower edge at {width}, type {type}");
+                Rect Slot(int x,int w)=>new Rect(x,14,w,38);
+                var queue=Slot(483,128);
+                var cap=DuelDesk.QueueHeading(queue,scale);
+                var frame=hud.Actual(queue);
+                var text=hud.Actual(cap);
+                float margin=FieldHud.StackRail(scale)+1;
+                var warning=DuelDesk.QueueAlert(hud,cap.width,12345,25000);
+                Check(text.x>=frame.x+margin && text.xMax<=frame.xMax-margin &&
+                    warning.Heading.StartsWith("#12345") && (warning.Reserved??warning.Heading).Contains("25000") &&
+                    hud.LabelWidth(warning.Heading,10,false)<=cap.width &&
+                    hud.LabelWidth(DuelDesk.QueueIssue(hud,cap.width,false),10,true)<=cap.width,
+                    $"queue focus or status at {width}, type {type}");
+                if(width<960) continue;
+                void Pair(Rect slot,string label,string amount,bool compact=false)
+                {
+                    var line=new DuelDesk.StockLine(hud,DuelDesk.HeaderLine(slot,scale,type,false),label,amount,compact);
+                    var icon=hud.Actual(line.Symbol);
+                    var value=hud.Actual(line.Amount);
+                    var name=hud.Actual(line.Caption);
+                    bool Joined(Rect a,Rect b)=>a.xMax<b.x && b.x-a.xMax<=Mathf.Ceil(5*scale);
+                    float prior=slot.width-5-hud.LabelWidth(amount,20,true)-(5+21+4+hud.LabelWidth(label,15,false));
+                    detached|=prior>21;
+                    Check(!line.Stacked && line.Bold && Joined(icon,value) && Joined(value,name) &&
+                        hud.LabelWidth(amount,18,true)<=line.Amount.width && hud.LabelWidth(label,15,false)<=line.Caption.width,
+                        $"detached {amount} {label} at {width}, type {type}");
+                }
+                Pair(Slot(66,133),"Alloy","4");
+                Pair(Slot(199,126),"Rare","0");
+                Pair(queue,"Queued","0");
+                Pair(Slot(611,113),"Idle","5");
+                if(DuelDesk.CompactStrip(hud))
+                {
+                    var strip=new DuelDesk.LedgerFields(hud,false,false);
+                    Pair(strip.Alloy,"Alloy","4",true);
+                    Pair(strip.Rare,"Rare","0",true);
+                    Pair(strip.Queue,"Queued","0",true);
+                    Pair(strip.Idle,"Idle","5",true);
+                }
+            }
+            Check(detached,"short balance control did not reproduce the old gap");
         }
 
         private static void Exercise(string root)
@@ -284,8 +409,9 @@ namespace Crossing.Editor
             // Immersive frame had only 41px between its focus rails.
             var weather=new FieldHud { LayoutOnly=true,Display=settings };
             weather.Begin(default);
-            void WeatherWidth()
+            void HeaderWidths()
             {
+                HeaderPairs(weather);
                 weather.BeginLayout(640,480,default);
                 float scale=weather.PixelScale;
                 var tab=DuelDesk.CommandTool.Tactics;
@@ -320,7 +446,7 @@ namespace Crossing.Editor
                     Check(rejectedLight && rejectedTime,"missing narrow light and countdown overflow controls");
             }
             Balanced();
-            WeatherWidth();
+            HeaderWidths();
             SharedEdges();
             PagePixels();
             Press(Cell.Cinematic);
@@ -332,7 +458,7 @@ namespace Crossing.Editor
                 settings.MapPercent==80 && settings.Density==HudDensity.Compact && settings.AutoFade &&
                 settings.Status.Contains("session"),"session keyboard choice across repaint");
             Percent(HudSurface.Navigation,40);
-            WeatherWidth();
+            HeaderWidths();
             // Deliberate unbound control reproduces the old 100% geometry.
             ui.Display=null;
             ui.BeginLayout(3840,2160,default);
@@ -348,7 +474,7 @@ namespace Crossing.Editor
             Check(!ui.Activate() && !ui.SameHit(previous,Point(Cell.Scale)) && settings.Pinned &&
                 settings.Density==HudDensity.Detailed && settings.ScalePercent==100 && settings.MapPercent==100,
                 "stale activation or command preset");
-            WeatherWidth();
+            HeaderWidths();
             PagePixels();
 
             keys.Load(root);
@@ -387,6 +513,7 @@ namespace Crossing.Editor
                 Percent(HudSurface.Command,75); Percent(HudSurface.Map,95);
             }
             Custom();
+            HeaderPairs(weather);
             Press(Cell.Contrast);
             Press(Cell.Opacity); Press(Cell.MapOpacity);
             foreach(HudSurface surface in Enum.GetValues(typeof(HudSurface))) Percent(surface,100);
@@ -395,6 +522,7 @@ namespace Crossing.Editor
             Press(Cell.HighContrast);
             Check(settings.HighContrast && settings.Profile==HudProfile.HighContrast && settings.ScalePercent==100,
                 "contrast preset");
+            HeaderPairs(weather);
             Press(Cell.Balanced);
             Balanced();
             Check(File.ReadAllText(controls)==before,"HUD overwrote bindings");

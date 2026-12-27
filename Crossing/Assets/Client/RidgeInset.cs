@@ -300,7 +300,7 @@ namespace Crossing
                 Header=new Rect(frame.x,frame.y,frame.width,SurveyHeader);
                 Chart=SurveyChart(frame,aspect);
                 Body=new Rect(Chart.x-SurveyPad,Chart.y,Chart.width+2*SurveyPad,Chart.height+SurveyPad);
-                float w=large ? 88 : Mathf.Clamp(frame.width-140,60,82);
+                float w=large ? 88 : Mathf.Clamp(frame.width-150,60,76);
                 Resize=new Rect(frame.xMax-w-4,frame.y+2,w,SurveyHeader-4);
             }
 
@@ -606,18 +606,29 @@ namespace Crossing
 
         // The compass and resize target have their own columns. Split only
         // the remaining space between the authorized seat and resource keys.
+        internal static (Rect Own,Rect Foes) TeamLegend(Rect header,Rect resize,bool large)
+        {
+            const float gap=6;
+            float start=header.x+4;
+            float span=(resize.x-26-start)*(large ? .51f : 1);
+            float own=(span-gap)*(large ? .5f : .45f);
+            return (new Rect(start,header.y,own,header.height),
+                new Rect(start+own+gap,header.y,span-gap-own,header.height));
+        }
+
         private void InsetLegend(DuelView v,Rect header,Rect resize,bool large)
         {
             float row=header.center.y,left=header.x+4,north=resize.x-13;
             float span=north-13-left;
-            float teams=large ? span*.51f : span;
-            void Key(float x,float width,bool friendly,string title)
+            var legend=TeamLegend(header,resize,large);
+            float teams=legend.Foes.xMax-left;
+            void Key(Rect seat,bool friendly,string title)
             {
-                InsetTeam(new Vector2(x+6,row),friendly,friendly ? 7 : 9);
-                ui.Fit(new Rect(x+14,row-13,width-14,26),title,16,White);
+                InsetTeam(new Vector2(seat.x+5,row),friendly,friendly ? 7 : 9);
+                ui.Fit(new Rect(seat.x+12,row-13,seat.width-12,26),title,16,White);
             }
-            Key(left,teams*.45f,true,watch==null ? "You" : SeatName(v.Seat));
-            Key(left+teams*.45f,teams*.55f,false,v.SeatCount!=RidgeCapacity.PairedSeats ? "Foes" :
+            Key(legend.Own,true,watch==null ? "You" : SeatName(v.Seat));
+            Key(legend.Foes,false,v.SeatCount!=RidgeCapacity.PairedSeats ? "Foes" :
                 watch==null ? "Rival" : SeatName(v.Hostile(0) ? 0 : 1));
             if(large)
             {
@@ -629,7 +640,7 @@ namespace Crossing
             }
             Line(new Vector2(north-4,row-4),new Vector2(north,row-11),Snow,1.5f);
             Line(new Vector2(north,row-11),new Vector2(north+4,row-4),Snow,1.5f);
-            ui.Text(new Rect(north-10,row-4,20,19),"N",13,Snow,true,TextAnchor.MiddleCenter);
+            ui.Fit(new Rect(north-10,row-4,20,19),"N",13,Snow,true,TextAnchor.MiddleCenter,minimum:10);
         }
 
         private partial void DrawIncidentMarks(DuelView v,Rect box);

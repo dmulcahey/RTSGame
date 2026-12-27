@@ -9,7 +9,8 @@ namespace Crossing
     {
         internal void CollectLights(RidgeField.ObserverLights lights)
         {
-            foreach(var vessel in live.Values) lights.Add(vessel.lamp);
+            foreach(var vessel in live.Values)
+                foreach(var lamp in vessel.Lamps) lights.Add(lamp);
         }
 
         private static string Kit(Hull kind,bool fs) => kind switch
@@ -176,9 +177,10 @@ namespace Crossing
             internal bool ShowCrew { get; private set; }
             internal bool Deployed { get; private set; }
             private readonly Transform shell;
+            private readonly TerminalLights? terminalLights;
             private readonly RidgeCondition condition;
             private readonly Transform? commissioning;
-            internal readonly Light? lamp;
+            internal Light[] Lamps { get; private set; }=Array.Empty<Light>();
             private readonly Vector3 loadFoot;
             private readonly Transform? hinge, cargo, wetLoad, mouth, discharge, bearing, gun, left, right;
             private readonly Transform[] seats=Array.Empty<Transform>();
@@ -215,6 +217,7 @@ namespace Crossing
                     if(kind==Hull.Ferry) shell.localPosition+=Vector3.up*(Deck*(1-size.ScaleY));
                 }
                 condition=new RidgeCondition(shell,faction);
+                if(kind==Hull.Dock && !fs) terminalLights=new TerminalLights(fleet,shell);
                 // Separate linked LOD groups, with identical reference bounds
                 // on the exported opaque shell and its actual transparent panes.
                 if(!fs) RidgeGlass.Place(shell,kind==Hull.Dock ? "DockGlassCU" : key+"Glass");
@@ -230,16 +233,6 @@ namespace Crossing
                         var frame=rack.GetComponentInChildren<MeshFilter>(true);
                         rack.localPosition-=Vector3.up*frame.sharedMesh.bounds.min.y;
                     }
-                    var lampPost=Socket(shell,"WorkLight");
-                    lampPost.localRotation=Quaternion.Euler(83,0,0);
-                    lamp=lampPost.gameObject.AddComponent<Light>();
-                    lamp.type=LightType.Spot;
-                    lamp.spotAngle=109;
-                    lamp.innerSpotAngle=60;
-                    lamp.range=4.85f;
-                    lamp.intensity=9.8f;
-                    lamp.color=new Color(1,.69f,.38f);
-                    lamp.shadows=LightShadows.None;
                     return;
                 }
                 if(kind==Hull.Ferry)
@@ -288,9 +281,91 @@ namespace Crossing
                 wake=new Wake(shell,fleet.spray,kind,fs,worldScale,scale,fleet.settings);
             }
 
+            // Capture the three opaque levels before the independent glass
+            // is attached. Completion and pool return switch shared finishes
+            // once, without replacing the damage property block.
+            private sealed class TerminalLights
+            {
+                private readonly RidgeFleetView fleet;
+                private readonly MeshRenderer[] skins;
+                private bool lit;
+
+                internal TerminalLights(RidgeFleetView fleet,Transform shell)
+                {
+                    this.fleet=fleet;
+                    skins=shell.GetComponentsInChildren<MeshRenderer>(true);
+                }
+
+                internal void Set(bool on)
+                {
+                    if (lit==on) return;
+                    lit=on;
+                    var finish=fleet.TerminalFinish(on);
+                    foreach (var skin in skins) skin.sharedMaterial=finish;
+                }
+            }
+
+            private static Light Spot(Transform mount,Quaternion aim,float range,float intensity)
+            {
+                mount.localRotation=aim;
+                var lamp=mount.gameObject.AddComponent<Light>();
+                lamp.type=LightType.Spot;
+                lamp.spotAngle=109;
+                lamp.innerSpotAngle=60;
+                lamp.range=range;
+                lamp.intensity=intensity;
+                lamp.color=new Color(1,.69f,.38f);
+                lamp.shadows=LightShadows.None;
+                return lamp;
+            }
+
+            private Light PierLamp(string name)
+            {
+                // Both kits put a white-hot drum over the apron. Aim its
+                // short throw down and out across the wet lip to the slip.
+                // The socket itself also locates hits and must not rotate.
+                var post=Socket(shell,name);
+                return Spot(Child(post,"Apron light"),
+                    Quaternion.Euler(62,47*Mathf.Sign(post.localPosition.x),0),3.95f,
+                    Side==Crossing.Side.Custodians ? 4.4f : 2.85f);
+            }
+
+            private Light HallStrip(Vector3 centre,float pitch,float range,float intensity)
+            {
+                var strip=Child(shell,"Terminal downlight");
+                strip.localPosition=centre;
+                return Spot(strip,Quaternion.Euler(pitch,180,0),range,intensity);
+            }
+
+            private Light[] Install()
+            {
+                var door=Spot(Socket(shell,"WorkLight"),Quaternion.Euler(83,0,0),4.85f,
+                    Side==Crossing.Side.Custodians ? 24f : 9.8f);
+                var port=PierLamp("PortLamp");
+                var starboard=PierLamp("StarboardLamp");
+                if(Side!=Crossing.Side.Custodians) return new[] { door,port,starboard };
+
+                // DockCU master metres. Each glazed waiting room has a lit
+                // cove. The third transverse fitting faces the land entrance.
+                // Neither the waterside lamps nor the sun can light that bay.
+                Light Cove(int side) => HallStrip(new Vector3(side*6.42f,3.114f,-4.112f),65,4.03f,22f);
+                return new[] { door,port,starboard,Cove(-1),Cove(1),
+                    HallStrip(new Vector3(0,4.426f,-7.30f),73,5.85f,38) };
+            }
+
+            private void Illuminate(bool on)
+            {
+                // Install once on first completion. No loading, inventory
+                // or power inference. Hide and survey use this same set.
+                terminalLights?.Set(on);
+                if(on && Lamps.Length==0) Lamps=Install();
+                foreach(var lamp in Lamps) if(lamp.enabled!=on) lamp.enabled=on;
+            }
+
             internal void Hide()
             {
                 Observed=null;
+                Illuminate(false);
                 condition.Clear();
                 wake?.Clear();
                 Show(Root,false);
@@ -322,7 +397,7 @@ namespace Crossing
                     bool assembled=Assembled(v,c);
                     Show(commissioning!,!assembled);
                     Show(shell,assembled);
-                    if(lamp!=null) lamp.enabled=complete;
+                    Illuminate(complete);
                     Show(Root,true);
                     return;
                 }

@@ -29,7 +29,15 @@ These earlier generators remain available for recovery and design comparisons in
 
 The three building methods take a key followed by a detail level. Patrol takes just the level. The [optional tower glazing](RidgeTowerAssembly.cs) uses the existing public lift glass on the head and the smaller lift glass on a separate support. Stage it only with a hollow gallery. The current solid geometry has no opening for those panes. Keep the moving head independent of the shell.
 
-The six fir and larch [Blender masters](Blender/Masters) own the foliage. Run `Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/conifers.py` from the repository root. It checks every declared level against the current Blender records and verifies that the original vertices and triangles of all 18 [retained needle levels](../../SourceAssets/Conifers) remain intact at the start of their streams. A stale binding, missing level or changed needle stream stops the check. Use `--output` with a new folder outside the project for checked copies of the current native meshes. Preserve the historical inputs. Inspect added foliage, wind and level changes in the player before visual approval.
+## Quay broadleaf pairs
+
+Keep the [Wood and Leaf masters](Blender/Masters) for each of QuayParasol and QuayUpright on the same root and scale. Check both wood levels against the paired foliage. The distant Leaf level must carry its own trunk. Inspect the exposed forks, motion and soil contact in the grove and at the quay during approach and retreat. [Transfer and reopen](TRANSFER.md#transfer-a-registered-blender-master) each changed master, then check the assembled tree in Unity.
+
+## Conifer verification
+
+The six fir and larch [Blender masters](Blender/Masters) own the foliage. Run `Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/conifers.py` from the repository root. It checks the original [18 archived levels](../../SourceAssets/Conifers), current master bindings, material slots, wind and packed needle UVs. Unchanged levels must retain the archived vertex and triangle prefixes. Use `--output` with a new private folder for checked native copies.
+
+For a Fir or FirWide rebuild, use [registered transfer and clean reopen](TRANSFER.md#transfer-a-registered-blender-master). Run [masters.py verify](Blender/Masters.md#edit-a-registered-master) on the final pairs. Each entry in [REBUILT](conifers.py) is `fingerprint(row)` of that tree’s exact `results` row from the verification proof. This binds the editable file to every level by name and native stream. Register a new fingerprint only with the corresponding verified change. Preserve the archive. Run `Crossing/Tools/check.sh targeted Tools/KitTransfer/test_transfer.py` and inspect foliage coverage, wind, shadows and level transitions in the assembled player before visual approval.
 
 See the [rendering studies](../Atlas/studies/README.md) for the earlier shader variants. Validate against the current source before reusing a study. Technical transfer and sampled player views leave complete Atlas approval open.
 

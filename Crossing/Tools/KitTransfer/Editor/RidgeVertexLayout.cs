@@ -87,7 +87,15 @@ namespace Crossing.Editor
             var text = Regex.Replace(File.ReadAllText(path),@"/\*(?s:.*?)\*/|//[^\r\n]*","");
             var body = Regex.Match(text,@"\bstruct\s+"+input+@"\s*\{([^}]*)\}").Groups[1].Value;
             var declarations = Regex.Matches(body,@"\b(\w+)\s+(\w+)\s*:\s*(\w+)\s*;");
-            if (declarations.Count!=fields.Length) throw new InvalidDataException(path+" changed "+input+" inputs");
+            // The indirect plant variant declares a system value inline.
+            // The runtime supplies it. It consumes no native mesh channel.
+            // Other semantics, a second ID or a different ID type must still
+            // fail alongside missing, duplicate or truncated vertex data.
+            int instances = declarations.Cast<Match>().Count(m =>
+                m.Groups[1].Value=="uint" && m.Groups[3].Value=="SV_InstanceID");
+            if (instances>1 || declarations.Count!=fields.Length+instances ||
+                declarations.Cast<Match>().Select(m => m.Groups[2].Value).Distinct().Count()!=declarations.Count)
+                throw new InvalidDataException(path+" changed "+input+" inputs");
             foreach (var field in fields)
             {
                 var d = field.Descriptor;

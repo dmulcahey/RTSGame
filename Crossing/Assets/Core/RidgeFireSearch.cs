@@ -57,6 +57,9 @@ namespace Crossing
                         (gap<nearest || gap==nearest && (best<0 || minId<=Seen[best].Id));
                 }
 
+                internal RidgeShotLine Prepared(int row,in RidgeBody gun,in RidgeBody target) =>
+                    RidgeTargeting.FireLine(view,Unit,Seen[row],gun,target);
+
                 internal void Consider(int row,int rank,in RidgeShotLine shot,List<(int Row,bool Fires)>? ties)
                 {
                     long distance=shot.Square;
@@ -134,7 +137,7 @@ namespace Crossing
                     {
                         if(!allowed.IsEmpty && !InArea(allowed,i)) continue;
                         var enemy=seen[i];
-                        aim.Consider(i,Rank(unit.Kind,enemy,view,ref jammers),RidgeTargeting.Line(unit,enemy),null);
+                        aim.Consider(i,Rank(unit.Kind,enemy,view,ref jammers),RidgeTargeting.FireLine(view,unit,enemy),null);
                     }
                     return aim.Winner;
                 }
@@ -344,7 +347,7 @@ namespace Crossing
                     {
                         int leaf=i-count,row=nodes[i].Row;
                         IndexedSurface(false);
-                        aim.Consider(row,rank,body.To(bodies[leaf]),ties);
+                        aim.Consider(row,rank,aim.Prepared(row,body,bodies[leaf]),ties);
                         return;
                     }
                     int a=2*i,b=a+1;

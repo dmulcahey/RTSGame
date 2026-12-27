@@ -183,6 +183,104 @@ namespace Crossing
         internal static float ParcelEdge(RidgeMap map, float x, float z) =>
             map.Wilds ? new FieldPlan(map,x<0 ? 0:1).Sample(x,z,out _,out _) : 100;
 
+        // A public footprint of old litter persists even after the trees go.
+        // Keep the same capsule on both sides of the inland map boundary.
+        private static float Copse((int X,int Y,int Width,int Depth) g,bool elongated,out int dx,out int dy)
+        {
+            dx=elongated ? Mathf.Max(0,g.Width-g.Depth) : 0;
+            dy=elongated ? Mathf.Max(0,g.Depth-g.Width) : 0;
+            return (elongated ? Mathf.Min(g.Width,g.Depth) : Mathf.Max(g.Width,g.Depth))*.001f+.7f;
+        }
+
+        // The survey is symmetric around OriginX. Centre in integer
+        // half-columns before scaling. Adding a rounded negative origin
+        // can put the zero column on the wrong side of the climate seam.
+        internal static float BankColumnX(int column,int columns,float pitch) =>
+            (2*column+1-columns)*(.5f*pitch);
+
+        // The inland textures stop before the northern woods. Preserve their
+        // original grids and mips. The coastal strip carries the same wet
+        // hollows as riparian planting in R and historic copse cover in G.
+        // Only a change of public survey rebuilds it. Rain, observed cuts,
+        // traffic, working foundations and actual shadows remain live.
+        internal static void BindBankFloor(RidgeMap map,Material stone,
+            ref Texture2D? floor,List<UnityEngine.Object> owned)
+        {
+            var survey=map.Survey;
+            if (floor!=null && (floor.isReadable || stone.GetTexture("_BankFloor")!=floor || !owned.Contains(floor)))
+                throw new System.InvalidOperationException("Unowned public bank floor.");
+            stone.SetVector("_BankArea",Vector4.zero);
+            stone.SetTexture("_BankFloor",null);
+            RidgeWorkload.PrepareWrite(ref floor,owned);
+            // The geometry and photograph share one strike in radial
+            // and seaward metres. Pack both unit axes once per survey.
+            const int strike=RidgeCoast.RockStrike;
+            float basis=1/Mathf.Sqrt(strike*strike+1);
+            stone.SetVector("_BankAxes",new Vector4(strike*basis,basis,basis,-strike*basis));
+            if (!survey.Capes || survey.Coast is not { } coast) return;
+
+            // Include the full return width and both straight and oblique
+            // mainland shorelines. Keep offshore islands outside the survey.
+            int tip=coast.BaseY;
+            foreach (var cut in coast.Cuts)
+                if (cut.Region<RidgeMap.Banks) tip=Mathf.Min(tip,cut.Bounds.T);
+            foreach (var edge in coast.Shores)
+                if (edge.Region<RidgeMap.Banks) tip=Mathf.Min(tip,Mathf.Min(edge.Y,edge.At(edge.Length).Y));
+            const int pitch=2000; // Maximum millimetres per texel, as in Habitat.
+            int width=coast.Right-coast.Left, depth=coast.ShelfTop-tip;
+            int columns=(width+pitch-1)/pitch, rows=(depth+pitch-1)/pitch;
+            floor=new Texture2D(columns,rows,TextureFormat.RG16,true,true)
+            {
+                name="Public bank hollows and litter",wrapMode=TextureWrapMode.Clamp,
+                filterMode=FilterMode.Trilinear
+            };
+            owned.Add(floor);
+            float x0=(coast.Left-RidgeLayout.OriginX)*.001f, z0=(survey.MainY-coast.ShelfTop)*.001f;
+            float stepX=width*.001f/columns, stepZ=depth*.001f/rows;
+            int west=survey.Dress(0), east=survey.Dress(1);
+            var pixels=floor.GetPixelData<byte>(0);
+            for (int j=0;j<rows;j++)
+            for (int i=0;i<columns;i++)
+            {
+                float x=BankColumnX(i,columns,stepX), z=z0+(j+.5f)*stepZ;
+                int k=2*(j*columns+i);
+                pixels[k]=(byte)Mathf.RoundToInt(255*Mathf.Clamp01(Hollow(x<0 ? west : east,x,z)));
+                pixels[k+1]=0;
+            }
+            // Visit only the projected footprints, not every tree at every
+            // texel. Distance is in metres even on a fractional final row.
+            for (int bank=0;bank<RidgeMap.Banks;bank++)
+            for (int i=0;i<survey.CoverCount+survey.GroveCount;i++)
+            {
+                bool grove=i>=survey.CoverCount;
+                var g=grove ? survey.Grove(bank,i-survey.CoverCount) : survey.Cover(bank,i);
+                float radius=Copse(g,grove,out int dx,out int dy);
+                float cx=(g.X-coast.Left)*.001f, cz=(coast.ShelfTop-g.Y)*.001f;
+                float halfX=dx*.001f, halfZ=dy*.001f;
+                float spanX=halfX+radius+CopseFalloff, spanZ=halfZ+radius+CopseFalloff;
+                int left=Mathf.Max(0,Mathf.FloorToInt((cx-spanX)/stepX));
+                int right=Mathf.Min(columns,Mathf.CeilToInt((cx+spanX)/stepX));
+                int start=Mathf.Max(0,Mathf.FloorToInt((cz-spanZ)/stepZ));
+                int end=Mathf.Min(rows,Mathf.CeilToInt((cz+spanZ)/stepZ));
+                for (int row=start;row<end;row++)
+                for (int col=left;col<right;col++)
+                {
+                    float x=Mathf.Max(0,Mathf.Abs((col+.5f)*stepX-cx)-halfX);
+                    float z=Mathf.Max(0,Mathf.Abs((row+.5f)*stepZ-cz)-halfZ);
+                    int k=2*(row*columns+col)+1;
+                    float coverage=TraceWeight(radius,Mathf.Sqrt(x*x+z*z));
+                    pixels[k]=(byte)Mathf.Max(pixels[k],Mathf.RoundToInt(255*coverage));
+                }
+            }
+            floor.Apply(true,true);
+            stone.SetTexture("_BankFloor",floor);
+            stone.SetVector("_BankArea",new Vector4(x0,z0,width*.001f,depth*.001f));
+        }
+
+        private const float CopseFalloff=1.72f;
+        private static float TraceWeight(float radius,float distance) =>
+            1-Smooth(radius-.65f,radius+CopseFalloff,distance);
+
         // Reuse the road texture's extent, pitch and lifetime. Red
         // describes the crop, green is the headland distance, blue is wear
         // (below 128 for a copse floor) and alpha blends out at the watershed.
@@ -261,7 +359,7 @@ namespace Crossing
                 {
                     Vector2 from=new Vector2(i,j)-a;
                     float d=(from-axis*Mathf.Clamp01(Vector2.Dot(from,axis)*scale)).magnitude*pitch;
-                    float weight=1-Smooth(radius-.65f,radius+1.72f,d);
+                    float weight=TraceWeight(radius,d);
                     if (weight<=0) continue;
                     int k=j*width+i;
                     var p=paint[k];
@@ -364,14 +462,8 @@ namespace Crossing
                 for (int i=0;i<map.CoverCount+map.GroveCount;i++)
                 {
                     var g=i<map.CoverCount ? map.Cover(bank,i) : map.Grove(bank,i-map.CoverCount);
-                    if (map.Coastal && i>=map.CoverCount)
-                    {
-                        int dx=Mathf.Max(0,g.Width-g.Depth), dy=Mathf.Max(0,g.Depth-g.Width);
-                        Trace(Texel(g.X-dx,g.Y-dy),Texel(g.X+dx,g.Y+dy),Mathf.Min(g.Width,g.Depth)*.001f+.7f,-1);
-                        continue;
-                    }
-                    var p=Texel(g.X,g.Y);
-                    Trace(p,p,Mathf.Max(g.Width,g.Depth)*.001f+.7f,-1);
+                    float radius=Copse(g,map.Coastal && i>=map.CoverCount,out int dx,out int dy);
+                    Trace(Texel(g.X-dx,g.Y-dy),Texel(g.X+dx,g.Y+dy),radius,-1);
                 }
                 if (map.FreePlacement) continue;
                 // Prepare both faces for both factions, even if the workshop

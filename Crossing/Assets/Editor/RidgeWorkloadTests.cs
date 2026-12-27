@@ -41,6 +41,10 @@ namespace Crossing.Editor
             var day=At(0);
             Check(day.Key.Equals(key) && day.Strength==1 && day.GradeWeight==0 &&
                 day.Conditions.Equals(Vector4.zero),"Opening daylight");
+            Check(day.BankReturn==RidgeWeather.Lighting.ClearReturn &&
+                At(period+duration).BankReturn>day.BankReturn &&
+                At(period+duration).BankReturn<At(2*period+duration).BankReturn,
+                "Clear, overcast and night lost the bank return.");
             // Jump between phases and back. A held or revisited position must
             // not depend on the last sampled weather or a preceding seat.
             foreach (int cycle in new[]{1,3,2,4,1})
@@ -50,6 +54,7 @@ namespace Crossing.Editor
                 var start=At(tick);
                 var end=At(tick+duration);
                 Check(start.Key.Equals(before.Key) && start.Strength==before.Strength &&
+                    start.BankReturn==before.BankReturn &&
                     start.Conditions.Equals(before.Conditions) && start.GradeWeight==before.GradeWeight,
                     "Light jumped at "+tick);
                 Check(start.SettledPhase<0 && end.SettledPhase==RidgeTactics.Phase(rules,tick) &&
@@ -62,6 +67,7 @@ namespace Crossing.Editor
                     var c=sample.Conditions;
                     Check(sample.SettledPhase<0 && Near(sample.Strength,
                         Mathf.Lerp(before.Strength,end.Strength,blend)) &&
+                        Near(sample.BankReturn,Mathf.Lerp(before.BankReturn,end.BankReturn,blend)) &&
                         sample.Key==Color.Lerp(before.Key,end.Key,blend) &&
                         Near(sample.GradeWeight,Mathf.Lerp(before.GradeWeight,end.GradeWeight,blend)) &&
                         Near(c.x,Mathf.Lerp(before.Conditions.x,end.Conditions.x,blend)) &&

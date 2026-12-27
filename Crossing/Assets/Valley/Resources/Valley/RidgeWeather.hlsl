@@ -265,6 +265,14 @@ float RainHeight(float3 code, float seconds)
     return code.z*RainStride - seconds*FallSpeed(code.y);
 }
 
+// Local XZ distance and elapsed seconds since this column struck
+// a surface at y. Keep the vertex emitter's centre and flight clock.
+float2 RainImpact(float2 local, float3 code, float y, float seconds, out float age)
+{
+    age = frac((y-RainHeight(code,seconds))/RainStride)*RainStride/FallSpeed(code.y);
+    return (local-lerp(.365,.635,code.xy))*RainPitch;
+}
+
 // Crest and trailing dip in the actual shaded surface. Restrict support
 // to the cell interior. The footprint filter blends them away before they
 // alias at range. Z is short lived spray at the point of impact.
@@ -273,8 +281,8 @@ float3 RidgeRainContact(float3 p, float seconds, float pixel)
     float fade = 1-smoothstep(.018,.076,pixel);
     float2 grid = RainCoord(p);
     float3 code = RainColumn(floor(grid));
-    float2 delta = (frac(grid)-lerp(.365,.635,code.xy))*RainPitch;
-    float time = frac((p.y-RainHeight(code,seconds))/RainStride)*RainStride/FallSpeed(code.y);
+    float time;
+    float2 delta = RainImpact(frac(grid),code,p.y,seconds,time);
     float radius = length(delta);
     float d = radius - .285*time;
     float band = max(.0055,.73*pixel);

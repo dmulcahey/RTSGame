@@ -135,10 +135,12 @@ namespace Crossing
         private readonly VolumeProfile skyProfile;
         private readonly ColorAdjustments skyGrade;
         private readonly Volume skyVolume;
+        private readonly Light bankBounce;
         private int lastLight=-1;
         private void Atmosphere(in RidgeWeather.Lighting light)
         {
             if (light.SettledPhase>=0 && lastLight==light.SettledPhase) return;
+            bankBounce.intensity=light.BankReturn;
             lastLight=light.SettledPhase;
             skyVolume.weight=light.GradeWeight;
             skyVolume.enabled=light.GradeWeight>0;
@@ -195,7 +197,8 @@ namespace Crossing
             sky.type = LightType.Directional;
             sky.transform.rotation = Quaternion.LookRotation(new Vector3(-.51f,-.41f,.89f));
             sky.color = new Color(.77f,.86f,1);
-            sky.intensity = .82f;
+            sky.intensity = RidgeWeather.Lighting.ClearReturn;
+            bankBounce = sky;
             sky.shadows = LightShadows.None;
             rig.Close.enabled = false;
             carrier = WalkerFactory.MakeCarrier();
@@ -283,9 +286,20 @@ namespace Crossing
 
         private void CaptureDeck(int count,RenderTexture?[] radiance)
         {
+            // A late first visit or a switch during a shower must not
+            // bake the viewer's bank return into the daylight survey.
+            float viewerReturn=bankBounce.intensity;
             valley.PresentWardDrives(false);
-            try { CapturePublicDeck(count,radiance); }
-            finally { valley.PresentWardDrives(); }
+            try
+            {
+                bankBounce.intensity=RidgeWeather.Lighting.ClearReturn;
+                CapturePublicDeck(count,radiance);
+            }
+            finally
+            {
+                bankBounce.intensity=viewerReturn;
+                valley.PresentWardDrives();
+            }
         }
 
         private void CapturePublicDeck(int count,RenderTexture?[] radiance)

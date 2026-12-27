@@ -21,7 +21,13 @@ namespace Crossing
         private const int ReliefCoastOffset=ReliefInlandOffset+FrontierProfiles;
         // V15 changes the coastal return only. Inland relief remains v14.
         private const int CapeOffset=ReliefCoastOffset+FrontierProfiles;
-        private const int Extensions=(1+CapeOffset+FrontierProfiles)*ShelfVariants;
+        // Both retired private test profiles stay unassigned. Neither
+        // may silently open a raw survey with different ground.
+        private const int RetiredOffset=CapeOffset+FrontierProfiles;
+        private const int HeadlandOffset=RetiredOffset+2*FrontierProfiles;
+        private static bool AssignedExtension(int n)=>
+            (uint)n<=(1+RetiredOffset)*ShelfVariants ||
+            n>(1+HeadlandOffset)*ShelfVariants && n<=(1+HeadlandOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
         private int ProfileOffset=>ExtensionGroup==0 ? 0 : (ExtensionGroup-1)/FrontierProfiles*FrontierProfiles;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;

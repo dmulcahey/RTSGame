@@ -126,18 +126,22 @@ namespace Crossing
             var expected=new[]{(0,0),(0,1),(1,2),(2,2)};
             Require(source.Marks.Select(m=>(m.Tick,m.Applied)).SequenceEqual(expected),
                 "Opening or branch cut missing from control");
-            var coast=ScenarioCommand.RecordRelief(bytes,script,1,2,capes:true);
+            var coast=ScenarioCommand.RecordRelief(bytes,script,1,2,RidgeMap.CapeVersion);
+            var raised=ScenarioCommand.RecordRelief(coast.Encode(),script,1,2,RidgeMap.HeadlandVersion);
             var district=ScenarioCommand.RecordCombat(bytes,RidgeCombatRules.District);
-            foreach(var replay in new[]{coast,district})
+            foreach(var replay in new[]{coast,raised,district})
             {
                 replay.Verify();
                 Require(replay.Marks.Select(m=>(m.Tick,m.Applied)).SequenceEqual(expected) &&
                     !replay.Marks[1].Hash.SequenceEqual(source.Marks[1].Hash),
                     "Lost branch cut or reused the source fingerprint");
             }
-            Require(coast.Fork(2).View(0).Layout.Capes && district.CombatRules==RidgeCombatRules.District,
+            Require(coast.Fork(2).View(0).Layout.BoardVersion==RidgeMap.CapeVersion &&
+                raised.Fork(2).View(0).Layout.Headlands && district.CombatRules==RidgeCombatRules.District,
                 "Comparison did not activate the requested change");
-            RejectRecording(()=>ScenarioCommand.RecordRelief(bytes,script,1,1,capes:true),
+            RejectRecording(()=>ScenarioCommand.RecordRelief(bytes,script,1,2,RidgeMap.HeadlandVersion),
+                "v14 cannot stand in for the v15 headland control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(bytes,script,1,1,RidgeMap.CapeVersion),
                 "unreachable command count after the commitment tick");
             var bad=RecordedMatch.Read(bytes);
             bad.Marks[1].Hash[0]^=1;

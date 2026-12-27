@@ -20,7 +20,7 @@ namespace Crossing.Editor
             var hud=new FieldHud { LayoutOnly=true };
             var markers=new DuelDesk.MarkerLayout();
             var map=RidgeMap.Reference;
-            foreach(var size in new[]{(1280,720),(1440,810),(1440,900),(1920,1080),(3440,1440)})
+            foreach(var size in new[]{(960,540),(1280,720),(1440,810),(1440,900),(1920,1080),(3440,1440)})
             foreach(float aspect in new[]{.32f,.6f,10f/9,1.5f,3.25f})
             foreach(var anchor in new[]{HudAnchor.LowerRight,HudAnchor.UpperLeft,HudAnchor.UpperRight})
             foreach(bool swapped in new[]{false,true})
@@ -46,6 +46,10 @@ namespace Crossing.Editor
                     !hud.Actual(chart).Overlaps(hud.Actual(surface.Resize)) &&
                     surface.Header.Contains(surface.Resize.min) && surface.Header.Contains(surface.Resize.max),
                     "distorted chart or overlapping resize");
+                var legend=DuelDesk.TeamLegend(surface.Header,surface.Resize,large);
+                Check(hud.Actual(legend.Own).xMax<hud.Actual(legend.Foes).x &&
+                    legend.Foes.xMax<=surface.Resize.x-25 && !legend.Own.Overlaps(chart) &&
+                    !legend.Foes.Overlaps(chart),"team key collided with another seat, compass or chart");
 
                 surface.Reserve(hud,markers);
                 markers.EndControls();

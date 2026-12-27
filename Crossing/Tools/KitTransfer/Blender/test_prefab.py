@@ -19,6 +19,78 @@ def reference(link):
     return '{fileID: %d, guid: %s, type: %d}' % (link['fileID'], link['guid'], link['type'])
 
 
+def plate_components(vertices, faces):
+    """Weld position seams and keep each connected part separate."""
+    import numpy as np
+    points, index = np.unique(vertices[faces].reshape(-1, 3), axis=0, return_inverse=True)
+    index = index.reshape(-1, 3)
+    roots = np.arange(len(points))
+    while True:
+        links = roots[index]
+        first = links.min(axis=1, keepdims=True)
+        if (links == first).all():
+            break
+        np.minimum.at(roots, links, first)
+        roots = roots[roots]
+    low = np.full_like(points, np.inf)
+    high = np.full_like(points, -np.inf)
+    np.minimum.at(low, roots, points)
+    np.maximum.at(high, roots, points)
+    return points, index, first[:, 0], low, high
+
+
+def plate_inside(parts, box, arch=False):
+    """Require a single receiver. Empty space between components cannot count."""
+    import numpy as np
+    points, faces, labels, low, high = parts
+    lo, hi = box
+    mid, half = (lo+hi)/2, (hi-lo)/2
+    for tag in np.flatnonzero(((low <= lo) & (high >= hi)).all(axis=1)):
+        indices = faces[labels == tag]
+        triangles = points[indices]
+        # Triangle/box separating axes: box axes, triangle normal, edge crosses.
+        test = triangles[((triangles.min(axis=1) <= hi) & (triangles.max(axis=1) >= lo)).all(axis=1)] - mid
+        if len(test):
+            edges = np.roll(test, -1, axis=1) - test
+            normal = np.cross(edges[:, 0], edges[:, 1])[:, None]
+            axes = np.concatenate([normal, *(np.cross(edges, axis) for axis in np.eye(3))], axis=1)
+            radius = abs(axes) @ half
+            dots = test @ axes.transpose(0, 2, 1)
+            if ((dots.min(axis=1) <= radius) & (dots.max(axis=1) >= -radius)).all(axis=1).any():
+                continue
+
+        # Intersections with the supporting part, excluding parallel triangles.
+        a, b, c = triangles.transpose(1, 0, 2)
+        def crossings(origin, direction):
+            p = np.cross(direction, c-a)
+            det = (p * (b-a)).sum(axis=1)
+            q = np.cross(origin-a, b-a)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                u = (p * (origin-a)).sum(axis=1) / det
+                v = (q @ direction) / det
+                t = (q * (c-a)).sum(axis=1) / det
+                return t[(det != 0) & (u >= 0) & (v >= 0) & (u+v <= 1)]
+
+        if arch:
+            # The CU arch is open underneath. Require both side skins at
+            # the corners and centre of its section, on this side of the lane.
+            def bracket(f, u):
+                r = mid[0] + crossings([mid[0], f, u], [1., 0., 0.])
+                same = r[np.sign(r) == np.sign(mid[0])]
+                return (same < lo[0]).any() and (same > hi[0]).any()
+            if all(bracket(f, u) for f in (lo[1], mid[1], hi[1]) for u in (lo[2], mid[2], hi[2])):
+                return True
+        else:
+            # A closed shell and an interior witness plus no surface
+            # intersection establish the whole box. Skew rays avoid seams.
+            edges = indices[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+            _, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+            if (counts == 2).all() and all(np.count_nonzero(crossings(mid, d) > 0) % 2
+                                          for d in ([1., np.sqrt(2), np.sqrt(3)], [np.sqrt(5), -1., np.sqrt(2)])):
+                return True
+    return False
+
+
 class PrefabTests(unittest.TestCase):
     def test_complete_native_inventory(self):
         prefabs = sorted(KITS.glob('*.prefab'))
@@ -94,6 +166,24 @@ class PrefabTests(unittest.TestCase):
             self.assertEqual((lod['transform'], lod['level'], lod['index']), (root['id'], i, 1))
             self.assertEqual(lod['renderers'][0], result['bindings'][f'CampusArm_LOD{i}']['renderer'])
 
+    def _patrol_mesh(self, key, receipt):
+        import hashlib
+        import numpy as np
+        path = KITS/(key+'.asset')
+        raw = path.read_bytes()
+        root = Path(__file__).resolve().parents[4]
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), receipt['inputs'][path.relative_to(root).as_posix()])
+        # Both native chassis have the WalkerPose layout, including
+        # HeavyFS which uses the dedicated Heavy transfer path.
+        def buffer(name, kind, width):
+            encoded, = re.findall(name + rb': ([0-9a-f]+)', raw)
+            return np.frombuffer(bytes.fromhex(encoded.decode()), kind).reshape(-1, width)
+        vertices = buffer(b'_typelessdata', '<f4', 22)
+        faces = buffer(b'm_IndexBuffer', '<u2', 3)
+        self.assertEqual(len(vertices), int(re.search(rb'm_VertexCount: (\d+)', raw)[1]))
+        self.assertEqual(faces.size, int(re.search(rb'indexCount: (\d+)', raw)[1]))
+        return vertices, faces
+
     def test_patrol_chassis_support(self):
         # The scale owner checks the geometric limits used by the neutral
         # host bore against every native LOD. Recompute on a changed deck,
@@ -118,15 +208,7 @@ class PrefabTests(unittest.TestCase):
             height = seat + literal(fit, 'Patrol'+code+'Up')
             peak, slope = 0, float('inf')
             for key in catalogue.keys(body):
-                path = KITS/(key+'.asset')
-                raw = path.read_bytes()
-                self.assertEqual(hashlib.sha256(raw).hexdigest(),
-                                 receipt['inputs'][path.relative_to(core.parents[2]).as_posix()])
-                # Both native chassis have the WalkerPose layout, including
-                # HeavyFS which uses the dedicated Heavy transfer path.
-                encoded, = re.findall(rb'_typelessdata: ([0-9a-f]+)', raw)
-                vertices = np.frombuffer(bytes.fromhex(encoded.decode()), '<f4').reshape(-1,22)
-                self.assertEqual(len(vertices), int(re.search(rb'm_VertexCount: (\d+)', raw)[1]))
+                vertices, _ = self._patrol_mesh(key, receipt)
                 x, y, z = vertices[:, :3].astype(float).T*1000
                 radius = np.hypot(x,z-arm)
                 self.assertTrue(np.isfinite(vertices[:, :3]).all() and np.all(y < height))
@@ -134,6 +216,95 @@ class PrefabTests(unittest.TestCase):
                 slope = min(slope, np.min((height-y[radius>0])/radius[radius>0]))
             self.assertEqual(literal(owner, 'Peak'+code), int(np.ceil(peak)))
             self.assertEqual(literal(owner, 'Drop'+code), int(np.floor(slope*1000)))
+
+    def test_flight_plates(self):
+        # The flight and kit owners share this pre-import check. Revisit
+        # when a fixed section, pose channel, rack placement or LOD changes.
+        # Compare native millimetres before the common positive scale and
+        # rotation. Flight timing, disclosure and gameplay are tested in Core.
+        import numpy as np
+        import kit_buffers
+
+        folder = Path(__file__).resolve().parent
+        assets = folder.parents[2]/'Assets'
+        source = (assets/'Core/RidgeFlightContacts.cs').read_text()
+        code = re.sub(r'//[^\n]*|/\*.*?\*/|\s+', '', source, flags=re.S)
+        table, = code.split('classRidgeFlightPlate')[1:]
+        def plates(name, count):
+            rows, = re.findall(r'privatestaticreadonlyPlate\[\]'+name+r'=\{([^{}]+)\};', table)
+            values = re.findall(r'newPlate\((-?\d+(?:,-?\d+){5})\)', rows)
+            self.assertEqual(rows.removesuffix(','), ','.join('newPlate('+v+')' for v in values), name)
+            self.assertEqual((len(values), len(set(values))), (count, count), name)
+            boxes = np.array([v.split(',') for v in values], dtype=float).reshape(count, 2, 3)
+            self.assertTrue((boxes[:, 0] < boxes[:, 1]).all(), name)
+            return boxes
+
+        # Both racks inherit commissioning scale and touch the bank at the
+        # minimum Y of the native frame. Leave the centre loading lane empty.
+        fleet = re.sub(r'\s+', '', (assets/'Client/RidgeFleetView.cs').read_text())
+        (right, forward), = re.findall(r'Rack\(intsign\)=>newVector3\(sign\*(\d+),Deck,(-?\d+)\)', fleet)
+        bank, = re.findall(r'BankHeight\s*=\s*Water\s*\+\s*(\d+)', (assets/'Core/RidgeCoast.cs').read_text())
+        self.assertIn("Deck=(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f;", fleet)
+        display = re.sub(r'\s+', '', (assets/'Client/RidgeVessels.cs').read_text())
+        self.assertIn('commissioning.localPosition=shell.localPosition;', display)
+        self.assertIn('commissioning.localScale=RidgeKit.Factor(scale.For(faction,kind));', display)
+        self.assertIn('RidgeKit.Place(commissioning,"FreightRack",Rack(sign),works)', display)
+        self.assertIn('rack.localPosition-=Vector3.up*frame.sharedMesh.bounds.min.y;', display)
+        rack = np.array([int(right)*1000, int(forward)*1000, int(bank)])
+        catalogue = policies.read()
+        for name, kit, count in (('PatrolFS', 'HeavyFS', 5), ('PatrolCU', 'PatrolCU', 3),
+                                 ('DockCU', 'DockCU', 6), ('DockFS', 'DockFS', 6),
+                                 ('DockRacks', 'FreightRack', 6)):
+            rows = plates(name, count)
+            master = folder/('Heavy' if kit == 'HeavyFS' else 'Masters/'+kit)
+            receipt = json.loads(master.with_suffix('.json').read_text())
+            self.assertEqual(kit_buffers.digest(master.with_suffix('.blend').read_bytes()), receipt['blend_sha256'])
+            patrol = name.startswith('Patrol')
+            if not patrol:
+                path = KITS/(kit+'.prefab')
+                self.assertEqual(kit_buffers.digest(path.read_bytes()),
+                                 receipt['inputs'][path.relative_to(assets.parents[1]).as_posix()])
+                for node in hierarchy(KITS, kit)['nodes']:
+                    if node['mesh'] or node['parent'] is None:
+                        self.assertEqual((node['position'], node['rotation'], node['scale']),
+                                         ([0, 0, 0], [0, 0, 0, 1], [1, 1, 1]), kit)
+            self.assertGreaterEqual(catalogue.count(kit), 2 if kit == 'FreightRack' else 3)
+            for level, key in enumerate(catalogue.keys(kit)):
+                with self.subTest(key=key):
+                    boxes = rows.copy()
+                    if patrol:
+                        v, faces = self._patrol_mesh(key, receipt)
+                        # Only the fixed chassis. Never infer armour between legs.
+                        faces = faces[(v[faces, 10] == 0).all(axis=1)]
+                    else:
+                        path = KITS/(key+'.asset')
+                        self.assertEqual(kit_buffers.digest(path.read_bytes()),
+                                         receipt['inputs'][path.relative_to(assets.parents[1]).as_posix()])
+                        vb, ib = kit_buffers.decode(kit_buffers.native(path), key)
+                        v = np.frombuffer(vb, '<f4').reshape(-1, kit_buffers.stride(key)//4)
+                        faces = np.frombuffer(ib, '<u2').reshape(-1, 3)
+                    points = v[:, [0, 2, 1]].astype(float)*1000
+                    if kit == 'FreightRack':
+                        points[:, 2] -= points[:, 2].min()
+                        boxes[:3] -= rack*[-1, 1, 1]
+                        boxes[3:] -= rack
+                    self.assertTrue(np.isfinite(points).all())
+                    parts = plate_components(points, faces)
+                    for i, box in enumerate(boxes):
+                        arch = kit == 'DockCU' and i < 4
+                        # CU tactical silhouette retains the saddle only.
+                        omitted = kit == 'PatrolCU' and level == 2 and i < 2
+                        self.assertEqual(plate_inside(parts, box, arch), not omitted, (key, i, box.tolist()))
+                    bad = boxes[-1].copy()
+                    if patrol:
+                        bad[0, 2] = 0  # Extend the plate through the leg gap.
+                    elif kit == 'FreightRack':
+                        bad[0, 0] = boxes[3, 0, 0]  # Merge neighbouring bins.
+                    else:
+                        self.assertLess(boxes[-1, 1, 0], 0)
+                        self.assertGreater(boxes[-2, 0, 0], 0)
+                        bad[1, 0] = boxes[-2, 1, 0]  # Bridge the working slip.
+                    self.assertFalse(plate_inside(parts, bad), key+' admitted empty space')
 
     def test_district_contacts(self):
         # Native, unscaled +Z-forward metres. Guard the mesh/socket contract

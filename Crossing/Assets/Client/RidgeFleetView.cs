@@ -15,17 +15,23 @@ namespace Crossing
         private const int LiveLayer = 8;
         private readonly Transform root;
         private readonly Material works, spray;
-        // Share one derivative of the native plate across all CU dock
-        // levels. The damage block stays independent, including on repair.
-        private Material? terminal;
-        private Material TerminalFinish()
+        // Share one native finish per completion state across all CU
+        // terminals. Neither a pooled shell nor a repair can light a peer.
+        private Material? terminal,litTerminal;
+        private Material TerminalFinish(bool lit=false)
         {
             if (terminal == null)
             {
                 terminal = new Material(works) { name = "CU-N01 | tidal enamel" };
                 terminal.SetFloat("_TerminalFinish",1);
             }
-            return terminal;
+            if (!lit) return terminal;
+            if (litTerminal == null)
+            {
+                litTerminal = new Material(terminal) { name = "CU-N01 | working lights" };
+                litTerminal.SetFloat("_TerminalFinish",2);
+            }
+            return litTerminal;
         }
         private readonly List<Display> idle = new();
         private readonly Dictionary<(Side,string),Vector3> dockSockets = new();
@@ -43,7 +49,8 @@ namespace Crossing
         internal static float Height(Hull kind) => kind==Hull.Dock ? 1.65f : .60f;
         private static Vector3 Rack(int sign) => new Vector3(sign*6,Deck,-4);
         internal static bool Assembled(DuelView v,Contact c) =>
-            c.BuildTicks==0 || (v.Reports(c) && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
+            c.BuildTicks==0 || (v.CombatRules!=RidgeCombatRules.Transit &&
+                v.Reports(c) && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
 
         // Extents of the authored waterlines, in local metres. Keep the
         // clearance circle for a turning vessel out of the picking calculation.
@@ -368,6 +375,7 @@ namespace Crossing
 
         public void Dispose()
         {
+            if (litTerminal != null) Object.Destroy(litTerminal);
             if (terminal != null) Object.Destroy(terminal);
             Object.Destroy(spray);
             Object.Destroy(root.gameObject);

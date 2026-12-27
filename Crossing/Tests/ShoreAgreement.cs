@@ -190,6 +190,127 @@ namespace Crossing
             }
         }
 
+        // The v15 negative control already has the irregular shoreline.
+        // A silhouette or material-only correction cannot change a crossing,
+        // a foundation or a low sight line on this public dry strip.
+        private static void RaisedBanks(RidgeMap prior,RidgeMap map)
+        {
+            var sea=map.Coast!;
+            var old=prior.Coast!;
+            Require(prior.Capes && !prior.Headlands && old.Land.SequenceEqual(sea.Land) &&
+                old.Cuts.ToArray().SequenceEqual(sea.Cuts.ToArray()) &&
+                old.Seams.SequenceEqual(sea.Seams) && old.Shoals.SequenceEqual(sea.Shoals),
+                map.Code+" raised bank changed a footprint, resource or shoreline");
+            bool absent=false,invalid=false;
+            try { _=old.SpurPeak(0); }
+            catch(InvalidOperationException) { absent=true; }
+            try { _=sea.SpurPeak(RidgeMap.Banks); }
+            catch(ArgumentOutOfRangeException) { invalid=true; }
+            Require(absent && invalid,"Unknown bank or prior survey reported a crest");
+            var field=map.WithSites(Array.Empty<RidgeSite>());
+            var before=prior.WithSites(Array.Empty<RidgeSite>());
+            const int floor=RidgeCoast.BankHeight,pitch=RidgeMap.ReliefPitch;
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int sign=bank==0 ? -1 : 1;
+                int quay=OriginX+sign*sea.SideStart,end=OriginX+sign*sea.SideEnd;
+                var first=sea.Cuts.ToArray().Single(c=>c.Region==bank && (c.X==quay || c.EndX==quay));
+                int lip=first.X==quay ? first.Y : first.EndY;
+                var p=sea.SpurPeak(bank);
+                int high=map.Grade(p.X,p.Y);
+                string label=$"{map.Code} bank {bank} at {p}";
+                Require(prior.Grade(p.X,p.Y)==floor && high>floor+2*RidgeTactics.SensorHeight &&
+                    field.Grade(quay,p.Y)==floor && field.Grade(end,p.Y)==floor &&
+                    field.Grade(p.X,p.Y-pitch)<high && field.Grade(p.X,p.Y+pitch)<high,
+                    "Missing cross-shore relief "+label);
+
+                // A distant shallow hill passed the first check but left
+                // the reverse dock view flat. Require real foreground relief,
+                // a folded face and a dry service lip. On each axis the
+                // vertical normal component must still dominate the slope.
+                Require(high-floor>RidgeCoast.DryLength/2 &&
+                    p.Y-lip<2*RidgeCoast.DockHalf &&
+                    sea.RockRise(p.X,p.Y)==high-floor && old.RockRise(p.X,p.Y)==0 &&
+                    sea.Grade(p.X,p.Y-2*pitch)>floor+RidgeTactics.SensorHeight &&
+                    sea.RockRise(quay,lip+RidgeCoast.ServiceDistance)==0,
+                    "Missing foreground shoulder "+label);
+                const int step=pitch/8;
+                int delta=0;
+                void Trace(int x,int y,int dx,int dy,int length)
+                {
+                    int last=floor;
+                    for(int d=0;d<=length;d+=step)
+                    {
+                        int u=x+dx*d,v=y+dy*d;
+                        if(old.Wet(u,v)) continue;
+                        if(old.Grade(u,v)!=floor) break;
+                        int h=sea.Grade(u,v);
+                        delta=Math.Max(delta,Math.Abs(h-last));
+                        Require(h>=floor && h<=high && delta<=step+1 &&
+                            h-old.Grade(u,v)==sea.RockRise(u,v),
+                            $"Headland seam {label} at {u}/{v} grade {last} to {h}");
+                        last=h;
+                    }
+                    Require(last==floor,"Raised bank did not rejoin "+label);
+                }
+                Trace(quay,p.Y,sign,0,sea.SideEnd-sea.SideStart);
+                Trace(p.X,lip,0,1,sea.ShelfTop-lip);
+                Require(delta>step/2,"Shallow bank "+label);
+                int forest=0,forestX=0,forestY=0;
+                // Cross each woodland panel along both axes. A conservative
+                // range is needed even where the peak lies between knots.
+                for(int d=0;d<=2*RidgeCoast.DockHalf+2*RidgeCoast.DryLength;d+=pitch)
+                for(int n=pitch;n<RidgeCoast.Slope;n+=pitch)
+                {
+                    int x=quay-sign*d,y=sea.ShelfTop-n;
+                    var woodland=sea.DryBounds(x-pitch,y-pitch,x+pitch,y+pitch);
+                    int gain=sea.RockRise(x,y);
+                    int h=sea.Grade(x,y);
+                    Require(gain>=0 && h-old.Grade(x,y)==gain &&
+                        woodland.Low<=h && woodland.High>=h &&
+                        (d>RidgeCoast.ServiceDistance || gain==0) &&
+                        (n<RidgeCoast.Slope-2*pitch || gain==0),
+                        $"Woodland range or service gap {label} at {x}/{y}");
+                    if(gain>forest && field.Clear(x,y-pitch,x,y+pitch))
+                        { forest=gain; forestX=x; forestY=y; }
+                }
+                Require(forest>2*RidgeTactics.SensorHeight &&
+                    field.Clear(forestX,forestY-pitch,forestX,forestY+pitch) &&
+                    field.Route(forestX,forestY+pitch,forestX,forestY-pitch)!=null,
+                    "Missing traversable woodland relief "+label);
+                Console.WriteLine($"WOODLAND {label} rise={forest}mm at {forestX}/{forestY}");
+                var rays=new RidgeMap.SurveyRays();
+                foreach(var (x,tx) in new[]{(quay,end),(end,quay)})
+                {
+                    rays.Begin(field,x,p.Y,Math.Abs(x-tx));
+                    Require(field.Clear(x,p.Y,tx,p.Y) && field.Route(x,p.Y,tx,p.Y)!=null &&
+                        before.FireLine(x,p.Y,tx,p.Y) && !field.FireLine(x,p.Y,tx,p.Y) &&
+                        !rays.FireLine(tx,p.Y) && field.FireLine(p.X,p.Y,p.X+pitch,p.Y),
+                        "Crossing or low ray missed the bank "+label);
+                }
+
+                // All four edges can pass below an off-centre high point.
+                // A separate horizontal edge must also find the maximum
+                // between its endpoints when the crest is outside the lot.
+                foreach(int heading in new[]{0,450})
+                {
+                    var plate=new RidgeSite(-2,bank,Hull.Base,p.X+pitch,p.Y,2*pitch,2*pitch,heading,true);
+                    Require(plate.Grade(prior)==(floor,floor) && plate.Grade(map).High==high,
+                        "Foundation missed enclosed bank "+label);
+                }
+                var strip=new RidgeSite(-2,bank,Hull.Depot,p.X+pitch,p.Y-2*pitch,2*pitch,pitch,0,true);
+                int lo=int.MaxValue,hi=int.MinValue;
+                for(int x=strip.X-2*pitch;x<=strip.X+2*pitch;x++)
+                {
+                    lo=Math.Min(lo,sea.Grade(x,strip.Y-pitch));
+                    hi=Math.Max(hi,sea.Grade(x,strip.Y+pitch));
+                }
+                var range=strip.Grade(map);
+                Require(range==(lo,hi),$"Bank plate {label} expected {lo}..{hi} got {range}");
+                Console.WriteLine($"HEADLAND {label} rise={high-floor}mm maxStep={delta}/{step}mm");
+            }
+        }
+
         // Survey construction, independent of the movement and rendering
         // readers. An axis-only implementation mislabels the two half-cells
         // of every cut. Exercise the real chart in both scale directions.
@@ -198,13 +319,15 @@ namespace Crossing
             foreach(int seed in new[]{68231,615,972,25619})
             foreach(bool compact in new[]{false,true})
             foreach(bool expanded in new[]{false,true})
-            foreach(bool capes in new[]{false,true})
+            foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion})
             {
                 var old=RidgeMap.Generate(seed,compact).WithFrontier(expanded,true).WithCoast().WithBights();
                 var prior=old.WithRelief().AtScale();
-                var map=capes ? prior.WithCapes() : prior;
+                var map=version==RidgeMap.HeadlandVersion ? prior.WithHeadlands() :
+                    version==RidgeMap.CapeVersion ? prior.WithCapes() : prior;
                 var sea=map.Coast!;
-                if(capes) CapeContours(prior.Coast!,sea,map.Code);
+                if(map.Capes) CapeContours(prior.Coast!,sea,map.Code);
+                if(map.Headlands) RaisedBanks(prior.WithCapes(),map);
                 Require(old.Coast!.Cuts.IsEmpty && !sea.Cuts.IsEmpty && old.Code!=map.Code,
                     map.Code+" coast profile identity");
                 if(seed==68231 && expanded)

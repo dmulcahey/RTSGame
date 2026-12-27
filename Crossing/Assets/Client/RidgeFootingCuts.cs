@@ -19,18 +19,77 @@ namespace Crossing
         private readonly Index index = new();
         private Texture2D? map;
 
+        // Receiver and strand share the installed dry footprint. Use the
+        // real service stand and keep the shoulder in world millimetres.
+        internal static (int L,int T,int R,int B) FirmBounds(ShoreSite site)
+        {
+            var pier=site.Pier;
+            return site.Bounds(-pier.ServiceDistance-200,0,pier.DockHalf+2600);
+        }
+
+        // A short wheel run can turn from the actual service stand towards
+        // the sheltered inboard half of a facing woodlot. Consult only the
+        // public survey. Occupants, felling, orders and remembered buildings
+        // can neither open the run nor reveal themselves by closing it.
+        internal static bool TryService(RidgeMap map,ShoreSite site,out float reach,out float bend)
+        {
+            reach=bend=0;
+            var chart=map.Survey;
+            if (!site.WorldScale || !chart.Capes || site.DY!=-1 || chart.Coast is not { } sea) return false;
+            int bank=site.X<RidgeLayout.OriginX ? 0 : 1;
+            var pier=site.Pier;
+            const int half=(int)(1000*RidgeSettlements.DriveHalfWidth);
+            // As on the settlement drives, check both shoulders and centre
+            // at half-metre pitch. Include the final contact on uneven runs.
+            bool Open(float run,float offset)
+            {
+                int count=Mathf.CeilToInt(2*(run-RidgeSettlements.DriveHalfWidth));
+                for (int i=0;i<=count;i++)
+                {
+                    float d=Mathf.Min(run,RidgeSettlements.DriveHalfWidth+.5f*i);
+                    int along=-pier.DryLength-Mathf.RoundToInt(1000*d);
+                    int across=Mathf.RoundToInt(1000*RidgeSettlements.DriveOffset(d,run,offset));
+                    var centre=site.At(along,across);
+                    if (!sea.Dry(centre.X,centre.Y,half,half)) return false;
+                    for (int edge=-1;edge<=1;edge++)
+                    {
+                        var p=site.At(along,across+edge*half);
+                        if (chart.Blocked(p.X,p.Y) || chart.Grade(p.X,p.Y)<=RidgeCoast.Water) return false;
+                    }
+                }
+                return true;
+            }
+            for (int i=0;i<chart.GroveCount;i++)
+            {
+                var lot=chart.Grove(bank,i);
+                if (ValleyTerrain.WindwardReach(chart,lot)==0) continue;
+                int x=lot.X+(bank==0 ? 1 : -1)*(lot.Width/2);
+                int y=lot.Y-lot.Depth-half-RidgeLayout.Clearance;
+                float run=(float)(-site.Along(x,y)-pier.DryLength)*.001f;
+                float offset=(float)site.Across(x,y)*.001f;
+                // Only a nearby facing edge with a shallow turn. Stop on
+                // the open side of the public reservation, never inside it.
+                if (run<2*RidgeSettlements.DriveReach || run>RidgeCoast.Slope*.001f ||
+                    3*Mathf.Abs(offset)>run || reach>0 && run*run+offset*offset>=reach*reach+bend*bend ||
+                    !Open(run,offset)) continue;
+                reach=run;
+                bend=offset;
+            }
+            return reach>0;
+        }
+
         // One directory per observed valley. Neither camera motion nor the
         // distance between settlements changes the size of a page.
         internal sealed class Index
         {
             private const int Shift = 2, Side = 1 << Shift, Cells = Side * Side, Stride = 1 + Cells / 4;
-            private readonly List<(RidgeSite site,long sighting,int from,long after)> known = new();
-            private readonly List<(Vector3 position,Quaternion turn,float reach,int x0,int z0,int x1,int z1)> pads = new();
+            private readonly List<(RidgeSite site,long sighting,int from,long after,(float reach,float bend) service)> known = new();
+            private readonly List<(Vector3 position,Quaternion turn,Color surface,int x0,int z0,int x1,int z1)> pads = new();
             private readonly Dictionary<(int x,int z),int> pages = new();
             private readonly List<(int bucket,int x,int z)> ordered = new();
             private int[] counts = Array.Empty<int>();
             private RidgeMap? survey;
-            private DuelView? perspective;
+            private RidgeSelection.Perspective perspective;
             internal int Texels { get; private set; }
             internal Vector4 Grid { get; private set; }
 
@@ -42,28 +101,37 @@ namespace Crossing
                     Clear();
                     return true;
                 }
-                bool changed = survey != view.Layout.Survey || perspective==null || !RidgeSelection.SamePerspective(perspective,view);
-                if(changed) known.Clear();
+                bool changed = survey != view.Layout.Survey || !perspective.Matches(view);
+                if(changed)
+                {
+                    known.Clear();
+                    perspective=new RidgeSelection.Perspective(view,retain:true);
+                }
                 int n = 0;
-                // The report itself is the visibility boundary. No remembered
-                // sites, pending plans, or shoreline anchors of docks.
+                // Only the reported structures. A placed terminal can dress
+                // the dry ground but must never cut a pad at its shore anchor.
                 foreach (var c in view.Contacts)
                 {
-                    if (c.Health <= 0 || !c.WorldScale || c.Kind == Hull.Dock || !RidgeDesigns.Building(c.Kind)) continue;
+                    if (c.Health <= 0 || !c.WorldScale) continue;
+                    ShoreSite dock=default;
+                    if (c.Kind==Hull.Dock ? !ValleyScene.InstalledApron(view,c,out dock) :
+                        !RidgeDesigns.Building(c.Kind)) continue;
+                    (float,float) Service() => c.Kind==Hull.Dock && TryService(view.Layout,dock,out float run,out float bend)
+                        ? (run,bend) : default;
                     if (n < known.Count)
                     {
-                        var (prev,sighting,from,after) = known[n];
+                        var (prev,sighting,from,after,_) = known[n];
                         if (prev.Id != c.Id || prev.Seat != c.Seat || prev.X != c.X || prev.Y != c.Y ||
                             prev.Heading != c.Heading || prev.Kind != c.Kind || sighting != c.Sighting ||
                             from != c.SeenFrom || after != c.SeenAfter || prev.Scale.PhysicalRevision != c.Scale.PhysicalRevision)
                         {
-                            known[n] = (new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter);
+                            known[n] = (new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter,Service());
                             changed = true;
                         }
                     }
                     else
                     {
-                        known.Add((new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter));
+                        known.Add((new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter,Service()));
                         changed = true;
                     }
                     n++;
@@ -71,7 +139,6 @@ namespace Crossing
                 if (n < known.Count) { known.RemoveRange(n,known.Count-n); changed = true; }
                 if (!changed) return false;
                 survey = view.Layout.Survey;
-                perspective=view;
                 Prepare(view.Layout);
                 return true;
             }
@@ -80,7 +147,7 @@ namespace Crossing
             {
                 known.Clear();
                 survey = null;
-                perspective = null;
+                perspective = default;
                 ResetPages();
             }
 
@@ -93,24 +160,73 @@ namespace Crossing
                 Texels = 0;
             }
 
+            private void Add(Vector3 p,Quaternion turn,Color surface,Vector3 centre,float dx,float dz)
+            {
+                int x0=Mathf.FloorToInt((centre.x-dx)/Cell), x1=Mathf.FloorToInt((centre.x+dx)/Cell);
+                int z0=Mathf.FloorToInt((centre.z-dz)/Cell), z1=Mathf.FloorToInt((centre.z+dz)/Cell);
+                pads.Add((p,turn,surface,x0,z0,x1,z1));
+                for (int z=Page(z0);z<=Page(z1);z++)
+                for (int x=Page(x0);x<=Page(x1);x++) pages[(x,z)]=0;
+            }
+
+            private void Landing(RidgeMap layout,RidgeSite site,Quaternion turn)
+            {
+                // Match the installed kit, including the rounded fleet centre
+                // and the unscaled pivot offset. The origin lies on the sill.
+                var centre=RidgeExploration.BuildingCentre(layout,Hull.Dock,site.X,site.Y,site.Heading);
+                var scale=layout.Scale.For(Crossing.Side.Custodians,Hull.Dock);
+                float half=RidgeCoast.DockHalf*.001f*scale.ScaleX;
+                float dry=RidgeCoast.DryLength*.001f*scale.ScaleZ;
+                var right=turn*Vector3.right;
+                var sea=turn*Vector3.forward;
+                var sill=RidgeField.World(centre.X,centre.Y,layout.Station)
+                         -sea*(RidgePier.For(true,layout.Scale).Offset*.001f+dry);
+
+                // A short silt wash along the shore and the rounded
+                // working apron. Longer service runs index separately.
+                float width=half+16,depth=.5f*(dry+8);
+                Vector3 middle=sill+sea*(dry-depth);
+                // Zero reach is reserved for a non-cutting dock. B carries
+                // the native half-width of the scaled five-metre opening.
+                Add(sill,turn,new Color(half,dry,2.5f*scale.ScaleX,0),middle,
+                    Mathf.Abs(right.x)*width+Mathf.Abs(sea.x)*depth,
+                    Mathf.Abs(right.z)*width+Mathf.Abs(sea.z)*depth);
+            }
+
             private void Prepare(RidgeMap layout)
             {
                 ResetPages();
                 if (known.Count == 0) return;
-                foreach (var (site,_,_,_) in known)
+                foreach (var (site,_,_,_,_) in known)
                 {
+                    var turn=Quaternion.Euler(0,site.Heading*.1f,0);
+                    if (site.Kind==Hull.Dock) { Landing(layout,site,turn); continue; }
                     var grade = site.Foundation(layout);
                     bool cut = grade.Cut * .001f >= RidgeIndustry.PadHeight - .04f;
                     Vector3 p = RidgeField.World(site.X,site.Y,layout.Station);
                     p.y = grade.Floor * .001f + RidgeIndustry.PadHeight;
                     float reach = Mathf.Min(4.25f,.00053f*Mathf.Min(site.LocalHalfX,site.LocalHalfY));
                     float dx = site.HalfX*.001f+reach, dz = site.HalfY*.001f+reach;
-                    int x0 = Mathf.FloorToInt((p.x-dx)/Cell), x1 = Mathf.FloorToInt((p.x+dx)/Cell);
-                    int z0 = Mathf.FloorToInt((p.z-dz)/Cell), z1 = Mathf.FloorToInt((p.z+dz)/Cell);
-                    pads.Add((p,Quaternion.Euler(0,site.Heading*.1f,0),cut ? reach : -reach,x0,z0,x1,z1));
-                    for (int z=Page(z0);z<=Page(z1);z++)
-                    for (int x=Page(x0);x<=Page(x1);x++)
-                        pages[(x,z)] = 0;
+                    Add(p,turn,new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,cut ? reach : -reach),p,dx,dz);
+                }
+
+                // A verified woodland run has its own narrow page range.
+                // Append after structural rows to preserve the retaining
+                // mesh indices. A negative width denotes a flush run only.
+                for (int i=0;i<known.Count;i++)
+                {
+                    var (reach,bend)=known[i].service;
+                    if (reach<=0) continue;
+                    var pad=pads[i];
+                    var right=pad.turn*Vector3.right;
+                    var sea=pad.turn*Vector3.forward;
+                    const float half=RidgeSettlements.DriveHalfWidth;
+                    float width=.5f*Mathf.Abs(bend)+half+1.6f;
+                    float depth=.5f*reach;
+                    var centre=pad.position+.5f*bend*right-depth*sea;
+                    Add(pad.position,pad.turn,new Color(-half,reach,bend,0),centre,
+                        Mathf.Abs(right.x)*width+Mathf.Abs(sea.x)*depth,
+                        Mathf.Abs(right.z)*width+Mathf.Abs(sea.z)*depth);
                 }
 
                 // Bucket heads are direct hits. Collisions are ordered by
@@ -170,11 +286,10 @@ namespace Crossing
                 data.Clear();
                 for (int i=0;i<pads.Count;i++)
                 {
-                    var (p,turn,reach,_,_,_,_) = pads[i];
-                    var site = known[i].site;
+                    var (p,turn,surface,_,_,_,_) = pads[i];
                     Vector3 right = turn * Vector3.right;
                     data[2*i] = new Color(p.x,p.z,right.x,right.z);
-                    data[2*i+1] = new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,reach);
+                    data[2*i+1] = surface;
                 }
                 int table = 2*pads.Count;
                 int first = table+(int)Grid.x+1;
@@ -203,7 +318,7 @@ namespace Crossing
                 for (int i=0;i<pads.Count;i++)
                 {
                     var pad=pads[i];
-                    if (pad.reach>0) Retain(layout,walls,known[i].site,pad.position,pad.turn);
+                    if (pad.surface.a>0) Retain(layout,walls,known[i].site,pad.position,pad.turn);
                 }
             }
         }

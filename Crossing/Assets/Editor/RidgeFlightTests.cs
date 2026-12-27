@@ -1,10 +1,121 @@
 #nullable enable
 using System;
+using System.Runtime.Serialization;
+using UnityEngine;
 
 namespace Crossing.Editor
 {
     public sealed class RidgeFlightTests
     {
+        // Staged public observations isolate the chassis from a contrary
+        // gun target and displacement. Exercise the actual motion reader on
+        // the same flat support used by RidgeMotionTests, without a scene.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void TransitGuardFollowsTheDisclosedChassis()
+        {
+            const int t=Duel.Rate, guard=16, target=17, step=100;
+            var map=RidgeMap.Reference.AtScale();
+            var valley=(ValleyScene)FormatterServices.GetUninitializedObject(typeof(ValleyScene));
+            using var motion=new RidgeMotion();
+            Contact Actor(int dx,int dy,int offset=0) => new Contact {
+                Id=guard, Seat=1, Kind=Hull.Patrol, WorldScale=true, Health=1, Maximum=1,
+                X=RidgeLayout.OriginX+3*RidgeLayout.Bank+offset, Y=map.MainY,
+                FaceX=dx, FaceY=dy, Sighting=1, FiringAt=target
+            };
+            DuelView Report(int tick,params Contact[] actors) =>
+                new DuelView { Tick=tick, Map=Arena.Ridge, Layout=map, Units=actors,
+                    CombatRules=RidgeCombatRules.Transit }.PairedView();
+            void Sample(DuelView view) => motion.Advance(view,valley,0,0,true);
+            void Check(bool ok,string what)
+            {
+                if(!ok) throw new InvalidOperationException("Transit chassis: "+what);
+            }
+            void Facing(float expected,string what)
+            {
+                var p=motion[guard];
+                Check(Mathf.Abs(Mathf.DeltaAngle(p.Heading,expected))<.01f &&
+                    Mathf.Abs(Mathf.DeltaAngle(p.Facing,expected))<.01f,
+                    $"{what}, expected {expected} degrees, got {p.Heading}/{p.Facing}.");
+            }
+
+            var other=Actor(-1,0,-4*step);
+            other.Id=target;
+            other.Seat=0;
+            other.FiringAt=guard;
+            var idle=Actor(1,0);
+            var start=Report(t,idle,other);
+            Check(!start.Reports(idle),"foreign control unexpectedly owns the Guard.");
+            Sample(start);
+            Facing(90,"a seek used the bank instead of the observed face");
+            Sample(Report(t+1,Actor(1,0),other));
+            Facing(90,"the gun turned its chassis toward a visible target");
+            var reverse=Actor(1,0,-step);
+            reverse.State=Work.Move;
+            var move=Report(t+2,reverse);
+            Sample(move);
+            Facing(90,"reverse travel or a vanished target turned the chassis");
+            Check(!motion.Visible(target) && motion[guard].Travel<0 && motion.Visible(move,reverse),
+                "lost reverse stride or retained a hidden actor.");
+            var turned=Report(t+3,Actor(0,-1,-2*step));
+            var from=motion[guard].Position.x;
+            motion.Advance(turned,valley,.5f/t,0,false);
+            float fraction=(from-motion[guard].Position.x)/(step*.001f);
+            Check(fraction>0 && fraction<1,"interpolation did not visit the turn.");
+            Facing(Mathf.LerpAngle(90,0,fraction),"rotation and position sampled different intervals");
+            Sample(turned);
+            Facing(0,"the turn lagged the reported contact");
+            var corrected=Report(t+3,Actor(-1,-1,-2*step));
+            corrected.Paused=true;
+            Sample(corrected);
+            Facing(-45,"same-tick hold ignored a replacement");
+            var atRest=motion[guard];
+            motion.Advance(corrected,valley,1,0,false);
+            Check(motion[guard].Heading==atRest.Heading && motion[guard].Travel==atRest.Travel &&
+                motion[guard].Position==atRest.Position,"a repeated hold advanced the walker.");
+
+            var dead=Actor(1,0);
+            dead.Health=0;
+            Sample(Report(t+4,dead));
+            Check(!motion.Visible(guard) && !motion.Actor(guard).HasValue,"death retained a firing pose.");
+            Sample(Report(t+5,Actor(0,0)));
+            Facing(90,"zero face did not use the contact fallback");
+            Check(motion[guard].Travel==0,"reveal inherited hidden travel.");
+            Sample(start);
+            Facing(90,"rewind inherited a future bearing");
+            // A newly disclosed shore Guard has a world bearing even if
+            // its prior samples belonged to a ferry's local coordinate frame.
+            motion.Clear();
+            var ship=Actor(1,0);
+            ship.Id=target;
+            ship.Seat=0;
+            ship.Kind=Hull.Ferry;
+            ship.FiringAt=-1;
+            var deck=Report(t,ship);
+            deck.Residents=new[] { new Resident { Id=guard,Host=ship.Id,Kind=Hull.Patrol,
+                DeckSlot=1,Health=1,Maximum=1 } };
+            Sample(deck);
+            Check(motion.Rider(ship.Id,guard,out _),"resident control missing.");
+            var landed=Actor(1,0);
+            landed.Seat=0;
+            landed.FiringAt=-1;
+            var shore=Report(t+1,ship,landed);
+            motion.Advance(shore,valley,.5f/t,0,false);
+            Facing(90,"a ramp release interpolated from local zero");
+            Check(!motion.Rider(ship.Id,guard,out _) && motion.Visible(shore,landed),
+                "the Guard occupied both the ferry and the shore.");
+
+            foreach(var rules in new[]{RidgeCombatRules.Original,RidgeCombatRules.District})
+            {
+                motion.Clear();
+                var prior=Report(t,Actor(1,0));
+                prior.CombatRules=rules;
+                Sample(prior);
+                Facing(-90,"the Transit rule changed an instant-fire sighting");
+            }
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif

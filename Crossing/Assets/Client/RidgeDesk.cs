@@ -77,7 +77,8 @@ namespace Crossing
         {
             ridge!.RevokeInput();
             ClearIncidents();
-            showActivity=showCompany=false;
+            showActivity=false;
+            CloseMatch();
             ResetOverview();
             ResetControls();
             ResetReceipts();
@@ -186,6 +187,7 @@ namespace Crossing
 
         private void ConfirmConcede()
         {
+            CloseMatch();
             if (view?.Layout.WorldScale==true) CancelBuild();
             ClearBridgeSite();
             ClearCampusSite();
@@ -579,6 +581,7 @@ namespace Crossing
             // buttons still down. Only the next camera can stamp a new edge.
             events.Cancel();
             events.Submitted=default;
+            CloseMatch();
             dragging=keyboardAim=false;
             ClearContactAim();
             ui.Blur();
@@ -926,6 +929,47 @@ namespace Crossing
                 require(HintBacking(0,false)==1 && HintBacking(NoticeSeconds*.75f,false) is >0 and <1 &&
                     HintBacking(NoticeSeconds*.75f,true)==1 && HintBacking(NoticeSeconds,true)==0 &&
                     HintBacking(NoticeSeconds,false)==0,"Optional hint fade escaped the notice interval.");
+
+                // Keep this on the submitted tactical desk. Hovered faction
+                // information may occupy the same pixels as a future action.
+                // Exercise the actual click, focus and cancellation callbacks.
+                hud.Begin(default);
+                var receipts=new System.Collections.Generic.List<FieldHud.HitKey>();
+                void MatchRow(bool hover=false)
+                {
+                    hud.BeginLayout(960,540,default);
+                    var point=hud.Actual(CompanyButton).center;
+                    hud.BeginLayout(960,540,hover ? point : -Vector2.one);
+                    painted=CurrentSheet();
+                    MatchControls(report,new LedgerFields(hud,showFieldKeys,false));
+                }
+                MatchRow(true);
+                var match=hud.Actual(CompanyButton).center;
+                var exit=hud.Actual(new LedgerFields(hud,showFieldKeys,false).Surrender).center;
+                hud.Hit(exit,true);
+                require(!showCompany && !confirming && Unchanged(),"hover exposed surrender");
+                require(hud.Hit(match,true) && showCompany && Unchanged(),"deliberate Match click");
+                MatchRow();
+                hud.SaveHits(receipts);
+                CancelPointer();
+                hud.Hit(exit,true);
+                require(!showCompany && !confirming && Unchanged(),"interrupted match click");
+                MatchRow();
+                require(hud.Traverse(1) && hud.Activate() && showCompany,"digital Match access");
+                MatchRow();
+                require(!hud.SameHit(receipts,exit),"stale exit survived a disclosure cycle");
+                require(Switch(true) && clean && !showCompany && Unchanged(),"Match survived clean view");
+                require(Switch(true) && !clean && !showCompany && Unchanged(),"Match reopened on return");
+                MatchRow();
+                require(!hud.Hit(exit,true) && !confirming,"hidden exit retained a hit");
+                require(hud.Hit(match,true) && showCompany,"reopen Match");
+                MatchRow();
+                require(hud.Traverse(1) && hud.Traverse(1) && hud.Activate() && confirming &&
+                    !showCompany && journal.Submitted==0,"digital exit skipped confirmation");
+                hud.BeginLayout(960,540,default);
+                RidgePrompt(report);
+                require(hud.Traverse(1) && hud.Activate() && !confirming && !showCompany &&
+                    journal.Submitted==0 && selected.SetEquals(new[]{1}),"Keep playing failed");
             }
             finally
             {
@@ -938,6 +982,7 @@ namespace Crossing
         private void DrawRidge()
         {
             var v=view;
+            if(showCompany && (CurrentSheet()!=Sheet.Command || !CanCommand)) CloseMatch();
             painted=CurrentSheet();
             paintedRevision=v?.ConfigRevision ?? 0;
             paintedProject=v?.Research ?? 0;

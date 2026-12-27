@@ -204,7 +204,8 @@ namespace Crossing
                 var original=RidgeMap.Generate(seed,compact).WithFrontier(true,true).WithCoast().WithBights();
                 var revised=original.WithRelief();
                 var capes=revised.WithCapes();
-                foreach(var target in new[]{revised,capes})
+                var raised=capes.WithHeadlands();
+                foreach(var target in new[]{revised,capes,raised})
                 {
                     var template=target.Capes ? target : original;
                     bool rolled=RidgeMap.TryRollBoard(seed,compact,original.CoverCount,template,out var fresh,relief:!target.Capes);
@@ -213,7 +214,7 @@ namespace Crossing
                     try { CheckHomeSurvey(target,$"seed={seed} compact={compact} code={target.Code}"); }
                     catch(Exception ex) { failures.Add(ex); Console.Error.WriteLine("SITES FAILED "+ex.Message); }
                 }
-                foreach(var survey in new[]{original,revised,capes})
+                foreach(var survey in new[]{original,revised,capes,raised})
                 for(int draw=0;draw<RidgeMap.PairedDrawCount;draw++)
                 {
                     int start=draw%RidgeMap.StartsPerBank;

@@ -351,7 +351,7 @@ namespace Crossing
         {
             Scale = scale;
             WorldScale = worldScale;
-            if (parameters.Length != Fields || (uint)parameters[Extension]>Extensions || parameters[LandFields]<0 || parameters[62]<0 ||
+            if (parameters.Length != Fields || !AssignedExtension(parameters[Extension]) || parameters[LandFields]<0 || parameters[62]<0 ||
                 parameters[GapIndex]<MinGapMetres-DefaultGapMetres ||
                 parameters[GapIndex]>MaxGapMetres-DefaultGapMetres ||
                 (parameters[0]!=0 && parameters[0]!=CompactInset))

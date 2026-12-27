@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using static Crossing.RidgeFlightSweep;
 using static Crossing.RidgeLayout;
 
@@ -51,7 +52,11 @@ namespace Crossing
                 Terrain(Reverse(vertical),map,out var up);
                 At(up,0,"Initial overlap");
                 Coasts(map);
-                Headlands(map,prior.WithCapes().AtScale().WithSites(Array.Empty<RidgeSite>()));
+                var capes=prior.WithCapes().AtScale().WithSites(Array.Empty<RidgeSite>());
+                Headlands(map,capes);
+                var banks=prior.WithHeadlands().AtScale().WithSites(Array.Empty<RidgeSite>());
+                SpurShots(capes,banks);
+                if(seed==68231 && !compact) GrazingSight(capes,banks);
                 var counts=Transitions(map);
                 transitions+=counts.Hit; misses+=counts.Miss;
                 Survey(map,seed,ref contacts,ref clear,ref crests,ref slopes);
@@ -177,6 +182,68 @@ namespace Crossing
             }
             int banks=(1<<RidgeMap.Banks)-1;
             Check(points==banks && recesses==banks,$"{map.Code} missing headland flight controls");
+        }
+
+        // A ground bound left at the old flat apron can skip a full
+        // ridge crossing. Exhaust the wire tie samples over the new crest
+        // in both directions and require a real one-mm clearance control.
+        private static void SpurShots(RidgeMap prior,RidgeMap map)
+        {
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                var p=map.Coast!.SpurPeak(bank);
+                int z=map.Grade(p.X,p.Y);
+                const int span=RidgeMap.ReliefPitch;
+                var shot=new Segment(p.X-span,p.Y,z-1,p.X+span,p.Y,z-1);
+                foreach(var ray in new[]{shot,Reverse(shot)})
+                {
+                    var expected=ShoulderOracle(map,ray,null);
+                    string label=$"{map.Code} headland {bank} from {ray.X}";
+                    Check(Terrain(ray,prior,out _)==TerrainResult.Clear,"Old bank blocked "+label);
+                    var actual=Terrain(ray,map,out var hit);
+                    Check(expected is >0 and <1 && actual==TerrainResult.Contact,"Missed "+label);
+                    At(hit,(double)expected!.Value,label);
+                    var above=new Segment(ray.X,ray.Y,z+1,ray.TX,ray.TY,z+1);
+                    Check(Terrain(above,map,out _)==TerrainResult.Clear,"Spurious "+label);
+                }
+            }
+        }
+
+        // A legal low ray on the first ShoreRain fold could pass every
+        // outer grade station but strike between them. Keep these short
+        // wire oracles here with the trajectory checks. A changed survey
+        // needs new witnesses, not a tolerance for missed contacts.
+        private static void GrazingSight(RidgeMap prior,RidgeMap map)
+        {
+            const int y=-428000;
+            const int tieLeft=-251326,tieRight=-244738;
+            int peak=Enumerable.Range(tieLeft,tieRight-tieLeft+1).Max(x=>map.Grade(x,y));
+            var local=new RidgeMap.SurveyRays();
+            void Probe(int x,int tx,bool blocked,int clearance)
+            {
+                int z=map.Grade(x,y)+RidgeTactics.SensorHeight;
+                int tz=map.Grade(tx,y)+RidgeTactics.SensorHeight;
+                if(clearance>=0) Check(z==tz && z==peak+clearance,"Wrong surveyed tie or positive control");
+                var shot=new Segment(x,y,z,tx,y,tz);
+                foreach(var s in new[]{shot,Reverse(shot)})
+                {
+                    var expected=ShoulderOracle(map,s,null);
+                    string label=$"Grazing survey {map.Code} {s.X} to {s.TX}";
+                    Check(expected.HasValue==blocked && prior.FireLine(s.X,y,s.TX,y) &&
+                        map.Clear(s.X,y,s.TX,y),label+" oracle or legal route");
+                    var result=Terrain(s,map,out var hit);
+                    Check(result==(blocked ? TerrainResult.Contact : TerrainResult.Clear),label+" flight");
+                    if(expected.HasValue) At(hit,(double)expected.Value,label);
+                    local.Begin(map,s.X,y,Math.Abs(s.TX-s.X));
+                    bool direct=map.FireLine(s.X,y,s.TX,y),cached=local.FireLine(s.TX,y);
+                    Check(direct==!blocked && cached==direct && (!blocked || !map.SightFan(s.X,y,s.TX,y,s.TX,y)),
+                        $"{label} expected clear={!blocked} got direct={direct} cached={cached}");
+                }
+            }
+            Probe(-257000,-244250,true,-1);
+            Probe(-242750,-250197,true,-1);
+            Probe(tieLeft,tieRight,true,0);
+            Probe(-251322,-244742,false,1);
         }
 
         private static void Coasts(RidgeMap map)

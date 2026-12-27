@@ -48,7 +48,7 @@ namespace Crossing
         // Transit records both the generated neutral fit and the model
         // that uses it. Advance this revision for changes to the chassis
         // bounds, rounding, admission or bore solution. Legacy scales omit it.
-        internal const int AimRevision = 1;
+        internal const int AimRevision = 2;
         internal const string Identity = RidgeScaleData.PatrolGeometry;
         internal readonly int PivotRight, PivotUp, PivotForward, PortRight, PortUp, PortForward;
 

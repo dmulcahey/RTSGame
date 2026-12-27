@@ -1232,6 +1232,9 @@ namespace Crossing.Editor
                 var asset = UnityEditor.AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset>(
                     "Assets/Settings/PC_RPAsset.asset");
                 Check(LocalBias(ridge) && !LocalBias(rescue), "Only the Ridge sun should bind local shadow bias.");
+                Check(ridge.intensity>rescue.intensity &&
+                    Mathf.Approximately(ridge.intensity,rescue.intensity*RidgeWeather.Lighting.ClearGain),
+                    "Clear Ridge key must leave the rescue exposure unchanged.");
                 Check(asset != null && ridge.shadowBias > 0 && ridge.shadowBias < asset.shadowDepthBias &&
                     ridge.shadowNormalBias > 0 && ridge.shadowNormalBias < asset.shadowNormalBias,
                     "Ridge sun contact bias must stay positive and below PC defaults.");

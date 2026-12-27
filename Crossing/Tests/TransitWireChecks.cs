@@ -40,16 +40,25 @@ namespace Crossing
                 using var sink=new BinaryWriter(Stream.Null);
                 DuelWire.WriteView(sink,view);
             }
-            static void Bad(byte[] valid,int offset,byte value,string reason)
+            static void RefusePacket(byte[] changed,string reason)
             {
-                var changed=(byte[])valid.Clone();
-                changed[offset]=value;
                 using var reader=new BinaryReader(new MemoryStream(changed,false));
                 Require(reader.ReadByte()==DuelWire.Playing,"corrupt control marker");
                 RejectRecording(()=>DuelWire.ReadView(reader),reason);
             }
+            static void Bad(byte[] valid,int offset,byte value,string reason)
+            {
+                var changed=(byte[])valid.Clone();
+                changed[offset]=value;
+                RefusePacket(changed,reason);
+            }
             Bad(quiet,map,(byte)(quiet[map]|0x40),"combined District and Transit");
-            Bad(quiet,profile,(byte)(quiet[profile]^1),"stale Transit aim revision");
+            foreach(int invalid in new[]{ClearanceAimRevision,RidgeMountGeometry.AimRevision+1})
+            {
+                var changed=(byte[])quiet.Clone();
+                BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(profile),invalid);
+                RefusePacket(changed,$"Transit packet aim revision {invalid}");
+            }
             Bad(quiet,geometry,(byte)(quiet[geometry]^1),"foreign Patrol geometry");
             Bad(quiet,speed,(byte)(quiet[speed]^1),"off-step projectile speed");
             var flat=staged.WithEvents(staged.Events);

@@ -28,6 +28,7 @@ namespace Crossing
                   record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE] [--solo 1]
                   record MATCH --output FILE --relief 1 --case SCRIPT --at T --applied N
                   record MATCH --output FILE --capes 1 --case SCRIPT --at T --applied N
+                  record MATCH --output FILE --headlands 1 --case SCRIPT --at T --applied N
                   record MATCH --output FILE --district 1
                     Same survey and player orders with District combat. Requires an exact Original rerun.
                   record MATCH --output FILE --transit 1 [--guard-projectile-speed N]
@@ -171,13 +172,15 @@ All artifacts are private. Exports require new files. Successful migrations and 
                                 transit ? RidgeCombatRules.Transit : RidgeCombatRules.District,speed));
                             break;
                         }
-                        bool capes=a.Number("capes",0,1)==1;
-                        if(capes || a.Number("relief",0,1)==1)
+                        int version=a.Number("headlands",0,1)==1 ? RidgeMap.HeadlandVersion :
+                            a.Number("capes",0,1)==1 ? RidgeMap.CapeVersion :
+                            a.Number("relief",0,1)==1 ? RidgeMap.ReliefVersion : 0;
+                        if(version!=0)
                         {
                             string inputHistory=a.Word(), script=a.Flag("case") ?? throw new ArgumentException("Supply --case.");
                             int tick=a.Number("at",-1), applied=a.Number("applied",-1);
                             a.End();
-                            Export(destination,RecordRelief(Read(inputHistory),Text(Read(script,Limit)),tick,applied,capes));
+                            Export(destination,RecordRelief(Read(inputHistory),Text(Read(script,Limit)),tick,applied,version));
                             break;
                         }
                         int movement=a.Number("movement-roster",-1);
@@ -570,7 +573,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
         // Private Stage 3 comparison. Rebuild the entire opening twice through
         // production construction. Never relabel a snapshot or apply AI state
         // computed on a different survey. The original run must be reproducible.
-        internal static RecordedMatch RecordRelief(byte[] bytes,string script,int through,int cut,bool capes)
+        internal static RecordedMatch RecordRelief(byte[] bytes,string script,int through,int cut,int version)
         {
             var source=OpenArchive(bytes,true);
             if(source.Staged || !source.WorldScale || source.StartTick!=0 || source.Seed is not int seed ||
@@ -579,13 +582,22 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 throw new InvalidDataException("Use a complete unstaged player recording with its original seed.");
             var start=source.Fork(0,0);
             var survey=start.View(0).Layout.Survey;
-            string error=capes ? "Expected a paired v14 coastal game with the same playable survey under v15."
-                : "Expected a paired v13 game with the same playable survey under v14.";
+            int previous=version switch
+            {
+                RidgeMap.HeadlandVersion=>RidgeMap.CapeVersion,
+                RidgeMap.CapeVersion=>RidgeMap.ReliefVersion,
+                RidgeMap.ReliefVersion=>RidgeMap.BightVersion,
+                _=>throw new ArgumentOutOfRangeException(nameof(version))
+            };
+            string error=version==RidgeMap.ReliefVersion ?
+                "Expected a paired v13 game with the same playable survey under v14." :
+                $"Expected a paired v{previous} coastal game with the same playable survey under v{version}.";
             if(!start.Participants.Paired || start.Solo || !start.FreeSites || !start.CanWatch || !survey.Coastal ||
-                survey.BoardVersion!=(capes ? RidgeMap.ReliefVersion : RidgeMap.BightVersion) ||
+                survey.BoardVersion!=previous ||
                 source.CombatRules!=RidgeCombatRules.Original) throw new InvalidDataException(error);
-            var target=capes ? survey.WithCapes() : survey.WithRelief();
-            if(!RidgeMap.TryRollBoard(seed,survey.Span!=0,start.Config.CoverCount,capes ? target : survey,
+            var target=version==RidgeMap.HeadlandVersion ? survey.WithHeadlands() :
+                version==RidgeMap.CapeVersion ? survey.WithCapes() : survey.WithRelief();
+            if(!RidgeMap.TryRollBoard(seed,survey.Span!=0,start.Config.CoverCount,target.Capes ? target : survey,
                     out var current,relief:true) || !current.AtScale().WithScale(source.Scale).SameSurvey(target))
                 throw new InvalidDataException(error);
             RecordedMatch Play(RidgeMap board)

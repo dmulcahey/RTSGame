@@ -91,6 +91,17 @@ namespace Crossing
         public RidgeCapacityProfile Profile { get; }
         public RidgeMarine Marine { get; }
         internal readonly RidgeMountGeometry PatrolCU, PatrolFS;
+        private readonly RidgeFlightPlate guardCU,guardFS,dockCU,dockFS,racksCU,racksFS;
+
+        internal RidgeFlightPlate? FlightPlate(Side side,Hull kind,bool building) => kind switch
+        {
+            Hull.Patrol => side==Side.FarShore ? guardFS : guardCU,
+            Hull.Dock => DockPlate(side,building),
+            _ => null
+        };
+
+        internal RidgeFlightPlate DockPlate(Side side,bool building) => side==Side.FarShore
+            ? (building ? racksFS : dockFS) : (building ? racksCU : dockCU);
         public string PhysicalRevision { get; }
         public string PresentationRevision { get; }
 
@@ -129,6 +140,12 @@ namespace Crossing
             }
             PatrolCU = new RidgeMountGeometry(roles[(int)Side.Custodians,(int)Hull.Patrol]);
             PatrolFS = new RidgeMountGeometry(roles[(int)Side.FarShore,(int)Hull.Patrol]);
+            guardCU = new RidgeFlightPlate(For(Side.Custodians,Hull.Patrol));
+            guardFS = new RidgeFlightPlate(For(Side.FarShore,Hull.Patrol));
+            dockCU = new RidgeFlightPlate(For(Side.Custodians,Hull.Dock));
+            dockFS = new RidgeFlightPlate(For(Side.FarShore,Hull.Dock));
+            racksCU = new RidgeFlightPlate(For(Side.Custodians,Hull.Dock),true);
+            racksFS = new RidgeFlightPlate(For(Side.FarShore,Hull.Dock),true);
             Marine = new RidgeMarine(radius,beam,length);
             // The installed design catalogue reads the default scale while
             // initializing. Bind roles only on first use, without forcing

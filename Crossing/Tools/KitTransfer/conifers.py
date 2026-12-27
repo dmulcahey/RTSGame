@@ -1,5 +1,7 @@
 """Check the fir and larch needle study against one complete native revision."""
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -8,6 +10,20 @@ import struct
 PROJECT = Path(__file__).resolve().parents[2]
 KITS = PROJECT / "Assets/Valley/Resources/Valley/Kits"
 TREES = ("Fir", "FirSlim", "FirWide", "Larch", "LarchSlim", "LarchWide")
+
+# Preserve the complete study even for levels rebuilt from editable masters.
+# REBUILT pins each masters.py verify result after native reopen.
+# A refreshed companion alone cannot supersede a needle stream.
+STUDY = "083fd09065af88c4ff2523e3a348ae4938ef21d2a40db0b8a12399d5e17ba4ff"
+REBUILT = {
+    "Fir": "d7e1e2be768ee50ad98cbb00a28bc15635d522405ae871dc76bcb7327f6fe95e",
+    "FirWide": "bcd6f929a520c41e426a89f9f1847d488885cf72b7f41519880d7323a61fa500"
+}
+
+
+def fingerprint(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
 
 # ValleyMesh.Bough has two shoulders and an eight-point fringe. ValleyMesh.Blade
 # has four corners. Both use opposite windings and share no vertices with bark.
@@ -79,35 +95,78 @@ def study(kits, reference):
     return meshes
 
 
+def foliage(key, vertices, faces):
+    """RidgeGrove.Spray and ValleySurface.HasSpray read wind, UV and kind."""
+    # The checked native rigid stride stores alpha just before TEXCOORD0.
+    points = []
+    moving = False
+    for alpha, wind, u, v, kind in struct.iter_unpack("<27xB4f", vertices):
+        if (alpha or not 0 <= wind <= 1 or not 0 <= u <= 1 or not 0 <= v <= 1
+                or kind not in (0, 2) or kind == 0 and (wind or u or v)):
+            raise ValueError("Invalid packed conifer channel: " + key)
+        moving |= wind > 0
+        points.append((u, v, kind))
+    seen = set()
+    for tri in struct.iter_unpack("<3H", faces):
+        if max(tri) >= len(points):
+            raise ValueError("Invalid conifer index: " + key)
+        (u, v, kind), (s, t, second), (x, y, third) = (points[i] for i in tri)
+        if not kind == second == third:
+            raise ValueError("Mixed bark and needle face: " + key)
+        seen.add(kind)
+        if kind == 2 and (s-u)*(y-v) == (x-u)*(t-v):
+            raise ValueError("Collapsed needle UV: " + key)
+    if seen != {0, 2} or not moving:
+        raise ValueError("Missing bark, needles or wind: " + key)
+
+
 def current():
-    """Bind every level to its master, then check the retained needle streams."""
+    """Bind every level to its master and account for the complete study."""
     if __package__:
         from .Blender import masters
     else:
         from Blender import masters
-    from kit_buffers import decode, native
+    from kit_buffers import decode, digest, native
     policies = masters.lod.read()
+    if not REBUILT.keys() <= set(TREES):
+        raise ValueError("Unknown conifer replacement")
     reference = PROJECT / "SourceAssets/Conifers"
     retained = {f.name for f in reference.glob("*.asset")}
     expected = {f"{tree}_LOD{i}.asset" for tree in TREES for i in range(3)}
     if retained != expected:
         raise ValueError("Incomplete historical conifer study")
-    import hashlib
+    if fingerprint({name: masters.sha(reference / name) for name in retained}) != STUDY:
+        raise ValueError("Changed historical conifer study")
     meshes = {}
     for tree in TREES:
         plan = masters.setup(tree, policies)
         masters.bind(plan, masters.MASTERS)
+        revised = {}
+        replaced = False
         for key in plan['levels']:
             path = KITS / (key + ".asset")
-            vertices, indices = decode(native(path), key)
+            if not plan["bindings"][key]["materials"][0].get("builtin"):
+                raise ValueError("Changed conifer material slot: " + key)
+            stream = native(path)
+            vertices, indices = decode(stream, key)
+            foliage(key, vertices, indices)
+            if tree in REBUILT:
+                revised[key + ".bin"] = digest(stream)
             if path.name in retained:
                 original, faces = decode(native(reference / path.name), key)
-                if vertices[:len(original)] != original or indices[:len(faces)] != faces:
-                    raise ValueError("Needle study changed: " + key)
+                kept = vertices[:len(original)] == original and indices[:len(faces)] == faces
+                if not kept:
+                    if tree not in REBUILT:
+                        raise ValueError("Needle study changed: " + key)
+                    replaced = True
             raw = path.read_bytes()
-            if hashlib.sha256(raw).hexdigest() != plan['inputs'][str(path.relative_to(masters.ROOT))]:
+            if digest(raw) != plan['inputs'][str(path.relative_to(masters.ROOT))]:
                 raise ValueError('Conifer changed during verification: ' + key)
             meshes[path.name] = raw
+        if tree in REBUILT:
+            proof = dict(name=tree, blend_sha256=plan["blend_sha256"], files=revised)
+            if not replaced or fingerprint(proof) != REBUILT[tree]:
+                raise ValueError("Unverified conifer replacement: " + tree)
     if not retained.issubset(meshes):
         raise ValueError("Missing retained conifer levels")
     return meshes
@@ -125,4 +184,5 @@ if __name__ == "__main__":
         output.mkdir()
         for name, mesh in meshes.items():
             (output / name).write_bytes(mesh)
-    print("Wrote" if output else "Matched", len(meshes), "conifer meshes against Blender records and the retained needle study")
+    print("Wrote" if output else "Matched", len(meshes), "conifer meshes against Blender records,",
+          "archived needles and", len(REBUILT), "registered master replacements")

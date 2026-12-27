@@ -165,7 +165,7 @@ namespace Crossing
         // The owner supplies the entire tick's motion and elevations. A
         // short final shot spans only the matching prefix of that motion.
         internal static bool Actor(in Segment shot,in RidgeBody start,int dx,int dy,
-            int baseZ,int endBaseZ,int height,out Hit hit,double duration=1)
+            int baseZ,int endBaseZ,int height,out Hit hit,double duration=1,RidgeFlightPlate? plate=null)
         {
             if(height<0) throw new ArgumentOutOfRangeException(nameof(height));
             RequireDuration(duration,nameof(duration));
@@ -186,9 +186,24 @@ namespace Crossing
                 tx=shot.TX-Partial(dx,duration); ty=shot.TY-Partial(dy,duration);
                 relativeZ=(double)shot.TZ-baseZ-Partial((double)endBaseZ-baseZ,duration);
             }
+            if(plate!=null)
+            {
+                var a=start.Core.ToLocal(shot.X,shot.Y);
+                var b=start.Core.ToLocal(tx,ty);
+                var sections=plate.Sections;
+                for(int i=0;i<sections.Length;i++)
+                {
+                    double first=0,last=limit;
+                    ref readonly var p=ref sections[i];
+                    if(Axis((double)shot.Z-baseZ,relativeZ,p.Low,p.High,ref first,ref last) &&
+                       Axis(a.X,b.X,p.Left,p.Right,ref first,ref last) &&
+                       Axis(-a.Y,-b.Y,p.Rear,p.Nose,ref first,ref last))
+                        Take(ref hit,first,i);
+                }
+            }
             double leave=limit;
-            if(!Axis((double)shot.Z-baseZ,relativeZ,0,height,ref enter,ref leave)) return false;
-            for(int i=0;i<start.Parts;i++)
+            if(plate==null && !Axis((double)shot.Z-baseZ,relativeZ,0,height,ref enter,ref leave)) return false;
+            for(int i=0;plate==null && i<start.Parts;i++)
             {
                 var p=start.Part(i);
                 var site=p.Core;

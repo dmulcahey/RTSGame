@@ -12,6 +12,18 @@ The scene uses [Poly Haven](https://polyhaven.com/license) scans (CC0) in [Resou
 
 The mesh construction, structures, lighting, materials and collapse motion are original to this project. The water uses a procedurally generated texture in `Editor/WaterDetail.cs` and a bank map derived from the actual shoreline. Spray, wave contact impulses and audio timing use the same Unity physics samples.
 
+### Bank height maps
+
+The bank also uses the 2K grayscale `_Displacement.jpg` from each of these [Poly Haven CC0](https://polyhaven.com/license) scans. Use the provider's repeat in world metres for the native grain. The normalized height separates material layers and drives surface relief. The public survey owns ground elevation, walking and line of sight.
+
+| Scan | Creator | Physical repeat | Height source SHA-256 |
+| --- | --- | --- | --- |
+| [Rock Face 03](https://polyhaven.com/a/rock_face_03) | Dario Barresi (photography), Rico Cilliers (processing) | 2.7 × 2.7 m | `5d24ec5a7f4f7333bcf9c158f63d0059d9a3ba234eeff7570a5f6cf2f4522cd5` |
+| [Rocky Terrain 02](https://polyhaven.com/a/rocky_terrain_02) | Amal Kumar | 90 × 90 m | `84a544dad4d12da56962297dbc7c64813c918ca4942cc8b71b5a18799e454c24` |
+| [Worn Asphalt](https://polyhaven.com/a/worn_asphalt) | Amal Kumar | 2 × 2 m | `6051d3ca6a2ed587074651536b0b50fac9974c16aa89b273f2656a19426a38e1` |
+
+Unity imports these three maps as linear single-channel red (R8) with trilinear, repeating mips. Diffuse input is sRGB. GL normals and roughness are linear. Keep all channels registered at the same scale and orientation. Check the decoded mip samples in `ValleyResidencyTests` and compare the same camera through a material override and reset.
+
 ### Ridge Quays trees
 
 The Quays branch sheets use the 1K CC0 texture maps from [Island Tree 02](https://polyhaven.com/a/island_tree_02) and [Pine Tree 01](https://polyhaven.com/a/pine_tree_01). The [Poly Haven license](https://polyhaven.com/license) covers the downloaded assets. No model, web preview or generator package is needed at runtime.

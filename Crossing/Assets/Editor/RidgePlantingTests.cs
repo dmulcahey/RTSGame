@@ -60,6 +60,123 @@ namespace Crossing.Editor
                 "Lost sheltered growth, isolated leader or fixed crown.");
         }
 
+        // The concrete edge used to receive low plants beyond the dry
+        // hull. Exercise a real legal site with five staged stems, then
+        // compare live, public probe and restored submissions in order.
+        private static void CheckLoadingEdge(RidgeMap chart,Material leaves,string species)
+        {
+            var (report,dock,_)=ValleyMeshDataTests.TidalFixture(0,0);
+            report.Layout=chart;
+            // Headland survey, West #21 at the working quay.
+            dock.X=-218950;
+            dock.Y=-439000;
+            Check(ValleyScene.InstalledApron(report,dock,out var site),"Missing West loading edge.");
+            var pier=site.Pier;
+            Vector3 Bed(int beyond)
+            {
+                var p=site.At(-pier.DryLength-1750,-pier.DockHalf-beyond);
+                var world=RidgeField.World(p.X,p.Y,chart.Station);
+                world.y=chart.Grade(p.X,p.Y)*.001f;
+                return world;
+            }
+            var lip=Bed(1050);
+            var brush=Bed(4000);
+            var outside=Bed(8050);
+            Check(RidgeFootingCuts.TryService(chart,site,out float reach,out float bend) &&
+                  Mathf.Abs(bend)>.01f,"Missing west service curve.");
+            // At half length a smoothstep turn has half the lateral
+            // displacement. The old straight axis must keep its plants.
+            Vector3 Midpoint(float across)
+            {
+                float d=.5f*(reach+RidgeSettlements.DriveHalfWidth);
+                var p=site.At(-pier.DryLength-Mathf.RoundToInt(d*1000),Mathf.RoundToInt(across*1000));
+                var world=RidgeField.World(p.X,p.Y,chart.Station);
+                world.y=chart.Grade(p.X,p.Y)*.001f;
+                return world;
+            }
+            var track=Midpoint(.5f*bend);
+            var verge=Midpoint(0);
+            Check(Mathf.Abs(bend)*.5f>RidgeSettlements.DriveHalfWidth+2*RidgePlanting.WindMargin,
+                "The straight-axis negative control lies on the turn.");
+            var root=new GameObject("Observed loading edge");
+            var viewer=new GameObject("Loading edge observer");
+            var camera=viewer.AddComponent<Camera>();
+            var draws=new RidgePlanting.Submissions(leaves,leaves,false);
+            try
+            {
+                camera.enabled=false;
+                camera.aspect=1.8f;
+                var centre=(outside+track)*.5f;
+                camera.transform.position=centre+Vector3.up*24;
+                camera.transform.LookAt(centre,Vector3.right);
+                var waterfront=root.AddComponent<RidgeWaterfront>();
+                var plants=new RidgePlanting(leaves,8);
+                var tile=new ValleyMesh();
+                foreach (var p in new[] { lip,brush,outside,track,verge })
+                    tile.AddStand(species,Matrix4x4.Translate(p));
+                plants.Add(tile,root.transform);
+                const int all=31,boat=30,firm=20;
+                int shown=0;
+                bool publicPass=false;
+                plants.InspectSubmission=(settings,mesh,poses,start,count)=>{
+                    Check(settings.layer==(publicPass ? RidgePlanting.SurveyLayer : 8),
+                        "Apron submissions mixed survey and viewer layers.");
+                    for (int k=start;k<start+count;k++)
+                    {
+                        var p=poses[k].MultiplyPoint3x4(Vector3.zero);
+                        int bit=p==lip ? 1 : p==brush ? 2 : p==outside ? 4 : p==track ? 8 : p==verge ? 16 : 0;
+                        Check(bit!=0 && (shown&bit)==0,"An apron root moved or submitted twice.");
+                        shown|=bit;
+                    }
+                };
+                var origins=new[] { brush+Vector3.up,track+Vector3.up };
+                void Expect(DuelView? audience,int expected)
+                {
+                    waterfront.ObserveStrand(chart,audience,plants);
+                    shown=0;
+                    draws.Begin(camera,false,false);
+                    draws.AddGround(plants);
+                    Check(shown==expected,$"Observed loading edge {shown}, expected {expected}.");
+                    shown=0;
+                    publicPass=true;
+                    draws.Begin(camera,false,true);
+                    draws.AddGround(plants);
+                    draws.SubmitSurvey((1<<8)|(1<<RidgePlanting.SurveyLayer),origins);
+                    Check(shown==all,"Public lighting lost plants under a private dock.");
+                    publicPass=false;
+                    shown=0;
+                    draws.RestoreAndSubmitViewer();
+                    Check(shown==expected,$"Restored loading edge {shown}, expected {expected}.");
+                }
+                Expect(null,all);
+                dock.BuildTotal=10;
+                dock.BuildTicks=6;
+                Expect(report,boat);
+                dock.BuildTicks=5;
+                Expect(report,firm);
+                Expect(report,firm);
+                report.SwitchPairedViewer(1);
+                Expect(report,boat);
+                dock.BuildTicks=0;
+                Expect(report,firm);
+                dock.Seat=1;
+                Expect(report,boat);
+                dock.Seat=0;
+                dock.Health=0;
+                Expect(report,all);
+                dock.Health=1;
+                Expect(report,firm);
+                report.Units=Array.Empty<Contact>();
+                Expect(report,all);
+            }
+            finally
+            {
+                draws.Clear();
+                UnityEngine.Object.DestroyImmediate(viewer);
+                UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
@@ -153,7 +270,7 @@ namespace Crossing.Editor
                     }
                     return false;
                 }
-                void Inside(string key,Matrix4x4 m,int seat,int index,RidgeMap? chart=null)
+                bool Fits(string key,Matrix4x4 m,int seat,int index,RidgeMap? chart,out Vector3 corner)
                 {
                     var layout=chart??map;
                     var g=layout.Grove(seat,index);
@@ -167,8 +284,18 @@ namespace Crossing.Editor
                         float dx=Mathf.Abs(p.x-.001f*(g.X-RidgeLayout.OriginX));
                         float dz=Mathf.Abs(p.z-.001f*(layout.MainY-g.Y));
                         if (Mathf.Min(g.Width*.001f-dx,g.Depth*.001f-dz)<RidgePlanting.WindMargin-.001f)
-                            throw new InvalidOperationException($"{key} crossed grove {seat}/{index} at {p}.");
+                        {
+                            corner=p;
+                            return false;
+                        }
                     }
+                    corner=default;
+                    return true;
+                }
+                void Inside(string key,Matrix4x4 m,int seat,int index,RidgeMap? chart=null)
+                {
+                    if (!Fits(key,m,seat,index,chart,out var corner))
+                        throw new InvalidOperationException($"{key} crossed grove {seat}/{index} at {corner}.");
                 }
                 // Pin the authoring target from actual native submissions.
                 // E-cross and E-toe share both heights and depths. Keep the
@@ -265,13 +392,51 @@ namespace Crossing.Editor
                 }
                 int fringe=edgePlants.Plants?.Count??0;
                 Check(fringe>0,"West exposed shelf still has no low cover.");
+                var bough=new Vector3(-207.559f,8.65f,403.569f);
+                var standEye=new Vector3(-215.932f,18.397f,417.681f);
+                var rootBeds=new ValleyMesh();
                 foreach (int id in new[] { 16,17 })
                 {
                     var wood=new ValleyMesh();
                     var open=ValleyTerrain.WoodlotSites(shore,0,id,wood,0);
-                    var growth=ValleyTerrain.Woodlot(shore,0,id,new ValleyMesh()).Plants!;
+                    var timber=new ValleyMesh();
+                    var canopies=ValleyTerrain.Woodlot(shore,0,id,timber);
+                    var growth=canopies.Plants!;
+                    // Neighbouring crowns can collect at the boundary. A
+                    // tree must never follow its neighbour across the cut,
+                    // or detach from the socket used by the felling effect.
+                    var stems=timber.Plants!;
+                    var prior=wood.Plants!;
+                    Check(prior.Count==stems.Count,"A clearing socket disappeared.");
+                    for (int i=0;i<prior.Count;i++)
+                    {
+                        var (name,m)=stems[i];
+                        Check(name==prior[i].Item1 && m.GetColumn(3).Equals(prior[i].Item2.GetColumn(3))
+                            && growth[i].Item2.Equals(m),"Lost a paired crown or moved a cutting target.");
+                        Inside(name,m,0,id,shore);
+                    }
                     int original=open.Leaves.Plants!.Count;
+                    int moved=0,fixedLeaders=0;
+                    for (int i=0;i<original;i++)
+                    {
+                        var (name,m)=growth[i];
+                        var (species,pose)=open.Leaves.Plants[i];
+                        Check(name==species && m.determinant>0,"Replaced a sheltered crown or inverted a pose.");
+                        Inside(name,m,0,id,shore);
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                        int y=shore.MainY-Mathf.RoundToInt(m.m23*1000);
+                        Check(Mathf.Abs(m.m13-(shore.Grade(x,y)-65)*.001f)<.001f,
+                            "A sheltered plant lost contact with the slope.");
+                        if (name!=open.Pine) continue;
+                        if (m.GetColumn(3).Equals(pose.GetColumn(3))) fixedLeaders++;
+                        else moved++;
+                    }
+                    Check(moved>0 && fixedLeaders>0,"Uniform scatter or wholesale displacement of a grove.");
+                    Debug.Log($"Grove {shore.Code}/{id} shifted={moved} retained={fixedLeaders} "+
+                        $"sites/batches/triangles (bough stand) {Cost(open.Leaves,wood,bough,standEye)} -> "+
+                        Cost(canopies,timber,bough,standEye));
                     bool fallen=false;
+                    int bed=0;
                     float shortest=float.PositiveInfinity,tallest=0;
                     for (int i=original;i<growth.Count;i++)
                     {
@@ -283,7 +448,13 @@ namespace Crossing.Editor
                         Check(Mathf.Abs(Ground(foot)-foot.y-.065f)<.001f,$"Unrooted {key} on lot {id}.");
                         var tip=m.MultiplyPoint3x4(Vector3.up*Height(key,1));
                         var axis=m.GetColumn(1).normalized;
-                        if (Math.Abs(axis.y)<.35f)
+                        if (key=="NurseryGreen")
+                        {
+                            Check(0<tip.y-foot.y && tip.y-foot.y<stock,"Oversized root bed.");
+                            bed++;
+                            rootBeds.AddStand(key,m);
+                        }
+                        else if (Math.Abs(axis.y)<.35f)
                         {
                             // Reject the old axis-aligned pair and a free
                             // end floating farther than two root depths.
@@ -299,14 +470,18 @@ namespace Crossing.Editor
                         edgePlants.AddStand(key,m);
                     }
                     Check(fallen && tallest>2*shortest,$"Missing windfall or age spread on west lot {id}.");
+                    Check(bed>0,$"Bare bole on west lot {id}.");
+                    Debug.Log($"Root bed {shore.Code}/{id} pine={open.Pine} broadleaf={growth[0].Item1} shoots={bed}.");
                 }
                 // C2376D5A t1504. Test three rays over the upper chassis,
                 // including an intentionally misplaced sapling. Private
                 // player views also check cutout, lighting and lower feet.
                 var worker=RidgeScale.For(Side.Custodians,Hull.Worker);
-                void Sight(ValleyMesh cover,RidgeSize chassis,float x,float z,Vector3 eye)
+                void Sight(ValleyMesh cover,RidgeSize chassis,float x,float z,Vector3 eye,RidgeMap? chart=null)
                 {
-                    float h=.001f*shore.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(x*1000),shore.MainY-Mathf.RoundToInt(z*1000));
+                    var surfaceMap=chart??shore;
+                    float h=.001f*surfaceMap.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(x*1000),
+                        surfaceMap.MainY-Mathf.RoundToInt(z*1000));
                     var body=new Vector3(x,h+chassis.HeightM*.67f,z);
                     var across=Vector3.Cross(Vector3.up,eye-body).normalized*(chassis.WidthM*.28f);
                     bool Blocks(string key,Matrix4x4 m)
@@ -327,14 +502,208 @@ namespace Crossing.Editor
                     foreach (var (key,m) in cover.Plants!)
                         if (Blocks(key,m)) throw new InvalidOperationException($"{key} hid the chassis at {x},{z}.");
                 }
-                var bough=new Vector3(-207.559f,8.65f,403.569f);
-                var standEye=new Vector3(-215.932f,18.397f,417.681f);
                 Sight(edgePlants,worker,-217,395,bough);
                 Sight(edgePlants,worker,-217,395,standEye);
                 Sight(edgePlants,worker,-221,414,new Vector3(-208.301f,5.126f,416.011f));
                 var offshore=new Vector3(-249.47f,12.899f,488.879f);
                 Sight(shoulder,RidgeScale.For(Side.Custodians,Hull.Patrol),-248.55f,450.9f,offshore);
                 Sight(shoulder,RidgeScale.For(Side.FarShore,Hull.Patrol),-241.15f,450.9f,offshore);
+
+                // V16 extends the exposed spur, not the public obstacles.
+                // Check both working patrols and the worker from the live
+                // inspection position. These are deliberately uncut boxes.
+                var head=survey.WithHeadlands().AtScale().WithSites(Array.Empty<RidgeSite>());
+                CheckLoadingEdge(head,surface,"NurseryGreen");
+                CheckLoadingEdge(head,surface,"FieldBarley");
+                var coast=head.Coast!;
+                var heath=new ValleyMesh();
+                ValleyTerrain.Riparian(head,coast,heath);
+                // The projecting lip and exposed worker side are a
+                // single view. Check the complete public verge even
+                // without the private service lane removing its plants.
+                var verge=new ValleyMesh();
+                foreach (var (name,m) in heath.Plants!)
+                {
+                    if (m.m03 < -232 || m.m03 > -195 || m.m23 < 389 || m.m23 > 416) continue;
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*m.m03);
+                    int y=head.MainY-Mathf.RoundToInt(1000*m.m23);
+                    Check(Mathf.RoundToInt(m.m13*1000)==head.Grade(x,y)-44 &&
+                        Height(name,m.m11)<=stock+.001f,"Exposed shoot lost its root or became cover.");
+                    verge.AddStand(name,m);
+                }
+                Check(verge.Plants is { Count:>0 },"Missing public verge.");
+                Sight(verge,worker,-217.059f,395.535f,bough,head);
+                Sight(verge,worker,-217,395,bough,head);
+                Sight(verge,worker,-217,395,standEye,head);
+                Sight(verge,worker,-221,414,new Vector3(-208.301f,5.126f,416.011f),head);
+                Debug.Log($"Public verge {head.Code} sites/batches/triangles (bough stand): "+
+                    Cost(verge,new ValleyMesh(),bough,standEye));
+                var risePlants=new ValleyMesh();
+                int cones=0,tufts=0;
+                bool grassOnRock=false,grassBelow=false,tallHeads=false,lowSedge=false;
+                foreach (var (name,m) in heath.Plants!)
+                {
+                    if (m.m03< -275 || m.m03> -240 || m.m23<418 || m.m23>452) continue;
+                    risePlants.AddStand(name,m);
+                    bool tall=name is "FirWide" or "LarchWide";
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                    int y=head.MainY-Mathf.RoundToInt(m.m23*1000);
+                    int sink=head.Grade(x,y)-Mathf.RoundToInt(m.m13*1000);
+                    var (boxes,factor)=Native(name);
+                    var pose=RidgePlanting.PlantPose(m,factor);
+                    float radius=0,top=0;
+                    foreach (var bounds in boxes)
+                    for (int k=0;k<8;k++)
+                    {
+                        var p=pose.MultiplyVector(bounds.center+Vector3.Scale(bounds.extents,
+                            new Vector3((k&1)==0 ? -1:1,(k&2)==0 ? -1:1,(k&4)==0 ? -1:1)));
+                        radius=Math.Max(radius,new Vector2(p.x,p.z).magnitude+RidgePlanting.WindMargin);
+                        top=Math.Max(top,p.y);
+                    }
+                    Check(m.determinant>0 && (sink==44 || tall && sink==290),
+                        $"Lost root contact on the spur at {x},{y}.");
+                    Check(radius<=(tall ? ValleyTerrain.ReturnCrown : ValleyTerrain.StrandRadius)+.001f,
+                        $"A {name} exceeded wind or clearing bounds at {x},{y}.");
+                    if (tall)
+                    {
+                        int dry=RidgePier.For(head.WorldScale,head.Scale).ServiceDistance;
+                        Check(coast.Dry(x,y,dry,dry),"A pine occupied the service apron.");
+                        if (sink==290) cones++;
+                    }
+                    else
+                    {
+                        Check(top<=stock+.001f,"Raised foliage overtopped the patrol.");
+                        if (m.m23>439) tufts++;
+                        // The working shoulder previously went bare below
+                        // the first rock fold. Require a low sedge rim and
+                        // ripe seed heads on both sides of the break.
+                        if (name=="FieldBarley" && m.m23>439)
+                        {
+                            bool raised=coast.RockRise(x,y)>0;
+                            grassOnRock|=raised;
+                            grassBelow|=!raised;
+                            tallHeads|=top>stock*.62f;
+                        }
+                        if (name=="StrandSedge" && m.m23>439) lowSedge|=top<stock*.39f;
+                    }
+                }
+                Check(cones>0 && tufts>0,"Empty crest or exposed strand on a headland.");
+                Check(grassOnRock && grassBelow && lowSedge && tallHeads,
+                    $"Missing broken seed bank on {head.Code}. Raised={grassOnRock}, apron={grassBelow}, " +
+                    $"low={lowSedge}, tall={tallHeads}.");
+                var crestEye=new Vector3(-239.266f,5.881f,426.136f);
+                var quayEye=new Vector3(-222.511f,24.801f,423.509f);
+                // #11 t871 approaches from behind the service beach.
+                // Final-position checks miss the earlier occlusion.
+                var arrivalEye=new Vector3(-256.677f,24.049f,488.310f);
+                Sight(risePlants,worker,-249.749f,429.862f,arrivalEye,head);
+                Sight(risePlants,worker,-255.5f,428.964f,crestEye,head);
+                Sight(risePlants,RidgeScale.For(Side.Custodians,Hull.Patrol),-248.55f,450.9f,quayEye,head);
+                Sight(risePlants,RidgeScale.For(Side.FarShore,Hull.Patrol),-241.15f,450.9f,quayEye,head);
+                Debug.Log($"Headland {head.Code} tall={cones} low={tufts} sites/batches/triangles (crest quay): "+
+                    Cost(risePlants,new ValleyMesh(),crestEye,quayEye));
+
+                foreach (int id in new[] { 16,17 })
+                {
+                    var stems=new ValleyMesh();
+                    var originalWood=new ValleyMesh();
+                    var rawHead=ValleyTerrain.WoodlotSites(head,0,id,originalWood,0);
+                    var stand=ValleyTerrain.Woodlot(head,0,id,stems);
+                    // The nearest mature root is the harvest socket. Fit
+                    // both native layers on the immutable sites and reject
+                    // a blind enlargement against the actual LOD corners.
+                    var mature=stems.Plants!;
+                    var native=originalWood.Plants!;
+                    Check(mature.Count==native.Count,"An open crown changed the harvest set.");
+                    var field=new RidgePlanting(surface,8);
+                    field.Add(stand,root.transform);
+                    field.Add(stems,root.transform);
+                    field.Damage(.73f);
+                    bool turned=false,crossed=false;
+                    for (int j=0;j<mature.Count;j++)
+                    {
+                        var (key,pose)=mature[j];
+                        var (priorName,prior)=native[j];
+                        var (leaf,crown)=stand.Plants![j];
+                        Check(key==priorName && leaf==rawHead.Leaves.Plants![j].Item1 &&
+                            pose.GetColumn(3).Equals(prior.GetColumn(3)) && pose.Equals(crown),
+                            "Separated mature layers or moved a harvest root.");
+                        Inside(key,pose,0,id,head);
+                        Vector3 foot=prior.GetColumn(3);
+                        Check(field.TryTrunk(foot,true,out var cut,out float height) && cut==foot && height>0,
+                            "Loss moved the public cutting socket.");
+                        turned|=pose.GetColumn(0).magnitude>prior.GetColumn(0).magnitude+.001f &&
+                            Mathf.Abs(pose.m01)+Mathf.Abs(pose.m21)>.001f;
+                        var excessive=crown*Matrix4x4.Scale(new Vector3(2,1,2));
+                        crossed|=!Fits(leaf,excessive,0,id,head,out _);
+                    }
+                    Check(turned && crossed,"Missing outward crown or invalid growth control.");
+                    int Linked(ValleyMesh leaves)
+                    {
+                        int n=0;
+                        foreach (var (name,m) in leaves.Plants!)
+                        {
+                            Inside(name,m,0,id,head);
+                            if (Mathf.Abs(m.m03+213)<1.1f && m.m23>378.7f && m.m23<389.3f) n++;
+                        }
+                        return n;
+                    }
+                    // Count the projecting lot's low shoulder separately.
+                    // Seeds deep on the seam can pass the linked-root check
+                    // while leaving a straight lane below them.
+                    if (id==16)
+                    {
+                        bool Projects(ValleyMesh field)
+                        {
+                            foreach (var (name,m) in field.Plants!)
+                                if (Mathf.Abs(m.m03+213)<1.1f && m.m23>386.5f && m.m23<389.3f)
+                                    return true;
+                            return false;
+                        }
+                        Check(!Projects(rawHead.Leaves) && Projects(stand),"Lost the sheltered lower shoulder.");
+                    }
+                    int across=Linked(stand);
+                    Check(Linked(rawHead.Leaves)==0 && across>0,"A false open lane separates the touching woods.");
+                    Debug.Log($"Joined grove {head.Code}/{id} inner={across} sites/batches/triangles (bough stand): "+
+                        Cost(stand,stems,bough,standEye));
+                }
+                // These low fans are neither cuttable trees nor detachable
+                // cover. Check both ends of the LOD chain with the actual
+                // posed beds, then clear and restore the occupied patch.
+                var beds=new RidgePlanting(surface,8);
+                beds.Add(rootBeds,root.transform);
+                Check(!beds.TryTrunk(bough,true,out _,out _),"Understory became a trunk.");
+                int allRoots=rootBeds.Plants!.Count;
+                void BedDraw(float scale,Plane[] planes,int lod,int expected)
+                {
+                    int drawn=0;
+                    var model=MeshAt("NurseryGreen",lod);
+                    beds.Inspect(bough,scale,planes,(settings,mesh,poses,start,count)=>{
+                        Check(mesh==model && (settings.shadowCastingMode==ShadowCastingMode.On)==(lod==0),
+                            "Wrong root-bed tier or shadow caster.");
+                        for (int k=start;k<start+count;k++)
+                        for (int corner=0;corner<8;corner++)
+                        {
+                            var b=mesh.bounds;
+                            var p=poses[k].MultiplyPoint3x4(new Vector3((corner&1)==0 ? b.min.x : b.max.x,
+                                (corner&2)==0 ? b.min.y : b.max.y,(corner&4)==0 ? b.min.z : b.max.z));
+                            var wind=Vector3.one*(RidgePlanting.WindMargin-.0002f);
+                            Check(settings.worldBounds.Contains(p-wind) && settings.worldBounds.Contains(p+wind),
+                                "Lost wind margin from the sloping root bed.");
+                        }
+                        drawn+=count;
+                    });
+                    Check(drawn==expected,$"Root bed submitted {drawn}, expected {expected}.");
+                }
+                BedDraw(100,box,0,allRoots);
+                BedDraw(100,Box(-1,1),0,allRoots); // Offscreen casters survive.
+                BedDraw(.0001f,Box(-1,1),2,0);
+                beds.Damage(1);
+                BedDraw(.0001f,box,2,allRoots);
+                beds.ClearGround(new List<Rect>{Rect.MinMaxRect(-side,-side,side,side)},true);
+                BedDraw(.0001f,box,2,0);
+                beds.ClearOccupied();
+                BedDraw(100,box,0,allRoots);
                 Debug.Log($"Cut shoulder {shore.Code} offshore sites/batches/triangles: "+
                     Cost(shoulder,new ValleyMesh(),offshore,standEye));
                 Debug.Log($"Shelf {shore.Code} low={fringe} extra sites/batches/triangles (bough stand): "+

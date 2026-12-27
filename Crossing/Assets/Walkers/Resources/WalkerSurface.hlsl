@@ -475,7 +475,8 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     float3 n = normalize(i.normalWS);
     float4 coord = TransformWorldToShadowCoord(i.world, false);
     Light sun = GetMainLight(coord, true, false);
-    float shadow = lerp(sun.shadowAttenuation, 1.0, GetMainLightShadowFade(i.world));
+    float keyFade = GetMainLightShadowFade(i.world);
+    float shadow = lerp(sun.shadowAttenuation, 1.0, keyFade);
     if (_InspectionMatte > .5)
     {
         // Neutral inspection excludes texture relief, colour, emission, flash,
@@ -487,6 +488,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
         return half4(gray, gray, gray, 1);
     }
 
+    float skyVisibility = RidgeLocalSky(i.world,n,sun.direction,keyFade);
     FinishData f;
     f.paint = i.color.rgb;
     f.normal = n;
@@ -503,6 +505,9 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     if (i.local.w > 1.5 && _HeavyFinish < .5)
     {
         RidgeScar(i.local.xyz,_RidgeScar,i.identity.z,f.paint,f.metal,f.roughness);
+        ambient *= skyVisibility;
+        float3 returnSky = RidgeEquipmentSky(f.paint,n.y,f.emission,skyVisibility*f.visibility);
+        ambient = RidgeEquipmentDiffuse(ambient,returnSky,f.metal);
         float3 tactical = f.paint * (ambient * RidgeSkyFill(i.world,n) + sun.color * saturate(dot(n, sun.direction)) * shadow);
         return half4(WalkerHaze(tactical, i.world, v, sun.direction), 1);
     }
@@ -542,9 +547,14 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     float3 bounce = lerp(float3(.204,.158,.109),float3(.08,.17,.188),onBridge);
     // The diffuse cube is the global sky. Both detail paths must
     // lose its covered lobe before the separate ground return.
-    ambient *= RidgeSkyFill(i.world,f.normal);
+    float openSky = RidgeSkyFill(i.world,f.normal);
+    ambient *= openSky;
+    ambient *= skyVisibility;
     ambient += bounce * saturate(.65-.65*f.normal.y);
     reflection = lerp(reflection, bounce, .46*smoothstep(.07,.79,-reflected.y));
+    float3 equipmentSky = RidgeEquipmentSky(f.paint,f.normal.y,f.emission,openSky*skyVisibility);
+    ambient = RidgeEquipmentDiffuse(ambient,equipmentSky,f.metal);
+    reflection = RidgeEquipmentReflection(reflection,equipmentSky,reflected.y);
     half fresnel = Pow4(1 - saturate(dot(f.normal, v)));
     float3 color = EnvironmentBRDF(brdf, ambient, reflection, fresnel) * f.visibility;
     sun.shadowAttenuation = shadow;
@@ -558,6 +568,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     {
         CLUSTER_LIGHT_LOOP_SUBTRACTIVE_LIGHT_CHECK
         Light lamp = GetAdditionalLight(lightIndex, i.world, half4(1,1,1,1), true);
+        lamp.color *= skyVisibility;
         color += LightingPhysicallyBased(brdf, lamp, f.normal, v, true, false);
     }
     #endif

@@ -108,10 +108,13 @@ namespace Crossing
             private readonly double c,s;
             internal Projection(in RidgeSite site)
             { w=site.LocalHalfX; h=site.LocalHalfY; c=site.cosine; s=site.sine; }
+            internal (double X,double Y) Unproject(int ox,int oy,int x,int y) =>
+                Unrotate((double)x-ox,(double)y-oy,c,s);
+            internal (int X,int Y) Project(int ox,int oy,double x,double y) => Rotate(ox,oy,x,y,c,s);
             internal (int X,int Y) Nearest(int ox,int oy,int x,int y)
             {
-                var p=Unrotate((double)x-ox,(double)y-oy,c,s);
-                return Rotate(ox,oy,Math.Clamp(p.X,-w,w),Math.Clamp(p.Y,-h,h),c,s);
+                var p=Unproject(ox,oy,x,y);
+                return Project(ox,oy,Math.Clamp(p.X,-w,w),Math.Clamp(p.Y,-h,h));
             }
         }
 
@@ -269,6 +272,17 @@ namespace Crossing
             int low=map.Grade(X,Y),high=low;
             void Include(int z) { low=Math.Min(low,z); high=Math.Max(high,z); }
 
+            // V16 adds one interior height maximum per natural return.
+            // A rotated footprint may enclose it without crossing it.
+            if(coast!=null && map.Headlands && Y-HalfY<north)
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
+                {
+                    var peak=coast.SpurPeak(bank);
+                    var p=ToLocal(peak.X,peak.Y);
+                    if(Math.Abs(p.X)<=LocalHalfX+Epsilon && Math.Abs(p.Y)<=LocalHalfY+Epsilon)
+                        Include(coast.DryGrade(peak.X,peak.Y));
+                }
+
             // The grid's guard nodes repeat the grade at the seam. Clamp
             // them to the playable edge, including both rear crest junctions.
             int x0=Math.Max(0,(X-HalfX-grid.Left)/pitch);
@@ -323,9 +337,9 @@ namespace Crossing
                     if(top>=0 && top<=1) Sample(top);
                 }
 
-                // The coast falls away from each seam, but its height
-                // and profile can both turn along that seam. A plate's
-                // extrema are on its edges or the included seam vertices.
+                // Outside the enclosed peaks and seam vertices, a
+                // plate's remaining extrema lie on its boundary. Horizontal
+                // edges can cross a v16 spur between level corners.
                 // Ask the coast for the full range across the projected
                 // survey and profile knots on one face. Bisect down to
                 // individual wire samples only when it can grow.
@@ -338,7 +352,7 @@ namespace Crossing
                     if(l>=left && r<=right && u>=north) return;
                     bool side=r<=left || l>=right;
                     bool top=v<=north && l>=left && r<=right;
-                    if(side && u==v || top && l==r) return;
+                    if(side && u==v && (!map.Headlands || u>=north) || top && l==r) return;
                     if(side || top)
                     {
                         var range=sea.DryBounds(l,u,r,v);

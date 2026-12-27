@@ -207,7 +207,7 @@ namespace Crossing
         {
             var prior=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithBights();
             var library=new MatchLibrary(folder);
-            var games=new[]{prior,prior.WithRelief(),prior.WithCapes()}.Select(map=>
+            var games=new[]{prior,prior.WithRelief(),prior.WithCapes(),prior.WithHeadlands()}.Select(map=>
             {
                 var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,combatRules:combat);
                 using var record=game.Record(Duel.Rate,Duel.Rate,watch:true);
@@ -568,6 +568,10 @@ namespace Crossing
             Console.WriteLine($"PASS legal Guard solo save at {cut}, clip, seek and both seats through {tape.EndTick}, impacts {ends[0].Tick}/{ends[1].Tick}");
         }
 
+        // Transit v1 aimed at Dock clearance. Its otherwise valid packets,
+        // checkpoints and issue notes must never adopt the fitted surfaces.
+        private const int ClearanceAimRevision=1;
+
         // Quiet legal orders expose metadata drift even before any Patrol
         // shoots. Keep this with the archive reader when launch fields change.
         private static void TransitArchive(string folder)
@@ -650,7 +654,12 @@ namespace Crossing
                 RidgeWatchWorkload.ObservationHash(other.AudienceView()),"Watch ignored a speed-only change");
             var note=new MatchIssue(quiet.View(0),0,Array.Empty<int>(),0,IssueTest.None,0);
             RejectRecording(()=>note.Bind(fast.Window(0,0,0,0),"wrong"),"issue bound to a different speed");
-            note.Bind(usual.Window(0,0,0,0),"right");
+            var window=usual.Window(0,0,0,0);
+            int revision=note.aimRevision;
+            note.aimRevision=ClearanceAimRevision;
+            RejectRecording(()=>note.Bind(window,"stale"),"v1 Transit issue with current recording");
+            note.aimRevision=revision;
+            note.Bind(window,"right");
             Require(note.boardVersion==relief.BoardVersion && note.aimRevision==RidgeMountGeometry.AimRevision &&
                 note.guardSpeedMmPerSecond==speed.Initial && note.patrolGeometry==RidgeMountGeometry.Identity,
                 "Lost Transit profile in issue");
@@ -683,11 +692,22 @@ namespace Crossing
             }
             static void ChangeSpeed(byte[] state,int value) => BinaryPrimitives.WriteInt32LittleEndian(
                 state.AsSpan(Geometry(state)+RidgeMountGeometry.Identity.Length),value);
+            static void ChangeRevision(byte[] state,int value)
+            {
+                var field=state.AsSpan(Geometry(state)-sizeof(int));
+                Require(BinaryPrimitives.ReadInt32LittleEndian(field)==RidgeMountGeometry.AimRevision,
+                    "Missing current Transit aim revision");
+                BinaryPrimitives.WriteInt32LittleEndian(field,value);
+            }
+            var current=end.SaveState();
+            Require(Duel.RestoreState(current).SaveState().SequenceEqual(current),"Current Transit checkpoint changed");
+            foreach(int invalid in new[]{ClearanceAimRevision,RidgeMountGeometry.AimRevision+1})
+            {
+                var altered=(byte[])current.Clone();
+                ChangeRevision(altered,invalid);
+                RejectRecording(()=>Duel.RestoreState(altered),$"Transit aim revision {invalid}");
+            }
             var badState=end.SaveState();
-            BinaryPrimitives.WriteInt32LittleEndian(badState.AsSpan(Geometry(badState)-sizeof(int)),
-                RidgeMountGeometry.AimRevision+1);
-            RejectRecording(()=>Duel.RestoreState(badState),"unknown Patrol aim revision");
-            badState=end.SaveState();
             badState[Geometry(badState)]^=1;
             RejectRecording(()=>Duel.RestoreState(badState),"unknown Patrol mount geometry");
             badState=end.SaveState();
@@ -696,6 +716,10 @@ namespace Crossing
             int last=Array.FindLastIndex(match.Marks,m=>m.State!=null && m.Tick>0);
             Require(last>0,"Missing later Transit checkpoint");
             var old=match.Marks[last];
+            var stale=old.State!.ToArray();
+            ChangeRevision(stale,ClearanceAimRevision);
+            match.Marks[last]=new MatchMark(old.Tick,old.Applied,MatchRecording.Fingerprint(stale),stale);
+            RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"v1 Transit checkpoint in current history");
             var alternate=coast.Marks.Single(m=>m.Tick==old.Tick && m.Applied==old.Applied && m.State!=null);
             match.Marks[last]=alternate;
             RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"mixed Transit surveys");

@@ -38,7 +38,7 @@ namespace Crossing
             {
                 Gathered=0;
                 picks.Span.Fill(Poison);
-                poses.Span.Fill(new Pose(-1,-1));
+                poses.Span.Fill(new Pose(-1,-1,default,false));
             }
             internal bool UnwrittenPose(int slot) => poses[slot].Surface<0;
             internal bool Poisoned(int slot) => picks[slot].Raw==Poison.Raw;
@@ -61,13 +61,13 @@ namespace Crossing
                 Span<Surface> pieces=stackalloc Surface[body.Parts];
                 for(int i=0;i<pieces.Length;i++)
                     pieces[i]=new Surface(body.Part(i),body.X,body.Y);
-                var pose=new[]{new Pose(0,pieces.Length)};
+                var pose=new[]{new Pose(0,pieces.Length,default,false)};
                 foreach(int dx in new[]{-actor.Range,0,actor.Range})
                 foreach(int dy in new[]{-actor.Range,0,actor.Range})
                 {
                     int x=body.X+dx,y=body.Y+dy;
                     var expected=RidgeBody.Point(x,y).To(body);
-                    var hit=Line(pieces,pose,0,AimClass.Live,x,y,body.X,body.Y);
+                    var hit=Line(pieces,pose,null,0,AimClass.Live,x,y,body.X,body.Y);
                     if(hit.X!=x || hit.Y!=y || hit.TX!=expected.TX || hit.TY!=expected.TY)
                         throw new InvalidOperationException("Packed firing face changed the impact position");
                     for(int i=0;i<body.Parts;i++)
@@ -1968,8 +1968,8 @@ namespace Crossing
                 var gun=RidgeAdd(0,Hull.Patrol,(x,y));
                 var old=RidgeAdd(1,Hull.Patrol,(ox,oy));
                 var other=RidgeAdd(2,Hull.Patrol,(clear,y));
-                if(CoversFrom(gun,CombatBody(old),x,y,reach,CurrentPassages) ||
-                    !CoversFrom(gun,CombatBody(other),x,y,reach,CurrentPassages))
+                if(CoversFrom(gun,old,CombatBody(old),x,y,reach,CurrentPassages) ||
+                    !CoversFrom(gun,other,CombatBody(other),x,y,reach,CurrentPassages))
                     throw new InvalidOperationException("Approach accepted a covered corner or rejected the clear lane.");
                 gun.FiringAt=old.Id;
                 EnterPhase(RidgePhase.Combat);

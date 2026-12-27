@@ -74,6 +74,7 @@ namespace Crossing
         int? strandMap;
         RidgePlanting? strand;
         List<Rect> clearings=new(), visible=new();
+        readonly List<RidgePlanting.ServiceLane> services=new();
 
         // These clumps have their own occupancy cache. The dry terrain,
         // trees on rock and the public road atlas never change with sight.
@@ -83,6 +84,7 @@ namespace Crossing
             if (strandMap!=fingerprint)
             {
                 clearings.Clear();
+                services.Clear();
                 strandMap=fingerprint;
                 strand=null;
                 if (map.Coast is { } survey)
@@ -91,8 +93,15 @@ namespace Crossing
                     strand.Add(ValleyTerrain.Strand(map,survey),transform);
                 }
             }
-            if (strand==null || map.Coast is not { } coast) return;
+            if (strand!=null) ObserveStrand(map,view,strand);
+        }
+
+        internal void ObserveStrand(RidgeMap map,DuelView? view,RidgePlanting field)
+        {
+            if (map.Coast is not { } coast) return;
             visible.Clear();
+            int count=0;
+            bool changed=false;
             void Reserve((int L,int T,int R,int B) box)
             {
                 var a=RidgeField.World(box.L,box.B,map.Station);
@@ -106,7 +115,27 @@ namespace Crossing
                 if (unit.Health<=0 || !map.Flanks && unit.Y>coast.ShelfTop) continue;
                 if (unit.Kind==Hull.Dock)
                 {
-                    if (coast.TryDock(unit.X,unit.Y,out var dock,heading:unit.WorldScale ? unit.Heading : null)) Reserve(dock.DockBounds);
+                    // An observed hull reserves its own space. Only the
+                    // installed loading surface also clears the dry edge.
+                    if (map.WorldScale && unit.WorldScale &&
+                        ValleyScene.InstalledApron(view,unit,out var installed))
+                    {
+                        Reserve(installed.DockBounds);
+                        Reserve(RidgeFootingCuts.FirmBounds(installed));
+                        if (count>=services.Count)
+                        {
+                            services.Add(new RidgePlanting.ServiceLane(map,installed));
+                            changed=true;
+                        }
+                        else if (!services[count].Matches(installed))
+                        {
+                            services[count]=new RidgePlanting.ServiceLane(map,installed);
+                            changed=true;
+                        }
+                        count++;
+                    }
+                    else if (coast.TryDock(unit.X,unit.Y,out var dock,
+                        heading:unit.WorldScale ? unit.Heading : null)) Reserve(dock.DockBounds);
                 }
                 else if (unit.Kind==Hull.Ferry)
                 {
@@ -122,13 +151,18 @@ namespace Crossing
                     Reserve((lot.X-lot.HalfX,lot.Y-lot.HalfY,lot.X+lot.HalfX,lot.Y+lot.HalfY));
                 }
             }
-            if (visible.Count==clearings.Count)
+            if (count<services.Count)
+            {
+                services.RemoveRange(count,services.Count-count);
+                changed=true;
+            }
+            if (!changed && visible.Count==clearings.Count)
             {
                 int i=0;
                 while (i<visible.Count && visible[i]==clearings[i]) i++;
                 if (i==visible.Count) return;
             }
-            strand.ClearGround(visible,all:map.Flanks);
+            field.ClearGround(visible,all:map.Flanks,lanes:services);
             (clearings,visible)=(visible,clearings);
         }
 

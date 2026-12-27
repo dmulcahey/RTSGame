@@ -195,10 +195,29 @@ namespace Crossing
             catch { EndApertures(context,camera); throw; }
         }
 
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private bool witnessedOcclusion;
+#endif
         private void EndRendering(ScriptableRenderContext context,Camera camera)
         {
             try { mirrorAir.End(camera); }
             finally { EndApertures(context,camera); }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (!witnessedOcclusion && camera == Tactical && valley.WideRiver && Quality)
+            {
+                witnessedOcclusion = true;
+                var ao = VolumeManager.instance.stack.GetComponent<ScreenSpaceAmbientOcclusionVolumeOverride>();
+                int prepared = 0;
+                foreach (var material in Resources.FindObjectsOfTypeAll<Material>())
+                {
+                    if (material && material.shader && material.shader.name == "Hidden/Universal Render Pipeline/ScreenSpaceAmbientOcclusion"
+                        && material.IsKeywordEnabled("_GTAO_MODE") && material.IsKeywordEnabled("_SAMPLE_COUNT_MEDIUM")
+                        && material.IsKeywordEnabled("_INTERLEAVED_GRADIENT") && material.IsKeywordEnabled("_SOURCE_DEPTH_NORMALS")) prepared++;
+                }
+                if (ao == null) Debug.Log("RIDGE_CONTACT missing active volume");
+                else Debug.Log(System.FormattableString.Invariant($"RIDGE_CONTACT frame={Time.frameCount} mode={ao.mode} active={ao.IsActive()} prepared={prepared} samples={ao.sampleCount} method={ao.method} radius={ao.radius:R} floor={ao.minimumRadiusInPixels} intensity={ao.intensity:R} falloff={ao.falloffDistance:R} down={ao.downsample} after={ao.afterOpaque} compute={ao.useComputeShader} temporal={ao.temporalFilter} depth={ao.depthSampling}"));
+            }
+#endif
         }
 
         internal static void ConfigureOutput(Tonemapping grading, bool active, float paper, float low, float peak)
@@ -279,6 +298,24 @@ namespace Crossing
             lighting.profile.TryGet(out occlusion);
             lens = Layer("FieldLens", 24);
             lens.profile.TryGet(out depthOfField);
+            if (landscape.WideRiver)
+            {
+                // Both profiles are instance copies. Keep the established radii,
+                // near fade, quality switch and after-opaque composition. Raster
+                // GTAO uses the actual terrain and walker normal passes without
+                // retaining another frame's depth, motion, colour or visibility.
+                if (occlusion == null || !lens.profile.TryGet(out deckOcclusion) || deckOcclusion == null)
+                    throw new System.InvalidOperationException("Both Ridge lenses require a contact profile.");
+                occlusion.mode = deckOcclusion.mode = ScreenSpaceAmbientOcclusionMode.GTAO;
+                // Track the physical contact radius down to the smallest
+                // permitted footprint. The default screen floor extends a
+                // half-metre horizon across metres of open deck at command.
+                occlusion.minimumRadiusInPixels = deckOcclusion.minimumRadiusInPixels = 1;
+                // Resolve the centre normal and depth at the same native
+                // pixel. Half-size depth reads use a half-texel offset that
+                // point-sampled normals do not share at thin silhouettes.
+                occlusion.downsample = deckOcclusion.downsample = false;
+            }
             Tactical = Make("Command", 39);
             Close = Make("Field camera", 33);
             Close.GetUniversalAdditionalCameraData().volumeLayerMask = 1 | (1 << 24);

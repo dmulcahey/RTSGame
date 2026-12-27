@@ -314,7 +314,7 @@ namespace Crossing
 
         private RidgeShotLine FiringLine(Unit source,Unit other)
         {
-            if(layout.WorldScale) return CombatBody(source).To(CombatBody(other));
+            if(layout.WorldScale) return AimSurface(source.Kind,CombatBody(source),other,CombatBody(other),out _);
             int x=source.MapX,y=source.MapY;
             // Old recordings use the pier centre for boats and the shore
             // anchor for field weapons.
@@ -647,7 +647,7 @@ namespace Crossing
             // Keep a valid route while its endpoint still covers the target.
             if(layout.WorldScale)
             {
-                if(u.Path?.Count>0 && CoversFrom(u,CombatBody(target),u.TargetX,u.TargetY,reach,TravelFor(u.Seat))) return;
+                if(u.Path?.Count>0 && CoversFrom(u,target,CombatBody(target),u.TargetX,u.TargetY,reach,TravelFor(u.Seat))) return;
                 bookings??=PrepareBookings(focus);
                 ApproachSurface(u,target,reach,bookings);
                 return;
@@ -829,7 +829,7 @@ namespace Crossing
                     var body=units[index];
                     long limit=(long)search+RidgeBody.Bound(body.Kind,Scale);
                     if(Math.Abs(x-body.MapX)>limit || Math.Abs(y-body.MapY)>limit) continue;
-                    shot=gun.To(CombatBody(body));
+                    shot=AimSurface(u.Kind,gun,body,CombatBody(body),out _);
                 }
                 else shot=FiringLine(u,units[index]);
                 long d = shot.Square;
@@ -1015,10 +1015,12 @@ namespace Crossing
                 internal readonly Hull Kind;
                 internal readonly bool CanRetarget;
 
-                internal Pose(int surface,int parts)
+                internal readonly Side Faction;
+                internal readonly bool Building;
+                internal Pose(int surface,int parts,Side faction,bool building)
                 {
                     this=default;
-                    Surface=surface; Parts=parts;
+                    Surface=surface; Parts=parts; Faction=faction; Building=building;
                 }
 
                 internal Pose(Unit actor,bool canRetarget)
@@ -1039,27 +1041,34 @@ namespace Crossing
             // order as RidgeBody.To, including its neutral slip.
             private readonly struct Surface
             {
-                private readonly RidgeSite.Projection face;
+                internal readonly RidgeSite.Projection Face;
                 private readonly int dx,dy,radius;
                 internal Surface(in RidgeBody body,int x,int y)
                 {
-                    face=new RidgeSite.Projection(body.Core);
+                    Face=new RidgeSite.Projection(body.Core);
                     dx=body.X-x; dy=body.Y-y; radius=body.Radius;
                 }
                 internal RidgeShotLine Project(int x,int y,int tx,int ty)
                 {
-                    var p=face.Nearest(tx+dx,ty+dy,x,y);
+                    var p=Face.Nearest(tx+dx,ty+dy,x,y);
                     var q=RidgeShotLine.Offset(p.X,p.Y,x,y,radius);
                     return new RidgeShotLine(x,y,q.X,q.Y);
                 }
             }
 
             private static RidgeShotLine Line(ReadOnlySpan<Surface> bodies,ReadOnlySpan<Pose> poses,
+                RidgeScaleSnapshot? transit,
                 int slot,AimClass type,int x,int y,int tx,int ty)
             {
                 // A point may have no pose in this cut, even as a live target.
                 if((type&AimClass.Point)!=0) return new RidgeShotLine(x,y,tx,ty);
                 ref readonly var target=ref poses[slot];
+                // Only docks have multiple surfaces. All three share the
+                // same rotation. Project the measured parts about the anchor,
+                // not the centre of the first clearance rectangle.
+                if(target.Parts>1 && transit!=null)
+                    return transit.DockPlate(target.Faction,target.Building).Aim(
+                        bodies[target.Surface].Face,tx,ty,x,y,out _);
                 var best=bodies[target.Surface].Project(x,y,tx,ty);
                 for(int i=1;i<target.Parts;i++)
                 {
@@ -1176,7 +1185,7 @@ namespace Crossing
                         var body=RidgeBody.From(actor.Kind,xs[i],ys[i],actor.Heading,actor.FaceX,actor.FaceY,
                             game.sides[actor.Seat],game.Scale);
                         for(int k=0;k<body.Parts;k++) surfaces.Add(new Surface(body.Part(k),xs[i],ys[i]));
-                        pose[i]=new Pose(start,surfaces.Count-start);
+                        pose[i]=new Pose(start,surfaces.Count-start,game.sides[actor.Seat],actor.BuildTicks!=0);
                         GatheredPose();
                     }
                 }
@@ -1262,10 +1271,12 @@ namespace Crossing
                     BeginningPick(i);
                     var job=jobs[i];
                     int x=xs[job.Slot],y=ys[job.Slot];
+                    var transit=combatRules==RidgeCombatRules.Transit && pose[job.Slot].Kind==Hull.Patrol
+                        ? terrain!.Scale : null;
                     if(job.Focus>=0)
                     {
                         int target=job.Focus;
-                        var line=Line(bodies,pose,target,types[target],x,y,xs[target],ys[target]);
+                        var line=Line(bodies,pose,transit,target,types[target],x,y,xs[target],ys[target]);
                         var primary=line.Square<=SquaredReach(job.Reach) ?
                             Contribution(job,pose,target,line) : new Pick(target,line,false,0);
                         // Only immutable range or terrain can reject a focus
@@ -1290,7 +1301,7 @@ namespace Crossing
                         if(type==AimClass.Dead) continue;
                         bool armed=(type&AimClass.Armed)!=0;
                         if(!armed && (danger || pose[job.Slot].Policy==FirePolicy.ArmedOnly)) continue;
-                        var shot=Line(bodies,pose,slot,type,x,y,xs[slot],ys[slot]);
+                        var shot=Line(bodies,pose,transit,slot,type,x,y,xs[slot],ys[slot]);
                         long d=shot.Square;
                         if(d>SquaredReach(job.Search) || best>=0 &&
                             !Outranks(armed,d,ids[slot],danger,nearest,ids[best])) continue;

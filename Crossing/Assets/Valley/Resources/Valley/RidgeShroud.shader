@@ -52,7 +52,22 @@ Shader "Crossing/RidgeShroud"
             // Limit the wide lobe to keep narrow authorized openings legible.
             // A short taper approaches the solid bank on bare land.
             static const float ShoulderLimit = .78;
-            half2 Coverage(float2 uv, float surfaceY, float localView, float commandView, bool surveyWater)
+            static const float SurveyRadius = .88;
+
+            // Minimum current and maximum unknown across the four adjacent
+            // cells. Use the same level-zero footprint at every distance.
+            float2 SightAxes(float2 tile, float2 r, inout float tapTotal)
+            {
+                float2 east = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(r.x,0.),0).rg;
+                float2 west = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(r.x,0.),0).rg;
+                float2 north = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(0.,r.y),0).rg;
+                float2 south = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(0.,r.y),0).rg;
+                tapTotal = tapTotal+east.r+west.r+north.r+south.r;
+                return float2(min(min(east.r,west.r),min(north.r,south.r)),
+                              max(max(east.g,west.g),max(north.g,south.g)));
+            }
+
+            half2 Coverage(float2 uv, float surfaceY, float localView, float farView, float commandView, bool surveyWater)
             {
                 float2 tile = uv*_SightGrid.xy;
                 float2 cell = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile,0).rg;
@@ -65,7 +80,8 @@ Shader "Crossing/RidgeShroud"
                 float2 xz = uv*_Survey.zw+_Survey.xy;
                 float tide = SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,xz/55.,2.).b;
                 float strength = clamp(1.+1.55*(tide-.5),.83,1.20);
-                float2 shoulder = ShoulderLimit*smoothstep(.015,.34,wide*strength);
+                const float fullShoulder = .34;
+                float2 shoulder = ShoulderLimit*smoothstep(.015,fullShoulder,wide*strength);
                 float2 required = smoothstep(0.,.23,cell);
                 float fringe = 0.;
                 // Resolve nearby opaque silhouettes above the public grade.
@@ -73,9 +89,14 @@ Shader "Crossing/RidgeShroud"
                 // inside a currently visible cell can yield to a raised part.
                 // Memory and unknown cells have required.x == 1. This
                 // adjustment cannot change either of those states.
-                UNITY_BRANCH if(localView>0. && required.x<1. && shoulder.x>0.)
+                bool closeBank = localView>0. && required.x<1. && shoulder.x>0.;
+                bool farBank = farView>0. && !surveyWater && required.y<1. && wide.x>.5*fullShoulder;
+                float grade = 0.;
+                UNITY_BRANCH if(closeBank || farBank)
+                    grade = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv,0).r;
+                float2 axes = -1.;
+                UNITY_BRANCH if(closeBank)
                 {
-                    float grade = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv,0).r;
                     float raised = smoothstep(.04,.18,surfaceY-max(grade,_WaterLevel));
                     // A thin blind row can all but disappear in the wide mip,
                     // leaving just the abrupt mandatory edge. On visible land
@@ -86,8 +107,7 @@ Shader "Crossing/RidgeShroud"
                     {
                         uint width, height;
                         _Sight.GetDimensions(width,height);
-                        const float radius = .88;
-                        float2 r = radius/float2(width,height);
+                        float2 r = SurveyRadius/float2(width,height);
                         float2 s = float2(r.x,-r.y);
                         float2 a = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+r,0).rg;
                         float2 b = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-r,0).rg;
@@ -125,13 +145,11 @@ Shader "Crossing/RidgeShroud"
                                    * smoothstep(0.,.18,surfaceY-_WaterLevel);
                         UNITY_BRANCH if(bare>0.)
                         {
-                            float2 east = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(r.x,0.),0).rg;
-                            float2 west = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(r.x,0.),0).rg;
-                            float2 north = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile+float2(0.,r.y),0).rg;
-                            float2 south = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile-float2(0.,r.y),0).rg;
-                            float axis = max(max(east.g,west.g),max(north.g,south.g));
+                            float tapTotal = a.r+b.r+c.r+d.r;
+                            axes = SightAxes(tile,r,tapTotal);
+                            float axis = axes.y;
                             float rim = max(axis,diagonal);
-                            current = min(current,min(min(east.r,west.r),min(north.r,south.r)));
+                            current = min(current,axes.x);
                             // Diagonals reach sqrt(2) times farther. Weight
                             // only their excess by inverse distance. Restore
                             // support as the centre enters the same cell.
@@ -146,16 +164,26 @@ Shader "Crossing/RidgeShroud"
                             // Require a fully current centre. All eight nearest
                             // cells must also be current (each weighs at least
                             // .25). Fade across the remaining subcell margin.
-                            float interior = all(cell==0.) ? smoothstep(radius,1.,current) : 0.;
+                            float interior = all(cell==0.) ? smoothstep(SurveyRadius,1.,current) : 0.;
                             float dry = smoothstep(.18,.36,min(grade,surfaceY)-_WaterLevel);
-                            // Only the overlap of current and unknown in the
-                            // broad footprint contributes. Subtract the same
-                            // amount from both channels to preserve memory.
                             float overlap = 2.*(1.-wide.x)*min(wide.x,wide.y);
-                            contact = land*bare*dry*interior*overlap*min(shoulder.x,shoulder.y);
+
+                            // In a narrow opening the broad mips can bury the
+                            // ground while leaving raised foliage clear. Reuse
+                            // the same eight taps. Trust their local average
+                            // only when it gains over two current samples and
+                            // the broad bank approaches half coverage.
+                            float nearby = .125*tapTotal;
+                            float excess = nearby - (1.-wide.x);
+                            float opening = smoothstep(.5*ShoulderLimit,.5,wide.x)
+                                          * smoothstep(.25,fullShoulder,excess);
+                            float relief = max(interior*overlap,opening);
+                            contact = land*bare*dry*relief*min(shoulder.x,shoulder.y);
                         }
-                        fringe = land*(1.-required.x)*smoothstep(0.,.01,shoulder.y)*lift;
-                        shoulder -= contact;
+                        // Restore only surplus shoulder, equally on both
+                        // channels. The mandatory floor stays in place even
+                        // in partially covered current cells.
+                        fringe = (1.-required.x)*(land*smoothstep(0.,.01,shoulder.y)*lift-contact);
                     }
                     // The public water plane has no raised silhouette. Share
                     // the remaining transmission with the outer mist as the
@@ -169,7 +197,37 @@ Shader "Crossing/RidgeShroud"
                     }
                     shoulder *= 1.-localView*raised*(1.-required.x);
                 }
-                return lerp(shoulder,1.,required)+fringe;
+                else if (!surveyWater && cell.x>.75 && required.y<1.)
+                {
+                    // Remembered land also meets the mandatory bank. A
+                    // currently visible centre contributes at least a quarter
+                    // to the bilinear sample, so it cannot enter this taper.
+                    // Keep the unknown floor opaque and leave a fraction of
+                    // memory visible even at the crest of the broad shoulder.
+                    float memory = smoothstep(.75,1.,cell.x);
+                    float bank = smoothstep(.5*ShoulderLimit,ShoulderLimit,shoulder.y);
+                    shoulder.y += (1.-shoulder.y)*ShoulderLimit*memory*bank*localView*commandView;
+                }
+                float2 cover = lerp(shoulder,1.,required)+fringe;
+                // At strategic scale a broad shoulder alone leaves a bright
+                // rectangular rim on bare ground. Finish the transition only
+                // where an adjacent cell confirms the same edge. Keep a
+                // fraction of the ground visible, protect raised contacts and
+                // never replace the mandatory surface or memory mask.
+                UNITY_BRANCH if(farBank && surfaceY-grade<.04)
+                {
+                    float bare = (1.-smoothstep(.015,.04,surfaceY-grade))
+                               * smoothstep(.18,.36,min(grade,surfaceY)-_WaterLevel);
+                    UNITY_BRANCH if(axes.x<0.)
+                    {
+                        float tapTotal = 0.;
+                        axes = SightAxes(tile,SurveyRadius*_SightGrid.xy/_SightGrid.zw,tapTotal);
+                    }
+                    float2 edge = smoothstep(0.,.5,float2(1.-axes.x,axes.y));
+                    float2 bank = smoothstep(.5*fullShoulder,.5*ShoulderLimit,wide);
+                    cover += (1.-cover)*edge*bank*(ShoulderLimit*farView*bare);
+                }
+                return cover;
             }
 
             // A bank seen almost edge-on scatters the same sky as the valley.
@@ -179,6 +237,51 @@ Shader "Crossing/RidgeShroud"
             {
                 half3 cloud=lerp(shade,volume.rgb/max(volume.a,.001h),saturate(volume.a*4));
                 return lerp(cloud,air,level*(.91h-.32h*volume.a));
+            }
+
+            // CurrentDetail RG encode the positive density gradient.
+            // A face falling away toward the sun receives more light.
+            // Pass the bearing in the same axes as the sampled curl.
+            half RollLight(half3 curl, half2 bearing)
+            {
+                return 1.35h*(curl.b-.475h)-.35h*dot(curl.rg-.5h,bearing);
+            }
+
+            // The mandatory bank is opaque even if the entire air column
+            // in front is clear. Close its remaining transmission on a lit
+            // layer at the public survey floor, never on the scene depth.
+            // Two heights give the low rolls parallax against the broad sheet.
+            half3 ClosedBank(half4 column, float3 origin, float3 ray, float reach, float room,
+                             half rolls, float2 wind, half3 shade, half3 crown, half3 air, half level)
+            {
+                // A hard march limit stretches the floor into a wall at
+                // grazing angles. Extend only its texture coordinates, with
+                // unit slope at the limit. The extension stays below one reach.
+                // Only transmitted light sees the terminal roll. Anchor
+                // both layers to the public path. Moving their coordinates
+                // with local opacity folded the texture at the sight edge.
+                float tail = reach*(max(0.,room-reach)/max(1.,room));
+                float2 foot = origin.xz + ray.xz*(reach+tail);
+                half3 sheet = SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,
+                    (foot+wind)/73.,1.5).rgb;
+                float2 front = origin.xz+ray.xz*(.75*(reach+tail))+1.45*wind;
+                float2 roll = float2(.8*front.x+.6*front.y,.8*front.y-.6*front.x);
+                half3 curl = SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,roll/24.,1.).rgb;
+                half2 bearing = half2(.8*_ValleySun.x+.6*_ValleySun.z,.8*_ValleySun.z-.6*_ValleySun.x);
+                rolls += (1.-column.a)*RollLight(curl,bearing);
+                half light = saturate(.46h+2.20h*(sheet.b-.475h)+rolls);
+                half3 radiance = column.rgb*(.74h+.55h*light)
+                               +(1.-column.a)*lerp(.62h*shade,crown,light);
+                // Rain scatters the broad sky, softening the valley's blue
+                // cast. Keep an overhead survey dark. Low rays gain depth
+                // through the public path, even at the edge of a clear cell.
+                half grey = dot(radiance,half3(.2126h,.7152h,.0722h));
+                half scatter = .19h+.29h*_RidgeClimate.x;
+                radiance = lerp(radiance,grey.xxx,scatter);
+                half low = 1.-smoothstep(.32,.80,-ray.y);
+                half path = low*smoothstep(8.,56.,reach);
+                radiance = lerp(radiance,crown,.34h*path);
+                return lerp(radiance,air,level*(.91h-.32h*column.a));
             }
 
             // Reuse the river spray's tileable slope and density channels.
@@ -227,9 +330,12 @@ Shader "Crossing/RidgeShroud"
                 bool backdrop=fade>=1.;
                 if(backdrop && (_MistDetail<.5 || min(eye.y,world.y)>=_Top)) return 0;
                 float depth = dot(world-eye,ray);
-                float localView=smoothstep(0.,2.,-edge)*(1.-smoothstep(68.,108.,depth));
+                float surveyInset=smoothstep(0.,2.,-edge);
+                float farWeight=smoothstep(68.,108.,depth);
+                float localView=surveyInset*(1.-farWeight);
+                float farView=surveyInset*farWeight*commandView;
                 half2 cover=backdrop ? half2(0,0) :
-                    max(Coverage(p/_Survey.zw,world.y,localView,commandView,surveyWater),smoothstep(0.,12.,edge));
+                    max(Coverage(p/_Survey.zw,world.y,localView,farView,commandView,surveyWater),smoothstep(0.,12.,edge));
                 half level=1.-smoothstep(.015,.365,abs(ray.y));
                 // An observed distant roof still has air between it and the
                 // eye. Keep the near field and steep command rays clear.
@@ -265,6 +371,14 @@ Shader "Crossing/RidgeShroud"
                 half3 crown=lerp(half3(.166,.211,.252),half3(.235,.224,.196),
                                  clearAir*(.36h+.64h*forward));
                 half3 shade=half3(.066,.092,.121)*daylight;
+                // Encounter the same sky as the valley through a wet bank.
+                // Use only the public ray and climate, never the hidden
+                // endpoint, shadow map, reflections or event lighting.
+                half rain = steps>0 && _ValleySun.w>.5 ? _RidgeClimate.x : 0.;
+                half3 returnLight = 0;
+                UNITY_BRANCH if (rain>0.)
+                    returnLight = (RidgeRainLight(ray)-crown*daylight)*RidgeLowAir(-ray.y);
+                half diffuseRain = RidgeCloudReturn();
                 half3 air=shade;
                 UNITY_BRANCH if(level>0)
                 {
@@ -274,6 +388,7 @@ Shader "Crossing/RidgeShroud"
                 half4 column=0;
                 half4 clipped=0;
                 float travel=0;
+                half rolls=0;
                 [loop] for(int i=0;i<steps;++i)
                 {
                     float segment = min(i==0 ? .5*stepLen : stepLen,span-travel);
@@ -296,7 +411,8 @@ Shader "Crossing/RidgeShroud"
                     half cap=smoothstep(roof-7.,roof+3.,h);
                     half skirt=1-smoothstep(0.,27.+40.*sky.b+14.*plume,max(boundary.x,boundary.y));
                     half thickness=(1-cap)*(1-known)*skirt;
-                    float extinction=thickness*(.185+.067*plume);
+                    float density=.185+.067*plume;
+                    float extinction=thickness*density;
                     half alpha=1.-exp2(-segment*extinction);
                     // Light the long rolls first. Keep the finer eddies in
                     // the density, leaving the visibility mask out of the light.
@@ -307,15 +423,31 @@ Shader "Crossing/RidgeShroud"
                     half rim=4*cap*(1-cap);
                     tone+=half3(.044,.046,.048)*rim*(.62h+.38h*forward);
                     tone*=daylight;
+                    UNITY_BRANCH if (rain>0.)
+                    {
+                        // The broad, diffuse component reaches the lower
+                        // folds. Attenuate the directional share through
+                        // the local column to the public cloud top.
+                        float up = max(0.,roof-h)/max(_ValleySun.y,.001);
+                        half beam = exp2(-density*up);
+                        tone+=light*returnLight*lerp(diffuseRain,rain,beam);
+                    }
                     // The two integrals share every sample. Only the one
                     // segment containing the surface can split in two.
                     half4 lightStep=half4(tone,1)*(1.-column.a);
                     if(toSurface>0. && toSurface<segment)
                         clipped=column+lightStep*(1.-exp2(-toSurface*extinction));
+                    // Average each roll at its own scattering site. These
+                    // weights and the terminal transmission sum to one.
+                    // The curl lookup above is in world Z,X order.
+                    rolls+=lightStep.a*alpha*RollLight(curl,_ValleySun.zx);
                     column+=lightStep*alpha;
                     if(toSurface>=segment) clipped=column;
                 }
                 half3 cloud=MistColour(column,shade,air,level);
+                UNITY_BRANCH if (unknown>0. && fade<1. && steps>0)
+                    cloud=ClosedBank(column,origin,ray,reach,room,rolls,wind,shade,
+                                     crown*daylight+returnLight*diffuseRain,air,level);
                 if(unknown>=1.0h && fade==0.) return half4(cloud,1);
                 half3 physical=MistColour(clipped,shade,air,level);
                 if(backdrop) return half4(physical,clipped.a);

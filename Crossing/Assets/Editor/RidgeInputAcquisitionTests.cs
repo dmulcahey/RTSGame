@@ -446,8 +446,8 @@ namespace Crossing.Editor
             Check(faster,new FieldHud.HudTarget(RidgeWatch.Scale+1,1),false);
         }
 
-        // F4/Tab runs during Update. The next repaint reconstructs the
-        // guarded Admin / Device callbacks before Enter can run.
+        // Movement and bright terrain can wash out a price. Check the
+        // native bounds and focus clearance here, and paint in Watch.
         private static void ProductionOffers()
         {
             // Staged counterexamples. Offscreen workers are still selected.
@@ -464,19 +464,81 @@ namespace Crossing.Editor
             counts.Include(new Contact { Kind=Hull.Worker,Health=30,State=Work.Gather });
             Require(counts.Summary(2)=="Gathering","empty cargo does not imply idle");
 
+            Require(DuelDesk.OfferPrice(260,0,null,true)==("260",true) &&
+                DuelDesk.OfferPrice(260,0,null,false)==("260 alloy",false) &&
+                DuelDesk.OfferPrice(120,8,null,true)==("120 A + 8 R",false) &&
+                DuelDesk.OfferPrice(120,8,"Needs Siege",true)==("Needs Siege",false) &&
+                DuelDesk.OfferPrice(260,0,"Resume free",true)==("Resume free",false),
+                "currency mark changed the quoted terms");
             var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
             hud.Begin(default);
+            bool flag=false,plain=false;
             foreach(var (width,height) in new[]{(960,540),(1440,900),(1920,1080),(3840,2160)})
-            foreach(int type in new[]{100,150})
+            foreach(int type in new[]{100,115,130,150})
             {
                 hud.TextSize=type;
                 hud.BeginLayout(width,height,default);
-                foreach(int count in new[]{3,4})
+                // The old exit target directly below Stop and the gutters
+                // between lookup, selection and research must release input.
+                var group=new DuelDesk.SelectionKeys(320,454);
+                foreach(var key in new[]{group.Home,group.Workers,group.Army,group.Scouts,group.All,group.Tech})
+                    hud.Cell(key,()=>{});
+                bool Hits(float x)=>hud.Hit(new Vector2(x,group.Home.center.y)*hud.PixelScale,false);
+                Require(!Hits((group.Home.xMax+group.Workers.x)*.5f) &&
+                    !Hits((group.All.xMax+group.Tech.x)*.5f) && !Hits(1050) &&
+                    Hits(group.Home.center.x) && Hits(group.Workers.center.x) && Hits(group.Tech.center.x),
+                    "selection group claimed an empty gutter or retained the old surrender target");
+                var ordinary=DuelDesk.GroupLabel(hud,group.Army,"Army","5");
+                var crowded=DuelDesk.GroupLabel(hud,new Rect(0,0,48,32),"Workers","50000");
+                Require(ordinary.Icon.width>0 && hud.Actual(ordinary.Icon).xMax<hud.Actual(ordinary.Text).x &&
+                    crowded.Icon==default && crowded.Text.width==48,"optional icon displaced a selection count");
+                void Pair(Rect box,string label,string value,bool centered)
                 {
-                    var cell=DuelDesk.OfferArea(320,400,count,count-1);
-                    void Check(string amount,int used,int limit)
+                    var pair=DuelDesk.CommandPair(hud,box,label,value,centered ? 17 : 16,centered ? 19 : 20,centered);
+                    var first=hud.Actual(pair.Lead);
+                    var last=hud.Actual(pair.Value);
+                    var full=hud.Actual(box);
+                    Require(first.x>=full.x && last.xMax<=full.xMax && first.xMax<last.x &&
+                        hud.LabelWidth(label,13,false)<=pair.Lead.width && hud.LabelWidth(value,14,true)<=pair.Value.width,
+                        $"command hierarchy {label} {value} at {width}/{type}");
+                    // The fallback keeps the original word and value together.
+                    box.width=hud.LabelWidth(value,14,true);
+                    var tight=DuelDesk.CommandPair(hud,box,label,value,16,20,centered);
+                    Require(tight.Lead==box && tight.Value==default,"clipped command pair");
+                }
+                var quick=DuelDesk.KeyText(new Rect(416,454,110,32),hud.PixelScale,0,false);
+                Pair(quick.Name,"Workers","5",true);
+                var exit=new Rect(980,454,140,32);
+                var title=DuelDesk.KeyText(exit,hud.PixelScale,0,false).Name;
+                var surrender=DuelDesk.SurrenderText(hud,exit,title,"Surrender",false);
+                var bound=DuelDesk.SurrenderText(hud,exit,title,"Surrender",true);
+                Require(bound.Flag==default && bound.Name==title,"flag stole Escape");
+                if(surrender.Flag.width>0)
+                {
+                    flag=true;
+                    Require(surrender.Flag.x>=exit.x+12 && surrender.Flag.xMax<surrender.Name.x &&
+                        surrender.Name.xMax<=exit.xMax && hud.LabelWidth("Surrender",18,false)<=surrender.Name.width,
+                        "flag covered caption or focus");
+                }
+                else { plain=true; Require(surrender.Name==title,"lost plain surrender label"); }
+                foreach(int count in new[]{3,4})
+                for(int slot=count-1;slot>=0;--slot)
+                {
+                    // Keep the failing rightmost 960px offer and vary the
+                    // origin. A fractional split must fit every native slot.
+                    var cell=DuelDesk.OfferArea(320,400,count,slot);
+                    var offer=new DuelDesk.OrderFace(hud,cell,"260 alloy",0,RidgeCapacity.Sites);
+                    Pair(offer.Title,"Build","Depot",false);
+                    Pair(offer.Title,"Train","Guard",false);
+                    if(count==3) Pair(offer.Title,"Launch","Skimmer",false);
+                    float pad=FieldHud.StackRail(hud.PixelScale)+1;
+                    var area=hud.Actual(cell);
+                    Require(hud.Actual(offer.Terms).x>=area.x+pad &&
+                        hud.Actual(offer.Limit).xMax<=area.xMax-pad && hud.Actual(offer.Title).xMax<=area.xMax-pad,
+                        "focus covered order terms");
+                    void Check(string amount,int used,int limit,bool alloy=false)
                     {
-                        var row=new DuelDesk.OrderFace(hud,cell,amount,used,limit);
+                        var row=new DuelDesk.OrderFace(hud,cell,amount,used,limit,alloy);
                         var button=hud.Actual(cell);
                         var sign=hud.Actual(row.Emblem);
                         var name=hud.Actual(row.Title);
@@ -485,26 +547,41 @@ namespace Crossing.Editor
                             box.y>=button.y && box.yMax<=button.yMax && box.width>0 && box.height>0;
                         Require(Fits(sign) && Fits(name) && Fits(fee) && !sign.Overlaps(name) &&
                             !sign.Overlaps(fee) && !name.Overlaps(fee),$"order face {width}/{type}");
-                        Require(hud.LabelWidth(amount,12,false)<=row.Terms.width,
-                            $"price width {amount} {width}/{type}");
+                        var mark=hud.Actual(row.Currency);
+                        Require(alloy ? Fits(mark) && mark.x>=button.x+pad && mark.xMax<fee.x &&
+                            !mark.Overlaps(sign) && !mark.Overlaps(name) : row.Currency==default,
+                            $"currency mark {width}/{type} slot {slot}/{count}");
+                        float need=hud.LabelWidth(amount,12,false);
+                        Require(need<=row.Terms.width && need<=fee.width/hud.PixelScale,
+                            $"price {amount} {width}/{type} slot {slot}/{count} needs {need:R} of {row.Terms.width:R} ({fee.width}px)");
                         if(limit==0)
                         {
                             Require(row.Limit==default && row.Amount=="","no fictitious slot count");
                             return;
                         }
                         var occupied=hud.Actual(row.Limit);
+                        float sites=hud.LabelWidth(row.Amount,12,false);
                         Require(row.Amount.EndsWith($"{used}/{limit}",StringComparison.Ordinal) &&
                             Fits(occupied) && !occupied.Overlaps(fee) && !occupied.Overlaps(name) &&
-                            hud.LabelWidth(row.Amount,12,false)<=row.Limit.width,$"site count {width}/{type}");
+                            sites<=row.Limit.width && sites<=occupied.width/hud.PixelScale,
+                            $"site count {width}/{type} slot {slot}/{count} {amount} '{row.Amount}' needs {sites:R} of {row.Limit.width:R} ({occupied.width}px)");
                     }
                     Check("260 alloy",0,64);
                     Check("140 alloy",1,64);
                     Check("500 alloy",RidgeCapacity.Sites,RidgeCapacity.Sites);
                     Check("Needs Siege",0,0);
+                    if(DuelDesk.CompactStrip(hud))
+                    {
+                        Check("260",0,64,true);
+                        Check("500",RidgeCapacity.Sites,RidgeCapacity.Sites,true);
+                    }
                 }
             }
+            Require(flag && plain,"surrender flag did not yield to large type");
         }
 
+        // F4/Tab runs during Update. The next repaint reconstructs the
+        // guarded Admin / Device callbacks before Enter can run.
         private static void RepaintedSettings()
         {
             var hud=new FieldHud { LayoutOnly=true };

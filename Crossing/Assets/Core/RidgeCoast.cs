@@ -8,10 +8,11 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14, CapeVersion=15;
-        public bool Capes=>ProfileOffset==CapeOffset;
-        public bool Relief=>ProfileOffset is ReliefInlandOffset or ReliefCoastOffset or CapeOffset;
-        public bool Bights=>ProfileOffset is BightOffset or ReliefCoastOffset or CapeOffset;
+        public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14, CapeVersion=15, HeadlandVersion=16;
+        public bool Headlands=>ProfileOffset==HeadlandOffset;
+        public bool Capes=>ProfileOffset==CapeOffset || Headlands;
+        public bool Relief=>ProfileOffset is ReliefInlandOffset or ReliefCoastOffset || Capes;
+        public bool Bights=>ProfileOffset is BightOffset or ReliefCoastOffset || Capes;
         public bool Flanks=>ProfileOffset==FlankOffset || Bights;
         public bool Coastal=>ProfileOffset==CoastOffset || Flanks;
         public RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
@@ -43,6 +44,7 @@ namespace Crossing
         public RidgeMap WithFlanks()=>ShoreProfile(FlankOffset);
         public RidgeMap WithBights()=>ShoreProfile(BightOffset);
         public RidgeMap WithCapes()=>ShoreProfile(CapeOffset);
+        public RidgeMap WithHeadlands()=>ShoreProfile(HeadlandOffset);
         private RidgeMap ShoreProfile(int offset)
         {
             if(!Coastal) throw new InvalidOperationException("Choose a coastal survey first.");
@@ -273,6 +275,7 @@ namespace Crossing
             var contours=new List<ShoreCut>();
             if(map.Relief)
             {
+                if(map.Headlands) spurs=new Spur[RidgeMap.Banks];
                 northern=new Shoulder(OriginX-SideStart,OriginX+SideStart);
                 western=new Shoulder(ShelfTop,Bottom);
                 eastern=new Shoulder(ShelfTop,Bottom);
@@ -438,7 +441,15 @@ namespace Crossing
                             // shoulder. Rejoin the original approach at b.
                             // Leave the entire working face and its rear
                             // bearing in place, including the lee corner.
-                            void Across(int x,int t,int z,int s)=>strip(t,x,s,z);
+                            long tilt=0;
+                            void Across(int x,int t,int z,int s)
+                            {
+                                strip(t,x,s,z);
+                                // Every chord lies seaward of the steepest
+                                // line from the quay end through a vertex.
+                                if(spurs!=null)
+                                    tilt=Math.Max(tilt,((s-along)*Unit+z-radius-1)/(z-radius));
+                            }
                             int point=radius+(exposed ? DryLength : DockHalf);
                             int lip=along+(a-along)*(point-radius)/(2*(u-radius));
                             int hollow=point+Math.Min(DryLength,(u-point)*2/3);
@@ -446,6 +457,8 @@ namespace Crossing
                             Arc(lane+4,radius,along,point,lip,Across);
                             Arc(lane+8,point,lip,hollow,along+depth,Across);
                             Arc(lane+11,hollow,along+depth,v,b,Across);
+                            if(spurs!=null)
+                                spurs[bank]=new Spur(along,tilt,(point+hollow)/2-radius,Math.Min(v-radius,SideRun));
                         }
                         else
                         {
@@ -1075,7 +1088,14 @@ namespace Crossing
                 // Ease to a level apron at each working face. Both slopes
                 // meet the clamped inland sample without a corner crease.
                 long north=Weight(ShelfTop-y,northern!.At(x));
-                long east=Weight(Math.Abs(x-OriginX)-SideStart,SideToe(x,y)-SideStart);
+                int r=Math.Abs(x-OriginX)-SideStart;
+                long east=Weight(r,SideToe(x,y)-SideStart);
+                if(spurs!=null && y<ShelfTop)
+                {
+                    var spur=spurs[x<OriginX ? 0 : 1];
+                    if(r<0 && y>ShelfTop-Slope) north=Lift(north,spur.Woodland(-r,ShelfTop-y));
+                    if(r>0 && north==0) return BankHeight+spur.Rise(r,y,ShelfTop-northern.At(x));
+                }
                 if(north==0 || east==0) return BankHeight;
                 return Elevation(relief.InlandGrade(x,y),north,east);
             }

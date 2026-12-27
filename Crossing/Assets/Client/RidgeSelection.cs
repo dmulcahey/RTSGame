@@ -19,22 +19,48 @@ namespace Crossing
 
         // Equal seat numbers can denote different viewers after a replay
         // cut. Compare the complete public directory and this viewer's grants.
-        internal static bool SamePerspective(DuelView a,DuelView b)
+        internal readonly struct Perspective
         {
-            if(ReferenceEquals(a,b)) return true;
-            if(a.Seat!=b.Seat || a.PublicAudience!=b.PublicAudience || a.Paired!=b.Paired || a.SeatCount!=b.SeatCount ||
-                a.ActiveMask!=b.ActiveMask || a.FriendlyMask!=b.FriendlyMask ||
-                a.HostileMask!=b.HostileMask || a.SightMask!=b.SightMask || a.ControlMask!=b.ControlMask)
-                return false;
-            for(int i=0;i<a.SeatCount;i++)
+            private readonly int seat, active, friendly, hostile, sight, control;
+            private readonly bool audience, paired;
+            private readonly ReportRows<RidgeIdentity>? directory;
+
+            internal Perspective(DuelView a,bool retain)
             {
-                var x=a.Participants[i];
-                var y=b.Participants[i];
-                if(x.Team!=y.Team || x.Bank!=y.Bank || x.Faction!=y.Faction || x.Controller!=y.Controller)
-                    return false;
+                seat=a.Seat; audience=a.PublicAudience; paired=a.Paired;
+                active=a.ActiveMask; friendly=a.FriendlyMask; hostile=a.HostileMask;
+                sight=a.SightMask; control=a.ControlMask;
+                // The published public directory is immutable. A writer can
+                // switch viewers or revise an identity on the same report.
+                directory=a.Participants;
+                if(retain && !a.IsPublished)
+                {
+                    var copy=new RidgeIdentity[a.SeatCount];
+                    for(int i=0;i<copy.Length;i++) copy[i]=a.Participants[i];
+                    directory=copy;
+                }
             }
-            return true;
+
+            internal bool Matches(DuelView b)
+            {
+                if(directory==null || seat!=b.Seat || audience!=b.PublicAudience || paired!=b.Paired ||
+                    directory.Length!=b.SeatCount || active!=b.ActiveMask || friendly!=b.FriendlyMask ||
+                    hostile!=b.HostileMask || sight!=b.SightMask || control!=b.ControlMask)
+                    return false;
+                if(ReferenceEquals(directory,b.Participants)) return true;
+                for(int i=0;i<directory.Length;i++)
+                {
+                    var x=directory[i];
+                    var y=b.Participants[i];
+                    if(x.Team!=y.Team || x.Bank!=y.Bank || x.Faction!=y.Faction || x.Controller!=y.Controller)
+                        return false;
+                }
+                return true;
+            }
         }
+
+        internal static bool SamePerspective(DuelView a,DuelView b) =>
+            ReferenceEquals(a,b) || new Perspective(a,retain:false).Matches(b);
 
         // A report may arrive before presentation. Reuse the displayed pose
         // only within this viewer's forward history on the same survey.

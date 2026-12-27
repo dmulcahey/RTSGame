@@ -12,7 +12,7 @@ namespace Crossing
         private const float FieldMargin=16, HeaderY=14, HeaderHeight=52;
         private const float SelectionWidth=286, ActionWidth=800;
         private const float OrderHeight=56, TaskHeight=54, RowHeight=32;
-        private const float CommandBody=OrderHeight+TaskHeight, CommandHeight=CommandBody+RowHeight;
+        private const float CommandBody=OrderHeight+TaskHeight, CommandHeight=CommandBody+4+RowHeight;
         private const float InformationHeight=94, SelectionHeight=InformationHeight+RowHeight;
         private const float LedgerHeight=38;
         private float BottomEdge => ui.H-FieldMargin-(hudSettings.RaisePanels ? RowHeight : 0);
@@ -21,9 +21,40 @@ namespace Crossing
         private bool MoreHud => hudSettings.Pinned || hudSettings.Density==HudDensity.Detailed;
         private bool QuietHud => hudSettings.AutoFade && !ui.Browsing && !showFieldKeys && !MoreHud;
         private const float ToolTop=60, ToolDepth=42;
-        private static Rect CompanyButton=>new Rect(FieldMargin,HeaderY,44,LedgerHeight);
-        private static Rect LedgerSlot=>new Rect(CompanyButton.xMax+6,HeaderY,658,LedgerHeight);
-        internal static Rect CompanySlot=>new Rect(LedgerSlot.xMax+8,HeaderY,200,LedgerHeight);
+        private static Rect CompanyButton=>new Rect(FieldMargin,HeaderY-6,48,LedgerHeight+8);
+        // Preserve the full keyboard, enlarged and pinned layouts. The
+        // ordinary strip stays put when balances change or a job stalls.
+        internal static bool CompactStrip(FieldHud hud,bool shortcuts=false)=>
+            !shortcuts && hud.TextSize<=100 && hud.Display is { Pinned:false,HighContrast:false } options &&
+            options.Density!=HudDensity.Detailed && hud.PixelScale>=hud.SurfaceScale(960,540);
+
+        private static readonly int[] FullLedger={0,133,259,417,545,658};
+        private static readonly int[] ShortLedger={0,116,220,374,502,592};
+        private static Rect CompanyAt(float edge)=>new Rect(edge+8,HeaderY,200,LedgerHeight);
+        private static float LedgerStart=>CompanyButton.xMax+2;
+        internal static Rect CompanySlot=>CompanyAt(LedgerStart+FullLedger[FullLedger.Length-1]);
+
+        internal readonly struct LedgerFields
+        {
+            internal readonly Rect Area,Alloy,Rare,Units,Queue,Idle,Badge;
+            internal Rect Identity=>new Rect(Badge.x,Badge.y,94,Badge.height);
+            internal Rect Surrender=>Rect.MinMaxRect(Identity.xMax+4,Badge.y,Badge.xMax,Badge.yMax);
+            internal LedgerFields(FieldHud hud,bool shortcuts,bool flagged)
+            {
+                bool compact=CompactStrip(hud,shortcuts);
+                var edges=compact ? ShortLedger : FullLedger;
+                var slot=new Rect(LedgerStart,HeaderY,edges[edges.Length-1],LedgerHeight);
+                var line=HeaderLine(slot,hud.PixelScale,hud.TextSize,flagged || !compact);
+                Rect Field(int i)=>new Rect(line.x+edges[i],line.y,edges[i+1]-edges[i],line.height);
+                Area=line;
+                Alloy=Field(0);
+                Rare=Field(1);
+                Units=Field(2);
+                Queue=Field(3);
+                Idle=Field(4);
+                Badge=CompanyAt(line.xMax);
+            }
+        }
 
         // The complete advisory, including all incident actions, needs more
         // room than the gap before Admin. At native scale or above, dock it
@@ -73,15 +104,17 @@ namespace Crossing
         private Rect AdminBadge=>HeaderLine(Rail.Admin);
         internal enum CommandTool { Orders, Roster, Services, Crossings, Tactics, Works, Operations }
         private static readonly int[] ToolEdges={16,108,198,302,418,542,680,821};
+        private static readonly int[] ShortTools={16,94,166,270,386};
         // At the eight-pixel font floor, Dawn 100% needs 46 device pixels
         // including Fit's padding. Move the following two tools together
         // into spare space before the advisory. Never depend on live weather.
         private const int WeatherCaptionPixels=46;
-        internal static Rect ToolArea(CommandTool tool,FieldHud hud)
+        internal static Rect ToolArea(CommandTool tool,FieldHud hud,bool shortcuts=false)
         {
             const int tactics=(int)CommandTool.Tactics;
             int i=(int)tool;
-            float left=ToolEdges[i],right=ToolEdges[i+1];
+            var edges=i<tactics && CompactStrip(hud,shortcuts) ? ShortTools : ToolEdges;
+            float left=edges[i],right=edges[i+1];
             float scale=hud.PixelScale;
             if(i>=tactics && hud.W>1440 && scale>0 && CompactAt(scale))
             {
@@ -92,6 +125,22 @@ namespace Crossing
                 right+=extra;
             }
             return new Rect(left,ToolTop,right-left,ToolDepth);
+        }
+
+        // The gap between quiet navigation and status is playable field.
+        // Reserve the same two runs that are painted, including snapped edges.
+        internal static void ReserveTools(MarkerLayout pins,FieldHud hud,bool shortcuts)
+        {
+            var first=ToolArea(CommandTool.Orders,hud,shortcuts);
+            var crossing=ToolArea(CommandTool.Crossings,hud,shortcuts);
+            var tactics=ToolArea(CommandTool.Tactics,hud,shortcuts);
+            var last=ToolArea(CommandTool.Operations,hud,shortcuts);
+            if(crossing.xMax<tactics.x)
+            {
+                pins.Control(hud,Rect.MinMaxRect(first.x,first.y,crossing.xMax,crossing.yMax));
+                first=tactics;
+            }
+            pins.Control(hud,Rect.MinMaxRect(first.x,first.y,last.xMax,last.yMax));
         }
 
         // Small engraved silhouettes. Bake the vector masters once, outside
@@ -324,7 +373,7 @@ namespace Crossing
         private static bool CompactAt(float scale)=>scale<2f/3f;
         private bool CompactCommands=>CompactAt(Scale);
 
-        private const float ToolTitleHeight=22;
+        private const float ToolTitleHeight=22,HeaderBedInset=2;
         internal const int ToolDetailSize=16;
 
         // Keep every slot centre and width. A single title needs the two
@@ -337,8 +386,17 @@ namespace Crossing
             if(height>=slot.height) return slot;
             return new Rect(slot.x,slot.center.y-height*.5f,slot.width,height);
         }
+        internal static Rect HeaderTarget(FieldHud hud,Rect slot,bool expanded)
+        {
+            var line=HeaderLine(slot,hud.PixelScale,hud.TextSize,expanded);
+            // Set short navigation on the same title line as a two-line
+            // live status. Keep a clear seam below the Match disclosure.
+            if(!expanded && slot.y>=ToolTop && CompactStrip(hud))
+                line.y=Mathf.Max(CompanyButton.yMax+1,ToolTop+(ToolTitleHeight-line.height)*.5f);
+            return line;
+        }
         private Rect HeaderLine(Rect slot,bool stacked=false)=>
-            HeaderLine(slot,Scale,keys.TextSize,stacked || showFieldKeys || MoreHud || hudSettings.HighContrast);
+            HeaderTarget(ui,slot,stacked || showFieldKeys || MoreHud || hudSettings.HighContrast);
 
         // Reserve the same lane in all interaction states so focus and hover
         // cannot move a label. Leave a full device pixel after its snapped edge.
@@ -352,14 +410,18 @@ namespace Crossing
             return content;
         }
 
-        internal static (Rect Inner,Rect Detail) ToolText(CommandTool tool,FieldHud hud,bool stacked=true)
+        internal static (Rect Inner,Rect Detail) ToolText(CommandTool tool,FieldHud hud,bool stacked=true,bool shortcuts=false)
         {
             float scale=hud.PixelScale;
-            var area=ToolArea(tool,hud);
-            float pad=CompactAt(scale) ? 3 : 8;
+            var area=ToolArea(tool,hud,shortcuts);
+            float pad=CompactAt(scale) ? 3 : (tool is CommandTool.Orders or CommandTool.Roster) &&
+                CompactStrip(hud,shortcuts) ? 5 : 8;
             var inner=new Rect(area.x+pad,area.y,area.width-2*pad,area.height);
             if(stacked) inner=ClearSideRule(area,inner,scale);
-            return (inner,new Rect(inner.x,inner.y+ToolTitleHeight-2,inner.width,20));
+            // Lift the baseline without shrinking type. Keep the descenders
+            // of "Pick supply" on the reading surface at the smallest scale.
+            return (inner,new Rect(inner.x,inner.y+ToolTitleHeight-HeaderBedInset,
+                inner.width,inner.height-ToolTitleHeight));
         }
 
         private void CommandLine(Rect box,string text,int size,Color color,bool bold=false,string compact="")
@@ -368,102 +430,134 @@ namespace Crossing
             ui.Text(box,text,size,color,bold);
         }
 
-        // Continuous dark label bed. The paired stops mark command, terrain
-        // and production groups without changing the actual button boundaries.
+        private static readonly Color CaptionInk=new Color32(202,220,230,255),
+            ChartMetal=new Color32(10,38,49,255), Caution=new Color32(53,36,24,255);
+
+        // Paint the whole target, including the recessed joints. Keep edge
+        // strokes for the capacity meter and actual interaction states.
+        private void CommandSurface(Rect area,HudSurface surface,Color metal,bool first,bool last)
+        {
+            ui.Fill(area,ui.Tint(metal,surface));
+            float alpha=LabelBacking(hudSettings.Opacity(surface),hudSettings.Opacity(HudSurface.Focus));
+            if(alpha>0)
+            {
+                float left=first ? LabelInset : 0,right=last ? LabelInset : 0;
+                metal.a=alpha;
+                ui.Fill(new Rect(area.x+left,area.y+HeaderBedInset,area.width-left-right,area.height-2*HeaderBedInset),metal);
+            }
+        }
+
+        // Crew controls, terrain and production each share one surface.
         private void NavigationFace(Rect area,CommandTool tool,bool warning)
         {
-            bool start=tool is CommandTool.Orders or CommandTool.Crossings or CommandTool.Works;
-            bool terrain=tool is CommandTool.Crossings or CommandTool.Tactics;
-            var metal=terrain ? Lagoon : Enamel;
-            var surface=warning ? HudSurface.Warning : HudSurface.Navigation;
-            ui.Fill(area,ui.Tint(metal,surface));
-            if(!warning)
-            {
-                var bed=Enamel;
-                bed.a=LabelBacking(hudSettings.Opacity(surface),hudSettings.Opacity(HudSurface.Focus));
-                if(bed.a>0) ui.Fill(new Rect(area.x,area.y+LabelInset,area.width,area.height-2*LabelInset),bed);
-            }
-            ui.Fill(new Rect(area.x,area.y,area.width,1),warning ? Amber : Rule);
-            ui.Fill(new Rect(area.x,area.yMax-1,area.width,1),Ink);
-            if(!start) { Divider(area); return; }
-            // Match the engraved metal stops around the faction mark.
-            ui.Fill(new Rect(area.x,area.y,1,area.height),Ink);
-            var rim=warning ? Amber : Steel;
+            bool compact=CompactStrip(ui,showFieldKeys);
+            bool first=tool is CommandTool.Orders or CommandTool.Works ||
+                tool==(compact ? CommandTool.Tactics : CommandTool.Crossings);
+            bool last=tool is CommandTool.Tactics or CommandTool.Operations ||
+                tool==(compact ? CommandTool.Crossings : CommandTool.Services);
+            bool terrain=tool==CommandTool.Tactics || !compact && tool==CommandTool.Crossings;
+            CommandSurface(area,warning ? HudSurface.Warning : HudSurface.Navigation,
+                warning ? Caution : terrain ? ChartMetal : Enamel,first,last);
+            if(!warning) return;
+            // Join the ends of the active side rule clear of both text lines.
             var rule=CellRule(area,true);
-            ui.Fill(Rect.MinMaxRect(rule.x,area.y+2,rule.xMax,rule.y),rim);
-            ui.Fill(Rect.MinMaxRect(rule.x,rule.yMax,rule.xMax,area.yMax-2),rim);
+            ui.Fill(Rect.MinMaxRect(rule.x,area.y+2,rule.xMax,rule.y),Amber);
+            ui.Fill(Rect.MinMaxRect(rule.x,rule.yMax,rule.xMax,area.yMax-2),Amber);
         }
 
         private void CommandTab(CommandTool tool,string key,string label,Action activate,
             bool open,string detail="",bool warning=false)
         {
             bool status=detail.Length>0;
-            var area=HeaderLine(ToolArea(tool,ui),status || warning);
+            var area=HeaderLine(ToolArea(tool,ui,showFieldKeys),status || warning);
             var binding=new HudTarget((int)tool,open ? 1 : 0);
             NavigationFace(area,tool,warning);
             if(!showFieldKeys) key="";
             // Give a remapped key its own line when there is no live status.
-            var (inner,subtitle)=ToolText(tool,ui,status || key.Length>0);
+            var (inner,subtitle)=ToolText(tool,ui,status || key.Length>0,showFieldKeys);
             float keyWidth=key.Length==0 ? 0 : Mathf.Max(24,ui.LabelWidth(key,15,true)+8);
             bool split=keyWidth>0 && ui.LabelWidth(label,15,true)+keyWidth>inner.width;
+            // A live second line takes precedence. Drop the keycap padding
+            // before dropping a long remapped hint at the font floor.
+            if(split && status)
+            {
+                keyWidth=ui.LabelWidth(key,13,true);
+                split=ui.LabelWidth(label,13,true)+keyWidth>inner.width;
+            }
             if(split) keyWidth=0;
             Color title=ui.Cell(area,activate,current:open,warning:warning,binding:binding,stacked:status || split);
             float height=status || split ? ToolTitleHeight : area.height;
             var name=new Rect(inner.x,area.y,inner.width-keyWidth,height);
-            ui.Fit(name,label,status ? 17 : 18,title,status || open,TextAnchor.MiddleCenter,minimum:13);
+            bool emphasis=open || status || warning || !CompactStrip(ui,showFieldKeys);
+            ui.Fit(name,label,status || split || !emphasis ? 17 : 19,title,emphasis,TextAnchor.MiddleCenter,minimum:13);
             if(keyWidth>0)
             {
                 var cue=new Rect(name.xMax,name.y,keyWidth,height);
-                if(status) ui.Fit(cue,key,15,Steel,true,TextAnchor.MiddleCenter);
+                if(status) ui.Fit(cue,key,15,CaptionInk,true,TextAnchor.MiddleCenter);
                 else KeyStamp(cue,key,Snow);
             }
             if(status || split)
                 ui.Fit(subtitle,status ? detail : key,ToolDetailSize,
-                    warning ? Amber : Steel,align:TextAnchor.MiddleCenter);
+                    warning ? Amber : CaptionInk,align:TextAnchor.MiddleCenter);
         }
 
         // CU-W01 arcades and FS-W01 folded vanes identify factions. The
         // colours for control and hostility remain independent on the map.
-        private void FactionMark(Vector2 p,Side side,bool seated=false)
+        private void FactionMark(Vector2 p,Side side,Action? match=null,HudTarget? target=null)
         {
             Color tint=FactionInk(side);
-            if(seated)
+            if(match!=null)
             {
                 Color ground=side==Side.FarShore ? new Color32(67,47,31,255) : new Color32(21,58,87,255);
-                ui.Fill(new Rect(p.x-22,p.y-LedgerHeight*.5f,44,LedgerHeight),ui.Tint(ground,HudSurface.Resources));
-                ui.Fill(new Rect(p.x-22,p.y-LedgerHeight*.5f,44,2),tint);
+                var mount=CompanyButton;
+                ui.Fill(mount,ui.Tint(ground,HudSurface.Resources));
+                ProtectLabel(mount,HudSurface.Resources);
+                ui.Cell(mount,match,current:showCompany,binding:target);
+                ui.Fill(new Rect(mount.x,mount.y,2,25),tint);
+                ui.Fill(new Rect(mount.xMax-2,mount.y,2,25),tint);
+                p.y=mount.y+14;
+                var caption=new Rect(mount.x,mount.y+25,mount.width,18);
+                string text=ui.LabelWidth("Match",10,false)*ui.PixelScale<=ui.Actual(caption).width ? "Match" : "…";
+                ui.Fit(caption,text,15,Snow,
+                    align:TextAnchor.MiddleCenter,minimum:10);
             }
-            SignAt(side==Side.FarShore ? Sign.Vane : Sign.Arcade,p,seated ? 29 : 27,tint);
+            SignAt(side==Side.FarShore ? Sign.Vane : Sign.Arcade,p,match!=null ? 23 : 27,tint);
         }
 
-        // Measure the actual native label and amount together. Narrow cells
-        // wrap the pair instead of replacing a resource name with a pictogram.
+        // The amount belongs next to its own mark. A short balance at the
+        // far edge of a slot looked like the count for the next resource.
+        private const int BalanceSize=22,CaptionSize=17;
         internal readonly struct StockLine
         {
             internal readonly Rect Symbol,Caption,Amount;
             internal readonly bool Stacked,Bold;
-            internal StockLine(FieldHud hud,Rect slot,string label,string amount)
+            internal StockLine(FieldHud hud,Rect slot,string label,string amount,bool compact=false)
             {
-                const float inset=5,gap=4,mark=21;
-                float labelWidth=Mathf.Ceil(hud.LabelWidth(label,15,false));
+                const float inset=5;
+                float gap=compact ? 3 : 4,mark=compact ? 21 : 23;
+                int panel=hud.Display?.ScalePercent??100;
+                int caption=FieldHud.RequestedSize(CaptionSize,100,panel);
+                float labelWidth=Mathf.Ceil(hud.LabelWidth(label,caption,false));
                 float numberWidth=Mathf.Ceil(hud.LabelWidth(amount,18,true));
                 float left=slot.x+inset,right=slot.xMax-inset;
                 float space=right-left-mark-2*gap;
-                Stacked=labelWidth+numberWidth>space;
-                int panel=hud.Display?.ScalePercent??100;
-                if(hud.TextSize>panel)
-                {
-                    int size=FieldHud.RequestedSize(15,hud.TextSize,panel);
-                    labelWidth=Mathf.Ceil(hud.LabelWidth(label,size,false));
-                }
+                // Keep the Units label at the same reading size as its
+                // neighbours before spending spare width on large digits.
+                Stacked=labelWidth+numberWidth>space &&
+                    Mathf.Ceil(hud.LabelWidth(label,15,false))+numberWidth>space;
                 Bold=true;
                 if(!Stacked)
                 {
+                    int size=FieldHud.RequestedSize(BalanceSize,hud.TextSize,panel);
+                    float measured=Mathf.Ceil(hud.LabelWidth(amount,size,true));
                     Symbol=Center(new Vector2(left+mark*.5f,slot.center.y),mark);
-                    Caption=new Rect(Symbol.xMax+gap,slot.y,Mathf.Min(labelWidth,space-numberWidth),slot.height);
-                    Amount=Rect.MinMaxRect(Caption.xMax+gap,slot.y,right,slot.yMax);
+                    float room=Mathf.Max(numberWidth,space-labelWidth);
+                    Amount=new Rect(Symbol.xMax+gap,slot.y,Mathf.Min(measured,room),slot.height);
+                    Caption=Rect.MinMaxRect(Amount.xMax+gap,slot.y,right,slot.yMax);
                     return;
                 }
+                if(hud.TextSize>100)
+                    labelWidth=Mathf.Ceil(hud.LabelWidth(label,FieldHud.RequestedSize(CaptionSize,hud.TextSize,panel),false));
                 float head=Mathf.Floor(slot.height*.47f);
                 float side=Mathf.Min(mark,head-1);
                 float text=Mathf.Min(labelWidth,right-left-side-gap);
@@ -484,13 +578,13 @@ namespace Crossing
 
         private void StockValue(Rect area,Sign icon,string label,string value,Color tint)
         {
-            var line=new StockLine(ui,area,label,value);
+            var line=new StockLine(ui,area,label,value,CompactStrip(ui,showFieldKeys));
             var accent=icon==Sign.Rare ? Amber : icon==Sign.Worker ? tint : Steel;
             if(line.Symbol.width>0) SignAt(icon,line.Symbol.center,line.Symbol.width,accent);
-            ui.Fit(line.Caption,label,line.Stacked ? 13 : 15,Snow,
-                align:TextAnchor.MiddleCenter,minimum:10);
-            ui.Fit(line.Amount,value,line.Stacked ? 14 : 20,tint,line.Bold,
-                line.Stacked ? TextAnchor.MiddleCenter : TextAnchor.MiddleRight,minimum:10);
+            ui.Fit(line.Amount,value,line.Stacked ? 14 : BalanceSize,tint,line.Bold,
+                line.Stacked ? TextAnchor.MiddleCenter : TextAnchor.MiddleLeft,minimum:10);
+            ui.Fit(line.Caption,label,line.Stacked ? 13 : CaptionSize,CaptionInk,
+                align:line.Stacked ? TextAnchor.MiddleCenter : TextAnchor.MiddleLeft,minimum:10);
         }
 
         // Queued orders reserve capacity but do not count as live units.
@@ -514,6 +608,9 @@ namespace Crossing
 
         // When even the short form cannot fit, place the reservation
         // count with Units. The ID stays above its actionable explanation.
+        internal static Rect QueueHeading(Rect slot,float scale)=>
+            ClearSideRule(slot,new Rect(slot.x,slot.y,slot.width,18),scale);
+
         internal static (string Heading,string? Reserved) QueueAlert(FieldHud hud,float width,int id,int count)
         {
             string label=$"#{id} · {count} queued";
@@ -545,14 +642,71 @@ namespace Crossing
             return (name,new Rect(name.x,name.yMax,name.width,name.height));
         }
 
-        private void CommandKey(Rect cell,string label,string key,Action action,bool enabled=true,
-            bool active=false,bool alert=false,bool secondary=false,string detail="",HudTarget? binding=null,bool permanent=false)
+        // Pair a quieter verb with its destination, or a group name with
+        // its count. The two weights share one line and one target.
+        // If they cannot fit, let Fit use the entire original label.
+        internal static (Rect Lead,Rect Value) CommandPair(FieldHud hud,Rect box,string label,string value,
+            int size,int strong,bool centered)
         {
-            if(cell.height<=ToolDepth) ProtectLabel(cell);
+            const float gap=5;
+            int panel=hud.Display?.ScalePercent??100;
+            float Width(string word,int points,bool bold)=>Mathf.Ceil(hud.LabelWidth(word,
+                FieldHud.RequestedSize(points,hud.TextSize,panel),bold));
+            float left=Width(label,size,false),right=Width(value,strong,true);
+            float available=box.width-gap;
+            if(left+right>available)
+            {
+                float small=Mathf.Ceil(hud.LabelWidth(label,13,false));
+                float large=Mathf.Ceil(hud.LabelWidth(value,14,true));
+                if(small+large>available) return (box,default);
+                left=Mathf.Clamp(available*left/(left+right),small,available-large);
+                right=available-left;
+            }
+            float start=centered ? box.center.x-(left+gap+right)*.5f : box.x;
+            var lead=new Rect(start,box.y,left,box.height);
+            return (lead,new Rect(lead.xMax+gap,box.y,right,box.height));
+        }
+
+        private enum KeySurface { Single, Strip, Surrender }
+
+        // Keep the optional flag away from the focus bracket. It gives
+        // way to larger text or the player's actual cancel key.
+        internal static (Rect Flag,Rect Name) SurrenderText(FieldHud hud,Rect cell,Rect name,
+            string label,bool hasKey)
+        {
+            if(hasKey) return (default,name);
+            int size=RequestedSize(18,hud.TextSize,hud.Display?.ScalePercent??100);
+            float width=Mathf.Ceil(hud.LabelWidth(label,size,false));
+            const float space=22,edge=12;
+            if(width+space>cell.width-2*edge) return (default,name);
+            float x=name.center.x-(width+space)*.5f;
+            return (new Rect(x,name.center.y-8,16,17),new Rect(x+space,name.y,width,name.height));
+        }
+
+        // The emblem is an optional reading aid. The full name, live
+        // quantity and currently bound key always have first claim.
+        internal static (Rect Icon,Rect Text) GroupLabel(FieldHud hud,Rect area,string label,string number)
+        {
+            const float icon=19,gap=3;
+            float needed=Mathf.Ceil(hud.LabelWidth(label,15,false));
+            if(number.Length!=0) needed+=5+Mathf.Ceil(hud.LabelWidth(number,16,true));
+            if(needed+icon+gap>area.width) return (default,area);
+            var mark=new Rect(area.x,area.center.y-icon*.5f,icon,icon);
+            area.xMin=mark.xMax+gap;
+            return (mark,area);
+        }
+
+        private void CommandKey(Rect cell,string label,string key,Action action,bool enabled=true,
+            bool active=false,bool alert=false,bool secondary=false,string detail="",HudTarget? binding=null,
+            bool permanent=false,KeySurface surface=KeySurface.Single,int count=-1,Sign? glyph=null)
+        {
+            if(cell.height<=ToolDepth && surface==KeySurface.Single) ProtectLabel(cell);
             if(!showFieldKeys && !permanent) key="";
             float keyWidth=key.Length==0 ? 0 : Mathf.Max(CompactCommands ? 14 : 25,
                 ui.LabelWidth(key,15,true)+(CompactCommands ? 0 : 8));
-            bool stacked=keyWidth>0 && ui.LabelWidth(label,15,active)>cell.width-2*KeyInset(Scale)-keyWidth;
+            string number=count>=0 ? count.ToString() : "";
+            string caption=count>=0 && keyWidth>0 ? label+" "+number : label;
+            bool stacked=keyWidth>0 && ui.LabelWidth(caption,15,active)>cell.width-2*KeyInset(Scale)-keyWidth;
             if(stacked) keyWidth=0;
             bool twoLines=detail.Length>0 || stacked;
             var color=ui.Cell(cell,action,enabled,active,alert,binding,stacked:twoLines);
@@ -561,9 +715,43 @@ namespace Crossing
             // disabled steel controls even against sunlit water.
             if(quiet && enabled) color=Snow;
             var (name,subtitle)=KeyText(cell,Scale,keyWidth,twoLines);
+            if(glyph.HasValue && !twoLines && keyWidth==0 && CompactStrip(ui,showFieldKeys))
+            {
+                var group=GroupLabel(ui,name,label,number);
+                if(group.Icon.width>0)
+                {
+                    SignAt(glyph.Value,group.Icon.center,group.Icon.width,enabled ? CaptionInk : Steel);
+                    name=group.Text;
+                }
+            }
             if(twoLines)
                 ui.Fit(subtitle,detail.Length==0 ? key : detail,15,color,align:TextAnchor.MiddleCenter);
-            ui.Fit(name,label,18,color,active,TextAnchor.MiddleCenter);
+            if(count>=0 && !twoLines)
+            {
+                var pair=CommandPair(ui,name,label,number,17,19,true);
+                if(pair.Value.width>0)
+                {
+                    ui.Fit(pair.Lead,label,17,color);
+                    ui.Fit(pair.Value,number,19,enabled ? Snow : Steel,true);
+                }
+                else ui.Fit(name,keyWidth>0 ? caption : label+" "+number,18,color,align:TextAnchor.MiddleCenter,minimum:10);
+            }
+            else
+            {
+                if(surface==KeySurface.Surrender)
+                {
+                    var sign=SurrenderText(ui,cell,name,label,key.Length!=0);
+                    if(sign.Flag.width>0)
+                    {
+                        float x=sign.Flag.x,y=sign.Flag.y;
+                        ui.Fill(new Rect(x,y,2,sign.Flag.height),CaptionInk);
+                        ui.Fill(new Rect(x+2,y,11,9),Snow);
+                        ui.Fill(new Rect(x+13,y+2,3,7),CaptionInk);
+                        name=sign.Name;
+                    }
+                }
+                ui.Fit(name,caption,18,color,active,TextAnchor.MiddleCenter);
+            }
             if(keyWidth>0) KeyStamp(new Rect(name.xMax,cell.y,keyWidth,cell.height),key,
                 enabled ? Snow : Steel);
         }

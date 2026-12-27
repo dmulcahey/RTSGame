@@ -93,6 +93,101 @@ namespace Crossing
             }
         }
 
+        // Deliberately staged positions. The stock Guard, its attack order,
+        // movement, target visibility, cooldown and flight use the real host.
+        private static void DockApproach(RidgeConfig rules,int owner,int heading)
+        {
+            var game=GuardSetup(rules);
+            int seat=1-owner;
+            var layout=game.View(seat).Layout;
+            var sea=layout.Coast!;
+            ShoreSite Bank()
+            {
+                // Prefer the paid ShoreRain quay (ShoreAgreement). On a
+                // rotated berth the legal dry area can span survey pieces.
+                bool Usable(ShoreSite s)
+                {
+                    var a=s.At(-18000);
+                    var b=s.At(-4000,-16500);
+                    return RidgeConvoy.Fits(layout,Hull.Patrol,a.X,a.Y) &&
+                        RidgeConvoy.Fits(layout,Hull.Patrol,b.X,b.Y);
+                }
+                if(sea.TryDock(-218950,-439000,out var quay,heading:heading) && Usable(quay)) return quay;
+                foreach(var edge in sea.Shores)
+                {
+                    if(edge.DY!=-1) continue;
+                    for(int i=15001;i<edge.Length-15000;i+=1447)
+                    {
+                        var p=edge.At(i);
+                        if(sea.TryDock(p.X,p.Y,out var s,heading:heading) && Usable(s)) return s;
+                    }
+                }
+                throw new InvalidOperationException($"No dry Dock approach bank {owner}/{heading}");
+            }
+            var shore=Bank();
+            var start=shore.At(-18000);
+            int dock=game.StageScaleActor(owner,Hull.Dock,(shore.X,shore.Y),heading);
+            int gun=game.StageScaleActor(seat,Hull.Patrol,start);
+            var view=game.View(seat);
+            var target=view.Units.Single(u=>u.Id==dock);
+            var patrol=view.Units.Single(u=>u.Id==gun);
+            var stand=shore.At(-4000,-16500);
+            var point=ScalePiece(Hull.Patrol,stand.X,stand.Y,seat:seat);
+            point.Reach=patrol.Reach;
+            var proof=RidgeTargeting.Shot(view,point,target);
+            var label=$"Guard {seat} to Dock {owner}/{heading} at {shore.X},{shore.Y}";
+            Require(!RidgeTargeting.Shot(view,patrol,target).InReach && proof.InReach &&
+                RidgeConvoy.Fits(view.Layout,Hull.Patrol,stand.X,stand.Y),$"{label} missing witness, range {patrol.Reach}");
+            if(owner==0 && heading==0)
+            {
+                // The range check alone accepts this lip of the bank, but
+                // the Guard's swept body crosses the water. Do not route to it.
+                var lip=shore.At(0,-16500);
+                var bad=ScalePiece(Hull.Patrol,lip.X,lip.Y,seat:seat);
+                bad.Reach=patrol.Reach;
+                Require(RidgeTargeting.Shot(view,bad,target).InReach &&
+                    !RidgeConvoy.Fits(view.Layout,Hull.Patrol,lip.X,lip.Y),$"{label} wet control");
+                double gap=Math.Sqrt(new RidgeShotLine(proof.X,proof.Y,proof.TX,proof.TY).Square);
+                Require(Math.Abs(gap-8162.44)<1,$"{label} expected 8162 mm to material, got {gap}");
+            }
+            Order(game,seat,Maneuver.Attack,gun,dock);
+            game.Step();
+            var first=Actor(game,seat,gun);
+            Require(first.AttackId==dock && (first.TargetX,first.TargetY)!=start &&
+                (first.TargetX,first.TargetY)!=(0,0) && game.GuardCooldownForCheck(gun)==0,
+                $"{label} no approach from {start} to {first.TargetX},{first.TargetY}, focus {first.AttackId}, " +
+                $"legal {stand} at {Math.Sqrt(new RidgeShotLine(proof.X,proof.Y,proof.TX,proof.TY).Square)}");
+            var end=ScalePiece(Hull.Patrol,first.TargetX,first.TargetY,seat:seat);
+            end.Reach=patrol.Reach;
+            Require(RidgeConvoy.Fits(view.Layout,Hull.Patrol,end.X,end.Y) &&
+                RidgeTargeting.Shot(view,end,target).InReach,$"{label} invalid firing destination {end.X},{end.Y}");
+            // Sufficient time to walk around either end of this legal bank.
+            int limit=2*44000*Duel.Rate/patrol.Speed;
+            while(game.Tick<limit && game.GuardRoundsForCheck()==0) game.Step();
+            var last=game.View(seat);
+            var arrived=last.Units.Single(u=>u.Id==gun);
+            Require(game.GuardRoundsForCheck()==1 && (arrived.X,arrived.Y)!=start &&
+                RidgeTargeting.Shot(last,arrived,last.Units.Single(u=>u.Id==dock)).InReach &&
+                last.Events.Any(e=>e.Phase==RidgeEventPhase.Launch && e.Source==gun),
+                $"{label} did not reach and launch by {game.Tick}, now {arrived.X},{arrived.Y}");
+            FinishGuard(game,1);
+            var hit=GuardTrace(game.View(seat),gun,dock);
+            Require(hit.Damage>0 && Actor(game,owner,dock).Health==target.Health-hit.Damage,
+                $"{label} failed to strike material");
+            Console.WriteLine($"PASS staged {label} via {first.TargetX},{first.TargetY}, fired at {arrived.X},{arrived.Y}");
+            if(owner!=0 || heading!=0) return;
+            // The same straight setup is already in range of the original
+            // dry apron. Its command still produces one instantaneous hit.
+            var original=ScaleBattle(rules,map:layout);
+            int priorDock=original.StageScaleActor(owner,Hull.Dock,(shore.X,shore.Y),heading);
+            int priorGun=original.StageScaleActor(seat,Hull.Patrol,start);
+            Order(original,seat,Maneuver.Attack,priorGun,priorDock);
+            original.Step();
+            Require(At(Actor(original,seat,priorGun),start) &&
+                original.View(seat).Events.Any(e=>e.Source==priorGun && e.Target==priorDock &&
+                    e.Phase==RidgeEventPhase.Instant),$"{label} changed original approach");
+        }
+
         // Staged contact cuts, not a launch, damage or performance claim.
         // Use the real scale, march commands, travel writer and combat grid.
         internal static void FlightContacts()
@@ -113,14 +208,288 @@ namespace Crossing
             game.CheckFlightCut(source,ally,tower);
             game.CheckFlightBounds(source,ally);
 
+            // Anisotropic test fit only. A cached stock section or a
+            // clearance box would give the wrong occupied native volume.
+            var board=prior.WithRelief();
+            RidgeScaleEdit Resize(Side side)
+            {
+                var s=board.Scale.For(side,Hull.Patrol);
+                return new RidgeScaleEdit(s.Key,s.Width*95/100,s.Depth*110/100,s.Height*107/100);
+            }
+            var changed=board.Scale.With(Resize(Side.FarShore),Resize(Side.Custodians));
+            var fitted=ScaleBattle(rules,map:board.WithScale(changed));
+            var centre=ScaleLot(fitted,Hull.Tower,spacing);
+            fitted.CheckGuardSections(centre.X,centre.Y,spacing);
+
             var compact=RidgeMap.Generate(615,true).WithFrontier(true,true).WithCoast().WithBights().WithRelief();
             ScaleBattle(rules,map:compact).CheckFlightCut();
+            for(int seat=0;seat<2;seat++) GuardSetup(rules).CheckDockSections(seat,rules);
+            for(int seat=0;seat<2;seat++)
+            {
+                DockApproach(rules,seat,0);
+                DockApproach(rules,seat,seat==0?73:3527);
+            }
             global::Checks.LiveGuards();
         }
     }
 
     public sealed partial class Duel
     {
+        // Deliberately stage the last construction tick. Probe the measured
+        // native support interiors and the gaps between them, before and
+        // after the normal commissioning operation on the same dock.
+        private sealed partial class RidgeOpponent
+        {
+            // Exercise one scalar and one forced indexed choice on exactly
+            // the same deliberately staged report. The index is ordinarily
+            // reserved for larger rosters.
+            internal static void CheckDockChoice(DuelView view,Contact gun,Contact dock,bool expected)
+            {
+                var seen=new[]{dock};
+                var search=new FireSearch();
+                try
+                {
+                    var single=search.Target(gun,seen,false,view);
+                    search.Build(view,seen);
+                    if(search.Prepare(view,seen,true)==null)
+                        throw new InvalidOperationException("Missing Dock query index");
+                    var indexed=search.Target(gun,seen,false,view);
+                    if(single!=indexed || (single==dock)!=expected)
+                        throw new InvalidOperationException($"Dock choice {dock.Seat}/{dock.BuildTicks} " +
+                            $"expected {expected} scalar {single?.Id} indexed {indexed?.Id}");
+                }
+                finally { search.Dispose(); }
+            }
+        }
+
+        internal void CheckDockSections(int seat,RidgeConfig rules)
+        {
+            using var staged=new Scenario.Edit(this);
+            var sea=layout.Coast!;
+            ShoreSite FindPier()
+            {
+                foreach(var edge in sea.Shores)
+                {
+                    if(edge.DY!=-1) continue;
+                    for(int along=15001;along<edge.Length-15000;along+=1447)
+                    {
+                        var p=edge.At(along);
+                        if(!sea.TryDock(p.X,p.Y,out var s,heading:seat==0?73:3527)) continue;
+                        var bank=s.At(-4000,-11829);
+                        if(sea.Grade(bank.X,bank.Y)==RidgeCoast.BankHeight) return s;
+                    }
+                }
+                throw new InvalidOperationException($"Missing oblique Dock bearing for seat {seat}");
+            }
+            var shore=FindPier();
+            var dock=RidgeAdd(seat,Hull.Dock,(shore.X,shore.Y),heading:shore.Heading);
+            var worker=RidgeAdd(seat,Hull.Worker,shore.Service);
+            var gun=RidgeAdd(1-seat,Hull.Patrol,shore.At(-4000,-16000));
+            dock.State=worker.State=Work.Build;
+            dock.BuildTicks=dock.ConstructionTicks=1;
+            worker.Foundation=dock.Id;
+            RefreshBuildings();
+            Check(true);
+            RidgeConstruct(worker);
+            if(dock.BuildTicks!=0 || dock.State!=Work.Idle) throw new InvalidOperationException("Dock still pending");
+            var boat=RidgeAdd(seat,Hull.Skimmer,shore.At(12000));
+            FaceOffshore(boat,shore);
+            Check(false,boat.Id);
+
+            void Check(bool building,int skimmer=0)
+            {
+                // Incomplete racks are farther from the Guard than the
+                // apron. A different range verdict after commissioning is
+                // expected for both oblique placements, with no motion.
+                var pos=shore.At(-4000,-16500);
+                Contact Visible(Unit actor,int x,int y) => new Contact
+                {
+                    WorldScale=true, Id=actor.Id, Kind=actor.Kind, Seat=actor.Seat,
+                    X=x,Y=y,Heading=actor.Heading,FaceX=actor.FaceX,FaceY=actor.FaceY,
+                    Health=actor.Health,Maximum=actor.Maximum,BuildTicks=actor.BuildTicks,
+                    Faction=sides[actor.Seat],Scale=Scale,Reach=LiveReach(actor)
+                };
+                var shooter=Visible(gun,pos.X,pos.Y);
+                var visible=Visible(dock,dock.MapX,dock.MapY);
+                var view=new DuelView { Layout=layout, Config=rules, Seat=gun.Seat,
+                    CombatRules=CombatRules }.WithRoster(Participants);
+                var original=RidgeTargeting.Line(shooter,visible);
+                var cue=RidgeTargeting.Shot(view,shooter,visible);
+                var expected=AimSurface(gun.Kind,RidgeBody.Point(pos.X,pos.Y),dock,CombatBody(dock),out _);
+                bool farShore=sides[seat]==Side.FarShore;
+                int supportDistance=building ? 9471 : farShore ? 8163 : 4671;
+                if(Math.Abs(Math.Sqrt(expected.Square)-supportDistance)>3 || !original.Within(layout,shooter.Reach) ||
+                    (cue.X,cue.Y,cue.TX,cue.TY)!=(expected.X,expected.Y,expected.TX,expected.TY) ||
+                    cue.InReach==building)
+                    throw new InvalidOperationException($"Dock report {seat} pending {building} " +
+                        $"legacy {Math.Sqrt(original.Square)} fitted {Math.Sqrt(expected.Square)} " +
+                        $"reach {shooter.Reach} cue {cue}");
+                RidgeOpponent.CheckDockChoice(view,shooter,visible,!building);
+                view.CombatRules=RidgeCombatRules.Original;
+                var legacy=RidgeTargeting.Shot(view,shooter,visible);
+                if(!legacy.InReach || (legacy.TX,legacy.TY)!=(original.TX,original.TY))
+                    throw new InvalidOperationException("Original clearance projection changed");
+                RidgeOpponent.CheckDockChoice(view,shooter,visible,true);
+                EnterPhase(RidgePhase.Travel);
+                try
+                {
+                    BeginFlightContacts();
+                    EndFlightContacts();
+                    void Point(int r,int f,int up,int part)
+                    {
+                        var p=shore.At(f,r);
+                        int z=RidgeCoast.Water+up;
+                        var ray=new Segment(p.X,p.Y,z,p.X,p.Y,z);
+                        bool found=FirstFlightContact(ray,building ? gun.Id : skimmer,out var hit,out int actor);
+                        if(found!=(part>=0) || actor!=(part<0 ? 0 : dock.Id) ||
+                            found && (hit.Part!=part || hit.Time!=0 || hit.Elapsed!=0))
+                            throw new InvalidOperationException($"Dock {seat}/{building} ({r},{f},{up}) expected {part}, got {actor}/{hit.Part}");
+                    }
+                    int i=0;
+                    foreach(int r in new[]{-6720,-6000,-5280,5280,6000,6720})
+                        Point(r,-4000,1535,building ? i++ : -1);
+                    Point(6360,-4000,1535,-1);
+                    Point(6900,12000,450,building ? -1 : 4);
+                    Point(-6900,12000,450,building ? -1 : 5);
+                    Point(0,12000,450,-1);
+                    if(farShore)
+                    {
+                        Point(10032,1100,1670,building ? -1 : 0);
+                        Point(-10032,1100,1670,building ? -1 : 1);
+                        Point(-9100,1100,1670,building ? -1 : 2);
+                        Point(9100,1100,1670,building ? -1 : 3);
+                        Point(9999,1100,1670,-1);
+                    }
+                    else
+                    {
+                        Point(-11500,-4000,838,building ? -1 : 0); // Both plates overlap here.
+                        Point(-11500,-4000,930,building ? -1 : 1);
+                        Point(-11500,-4000,1320,building ? -1 : 2);
+                        Point(11000,-4000,1750,building ? -1 : 3);
+                    }
+                    var line=FiringLine(gun,dock);
+                    var aim=AimSurface(gun.Kind,CombatBody(gun),dock,CombatBody(dock),out int up);
+                    int right=building ? -7029 : farShore ? -10049 : -11829;
+                    int forward=building || !farShore ? -4000 : 1001;
+                    int height=building ? 1535 : farShore ? 1670 : 821;
+                    if(!line.Equals(aim) || Math.Abs(shore.Across(line.TX,line.TY)-right)>2 ||
+                        Math.Abs(shore.Along(line.TX,line.TY)-forward)>2 || up!=height)
+                        throw new InvalidOperationException($"Dock {seat}/{building} wrong surface at {line.TX},{line.TY},{up}");
+                    if(building) return;
+                    // A later roster row blocks the far arm. Excluding that
+                    // boat exposes the arm. Reversing the ray hits it first.
+                    var a=shore.At(12000,-4500);
+                    var b=shore.At(12000,7400);
+                    const int z=RidgeCoast.Water+450;
+                    var ray=new Segment(a.X,a.Y,z,b.X,b.Y,z);
+                    var reverse=new Segment(b.X,b.Y,z,a.X,a.Y,z);
+                    if(!FirstFlightContact(ray,gun.Id,out var near,out int first) || first!=skimmer ||
+                        !FirstFlightContact(ray,skimmer,out var far,out int last) || last!=dock.Id || far.Part!=4 ||
+                        !(near.Elapsed>0 && near.Elapsed<far.Elapsed && far.Elapsed<1) ||
+                        !FirstFlightContact(reverse,gun.Id,out var arm,out int back) || back!=dock.Id ||
+                        arm.Part!=4 || arm.Elapsed!=0)
+                        throw new InvalidOperationException($"Dock {seat} wrong foreground contact");
+                }
+                finally { EnterPhase(RidgePhase.Idle); }
+            }
+        }
+
+        // Measured LOD0 supports in authored mm, in part order. Recheck
+        // against the fitted masters if the occupied supports change.
+        // Invert the moving ray into native space independently of the
+        // game's fitted sections, grid, rounded site and clipping code.
+        private readonly struct GuardOracle
+        {
+            private static readonly (int HalfWidth,int Rear,int Nose,int Low,int High)[] Far =
+            {
+                (225,-460,460,480,660),(225,-540,540,550,625),(43,582,682,545,595),
+                (11,693,703,555,584),(31,684,691,546,594)
+            }, Custodian =
+            {
+                (155,-488,375,653,822),(100,370,477,700,795),(250,-695,320,907,981)
+            };
+            internal readonly double Right,Forward,Up;
+            private readonly bool far;
+            internal GuardOracle(RidgeSize size)
+            {
+                far=size.Faction==Side.FarShore;
+                Right=.75*size.Width/size.SourceWidth;
+                Forward=.75*size.Depth/size.SourceDepth;
+                Up=.75*size.Height/size.SourceHeight;
+            }
+            internal int Mid => (int)Math.Round(Up*(far ? 570 : 740));
+            internal RidgeFlightSweep.Hit Sweep(RidgeFlightSweep.Segment s,Unit u,int x,int y,
+                int z,int endZ,double duration)
+            {
+                var axes=RidgeHeading.At(RidgeConvoy.Bearing(u.FaceX==0 && u.FaceY==0 ? 1 : u.FaceX,u.FaceY));
+                double a=s.X-x,b=s.Y-y;
+                double dx=s.TX-s.X-(u.MapX-x)*duration,dy=s.TY-s.Y-(u.MapY-y)*duration;
+                double r=(a*axes.SiteCos+b*axes.SiteSin)/Right,f=(a*axes.SiteSin-b*axes.SiteCos)/Forward;
+                double dr=(dx*axes.SiteCos+dy*axes.SiteSin)/Right,df=(dx*axes.SiteSin-dy*axes.SiteCos)/Forward;
+                double h=(s.Z-z)/Up,dh=(s.TZ-s.Z-(endZ-z)*duration)/Up;
+                var parts=far ? Far : Custodian;
+                RidgeFlightSweep.Hit best=default;
+                for(int i=0;i<parts.Length;i++)
+                {
+                    var p=parts[i];
+                    double lo=0,hi=1;
+                    bool Clip(double start,double delta,int left,int right)
+                    {
+                        if(delta==0) return start>=left && start<=right;
+                        if(delta<0) (left,right)=(right,left);
+                        lo=Math.Max(lo,(left-start)/delta);
+                        hi=Math.Min(hi,(right-start)/delta);
+                        return lo<=hi;
+                    }
+                    if(Clip(r,dr,-p.HalfWidth,p.HalfWidth) && Clip(f,df,p.Rear,p.Nose) && Clip(h,dh,p.Low,p.High) &&
+                        (!best.Found || lo<best.Time)) best=new RidgeFlightSweep.Hit(lo,lo*duration,i);
+                }
+                return best;
+            }
+        }
+
+        internal void CheckGuardSections(int x,int y,int spacing)
+        {
+            using var staged=new Scenario.Edit(this);
+            var fs=RidgeAdd(0,Hull.Patrol,(x,y));
+            var cu=RidgeAdd(1,Hull.Patrol,(x-spacing,y));
+            fs.SetFacing(0,0); // The default forward axis is east.
+            cu.SetFacing(0,-1);
+            EnterPhase(RidgePhase.Travel);
+            try
+            {
+                BeginFlightContacts();
+                EndFlightContacts();
+                void Point(Unit u,int right,int forward,int up,int part)
+                {
+                    var fit=new GuardOracle(Scale.For(sides[u.Seat],Hull.Patrol));
+                    int r=(int)Math.Round(right*fit.Right),f=(int)Math.Round(forward*fit.Forward);
+                    int px=u.MapX+(u==fs ? f : r),py=u.MapY+(u==fs ? r : -f);
+                    int z=CurrentPassages.Grade(u.MapX,u.MapY)+(int)Math.Round(up*fit.Up);
+                    var ray=new RidgeFlightSweep.Segment(px,py,z,px,py,z);
+                    bool found=FirstFlightContact(ray,int.MaxValue,out var hit,out int actor);
+                    if(found!=(part>=0) || actor!=(part<0 ? 0 : u.Id) ||
+                        found && (hit.Part!=part || hit.Time!=0 || hit.Elapsed!=0))
+                        throw new InvalidOperationException($"Guard {u.Id} ({right},{forward},{up}) expected part {part}, got {actor}/{hit.Part}");
+                }
+                Point(fs,0,0,570,0); // Two overlapping supports choose the first.
+                Point(fs,0,510,580,1);
+                Point(fs,0,620,575,2);
+                Point(fs,0,698,570,3);
+                Point(fs,0,688,570,4);
+                Point(fs,0,560,570,-1);
+                Point(fs,20,698,570,-1);
+                Point(fs,0,0,150,-1);
+                Point(cu,0,0,740,0);
+                Point(cu,0,450,740,1);
+                Point(cu,210,-620,940,2);
+                Point(cu,190,0,740,-1);
+                Point(cu,0,0,150,-1);
+            }
+            finally { EnterPhase(RidgePhase.Idle); }
+            Console.WriteLine("PASS staged fitted Guard sections, part ties, nose, saddle and empty gaps");
+        }
+
         private static void RejectFlightProbe(Action operation,string why)
         {
             try { operation(); }
@@ -144,7 +513,7 @@ namespace Crossing
             var original=units.Select(u=>u.Id).ToHashSet();
             var from=Find(source)!;
             var at=Find(ally)!;
-            int x=at.MapX,y=at.MapY,z=CurrentPassages.Grade(x,y)+1;
+            int x=at.MapX,y=at.MapY,z=CurrentPassages.Grade(x,y)+new GuardOracle(Scale.For(sides[at.Seat],at.Kind)).Mid;
             var ray=new RidgeFlightSweep.Segment(x,y,z,x,y,z);
             try
             {
@@ -214,6 +583,7 @@ namespace Crossing
                 {
                     var result=RidgeFlightSweep.Terrain(s,field,out var first);
                     if(result==TerrainResult.Unsupported) throw new InvalidOperationException("Invalid fixture "+label);
+                    first=first.FromSegment(duration);
                     int id=first.Found ? -1 : 0;
                     for(int i=0;i<starts.Length;i++)
                     {
@@ -223,20 +593,23 @@ namespace Crossing
                         if(u.Id==owner || u.Health<=0) continue;
                         var side=sides[u.Seat];
                         var size=Scale.For(side,u.Kind);
-                        // Construct measured patrol boxes directly. Neither
-                        // broad bounds nor instant point contacts are an oracle.
-                        var body=u.Kind==Hull.Patrol ?
-                            new RidgeBody(new RidgeSite(key,u.Seat,u.Kind,x,y,size.HalfX,size.HalfY,
-                                RidgeConvoy.Bearing(u.FaceX,u.FaceY),true,Scale)) :
-                            RidgeBody.From(u.Kind,x,y,u.Heading,u.FaceX,u.FaceY,side,Scale);
-                        if(!RidgeFlightSweep.Actor(s,body,u.MapX-x,u.MapY-y,field.Grade(x,y),
-                            field.Grade(u.MapX,u.MapY),size.Height,out var sample,duration)) continue;
-                        if(first.Found && sample.Time>=first.Time) continue;
+                        int z=field.Grade(x,y),endZ=field.Grade(u.MapX,u.MapY);
+                        RidgeFlightSweep.Hit sample;
+                        if(u.Kind==Hull.Patrol)
+                            sample=new GuardOracle(size).Sweep(s,u,x,y,z,endZ,duration);
+                        else
+                            RidgeFlightSweep.Actor(s,RidgeBody.From(u.Kind,x,y,u.Heading,u.FaceX,u.FaceY,side,Scale),
+                                u.MapX-x,u.MapY-y,z,endZ,size.Height,out sample,duration);
+                        if(!sample.Found || first.Found && sample.Elapsed>=first.Elapsed) continue;
                         first=sample; id=key;
                     }
                     bool found=FirstFlightContact(s,owner,out var at,out int actual,duration);
-                    if(found!=first.Found || found!=at.Found || id!=actual || at.Time!=first.Time ||
-                        at.Part!=first.Part || expected.HasValue && actual!=expected || time.HasValue && at.Time!=time)
+                    // Only the independent inverse-fit comparison allows
+                    // floating error. Occupancy, rank and part stay exact.
+                    static bool Same(double a,double b)=>Math.Abs(a-b)<=1e-12;
+                    if(found!=first.Found || found!=at.Found || id!=actual || !Same(at.Time,first.Time) ||
+                        !Same(at.Elapsed,first.Elapsed) || at.Part!=first.Part || expected.HasValue && actual!=expected ||
+                        time.HasValue && !Same(at.Time,time.Value))
                         throw new InvalidOperationException($"{label} expected {expected}@{time:R}, exhaustive {id}@{first.Time:R}/{first.Part}, indexed {actual}@{at.Time:R}/{at.Part}");
                     probes++;
                 }
@@ -247,7 +620,7 @@ namespace Crossing
                     if(u.Kind!=Hull.Patrol) continue;
                     if(u.MapX!=start.X || u.MapY!=start.Y) movers++;
                     var size=Scale.For(sides[u.Seat],u.Kind);
-                    int z=field.Grade(u.MapX,u.MapY)+size.Height/2;
+                    int z=field.Grade(start.X,start.Y)+new GuardOracle(size).Mid;
                     int r=Scale.Sweep(u.Kind);
                     // No implicit target or source lookup. A launched round
                     // can outlive its owner. This invalid ID is deliberately absent.
@@ -271,24 +644,39 @@ namespace Crossing
                     var victim=Find(tower)!;
                     int x=lane.X,y=lane.Y,d=u.MapX-x;
                     var size=Scale.For(sides[u.Seat],u.Kind);
-                    int half=size.HalfY,w=size.HalfX,baseZ=field.Grade(x,y),z=baseZ+size.Height/2;
+                    // Cross below the second FS support. At this height
+                    // only the first core has material along the centre.
+                    var fit=new GuardOracle(size);
+                    double half=460*fit.Forward,w=225*fit.Right;
+                    int baseZ=field.Grade(x,y),z=baseZ+(int)Math.Round(510*fit.Up);
                     if(d<4 || d>=half || u.MapY!=y || u.FaceX<=0 || u.FaceY!=0 || !CombatBody(u).Core.Contains(u.MapX,y) ||
                         CombatBody(u).Core.Contains(u.MapX,y+1))
                         throw new InvalidOperationException($"Expected eastbound instant point, got {d},{u.MapY-y} facing {u.FaceX},{u.FaceY}");
-                    int back=x-half+d/2,front=x+half+d/2;
+                    int back=x-(int)Math.Round(half)+d/2,front=x+(int)Math.Round(half)+d/2;
+                    int radius=(int)Math.Ceiling(2*w);
+                    double early=(radius-w)/(2*radius),late=1-w/(2*radius);
                     // Final pose alone misses the first crossing. The initial
                     // pose alone hits the late miss and misses the leading edge.
-                    Probe(new RidgeFlightSweep.Segment(back,y-2*w,z,back,y+2*w,z),source,"departing edge",ally,.25);
-                    Probe(new RidgeFlightSweep.Segment(back,y+2*w,z,back,y-2*w,z),source,"reversed edge",ally,.25);
-                    Probe(new RidgeFlightSweep.Segment(back,y-4*w,z,back,y,z),source,"moved away",0);
-                    Probe(new RidgeFlightSweep.Segment(front,y-4*w,z,front,y,z),source,"approaching edge",ally,.75);
-                    Probe(new RidgeFlightSweep.Segment(front,y-4*w,z,front,y,z),source,"expired before arrival",0,duration:.25);
-                    Probe(new RidgeFlightSweep.Segment(back,y-4*w,z,back,y,z),source,"early trailing edge",ally,.75,.25);
-                    Probe(new RidgeFlightSweep.Segment(x,y+w+1,z,x+d,y+w+1,z),source,"one mm wide",0);
+                    Probe(new RidgeFlightSweep.Segment(back,y-radius,z,back,y+radius,z),source,"departing edge",ally,early);
+                    Probe(new RidgeFlightSweep.Segment(back,y+radius,z,back,y-radius,z),source,"reversed edge",ally,early);
+                    Probe(new RidgeFlightSweep.Segment(back,y-2*radius,z,back,y,z),source,"moved away",0);
+                    Probe(new RidgeFlightSweep.Segment(front,y-2*radius,z,front,y,z),source,"approaching edge",ally,late);
+                    Probe(new RidgeFlightSweep.Segment(front,y-2*radius,z,front,y,z),source,"expired before arrival",0,duration:.25);
+                    Probe(new RidgeFlightSweep.Segment(back,y-2*radius,z,back,y,z),source,"early trailing edge",ally,late,.25);
+                    int edge=y+(int)Math.Floor(w);
+                    Probe(new RidgeFlightSweep.Segment(x,edge,z,x+d,edge,z),source,"last occupied mm",ally,0);
+                    Probe(new RidgeFlightSweep.Segment(x,edge+1,z,x+d,edge+1,z),source,"first empty mm",0);
+                    int gap=baseZ+(int)Math.Round(150*fit.Up);
+                    Probe(new RidgeFlightSweep.Segment(x-radius,y,gap,x+d+radius,y,gap),source,"leg gap",0);
+                    Probe(new RidgeFlightSweep.Segment(x,y+size.HalfX+1,z,x+d,y+size.HalfX+1,z),source,"one mm wide",0);
                     int high=Math.Max(baseZ,field.Grade(x+d,y))+size.Height+1;
                     Probe(new RidgeFlightSweep.Segment(x,y,high,x+d,y,high),source,"one mm high",0);
                     int far=field.Grade(victim.MapX,y)+Scale.For(sides[victim.Seat],victim.Kind).Height/4;
-                    var line=new RidgeFlightSweep.Segment(x-2*half,y,z,victim.MapX,y,far);
+                    // Pass through the occupied core on the way to the
+                    // tower. A line through empty clearance cannot occlude it.
+                    int run=(int)Math.Ceiling(2*half),centre=baseZ+fit.Mid;
+                    int launch=centre-(int)Math.Round((double)(far-centre)*run/(victim.MapX-x));
+                    var line=new RidgeFlightSweep.Segment(x-run,y,launch,victim.MapX,y,far);
                     Probe(line,source,"ally occludes enemy",ally);
                     Probe(line,ally,"own hull excluded",tower);
                     Probe(new RidgeFlightSweep.Segment(x,y,baseZ-1,x,y,z),source,"buried", -1,0);

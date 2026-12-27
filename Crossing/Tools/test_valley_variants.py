@@ -233,8 +233,13 @@ class PublicReflectionInputs(unittest.TestCase):
             return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
         shader = body(walker).split('half4WalkerFragment(', 1)[-1]
         tactical = 'f.paint*(ambient*RidgeSkyFill(i.world,n)+sun.color'
-        loss = 'ambient*=RidgeSkyFill(i.world,f.normal);'
-        if tactical not in shader or shader.count(loss) != 1 or shader.count('RidgeSkyFill(') != 2:
+        loss = 'floatopenSky=RidgeSkyFill(i.world,f.normal);ambient*=openSky;'
+        # The equipment fill reuses this factor. A separate unmasked
+        # addition would restore brightness below a reported deck.
+        if (tactical not in shader or shader.count(loss) != 1 or shader.count('RidgeSkyFill(') != 2 or
+                shader.count('ambient*=openSky;') != 1 or
+                shader.count('RidgeEquipmentSky(f.paint,n.y,f.emission,skyVisibility*f.visibility)') != 1 or
+                shader.count('RidgeEquipmentSky(f.paint,f.normal.y,f.emission,openSky*skyVisibility)') != 1):
             raise ValueError('Missing or repeated public sky on a walker tier')
         if not (0 <= shader.find('ProbeReflection(f.normal,1)') < shader.find('ambient=lerp(ambient,diffuseProbe,') <
                 shader.index(loss) < shader.find('ambient+=bounce') < shader.find('EnvironmentBRDF(brdf,ambient,')):
@@ -251,27 +256,37 @@ class PublicReflectionInputs(unittest.TestCase):
     # rain on sheltered water. Revisit these cheap binding checks if the
     # shader entry points change. Verify lighting in the packaged player.
     @staticmethod
-    def reported_shelter(weather, river, stone, glass):
+    def reported_shelter(weather, river, stone, glass, atmosphere):
+        # Public sky on equipment must respect reported cover and exclude
+        # signed emission, including the walker's negative timed flash.
+        def body(text):
+            return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+        equipment = body(atmosphere).partition('float3RidgeEquipmentSky(')[2].partition('}')[0]
         for shader, terms in (
             (weather, ('min(ArcadeSky(world,n),DeckLight(world,n))',
                        'float open = DeckRain(world,edgeRange);',
                        'PolygonFormFactor(corners,', 'dot(up,sky)')),
             (river, ('RidgeRainContact(i.world,_ValleySeconds,pixel) * RidgeOpenSky(i.world)',
                      'DeckLight(i.world,n)', 'lerp(deep,shallows,shelf)')),
-            (stone, ('ambient *= RidgeSkyFill(i.world,n);',)),
+            (stone, ('float openSky = RidgeSkyFill(i.world,n); ambient *= openSky;',
+                     'RidgeSkyFill(', 'ambient *= openSky;',
+                     'RidgeEquipmentSky(albedo,n.y,emission,openSky*skyVisibility)')),
             (glass, ('RidgeSkyFill(i.world,n)*max(0, SampleSH(n))',)),
+            (equipment, ('saturate(access)', '(emission == 0 ? 1 : 0)')),
         ):
-            active = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', shader, flags=re.S)
+            active = body(shader)
             if any(active.count(''.join(t.split())) != 1 for t in terms):
                 raise ValueError('Missing or repeated deck shelter binding')
 
     def test_reported_shelter(self):
         source = PROJECT / 'Assets/Valley/Resources/Valley'
         files = [(source / name).read_text() for name in
-                 ('RidgeWeather.hlsl', 'ValleyRiver.shader', 'ValleySurface.shader', 'RidgeGlass.shader')]
+                 ('RidgeWeather.hlsl', 'ValleyRiver.shader', 'ValleySurface.shader', 'RidgeGlass.shader', 'Atmosphere.hlsl')]
         self.reported_shelter(*files)
         for i, lost in ((0, 'DeckRain(world,edgeRange)'), (1, ' * RidgeOpenSky(i.world)'),
-                        (1, 'DeckLight(i.world,n)'), (2, 'RidgeSkyFill('), (3, 'RidgeSkyFill(')):
+                        (1, 'DeckLight(i.world,n)'), (2, 'RidgeSkyFill('), (2, 'ambient *= openSky;'),
+                        (2, 'openSky*skyVisibility'), (3, 'RidgeSkyFill('),
+                        (4, 'saturate(access)'), (4, 'emission == 0')):
             changed = files.copy()
             changed[i] = changed[i].replace(lost, '')
             with self.subTest(lost=lost), self.assertRaisesRegex(ValueError, 'deck shelter'):
@@ -302,7 +317,7 @@ class PublicReflectionInputs(unittest.TestCase):
         walker = (assets / 'Walkers/Resources/WalkerSurface.hlsl').read_text()
         rider = (assets / 'Client/Resources/RidgePatina.shader').read_text()
         self.shared_sky(walker, rider)
-        loss = 'ambient *= RidgeSkyFill(i.world,f.normal);'
+        loss = 'ambient *= openSky;'
         before = walker.replace(loss, '').replace('FinishWalker(i, v, f);', loss+' FinishWalker(i, v, f);')
         blend = 'ambient = lerp(ambient, diffuseProbe, .52);'
         detailed = walker.replace(loss, '').replace(blend, blend+loss)
@@ -312,6 +327,8 @@ class PublicReflectionInputs(unittest.TestCase):
             'missing': walker.replace(loss, '// '+loss),
             'twice': walker.replace(loss, loss+loss),
             'no tactical': walker.replace('ambient * RidgeSkyFill(i.world,n)', 'ambient'),
+            'uncovered tactical': walker.replace('skyVisibility*f.visibility', 'f.visibility'),
+            'uncovered full': walker.replace('openSky*skyVisibility', 'skyVisibility'),
         }.items():
             with self.subTest(walker=name), self.assertRaisesRegex(ValueError, 'sky'):
                 self.shared_sky(changed, rider)
@@ -324,6 +341,31 @@ class PublicReflectionInputs(unittest.TestCase):
 
 
 class ValleyVariants(unittest.TestCase):
+    # ValleyCoast writes a public v15 outcrop weight in dry tag-21 alpha.
+    # Protect the receiver before a build. Mesh tests own profile isolation.
+    # Revisit with the producer if survey packing or signal lighting changes.
+    def test_tidal_exposure(self):
+        def check(shader):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', shader, flags=re.S)
+            branch = code.partition('elseif(_Surface==1&&_FlushDeck>.5&&abs(i.edges.w-21)<.1){')[2]
+            body = branch.partition('elseif(_Surface<.5')[0]
+            gate = 'UNITY_BRANCHif(dryTop&&i.color.a>0){'
+            head, _, rest = body.partition(gate)
+            rock = rest.partition('}')[0]
+            if (not head.startswith('emission=0;') or body.count('emission') != 1 or
+                    'booldryTop=i.edges.y>.5&&i.edges.z>0;' not in head or
+                    body.count('i.color.a') != 2 or 'floatrib=i.color.a*dryShelf;' not in rock or
+                    any(key in rock for key in ('clip(', 'discard', 'wetness', 'i.color.rgb'))):
+                raise ValueError('Review tidal exposure and coverage')
+        source = SHADER.read_text()
+        check(source)
+        for old, new in (('dryTop && i.color.a > 0', 'i.color.a > 0'),
+                         ('i.color.a*dryShelf', 'i.color.g*dryShelf'),
+                         ('float rib =', 'emission = i.color.a; float rib ='),
+                         ('float rib =', 'clip(i.edges.x); float rib =')):
+            with self.subTest(change=new), self.assertRaisesRegex(ValueError, 'tidal exposure'):
+                check(source.replace(old, new))
+
     # ValleySurface is shared by indirect vegetation, pooled fittings and
     # instanced rigid roles. Guard the last group's opt-in before a player
     # build. Revisit with RidgeCollectors if another producer owns a prior

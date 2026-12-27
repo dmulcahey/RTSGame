@@ -39,12 +39,47 @@ int RidgeFootingPage(int2 page, int side, uint width)
     return 0;
 }
 
-float3 RidgeCutOne(float3 world, int slot, uint width)
+struct RidgeFoundation
+{
+    float3 pad;
+    float4 landing;
+    float4 service;
+    float toLip;
+};
+
+void RidgeCutOne(float3 world, int slot, uint width, inout RidgeFoundation hit)
 {
     float4 axis = RidgeFootingLoad(slot*2,width);
     float4 size = RidgeFootingLoad(slot*2+1,width);
     float2 d = world.xz - axis.xy;
     float2 local = float2(dot(d,axis.zw),dot(d,float2(-axis.w,axis.z)));
+    // An installed dock shares the observed grid, never the excavation
+    // test. Keep the nearest bearing when adjacent yards overlap.
+    UNITY_BRANCH if (size.w==0)
+    {
+        // Separate sparse record for a verified service bend. The cubic
+        // offset matches RidgeSettlements.DriveOffset and strand clearance.
+        if (size.x<0)
+        {
+            float inland = -local.y;
+            float across = local.x-size.z*smoothstep(-size.x,size.y,inland);
+            if (inland>0 && inland<size.y && abs(across)<1.6-size.x &&
+                (hit.service.z==0 || abs(across)<abs(hit.service.x)))
+            {
+                hit.service = float4(across,inland,size.y,-size.x);
+                if (hit.landing.w==0) hit.toLip = inland;
+            }
+            return;
+        }
+        float clearance = max(abs(local.x)-size.x,-local.y);
+        float prior = max(abs(hit.landing.x)-hit.landing.z,hit.landing.y);
+        if (local.y<size.y && (hit.landing.w==0 || clearance<prior))
+        {
+            hit.landing = float4(local.x,-local.y,size.x,size.z);
+            hit.toLip = size.y-local.y;
+        }
+        return;
+    }
     float2 left = (1 - abs(local) / size.xy) * _FootingShape.xy - _FootingShape.z;
     if (size.w > 0 && world.y >= size.z - .03 && min(left.x,left.y) >= 0 && left.x + left.y >= _FootingShape.w)
         clip(-1);
@@ -56,12 +91,12 @@ float3 RidgeCutOne(float3 world, int slot, uint width)
     float apron = saturate(1-edge/max(.001,abs(size.w)));
     float work = smoothstep(-.16,.13,margin.y)*(1-smoothstep(.34,.94,abs(local.x)/size.x));
     float bed = exp2(-6.5*edge)*saturate(8*apron);
-    return float3(apron,bed,work*apron);
+    hit.pad = max(hit.pad,float3(apron,bed,work*apron));
 }
 
-float3 RidgeCutGround(float3 world)
+RidgeFoundation RidgeCutGround(float3 world)
 {
-    float3 contact = 0;
+    RidgeFoundation hit = (RidgeFoundation)0;
     UNITY_BRANCH if (_FootingGrid.w > 0 && _FlushDeck > .5 && _Surface < 1.5)
     {
         uint width, height;
@@ -76,7 +111,7 @@ float3 RidgeCutGround(float3 world)
             int2 inPage = cell-page*side;
             int channel = inPage.y*side + inPage.x;
             int entry = (int)RidgeFootingLoad(head+1+(channel >> 2),width)[channel & 3];
-            if (entry > 0) contact = RidgeCutOne(world,entry-1,width);
+            if (entry > 0) RidgeCutOne(world,entry-1,width,hit);
             else if (entry < 0)
             {
                 // Exactly this cell's candidates, including the fifth and beyond.
@@ -85,11 +120,11 @@ float3 RidgeCutGround(float3 world)
                 UNITY_LOOP for (int i=1;i<=count;i++)
                 {
                     if ((i & 3) == 0) ids = RidgeFootingLoad(-entry+(i >> 2),width);
-                    contact = max(contact,RidgeCutOne(world,(int)ids[i & 3]-1,width));
+                    RidgeCutOne(world,(int)ids[i & 3]-1,width,hit);
                 }
             }
         }
     }
-    return contact;
+    return hit;
 }
 #endif
