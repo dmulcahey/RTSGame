@@ -218,6 +218,11 @@ class AtlasCommands(unittest.TestCase):
             self.assertTrue(home.is_dir() and home.parent == kwargs['cwd'])
             self.assertIn('CFFIXED_USER_HOME='+str(home), cmd)
             self.assertIn('TMPDIR='+str(home)+'/', cmd)
+            guard = cmd.index('owned-player')
+            self.assertEqual(cmd[guard-3:guard],
+                             [sys.executable, '-B', str(cli['ROOT']/'benchmark/isolation.py')])
+            self.assertLess(cmd.index('HOME='+str(home)), guard)
+            self.assertEqual(cmd[guard+2], '-batchmode')
             self.assertEqual(cmd[cmd.index('ATLAS_INSPECTION')-1], '-u')
             homes.append(home)
             Path(cmd[-1]).write_text("ENTER Market\nCHECK-PASS Market\nPASS siting driver 5 frames\n")

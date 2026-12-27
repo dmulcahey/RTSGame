@@ -4,8 +4,10 @@ from functools import cache
 import hashlib
 import json
 from math import isfinite, isclose
+import os
 from pathlib import Path
 import re
+import stat
 
 import feature_evidence
 
@@ -858,6 +860,10 @@ def verify(folder, source, plan=None):
     if 'player' in identity:
         require(valid_hash(identity['player']), 'Invalid diagnostic player identity')
         extra['identity'] = sha(canonical(identity))
+    case = read(folder/'case.json')
+    config = json.loads(case, object_pairs_hook=unique)
+    if 'preview_keep' in config:
+        extra['preview'] = dict(case=sha(case), keep=preview_stills(spec, config['preview_keep']))
     return dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'], readback=readback,
                 features=features, resolution=list(size), **scenes,
                 sequence=identity['sequence'], source=source,
@@ -890,6 +896,8 @@ def retained(folder, batch=None):
     """Check the original capture pins, never the currently installed player."""
     import watch_experiment
     require(not (folder/'failure.json').exists(), 'Retained run failed')
+    require(not any(os.path.lexists(folder/name) for name in ('preview.pending', 'preview.json')),
+            'Closed or interrupted preview cannot serve as a Watch control')
     saved = read(folder/'summary.json')
     from workspace import unique
     report = json.loads(saved, object_pairs_hook=unique)
@@ -950,6 +958,93 @@ def recheck(folder, source):
     require(canonical(result) == canonical({k:v for k,v in baseline.items() if k!='comparison'}),
             'Previous result or metadata changed')
     return dict(result, binding=scope)
+
+
+def preview_stills(spec, keep):
+    require(type(keep) is list and keep and len(set(keep)) == len(keep) and set(keep) <= set(spec['expected']),
+            'Choose unique preview stills from the sequence')
+    return keep
+
+
+def offline_compare(previous, folder, result):
+    # Only declared disposable targets may be marked. Never mutate the
+    # baseline, an ordinary receipt or a batch member on verification.
+    if not result.get('preview') or result['binding']['scope'] != 'sequence':
+        return compare(previous, folder, result)
+    pending = folder/'preview-comparison.pending'
+    # Record the attempt even if the original baseline is missing or
+    # unreadable. compare() independently authenticates both receipts.
+    attempt = canonical(dict(previous=str(previous.absolute()), case=result['preview']['case'])) + b'\n'
+    if not os.path.lexists(pending):
+        with pending.open('xb') as stream:
+            stream.write(attempt)
+            stream.flush()
+            stream.write(sha(read(previous/'summary.json')).encode())
+    # An absent original summary leaves a hold without an identity. A
+    # replacement at the same path must never authorize deletion.
+    baseline = attempt + sha(read(previous/'summary.json')).encode()
+    require(read(pending) == baseline, 'Resolve the original preview comparison first')
+    comparison = compare(previous, folder, result)
+    require(read(pending) == baseline == attempt + sha(read(previous/'summary.json')).encode(),
+            'Preview comparison changed')
+    pending.unlink()
+    return comparison
+
+
+def finish_preview(folder, result, additional):
+    """Only the last --verify-sequence consumer may finish a predeclared preview."""
+    from workspace import unique, sha as file_digest
+    require(not os.path.lexists(folder/'preview-comparison.pending'), 'Unresolved preview comparison')
+    preview = result.get('preview')
+    require(preview and result['binding']['scope'] == 'sequence' and folder.stat().st_uid == os.getuid()
+            and not any(os.path.lexists(folder/name) for name in
+                        ('hud66', 'experiment.json', 'inspection.json', 'failure.json', 'preview.json',
+                         'preview.pending', 'evidence-purpose.txt')),
+            'Expected a private standalone exploratory capture')
+    case = read(folder/'case.json')
+    config = json.loads(case, object_pairs_hook=unique)
+    replay = Path(config['replay'])
+    require(sha(case) == preview['case'] and Path(config['output']) == folder
+            and replay.resolve(strict=True) == replay and file_digest(replay) == result['source']
+            and read(Path(config['sequence'])) == read(folder/'request.json'),
+            'Preview inputs moved or changed')
+    metadata = read(folder/'frames.jsonl')
+    require(sha(metadata) == result['metadata'], 'Preview frames changed')
+    keep = set(preview['keep'])
+    if additional:
+        keep.update(preview_stills(json.loads(read(folder/'request.json')), additional))
+
+    def stamp(path):
+        s = path.lstat()
+        require(path.resolve(strict=True) == path and stat.S_ISREG(s.st_mode)
+                and s.st_nlink == 1 and s.st_uid == os.getuid(), f'Unowned or linked preview frame {path}')
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+    frames = {}
+    for line in metadata.splitlines():
+        row = json.loads(line, object_pairs_hook=unique)
+        path = folder/(row['name']+'.png')
+        require(path.parent == folder, 'Invalid preview frame path')
+        frames[path] = stamp(path)
+        require(file_digest(path) == row['frameSha256'], f'Changed preview frame {path}')
+    require(len(frames) == result['frames'] and keep <= {p.stem for p in frames}
+            and all(stamp(p) == original for p, original in frames.items()), 'Incomplete preview')
+    release = [p for p in frames if p.stem not in keep]
+    receipt = dict(consumer='verify-sequence', summary=sha(read(folder/'summary.json')),
+                   kept=sorted(keep), released=len(release), logicalBytes=sum(frames[p][2] for p in release))
+    if 'comparison' in result:
+        receipt['comparison'] = result['comparison']
+    # The exclusive marker also prevents an interrupted release from serving as evidence.
+    pending = folder/'preview.pending'
+    with pending.open('xb') as out:
+        out.write(canonical(receipt))
+        out.flush()
+        os.fsync(out.fileno())
+    for path in release:
+        require(stamp(path) == frames[path], f'Changed preview frame {path}')
+        path.unlink()
+    pending.rename(folder/'preview.json')
+    return receipt
 
 
 def compare(previous, folder, verified=None):

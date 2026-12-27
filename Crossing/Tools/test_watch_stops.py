@@ -573,6 +573,122 @@ class StopTests(unittest.TestCase):
         (self.out.parent/'receipt.sha256').write_text(watch.digest(receipt))
         return ['--batch', str(plan), '--verify-batch', str(self.out.parent), '--output']
 
+    def exploratory(self, marked=True):
+        self.out = self.out.resolve()
+        replay = self.out/'game.rcm'
+        replay.write_bytes(b'synthetic')
+        self.cursor['sourceSha256'] = self.source = watch.digest(replay)
+        self.synthetic()
+        identity = self.out/'identity.json'
+        identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()), player='a'*64)))
+        argv = ['--replay', str(replay)]
+        capture = watch.parse_case(argv+['--sequence', str(self.out/'request.json'), '--output', str(self.out)]
+                                   + (['--preview-keep','west'] if marked else []))
+        (self.out/'case.json').write_bytes(stops.canonical(vars(capture)))
+        watch.save_summary(self.out, self.check())
+        return argv+['--verify-sequence', str(self.out)]
+
+    def test_final_preview_consumer_preserves_capture_and_review_pins(self):
+        # Watch owns only fresh exploratory PNGs. Reuse the synthetic verifier, no player required.
+        command = self.exploratory()
+        with redirect_stdout(io.StringIO()):
+            watch._single(watch.parse_case(command))
+            self.assertEqual(len(list(self.out.glob('*.png'))), 3)
+            watch._single(watch.parse_case(command+['--finish-preview','--preview-keep','west-restored']))
+        receipt = json.loads((self.out/'preview.json').read_bytes())
+        self.assertEqual(receipt['released'], 1)
+        self.assertEqual(receipt['kept'], ['west','west-restored'])
+        self.assertEqual({p.stem for p in self.out.glob('*.png')}, set(receipt['kept']))
+        self.assertEqual(watch.digest(self.out/'summary.json'), receipt['summary'])
+        self.assertEqual(watch.digest(self.out/'game.rcm'), self.source)
+        with self.assertRaisesRegex(ValueError, 'preview'):
+            stops.recheck(self.out, self.source)
+
+    def test_ordinary_evidence_cannot_be_converted_to_a_preview(self):
+        command = self.exploratory(False)+['--finish-preview']
+        with self.assertRaisesRegex(ValueError,'exploratory'):
+            watch._single(watch.parse_case(command))
+        case = self.out/'case.json'
+        case.write_bytes(stops.canonical(dict(json.loads(case.read_bytes()), preview_keep=['west'])))
+        with self.assertRaisesRegex(ValueError,'Previous result'):
+            watch._single(watch.parse_case(command))
+        self.assertEqual(len(list(self.out.glob('*.png'))), 3)
+
+    def test_failed_comparison_blocks_later_disposal_until_same_control_passes(self):
+        command = self.exploratory()
+        with tempfile.TemporaryDirectory() as root, redirect_stdout(io.StringIO()):
+            old = Path(root)/'control'
+            shutil.copytree(self.out, old)
+            compare = command+['--compare', str(old)]
+            with patch.object(stops, 'compare', side_effect=ValueError('different pixels')), \
+                    self.assertRaisesRegex(ValueError, 'different pixels'):
+                watch._single(watch.parse_case(compare))
+            with self.assertRaisesRegex(ValueError, 'Unresolved'):
+                watch._single(watch.parse_case(command+['--finish-preview']))
+            other = Path(root)/'other'
+            shutil.copytree(old, other)
+            with self.assertRaisesRegex(ValueError, 'original preview'):
+                watch._single(watch.parse_case(command+['--compare', str(other), '--finish-preview']))
+            summary = old/'summary.json'
+            original = summary.read_bytes()
+            summary.write_bytes(original+b'\n')
+            with self.assertRaisesRegex(ValueError, 'original preview'):
+                watch._single(watch.parse_case(compare+['--finish-preview']))
+            summary.write_bytes(original)
+            self.assertEqual(len(list(self.out.glob('*.png'))), 3)
+            watch._single(watch.parse_case(compare+['--finish-preview']))
+            self.assertEqual(len(list(self.out.glob('*.png'))), 1)
+            self.assertEqual(len(list(old.glob('*.png'))), 3)
+            self.assertFalse((self.out/'preview-comparison.pending').exists())
+
+    def test_missing_control_cannot_leave_an_exploratory_capture_disposable(self):
+        self.missing_control(directory_exists=True)
+
+    def test_absent_control_directory_blocks_disposal_before_summary_lookup(self):
+        self.missing_control(directory_exists=False)
+
+    def missing_control(self, directory_exists):
+        command = self.exploratory()
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path(root)/'missing'
+            if directory_exists:
+                previous.mkdir()
+            with self.assertRaises((OSError, ValueError)):
+                watch._single(watch.parse_case(command+['--compare', str(previous)]))
+            with self.assertRaisesRegex(ValueError, 'Unresolved'):
+                watch._single(watch.parse_case(command+['--finish-preview']))
+            shutil.copytree(self.out, previous, dirs_exist_ok=True)
+            with self.assertRaisesRegex(ValueError, 'original preview'):
+                watch._single(watch.parse_case(command+['--compare', str(previous), '--finish-preview']))
+            self.assertEqual(len(list(self.out.glob('*.png'))), 3)
+
+    def test_incomplete_changed_linked_and_unverified_previews_keep_all_frames(self):
+        command = self.exploratory()+['--finish-preview']
+        def refuse(*extra):
+            with self.assertRaises(ValueError):
+                watch._single(watch.parse_case(command+list(extra)))
+            self.assertFalse((self.out/'preview.json').exists())
+            self.assertTrue((self.out/'west-absent.png').exists())
+        refuse('--preview-keep','missing')
+        purpose = self.out/'evidence-purpose.txt'
+        purpose.write_text('Full motion needed for review')
+        refuse()
+        purpose.unlink()
+        last = self.out/'west-restored.png'
+        saved = last.read_bytes()
+        last.unlink()
+        refuse()
+        last.write_bytes(saved+b'changed')
+        refuse()
+        last.write_bytes(saved)
+        (self.out/'reference').hardlink_to(last)
+        refuse()
+        (self.out/'reference').unlink()
+        refuse('--compare', str(self.out))
+        (self.out/'summary.sha256').unlink()
+        refuse()
+        self.assertEqual(len(list(self.out.glob('*.png'))), 3)
+
     def test_retained_sequence_uses_available_batch_pins_or_marks_historical_scope(self):
         self.stored_batch()
         old = self.out.parents[1]/'old'

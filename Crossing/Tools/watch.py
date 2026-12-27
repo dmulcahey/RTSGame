@@ -1018,6 +1018,10 @@ def parse_case(argv=None):
     parser.add_argument("--stop", nargs=2, metavar=("NAME", "TICK"))
     parser.add_argument("--sequence", metavar="PLAN", help="private JSON plan with precise scenario replay cursors")
     parser.add_argument("--verify-sequence", metavar="FOLDER", help="recheck a retained sequence without Unity")
+    parser.add_argument("--preview-keep", metavar="LABEL", action="append", default=argparse.SUPPRESS,
+                        help="Mark a fresh exploratory sequence and pin a still. Repeat to pin more.")
+    parser.add_argument("--finish-preview", action="store_true", default=argparse.SUPPRESS,
+                        help="Last consumer only. Recheck then release unpinned preview PNGs.")
     parser.add_argument("--compare", metavar="FOLDER", help="also compare to an earlier verified sequence")
     parser.add_argument("--dry-run", action="store_true", help="check sequence or workload inputs without launching a player")
     parser.add_argument("--inputs", type=int, help="inputs to include at that tick (default all)")
@@ -1098,6 +1102,12 @@ def parse_case(argv=None):
         parser.error("--compare needs a sequence, --dry-run needs a sequence or workload")
     if args.verify_sequence and args.sequence:
         parser.error("--verify-sequence uses the retained plan")
+    if hasattr(args, "finish_preview") and not args.verify_sequence:
+        parser.error("--finish-preview requires --verify-sequence")
+    if hasattr(args, "preview_keep") and not hasattr(args, "finish_preview") and (
+            not args.sequence or args.dry_run or args.timing or args.metal_walkers != "production"
+            or os.getenv("CROSSING_EXPERIMENT") or os.getenv("CROSSING_HUD_CONTROLS") == "1"):
+        parser.error("--preview-keep requires an ordinary fresh --sequence or --finish-preview")
     if (args.sequence or args.verify_sequence) and (not args.replay or any(v is not None for v in
             (args.stop, args.inputs, args.camera, args.pose, args.view))):
         parser.error("Use --sequence with --replay only. Set the cursor and camera in each shot.")
@@ -1123,7 +1133,10 @@ def parse_case(argv=None):
         if args.sequence:
             args.sequence = str(Path(args.sequence).resolve(strict=True))
         if args.compare:
-            args.compare = str(Path(args.compare).resolve(strict=True))
+            # Offline comparison records its attempt before touching the
+            # control. A missing directory must also put disposal on hold.
+            previous = Path(args.compare)
+            args.compare = str(previous.absolute() if args.verify_sequence else previous.resolve(strict=True))
         return args
     if not args.stop or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", args.stop[0]):
         parser.error("--replay requires --stop NAME TICK with a simple file name")
@@ -1206,6 +1219,8 @@ def prepare_case(args, folder, recording, player_hash, issue_endings=None):
             require(size == stops.SIZE or watch_experiment.ENV["arm"] not in os.environ,
                     "Use the reference resolution for MetalFX trials")
             plan = stops.bind(folder, Path(args.sequence), recording, PLAYER, ROOT, player_hash)
+            if "preview_keep" in config:
+                stops.preview_stills(json.loads(stops.read(folder/"request.json")), config["preview_keep"])
             if args.metal_walkers == "passes":
                 shot = plan["shots"][0]
                 require(not settings and len(plan["shots"]) == 1 and not plan.get("draws") and
@@ -1263,11 +1278,12 @@ def capture(args, folder, config, plan, available, leases=None):
                 import scale_session
                 scale_session.capture(command, environment, args.timeout, folder, plan)
             elif leases is None:
-                isolation.command(command, cwd=PLAYER.parents[3], env=environment, timeout=args.timeout, check=True)
+                isolation.command(command, cwd=PLAYER.parents[3], env=environment, timeout=args.timeout,
+                                  check=True, memory_trace=folder/"player-memory.jsonl")
             else:
                 with (folder / "process.log").open("xb") as output:
                     isolation.command(command, cwd=folder, env=environment, timeout=args.timeout, check=True,
-                                      stdout=output, stderr=subprocess.STDOUT)
+                                      stdout=output, stderr=subprocess.STDOUT, memory_trace=folder/"player-memory.jsonl")
         finally:
             isolation.check("watch-exit")
     text = log.read_text(errors="replace")
@@ -1678,7 +1694,11 @@ def _single(args):
                 "Conflicting Watch replay resolution")
         result = stops.recheck(folder, digest(Path(args.replay)))
         if args.compare:
-            result["comparison"] = stops.compare(Path(args.compare), folder, result)
+            result["comparison"] = stops.offline_compare(Path(args.compare), folder, result)
+        if hasattr(args, "finish_preview"):
+            require(folder == Path(args.verify_sequence).absolute() and not folder.is_relative_to(ROOT),
+                    "Use the direct private preview path")
+            result["retention"] = stops.finish_preview(folder, result, getattr(args, "preview_keep", []))
         print(json.dumps(result, indent=2))
         return
     folder = Path(args.output).resolve()

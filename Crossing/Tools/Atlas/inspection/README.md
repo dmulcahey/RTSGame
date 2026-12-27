@@ -6,12 +6,11 @@ Use [Watch](../../Watch.md#compare-a-sequence-of-settled-stops) for current sequ
 
 ## Inspect natural display transitions
 
-For this example choose a played recording with a West Custodian Base deployed at tick 89. For inexpensive overlay and request controls see [test_lod_views.py](test_lod_views.py). Follow the [Watch seal and overlay checks](../../Watch.md#compare-a-sequence-of-settled-stops) through verification of a fresh disposable copy with the current [RidgeLod resource](../../../Assets/Resources/RidgeLod.json). Save the pristine seal and verification result outside the copy. Stage once with `--watch --lod` in place of the ordinary Watch command.
+For this example choose a played recording with a West Custodian Base deployed at tick 89. For inexpensive overlay and request controls see [test_lod_views.py](test_lod_views.py). Follow the [Watch seal and overlay checks](../../Watch.md#compare-a-sequence-of-settled-stops) through attachment on a fresh disposable copy with the current [RidgeLod resource](../../../Assets/Resources/RidgeLod.json). Add `--lod` to both `--prepare` and `--attach`. Continue from the verified copy.
 
 ```sh
 cd "${copy:?Set the verified workspace root}" || exit 1
 I=Crossing/Tools/Atlas/inspection
-Crossing/Tools/python.sh -B "$I/stage.py" "$PWD/Crossing" --watch --lod || exit 1
 ```
 
 Before building, compare all changes against the saved seal and match paths and hashes to `AtlasInspection/staged.json`. Check the extra `WatchLod.cs`, `RidgeCompany.cs`, `RidgeCollectors.cs` and `RidgeRoles.cs` changes. Stop on any discrepancy. [Build and verify the Watch player](../../Watch.md#build-the-diagnostic-player) once in this copy. Retain the overlay receipt and diagnostic build identity with the seed capture and check them against `identity.json`.

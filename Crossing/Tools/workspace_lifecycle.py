@@ -12,6 +12,7 @@ import fcntl
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -248,13 +249,13 @@ def _quiescent(dest, owners=()):
 
 
 class ReservationOverlap(ValueError):
-    """Only a held, single-tree request blocked by other consumers or captures."""
+    """A new capture or held, single-tree request blocked only by live reservations."""
     reason = 'Storage pressure: defer overlapping disk reservations'
 
     def __init__(self, root, item, claims, creators):
         super().__init__(self.reason)
         self.path = item['path']
-        self.identity = (root, item['owner'], item['seal'])
+        self.identity = (root, item['owner'], None if item['status'] == 'creating' else item['seal'])
         self.claims = [(_record(root, r['path']), r['id'], key, c['process']) for r, key, c in claims]
         self.creators = creators
 
@@ -403,8 +404,47 @@ def _creator_pin(root, item):
                 path.unlink()
 
 
+def _reserve_creation(root, dest, stage, item, estimate, wait, guards):
+    # Wait with no reservation or metadata lock. The original directory and
+    # any competing creation must still have the same identity on retry.
+    path = _record(root, dest)
+    item['stage'] = str(stage)
+    pending = started = None
+    delay = .2
+    def remaining():
+        elapsed = time.monotonic() - started
+        require(elapsed < wait, f'Workspace creation wait expired after {elapsed:.3f}s ({ReservationOverlap.reason})')
+        return wait - elapsed
+    while True:
+        try:
+            with _gate(root):
+                require(not os.path.lexists(dest) and
+                        (not os.path.lexists(path) or _load(path)['status'] == 'retired'),
+                        'Destination already registered')
+                if pending:
+                    remaining()
+                    _bind(stage, dict(item, staging=True))
+                    for creator in pending.creators:
+                        pending._creating(creator)
+                item['reserve'] = policy(root)['create_bytes'] if estimate is None else estimate
+                _budget(root, dest, item['reserve'], requester=item if wait else None)
+                if pending:
+                    item.update(storage_wait_s=round(wait - remaining(), 4), last_activity=time.time())
+                guards.enter_context(_creator_pin(root, item))
+                _save(root, item)
+                return path
+        except ReservationOverlap as overlap:
+            if started is None:
+                started = time.monotonic()
+            pending = overlap.with_traceback(None)
+        if pending.wait_needed():
+            time.sleep(min(delay, remaining()))
+            delay = min(delay*2, 4)
+
+
 @contextmanager
-def creation(dest, stage, owner, revision, retention, estimate):
+def creation(dest, stage, owner, revision, retention, estimate, *, wait=0):
+    require(math.isfinite(wait) and wait >= 0, 'Invalid workspace wait')
     root = home()
     require(root != dest and dest not in root.parents, 'Store overlaps workspace')
     # Recover eligible records on startup, including previous boots. A blocked
@@ -413,15 +453,7 @@ def creation(dest, stage, owner, revision, retention, estimate):
     item = _new(dest, owner, revision, stage.stat(), retention, _process())
     require(not dest.is_relative_to(root), 'Workspace inside lifecycle store')
     with ExitStack() as guards:
-        with _gate(root):
-            path = _record(root, dest)
-            require(not os.path.lexists(path) or _load(path)['status'] == 'retired',
-                    'Destination already registered')
-            item['reserve'] = policy(root)['create_bytes'] if estimate is None else estimate
-            _budget(root, dest, item['reserve'])
-            item['stage'] = str(stage)
-            guards.enter_context(_creator_pin(root, item))
-            _save(root, item)
+        path = _reserve_creation(root, dest, stage, item, estimate, wait, guards)
         try:
             yield item
             require(item['status'] == 'ready', 'Incomplete workspace registration')

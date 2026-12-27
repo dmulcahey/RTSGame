@@ -289,7 +289,8 @@ def capture(command, env, timeout, folder, plan):
     require(env['HOME'] == env['CFFIXED_USER_HOME'] == str(folder/'home') and
             env['TMPDIR'] == str(folder/'tmp')+'/' and Path(command[0]) == watch.PLAYER,
             'Incorrect session home or player.')
-    with watch.isolation.process(command, cwd=watch.PLAYER.parents[3], env=env) as child:
+    with watch.isolation.process(command, cwd=watch.PLAYER.parents[3], env=env,
+                                 memory_trace=folder/'player-memory.jsonl') as child:
         try:
             run = dict(pid=child.pid, player=projections.digest(watch.PLAYER), home=env['HOME'])
             (folder / 'child.json').write_bytes(stops.canonical(run))

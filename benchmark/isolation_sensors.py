@@ -1,5 +1,6 @@
-"""Aggregate Darwin counters only. No subprocesses, registry dumps or process lists."""
+"""Darwin host counters and owned player usage. No subprocesses or process lists."""
 import ctypes as c
+import errno
 from functools import cache
 import math
 import os
@@ -36,6 +37,30 @@ def _uint(name):
     data = _sysctl(name)
     _require(len(data) in (4, 8), name)
     return int.from_bytes(data, sys.byteorder)
+
+
+class _Usage(c.Structure):
+    # Darwin sys/resource.h, struct rusage_info_v0. RSS alone misses
+    # compressed memory and allocations charged outside the process heap.
+    _fields_ = [('uuid', c.c_uint8 * 16)] + [
+        (field, c.c_uint64) for field in (
+            'user', 'system', 'idle', 'interrupt', 'pageins', 'wired',
+            'resident', 'footprint', 'started', 'exited')]
+
+
+def player_memory(pid):
+    """Read only the task we launched. Never use a process name to find it."""
+    lib = _system()
+    info = _Usage()
+    if lib.proc_pid_rusage(pid, 0, c.byref(info)) != 0:
+        code = c.get_errno() or errno.EIO
+        raise OSError(code, 'Unavailable Darwin player accounting')
+    level = _uint('kern.memorystatus_vm_pressure_level')
+    _require(level in (1, 2, 4), 'memory pressure')
+    free = c.c_uint32()
+    _require(lib.memorystatus_get_level(c.byref(free)) == 0 and free.value <= 100, 'memory')
+    return dict(footprint=info.footprint, resident=info.resident, started=info.started,
+                exited=info.exited, pressure=level, available_pct=free.value)
 
 
 def hardware() -> dict:

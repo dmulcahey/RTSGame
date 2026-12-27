@@ -35,7 +35,7 @@ A plate ID or text query searches the smaller historical library. For empty resu
 
 ## Create the landscape first
 
-In [Phase A](../../../AGENTS.md#world-generation) compare bold, cohesive alternatives in fast private offscreen development views of the real game. Shape connected mountains, cliffs and valleys, branching rivers, ponds, wetlands and irregular shores. Grow expansive forests with layered ground cover across natural transitions. Replace visible grids and symmetry. Old lots, corridors, placement, AI and balance are revisable. Preserve saves, recoverable sources and private evidence.
+In [Phase A](../../../AGENTS.md#world-generation) compare bold, cohesive alternatives in fast private offscreen development views of the real game. Shape connected mountains, cliffs and valleys, branching rivers, ponds, wetlands and irregular shores. Grow expansive forests with layered ground cover across natural transitions. Replace visible grids and symmetry. Old lots, corridors, placement, AI and balance are revisable. Preserve saves and recoverable sources. Apply [project output retention](../../../AGENTS.md#project-output-retention) to previews, transfers and assembled reviews. Keep the editable master, protected controls and evidence needed by the Atlas history and its readers. Release temporary renders after the last comparison and review.
 
 Judge the weakest areas across fresh maps at command, close and strategic distances before expensive integration. Follow the [assembled review](references/assembly.md#inspect-the-assembled-view). Once the world meets the visual standard, [adapt gameplay](../crossing-simulation/SKILL.md) in Phase B. In Phase C [qualify ordinary play](../crossing-release/SKILL.md#check-the-live-menu) with the result as the default.
 

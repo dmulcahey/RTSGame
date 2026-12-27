@@ -309,6 +309,83 @@ class Ownership(unittest.TestCase):
         self.assertEqual(self.state()['workloads'], 0)
         self.assertEqual(list(self.state(neighbor)['consumers']), [peer.key])
 
+    def test_creation_waits_for_live_editor_outside_gate_and_rechecks_budget(self):
+        # Keep the scratch ceiling intact. The new capture fits only after
+        # another process's Editor releases its growth reservation.
+        self.create('held')
+        editor = life.attach(self.dest, 'editor')
+        child = self.directory/'capture'
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0,
+                        intervention_bytes=self.state()['allocated'] + life.DEFAULTS['editor_bytes'])
+        who = dict(pid=os.getpid()+1, boot='boot', start='epoch')
+        item = self.state()
+        item['consumers'][editor.key]['process'] = who
+        life._save(self.root, item)
+        ticks = [0.]
+        def finish(delay):
+            ticks[0] += delay
+            with life._lock(self.root/'gate', fcntl.LOCK_EX | fcntl.LOCK_NB):
+                self.assertFalse(life._record(self.root, child).exists())
+                self.assertFalse(child.exists())
+            with mock.patch.object(life.os, 'getpid', return_value=who['pid']):
+                life.release(editor, 0)
+        with mock.patch.object(life, '_process', side_effect=lambda pid=None: who if pid else
+                               dict(pid=os.getpid(), boot='boot', start='epoch')), \
+                mock.patch.object(life.time, 'monotonic', side_effect=lambda: ticks[0]), \
+                mock.patch.object(life.time, 'sleep', side_effect=finish):
+            result = self.create('held', path=child, wait=2)
+        self.assertGreater(result['storage_wait_s'], 0)
+        self.assertEqual(result['storage_wait_s'], ticks[0])
+        self.assertEqual(self.state(child)['status'], 'ready')
+        self.assertEqual(self.state(child)['reserve'], 0)
+        self.assertFalse(self.state()['consumers'])
+
+    def test_creation_never_waits_on_self_or_admits_after_timeout(self):
+        self.create('held')
+        editor = life.attach(self.dest, 'editor')
+        self.addCleanup(life.release, editor, 0)
+        child = self.directory/'capture'
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0,
+                        intervention_bytes=self.state()['allocated'] + life.DEFAULTS['editor_bytes'])
+        for wait in (0, 2):
+            with mock.patch.object(life.time, 'sleep', side_effect=AssertionError('self wait')), \
+                    self.assertRaisesRegex(ValueError, 'overlapping'):
+                self.create('held', path=child, wait=wait)
+        ticks = [0.]
+        def pause(delay):
+            ticks[0] += delay
+        with mock.patch.object(life.ReservationOverlap, 'wait_needed', return_value=True), \
+                mock.patch.object(life.time, 'monotonic', side_effect=lambda: ticks[0]), \
+                mock.patch.object(life.time, 'sleep', side_effect=pause), \
+                self.assertRaisesRegex(ValueError, 'wait expired'):
+            self.create('held', path=child, wait=.3)
+        self.assertAlmostEqual(ticks[0], .3)
+        self.assertIn(editor.key, self.state()['consumers'])
+        self.assertFalse(child.exists())
+        self.assertFalse(life._record(self.root, child).exists())
+        self.assertFalse(list(self.directory.glob('.sealing-*')))
+
+    def test_creation_does_not_use_or_remove_replacement_stage_during_wait(self):
+        self.create('held')
+        editor = life.attach(self.dest, 'editor')
+        self.addCleanup(life.release, editor, 0)
+        child = self.directory/'capture'
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0,
+                        intervention_bytes=self.state()['allocated'] + life.DEFAULTS['editor_bytes'])
+        def replace():
+            stage, = self.directory.glob('.sealing-*')
+            stage.rename(self.directory/'original')
+            stage.mkdir(mode=0o700)
+            (stage/'foreign').write_text('retained')
+            return False
+        with mock.patch.object(life.ReservationOverlap, 'wait_needed', side_effect=replace), \
+                self.assertRaisesRegex(ValueError, 'Changed workspace ownership'):
+            self.create('held', path=child, wait=2)
+        stage, = self.directory.glob('.sealing-*')
+        self.assertEqual((stage/'foreign').read_text(), 'retained')
+        self.assertFalse(child.exists())
+        self.assertFalse(life._record(self.root, child).exists())
+
     def test_pending_attach_never_accepts_another_owner_or_missing_seal(self):
         self.create('held')
         token = life.attach(self.dest, 'editor')

@@ -360,6 +360,28 @@ def validate(ready, expected, spec, root=lod.ROOT):
     return record
 
 
+def retire_editor(attempt, owner, project):
+    """A cold project belongs only to this locked attempt. Its logs sit beside it."""
+    root = attempt/'editor'
+    try:
+        crossing = root/'Crossing'
+        require(os.path.samestat(owner, attempt.lstat()) and root.resolve(strict=True)==root
+                and os.path.samestat(project, root.lstat())
+                and root.is_dir() and root.stat().st_uid==os.getuid()
+                and {p.name for p in root.iterdir()}=={'Crossing'}
+                and crossing.is_dir() and not crossing.is_symlink(), 'Unrecognized Editor tree')
+        allowed = {'Assets','Packages','ProjectSettings','Library','Logs','Temp','UserSettings'}
+        require(all(p.name in allowed and p.is_dir() and not p.is_symlink() for p in crossing.iterdir()),
+                'Unrecognized Editor contents')
+        workspace.idle(root)
+        require(os.path.samestat(project, root.lstat()) and os.path.samestat(owner, attempt.lstat()),
+                'Editor tree changed during release')
+        shutil.rmtree(root)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        # Publication already succeeded. Never retry an export to clear a busy copy.
+        print(f'KitTransfer cleanup incomplete at {root}: {exc}', file=sys.stderr)
+
+
 def execute(args, seal):
     source = args.copy
     workspace.verify(source,seal)
@@ -408,6 +430,7 @@ def execute(args, seal):
         else:
             require(not os.path.lexists(ready), 'Refusing to replace a complete transfer')
         attempt = Path(tempfile.mkdtemp(prefix=args.action+'-',dir=case))
+        owner = attempt.stat()
         result['attempt'] = str(attempt)
         if args.action=='reopen':
             report = editor.native(source,attempt,family,ready/'exchange',ready/'payload',wait=args.wait)
@@ -417,14 +440,21 @@ def execute(args, seal):
         else:
             receipt = build(args,spec,master,attempt,origin,before)
             validate(attempt/'pending',receipt,spec,source)
+        cold = args.action=='reopen' or (not args.warm and (not args.exchange or bool(spec['edits'])))
+        if cold:
+            project = (attempt/'editor').lstat()
         workspace.verify(source,seal)
         require(request(args,seal)[1]==spec, 'Reviewed inputs changed during transfer')
         if args.action=='reopen':
             write(attempt/'reopen.json',dict(receipt=args.receipt,verify=report,levels=levels,provenance=origin))
-            return dict(result,receipt=args.receipt,status='reopened')
-        require(not os.path.lexists(ready), 'Destination changed during transfer')
-        (attempt/'pending').rename(ready)
-        return dict(result,receipt=receipt,status='exported')
+            result.update(receipt=args.receipt,status='reopened')
+        else:
+            require(not os.path.lexists(ready), 'Destination changed during transfer')
+            (attempt/'pending').rename(ready)
+            result.update(receipt=receipt,status='exported')
+        if cold:
+            retire_editor(attempt,owner,project)
+        return result
 
 
 def main(argv=None):

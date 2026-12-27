@@ -1,7 +1,7 @@
 """Stage an exact game revision with explicit, ordered changes outside the checkout.
 
 create PATH [--rev HEAD] [--overlay PATCH.json]... [--take REPO/PATH]...
-            [--retention held|disposable|warm] [--reserve-bytes SIZE]
+            [--retention held|disposable|warm] [--reserve-bytes SIZE] [--wait SECONDS]
             [--clone-from SEALED --clone-owner ID]
 recover PARENT | budget PARENT
 plan SEALED_BASE [--overlay PATCH.json]... [--take REPO/PATH]...
@@ -300,7 +300,7 @@ def clone_source(stage, commit, donor, owner):
 
 
 def create(dest, revision, overlays=(), take=(), *, retention='held', estimate=None,
-           clone_from=None, clone_owner=None):
+           clone_from=None, clone_owner=None, wait=0):
     import workspace_lifecycle as life
     require(bool(clone_from) == bool(clone_owner), 'Supply both clone source and owner')
     require(dest.is_absolute() and dest.resolve() == dest, 'Use a direct workspace path')
@@ -309,12 +309,15 @@ def create(dest, revision, overlays=(), take=(), *, retention='held', estimate=N
             'Use a private parent outside the checkout')
     commit = git('rev-parse', '--verify', '--end-of-options', revision + '^{commit}').decode().strip()
     stage = Path(tempfile.mkdtemp(dir=dest.parent, prefix='.sealing-'))
+    owned = stage.lstat()
     owner = uuid.uuid4().hex
     try:
-        with life.creation(dest, stage, owner, commit, retention, estimate) as item:
-            return _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
+        with life.creation(dest, stage, owner, commit, retention, estimate, wait=wait) as item:
+            result = _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
+            result['storage_wait_s'] = item.get('storage_wait_s', 0)
+            return result
     finally:
-        if stage.is_dir():
+        if stage.is_dir() and os.path.samestat(owned, stage.lstat()):
             shutil.rmtree(stage)
 
 
@@ -592,12 +595,15 @@ def warm(dest, owner, donor, donor_owner, receipt):
 
 def main(argv=None):
     import workspace_lifecycle as life
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'benchmark'))
+    import submissions
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='action', required=True)
     for action in ('create', 'plan', 'warm', 'verify', 'reset', 'remove', 'recover', 'budget'):
         c = commands.add_parser(action)
         c.add_argument('path', type=Path)
         if action == 'create':
+            submissions.add_wait(c)
             c.add_argument('--rev', default='HEAD')
             c.add_argument('--retention', choices=life.RETENTION, default='held')
             c.add_argument('--reserve-bytes', type=int)
@@ -620,7 +626,8 @@ def main(argv=None):
     require(dest.name not in ('', '.', '..') and not dest.is_symlink(), 'Invalid workspace')
     if args.action == 'create':
         return create(dest, args.rev, args.overlay, args.take, retention=args.retention,
-                      estimate=args.reserve_bytes, clone_from=args.clone_from, clone_owner=args.clone_owner)
+                      estimate=args.reserve_bytes, clone_from=args.clone_from, clone_owner=args.clone_owner,
+                      wait=args.wait)
     if args.action == 'remove':
         approved = (json.loads(input_path(args.approve_inputs.parent.resolve(), args.approve_inputs.name)
                                .read_bytes(), object_pairs_hook=unique) if args.approve_inputs else None)

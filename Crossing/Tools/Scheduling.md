@@ -36,7 +36,15 @@ Leave Epic Games Launcher open for functional checks. The scheduler accepts the 
 
 Batch and pipeline runs check for remaining Editor processes before releasing the slot, including after a failed command. On functional Editor exit or Watch startup the launcher briefly rechecks Unity helpers. A persistent blocker fails the check. Measurements and calibration retain their isolation checks.
 
-The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Missing essential counters or process inspection can prevent a launch. Use a process with permission to see the job tree. Keep the Editor licence and offline package cache available.
+The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Keep the Editor licence and offline package cache available.
+
+### Player memory safety
+
+Launch the bundle executable directly through `isolation.process` or `isolation.command` in the current tools. The launcher checks host memory before launch and samples its own child every 100 ms while it runs. It stops that player if the Darwin footprint or resident size reaches the smaller of the 6 GiB player reservation and one quarter of host RAM, pressure rises above normal, available memory falls to 12% or less, or monitoring fails. This also applies to isolated measurements. Leave user sessions alone.
+
+Keep the `MERIDIAN_PLAYER_MEMORY` stderr receipt with the job. Its `high_water` rows give elapsed seconds, footprint bytes and resident bytes at first sample and new sixteenths of the limit. These are sampled readings. A single graphics submission can exceed them before the next check. Bound work before submission on new scales. After a memory stop, preserve the failure and investigate with CPU-only controls before retrying. Never bypass the stop with a historical launcher.
+
+Use a launcher authorized to read the process tree and host counters. From the Git root, `Crossing/Tools/python.sh benchmark/isolation.py preflight native` checks that access without reserving a slot. A light or managed check can run alone with partial telemetry. Concurrent work requires full counters. If a sandbox hides swap or pressure, the scheduler reports `incomplete host counters` and releases the request. Check `pressure.unavailable` and retry from an authorized launcher. A reported `memory pressure` pause means the scheduler observed a low-memory condition.
 
 The scheduler compares scenario completion rates only when each command and its arguments occur the same number of times, regardless of completion order. A long match following short replay queries can change the rate on a healthy Mac. The scheduler stores a digest per command. Functional checks identify their provider independently of submission order. Anonymous completions contribute to throughput but cannot establish comparable work for a slowdown decision. Use the sealed batch receipt to check input bytes and results. Pressure limits and exclusive measurements apply to every mix.
 
@@ -56,7 +64,7 @@ Crossing/Tools/python.sh benchmark/isolation.py --resource light --project "$PWD
 benchmark/run-comparison.sh --calibrate --help
 ```
 
-When another reservation temporarily prevents the workspace from growing, eligible functional jobs wait without holding the scheduler lock. The blocked interval counts toward the same queue deadline. A zero wait reports the conflict immediately. A storage shortfall that would persist after the other reservation ends still requires intervention.
+When another reservation temporarily prevents the workspace from growing, eligible functional jobs wait without holding the scheduler lock. The blocked interval counts toward the same queue deadline. `workspace.py create` also accepts `--wait SECONDS` for its own storage request, with the same 600 second default. It waits outside the registry lock for verified live reservations and reports `storage_wait_s` in its receipt. A zero wait reports the conflict immediately. An unverified owner, a critical free-space shortfall or a conflict that would persist after the other reservation ends requires intervention.
 
 The [dispatcher](checks.py) runs selected checks from `ADMISSION` first. These cover compilation, schema, capacity, scratch storage and ownership. Both phases share the frozen Checks build. The default scorecard worker is verified again before measurement. Inspect `summary.json` and the failing job log before retrying. A partial batch may include a receipt without a completion seal.
 

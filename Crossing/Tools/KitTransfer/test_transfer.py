@@ -116,6 +116,7 @@ class Guard(unittest.TestCase):
             return dict(engine='fixture')
 
         for mock in (patch.object(t.isolation,'slot',return_value=nullcontext()),
+                     patch.object(t.workspace,'idle'),
                      patch.object(t.background,'command',side_effect=self.command),
                      patch.object(t.editor,'native',side_effect=writer),patch.object(t.isolation,'command'),
                      patch.object(t.subprocess,'run')):
@@ -195,6 +196,7 @@ class Guard(unittest.TestCase):
 
         tools = dict(paths={'editor':t.sys.executable},versions={})
         with (patch.object(t.isolation,'slot',slot), patch.object(t.subprocess,'run',run),
+              patch.object(t.workspace,'idle',outside(lambda root: None)),
               patch.object(t.isolation,'command',run),
               patch.object(t.background,'command',outside(self.command)),
               patch.object(t.editor,'resolve',outside(lambda *args:tools)),
@@ -223,6 +225,11 @@ class Guard(unittest.TestCase):
             self.invoke('recover','--expect',request,'--receipt',out['receipt'],edits=False)
         first,second = Path(out['attempt']),Path(again['attempt'])
         self.assertNotEqual(first,second)
+        self.assertFalse((first/'editor').exists())
+        self.assertFalse((second/'editor').exists())
+        self.assertTrue((first/'Export.log').is_file())
+        self.assertTrue((second/'Verify.log').is_file())
+        self.assertEqual(t.read(second/'reopen.json')['receipt'],out['receipt'])
         self.assertEqual(spans,[
             (first,'blender',['check','Blender'],8),
             (first,'editor',['check','Import','drain'],9),
@@ -250,7 +257,35 @@ class Guard(unittest.TestCase):
                 self.invoke('reopen','--wait','17','--receipt',out['receipt'],edits=False)
             self.assertEqual(spans[-1][1:],('editor',['check','Verify','drain'],9))
             self.assertFalse(list(self.case.glob('reopen-*/reopen.json')))
+            self.assertTrue(next(self.case.glob('reopen-*/editor')).is_dir())
             self.assertEqual(t.sha(self.case/'ready/receipt.json'),out['receipt'])
+
+    def test_cold_release_protects_busy_or_replaced_attempt(self):
+        # The transfer owns a fresh cold copy only until publication. A later
+        # reader or a replacement tree must survive even when its name matches.
+        self.mock_engines()
+        request = self.invoke('inspect')['request']
+        with patch.object(t.workspace,'idle',side_effect=ValueError('busy')), \
+                patch('sys.stderr') as error:
+            out = self.invoke('export','--expect',request)
+            self.assertIn('busy',str(error.write.call_args_list))
+        attempt = Path(out['attempt'])
+        self.assertTrue((attempt/'editor').is_dir())
+        self.assertEqual(t.sha(self.case/'ready/receipt.json'),out['receipt'])
+        def replace(root):
+            root.rename(attempt/'old')
+            (root/'Crossing').mkdir(parents=True)
+        with patch.object(t.workspace,'idle',side_effect=replace), patch('sys.stderr') as error:
+            t.retire_editor(attempt,attempt.stat(),(attempt/'editor').stat())
+            self.assertIn('changed',str(error.write.call_args_list))
+        self.assertTrue((attempt/'old').is_dir())
+        self.assertTrue((attempt/'editor'/'Crossing').is_dir())
+        recording = attempt/'editor'/'Crossing'/'Recordings'
+        recording.mkdir()
+        with patch('sys.stderr') as error:
+            t.retire_editor(attempt,attempt.stat(),(attempt/'editor').stat())
+            self.assertIn('Unrecognized',str(error.write.call_args_list))
+        self.assertTrue(recording.is_dir())
 
     def test_readonly_inspection_and_names(self):
         result = self.invoke('inspect')

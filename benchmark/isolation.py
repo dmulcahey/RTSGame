@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import secrets
 import select
 import signal
@@ -20,7 +21,7 @@ import tempfile
 import threading
 import time
 
-from isolation_sensors import hardware, sample
+from isolation_sensors import MIB, hardware, sample, player_memory
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'Crossing' / 'Tools'
@@ -69,9 +70,12 @@ MAX_SCATTER = .25
 CALIBRATION_IDLE_S = 3
 CALIBRATION_YIELD_S = 45
 # CPU equivalents, working set in MiB and fraction of the functional GPU budget.
+GPU_MIB = 6144
+MIN_AVAILABLE_PCT = 12
+PLAYER_SAMPLE_SEC = .1
 COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
-            editor=(3, 7680, .12), player=(1.5, 3072, .125),
-            blender=(2, 4608, 0), gpu=(2, 6144, .25))
+            editor=(3, 7680, .12), player=(1.5, GPU_MIB, .125),
+            blender=(2, 4608, 0), gpu=(2, GPU_MIB, .25))
 
 
 def _open(path=None):
@@ -361,7 +365,7 @@ def _observe(state, full=False):
         raise OSError('No fresh CPU counter interval after 5 s')
     state.pop('warming', None)
     if data['pressure_level'] not in (1, 2, 4) and not data['degraded']:
-        raise OSError('Missing CPU counters')
+        raise OSError('Invalid memory pressure level')
     for key in ('cpu_busy_pct', 'memory_free_pct', 'gpu_busy_pct', 'disk_busy_pct',
                 'compressed_growth_mib_s', 'swap_growth_mib_s'):
         value = data.get(key)
@@ -372,7 +376,8 @@ def _observe(state, full=False):
                 key.endswith('_pct') and not 0 <= value <= 100):
             raise OSError('Invalid pressure counters')
     state.update(sensor=data, sampled=time.monotonic())
-    # Hysteresis avoids oscillation at a threshold. Never preempt admitted work.
+    # Hysteresis changes future admissions. An owned player's emergency
+    # memory stop below is independent of this throughput policy.
     if warm(data):
         state.update(reduction=min(4, state.get('reduction', 0) + 1), healthy=0)
     elif state.get('reduction'):
@@ -385,7 +390,7 @@ def _observe(state, full=False):
 def _pressure(data, resource, active):
     if data['degraded'] and (active or resource not in ('light', 'managed')):
         return 'incomplete host counters'
-    if (data['pressure_level'] or 1) > 1 or data['memory_free_pct'] <= 12:
+    if (data['pressure_level'] or 1) > 1 or data['memory_free_pct'] <= MIN_AVAILABLE_PCT:
         return 'memory pressure'
     if data['compressed_growth_mib_s'] > 192 or (data['swap_growth_mib_s'] or 0) > 16:
         return 'compression or swap growth'
@@ -393,9 +398,11 @@ def _pressure(data, resource, active):
         return 'CPU pressure'
     if (data['disk_busy_pct'] or 0) >= 95:
         return 'disk pressure'
-    if COST[resource][2] and ((data['gpu_busy_pct'] or 0) >= 95 or
-            data['gpu_busy_pct'] is None and any(job['cost'][2] for job in active)):
-        return 'GPU pressure or unavailable GPU counters'
+    if COST[resource][2]:
+        if (data['gpu_busy_pct'] or 0) >= 95:
+            return 'GPU pressure'
+        if data['gpu_busy_pct'] is None and any(job['cost'][2] for job in active):
+            return 'unavailable GPU counters'
 
 
 def _finish(state, job, elapsed, result, scenario=None):
@@ -471,7 +478,7 @@ def _fit(active, prior, cost, host, reduction):
 def _missing_counters(resource, data):
     missing = ', '.join(data.get('unavailable', [])) or 'required pressure counters'
     raise SystemExit(f'{resource} requires full host counters ({missing} unavailable). '
-                     'Run the launcher where host counters are accessible.')
+                     'Retry the same launcher with authorized access to host counters.')
 
 
 def require_counter_access(resource):
@@ -508,10 +515,15 @@ def _admit(state, job, lease, receipt):
     if any(item['resource'] in EXCLUSIVE or item.get('trial') and not trial for item in active + prior):
         return 'exclusive request ahead'
     if resource in INITIAL:
-        full = resource not in ('light', 'managed') or bool(trial)
+        # Only a solitary compiler or light check can use partial readings.
+        # Retry a cached partial sample under this launcher's permissions
+        # before making a sharing decision. Waiting cannot grant access.
+        full = (resource not in ('light', 'managed') or bool(trial)
+                or any(item['resource'] != 'maintenance' for item in active))
         data = _observe(state, full)
         if data is None:
             return 'waiting for fresh CPU counters'
+        receipt['pressure'] = {k: v for k, v in data.items() if not k.startswith('_')}
         if full and data['degraded']:
             receipt['reason'] = 'incomplete host counters'
             _missing_counters(resource, data)
@@ -542,7 +554,7 @@ def _admit(state, job, lease, receipt):
         limit = max(1, job['limit'] >> max(reduction, slower))
         if data['degraded']:
             limit = 1
-        receipt.update(limit=limit, pressure={k: v for k, v in data.items() if not k.startswith('_')})
+        receipt['limit'] = limit
         reason = _pressure(data, resource, active)
         if reason:
             return reason
@@ -995,8 +1007,114 @@ def _retire_process(child, guard):
                     os.waitpid(sentinel, 0)
 
 
+def _player_limit(argv, *, declared=False):
+    # Watch, scale sessions and signed menu runs exec the bundle binary
+    # directly. Atlas declares its disposable executable after setting HOME.
+    if not declared and Path(argv[0]).parts[-3:] != ('Contents', 'MacOS', 'The Crossing'):
+        return None
+    reading = player_memory(os.getpid())
+    if reading['pressure'] != 1 or reading['available_pct'] <= MIN_AVAILABLE_PCT:
+        raise RuntimeError('Player memory pressure before launch')
+    # Keep this safety stop within a single GPU reservation, even on a
+    # machine with abundant swap. Do not treat admission as a memory limit.
+    return min(COST['player'][1], hardware()['memory_mib'] // 4) * MIB
+
+
 @contextmanager
-def process(argv, **options):
+def _player_guard(child, limit, trace=None):
+    """Keep watching while the owner is blocked in communicate, wait or IPC."""
+    if limit is None:
+        yield
+        return
+    stop = threading.Event()
+    began = time.monotonic()
+    stats = dict(limit_bytes=limit, peak_footprint=0, peak_resident=0, samples=0,
+                 high_water=[])
+    samples = queue.SimpleQueue()
+
+    def persist():
+        try:
+            with Path(trace).open('x', encoding='utf-8') as output:
+                while (point := samples.get()) is not None:
+                    print(json.dumps(point, separators=(',', ':')), file=output, flush=True)
+        except OSError as exc:
+            stats['trace_error'] = str(exc)
+
+    def observe():
+        identity = None
+        while not stop.is_set() and child.poll() is None:
+            try:
+                r = player_memory(child.pid)
+                empty = not (r['footprint'] or r['resident'])
+                pressure = r['pressure'] != 1 or r['available_pct'] <= MIN_AVAILABLE_PCT
+                if (empty or r['exited']) and pressure:
+                    raise RuntimeError('host memory pressure during player run')
+                # Darwin can publish the exit or clear the ledgers before waitpid
+                # observes it. Only the owned child's exit ends monitoring.
+                if r['exited'] or (empty and identity is not None):
+                    try:
+                        child.wait(timeout=PLAYER_SAMPLE_SEC)
+                        return
+                    except subprocess.TimeoutExpired:
+                        reason = 'reported exit' if r['exited'] else 'empty memory ledgers'
+                        raise RuntimeError(f'live player has {reason}') from None
+                if not r['started'] or (identity is not None and r['started'] != identity):
+                    raise RuntimeError('player identity changed')
+                identity = r['started']
+                if empty:
+                    # Allow one startup reading before either ledger is populated.
+                    # Pin the identity and credit no sample.
+                    stop.wait(PLAYER_SAMPLE_SEC)
+                    continue
+                previous = max(stats['peak_footprint'], stats['peak_resident'])
+                stats['samples'] += 1
+                stats['peak_footprint'] = max(stats['peak_footprint'], r['footprint'])
+                stats['peak_resident'] = max(stats['peak_resident'], r['resident'])
+                # Keep evidence of rapid growth without per-sample logging
+                # or blocking the safety thread behind a log reader.
+                step = max(1, limit // 16)
+                if stats['samples'] == 1 or max(r['footprint'], r['resident']) // step > previous // step:
+                    stats['high_water'].append([round(time.monotonic() - began, 3),
+                                                r['footprint'], r['resident']])
+                    if trace is not None:
+                        samples.put(stats['high_water'][-1])
+                if max(r['footprint'], r['resident']) >= limit:
+                    raise RuntimeError('player exceeded its memory reservation')
+                if pressure:
+                    raise RuntimeError('host memory pressure during player run')
+            except Exception as exc:
+                if child.poll() is not None:
+                    return
+                stats['failure'] = str(exc)
+                # Do not wait for a Unity render loop to handle TERM on
+                # memory exhaustion. Popen owns this unreaped child only.
+                child.kill()
+                return
+            stop.wait(PLAYER_SAMPLE_SEC)
+
+    if trace is not None:
+        writer = threading.Thread(target=persist, name='Crossing memory trace', daemon=True)
+        writer.start()
+    thread = threading.Thread(target=observe, name='Crossing player footprint', daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+        if trace is not None:
+            samples.put(None)
+            writer.join()
+        stats['elapsed_s'] = round(time.monotonic() - began, 3)
+        stats['coverage'] = 'sampled' if stats['samples'] else 'no-valid-samples'
+        print('MERIDIAN_PLAYER_MEMORY ' + json.dumps(stats, separators=(',', ':')),
+              file=sys.stderr, flush=True)
+        if 'failure' in stats:
+            raise RuntimeError('Player memory stop: ' + stats['failure'])
+
+
+@contextmanager
+def process(argv, *, declared_player=False, memory_trace=None, **options):
     """Own a private group and keep its reservation until all its children exit."""
     if not argv:
         raise SystemExit('Expected a command')
@@ -1015,6 +1133,9 @@ def process(argv, **options):
         else:
             raise SystemExit(128 + signum)
 
+    limit = _player_limit(argv, declared=declared_player)
+    if memory_trace is not None and limit is None:
+        raise ValueError('Expected a monitored player for the memory trace')
     child = subprocess.Popen(argv, start_new_session=True, **options)
     guard = None
     try:
@@ -1024,7 +1145,8 @@ def process(argv, **options):
                 if sig == signal.SIGINT and signal.getsignal(sig) is not signal.default_int_handler:
                     continue
                 previous[sig] = signal.signal(sig, interrupted)
-        yield child
+        with _player_guard(child, limit, memory_trace):
+            yield child
     finally:
         retiring = True
         try:
@@ -1141,6 +1263,12 @@ def _check(label, functional, *, trial=False):
 
 
 def main(argv):
+    if argv[:1] == ['owned-player'] and len(argv) >= 2:
+        # Atlas launches here *inside* the existing mesh wrapper after it
+        # switches to the private HOME. Watch the player, never env or bash.
+        owned('player', Path.cwd())
+        result = command(argv[1:], declared_player=True)
+        return result.returncode if result.returncode >= 0 else 128 - result.returncode
     if argv[:1] == ['preflight'] and len(argv) == 2 and argv[1] in (*INITIAL, *EXCLUSIVE):
         # A shell launcher calling 'owned' from a grandchild must see the
         # process tree even when the resource itself is an ordinary compiler.

@@ -17,10 +17,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'benchmark'))
 import isolation
@@ -45,6 +46,154 @@ def blocked_provider(request):
             patch.object(isolation.time, 'sleep', side_effect=AssertionError('retried zero wait')), \
             patch.object(checks.runner, 'command', side_effect=AssertionError('started a refused provider')):
         checks.execute(check)
+
+
+class PlayerMemory(unittest.TestCase):
+    """Offscreen player safety, independent of Unity or large allocations.
+
+    Simulate the CPU and driver ledgers independently. Recheck the guard
+    when player entry points, Darwin accounting or reservations change.
+    Only tiny private children run, including one real emergency stop.
+    """
+    bundle = Path('/private/tmp/example.app/Contents/MacOS/The Crossing')
+    healthy = dict(started=100, exited=0, pressure=1, available_pct=80,
+                   resident=500, footprint=600)
+
+    def test_guard_scope_and_admission(self):
+        with patch.object(isolation, 'player_memory', return_value=self.healthy) as read, \
+                patch.object(isolation, 'hardware', return_value={'memory_mib': 49152}):
+            self.assertIsNone(isolation._player_limit(['other', self.bundle]))
+            self.assertIsNone(isolation._player_limit([self.bundle.with_name('Unity')]))
+            read.assert_not_called()
+            for kind in ('-batchmode', '-screen-fullscreen'):
+                self.assertEqual(isolation._player_limit([self.bundle, kind]),
+                                 isolation.COST['player'][1] * isolation.MIB)
+            with patch.object(isolation.subprocess, 'Popen') as launch:
+                read.return_value = dict(self.healthy, pressure=2)
+                with self.assertRaisesRegex(RuntimeError, 'pressure before launch'):
+                    isolation.command([self.bundle])
+                read.side_effect = OSError('counter unavailable')
+                with self.assertRaisesRegex(OSError, 'counter unavailable'):
+                    isolation.command([self.bundle])
+                launch.assert_not_called()
+
+    def test_guard_stops_only_owned_child_and_rejects_missing_samples(self):
+        for change in (dict(footprint=1024), dict(resident=1024), dict(pressure=2),
+                       dict(available_pct=isolation.MIN_AVAILABLE_PCT), OSError('missing sensor')):
+            def read(pid):
+                self.assertNotEqual(pid, os.getpid())
+                if isinstance(change, Exception):
+                    raise change
+                return dict(self.healthy, **change)
+            with self.subTest(change=change), patch.object(isolation, '_player_limit', return_value=1024), \
+                    patch.object(isolation, 'player_memory', side_effect=read), \
+                    redirect_stderr(io.StringIO()) as log:
+                with self.assertRaisesRegex(RuntimeError, 'Player memory stop'):
+                    with isolation.process([sys.executable, '-IB', '-c', 'import time; time.sleep(5)']) as child:
+                        child.wait(timeout=2)
+                self.assertEqual(child.returncode, -signal.SIGKILL)
+                receipt = json.loads(log.getvalue().split(' ', 1)[1])
+                self.assertIn('failure', receipt)
+                if not isinstance(change, Exception):
+                    self.assertEqual(receipt['high_water'][0][1:],
+                                     [change.get('footprint', 600), change.get('resident', 500)])
+
+    def test_live_child_cannot_disappear_from_accounting(self):
+        for change, reason in ((dict(exited=123), 'reported exit'),
+                               (dict(footprint=0, resident=0), 'empty memory ledgers')):
+            with self.subTest(change=change), patch.object(isolation, '_player_limit', return_value=1024), \
+                    patch.object(isolation, 'player_memory', return_value=dict(self.healthy, **change)), \
+                    redirect_stderr(io.StringIO()) as log:
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    with isolation.process([sys.executable, '-IB', '-c', 'import sys; sys.stdin.read()'],
+                                           stdin=subprocess.PIPE) as child:
+                        child.wait(timeout=2)
+                self.assertEqual(child.returncode, -signal.SIGKILL)
+                receipt = json.loads(log.getvalue().split(' ', 1)[1])
+                self.assertEqual(receipt['coverage'], 'no-valid-samples')
+                self.assertEqual(receipt['high_water'], [])
+
+    def test_guard_credits_only_populated_ledgers_during_startup_and_exit(self):
+        # Force both races independently of the host's scheduling and process lifetime.
+        empty = dict(self.healthy, resident=0, footprint=0)
+        exited = dict(self.healthy, exited=123)
+        for readings, expected in (([], 0), ([exited], 0),
+                                   ([empty, dict(self.healthy, resident=0), exited], 1),
+                                   ([dict(self.healthy, footprint=0), empty], 1)):
+            child = Mock(pid=123)
+            finished = threading.Event()
+
+            def poll():
+                if not readings:
+                    finished.set()
+                    return 7
+                return None
+
+            def wait(timeout):
+                finished.set()
+                return 7
+
+            child.poll.side_effect = poll
+            child.wait.side_effect = wait
+            with self.subTest(readings=readings), \
+                    patch.object(isolation, 'player_memory', side_effect=readings) as read, \
+                    redirect_stderr(io.StringIO()) as log:
+                with isolation._player_guard(child, 1024):
+                    self.assertTrue(finished.wait(2))
+                receipt = json.loads(log.getvalue().split(' ', 1)[1])
+                self.assertEqual(read.call_count, len(readings))
+                self.assertEqual(receipt['samples'], expected)
+                self.assertEqual(receipt['coverage'], 'sampled' if expected else 'no-valid-samples')
+                self.assertNotIn('failure', receipt)
+                child.kill.assert_not_called()
+
+    def test_guard_keeps_under_limit_and_preserves_exit_status(self):
+        with patch.object(isolation, '_player_limit', return_value=1024), \
+                patch.object(isolation, 'player_memory', return_value=dict(self.healthy, footprint=1023)), \
+                redirect_stderr(io.StringIO()) as log:
+            out = isolation.command([sys.executable, '-IB', '-c',
+                                     'import time; time.sleep(.12); raise SystemExit(7)'], timeout=3)
+            self.assertEqual(out.returncode, 7)
+            receipt = json.loads(log.getvalue().split(' ', 1)[1])
+            self.assertGreater(receipt['samples'], 0)
+            self.assertEqual(receipt['peak_footprint'], 1023)
+            self.assertEqual(len(receipt['high_water']), 1)
+            self.assertNotIn('failure', receipt)
+
+    def test_declared_atlas_child_needs_the_lease_and_the_guard(self):
+        args = ['owned-player', sys.executable, '-IB', '-c', 'import time; time.sleep(2)']
+        with patch.object(isolation, 'owned', side_effect=SystemExit('lease')), \
+                patch.object(isolation.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(SystemExit, 'lease'):
+                isolation.main(args)
+            launch.assert_not_called()
+        with patch.object(isolation, 'owned') as lease, \
+                patch.object(isolation, 'hardware', return_value={'memory_mib': 49152}), \
+                patch.object(isolation, 'player_memory',
+                             return_value=dict(self.healthy, footprint=6144 * isolation.MIB)), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, 'Player memory stop'):
+                isolation.main(args)
+            lease.assert_called_once_with('player', Path.cwd())
+
+    def test_watch_flushes_growth_during_capture_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(isolation, '_player_limit', return_value=1024), \
+                patch.object(isolation, 'player_memory', return_value=self.healthy), \
+                redirect_stderr(io.StringIO()) as log:
+            path = Path(root)/'player-memory.jsonl'
+            cmd = [sys.executable, '-IB', '-c', 'import sys;sys.stdin.read()']
+            with isolation.process(cmd, stdin=subprocess.PIPE, memory_trace=path) as child:
+                deadline = time.monotonic() + 2
+                while time.monotonic()<deadline and (not path.exists() or not path.stat().st_size):
+                    time.sleep(.01)
+                self.assertEqual(json.loads(path.read_text())[1:], [600, 500])
+                self.assertIsNone(child.poll())
+                child.communicate(timeout=2)
+            original = path.read_bytes()
+            isolation.command(cmd, memory_trace=path, timeout=2)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertIn('trace_error', log.getvalue())
 
 
 class SchedulerLifecycle(unittest.TestCase):
@@ -478,6 +627,42 @@ class SchedulerLifecycle(unittest.TestCase):
     def report(self):
         line, = (s for s in self.log.getvalue().splitlines() if s.startswith('MERIDIAN_JOB '))
         return json.loads(line.removeprefix('MERIDIAN_JOB '))
+
+    def test_restricted_compiler_does_not_hold_a_reservation_waiting_for_telemetry(self):
+        # A three-second compilation once spent 154 s queued behind an
+        # independent job with no way to sample swap or pressure itself.
+        quiet = test_workspace.Isolation.quiet
+        denied = dict(quiet, degraded=True, swap_mib=None, pressure_level=None,
+                      swap_growth_mib_s=None, unavailable=['swap_mib', 'pressure_level'])
+        with isolation.slot('editor', project=self.other), patch.dict(os.environ):
+            for name in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS'):
+                os.environ.pop(name, None)
+            with isolation._registry() as state:
+                state['sampled'] = -1
+            with patch.object(isolation, 'sample', return_value=denied), \
+                    patch.object(isolation, '_pause', side_effect=AssertionError('waiting on denied counters')), \
+                    self.assertRaisesRegex(SystemExit, 'swap_mib, pressure_level'), \
+                    isolation.slot('managed', wait=600, project=self.project):
+                self.fail('shared a degraded sample')
+            row = self.report()
+            self.assertEqual((row['reason'], row['run_s']), ('incomplete host counters', 0))
+            self.assertEqual(row['pressure']['unavailable'], denied['unavailable'])
+            self.hooks.release.assert_called_once_with(self.token, 1)
+            self.assertEqual([j['resource'] for j in isolation._queue_snapshot()['jobs']], ['editor'])
+            # An authorized launcher must immediately replace the cached
+            # degraded sample and still apply all the normal pressure gates.
+            with patch.object(isolation, '_pause', side_effect=AssertionError('cached denial')), \
+                    isolation.slot('managed', wait=600, project=self.project) as fresh:
+                self.assertFalse(fresh['pressure']['degraded'])
+        self.outside()
+
+    def test_unavailable_gpu_is_distinct_from_load_and_still_blocks_sharing(self):
+        quiet = test_workspace.Isolation.quiet
+        missing = dict(quiet, gpu_busy_pct=None)
+        active = [dict(cost=isolation.COST['editor'])]
+        self.assertIsNone(isolation._pressure(missing, 'player', []))
+        self.assertEqual(isolation._pressure(missing, 'player', active), 'unavailable GPU counters')
+        self.assertEqual(isolation._pressure(dict(quiet, gpu_busy_pct=100), 'player', active), 'GPU pressure')
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin slot release notification')
     def test_full_class_rechecks_pressure_after_a_peer_releases(self):

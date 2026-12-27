@@ -226,21 +226,24 @@ class Fixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Repeated --take'):
                 ws.main([*plan, '--take', self.key, '--take', self.key])
 
-    def prepare_warm(self, *, change=None):
+    def prepare_warm(self, *, change=None, watch=None):
         self.donor = self.dest
         self.setting = 'Crossing/ProjectSettings/ProjectSettings.asset'
         package = self.root/'package'
         package.write_text('{"dependencies":{}}')
         base = self.overlay('base', [(self.setting, None, self.original),
                                      ('Crossing/Packages/packages-lock.json', None, package)])
-        old = self.build(base)
-        self.dest = self.root/'next'
+        old = self.build(base, *(watch[0] if watch else ()))
+        self.dest = self.donor.parent/'next'
         edit = self.root/'new'
         edit.write_text('updated')
         changes = [(self.key, self.h, edit)]
         if change:
             changes.append((change, None, edit))
-        new = self.build(base, self.overlay('update', changes))
+        new = self.build(base, *(watch[1] if watch else ()), self.overlay('update', changes))
+        if watch:
+            from Atlas.inspection.stage import attach_watch
+            attach_watch(self.donor/'Crossing', watch[0][-1].parent, old['owner'])
         setting = self.donor/self.setting
         setting.write_text('reviewed')
         self.log = self.donor/'Crossing/Logs/diagnostics.log'
@@ -250,8 +253,9 @@ class Fixture(unittest.TestCase):
                             'Exiting batchmode successfully now!\n')
         self.receipt = self.root/'receipt.json'
         self.marker = self.donor/ws.STAGED
-        self.marker.parent.mkdir()
-        self.marker.write_text(json.dumps({'Assets/X.cs':self.h}))
+        if not watch:
+            self.marker.parent.mkdir()
+            self.marker.write_text(json.dumps({'Assets/X.cs':self.h}))
         self.proof = dict(source=ws.sha(self.donor/ws.SEAL), imports={self.setting:ws.sha(setting)},
                           log=ws.sha(self.log), staged=ws.sha(self.marker))
         self.library = self.donor/'Crossing/Library'
@@ -348,6 +352,58 @@ class Fixture(unittest.TestCase):
         self.prepare_warm(change='Crossing/Tools/fixture.hlsl')
         self.assertEqual(ws.main(self.cmd)['files'], 4)
         self.assertFalse((self.target/'ShaderCache').exists())
+
+    def warm_watch(self, edit):
+        # A post-seal probe disqualifies the next import. Exercise the real staging
+        # recipe on a small project with fake caches. Leave Unity output parity
+        # to the integrated clean comparison when changing the import policy.
+        from Atlas.inspection.stage import prepare_watch, watch_inputs
+        self.dest = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/private/tmp')))/'donor'
+        shaders, templates, policy = watch_inputs(False)
+        inputs = []
+        for key in (*shaders, *(k+'.meta' for k in shaders), *templates.values(), *policy):
+            target = self.root/str(len(inputs))
+            target.write_bytes((ws.ROOT/key).read_bytes())
+            inputs.append((key,None,target))
+        base = self.overlay('sources',inputs)
+        changed = self.root/'edited'
+        changed.write_bytes((ws.ROOT/edit).read_bytes()+b'\n// candidate\n')
+        patch = self.overlay('patch', [(edit,ws.sha(ws.ROOT/edit),changed)])
+        old = prepare_watch(ws.ROOT/'Crossing',self.root/'old')
+        new = prepare_watch(ws.ROOT/'Crossing',self.root/'new-watch',[patch])
+        self.prepare_warm(watch=((base,old),(base,patch,new)))
+        return new.parent
+
+    def test_watch_preseal_reuses_shader_cache_across_script_edit(self):
+        from Atlas.inspection.stage import attach_watch, watch_paths
+        prepared = self.warm_watch('Crossing/Tools/Atlas/inspection/WatchSequence.cs')
+        report = ws.main(self.cmd)
+        self.assertIn('ShaderCache',report['caches'])
+        self.assertEqual(ws.sha(self.library/'ShaderCache/shader'),ws.sha(self.target/'ShaderCache/shader'))
+        self.assertIn('Crossing/Assets/Client/WatchSequence.cs',report['changed'])
+        seal = json.loads((self.dest/ws.SEAL).read_bytes())
+        project = self.dest/'Crossing'
+        with self.assertRaisesRegex(ValueError,'Stale Watch template|Unsealed Watch input'):
+            attach_watch(project,self.root/'old',seal['owner'])
+        self.assertFalse((self.dest/ws.STAGED).exists())
+        marker = attach_watch(project,prepared,seal['owner'])
+        self.assertEqual(set(json.loads(marker.read_bytes())),watch_paths())
+        self.assertTrue(ws.verify(self.dest,seal,staged=ws.sha(marker))['verified'])
+
+    def test_watch_preseal_invalidates_compiled_cache_on_real_include_edit(self):
+        from Atlas.inspection.stage import attach_watch
+        shader = 'Crossing/Assets/Walkers/Resources/WalkerSurface.hlsl'
+        prepared = self.warm_watch(shader)
+        report = ws.main(self.cmd)
+        self.assertIn(shader,report['changed'])
+        self.assertNotIn('ShaderCache',report['caches'])
+        self.assertFalse((self.target/'ShaderCache.db').exists())
+        self.assertIn('// candidate',(self.dest/shader).read_text())
+        marker = prepared/ws.STAGED
+        marker.write_text('{}')
+        with self.assertRaisesRegex(ValueError,'Incomplete or incompatible'):
+            attach_watch(self.dest/'Crossing',prepared,json.loads((self.dest/ws.SEAL).read_bytes())['owner'])
+        self.assertFalse((self.dest/ws.STAGED).exists())
 
     def prepare_pointer(self):
         self.prepare_warm()

@@ -125,6 +125,7 @@ def jobs(root, spec, args, slot=None):
             with tempfile.TemporaryDirectory(dir=args.parent, prefix='player-') as home:
                 yield wrap('run','--resource','player','env',*unset,'HOME='+home,'CFFIXED_USER_HOME='+home,
                            'TMPDIR='+home+'/',*params,'PROOF_FILTER='+spec['groups'],'PROOF_OUT='+str(args),
+                           sys.executable,'-B',str(ROOT/'benchmark/isolation.py'),'owned-player',
                            str(player),'-batchmode','-noaudio','-force-metal','-logFile',str(args/'metal.log'))
         for binding, scripts in revisions.ANALYZERS.items():
             if binding not in spec:

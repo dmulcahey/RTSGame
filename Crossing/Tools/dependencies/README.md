@@ -97,7 +97,7 @@ Use one workspace per independent writer. Verify before the first import and aga
 
 From the Git root, `"$py" "$ws" budget "$scratch"` reports storage pressure. After a crash or an in-copy launch, run `"$py" "$ws" recover "$scratch"` outside timing windows to reconcile that parent and retire eligible copies. Investigate protected entries. For a pre-registry copy, removal also needs `--legacy-sha256` with the independently retained source seal digest. When preserving reviewed input changes, pass `--approve-inputs` with a private JSON file mapping each affected relative path to its exact SHA-256 or null for a deletion. Keep the archive receipt. Use [workspace_archive.py](../workspace_archive.py) to verify or restore into a fresh directory.
 
-**Retire after shutdown.** Stop only your own job. Preserve logs, recordings, inputs, assertion reports and any required binaries outside the copy. Optional `"$py" "$ws" reset "$copy" --owner "$owner"` clears **Temp, Logs, UserSettings and Recordings** under Crossing only on an intact seal. It retains the warm Library and cannot restore edited sources. Use the recorded identity for retirement from the Git root. A failed owner or lock check requires investigation.
+**Retire after shutdown.** Stop only your own job. Apply [project output retention](../../../AGENTS.md#project-output-retention) to the copy and external outputs. Verify the logs, recordings, inputs, assertion reports and binaries still needed are safe outside the copy. Release temporary outputs after required checks and the last consumer. Optional `"$py" "$ws" reset "$copy" --owner "$owner"` clears **Temp, Logs, UserSettings and Recordings** under Crossing only on an intact seal. It retains the warm Library and cannot restore edited sources. Use the recorded identity for retirement from the Git root. A failed owner or lock check requires investigation. The following command is for the unchanged example above. For an attached Watch marker use [the reviewed input example](#retire-an-attached-watch-copy) instead.
 
 ```sh
 "$py" "$ws" remove "$copy" --owner "$owner" > "$evidence/removed.json"
@@ -105,13 +105,41 @@ rmdir "$scratch"
 test -s "$evidence/run/results.json"
 ```
 
+### Retire an attached Watch copy
+
+Keep a verified warm donor until its final consumer releases it. For a [pre-sealed Watch overlay](../Watch.md#compare-a-sequence-of-settled-stops) with the marker attached, use this **instead of** plain removal. Work from the original Git root with the copy’s own setup variables. Set `watch_review` to **this copy’s** independently reviewed [import receipt](#check-overlays-and-reuse-verified-imports), separate from any donor used to seed it. Require the saved seal digest in `source`, the saved marker digest in `staged` and only reviewed import changes in `imports` (use `{}` for none). Never generate approvals from a scan of the current tree.
+
+```sh
+set -eu
+retirement="$(mktemp -d "${evidence:?}/retire.XXXXXXXX")"
+"$py" -B - "$copy" "$evidence" "${watch_review:?}" "$retirement/approved.json" <<'PY'
+import json, sys
+from pathlib import Path
+from Crossing.Tools import workspace as w
+copy, saved, review, output = map(Path, sys.argv[1:])
+record = json.loads(review.read_bytes(), object_pairs_hook=w.unique)
+imports = record["imports"]
+w.require(record["source"] == w.sha(saved/"source.json") == w.sha(w.input_path(copy, w.SEAL)) and
+          record["staged"] == w.sha(saved/"staged.json") and
+          imports.keys() <= w.IMPORT_WRITES and all(map(w.is_digest, imports.values())),
+          "Check the saved Watch and import evidence")
+with output.open("x") as stream:
+    json.dump(imports | {w.STAGED: record["staged"]}, stream)
+PY
+"$py" "$ws" remove "$copy" --owner "$owner" --approve-inputs "$retirement/approved.json" > "$retirement/removed.json"
+```
+
+Check the exit status, removed path and `archive.verified` in the removal receipt. Skip uncertain copies. A missing review, changed marker, unexpected import or active reader requires investigation. Keep the marker and seal intact.
+
 ### Check overlays and reuse verified imports
 
 Before sharing compiler or Editor work, run `"$py" "$ws" plan "$copy" --overlay "$first" --overlay "$second"` on an intact base. Use the same ordered layers on `create` for a new directory. Each JSON object maps a repository path to `before` and `after` SHA-256 digests and a relative `file`. Use null for a missing side. Planning leaves the copy unchanged.
 
 Inspect `ready` and each entry in `writes`. Combine `disjoint` edits and count identical `shared` writes once. Keep each `dependent` write after its `requires` layer. Return `stale`, `conflicting` or `out_of_order` writes to their owners and repeat the plan after correction. Stop on a failed command or a false `ready`. When `invalidated_checks` is `all`, reassess coverage before reusing evidence. Plan [affected checks](../../README.md#project-checks) for the combined `changed` paths and rerun them on the verified result. Keep full coverage for unknown changes.
 
-For repeat diagnostic builds with unchanged packages and project settings, the `warm` pilot can seed **a fresh destination** before preflight writes `Builds`. Keep a verified idle donor on the same Editor pin. A resource leak or a rejected Edit Mode destruction in the diagnostics log disqualifies the import even if Unity exited successfully. Use the owners from the respective create receipts. The reviewed private donor receipt binds the SHA-256 of the source seal in `source`, the approved changed import hashes in `imports` and the diagnostics log hash in `log`. An instrumented donor qualifies only when the original seal already covers each staged file at its current hash. Include its staging hash in `staged`. Ordinary Watch instrumentation applied after sealing changes those files and disqualifies the donor. Seed the new destination before staging. Use `{}` for empty imports and omit `staged` on an unstaged copy.
+For repeat diagnostic builds with unchanged packages and project settings, the `warm` pilot can seed **a fresh destination** before preflight writes `Builds`. Keep one verified idle donor on the same Editor pin. A resource leak or a rejected Edit Mode destruction in the diagnostics log disqualifies the import even if Unity exited successfully. Use the owners from the respective create receipts. The reviewed private donor receipt binds the SHA-256 of the source seal in `source`, the approved changed import hashes in `imports` and the diagnostics log hash in `log`. Use `{}` for empty imports.
+
+For [Watch sequences](../Watch.md#compare-a-sequence-of-settled-stops), include the generated instrumentation overlay on `create`. Run `warm` and `verify` before attaching the marker to the new destination. For an instrumented donor include the digest of `AtlasInspection/staged.json` in `staged`. The seal must already cover every staged source at its current hash. A one-off source edit after sealing disqualifies the donor. Omit `staged` on an unstaged copy.
 
 For a pointer-enabled donor, keep both the source plug-in and its packaged copy unchanged. Set `player["Contents/PlugIns/CrossingWindow.bundle"]` to their lowercase SHA-256. Before writing the receipt, save `pointer.sha` beside it with that digest, two spaces, `Crossing/Assets/Plugins/CrossingWindow.bundle` and a final newline. Keep those three files untouched after sealing.
 

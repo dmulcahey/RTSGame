@@ -380,8 +380,8 @@ def run_player(folder, cmd, evidence):
     wait_for_idle(evidence)
     evidence["start"] = time.time()
     began = time.monotonic()
-    with (folder / "startup.log").open("w") as output:
-        proc = subprocess.Popen(cmd, cwd=APP.parent, stdout=output, stderr=subprocess.STDOUT)
+    with (folder / "startup.log").open("w") as output, \
+            isolation.process(cmd, cwd=APP.parent, stdout=output, stderr=subprocess.STDOUT) as proc:
         try:
             while proc.poll() is None:
                 if time.monotonic() - began > 65:
