@@ -457,13 +457,25 @@ class Ownership(unittest.TestCase):
 
     def test_generated_neighbors_do_not_swallow_evidence(self):
         self.create()
+        nested = 'Builds/KitTransfer/Blender-FirWide/editor/Crossing/'
+        backup = 'Builds/Stage/The Crossing_BackUpThisFolder_ButDontShipItWithYourGame/'
+        hashed = 'Library/BurstCache/JIT/Hashes/' + '1'*32
         retained = ('Builds/Tools/native-host.json', 'Builds/Tools/scale-verified.json',
                     'Builds/Diagnostics/paired-draws.txt', 'Builds/Preflight/Release/checks/result.json',
                     'Builds/Diagnostics/unknown.bin', 'Temp/local.cs', 'Temp/screenshot.png',
                     'Library/LastBuild.buildreport', 'Library/BuildHistory/first',
                     'Library/BuildProfiles/active.asset', 'Library/Bee/annotation.txt',
-                    'Library/PackageCache/local.cs', 'Logs/player.log', 'Recordings/game.rcm')
+                    'Library/PackageCache/local.cs', 'Logs/player.log', 'Recordings/game.rcm',
+                    'Library/BurstCache/JIT/Hashes/local.bhc', hashed+'.json',
+                    nested+'Assets/Edited.cs', nested+'Logs/import.log', nested+'Library/LastBuild.buildreport',
+                    backup+'il2cppOutput/artist.cpp', 'Builds/Host/CrossingServer.log',
+                    'Library/ShaderCache/shader/local/00/notes.bin')
         products = ('Library/ArtifactDB', 'Library/DataStore/UDSData_0.bin',
+                    hashed+'.bhc', nested+hashed+'.bhc', nested+'Library/DataStore/UDSData_0.bin',
+                    'Library/ShaderCache/shader/Foliage/00/'+'a'*32+'.bin',
+                    'Library/Bee/artifacts/MacStandalonePlayerBuildProgram/as3cq/GameAssembly.dylib.unsigned',
+                    backup+'GameAssembly.dSYM/Contents/Resources/DWARF/GameAssembly.dylib',
+                    backup+'il2cppOutput/Assembly-CSharp__17.cpp', 'Builds/Host/CrossingServer',
                     'Builds/Preflight/Release/checks/artifacts/Checks.dll')
         for name in retained + products:
             path = self.dest/'Crossing'/name
@@ -476,6 +488,32 @@ class Ownership(unittest.TestCase):
             self.assertEqual((restored/'Crossing'/name).read_text(), name)
         for name in products:
             self.assertFalse((restored/'Crossing'/name).exists())
+
+    def test_package_cache_requires_original_bytes_and_unsealed_input(self):
+        self.create()
+        packages = self.directory/'BuiltInPackages'
+        package = 'com.unity.shadergraph'
+        key = 'Crossing/Library/PackageCache/'+package+'@1d84b66c6adc/'
+        seal = json.loads((self.dest/ws.SEAL).read_bytes())
+        for name in ('stock.png', 'edited.cs', 'local.cs', 'local.pdb', 'sealed.png'):
+            path = self.dest/(key+name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+            if not name.startswith('local.'):
+                origin = packages/package/name
+                origin.parent.mkdir(parents=True, exist_ok=True)
+                origin.write_text('original' if name == 'edited.cs' else name)
+        seal['files'][key+'sealed.png'] = ws.sha(self.dest/(key+'sealed.png'))
+        entries = life._inventory(self.dest)[0]
+        with mock.patch.object(life, '_builtin_packages', return_value=None):
+            fallback = life._selection(self.dest, seal, entries, {})
+        self.assertIn(key+'stock.png', fallback)
+        with mock.patch.object(life, '_builtin_packages', return_value=packages) as resolve:
+            selected = life._selection(self.dest, seal, entries, {})
+            resolve.assert_called_once_with(self.dest)
+        self.assertEqual(set(fallback)-set(selected), {key+'stock.png'})
+        for name in ('edited.cs', 'local.cs', 'local.pdb', 'sealed.png'):
+            self.assertEqual(selected[key+name], ws.sha(self.dest/(key+name)))
 
     def test_sealed_launcher_defers_until_owning_checkout(self):
         self.create()

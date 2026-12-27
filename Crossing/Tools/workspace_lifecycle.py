@@ -654,9 +654,11 @@ _BUILD_PRODUCTS = (
     'Crossing/Builds/Tools/.nuget/', 'Crossing/Builds/Tools/.dotnet/', 'Crossing/Builds/Tools/.local/',
     'Crossing/Builds/Diagnostics/The Crossing.app/Contents/',
     'Crossing/Builds/Diagnostics/The Crossing_BackUpThisFolder_ButDontShipItWithYourGame/',
+    'Crossing/Builds/Stage/The Crossing_BackUpThisFolder_ButDontShipItWithYourGame/',
+    'Crossing/Builds/Tools/Scale/bin/', 'Crossing/Builds/Tools/Scale/obj/',
     'Crossing/Builds/Stage/The Crossing.app/Contents/', 'Crossing/Builds/Host/CrossingServer.dSYM/',
     'Crossing/Library/Bee/', 'Crossing/Library/ShaderCache/', 'Crossing/Library/BurstCache/',
-    'Crossing/Library/PackageCache/', 'Crossing/Library/TempArtifacts/', 'Crossing/Temp/Burst/',
+    'Crossing/Library/TempArtifacts/', 'Crossing/Temp/Burst/',
     'Crossing/Library/ScriptAssemblies/', 'Crossing/Library/PlayerDataCache/', 'Crossing/obj/',
     *(f'Crossing/Builds/Preflight/Release/{target}/' for target in
       ('diagnostic-client', 'editor', 'client', 'server', 'checks', 'diagnostics')),
@@ -665,7 +667,36 @@ _COMPILED = ('.a', '.o', '.obj', '.pdb', '.dylib', '.so', '.dll', '.exe', '.bc',
              '.nupkg', '.dwarf', '.metallib', '.resS', '.resource', '.assets', '.unity3d')
 
 
+_KIT_EDITOR = re.compile(r'Crossing/Builds/KitTransfer/Blender-[A-Za-z0-9_-]+/editor/(?=Crossing/)')
+_CACHE = re.compile(
+    r'Crossing/Library/(?:'
+    r'BurstCache/(?:JIT|macOS-Arm)/(?:Hashes/[a-f0-9]{32}\.bhc|[a-f0-9]{32}\.bundle|BurstCacheManifest\.cm)'
+    r'|ShaderCache/(?:shader|builtin)/[^/]+/[a-f0-9]{2}/[a-f0-9]{32}\.bin'
+    r'|Bee/(?:artifacts/MacStandalonePlayerBuildProgram/[^/]+/GameAssembly\.dylib\.unsigned'
+    r'|[A-Za-z0-9]+(?:\.dag(?:\.json|\.payloads)?|-inputdata\.json)'
+    r'|tundra\.digestcache|TundraBuildState\.state(?:\.map)?))')
+_PLAYER_OUTPUT = re.compile(
+    r'Crossing/Builds/(?:(?:Stage|Diagnostics)/The Crossing(?:'
+    r'\.app/Contents/(?:Resources/Data/il2cpp_data/Metadata/global-metadata\.dat|Helpers/CrossingServer'
+    r'|PlugIns/lib_burst_generated\.bundle)'
+    r'|_BackUpThisFolder_ButDontShipItWithYourGame/(?:'
+    r'GameAssembly\.dSYM/Contents/Resources/Relocations/aarch64/GameAssembly\.dylib\.yml'
+    r'|il2cppOutput/(?:Assembly-CSharp|Crossing\.(?:Core|Link|PlantCommands)|GenericMethods|Generics'
+    r'|Il2Cpp[A-Za-z0-9]+|mscorlib|(?:Mono|System|Unity|UnityEngine)(?:\.[A-Za-z0-9]+)*)'
+    r'(?:__\d+|_CodeGen)?\.(?:cpp|c)))'
+    r'|Host/CrossingServer(?:\.dSYM/Contents/Resources/(?:DWARF/CrossingServer|Relocations/aarch64/CrossingServer\.yml))?)')
+_UPM = re.compile(r'Crossing/Library/PackageCache/(com\.unity\.[a-z0-9.-]+)@[a-f0-9]{12}/(.+)')
+
+
+def _product_key(key):
+    # The native kit exporter embeds an Editor project inside its build output.
+    return _KIT_EDITOR.sub('', key, count=1) if key.startswith('Crossing/Builds/KitTransfer/') else key
+
+
 def _disposable(key):
+    key = _product_key(key)
+    if _CACHE.fullmatch(key) or _PLAYER_OUTPUT.fullmatch(key):
+        return True
     if key in LOCKS or key in ('Crossing/Library/ArtifactDB', 'Crossing/Library/SourceAssetDB',
                                'Crossing/Library/ShaderCache.db', 'Crossing/Library/DataStore/uds.db',
                                'Crossing/Builds/Tools/MetalFX.o'):
@@ -677,6 +708,26 @@ def _disposable(key):
     return key.startswith(_BUILD_PRODUCTS) and key.endswith(_COMPILED)
 
 
+def _builtin_packages(dest):
+    # A missing Editor must never prevent retirement or authorize data loss.
+    try:
+        import toolchain
+        editor = Path(toolchain.resolve('editor', project=dest/'Crossing')['paths']['editor'])
+        return editor.parents[1]/'Resources/PackageManager/BuiltInPackages'
+    except ERRORS:
+        return None
+
+
+def _stock_package(packages, match, digest):
+    if packages is None:
+        return False
+    try:
+        original = ws.input_path(packages, '/'.join(match.groups()))
+        return original.is_file() and ws.sha(original) == digest
+    except ERRORS:
+        return False
+
+
 def _selection(dest, seal, entries, approved):
     """Never let an updated seal hide an unknown or uncommitted source."""
     expected = seal['files']
@@ -684,12 +735,21 @@ def _selection(dest, seal, entries, approved):
         ws.relative(k) and (v is None or ws.is_digest(v)) for k, v in approved.items()),
         'Invalid reviewed input mapping')
     keep, changed = {}, {}
+    packages = None
+    resolved = False
     for key, signature in entries.items():
         if stat.S_ISDIR(signature[2]):
             continue
-        if key not in approved and key not in expected and _disposable(key):
+        generated = key not in approved and key not in expected
+        if generated and _disposable(key):
             continue
         digest = ws.sha(ws.input_path(dest, key))
+        if generated and (match := _UPM.fullmatch(_product_key(key))):
+            if not resolved:
+                packages = _builtin_packages(dest)
+                resolved = True
+            if _stock_package(packages, match, digest):
+                continue
         keep[key] = digest
         if key in expected:
             if digest != expected[key] or bool(signature[2] & 0o111) != (key in seal['executables']):
