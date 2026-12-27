@@ -1064,6 +1064,12 @@ def blockers(processes):
             if Path(line.strip()).name in BLOCKERS]
 
 
+def measurement_sessions():
+    """Spot user sessions a scheduler drain cannot retire. Never grant admission here."""
+    rows = subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True, timeout=5)
+    return sorted(MEASUREMENT_ONLY.intersection(blockers(rows)))
+
+
 def _supports(resource, name):
     if name == 'Blender':
         return resource in ('blender', 'gpu')

@@ -411,6 +411,18 @@ def execute(check, *, schedule=None):
         if check.resource == "blender":
             from KitTransfer.Blender import background
             argv = stack.enter_context(background.command(*argv, work / "output"))
+        # Refuse a known blocked timing before it drains functional work.
+        # A clear snapshot never replaces the in-slot start and exit checks.
+        if check.resource == "measure":
+            try:
+                busy = isolation.measurement_sessions()
+            except (OSError, subprocess.SubprocessError) as exc:
+                reason = f"{check.name} not run: session check unavailable before admission ({exc})"
+            else:
+                reason = f"{check.name} not run: blocked before admission by {', '.join(busy)}" if busy else None
+            if reason:
+                stream.write(f"ERROR: {reason}\n".encode())
+                return [(check.name, 1, check.log, {}, reason)]
         receipt = None
         try:
             with admission(check, work) as receipt:

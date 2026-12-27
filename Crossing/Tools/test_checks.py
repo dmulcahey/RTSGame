@@ -373,7 +373,8 @@ while not (Path(root) / other).is_file():
             log = self.root / f"case-{index}.log"
             job = checks.Check(name, [sys.executable, "-B", "-c", "pass"], resource, log, self.root, 10, 0)
             receipt = {"resource": resource}
-            with patch.object(checks, "admission", return_value=nullcontext(receipt)):
+            with patch.object(checks.isolation, "measurement_sessions", return_value=[]), \
+                    patch.object(checks, "admission", return_value=nullcontext(receipt)):
                 self.assertEqual(checks.execute(job)[0][1], 0)
             return receipt.get("scenario")
         expected = checks.scenario.fingerprint(["check", "first"])
@@ -639,6 +640,51 @@ while not (Path(root) / other).is_file():
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 checks.affected.prior_run(out)
 
+    def test_scorecard_refuses_active_sessions_before_measurement_admission(self):
+        # A failed scorecard used to drain the queue for a session we preserve.
+        # Mock only the process list, lease and child. Never benchmark in this test.
+        worker = self.root / "worker"
+        worker.touch()
+        keys = ["scorecard", "compare"]
+        plan = dict(selected=keys, inventory={k: dict(provider="diagnostic") for k in keys})
+        with patch.object(checks.isolation.subprocess, "check_output") as survey, \
+                patch.object(checks.isolation, "slot", return_value=nullcontext({})) as slot, \
+                patch.object(checks.runner, "command", return_value=subprocess.CompletedProcess([], 0)) as run, \
+                patch("builtins.print"):
+            for app in ("EpicGamesLauncher", "EpicWebHelper"):
+                out = self.root / app
+                survey.return_value = f"/apps/{app}\n/apps/Unity\n/apps/{app}\n"
+                opts = checks.options(["targeted", "--worker", str(worker), "--out", str(out)])
+                with self.assertRaisesRegex(ValueError, "comparison was not run"):
+                    checks.dispatch(opts, plan)
+                row = checks.runner.read(out / "results.json")["scorecard"]
+                self.assertEqual(row["status"], 1)
+                self.assertTrue(row["cause"].endswith("blocked before admission by " + app))
+                self.assertNotIn("queue_s", row)
+                self.assertNotIn("run_s", row)
+                self.assertEqual(checks.runner.read(out / "summary.json")["missing"], ["compare"])
+                slot.assert_not_called()
+                run.assert_not_called()
+
+            survey.side_effect = subprocess.TimeoutExpired("/bin/ps", 5)
+            unknown = checks.Check("scorecard", [], "measure", self.root / "no-survey.log", self.root, 10, 0)
+            row = checks.execute(unknown)[0]
+            self.assertEqual(row[1], 1)
+            self.assertIn("session check unavailable", row[-1])
+            slot.assert_not_called()
+            run.assert_not_called()
+            survey.reset_mock(side_effect=True)
+            light = checks.Check("fixture", [], "light", self.root / "light.log", self.root, 10, 0)
+            self.assertEqual(checks.execute(light)[0][1], 0)
+            survey.assert_not_called()
+            slot.assert_called_once_with("light", 0, project=self.root / "light")
+            slot.reset_mock()
+            survey.return_value = "/apps/Unity\n/apps/EpicWebHelperBackup\n"
+            job = checks.Check("scorecard", [checks.BENCH], "measure", self.root / "ok.log", self.root, 10, 37)
+            self.assertEqual(checks.execute(job)[0][1], 0)
+            slot.assert_called_once_with("measure", 37)
+            self.assertEqual(run.call_count, 2)
+
     def test_diagnostic_preflight_pins_all_runtime_outputs_through_measurement_admission(self):
         # Use private receipts, no compiler or measurement. A replacement can
         # leave the apphost unchanged or even regenerate the whole stamp.
@@ -672,6 +718,7 @@ while not (Path(root) / other).is_file():
                         diagnostic_fixture(out, b"changed")
                 return subprocess.CompletedProcess(argv, 0)
             with self.subTest(fault=fault), patch.object(checks, "admission", admission), \
+                    patch.object(checks.isolation, "measurement_sessions", return_value=[]), \
                     patch.object(checks.runner, "command", side_effect=command), patch("builtins.print"):
                 if fault in ("valid", "supplied"):
                     self.assertEqual(checks.dispatch(opts, plan), 0)
