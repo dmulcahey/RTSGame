@@ -404,7 +404,12 @@ namespace Crossing.Editor
             worker.State = Work.Idle;
             worker.PaidAlloy = 0;
             report.KeepAlloy = report.Stock = cost;
-            Check(Preview(worker).Action == Maneuver.Repair && Detail() == $"Broken · {cost} alloy to fix" &&
+            var offered = Preview(worker);
+            int dispatched = 0;
+            int Send(RidgeOrders.Order order) =>
+                RidgeOrders.Issue(report, new[] { worker.Id }, order, _ => { dispatched++; return true; });
+            Check(offered.Action == Maneuver.Repair && Send(offered) == 1 && dispatched == 1 &&
+                Detail() == $"Broken · {cost} alloy to fix" &&
                 Detail(true) == $"Brace out · {cost} alloy", "manual quote subtracted the Service reserve");
             Check(report.Config.TrySet(RidgeConfig.IndexOf("repairCost"), cost + 1, out var changed), "repair edit");
             report.Config = changed;
@@ -414,15 +419,26 @@ namespace Crossing.Editor
 
             worker.State = Work.Repair;
             worker.RepairId = guard.Id;
-            Check(Preview(worker).WorkerId == worker.Id && Detail() == "Broken · Repair assigned" &&
+            var prior = new RidgeSeatOverview(report);
+            string Fee() => DuelDesk.OperationFee(report, guard);
+            var existing = Preview(worker);
+            Check(prior.HasService(guard.Id) && !existing.Allowed && existing.WorkerId == worker.Id &&
+                existing.Hint.Contains("assigned") && Fee() == "Repair assigned" &&
+                Detail() == "Broken · Repair assigned" &&
                 Detail(true) == "Brace out · Assigned", "existing order lost its claim after stock changed");
+            var second = Preview(spare);
+            Check(!second.Allowed && second.Hint == existing.Hint && Send(existing) == 0 && dispatched == 1,
+                "stock concealed the existing job or let a duplicate through");
             report.Stock = changed.RepairCost;
+            Check(Send(offered) == 0 && dispatched == 1, "a stale repair click submitted the same worker twice");
             Check(!Preview(spare).Allowed && Detail() == "Broken · Repair assigned",
                 "a second worker could displace a posted repair");
             worker.Duty = Duty.Service;
             Check(Detail() == "Broken · Repair assigned", "reserve changed an assignment into a payment");
             worker.Seat = 1;
-            Check(Detail() == $"Broken · {changed.RepairCost} alloy to fix", "foreign job influenced a private quote");
+            Check(Detail() == $"Broken · {changed.RepairCost} alloy to fix" &&
+                DuelDesk.OperationFee(report, guard, prior) == $"Repair · {changed.RepairCost} alloy per brace",
+                "foreign job influenced a private quote");
             worker.Seat = 0;
             worker.RepairId = spare.Id;
             Check(Detail() == $"Broken · {changed.RepairCost} alloy to fix", "unrelated repair claimed this Guard");
@@ -431,11 +447,20 @@ namespace Crossing.Editor
             worker.Kind = Hull.Workshop;
             worker.RepairId = guard.Id;
             worker.Detail = new FieldDetail { Mode = FieldOp.Service, Target = guard.Id };
-            Check(Detail() == "Broken · Repair assigned", "workshop service omitted");
+            Check(Detail() == "Broken · Repair assigned" && Fee() == "Repair assigned" &&
+                !Preview(spare).Allowed && Preview(spare).Hint.Contains("Workshop"),
+                "workshop service omitted or offered a duplicate repair");
+            report.Stock = 0;
+            Check(Preview(spare).Hint.Contains("Workshop"), "a posted service request became a new bill");
+            report.Stock = changed.RepairCost;
             worker.Kind = Hull.Cradle;
             worker.RepairId = -1;
             worker.Detail = new FieldDetail { Mode = FieldOp.Recover, Target = guard.Id };
-            Check(Detail() == "Broken · Repair assigned", "Cradle recovery omitted");
+            Check(Detail() == "Broken · Repair assigned" && Fee() == "Repair assigned",
+                "Cradle recovery omitted");
+            worker.Detail = default;
+            Check(Fee() == $"Repair · {changed.RepairCost} alloy per brace" && Preview(spare).Allowed,
+                "ended recovery still owns the job");
             report.EffectsThrough = hit.Serial;
             Check(Detail() == "Failed" && Detail(true) == "Port brace failed", "seek retained a private quote");
             report.EffectsThrough = 0;

@@ -235,7 +235,8 @@ namespace Crossing
         {
             var prior=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithBights();
             var library=new MatchLibrary(folder);
-            var games=new[]{prior,prior.WithRelief(),prior.WithCapes(),prior.WithHeadlands(),prior.WithGullies(),prior.WithOutcrops(),prior.WithForeland()}.Select(map=>
+            var games=new[]{prior,prior.WithRelief(),prior.WithCapes(),prior.WithHeadlands(),prior.WithGullies(),prior.WithOutcrops(),
+                prior.WithForeland(),prior.WithTerraces(),prior.WithFolds()}.Select(map=>
             {
                 var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,combatRules:combat);
                 using var record=game.Record(Duel.Rate,Duel.Rate,watch:true);
@@ -913,7 +914,9 @@ namespace Crossing
                 (firstShape.WithFrontier(false,false).WithCoast().WithForeland(),286),
                 (lastShape.WithFrontier(true,true).WithCoast().WithForeland(),305),
                 (firstShape.WithFrontier(false,false).WithCoast().WithTerraces(),306),
-                (lastShape.WithFrontier(true,true).WithCoast().WithTerraces(),325) })
+                (lastShape.WithFrontier(true,true).WithCoast().WithTerraces(),325),
+                (firstShape.WithFrontier(false,false).WithCoast().WithFolds(),326),
+                (lastShape.WithFrontier(true,true).WithCoast().WithFolds(),345) })
             {
                 var test=ScenarioCommand.RecordCombat(Original(map).Encode(),transit);
                 var item=library.Store("Transit "+map.Code,test);
@@ -927,7 +930,8 @@ namespace Crossing
                     packet.Layout.Headlands && packet.Layout.Gullies==(map!=bank) &&
                     packet.Layout.Outcrops==(map.BoardVersion>=RidgeMap.OutcropVersion) &&
                     packet.Layout.Foreland==(map.BoardVersion>=RidgeMap.ForelandVersion) &&
-                    packet.Layout.Terraces==(map.BoardVersion==RidgeMap.TerraceVersion) &&
+                    packet.Layout.Terraces==(map.BoardVersion>=RidgeMap.TerraceVersion) &&
+                    packet.Layout.Folded==(map.BoardVersion==RidgeMap.FoldVersion) &&
                     packet.Layout[RidgeMap.Fields-1]==extension,
                     $"Lost Transit survey {map.Code} at extension {extension}");
             }

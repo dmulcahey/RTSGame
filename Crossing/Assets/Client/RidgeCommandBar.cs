@@ -29,7 +29,7 @@ namespace Crossing
             options.Density!=HudDensity.Detailed && hud.PixelScale>=hud.SurfaceScale(960,540);
 
         private static readonly int[] FullLedger={0,133,259,417,545,658};
-        private static readonly int[] ShortLedger={0,116,220,374,502,592};
+        private static readonly int[] ShortLedger={0,110,220,374,502,592};
         private static Rect CompanyAt(float edge)=>new Rect(edge+8,HeaderY,200,LedgerHeight);
         private static float LedgerStart=>CompanyButton.xMax+2;
         internal static Rect CompanySlot=>CompanyAt(LedgerStart+FullLedger[FullLedger.Length-1]);
@@ -37,6 +37,14 @@ namespace Crossing
         internal readonly struct LedgerFields
         {
             internal readonly Rect Area,Alloy,Rare,Units,Queue,Idle,Badge;
+            internal Rect Supplies=>Rect.MinMaxRect(Area.x,Area.y,Rare.xMax,Area.yMax);
+            internal bool Split=>Rare.xMax<Units.x;
+            internal void Block(FieldHud hud)
+            {
+                if(!Split) { hud.Block(Area); return; }
+                hud.Block(Supplies);
+                hud.Block(Rect.MinMaxRect(Units.x,Area.y,Area.xMax,Area.yMax));
+            }
             internal Rect Identity=>new Rect(Badge.x,Badge.y,94,Badge.height);
             internal Rect Surrender=>Rect.MinMaxRect(Identity.xMax+4,Badge.y,Badge.xMax,Badge.yMax);
             internal LedgerFields(FieldHud hud,bool shortcuts,bool flagged)
@@ -48,7 +56,11 @@ namespace Crossing
                 Rect Field(int i)=>new Rect(line.x+edges[i],line.y,edges[i+1]-edges[i],line.height);
                 Area=line;
                 Alloy=Field(0);
-                Rare=Field(1);
+                // Give supplies their own plate. Take the seam from passive
+                // figures only. Neither a stalled queue nor Idle can move.
+                var rare=Field(1);
+                if(compact) rare.xMax-=12;
+                Rare=rare;
                 Units=Field(2);
                 Queue=Field(3);
                 Idle=Field(4);
@@ -512,7 +524,9 @@ namespace Crossing
             float height=status || split ? ToolTitleHeight : area.height;
             var name=new Rect(inner.x,area.y,inner.width-keyWidth,height);
             bool emphasis=open || status || warning || !CompactStrip(ui,showFieldKeys);
-            ui.Fit(name,label,status || split || !emphasis ? 17 : 19,title,emphasis,TextAnchor.MiddleCenter,minimum:13);
+            bool quiet=!emphasis && !CompactCommands && !ui.Highlight(area);
+            ui.Fit(name,label,quiet ? 15 : status || split || !emphasis ? 17 : 19,
+                quiet ? CaptionInk : title,emphasis,TextAnchor.MiddleCenter,minimum:13);
             if(keyWidth>0)
             {
                 var cue=new Rect(name.xMax,name.y,keyWidth,height);
@@ -521,7 +535,7 @@ namespace Crossing
             }
             if(status || split)
                 ui.Fit(subtitle,status ? detail : key,ToolDetailSize,
-                    warning ? Amber : CaptionInk,align:TextAnchor.MiddleCenter);
+                    !warning ? CaptionInk : CompactStrip(ui,showFieldKeys) ? Snow : Amber,align:TextAnchor.MiddleCenter);
         }
 
         // CU-W01 arcades and FS-W01 folded vanes identify factions. The
@@ -606,7 +620,24 @@ namespace Crossing
             if(line.Symbol.width>0) SignAt(icon,line.Symbol.center,line.Symbol.width,accent);
             ui.Fit(line.Amount,value,line.Stacked ? 14 : BalanceSize,tint,line.Bold,
                 line.Stacked ? TextAnchor.MiddleCenter : TextAnchor.MiddleLeft,minimum:10);
-            ui.Fit(line.Caption,label,line.Stacked ? 13 : CaptionSize,CaptionInk,
+            // Small instrument captions separate static names from changing
+            // balances. Preserve full labels, including custom bindings and
+            // capacity warnings, whenever the capitals would cost type size.
+            int size=line.Stacked ? 13 : CaptionSize;
+            if(!line.Stacked && CompactStrip(ui,showFieldKeys) && ui.PixelScale>=1)
+            {
+                string? mark=label switch
+                {
+                    "Alloy"=>"ALLOY", "Rare"=>"RARE", "Units"=>"UNITS",
+                    "Queued"=>"QUEUED", "Idle"=>"IDLE", _=>null
+                };
+                if(mark!=null && ui.LabelWidth(mark,13,false)<=line.Caption.width)
+                {
+                    label=mark;
+                    size=13;
+                }
+            }
+            ui.Fit(line.Caption,label,size,CaptionInk,
                 align:line.Stacked ? TextAnchor.MiddleCenter : TextAnchor.MiddleLeft,minimum:10);
         }
 
@@ -690,7 +721,21 @@ namespace Crossing
             return (lead,new Rect(lead.xMax+gap,box.y,right,box.height));
         }
 
-        private enum KeySurface { Single, Strip, Surrender }
+        private enum KeySurface { Single, Strip, Surrender, Locate }
+
+        // The alert's camera action has its own inset, inside the original
+        // target. Keep the keyboard/hover rail exposed. The focus sight is
+        // optional, the verb and the distinction from Top alert are not.
+        internal static (Rect Face,Rect Icon,Rect Text) LocateLabel(FieldHud hud,Rect slot,string label)
+        {
+            var face=Rect.MinMaxRect(slot.x+3,slot.y+4,slot.xMax-3,CellRule(slot,false).y-1);
+            float text=Mathf.Ceil(hud.LabelWidth(label,15,true));
+            const float icon=17,gap=2;
+            float margin=(face.width-text-icon-gap)*.5f;
+            if(margin<1) return (face,default,face);
+            var sight=Center(new Vector2(face.x+margin+icon*.5f,face.center.y),icon);
+            return (face,sight,new Rect(sight.xMax+gap,face.y,text,face.height));
+        }
 
         // Keep the optional flag away from the focus bracket. It gives
         // way to larger text or the player's actual cancel key.
@@ -733,6 +778,15 @@ namespace Crossing
             if(stacked) keyWidth=0;
             bool twoLines=detail.Length>0 || stacked;
             var color=ui.Cell(cell,action,enabled,active,alert,binding,stacked:twoLines);
+            if(surface==KeySurface.Locate && enabled && !twoLines && keyWidth==0 &&
+                CompactStrip(ui,showFieldKeys) && !CompactCommands)
+            {
+                var locate=LocateLabel(ui,cell,label);
+                ui.Fill(locate.Face,ui.Highlight(cell) ? White : CaptionInk);
+                if(locate.Icon.width>0) SignAt(Sign.Focus,locate.Icon.center,locate.Icon.width,Enamel);
+                ui.Fit(locate.Text,label,15,Enamel,true,TextAnchor.MiddleCenter);
+                return;
+            }
             bool quiet=secondary && !active && !alert && !cell.Contains(Pointer/Scale);
             // An enabled secondary action must remain distinct from the
             // disabled steel controls even against sunlit water.

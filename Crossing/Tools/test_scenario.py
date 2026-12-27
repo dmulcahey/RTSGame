@@ -43,7 +43,16 @@ class Batches(unittest.TestCase):
             for args in (["--help"], ["verify", "-h"], ["record", "--help"], ["suite", "--help"]):
                 self.assertEqual(scenario.main(args), 0)
                 self.assertIn("record --output FILE --active-roster", show.call_args_list[-2].args[0])
-                self.assertIn("--fresh-ai 1", show.call_args_list[-2].args[0])
+                text = show.call_args_list[-2].args[0]
+                self.assertIn("--fresh-ai 1", text)
+                # An adjacent option once inherited a different survey's
+                # source version. Check the actual help before admission.
+                for version, flag in enumerate(("outcrops", "foreland", "terraces", "folds"), 18):
+                    usage = f"record MATCH --output FILE --{flag} 1 --case SCRIPT --at T --applied N"
+                    self.assertEqual(text.count(usage), 1)
+                    note = text.split(usage)[1].splitlines()[1].strip()
+                    self.assertIn(f"v{version - 1} coastal Original", note)
+                    self.assertTrue(note.endswith(f"on v{version}."), note)
             with self.assertRaisesRegex(ValueError, "Unknown scenario command"):
                 scenario.main(["missing", "--help"])
 

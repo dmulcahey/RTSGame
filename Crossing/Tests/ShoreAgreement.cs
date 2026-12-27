@@ -586,8 +586,11 @@ namespace Crossing
             const int step=RidgeMap.ReliefPitch/8;
             var sea=map.Coast!;
             string record=map.Blueprint();
-            Require(!old.Terraces && map.Foreland && map.Terraces && map.BoardVersion==RidgeMap.TerraceVersion &&
-                old.WithTerraces().SameSurvey(map) && old.Coast!.OutcropPeaks.SequenceEqual(sea.OutcropPeaks) &&
+            var terrace=old.WithTerraces();
+            var expected=map.Folded ? terrace.WithFolds() : terrace;
+            Require(!old.Terraces && map.Foreland && map.Terraces && !terrace.Folded &&
+                map.BoardVersion==(map.Folded ? RidgeMap.FoldVersion : RidgeMap.TerraceVersion) &&
+                expected.SameSurvey(map) && old.Coast!.OutcropPeaks.SequenceEqual(sea.OutcropPeaks) &&
                 RidgeMap.TryBlueprint(record,out var copy) && copy.AtScale(map.WorldScale).SameSurvey(map) &&
                 !RidgeMap.TryBlueprint(RidgeMap.ForelandVersion+record.Substring(record.IndexOf(',')),out _),
                 $"Terrace identity {map.Code}");
@@ -611,6 +614,41 @@ namespace Crossing
             }
             Require(banks==3,$"Missing connected landing {map.Code} banks={banks}");
             if(!district) return;
+
+            // The district keeps its saved v20 code and both original
+            // relay shoulders. A new identity alone cannot prove folding.
+            Require(terrace.Code=="D9D8DB1F" && terrace.Grade(-223000,-400000)==-1360 &&
+                terrace.Grade(-207000,-400000)==-1781,$"Changed v20 shoulder {terrace.Code}");
+            if(map.Folded)
+            {
+                Require(map.Grade(-223000,-400000)==-1082 && map.Grade(-207000,-400000)==-1392,
+                    $"Missing folded relay shoulders {map.Code}");
+
+                // Two walkable crossings exchange cover at the new joint.
+                // Visible checks walls alone. Compare direct and prepared
+                // rays to each surveyed profile sampled every millimetre.
+                foreach(var (left,lane,opened) in new[]{(-226250,-384500,false),(-224750,-385000,true)})
+                foreach(var target in new[]{terrace,map})
+                {
+                    const int width=3000;
+                    int right=left+width;
+                    var field=target.WithSites(Array.Empty<RidgeSite>());
+                    bool clear=target.Folded==opened;
+                    int west=field.Grade(left,lane),east=field.Grade(right,lane);
+                    int gap=int.MaxValue;
+                    for(int i=0;i<=width;i++)
+                        gap=Math.Min(gap,west+RidgeTactics.SensorHeight+(east-west)*i/width-field.Grade(left+i,lane));
+                    Require(clear ? gap>0 : gap<0,$"Changed fold clearance {target.Code} at {lane}, gap={gap}");
+                    foreach(var (from,to) in new[]{(left,right),(right,left)})
+                    {
+                        var rays=new RidgeMap.SurveyRays();
+                        rays.Begin(field,from,lane,width);
+                        Require(field.Clear(from,lane,to,lane) && field.Route(from,lane,to,lane)!=null &&
+                            field.Visible(from,lane,to,lane) && field.FireLine(from,lane,to,lane)==clear &&
+                            rays.FireLine(to,lane)==clear,$"Fold route or sight {target.Code} at {lane} from {from}");
+                    }
+                }
+            }
 
             // Recorded district crest. Scan the whole crossing independently
             // in integer mm before asking either direct or prepared sight.
@@ -643,11 +681,12 @@ namespace Crossing
             foreach(bool compact in new[]{false,true})
             foreach(bool expanded in new[]{false,true})
             foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion,
-                RidgeMap.GullyVersion,RidgeMap.OutcropVersion,RidgeMap.ForelandVersion,RidgeMap.TerraceVersion})
+                RidgeMap.GullyVersion,RidgeMap.OutcropVersion,RidgeMap.ForelandVersion,RidgeMap.TerraceVersion,RidgeMap.FoldVersion})
             {
                 var old=RidgeMap.Generate(seed,compact).WithFrontier(expanded,true).WithCoast().WithBights();
                 var prior=old.WithRelief().AtScale();
-                var map=version==RidgeMap.TerraceVersion ? prior.WithTerraces() :
+                var map=version==RidgeMap.FoldVersion ? prior.WithTerraces().WithFolds() :
+                    version==RidgeMap.TerraceVersion ? prior.WithTerraces() :
                     version==RidgeMap.ForelandVersion ? prior.WithForeland() :
                     version==RidgeMap.OutcropVersion ? prior.WithOutcrops() :
                     version==RidgeMap.GullyVersion ? prior.WithGullies() :

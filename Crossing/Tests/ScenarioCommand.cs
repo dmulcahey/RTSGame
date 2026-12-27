@@ -34,8 +34,11 @@ namespace Crossing
                   record MATCH --output FILE --outcrops 1 --case SCRIPT --at T --applied N
                     Reproduce a scaled v17 coastal Original exactly before replaying its orders on v18.
                   record MATCH --output FILE --foreland 1 --case SCRIPT --at T --applied N
-                  record MATCH --output FILE --terraces 1 --case SCRIPT --at T --applied N
                     Reproduce a scaled v18 coastal Original exactly before replaying its orders on v19.
+                  record MATCH --output FILE --terraces 1 --case SCRIPT --at T --applied N
+                    Reproduce a scaled v19 coastal Original exactly before replaying its orders on v20.
+                  record MATCH --output FILE --folds 1 --case SCRIPT --at T --applied N
+                    Reproduce a scaled v20 coastal Original exactly before replaying its orders on v21.
                   record MATCH --output FILE --district 1
                     Same survey and player orders with District combat. Requires an exact Original rerun.
                   record MATCH --output FILE (--transit 1 | --braced 1 | --grounded 1) [--guard-projectile-speed N]
@@ -189,7 +192,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
                             Export(destination,RecordCombat(Read(path),profile,speed));
                             break;
                         }
-                        int version=a.Requested("terraces") ? RidgeMap.TerraceVersion :
+                        int version=a.Requested("folds") ? RidgeMap.FoldVersion :
+                            a.Requested("terraces") ? RidgeMap.TerraceVersion :
                             a.Requested("foreland") ? RidgeMap.ForelandVersion :
                             a.Requested("outcrops") ? RidgeMap.OutcropVersion :
                             a.Requested("gullies") ? RidgeMap.GullyVersion :
@@ -603,29 +607,26 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 throw new InvalidDataException("Use a complete unstaged player recording with its original seed.");
             var start=source.Fork(0,0);
             var survey=start.View(0).Layout.Survey;
-            int previous=version switch
+            static (int Previous,Func<RidgeMap,RidgeMap> Apply) Upgrade(int version) => version switch
             {
-                RidgeMap.TerraceVersion=>RidgeMap.ForelandVersion,
-                RidgeMap.ForelandVersion=>RidgeMap.OutcropVersion,
-                RidgeMap.OutcropVersion=>RidgeMap.GullyVersion,
-                RidgeMap.GullyVersion=>RidgeMap.HeadlandVersion,
-                RidgeMap.HeadlandVersion=>RidgeMap.CapeVersion,
-                RidgeMap.CapeVersion=>RidgeMap.ReliefVersion,
-                RidgeMap.ReliefVersion=>RidgeMap.BightVersion,
+                RidgeMap.FoldVersion=>(RidgeMap.TerraceVersion,static m=>m.WithFolds()),
+                RidgeMap.TerraceVersion=>(RidgeMap.ForelandVersion,static m=>m.WithTerraces()),
+                RidgeMap.ForelandVersion=>(RidgeMap.OutcropVersion,static m=>m.WithForeland()),
+                RidgeMap.OutcropVersion=>(RidgeMap.GullyVersion,static m=>m.WithOutcrops()),
+                RidgeMap.GullyVersion=>(RidgeMap.HeadlandVersion,static m=>m.WithGullies()),
+                RidgeMap.HeadlandVersion=>(RidgeMap.CapeVersion,static m=>m.WithHeadlands()),
+                RidgeMap.CapeVersion=>(RidgeMap.ReliefVersion,static m=>m.WithCapes()),
+                RidgeMap.ReliefVersion=>(RidgeMap.BightVersion,static m=>m.WithRelief()),
                 _=>throw new ArgumentOutOfRangeException(nameof(version))
             };
+            var (previous,apply)=Upgrade(version);
             string error=version==RidgeMap.ReliefVersion ?
                 "Expected a paired v13 game with the same playable survey under v14." :
                 $"Expected a paired v{previous} coastal game with the same playable survey under v{version}.";
             if(!start.Participants.Paired || start.Solo || !start.FreeSites || !start.CanWatch || !survey.Coastal ||
                 survey.BoardVersion!=previous ||
                 source.CombatRules!=RidgeCombatRules.Original) throw new InvalidDataException(error);
-            var target=version==RidgeMap.TerraceVersion ? survey.WithTerraces() :
-                version==RidgeMap.ForelandVersion ? survey.WithForeland() :
-                version==RidgeMap.OutcropVersion ? survey.WithOutcrops() :
-                version==RidgeMap.GullyVersion ? survey.WithGullies() :
-                version==RidgeMap.HeadlandVersion ? survey.WithHeadlands() :
-                version==RidgeMap.CapeVersion ? survey.WithCapes() : survey.WithRelief();
+            var target=apply(survey);
             if(!RidgeMap.TryRollBoard(seed,survey.Span!=0,start.Config.CoverCount,target.Capes ? target : survey,
                     out var current,relief:true) || !current.AtScale().WithScale(source.Scale).SameSurvey(target))
                 throw new InvalidDataException(error);

@@ -816,6 +816,9 @@ namespace Crossing.Editor
                     CheckCoast(gullies);
                     CheckCoast(outcrops);
                     CheckCoast(foreland);
+                    var terraces=foreland.WithTerraces();
+                    CheckCoast(terraces.WithSites(Array.Empty<RidgeSite>()));
+                    CheckCoast(terraces.WithFolds().WithSites(Array.Empty<RidgeSite>()));
                     void CheckCoast(RidgeMap profile)
                     {
                         var sea=profile.Coast!;
@@ -1278,8 +1281,40 @@ namespace Crossing.Editor
             }
         }
 
+        // Same grazing shot as the public terrace control. Intersect
+        // rendered rock edges with its vertical plane before comparing
+        // heights. A dry collider alone cannot expose an occluding chip.
+        private static void CheckGrazingCrest(RidgeMap map,Vector3[] vertices,int[] faces,List<Vector4> uv)
+        {
+            const int x=-224578,y=-408000,radius=875;
+            var centre=RidgeField.World(x,y,map.Station);
+            float height=(map.Grade(x-radius,y)+RidgeTactics.SensorHeight)*.001f;
+            bool Blocks(Vector3 a,Vector3 b)
+            {
+                if(a.z>b.z)(a,b)=(b,a);
+                if(a.z>centre.z || b.z<centre.z)return false;
+                var p=a.z==b.z ? (a.y>b.y ? a : b) : Vector3.Lerp(a,b,(centre.z-a.z)/(b.z-a.z));
+                return Mathf.Abs(p.x-centre.x)<=radius*.001f && p.y>=height;
+            }
+            var high=centre+Vector3.up*(height+.01f);
+            Check(map.FireLine(x-radius,y,x+radius,y) &&
+                Blocks(high-Vector3.forward,high+Vector3.forward) &&
+                !Blocks(high-Vector3.up,high-Vector3.up+Vector3.forward),
+                $"Invalid grazing control on {map.Code}");
+            for(int i=0;i<faces.Length;i+=3)
+            {
+                if(uv[faces[i]].x!=-1 || uv[faces[i]].w!=21)continue;
+                var a=vertices[faces[i]];
+                var b=vertices[faces[i+1]];
+                var c=vertices[faces[i+2]];
+                if(Blocks(a,b) || Blocks(b,c) || Blocks(c,a))
+                    throw new InvalidOperationException($"{map.Code} visible rock obscures the grazing ray at {a}");
+            }
+        }
+
         // The visual rock must close onto the actual surveyed triangles
-        // under a worker. Probe occupied half-metre patches once per bank.
+        // under a worker. Sample half-metre patches for the area check,
+        // and seek the required exposures independently on each bank.
         // The deliberately floating sample must fail even over a valid rise.
         private static void CheckCleavage(RidgeMap map,RidgeCoast sea,MeshCollider floor,ValleyMesh rock)
         {
@@ -1309,6 +1344,7 @@ namespace Crossing.Editor
                 // up or the shader's normal map. Reuse the existing half-metre
                 // samples. Revisit with changes to the cleavage or collider.
                 int fractures=0,inland=0,facets=0,contacts=0;
+                int brokenToe=0,brokenShoulder=0;
                 // A few fractured peaks used to pass while the road cut
                 // ended in a bare wedge. Reuse the same dry rays one
                 // survey pitch beyond the last peak on each Foreland bank.
@@ -1360,19 +1396,33 @@ namespace Crossing.Editor
                     var p=(positions[a]+positions[faces[i+1]]+positions[faces[i+2]])/3;
                     int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*p.x);
                     int y=map.MainY-Mathf.RoundToInt(1000*p.z);
-                    if(sea.RockRise(x,y)<=0 || !seen.Add((Mathf.FloorToInt(2*p.x),Mathf.FloorToInt(2*p.z))))
+                    int rise=sea.RockRise(x,y);
+                    if(rise<=0)continue;
+                    bool sample=seen.Add((Mathf.FloorToInt(2*p.x),Mathf.FloorToInt(2*p.z)));
+                    if(!sample && !map.Terraces)continue;
+                    int bank=p.x<0 ? 1 : 2;
+                    bool shore=Mathf.Abs(x-RidgeLayout.OriginX)>sea.SideStart;
+                    bool approach=!shore && map.Outcrops && y<=sea.ShelfTop-RidgeCoast.Slope;
+                    // The first triangle in a patch can be buried or flush
+                    // while its neighbour forms the exposed joint. Keep trying
+                    // only missing heights, without biasing the area sample.
+                    bool toe=approach && rise<RidgeTactics.SensorHeight;
+                    bool shoulder=approach && rise>2*RidgeTactics.SensorHeight;
+                    if(!sample && !(toe && (brokenToe&bank)==0 || shoulder && (brokenShoulder&bank)==0))
                         continue;
                     Check(Touches(p,out float lift,out var bearing) && !sea.Wet(x,y),
                         $"{map.Code} unsupported dry slate at {p}, lift {lift}");
                     if(lift<=.008f)continue;
-                    int bank=p.x<0 ? 1 : 2;
-                    exposed|=bank;
-                    contacts++;
                     // Count a distinct break of at least 30 degrees. A
                     // sloping, uniformly lifted patch must still fail.
                     var area=Vector3.Cross(positions[faces[i+1]]-positions[a],
                         positions[faces[i+2]]-positions[a]);
                     bool fracture=Broken(area.normalized,bearing);
+                    if(fracture && toe)brokenToe|=bank;
+                    if(fracture && shoulder)brokenShoulder|=bank;
+                    if(!sample)continue;
+                    exposed|=bank;
+                    contacts++;
                     if(fracture)
                     {
                         if((fractures&bank)==0)
@@ -1380,15 +1430,15 @@ namespace Crossing.Editor
                         fractures|=bank;
                         facets++;
                     }
-                    if(Mathf.Abs(x-RidgeLayout.OriginX)>sea.SideStart)
+                    if(shore)
                     {
                         // Real relief at both ends of the surveyed slope.
                         // A decoration confined to the wet rim cannot pass.
-                        int rise=sea.RockRise(x,y),peak=p.x<0 ? west : east;
+                        int peak=p.x<0 ? west : east;
                         if(3*rise<peak)lower|=bank;
                         if(3*rise>2*peak)upper|=bank;
                     }
-                    else if (map.Outcrops && y<=sea.ShelfTop-RidgeCoast.Slope)
+                    else if(approach)
                     {
                         backs|=bank;
                         if(map.Foreland && RoadCut(bank,y,bearing))returns|=bank;
@@ -1409,6 +1459,12 @@ namespace Crossing.Editor
                 {
                     Check(!RoadCut(1,westEnd,Vector3.right) && !RoadCut(2,eastEnd,-Vector3.right) &&
                         returns==expectedBacks,$"{map.Code} road cut lost end stone {returns}/{expectedBacks}");
+                }
+                if(map.Terraces)
+                {
+                    Check(brokenToe==expectedBacks && brokenShoulder==expectedBacks,
+                        $"{map.Code} incomplete road cut at toe {brokenToe}, shoulder {brokenShoulder}");
+                    if(map.Expanded) CheckGrazingCrest(map,positions,faces,uv);
                 }
                 Check(backs==expectedBacks,$"{map.Code} dry approach {backs}, expected {expectedBacks}");
                 Check(upper==exposed && lower==exposed,

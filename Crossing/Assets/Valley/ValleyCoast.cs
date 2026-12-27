@@ -195,8 +195,10 @@ namespace Crossing
             internal readonly float X,Y;
             internal readonly bool Raised;
             internal readonly byte Mineral;
-            internal FoldPoint(int index,float x,float y,int height,bool raised,int depth=0,byte mineral=0)
-                => (Index,X,Y,Height,Raised,Depth,Mineral)=(index,x,y,height,raised,depth,mineral);
+            internal readonly float Shoulder;
+            internal FoldPoint(int index,float x,float y,int height,bool raised,int depth=0,byte mineral=0,
+                float shoulder=1)
+                => (Index,X,Y,Height,Raised,Depth,Mineral,Shoulder)=(index,x,y,height,raised,depth,mineral,shoulder);
         }
 
         private readonly struct TidalFace
@@ -691,9 +693,22 @@ namespace Crossing
                 // shared edge independently of the cell that reached it.
                 bool approach=map.Outcrops && coast.CrossesOutcrop(xx[i],yy[j],xx[i+1],yy[j+1]);
                 if(!approach && !r0 && !r1 && !r2 && !r3)return false;
-                FoldPoint Corner(int index,int column,int row,bool raised) =>
-                    new FoldPoint(index,xx[column],yy[row],coast.Grade(xx[column],yy[row]),raised,
-                        mineral:mineral![column,row]);
+                // A 70 mm chip can hide a shot that clears the crown by
+                // much less. Bury the facing where both sides fall away.
+                // Keep the mineral signal intact for soil and root contact.
+                float Shoulder(int x,int y,int h,byte stone)
+                {
+                    if(!approach || !map.Foreland || stone<=255*CapeSlate)return 1;
+                    const int half=RidgeMap.ReliefPitch/4;
+                    int rise=Mathf.Max(coast.Grade(x-half,y),coast.Grade(x+half,y))-h;
+                    return Smooth(-35,70,rise);
+                }
+                FoldPoint Corner(int index,int column,int row,bool raised)
+                {
+                    int x=xx[column],y=yy[row],h=coast.Grade(x,y);
+                    byte stone=mineral![column,row];
+                    return new FoldPoint(index,x,y,h,raised,0,stone,Shoulder(x,y,h,stone));
+                }
                 var nw=Corner(a,i,j,r0);
                 var ne=Corner(b,i+1,j,r1);
                 var se=Corner(c,i+1,j+1,r2);
@@ -758,7 +773,7 @@ namespace Crossing
                     var tint=Deposit(wx,wz,level,gap,Color32.Lerp(top,bottom,v));
                     int index=dry.Add(new Vector3(wx,level,wz),level>lip ? FaceNormal(sx,sy) : Vector3.up,
                         tint,new Vector4(gap,1,level-water,21));
-                    mid=new FoldPoint(index,x,y,h,coast.RockRise(sx,sy)>0,depth,tint.a);
+                    mid=new FoldPoint(index,x,y,h,coast.RockRise(sx,sy)>0,depth,tint.a,Shoulder(sx,sy,h,tint.a));
                     halves[key]=mid;
                     return true;
                 }
@@ -1478,9 +1493,9 @@ namespace Crossing
                     {
                         // Wider masses run across the bluff, clipped by the
                         // same buried pockets that shelter the root bed.
-                        Bed=new Vector2((across-.12f*lift+.54f*fold)/2.94f,
-                            (along+.16f*lift+.28f*across-.43f*fold)/1.76f);
-                        Exposure=Smooth(CapeSlate,BluffStone,p.Mineral/255f)*
+                        Bed=new Vector2((across-.12f*lift+.54f*fold)/2.41f,
+                            (along+.16f*lift+.28f*across-.43f*fold)/1.37f);
+                        Exposure=p.Shoulder*Smooth(CapeSlate,Mathf.Lerp(CapeSlate,BluffStone,.53f),p.Mineral/255f)*
                             Smooth(.055f,.31f,lift)*(.79f+.21f*seam);
                         return;
                     }
@@ -1755,7 +1770,11 @@ namespace Crossing
             {
                 for(int j=2;j<points.Length;j++)
                 {
-                    var normal=Vector3.Cross(points[j-1]-points[0],points[j]-points[0]).normalized;
+                    var area=Vector3.Cross(points[j-1]-points[0],points[j]-points[0]);
+                    // Reject clipped slivers with less than .01 mm²
+                    // bearing area, even when their exposed edge is long.
+                    if(area.y<=2e-8f)continue;
+                    var normal=area.normalized;
                     if(normal.y<=0)continue;
                     int first=-1;
                     for(int t=0;t<3;t++)

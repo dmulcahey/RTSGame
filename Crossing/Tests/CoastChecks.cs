@@ -523,10 +523,12 @@ namespace Crossing
         private static void ReliefSweeps()
         {
             foreach(bool compact in new[]{false,true})
-            foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion,RidgeMap.GullyVersion,RidgeMap.OutcropVersion,RidgeMap.ForelandVersion,RidgeMap.TerraceVersion})
+            foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion,RidgeMap.GullyVersion,RidgeMap.OutcropVersion,
+                RidgeMap.ForelandVersion,RidgeMap.TerraceVersion,RidgeMap.FoldVersion})
             {
                 var old=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds().WithCoast().WithBights();
-                var survey=version==RidgeMap.TerraceVersion ? old.WithTerraces() :
+                var survey=version==RidgeMap.FoldVersion ? old.WithTerraces().WithFolds() :
+                    version==RidgeMap.TerraceVersion ? old.WithTerraces() :
                     version==RidgeMap.ForelandVersion ? old.WithForeland() :
                     version==RidgeMap.OutcropVersion ? old.WithOutcrops() :
                     version==RidgeMap.GullyVersion ? old.WithGullies() :

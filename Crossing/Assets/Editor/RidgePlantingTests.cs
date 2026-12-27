@@ -1098,6 +1098,65 @@ namespace Crossing.Editor
                     Debug.Log($"Foreshore {section.Code} exposed={clear} rooted={kept} "+
                         $"leaders={string.Join(",",leadersByBank)}");
                 }
+                // The paired woodland on the current survey must grow
+                // between the old stools. The earlier uniform fans are
+                // the negative control. Check the actual native planting,
+                // cutting sockets and wind envelope, without an observer.
+                var terraces=head.WithTerraces().WithSites(Array.Empty<RidgeSite>());
+                void CheckCopse(int id)
+                {
+                    var wood=new ValleyMesh();
+                    var oldWood=new ValleyMesh();
+                    var bare=ValleyTerrain.Woodlot(apronChart,0,id,new ValleyMesh()).Plants!;
+                    var old=ValleyTerrain.Woodlot(foreland,0,id,oldWood);
+                    var next=ValleyTerrain.Woodlot(terraces,0,id,wood);
+                    var patch=next.Plants!;
+                    // Even under full shelter a public mantle is low
+                    // ground cover. It must not acquire a rigid trunk.
+                    var lot=terraces.Grove(0,id);
+                    int soft=0;
+                    ValleyTerrain.Copse(terraces,lot.X,lot.Y,1,false,(name,x,y,turn,size)=>{
+                        Check(name is "StrandSedge" or "FieldBarley" or "NurseryGreen" or "NurseryBloom",
+                            $"A public runner grew {name}.");
+                        soft++;
+                    });
+                    Check(soft>0,"Missing public mantle control.");
+                    Check(wood.Plants!.SequenceEqual(oldWood.Plants!) &&
+                        patch.SequenceEqual(ValleyTerrain.Woodlot(terraces,0,id,new ValleyMesh()).Plants!),
+                        "A regenerated copse moved a cutting socket or resampled its neighbours.");
+                    bool YoungCone((string Key,Matrix4x4 Pose) p)=>p.Key is "FirWide" or "LarchWide";
+                    // A young frond must fit within the mature master on
+                    // both horizontal axes. The previous generation breaks
+                    // that bound on the same soil in each of these lots.
+                    bool Oversize((string Key,Matrix4x4 Pose) p)=>p.Key=="NurseryGreen" &&
+                        Mathf.Max(p.Pose.GetColumn(0).magnitude,p.Pose.GetColumn(2).magnitude)>1;
+                    Check(old.Plants!.Skip(bare.Count).Any(Oversize) &&
+                        !patch.Skip(bare.Count).Any(Oversize),"Young fans still exceed mature spread.");
+                    int youngCount=0,herbCount=0;
+                    var cohort=new ValleyMesh();
+                    for (int i=bare.Count;i<patch.Count;i++)
+                    {
+                        var (key,m)=patch[i];
+                        Inside(key,m,0,id,terraces);
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*m.m03);
+                        int y=terraces.MainY-Mathf.RoundToInt(1000*m.m23);
+                        Check(m.determinant>0 && Mathf.RoundToInt(m.m13*1000)==terraces.Grade(x,y)-65,
+                            $"{key} left the forest floor at {x},{y}.");
+                        if (YoungCone((key,m))) youngCount++;
+                        else if (key is "NurseryGreen" or "StrandSedge") herbCount++;
+                        cohort.AddStand(key,m);
+                    }
+                    Check(youngCount>0 && herbCount>youngCount && !old.Plants!.Skip(bare.Count).Any(YoungCone),
+                        "Missing mixed regeneration or counting older trees as new understory.");
+                    var local=new RidgePlanting(surface,8);
+                    local.Add(cohort,root.transform);
+                    Check(!local.TryTrunk(bough,true,out _,out _),"Regrowth added a cutting target.");
+                    Debug.Log($"Copse {terraces.Code}/{id} young={youngCount} low={herbCount} "+
+                        "sites/batches/triangles (bough stand) "+Cost(next,wood,bough,standEye));
+                }
+                CheckCopse(16);
+                CheckCopse(17);
+
                 CheckForeshore(apronChart);
                 CheckForeshore(foreland);
                 CheckKnownRoots(foreland,surface,root.transform,box);

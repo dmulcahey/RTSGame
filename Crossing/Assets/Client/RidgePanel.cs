@@ -445,20 +445,22 @@ namespace Crossing
             var flagged=t.Blocked??t.Unstaffed;
             var fields=new LedgerFields(ui,showFieldKeys,flagged!=null);
             MatchControls(v,fields);
-            var ledger=fields.Area;
-            ui.Block(ledger);
+            fields.Block(ui);
             var alloy=fields.Alloy;
             var rare=fields.Rare;
             var units=fields.Units;
             var queue=fields.Queue;
             var idle=fields.Idle;
-            CommandSurface(Rect.MinMaxRect(alloy.x,ledger.y,rare.xMax,ledger.yMax),HudSurface.Resources,Enamel,true,false);
-            CommandSurface(units,HudSurface.Resources,ChartMetal,false,false);
+            var supplies=fields.Supplies;
+            CommandSurface(supplies,HudSurface.Resources,Enamel,true,fields.Split);
+            if(fields.Split)
+                ui.Fill(new Rect(supplies.x,supplies.y,supplies.width,2),FactionInk(v.Own));
+            CommandSurface(units,HudSurface.Resources,ChartMetal,fields.Split,false);
             CommandSurface(queue,flagged!=null ? HudSurface.Warning : HudSurface.Resources,
                 flagged!=null ? Caution : ChartMetal,false,false);
             CommandSurface(idle,HudSurface.Resources,Enamel,false,true);
             Divider(rare);
-            Divider(units);
+            if(!fields.Split) Divider(units);
             Divider(queue);
             Divider(idle);
             StockValue(alloy,Sign.Alloy,"Alloy",StockAmount(v.Stock,v.AlloyFraction),White);
@@ -487,10 +489,12 @@ namespace Crossing
             var controls=ControlButton;
             CommandSurface(observer,HudSurface.Navigation,Enamel,true,false);
             CommandSurface(controls,HudSurface.Navigation,Enamel,false,true);
+            bool quiet=fields.Split && !CompactCommands;
             CommandKey(observer,"Observe",Shortcut(RidgeKey.Clean),TogglePresentation,!planning,
-                permanent:true,surface:KeySurface.Strip);
+                secondary:quiet && !ui.Highlight(observer),permanent:true,surface:KeySurface.Strip);
             Divider(controls);
-            CommandKey(controls,"HUD",Shortcut(RidgeKey.Controls),ShowControls,permanent:true,surface:KeySurface.Strip);
+            CommandKey(controls,"HUD",Shortcut(RidgeKey.Controls),ShowControls,
+                secondary:quiet && !ui.Highlight(controls),permanent:true,surface:KeySurface.Strip);
         }
 
         // Paid orders retain their own duration and fee across live edits.
@@ -1163,9 +1167,12 @@ namespace Crossing
             }
         }
 
-        internal static string OperationFee(DuelView v,Contact actor) =>
-            actor.Detail.DamagedBraces!=GuardBrace.None && BraceStatus(v,actor)!=null ?
-                $"Repair · {v.Config.RepairCost} alloy per brace" : "";
+        internal static string OperationFee(DuelView v,Contact actor,RidgeSeatOverview? facts=null)
+        {
+            if(actor.Detail.DamagedBraces==GuardBrace.None || BraceStatus(v,actor)==null) return "";
+            return RepairPosted(v,actor.Id,facts) ? AssignedRepair :
+                $"Repair · {v.Config.RepairCost} alloy per brace";
+        }
 
 #if UNITY_EDITOR
         // Inactive test desk. Read the production palette's submitted hits,
@@ -1194,7 +1201,7 @@ namespace Crossing
                 t.Count==1 && t.First is { BuildTicks:0 } unit &&
                 (RidgeDesigns.Added(unit.Kind) || unit.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout) ? unit : null;
             string? state=active==null ? null : OperationStatus(v,active,CompactCommands);
-            string fee=active==null ? "" : OperationFee(v,active);
+            string fee=active==null ? "" : OperationFee(v,active,Overview(v));
             var palette=new ActionPalette(ui,x,y,state,fee,showFieldKeys);
             var band=palette.Band;
             var stop=palette.Stop;

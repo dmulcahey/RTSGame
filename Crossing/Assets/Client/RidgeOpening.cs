@@ -333,19 +333,18 @@ namespace Crossing
             item.Urgency==IncidentUrgency.Information ? Snow :
             item.Losses!=0 || item.Urgency==IncidentUrgency.Critical ? Coral : Amber;
 
-        // Only the displayed, isolated failure needs a price. An existing
-        // assignment can have pinned terms. It promises neither payment nor
-        // completion. A Cradle recovery targets the Guard through FieldDetail.
-        private static (string Full,string Short) BraceWork(DuelView v,int id,FieldHud? hud,float width)
+        private const string AssignedRepair="Repair assigned";
+
+        // Take the assignment and the price from the same private cut.
+        // Never carry a claim over a seek or mutable test report.
+        private static bool RepairPosted(DuelView v,int id,RidgeSeatOverview? facts) =>
+            (facts!=null && ReferenceEquals(facts.View,v) && v.IsPublished ?
+                facts : new RidgeSeatOverview(v)).HasService(id);
+
+        private static (string Full,string Short) BraceWork(DuelView v,int id,FieldHud? hud,float width,
+            RidgeSeatOverview? facts)
         {
-            foreach(var crew in v.Contacts)
-            {
-                if(crew.Seat!=v.Seat || crew.Health<=0 || crew.BuildTicks!=0) continue;
-                if(crew.Kind==Hull.Worker && crew.State==Work.Repair && crew.RepairId==id ||
-                    crew.Kind==Hull.Workshop && crew.Detail.Mode==FieldOp.Service && crew.RepairId==id ||
-                    crew.Kind==Hull.Cradle && crew.Detail.Mode==FieldOp.Recover && crew.Detail.Target==id)
-                    return ("Repair assigned","Assigned");
-            }
+            if(RepairPosted(v,id,facts)) return (AssignedRepair,"Assigned");
             // Stock is a fact, not an order verdict. Only the chosen worker
             // refunds its own escrow. Automatic service also respects reserve.
             int cost=v.Config.RepairCost;
@@ -358,7 +357,7 @@ namespace Crossing
         }
 
         internal static (string Title,string Detail) IncidentText(in RidgeIncident item,Side own,
-            DuelView? report=null,bool compact=false,FieldHud? hud=null,float width=0)
+            DuelView? report=null,bool compact=false,FieldHud? hud=null,float width=0,RidgeSeatOverview? facts=null)
         {
             var impact=item.Impact;
             string name=$"{RidgeTitle(impact.Kind,own)} #{impact.Id}";
@@ -375,7 +374,7 @@ namespace Crossing
                 if(item.Hits>1) history+=$" · {item.Hits} hits";
                 if(item.Damage>0) history+=$" · {item.Damage} hull dmg";
                 bool quote=broken && history.Length==0;
-                (string Full,string Short) work=quote ? BraceWork(report!,impact.Id,hud,width) : default;
+                (string Full,string Short) work=quote ? BraceWork(report!,impact.Id,hud,width,facts) : default;
                 string heading=name+" · "+part;
                 string line=state+(quote ? " · "+work.Full : history);
                 if(!compact && (hud==null || hud.LabelWidth(heading,13,true)<=width &&
@@ -449,9 +448,15 @@ namespace Crossing
             Color edge=DangerColor(item);
             Color fill=item.Losses>0 ? new Color32(63,31,34,255) : new Color32(54,42,25,255);
             if(item.Urgency==IncidentUrgency.Information) fill=Enamel;
-            PanelFace(area,HudSurface.Warning,fill,true);
-            ui.Fill(new Rect(area.x,area.y,4,area.height),edge);
-            SignAt(Insignia(impact.Kind),new Vector2(area.x+24,area.center.y),27,edge);
+            bool compact=CompactStrip(ui,showFieldKeys) && !CompactCommands;
+            PanelFace(area,HudSurface.Warning,compact ? Enamel : fill,true);
+            if(compact)
+                CommandStamp(new Rect(area.x+4,area.y+4,34,area.height-8),Insignia(impact.Kind),edge);
+            else
+            {
+                ui.Fill(new Rect(area.x,area.y,4,area.height),edge);
+                SignAt(Insignia(impact.Kind),new Vector2(area.x+24,area.center.y),27,edge);
+            }
             var priority=UrgentFront(log,item);
             float right=area.xMax;
             void Key(string label,float width,RidgeKey key,System.Action action)
@@ -460,7 +465,9 @@ namespace Crossing
                 var slot=new Rect(right,area.y,width,area.height);
                 Divider(slot);
                 var recipient=key==RidgeKey.NextIncident ? next : key==RidgeKey.Urgent ? priority : item;
-                CommandKey(slot,label,Shortcut(key),action,
+                var face=compact && key==RidgeKey.Urgent && !priority.Acknowledged &&
+                    priority.Urgency!=IncidentUrgency.Information ? KeySurface.Locate : KeySurface.Single;
+                CommandKey(slot,label,Shortcut(key),action,surface:face,
                     binding:new HudTarget(recipient.Key,(int)key,recipient.AlertSerial,state:recipient.Impact.Id,
                         revision:v.ConfigRevision,sighting:(long)cut));
             }
@@ -472,7 +479,7 @@ namespace Crossing
             Key(elsewhere ? "Top alert" : "Look",elsewhere ? 93 : 66,RidgeKey.Urgent,
                 ()=>InspectFront(priority,cut,false));
             float width=right-area.x-50;
-            var (text,detail)=IncidentText(item,v.Own,v,hud:ui,width:width);
+            var (text,detail)=IncidentText(item,v.Own,v,hud:ui,width:width,facts:Overview(v));
             if(IncidentCondition(v,item) is Contact live)
             {
                 string health=$"{live.Health} / {live.Maximum} HP";

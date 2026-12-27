@@ -182,16 +182,24 @@ namespace Crossing
             (actor.Seat==v.Seat || RidgeActions.Delegable(order.Action) && (order.Action!=Maneuver.Attack ||
                 RidgeSelection.Find(v,order.X) is Contact target && CanAttack(v,actor,target)));
 
-        // One worker per job. Keep an existing repair assignment stable.
+        // Check ownership in the same pass as worker choice, even when
+        // none of the selected workers can afford a new reservation.
         private static Contact? Worker(DuelView v,IReadOnlyCollection<int> ids,int x,int y,
-                                       int repair=-1,int alloy=0,int rare=0)
+                                       out Contact? assigned,int repair=-1,int alloy=0,int rare=0)
         {
+            assigned=null;
             Contact? best=null;
             long nearest=long.MaxValue;
             foreach (var u in v.Units)
             {
+                // Cradle recovery does not reserve a worker's repair.
+                if (repair>0 && u.Seat==v.Seat && u.Kind is Hull.Worker or Hull.Workshop &&
+                    RidgeSeatOverview.ServiceTarget(u)==repair)
+                {
+                    assigned=u;
+                    return null;
+                }
                 if (u.Kind!=Hull.Worker || u.Id==repair || !Selected(v,ids,u)) continue;
-                if (repair>0 && u.State==Work.Repair && u.RepairId==repair) return u;
                 // Only this worker's unspent reservation is returned when
                 // switching jobs. A paid foundation is never refunded.
                 if (v.Stock+u.PaidAlloy<alloy || v.Rare+u.PaidRare<rare) continue;
@@ -212,12 +220,16 @@ namespace Crossing
                 return new Order("Right-click your dock with the vessel first, then send a worker to repair it.");
             if (RidgeStats.Mobile(target.Kind) && target.State!=Work.Idle)
                 return new Order("Stop the damaged unit before sending a worker.");
-            var worker=Worker(v,ids,target.X,target.Y,target.Id,v.Config.RepairCost);
+            var worker=Worker(v,ids,target.X,target.Y,out var assigned,target.Id,v.Config.RepairCost);
+            if (assigned!=null)
+            {
+                string role=assigned.Kind==Hull.Worker ? "Worker" : "Workshop";
+                return new Order(new Target(Subject.Unit,target.Id),Maneuver.Repair,target.Id,0,0,
+                    $"{role} #{assigned.Id} already assigned to repair #{target.Id}.",
+                    assigned.Kind==Hull.Worker ? assigned.Id : 0);
+            }
             if (worker==null) return new Order(v.Stock<v.Config.RepairCost ?
                 $"Repairs require {v.Config.RepairCost} alloy." : "Select a different worker to make repairs.");
-            foreach (var u in v.Units)
-                if (u.Seat==v.Seat && u.State==Work.Repair && u.RepairId==target.Id && u.Id!=worker.Id)
-                    return new Order($"Worker #{u.Id} is already repairing this target.");
             string hint=target.Detail.DamagedBraces!=GuardBrace.None ?
                 $"Repair Guard #{target.Id}   ·   {v.Config.RepairCost} alloy per brace before hull patches" :
                 $"Repair {Name(target.Kind)} #{target.Id}   ·   {v.Config.RepairCost} alloy per patch of up to {v.Config.RepairAmount} HP";
@@ -244,7 +256,7 @@ namespace Crossing
             bool resume=foundation>0;
             var p=v.Layout.Pad(pad);
             int cost=resume ? 0 : v.Config.Price(kind),rare=resume ? 0 : v.Config.RareCost(kind);
-            var worker=Worker(v,ids,p.X,p.Y,alloy:cost,rare:rare);
+            var worker=Worker(v,ids,p.X,p.Y,out _,alloy:cost,rare:rare);
             if (worker==null)
                 return new Order(v.Stock<cost || v.Rare<rare ? $"Requires {cost} alloy and {rare} rare." :
                     $"Select a worker for the {Name(kind)}.");

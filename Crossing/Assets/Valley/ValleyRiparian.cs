@@ -131,6 +131,68 @@ namespace Crossing
             }
         }
 
+        // The crest and the standing wood share a ground flora. Fit
+        // dimensions in metres to the authored native levels: one unit of
+        // fern is twice as wide as a sedge. A broken clonal run changes
+        // habit down the slope, without repeating a single rosette at
+        // matching intervals. Only the woodlot can support woody regrowth.
+        internal static void Copse(RidgeMap map,int x,int y,float shelter,bool woody,
+            System.Action<string,int,int,int,Vector3> place)
+        {
+            int climate=map.Dress(x<RidgeLayout.OriginX ? 0 : 1);
+            var seed=new System.Random(unchecked(x*127+y*319+climate));
+            float Draw(float lo,float hi)=>Mathf.Lerp(lo,hi,(float)seed.NextDouble());
+            float moss=Mathf.Clamp01(Hollow(climate,(x-RidgeLayout.OriginX)*.001f,(map.MainY-y)*.001f));
+            var tilt=StandUp(map,x,y,RidgeMap.ReliefPitch/2);
+            float turn=Mathf.Atan2(-tilt.x,tilt.z);
+            if (tilt.y>.997f) turn=Draw(-Mathf.PI,Mathf.PI);
+            float angle=turn+Draw(-.64f,.64f)+(seed.Next(2)==0 ? 0 : Mathf.PI);
+            var axis=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
+            var cross=new Vector2(-axis.y,axis.x);
+            float bend=Draw(-.83f,.69f),reach=Draw(1.41f,2.63f),width=Draw(.44f,1.09f);
+            float wet=Mathf.Clamp01(.51f*moss+.49f*shelter);
+            bool brush=woody && Draw(.12f,.77f)<wet;
+            bool open=Draw(.21f,.97f)>wet;
+            float drift=Draw(-.5f,.5f);
+            int stems=brush ? seed.Next(2,5) : 0;
+            int shoots=Mathf.CeilToInt((4+3*wet)*reach*width)+5;
+            for (int i=-stems;i<shoots;i++)
+            {
+                bool tree=i<0;
+                float t=tree ? (i+Draw(.1f,.9f))/stems+.64f : 2*(i+Draw(.09f,.91f))/shoots-1;
+                float across=Draw(-1,1)*(tree ? .39f : 1-.55f*t*t);
+                var p=axis*(reach*t)+cross*(width*across+bend*t*t+drift*t);
+                int u=x+Mathf.RoundToInt(p.x*1000),v=y-Mathf.RoundToInt(p.y*1000);
+                float vigor=Mathf.Clamp01(.93f-.63f*t*t-.27f*across*across+Draw(-.24f,.17f));
+                string key;
+                float radius,height;
+                if (tree)
+                {
+                    key=Draw(0,1)<.32f+.53f*wet ? "FirWide" : "LarchWide";
+                    height=(.64f+1.51f*vigor)*Draw(.61f,1.13f);
+                    radius=height*Draw(.41f,.67f);
+                }
+                else
+                {
+                    // Warm narrow blades on the dry shoulder. Low
+                    // overlapping fronds in the damp centre, with accents
+                    // confined to the sunlit ends of a few runs.
+                    float mix=Draw(0,1);
+                    bool blades=open ? mix>.28f : mix>.26f+.49f*vigor;
+                    key=blades ? (open && mix>.74f ? "FieldBarley" : "StrandSedge") :
+                        mix<.09f && open && t>.27f ? "NurseryBloom" : "NurseryGreen";
+                    radius=(.19f+.41f*vigor)*Draw(.68f,1.08f);
+                    height=(.21f+.43f*vigor)*Draw(.69f,1.19f);
+                    if (blades) radius*=.74f;
+                    else height*=.78f;
+                }
+                var native=PlantEnvelope(key,map.Scale);
+                float broad=radius/native.Radius;
+                var size=new Vector3(broad,height/native.Rise,broad*Draw(.58f,.98f));
+                place(key,u,v,seed.Next(360),size);
+            }
+        }
+
         // Wind-pruned fir and larch take root between the exposed sheets.
         // The public capes define these pockets, including the approach to
         // an unbuilt shore. Live clearances still belong to ObserveStrand.
@@ -286,6 +348,7 @@ namespace Crossing
                         }
                         if (!leader(key,x,y,yaw,size,gap)) continue;
                         roots.Add((foot,gap));
+                        if (map.Terraces && high) Copse(map,x,y,.87f,false,Seam);
                         led=true;
                         // Leaf mould gathers against the uphill side of a
                         // rooted stem. Follow its contour onto the shoulder.
@@ -326,6 +389,11 @@ namespace Crossing
                         }
                     }
                 }
+            }
+            void Seam(string key,int x,int y,int yaw,Vector3 size)
+            {
+                if (y<=lip && Mathf.Abs(x-RidgeLayout.OriginX)<coast.SideStart &&
+                    coast.RockRise(x,y)>0 && coast.Dry(x,y,apron,apron)) low(key,x,y,yaw,size);
             }
             foreach (var (key,x,y,yaw,size,gap) in understory)
             {
@@ -464,6 +532,24 @@ namespace Crossing
                             continue;
                         roots.Add((foot,gap));
 
+                        if (map.Terraces)
+                        {
+                            // Younger shoulders get a mixed contour run
+                            // instead of the same collar of large ferns.
+                            // Use the whole public clearance here too.
+                            void Collar(string name,int u,int v,int turn,Vector3 size)
+                            {
+                                int dry=service+Mathf.CeilToInt(1000*StrandRadius);
+                                if (!coast.Dry(u,v,dry,dry)) return;
+                                if (sign*(u-corner)>0 && coast.RockRise(u,v)>0 &&
+                                    CapeSpine((u-RidgeLayout.OriginX)*.001f,(map.MainY-v)*.001f,top)>=CapeSlate)
+                                    return;
+                                low(name,u,v,turn,size);
+                            }
+                            Copse(map,x,y,gap/(1000*ReturnCrown),false,Collar);
+                            continue;
+                        }
+
                         // Ferns overlap at the shaded collar. Their longer
                         // side trails down the contour, breaking into low
                         // sedge and occasional bloom at an open margin.
@@ -598,6 +684,12 @@ namespace Crossing
                         // Keep the root mat continuous across a bare patch.
                         float width=Mathf.Sqrt(gain);
                         size=Vector3.Scale(size,new Vector3(width,gain,width));
+                        if (map.Terraces && key=="NurseryGreen")
+                        {
+                            float radius=PlantRadius(key,map.Scale)*Mathf.Max(size.x,size.z);
+                            float bound=.58f+.18f*shade;
+                            if (radius>bound) size*=Mathf.Lerp(1,bound/radius,band);
+                        }
                     }
                 }
                 Set(key,x,y,yaw,size,sink,normal);
@@ -895,6 +987,36 @@ namespace Crossing
                     }
                     Mat(cx,cy,new Vector2(axis.x,-axis.y),span,vigor,false,lip,run,joined);
                 }
+                if (joined && map.Terraces)
+                {
+                    // Separate low ground seeded from the surveyed
+                    // shoulder. Its roots and lifetime never depend on a
+                    // tree still standing or a private construction site.
+                    // Run both sides of the outside corner into the
+                    // gravel, leaving the service throat open.
+                    var edge=new System.Random(unchecked(lot.X*257+lot.Y*71+map.Dress(bank)));
+                    float Roll(float lo,float hi)=>Mathf.Lerp(lo,hi,(float)edge.NextDouble());
+                    void Rim(string key,int x,int y,int yaw,Vector3 size)
+                    {
+                        if (Mathf.Abs(x-RidgeLayout.OriginX)>=coast.SideStart ||
+                            !coast.Dry(x,y,apron,apron)) return;
+                        RootOnSlope(key,x,y,yaw,size,null,false,MeadowRise*.5f,meadow:true);
+                    }
+                    int lateral=Mathf.CeilToInt(lot.Depth*.002f/1.85f);
+                    int seaward=Mathf.CeilToInt(lot.Width*.002f/1.85f);
+                    for (int slot=0;slot<lateral+seaward;slot++)
+                    {
+                        float dist=Roll(.49f,2.85f);
+                        float t=slot<lateral ? (slot+Roll(.1f,.9f))/lateral :
+                            (slot-lateral+Roll(.1f,.9f))/seaward;
+                        int x=lot.X+contact.Side*(slot<lateral ? lot.Width+Mathf.RoundToInt(1000*dist) :
+                            Mathf.RoundToInt(lot.Width*(1-2*t)));
+                        int y=slot<lateral ? lot.Y+Mathf.RoundToInt(lot.Depth*(1-2*t)) :
+                            lip-Mathf.RoundToInt(1000*dist);
+                        Copse(map,x,y,.83f-.21f*dist,false,Rim);
+                    }
+                }
+
                 // A few tongues emerge directly from the lip between
                 // existing root collars and the first open-ground colonies.
                 float half=lot.Width*.001f;
@@ -1164,6 +1286,20 @@ namespace Crossing
                         int x=peak.X+sign*Mathf.RoundToInt(half*outwards);
                         int y=edge-Mathf.RoundToInt(1000*down);
                         SeedBank(x,y,new Vector2(sign*dx,dz),sign*bow,width,ripe,summit);
+                        if (!map.Terraces) return;
+                        // Gather in sheltered seams on either side of the
+                        // weathered lip. Keep the rock and the launch open.
+                        for (int i=-1;i<=1;i++)
+                        {
+                            int u=x+i*Mathf.RoundToInt(500*sign*dx);
+                            int v=y-i*Mathf.RoundToInt(500*dz);
+                            Copse(map,u,v,.68f,false,Pocket);
+                        }
+                    }
+                    void Pocket(string key,int x,int y,int yaw,Vector3 size)
+                    {
+                        if (coast.RockRise(x,y)>0)
+                            RootOnSlope(key,x,y,yaw,size,summit,true,MeadowRise*.5f);
                     }
                     Verge(.09f,8.75f,-4.9f,2.18f,1.28f,2.1f,.55f);
                     Verge(-.29f,7.3f,-2.14f,4.55f,.73f,1.58f,.36f);

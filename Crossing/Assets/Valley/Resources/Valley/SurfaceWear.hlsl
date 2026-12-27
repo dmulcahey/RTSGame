@@ -18,6 +18,15 @@ void RidgeLanding(float2 position,float4 yard,float4 service,float2 footprint,fl
     float grain = saturate(.51+2.4*(shale.r-.23)+2.8*(sand.g-.091));
     float drift = .93*(grain-.5)+.56*(moisture-.5);
 
+    // Only the reported wheel run continues past the paved sill. Short
+    // precast sleepers spread the load across the two bearings. Break
+    // their far ends back to grit on the measured bend. Never invent a
+    // road on an unserved or unseen shore, even next to a second pad.
+    float coupled = service.z>0 && yard.w>0 && abs(inland-service.y)<.01 ? 1 : 0;
+    float retreat = .55*sign(service.x)+.43*drift;
+    float spread = 1-smoothstep(1.86,6.4,inland);
+    float support = lerp(.63*service.w,service.w,spread);
+
     // The wearing course rounds the shell and opens at the service sill.
     // Cast edges break through compressed fines, then native shingle.
     float returnEdge = length(max(0,float2(side-1.04,inland-.79)))-1.28;
@@ -39,6 +48,12 @@ void RidgeLanding(float2 position,float4 yard,float4 service,float2 footprint,fl
     float run = service.z>0 ? (1-smoothstep(-.76,1.19,track-service.w+.48*drift))
         * (1-smoothstep(service.z-5.6,service.z,service.y)) : 0;
     float earth = max(run,max(skirt,shoulder)*landing);
+    // The landing's spatial index ends eight metres inland. The paired
+    // bearing fades out before that edge and before the surveyed run ends.
+    float extent = min(7.5,service.z);
+    float seat = coupled*run*smoothstep(.35,1.15,inland)
+               * (1-smoothstep(extent-2,extent,inland+max(0,retreat)))
+               * (1-smoothstep(-.19,.18,track-support+.29*drift));
     earth *= smoothstep(.26,.69,height)*smoothstep(.16,.91,gap)*smoothstep(.81,.97,grade.y);
     UNITY_BRANCH if (earth<=0) return;
 
@@ -117,12 +132,33 @@ void RidgeLanding(float2 position,float4 yard,float4 service,float2 footprint,fl
     float2 course = abs(frac((yard.xy+float2(0,.44))/float2(3.2,2.65)+.5)-.5)*float2(3.2,2.65);
     float joint = Stripe(min(course.x,course.y),.014,aa);
     float3 concrete = float3(.276,.223,.164)*(.56+.49*grain+.87*shale);
-    float slab = firm*landing;
+    // Stagger the expansion joints through the run. Concrete survives
+    // first along each wheel bearing and fractures out into the ballast.
+    float handover = saturate(.16*service.y+.19*drift);
+    float gapToSlab = abs(frac(.62*service.y+.12*sign(service.x)+.34)-.5)/.62;
+    float rim = Stripe(gapToSlab,.032,aa);
+    float peg = smoothstep(.33,.85,.47*grains.rise+.46*grains.basin+.31*handover);
+    float blocks = seat*(1-smoothstep(.36,.61,abs(track-.83)-.21*spread+.16*drift))
+                 * (1-handover*peg);
+    float slab = max(firm,blocks)*landing;
+    float topping = blocks*(1-firm)*landing;
+    joint = lerp(joint,rim,topping);
+    float spall = saturate(joint*(.61+.88*drift)+.49*chips+.23*peg);
+    // Different pours weather differently. Metric aggregate still belongs
+    // to the bed, while the same gauged tyres cross the sill and track.
+    float aggregateWear = smoothstep(.03,.64,grain+.36*grains.rise);
+    concrete = lerp(concrete*.77,concrete*float3(.64,.74,.89),aggregateWear);
+    concrete *= 1-.54*spall;
+    concrete += grains.flint*.53*chips;
     float3 finish = lerp(aggregate,concrete*(1-.38*joint),slab)*(1-.14*wheel*slab);
-    // Two worn amber returns mark only the native loading door.
-    float paint = Stripe(across-yard.w-.16,.056,aa)*smoothstep(.68,.95,inland)
-                * (1-smoothstep(1.67,2.14,inland))*smoothstep(.29,.71,grain);
-    finish = lerp(finish,float3(.73,.393,.076),paint*slab);
+    // The actual bay has a worn edge on either side of the roller gate.
+    // Wrap each line inward at its stop, keeping the threshold unobstructed.
+    float edgeOffset = across-yard.w-.16;
+    float turn = max(Stripe(edgeOffset,.074,aa)*(1-smoothstep(1.81,1.88+aa,inland)),
+                     Stripe(inland-1.81,.071,aa)*(1-smoothstep(.36,.44+aa,abs(edgeOffset+.32))));
+    float paint = turn*smoothstep(.68,.95,inland)*smoothstep(.21,.56,grain+.19*grains.rise)
+                * (1-.81*spall)*firm*landing;
+    finish = lerp(finish,float3(.69,.386,.079),paint);
 
     // Galvanised grate, restrained rails and a wider catch basin at
     // each tide end. Resolve the bars to their actual area at distance.
@@ -151,6 +187,11 @@ void RidgeLanding(float2 position,float4 yard,float4 service,float2 footprint,fl
     // Ponded rain joins low points along the compressed band. The
     // native wet BRDF handles sky return, leaving raised grit rough.
     pool = max(pool,seal*smoothstep(.14,.65,voids+.16*moisture)*(1-slab));
+    // Low spots collect a broken sheen around the drain. Keep the
+    // shoulders and rougher aggregate visible under the same sky.
+    float low = saturate(.41*grains.basin+.31*voids+.28*moisture+.17*joint);
+    float catchmentFilm = smoothstep(.36,.68,low+.21*wheel-.29*chips)*(1-grate);
+    pool = max(pool,slab*catchmentFilm);
     float rain = _RidgeClimate.y;
     float damp = saturate(.061+.19*grate+rain*(.104+.66*pool+.17*slab*joint));
     float polish = saturate(.06+.19*wheel+.16*slab+.81*pool*rain+.47*grate);
@@ -160,7 +201,8 @@ void RidgeLanding(float2 position,float4 yard,float4 service,float2 footprint,fl
     roughness = lerp(roughness,lerp(friction,.242,polish),cover);
     wetness = lerp(wetness,damp,cover);
     float3 baseNormal = normalize(grade);
-    float2 tilt = (profile+substrate*(1-.37*wheel))*(1-slab)*(1-.82*pool*rain);
+    float2 exposedGrains = grains.slope*(.12+.34*spall)*(1-grate);
+    float2 tilt = lerp(profile+substrate*(1-.37*wheel),exposedGrains,slab)*(1-.82*pool*rain);
     float3 bias = float3(tilt.x,0,tilt.y);
     float3 courseNormal = normalize(baseNormal+bias-baseNormal*dot(baseNormal,bias));
     n = normalize(lerp(n,courseNormal,cover*(.88-.19*slab)));

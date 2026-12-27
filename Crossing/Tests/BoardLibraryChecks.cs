@@ -192,9 +192,22 @@ namespace Crossing
                         slope.TryShore(false,out var plainSlope) && plainSlope.SameSurvey(inner) &&
                         plainSlope.TryShore(true,out var shoreSlope) && shoreSlope.SameSurvey(slope),
                         "Foreland profile, scale or previous survey changed");
+                    var terrace=slope.WithTerraces();
+                    var fold=terrace.WithFolds();
+                    Require(!terrace.Folded && terrace.BoardVersion==RidgeMap.TerraceVersion &&
+                        fold.Folded && fold.Terraces && fold.Foreland && fold.BoardVersion==RidgeMap.FoldVersion &&
+                        terrace.Code!=fold.Code && fold.WithTerraces()==fold && fold.WithFolds()==fold &&
+                        fold.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(fold) &&
+                        changed.WithFolds().SameSurvey(fold.AtScale().WithScale(physical)) &&
+                        RidgeMap.TryBlueprint(fold.Blueprint(),out var broken) && broken.SameSurvey(fold) &&
+                        !RidgeMap.TryBlueprint(terrace.BoardVersion+fold.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(fold.BoardVersion+terrace.Blueprint().Substring(2),out _) &&
+                        fold.TryShore(false,out var dryFold) && dryFold.SameSurvey(inner) &&
+                        dryFold.TryShore(true,out var restoredFold) && restoredFold.SameSurvey(fold),
+                        "Folded terrace identity, editor round trip or scale changed");
                 }
             }
-            // Preserve v14–v18 and cover both ends of the new survey range.
+            // Keep both ends of every assigned survey family distinct.
             var prior=RidgeMap.Generate(RidgeMap.ShelfVariants-1).WithFrontier(true,true).WithCoast().WithRelief();
             var first=RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithCapes();
             int extension=RidgeMap.Fields-1;
@@ -281,12 +294,18 @@ namespace Crossing
                 RidgeMap.TryBlueprint(firstShelf.Blueprint(),out var lowShelf) && lowShelf.SameSurvey(firstShelf) &&
                 RidgeMap.TryBlueprint(lastShelf.Blueprint(),out var highShelf) && highShelf.SameSurvey(lastShelf) &&
                 !RidgeMap.TryBlueprint(wrong.WithTerraces().Blueprint(),out _),"Terrace profile bounds");
-            var extra=Enumerable.Range(0,RidgeMap.Fields).Select(i=>lastShelf[i]).ToArray();
+            var firstFold=firstShelf.WithFolds();
+            var lastFold=lastShelf.WithFolds();
+            Require(firstFold[extension]==lastShelf[extension]+1 && lastFold[extension]==lastShelf[extension]+count &&
+                RidgeMap.TryBlueprint(firstFold.Blueprint(),out var innerFold) && innerFold.SameSurvey(firstFold) &&
+                RidgeMap.TryBlueprint(lastFold.Blueprint(),out var outerFold) && outerFold.SameSurvey(lastFold) &&
+                !RidgeMap.TryBlueprint(wrong.WithFolds().Blueprint(),out _),"Folded profile bounds");
+            var extra=Enumerable.Range(0,RidgeMap.Fields).Select(i=>lastFold[i]).ToArray();
             extra[extension]++;
             bool refused=false;
             try { _=new RidgeMap(extra); }
             catch(ArgumentException) { refused=true; }
-            line=lastShelf.Blueprint();
+            line=lastFold.Blueprint();
             Require(refused && !RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+extra[extension],out _),
                 $"Unassigned extension {extra[extension]} accepted");
         }
@@ -317,7 +336,8 @@ namespace Crossing
                 Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var coast,relief:true) &&
                     coast.Bights && coast.Coastal && coast.Relief && coast.SameSurvey(regular.WithRelief()),
                     "Roll the explicit relief survey");
-                foreach(var template in new[]{coast.WithHeadlands(),coast.WithGullies(),coast.WithOutcrops(),coast.WithForeland()})
+                foreach(var template in new[]{coast.WithHeadlands(),coast.WithGullies(),coast.WithOutcrops(),
+                    coast.WithForeland(),coast.WithTerraces(),coast.WithFolds()})
                     Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,template,out var rolled) &&
                         rolled.SameSurvey(template),"Reroll changed the selected coastal profile");
                 FlankSurvey(RidgeMap.Generate(68231,false,ore.CoverCount).WithFrontier(true,true).WithCoast().WithBights());

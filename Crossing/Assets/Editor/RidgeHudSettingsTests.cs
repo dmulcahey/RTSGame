@@ -165,6 +165,9 @@ namespace Crossing.Editor
             var full=new DuelDesk.LedgerFields(hud,true,false);
             Check(DuelDesk.CompactStrip(hud)==compact && !DuelDesk.CompactStrip(hud,true) &&
                 (strip.Area.width<full.Area.width)==compact && strip.Badge.x>strip.Area.xMax &&
+                strip.Split==compact && !full.Split && stalled.Split==compact &&
+                strip.Supplies.x==strip.Area.x && strip.Supplies.xMax==strip.Rare.xMax &&
+                strip.Supplies.xMax==stalled.Supplies.xMax && strip.Units.x==stalled.Units.x &&
                 strip.Badge.xMax<=DuelDesk.CompanySlot.xMax && full.Badge==DuelDesk.CompanySlot &&
                 strip.Queue.x==stalled.Queue.x && strip.Queue.width==full.Queue.width &&
                 strip.Queue.xMax==strip.Idle.x && strip.Idle.xMax==strip.Area.xMax,
@@ -182,7 +185,15 @@ namespace Crossing.Editor
             var right=hud.Actual(tactics);
             var gap=hud.Actual(free).center;
             var retired=hud.Actual(full.Idle).center;
-            hud.Block(strip.Area);
+            strip.Block(hud);
+            // A solid parent used to cover the entire ledger. The new field
+            // seam must stop precisely at each device edge, even on a stall.
+            var supplies=hud.Actual(strip.Supplies);
+            var units=hud.Actual(strip.Units);
+            var seam=new Vector2((supplies.xMax+units.x)*.5f,units.center.y);
+            Check(supplies.xMax<units.x && hud.Actual(strip.Area).Contains(seam) && !hud.Hit(seam,false) &&
+                hud.Hit(new Vector2(supplies.xMax-.5f,seam.y),false) &&
+                hud.Hit(new Vector2(units.x+.5f,seam.y),false),$"materials intercepted the seam at {width}");
             foreach(DuelDesk.CommandTool tool in Enum.GetValues(typeof(DuelDesk.CommandTool)))
             {
                 var slot=DuelDesk.ToolArea(tool,hud);
@@ -199,7 +210,9 @@ namespace Crossing.Editor
                 hud.Hit(new Vector2(left.xMax-.5f,gap.y),false) && hud.Hit(new Vector2(right.x+.5f,gap.y),false),
                 $"strip claimed field or missed an edge at {width}");
             hud.BeginLayout(width,height,default);
-            hud.Block(full.Area);
+            full.Block(hud);
+            Check(hud.Hit(seam,false) && !hud.SameHit(saved,seam),
+                "press on the field carried across a full ledger");
             hud.Cell(DuelDesk.ToolArea(DuelDesk.CommandTool.Crossings,hud,true),()=>{});
             Check(hud.Hit(gap,false) && hud.Hit(retired,false) && !hud.SameHit(saved,gap) &&
                 !hud.SameHit(saved,retired),$"field press became an action at {width}");
@@ -240,6 +253,35 @@ namespace Crossing.Editor
                     hud.LabelWidth(warning.Heading,10,false)<=cap.width &&
                     hud.LabelWidth(DuelDesk.QueueIssue(hud,cap.width,false),10,true)<=cap.width,
                     $"queue focus or status at {width}, type {type}");
+                // The camera sight can yield to its name. Neither can touch
+                // the active keyboard rule or take a different input target.
+                if(scale>=1 && DuelDesk.CompactStrip(hud))
+                {
+                    void Locate(string label,int span)
+                    {
+                        var slot=DuelDesk.ToolArea(works,hud);
+                        slot.width=span;
+                        var parts=DuelDesk.LocateLabel(hud,slot,label);
+                        var face=hud.Actual(parts.Face);
+                        var caption=hud.Actual(parts.Text);
+                        var icon=hud.Actual(parts.Icon);
+                        Check(face.yMax<=hud.Actual(FieldHud.CellRule(slot,false)).y &&
+                            face.x>=hud.Actual(slot).x && face.xMax<=hud.Actual(slot).xMax &&
+                            caption.x>=face.x && caption.xMax<=face.xMax && !caption.Overlaps(icon) &&
+                            hud.LabelWidth(label,13,true)<=parts.Text.width,
+                            $"incident camera label escaped {label} at {width}");
+                        var ample=DuelDesk.LocateLabel(hud,DuelDesk.ToolArea(works,hud),label);
+                        Check(ample.Icon.width>0 && ample.Icon.xMax<ample.Text.x,
+                            "camera sight missing with room for the full name");
+                        var narrow=slot;
+                        narrow.width=ample.Text.width+(slot.width-parts.Face.width);
+                        var small=DuelDesk.LocateLabel(hud,narrow,label);
+                        Check(small.Icon==default && small.Text==small.Face,
+                            "camera sight displaced a constrained label");
+                    }
+                    Locate("Look",66);
+                    Locate("Top alert",93);
+                }
                 if(width<960) continue;
                 void Pair(Rect slot,string label,string amount,bool compact=false)
                 {

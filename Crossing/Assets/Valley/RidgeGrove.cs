@@ -223,9 +223,85 @@ namespace Crossing
                 // A tiny shoot already close to the soil should still
                 // emerge above the buried socket at its final height.
                 gain=Mathf.Max(gain,Mathf.Min(1,.16f/height));
+                if (map.Terraces && name=="NurseryGreen")
+                    gain=Mathf.Min(gain,(.51f+.17f*shade)/width);
                 gain=Mathf.Min(gain,(.84f+.49f*shade)/width);
                 gain=Mathf.Min(gain,(.68f+.34f*shade)/height);
                 plants[i]=(name,m*Matrix4x4.Scale(Vector3.one*gain));
+            }
+
+            if (map.Terraces)
+            {
+                // Seeding only at the old stems stacked big fans against
+                // each trunk but left bare wedges under the outer boughs.
+                // Sample the gaps as well. Estimate shade from this
+                // compartment's actual crowns, independent of neighbours.
+                float pineRadius=ValleyTerrain.PlantRadius(pine,map.Scale);
+                int across=Mathf.CeilToInt(lot.Width*.002f/2.73f);
+                int along=Mathf.CeilToInt(lot.Depth*.002f/2.73f);
+                var rows=new System.Random(unchecked(lot.X*71+lot.Y*397+climate));
+                float Offset()=>.09f+.82f*(float)rows.NextDouble();
+                for (int a=0;a<across;a++)
+                for (int b=0;b<along;b++)
+                {
+                    int x=lot.X+Mathf.RoundToInt(lot.Width*(2*(a+Offset())/across-1));
+                    int y=lot.Y+Mathf.RoundToInt(lot.Depth*(2*(b+Offset())/along-1));
+                    var point=new Vector2(x-RidgeLayout.OriginX,map.MainY-y)*.001f;
+                    float shade=0;
+                    foreach (var (centre,reach) in cover)
+                    {
+                        float r=1.48f*reach;
+                        shade=Mathf.Max(shade,1-(point-new Vector2(centre.x,centre.z)).sqrMagnitude/(r*r));
+                    }
+                    // Along an exposed lip, let some colonies stop before
+                    // joining. Keep taller seedlings where there is room
+                    // between the existing trees and the fallen bole.
+                    bool room=true;
+                    for (int i=0;i<count;i++)
+                    {
+                        var (key,m)=plants[i];
+                        if (i==fallen || i>=paired && key!=pine) continue;
+                        var d=point-new Vector2(m.m03,m.m23);
+                        if (d.sqrMagnitude<.71f*.71f) room=false;
+                        if (i<paired) continue;
+                        float r=m.GetColumn(0).magnitude*pineRadius;
+                        shade=Mathf.Max(shade,1-d.sqrMagnitude/(r*r));
+                    }
+                    if (shade<.16f && Offset()<.27f) continue;
+                    ValleyTerrain.Copse(map,x,y,.37f+.63f*shade,room,Grow);
+                }
+                return;
+            }
+
+            void Grow(string key,int x,int y,int yaw,Vector3 size)
+            {
+                float room=ValleyTerrain.GrowingRoom(lot,x-lot.X,lot.Y-y);
+                if (room<=0) return;
+                var foot=new Vector3(x-RidgeLayout.OriginX,map.Grade(x,y)-65,map.MainY-y)*.001f;
+                float distance=Bole(new Vector2(foot.x,foot.z));
+                var plant=ValleyTerrain.PlantEnvelope(key,map.Scale);
+                float radius=plant.Radius*size.x,height=plant.Rise*size.y;
+                bool tree=key is "FirWide" or "LarchWide";
+                if (distance<(tree ? radius+.32f : .34f)) return;
+                if (tree)
+                {
+                    for (int i=0;i<plants.Count;i++)
+                    {
+                        var (other,m)=plants[i];
+                        if (i>=paired && other!=pine && other is not ("FirWide" or "LarchWide")) continue;
+                        float dx=m.m03-foot.x,dz=m.m23-foot.z;
+                        if (dx*dx+dz*dz<.47f*.47f) return;
+                    }
+                }
+                int r=Mathf.Max(1,Mathf.RoundToInt(500*radius));
+                var up=new Vector3(map.Grade(x-r,y)-map.Grade(x+r,y),2*r,
+                    map.Grade(x,y+r)-map.Grade(x,y-r)).normalized;
+                if (tree) up=Vector3.Lerp(Vector3.up,up,.24f).normalized;
+                float extent=radius+height*new Vector2(up.x,up.z).magnitude;
+                float fit=Mathf.Min(1,room/extent);
+                if (fit<.54f || height*fit<(tree ? .71f : .18f)) return;
+                var basis=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
+                leaves.AddStand(key,Matrix4x4.TRS(foot,basis,size*fit));
             }
 
             // A couple of small shoots at the foot used to suppress an

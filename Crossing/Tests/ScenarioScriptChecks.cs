@@ -140,9 +140,12 @@ namespace Crossing
             var v19=foreland.Encode();
             var forelandTransit=ScenarioCommand.RecordCombat(v19,RidgeCombatRules.Transit);
             var terraces=ScenarioCommand.RecordRelief(v19,script,1,2,RidgeMap.TerraceVersion);
-            var terraceTransit=ScenarioCommand.RecordCombat(terraces.Encode(),RidgeCombatRules.Transit);
+            var v20=terraces.Encode();
+            var terraceTransit=ScenarioCommand.RecordCombat(v20,RidgeCombatRules.Transit);
+            var folds=ScenarioCommand.RecordRelief(v20,script,1,2,RidgeMap.FoldVersion);
+            var foldedGuard=ScenarioCommand.RecordCombat(folds.Encode(),RidgeCombatRules.Grounded);
             var district=ScenarioCommand.RecordCombat(bytes,RidgeCombatRules.District);
-            foreach(var replay in new[]{coast,raised,gullies,transit,outcrops,outcropTransit,foreland,forelandTransit,terraces,terraceTransit,district})
+            foreach(var replay in new[]{coast,raised,gullies,transit,outcrops,outcropTransit,foreland,forelandTransit,terraces,terraceTransit,folds,foldedGuard,district})
             {
                 replay.Verify();
                 Require(replay.Marks.Select(m=>(m.Tick,m.Applied)).SequenceEqual(expected) &&
@@ -156,18 +159,22 @@ namespace Crossing
                 district.CombatRules==RidgeCombatRules.District && control.SequenceEqual(raised.Encode()) &&
                 foreland.CombatRules==RidgeCombatRules.Original && forelandTransit.CombatRules==RidgeCombatRules.Transit &&
                 v17.SequenceEqual(gullies.Encode()) && v18.SequenceEqual(outcrops.Encode()) && v19.SequenceEqual(foreland.Encode()) &&
-                terraces.CombatRules==RidgeCombatRules.Original && terraceTransit.CombatRules==RidgeCombatRules.Transit,
+                terraces.CombatRules==RidgeCombatRules.Original && terraceTransit.CombatRules==RidgeCombatRules.Transit &&
+                v20.SequenceEqual(terraces.Encode()) && folds.CombatRules==RidgeCombatRules.Original &&
+                foldedGuard.CombatRules==RidgeCombatRules.Grounded,
                 "Comparison changed its source or failed to activate");
             foreach(var (replay,previous,version) in new[]{
                 (gullies,raised,RidgeMap.GullyVersion),(transit,raised,RidgeMap.GullyVersion),
                 (outcrops,gullies,RidgeMap.OutcropVersion),(outcropTransit,gullies,RidgeMap.OutcropVersion),
                 (foreland,outcrops,RidgeMap.ForelandVersion),(forelandTransit,outcrops,RidgeMap.ForelandVersion),
-                (terraces,foreland,RidgeMap.TerraceVersion),(terraceTransit,foreland,RidgeMap.TerraceVersion) })
+                (terraces,foreland,RidgeMap.TerraceVersion),(terraceTransit,foreland,RidgeMap.TerraceVersion),
+                (folds,terraces,RidgeMap.FoldVersion),(foldedGuard,terraces,RidgeMap.FoldVersion) })
             {
-                bool stepped=version==RidgeMap.TerraceVersion;
+                bool folded=version==RidgeMap.FoldVersion;
+                bool stepped=version==RidgeMap.TerraceVersion || folded;
                 bool slopes=version==RidgeMap.ForelandVersion || stepped;
                 bool beds=version==RidgeMap.OutcropVersion || slopes;
-                var expectedMap=(stepped ? board.WithTerraces() : slopes ? board.WithForeland() :
+                var expectedMap=(folded ? board.WithFolds() : stepped ? board.WithTerraces() : slopes ? board.WithForeland() :
                     beds ? board.WithOutcrops() : board.WithGullies()).AtScale();
                 var end=RecordedMatch.Read(replay.Encode()).Fork(2);
                 Require(end.BoardVersion==version && end.BoardCode==expectedMap.Code &&
@@ -178,7 +185,8 @@ namespace Crossing
                     SeatPacket(end.View(seat),out var packet);
                     Require(packet.Seat==seat && packet.Layout.Headlands && packet.Layout.Gullies &&
                         packet.Layout.Outcrops==beds && packet.Layout.Foreland==slopes &&
-                        packet.Layout.Terraces==stepped && packet.Layout.SameSurvey(expectedMap) &&
+                        packet.Layout.Terraces==stepped && packet.Layout.Folded==folded &&
+                        packet.Layout.SameSurvey(expectedMap) &&
                         packet.CombatRules==replay.CombatRules,
                         $"Lost v{version} in a private seat packet");
                 }
@@ -221,6 +229,12 @@ namespace Crossing
                 "v20 as its own control");
             RejectRecording(()=>ScenarioCommand.RecordRelief(forelandTransit.Encode(),script,1,2,RidgeMap.TerraceVersion),
                 "Transit as the v19 Original control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(v19,script,1,2,RidgeMap.FoldVersion),
+                "v19 skipped the terrace control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(folds.Encode(),script,1,2,RidgeMap.FoldVersion),
+                "folds as their own control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(terraceTransit.Encode(),script,1,2,RidgeMap.FoldVersion),
+                "Transit as the v20 Original control");
             foreach(var ruleset in new[]{RidgeCombatRules.District,RidgeCombatRules.Transit})
             {
                 var other=ScenarioCommand.RecordCombat(control,ruleset);

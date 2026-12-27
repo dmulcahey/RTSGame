@@ -83,6 +83,7 @@ namespace Crossing
     public sealed class RidgeSeatOverview
     {
         private HashSet<int>? assigned;
+        private HashSet<int>? repairs;
         private Dictionary<int,Contact>? pads;
         private List<Contact>? unfinished;
         private List<int>? available;
@@ -193,8 +194,31 @@ namespace Crossing
             (u.Duty!=Duty.Off || u.Maintain>0 || u.EscortId>0 ||
                 u.Kind==Hull.Patrol && (u.RouteHeld || u.Standby==Standby.NoWork));
 
+        // Reported intent can precede work or payment. Cradles report
+        // recovery through the field target, without a worker reservation.
+        public static int ServiceTarget(Contact u)
+        {
+            if(u.Health<=0 || u.BuildTicks!=0) return 0;
+            return u.Kind switch
+            {
+                Hull.Worker when u.State==Work.Repair => u.RepairId,
+                Hull.Workshop when u.Detail.Mode==FieldOp.Service => u.RepairId,
+                Hull.Cradle when u.Detail.Mode==FieldOp.Recover => u.Detail.Target,
+                _ => 0
+            };
+        }
+
+        public bool HasService(int target) => target>0 && repairs?.Contains(target)==true;
+
         internal void Observe(Contact u)
         {
+            // The recruitment pass already visits the owner's rows once.
+            // A seek, replacement report or new seat gets a new reduction.
+            if(View.CombatRules.HasBraces() && !View.PublicAudience)
+            {
+                int service=ServiceTarget(u);
+                if(service>0) (repairs??=new HashSet<int>()).Add(service);
+            }
             if(RidgeStats.Mobile(u.Kind))
             {
                 if(u.Kind==Hull.Worker)
