@@ -249,6 +249,34 @@ class StopTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.ready(dict(self.spec,shots=[self.shot,dict(shift,cursor=dict(shift['cursor'],**edit))]))
 
+    def test_motion_requires_continuous_replay_even_between_sparse_labels(self):
+        # Check before launch. A seek can reach the same authority, camera and
+        # event serial without the hull travel or prior shots. Holds are legal.
+        start = dict(name='start', action='seek', cursor=self.cursor, camera='home')
+        move = dict(start, name='move', action='step',
+                    cursor=dict(self.cursor, tick=3, first=7, applied=7, inputs=0))
+        hold = dict(move, name='hold', action='hold')
+        last = dict(move, name='end', cursor=dict(move['cursor'], tick=4))
+        shots = [start, move, hold, last]
+        spec = dict(version=1, shots=shots, expected=[s['name'] for s in shots])
+        plan = self.ready(dict(spec, motion=[['start', 'end']]))
+        self.assertEqual(stops.motion_history(plan['shots'], ['move', 'end']), plan['shots'])
+        with self.assertRaisesRegex(ValueError, 'ordered'):
+            self.ready(dict(spec, motion=[['end', 'move']]))
+        for cut in (move, last):
+            cut['action'] = 'seek'
+            self.ready(spec)  # Still images remain legal.
+            with self.assertRaisesRegex(ValueError, 'interrupts motion history'):
+                self.ready(dict(spec, motion=[['start', 'end']]))
+            cut['action'] = 'step'
+        away = dict(hold, name='away', action='switch', cursor=dict(hold['cursor'], pov=1))
+        shots.insert(2, away)
+        hold['action'] = 'switch'
+        spec.update(expected=[s['name'] for s in shots], privacy=[['move', 'away']])
+        self.ready(spec)
+        with self.assertRaisesRegex(ValueError, 'interrupts motion history'):
+            self.ready(dict(spec, motion=[['start', 'end']]))
+
     def test_timeout_keeps_last_complete_state(self):
         state = dict(tick=2,applied=6,lastStep='west',pending='step-move',acknowledgement='seek-west')
         (self.out/'progress.jsonl').write_text(json.dumps(state)+'\n{"tick":')
@@ -627,6 +655,15 @@ class StopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             other = shutil.copytree(self.out, Path(root)/'other')
             self.assertEqual(stops.compare(self.out, other)['matched'], len(self.rows))
+            # Same stop, pixels and game state, different presentation settling.
+            frames = other/'frames.jsonl'
+            original = frames.read_bytes()
+            rows = list(map(json.loads, original.splitlines()))
+            rows[0]['settled'] += 1
+            frames.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            with self.assertRaisesRegex(ValueError, 'settled'):
+                stops.compare(self.out, other)
+            frames.write_bytes(original)
             log = other/'unity.log'
             log.write_text(log.read_text().replace(scene_log(stops.SIZE), scene_log(NATIVE)))
             with self.assertRaisesRegex(ValueError, 'scene resolution'):

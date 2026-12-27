@@ -17,6 +17,7 @@ PRIVATE = ('packet', 'serial', 'through', 'contacts', 'owners', 'sight', 'events
 LIGHT = ('sky', 'sun', 'key', 'channel', 'environment')
 SUBJECT = ('actor', 'kind', 'seat', 'x', 'y', 'heading', 'subject')
 DRAW = ('drawTargets', 'drawCallbacks')
+PRESENTATION = ('seconds', 'rate', 'rendered', 'settled', 'cue')
 
 
 class Inconclusive(ValueError):
@@ -177,6 +178,25 @@ def rectangle(box, size=SIZE):
     return x >= 0 and y >= 0 and w > 0 and h > 0 and x+w <= size[0] and y+h <= size[1]
 
 
+def motion_history(shots, labels):
+    """Return the prepared path from the last cut, including earlier lenses and holds."""
+    index = {shot['name']: i for i, shot in enumerate(shots)}
+    require(len(labels) >= 2 and all(name in index for name in labels), 'Missing motion stops')
+    start = index[labels[0]]
+    while start and shots[start]['action'] not in ('seek', 'switch'):
+        start -= 1
+    for left, right in zip(labels, labels[1:]):
+        a, b = index[left], index[right]
+        require(a < b and shots[a]['tick'] < shots[b]['tick'],
+                f'{right} motion needs ordered, advancing stops')
+        # prepare already proves a step advances one tick and a hold preserves
+        # the operation. A cut clears wakes and cues even on the same seat.
+        for shot in shots[a+1:b+1]:
+            require(shot['action'] in ('step', 'hold'),
+                    f"{shot['name']} interrupts motion history with {shot['action']}")
+    return shots[start:index[labels[-1]]+1]
+
+
 def prepare(request, source, size=SIZE, *, lod=False):
     """Resolve SUITE cursor positions. Expected labels are independently pinned by the caller."""
     require(type(request.get('version')) is int and request['version'] == 1, 'Unsupported sequence version')
@@ -303,6 +323,8 @@ def prepare(request, source, size=SIZE, *, lod=False):
         for group in request.get(key, []):
             require(isinstance(group,list) and len(group) == len(set(group)) >= 2 and set(group) <= set(by_name),
                     f'Missing or repeated {key} group member')
+            if key == 'motion':
+                motion_history(shots, group)
             if key == 'privacy':
                 seats = [by_name[n]['pov'] for n in group]
                 require(len(seats) == len(set(seats)) and len(set(seats) - {-1}) >= 2,
@@ -957,6 +979,6 @@ def compare(previous, folder, verified=None):
     a,b = frames(previous, result), frames(folder, candidate)
     require(len(a) == len(b), 'Different numbers of frames')
     for old,new in zip(a,b):
-        match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+DRAW+('cue','pixelsSha256'))
+        match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+DRAW+PRESENTATION+('pixelsSha256',))
         require(parts(old) == parts(new), f"{old['name']} submitted parts differ", Inconclusive)
     return dict(matched=len(a), baseline=result['metadata'], binding=result['binding'])

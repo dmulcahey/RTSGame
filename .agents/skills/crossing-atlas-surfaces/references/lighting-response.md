@@ -1,5 +1,9 @@
 # Evaluate the response where it matters
 
+For a coordinated look study, compare the baseline, distinct data presets and the baseline again on the same prepared offscreen player. Confirm the affected properties actually changed, check the visible result and verify identical restored pixels and state at each held pose. Keep timing, camera, authorized knowledge and gameplay fixed. Investigate a mismatch before interpreting the result. A grouped change can guide art direction. Diagnose cause separately using one variable. Recheck the selected treatment on the ordinary player without study controls, including motion and isolated cost on matching inputs.
+
+## Diagnose a material
+
 Use [isolated inspection](material-inspection.md) first. Save the material region mask, a neighboring control, reference crop, native resolution, pixel count, exposure, color space and repeated unchanged frames. Exclude occluded and inferred areas from scoring. Establish family-specific acceptable ranges from approved references, production lighting, known failures and observed variability. Never apply one numerical threshold across unrelated finishes. A measured improvement cannot approve a visually wrong result.
 
 | Suspected defect | Discriminating check |

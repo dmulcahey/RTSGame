@@ -48,6 +48,8 @@ Use the [supported fit keys](references/verification.md#choose-tools-for-the-aff
 
 ## Iterate without losing work
 
+The district integrator owns the whole picture. Use a private [target board](references/assembly.md#inspect-the-assembled-view) anchored to legal gameplay. Start at command distance. Keep concepts separate from unedited captures and check every applicable approved minimum before rollout.
+
 For a district, lock matched views, exposure and a neutral reference with representative shadows, weather, atmosphere, water, reflections, units and HUD active. Settle surveyed ground and access. Block in major occluders, canopy and sightlines together. Prove representative density, contact and materials across woodland, open ground and shore before [finishing light and surfaces](../crossing-atlas-surfaces/SKILL.md#recheck-the-affected-views). Keep independent masters moving under a single shared shader owner.
 
 Recheck retained evidence and the affected analyzer first. Try a supported fit in one prepared player or inspect the source. Generate only changed geometry or attributes. Follow [native KitTransfer](references/transfer.md#update-a-current-master) with declared changes and the dedicated Heavy and Cutwater routes. Reuse an owned warm workspace for intermediate imports. Rebuild a diagnostic player only for changed dependencies. Independently reopen the chosen production result in a clean project and check every required level and consumer in game.

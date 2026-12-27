@@ -22,6 +22,8 @@ For costs that multiply, compare prior and candidate on the same representative 
 
 ## Inspect the assembled view
 
+For a district study, pair the working waterfront and woodland views with the same recorded cameras. Include strategic, industrial and ground detail, neutral light and adverse weather. Mark generated targets and their approval scope. Real geography, working routes, scale, actors and permitted sight govern where concepts drift. Compare the complete alternative before judging individual features. Show a held-out direction and motion with and without the HUD. Keep the approved references, recordings and measurements private.
+
 Before multiplying variants, include adjacent materials, actual gameplay units, a light receiver, floor and a moving contact. Record camera, clock, pose, weather, exposure, visibility, seed and build. Restore a single isolated change under those same conditions. If vegetation, lighting, framing or simulation state changed unintentionally, repair the comparison. Capture normal use, reverse, close and command distance. Check shadows, depth and motion as well as color.
 
 For a local repair compare the same pixel rectangle at unchanged resolution, framing, light and color transform. Confirm it in matched full Unity frames. A crop cannot establish composition, readability or cost.
