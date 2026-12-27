@@ -330,7 +330,7 @@ namespace Crossing
             string detail=item.Hits==1 && item.Losses==1 ? "Destroyed in combat" :
                 item.Losses>0 ? $"{item.Losses} lost · {item.Hits} hits" :
                 item.Damage==0 ? item.Hits==1 ? "No hull damage" : $"{item.Hits} hits · no hull damage" :
-                item.Hits==1 ? $"{item.Damage} damage taken" : $"{item.Hits} hits · {item.Damage} total damage";
+                item.Hits==1 ? $"{item.Damage} damage taken" : $"{item.Hits} hits seen · {item.Damage} damage";
             return (title,detail);
         }
 

@@ -667,7 +667,7 @@ class ConiferStudy(unittest.TestCase):
                 conifers.current()
         # Same bark role, wrong master. A material failure would leave
         # the independent proof check untested.
-        for tree, other in (('Fir', 'FirWide'), ('FirWide', 'Fir')):
+        for tree, other in (('Fir', 'FirWide'), ('FirWide', 'Fir'), ('LarchWide', 'FirWide')):
             key = tree+'_LOD0'
             with replace(key, other+'_LOD0'):
                 with self.assertRaisesRegex(ValueError, 'Unverified conifer replacement: '+tree+'$'):
@@ -687,7 +687,7 @@ class ConiferStudy(unittest.TestCase):
         buffers = t.blend.kit_buffers
         policies = t.lod.read()
         for tree in conifers.TREES:
-            bark, needle = (3, 5) if tree in ('Fir', 'FirWide') else (0, 2)
+            bark, needle = (3, 5) if tree in ('Fir', 'FirWide', 'LarchWide') else (0, 2)
             for key in policies.keys(tree):
                 vertices, faces = buffers.decode(buffers.native(conifers.KITS/(key+'.asset')), key)
                 kinds = [v for v, in struct.iter_unpack('<40xf', vertices)]

@@ -150,7 +150,7 @@ Shader "Crossing/ValleySurface"
             TEXTURE2D(_FrondMap);
             TEXTURE2D(_FrondBump);
 
-            // Fir and FirWide alone opt in at native transfer. Kind 0
+            // Rebuilt conifers opt in at native transfer. Kind 0
             // includes ordinary foliage. Cutouts use 1/2 (leaf and pine)
             // or 4/5 (fern and fir). Kind 3 is rigid conifer bark.
             bool FirBark(float kind)
@@ -2238,7 +2238,17 @@ Shader "Crossing/ValleySurface"
                         if (i.edges.y<.5 && i.edges.x<-.5)
                         {
                             float crownDry = smoothstep(.45,.75,i.edges.z);
-                            plate *= lerp(1,clamp(.36+1.64*i.color.rgb,.61,1.19),crownDry);
+                            // Preserve the cut faces at command distance. The
+                            // authored linear stone tint carries occluded joints,
+                            // oxidized shoulders and fresh fracture planes.
+                            // Leave the wet foot to the tidal treatment below.
+                            float mineral = dot(i.color.rgb,float3(.25,.62,.13));
+                            float face = smoothstep(.085,.27,mineral);
+                            float breakEdge = smoothstep(.31,.53,mineral);
+                            float3 slate = lerp(float3(.32,.39,.46),float3(.81,.96,1.08),face);
+                            float3 tint = clamp((i.color.rgb+.09)/(mineral+.09),.69,1.16);
+                            float3 plane = lerp(slate,float3(1.55,1.57,1.48),breakEdge)*tint;
+                            plate *= lerp(1,plane,crownDry);
                         }
                         float stoneRough = lerp(.75,bed.roughness-.064*scour,intact);
                         float3 bedTilt = bed.tilt;

@@ -270,6 +270,10 @@ namespace Crossing
                 foreach(Hull target in Enum.GetValues<Hull>())
                     Require(payload.Counter(target)==c.Shot(gun,target,n),"Copied counter mismatch "+gun+"/"+target);
             }
+            foreach(var rule in new[]{prior,district,RidgeCombatRules.Transit})
+                Require(RidgeConfig.PositiveHitFloor(rule)==(rule==prior ? 1 : 0) &&
+                    RidgeImpactResult.Resolve(9,0,0,rule).HullDamage==RidgeConfig.PositiveHitFloor(rule),
+                    $"Tactical floor differs from protected hit under {rule}");
             Require(RidgeImpactResult.Resolve(9,0,0,district).Outcome==RidgeImpactOutcome.ZeroHull &&
                 RidgeImpactResult.Resolve(9,0,0,prior).HullDamage==1 &&
                 RidgeImpactResult.Resolve(1,50,50,district).HullDamage==1 &&

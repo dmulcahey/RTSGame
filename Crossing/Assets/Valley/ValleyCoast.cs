@@ -1394,159 +1394,179 @@ namespace Crossing
             private readonly struct Lamina
             {
                 internal readonly Vector3 Position;
-                internal readonly float Station,Across,Exposure;
+                internal readonly Vector2 Bed;
+                internal readonly float Exposure;
                 internal Lamina(FoldPoint p,int origin,Vector2 summit,float sideStart)
                 {
                     float x=(p.X-RidgeLayout.OriginX)*.001f,z=(origin-p.Y)*.001f;
                     float lift=(p.Height-RidgeCoast.BankHeight)*.001f;
                     Position=new Vector3(x,p.Height*.001f,z);
                     float radial=Mathf.Abs(x)-Mathf.Abs(summit.x),run=z-summit.y;
-                    float seam=Mathf.PerlinNoise(43+Mathf.Abs(x)*.71f,7+z*.47f);
-                    float shear=Mathf.PerlinNoise(31+x*.39f,53+z*.28f)-.5f;
-                    float strike=BedStrike(radial,run,shear);
-                    // The two coordinates are affine on the actual bearing
-                    // triangle. Across the folded bank steep joints throw a
-                    // sheet sideways, then erode it on the low side.
-                    float along=run-.32f*radial+.41f*shear;
-                    float split=Mathf.PerlinNoise(32.17f+.29f*strike,54.26f+.47f*along);
-                    float displaced=Smooth(.34f,.65f,split);
-                    Station=.93f*strike+.38f*displaced+.35f*(seam-.5f);
-                    Across=along+.58f*seam+.73f*strike;
-                    float flake=Smooth(CapeSlate,.81f,p.Mineral/255f);
-                    float taper=Mathf.Abs(x)>sideStart ? Smooth(.07f,.51f,lift) : Smooth(.47f,1.17f,lift);
-                    float socket=Smooth(.009f,.098f,Mathf.Abs(split-.48f));
-                    Exposure=flake*taper*(.68f+.32f*Mathf.Clamp01(seam))*(.38f+.62f*socket);
+                    // Intersect the same strike as Bedding with the actual
+                    // grade. The tilted beds turn across a rounded crest.
+                    float along=(RidgeCoast.RockStrike*radial+run)*StrikeUnit;
+                    float across=(radial-RidgeCoast.RockStrike*run)*StrikeUnit;
+                    float fold=Mathf.PerlinNoise(43+x*.19f,7+z*.14f)-.5f;
+                    float seam=Mathf.PerlinNoise(32.17f+.51f*x,54.26f+.39f*z);
+                    Bed=new Vector2((across+.28f*lift+.54f*fold)/1.63f,
+                        (along-.31f*lift+.24f*across-.43f*fold)/2.42f);
+                    // Root pockets and the toe come from the public cut.
+                    // Erode into that contact rather than drawing a strip
+                    // the full length of every resistant bed.
+                    float flake=Smooth(CapeSlate,.63f,p.Mineral/255f);
+                    float taper=Mathf.Abs(x)>sideStart ? Smooth(.06f,.33f,lift) : Smooth(.13f,.54f,lift);
+                    Exposure=flake*taper*Smooth(.19f,.51f,seam+.25f*fold);
                 }
                 internal Lamina(Lamina a,Lamina b,float t)
                 {
                     Position=Vector3.Lerp(a.Position,b.Position,t);
-                    Station=Mathf.Lerp(a.Station,b.Station,t);
-                    Across=Mathf.Lerp(a.Across,b.Across,t);
+                    Bed=Vector2.Lerp(a.Bed,b.Bed,t);
                     Exposure=Mathf.Lerp(a.Exposure,b.Exposure,t);
                 }
             }
 
-            private static int SliceRock(System.Span<Lamina> input,System.Span<Lamina> output,
-                float plane,bool upper,bool across)
+            private static float Wedge(Vector2 a,Vector2 b)=>a.x*b.y-a.y*b.x;
+
+            private static int SliceRock(System.ReadOnlySpan<Lamina> input,System.Span<Lamina> output,
+                Vector2 from,Vector2 to)
             {
                 int n=0;
                 var a=input[input.Length-1];
-                float x=across ? a.Across : a.Station;
+                var edge=to-from;
+                float x=Wedge(edge,a.Bed-from);
                 foreach(var b in input)
                 {
-                    float y=across ? b.Across : b.Station;
-                    // Always intersect the same edge from low to high,
-                    // including when the other triangle walks it backwards.
-                    if(x<plane && plane<y)output[n++]=new Lamina(a,b,(plane-x)/(y-x));
-                    if(y<plane && plane<x)output[n++]=new Lamina(b,a,(plane-y)/(x-y));
-                    if(upper ? y<=plane : y>=plane)output[n++]=b;
+                    float y=Wedge(edge,b.Bed-from);
+                    if(x<0 && y>0)output[n++]=new Lamina(a,b,x/(x-y));
+                    if(y<0 && x>0)output[n++]=new Lamina(b,a,y/(y-x));
+                    if(y>=0)output[n++]=b;
                     a=b;
                     x=y;
                 }
                 return n;
             }
 
-            // The joints cross survey cells. Cut long
-            // dipping plates against the grade, then break them diagonally
-            // through their entire width. The exposed edge, broad mineral
-            // plane and chipped tail sink into the same bearing. Four
-            // half-plane cuts take a convex triangle to at most seven
-            // points. Keep relief within -18/+70 mm of the collider.
+            // Clip each angular face back to ONE dry survey triangle.
+            // Three half-planes leave at most 4, 5 and 6 points. Both
+            // exposure and position interpolate on the bearing plane.
+            private void Flake(System.ReadOnlySpan<Lamina> ground,Vector2 a,Vector2 b,Vector2 c,
+                float ha,float hb,float hc,Color stone,float shade)
+            {
+                System.Span<Lamina> first=stackalloc Lamina[4],second=stackalloc Lamina[5],piece=stackalloc Lamina[6];
+                int n=SliceRock(ground,first,a,b);
+                if(n<3)return;
+                n=SliceRock(first.Slice(0,n),second,b,c);
+                if(n<3)return;
+                n=SliceRock(second.Slice(0,n),piece,c,a);
+                if(n<3)return;
+                float area=Wedge(b-a,c-a);
+                if(area<=0)return;
+                System.Span<Vector3> points=stackalloc Vector3[6];
+                bool visible=false;
+                for(int i=0;i<n;i++)
+                {
+                    var q=piece[i];
+                    float u=Wedge(q.Bed-a,c-a)/area,v=Wedge(b-a,q.Bed-a)/area;
+                    // Only the fracture stands proud, -18 to +70 mm even
+                    // on the steepest traversable ground. Bury all ends.
+                    float h=Mathf.Clamp(ha+u*(hb-ha)+v*(hc-ha),0,.088f)*q.Exposure-.018f;
+                    points[i]=q.Position+Vector3.up*h;
+                    visible|=h>0;
+                }
+                if(visible)RockFacet(points.Slice(0,n),stone,shade);
+            }
+
+            // Work in bed coordinates. A diagonal break leaves a steep
+            // fresh edge opposite a long weathered slope. The shoulders
+            // die into the joint at different depths along the same cut.
+            private void Plate(System.ReadOnlySpan<Lamina> ground,Vector2 a,Vector2 b,Vector2 c,Vector2 d,uint key)
+            {
+                // The diagonals meet inside this convex fragment. Moving
+                // each tip back along its own diagonal preserves winding.
+                var centre=a+(c-a)*(Wedge(b-a,d-b)/Wedge(c-a,d-b));
+                float chip=(key&255)/255f,wear=((key>>8)&255)/255f;
+                float rake=((key>>16)&255)/255f,grain=((key>>24)&255)/255f;
+                var p=Vector2.Lerp(a,centre,.042f+.14f*rake);
+                var q=Vector2.Lerp(b,centre,.14f+.64f*wear);
+                var r=Vector2.Lerp(c,centre,.35f+.54f*chip);
+                var s=Vector2.Lerp(d,centre,.048f+.52f*grain);
+                float high=.088f-.021f*chip;
+                float shoulder=.029f+.041f*rake;
+                float toe=.008f+.037f*grain;
+                float end=.077f-.057f*wear;
+                Color stone=LinearTint(Granite(chip<.22f ? 2 : grain>.77f ? 5 : 3));
+                Color seam=LinearTint(0x767f84);
+                float tone=.57f+.55f*grain;
+                Flake(ground,a,b,q,0,0,shoulder,stone,tone);
+                Flake(ground,a,q,p,0,shoulder,high,stone,tone);
+                Flake(ground,b,c,r,0,0,toe,stone,.62f);
+                Flake(ground,b,r,q,0,toe,shoulder,stone,.65f+.22f*wear);
+                Flake(ground,c,d,s,0,0,end,seam,.72f);
+                Flake(ground,c,s,r,0,end,toe,stone,.46f+.40f*chip);
+                Flake(ground,d,a,p,0,0,high,seam,.48f);
+                Flake(ground,d,p,s,0,high,end,seam,.57f+.2f*rake);
+                Flake(ground,p,q,r,high,shoulder,toe,stone,tone*.84f);
+                Flake(ground,p,r,s,high,toe,end,stone,.68f+.59f*rake);
+            }
+
+            // Shared joints for both sides of a fracture, independent of
+            // the order in which the survey tessellator visits them.
+            private const float JointShift=.23f;
+            private static uint JointKey(int i,int j)
+            {
+                unchecked
+                {
+                    uint h=(uint)i*0x9e3779b9u+(uint)j*0x85ebca6bu+19u;
+                    h=(h^(h>>16))*0x7feb352du;
+                    h=(h^(h>>15))*0x846ca68bu;
+                    return h^(h>>16);
+                }
+            }
+
+            private static Vector2 Joint(int i,int j)
+            {
+                // With a shift below a quarter, each incident edge's
+                // forward span exceeds its lateral swing. Cells stay convex.
+                uint h=JointKey(i,j);
+                return new Vector2(i+((h&255)*(2*JointShift/255)-JointShift),
+                    j+(((h>>8)&255)*(2*JointShift/255)-JointShift));
+            }
+
             public void Laminae(FoldPoint a,FoldPoint b,FoldPoint c,int origin,Vector2 summit,float sideStart)
             {
                 System.Span<Lamina> tri=stackalloc Lamina[3];
                 tri[0]=new Lamina(a,origin,summit,sideStart);
                 tri[1]=new Lamina(b,origin,summit,sideStart);
                 tri[2]=new Lamina(c,origin,summit,sideStart);
-                if(tri[0].Exposure<.18f && tri[1].Exposure<.18f && tri[2].Exposure<.18f)return;
-                float minimum=Mathf.Min(tri[0].Station,Mathf.Min(tri[1].Station,tri[2].Station));
-                float maximum=Mathf.Max(tri[0].Station,Mathf.Max(tri[1].Station,tri[2].Station));
-                float low=Mathf.Min(tri[0].Across,Mathf.Min(tri[1].Across,tri[2].Across));
-                float high=Mathf.Max(tri[0].Across,Mathf.Max(tri[1].Across,tri[2].Across));
-                System.Span<Lamina> left=stackalloc Lamina[4],band=stackalloc Lamina[5];
-                System.Span<Lamina> start=stackalloc Lamina[6],piece=stackalloc Lamina[7];
-                System.Span<Vector3> points=stackalloc Vector3[7];
-                for(int i=Mathf.FloorToInt(minimum);i<=maximum;i++)
+                if(tri[0].Exposure<.20f && tri[1].Exposure<.20f && tri[2].Exposure<.20f)return;
+                var low=Vector2.Min(tri[0].Bed,Vector2.Min(tri[1].Bed,tri[2].Bed));
+                var high=Vector2.Max(tri[0].Bed,Vector2.Max(tri[1].Bed,tri[2].Bed));
+                for(int i=Mathf.FloorToInt(low.x-JointShift);i<=high.x+JointShift;i++)
+                for(int j=Mathf.FloorToInt(low.y-JointShift);j<=high.y+JointShift;j++)
                 {
-                    float fault=Mathf.Clamp01(Mathf.PerlinNoise(37+i*.67f,71.78f));
-                    float length=2.14f+4.23f*fault;
-                    float shift=length*(.08f+.63f*Mathf.PerlinNoise(28+i,35.31f));
-                    for(int j=Mathf.FloorToInt((low-shift)/length);shift+j*length<high;j++)
+                    var p=Joint(i,j);
+                    var q=Joint(i+1,j);
+                    var r=Joint(i+1,j+1);
+                    var s=Joint(i,j+1);
+                    if(Mathf.Max(q.x,r.x)<low.x || Mathf.Min(p.x,s.x)>high.x ||
+                        Mathf.Max(r.y,s.y)<low.y || Mathf.Min(p.y,q.y)>high.y)continue;
+                    uint key=JointKey(j+79,i-43);
+                    // Preserve broad intact plates between splintered
+                    // groups. Switch the joint across strike in some beds.
+                    if((key&3)==0)(p,q,r,s)=(q,r,s,p);
+                    if((key&4)!=0)(p,q,r,s)=(r,s,p,q);
+                    if((key&24)==0)
                     {
-                        float joint=shift+j*length;
-                        float scar=Mathf.Clamp01(Mathf.PerlinNoise(61.37f+i*.81f,23+j*1.36f));
-                        // Open the buried bevel to daylight. The narrow,
-                        // uniformly dark face used to ring every plate.
-                        float point=.18f+.16f*scar;
-                        float lip=.54f+.19f*fault-.09f*scar;
-                        float tail=.82f+.13f*scar;
-                        float crown=.079f+.009f*scar,heel=.036f+.032f*fault;
-                        Color stone=LinearTint(Granite(scar<.36f ? 3 : scar>.62f ? 4 : 1));
-                        // Leave a short stone in the eroded joint. Its head
-                        // rests against the main slab and its pointed heel
-                        // runs below the surface, clear of the next course.
-                        for(int k=0;k<5;k++)
-                        {
-                            bool chip=k>=3;
-                            var (lo,hi,rise,end,shade)=k switch
-                            {
-                                0 => (.022f, point, 0f, crown, .91f+.17f*scar),
-                                1 => (point, lip, crown, heel, 1.13f+.08f*fault),
-                                2 => (lip, tail, heel, 0f, .92f+.19f*fault),
-                                3 => (.28f,.48f, 0f,.065f,.84f+.15f*scar),
-                                _ => (.48f,.75f,.065f, 0f,1.03f)
-                            };
-                            float u=i+lo,v=i+hi;
-                            if(minimum>=v || maximum<=u)continue;
-                            float x=joint+(chip ? .03f : .46f);
-                            float y=joint+(chip ? .44f : length-.06f);
-                            if(low>=y || high<=x)continue;
-                            int n=SliceRock(tri,left,u,false,false);
-                            if(n<3)continue;
-                            n=SliceRock(left.Slice(0,n),band,v,true,false);
-                            if(n<3)continue;
-                            // Both ends of each plate turn below the grade.
-                            // Split at the buried bevels even for a fragment
-                            // wholly contained inside one terrain triangle.
-                            float first=chip ? x+.18f : x+.34f;
-                            // A diagonal break cuts the exposed edge of a
-                            // long plate. Clip at the root and both banks
-                            // so a coarse triangle cannot bridge the gap.
-                            bool split=!chip && length>3.15f;
-                            float throat=joint+length*(.41f+.18f*scar);
-                            float width=.23f+.24f*fault;
-                            int intervals=chip ? 2 : split ? 6 : 3;
-                            float stop=x;
-                            for(int m=0;m<intervals;m++)
-                            {
-                                float begin=stop;
-                                stop=m==0 ? first : m==intervals-1 ? y : m==intervals-2 ? y-.21f :
-                                    m==1 ? throat-width : m==2 ? throat : throat+width*.71f;
-                                if(high<=begin || low>=stop)continue;
-                                int size=SliceRock(band.Slice(0,n),start,begin,false,true);
-                                if(size<3)continue;
-                                size=SliceRock(start.Slice(0,size),piece,stop,true,true);
-                                if(size<3)continue;
-                                bool visible=false;
-                                for(int t=0;t<size;t++)
-                                {
-                                    var q=piece[t];
-                                    float lift=Mathf.Lerp(rise,end,(q.Station-u)/(v-u));
-                                    float cut=Mathf.Clamp01((q.Across-begin)/(stop-begin));
-                                    float broken=m==0 ? cut : m==intervals-1 ? 1-cut : 1;
-                                    if(split && (m==2 || m==3))
-                                    {
-                                        float depth=1-.63f*Smooth(.16f,.69f,q.Station-i);
-                                        broken-=depth*(m==2 ? cut : 1-cut);
-                                    }
-                                    float h=lift*q.Exposure*broken-.018f;
-                                    points[t]=q.Position+Vector3.up*h;
-                                    visible|=h>0;
-                                }
-                                if(visible)RockFacet(points.Slice(0,size),stone,shade);
-                            }
-                        }
+                        Plate(tri,p,q,r,s,key);
+                        continue;
                     }
+                    var head=Vector2.Lerp(p,q,.14f+.72f*((key>>8)&255)/255f);
+                    var heel=Vector2.Lerp(s,r,.11f+.78f*((key>>16)&255)/255f);
+                    Plate(tri,p,head,heel,s,key);
+                    uint flint=JointKey(i-29,j+37);
+                    if((flint&7)==0)continue;
+                    if((flint&1)!=0)Plate(tri,r,heel,head,q,flint);
+                    else Plate(tri,head,q,r,heel,flint);
                 }
             }
 

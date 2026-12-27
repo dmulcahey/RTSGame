@@ -330,6 +330,18 @@ namespace Crossing
             Lagoon=new Color32(28,52,66,255), Glaze=new Color32(100,168,209,255);
         private static Color FactionInk(Side side)=>side==Side.FarShore ? Amber : new Color32(130,206,255,255);
 
+        // The match crest and the current selection use the same die-cut
+        // colour plate. It identifies the company, never an order result.
+        // All cuts lie inside the existing, fully painted control face.
+        private void CommandStamp(Rect plate,Sign sign,Color metal)
+        {
+            const float cut=3;
+            ui.Fill(new Rect(plate.x+cut,plate.y,plate.width-cut,cut),metal);
+            ui.Fill(new Rect(plate.x,plate.y+cut,plate.width,plate.height-2*cut),metal);
+            ui.Fill(new Rect(plate.x,plate.yMax-cut,plate.width-cut,cut),metal);
+            SignAt(sign,plate.center,Mathf.Min(plate.width,plate.height)-3,Enamel);
+        }
+
         // A reflection can lift the navigation backing past the text
         // contrast limit. Darken the label bed locally, leaving transparent
         // space and the surrounding navigation face unchanged.
@@ -439,31 +451,36 @@ namespace Crossing
         private static readonly Color CaptionInk=new Color32(202,220,230,255),
             ChartMetal=new Color32(10,38,49,255), Caution=new Color32(53,36,24,255);
 
-        // Paint the whole target, including the recessed joints. Keep edge
-        // strokes for the capacity meter and actual interaction states.
+        // Keep one continuous reading surface across each instrument group.
+        // The rim retains the player's opacity. Protect the lettering from
+        // specular peaks on the harbour, including the active HDR path.
         private void CommandSurface(Rect area,HudSurface surface,Color metal,bool first,bool last)
         {
             ui.Fill(area,ui.Tint(metal,surface));
-            float alpha=LabelBacking(hudSettings.Opacity(surface),hudSettings.Opacity(HudSurface.Focus));
+            float alpha=LabelBacking(hudSettings.Opacity(surface),
+                Mathf.Max(hudSettings.Opacity(HudSurface.Focus),Slate.a));
             if(alpha>0)
             {
-                float left=first ? LabelInset : 0,right=last ? LabelInset : 0;
+                float left=first ? HeaderBedInset : 0,right=last ? HeaderBedInset : 0;
                 metal.a=alpha;
                 ui.Fill(new Rect(area.x+left,area.y+HeaderBedInset,area.width-left-right,area.height-2*HeaderBedInset),metal);
             }
+            // On the short second row the hit extends a little higher than
+            // the live two-line tabs. Align the lip, not the field boundary.
+            float lip=area.y>CompanyButton.yMax && area.y<ToolTop ? ToolTop : area.y;
+            ui.Fill(new Rect(area.x,lip,area.width,1),Rule);
         }
 
-        // Crew controls, terrain and production each share one surface.
+        // Crew controls, terrain and production share a title baseline.
         private void NavigationFace(Rect area,CommandTool tool,bool warning)
         {
             bool compact=CompactStrip(ui,showFieldKeys);
-            bool first=tool is CommandTool.Orders or CommandTool.Works ||
-                tool==(compact ? CommandTool.Tactics : CommandTool.Crossings);
-            bool last=tool is CommandTool.Tactics or CommandTool.Operations ||
-                tool==(compact ? CommandTool.Crossings : CommandTool.Services);
-            bool terrain=tool==CommandTool.Tactics || !compact && tool==CommandTool.Crossings;
+            bool first=tool==CommandTool.Orders || compact && tool==CommandTool.Tactics;
+            bool last=tool==CommandTool.Operations || compact && tool==CommandTool.Crossings;
+            bool instruments=tool is CommandTool.Tactics or CommandTool.Works or CommandTool.Operations;
             CommandSurface(area,warning ? HudSurface.Warning : HudSurface.Navigation,
-                warning ? Caution : terrain ? ChartMetal : Enamel,first,last);
+                warning ? Caution : instruments ? ChartMetal : Enamel,first,last);
+            if(!first && !warning) Divider(area);
             if(!warning) return;
             // Join the ends of the active side rule clear of both text lines.
             var rule=CellRule(area,true);
@@ -519,20 +536,20 @@ namespace Crossing
                 ui.Fill(mount,ui.Tint(ground,HudSurface.Resources));
                 ProtectLabel(mount,HudSurface.Resources);
                 ui.Cell(mount,match,current:showCompany,binding:target);
-                ui.Fill(new Rect(mount.x,mount.y,2,25),tint);
-                ui.Fill(new Rect(mount.xMax-2,mount.y,2,25),tint);
-                p.y=mount.y+14;
+                CommandStamp(new Rect(mount.x+2,mount.y+1,mount.width-4,24),
+                    side==Side.FarShore ? Sign.Vane : Sign.Arcade,tint);
                 var caption=new Rect(mount.x,mount.y+25,mount.width,18);
                 string text=ui.LabelWidth("Match",10,false)*ui.PixelScale<=ui.Actual(caption).width ? "Match" : "…";
                 ui.Fit(caption,text,15,Snow,
                     align:TextAnchor.MiddleCenter,minimum:10);
+                return;
             }
-            SignAt(side==Side.FarShore ? Sign.Vane : Sign.Arcade,p,match!=null ? 23 : 27,tint);
+            SignAt(side==Side.FarShore ? Sign.Vane : Sign.Arcade,p,27,tint);
         }
 
         // The amount belongs next to its own mark. A short balance at the
         // far edge of a slot looked like the count for the next resource.
-        private const int BalanceSize=22,CaptionSize=17;
+        private const int BalanceSize=23,CaptionSize=16;
         internal readonly struct StockLine
         {
             internal readonly Rect Symbol,Caption,Amount;
@@ -756,7 +773,7 @@ namespace Crossing
                         name=sign.Name;
                     }
                 }
-                ui.Fit(name,caption,18,color,active,TextAnchor.MiddleCenter);
+                ui.Fit(name,caption,secondary && !active ? 16 : 18,color,active,TextAnchor.MiddleCenter);
             }
             if(keyWidth>0) KeyStamp(new Rect(name.xMax,cell.y,keyWidth,cell.height),key,
                 enabled ? Snow : Steel);

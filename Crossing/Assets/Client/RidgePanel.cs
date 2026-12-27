@@ -452,11 +452,15 @@ namespace Crossing
             var units=fields.Units;
             var queue=fields.Queue;
             var idle=fields.Idle;
-            CommandSurface(Rect.MinMaxRect(alloy.x,ledger.y,rare.xMax,ledger.yMax),HudSurface.Resources,Enamel,true,true);
-            CommandSurface(units,HudSurface.Resources,ChartMetal,true,false);
+            CommandSurface(Rect.MinMaxRect(alloy.x,ledger.y,rare.xMax,ledger.yMax),HudSurface.Resources,Enamel,true,false);
+            CommandSurface(units,HudSurface.Resources,ChartMetal,false,false);
             CommandSurface(queue,flagged!=null ? HudSurface.Warning : HudSurface.Resources,
-                flagged!=null ? Caution : ChartMetal,false,true);
-            CommandSurface(idle,HudSurface.Resources,Enamel,true,true);
+                flagged!=null ? Caution : ChartMetal,false,false);
+            CommandSurface(idle,HudSurface.Resources,Enamel,false,true);
+            Divider(rare);
+            Divider(units);
+            Divider(queue);
+            Divider(idle);
             StockValue(alloy,Sign.Alloy,"Alloy",StockAmount(v.Stock,v.AlloyFraction),White);
             StockValue(rare,Sign.Rare,"Rare",StockAmount(v.Rare,v.RareFraction),Amber);
             string? reserved=null;
@@ -578,14 +582,34 @@ namespace Crossing
                     role+=(role.Length==0 ? "" : "   ·   ")+"Rank "+single.Veteran;
             }
             Sign mark=individual ? Insignia(t.First!.Kind) : Sign.Group;
-            float aside=onScreen ? 0 : ui.LabelWidth("Offscreen",16,true)+12;
-            bool room=!CompactCommands && ui.LabelWidth(title,16,true)<=width-aside-50;
+            float away=ui.LabelWidth("Offscreen",16,true)+12;
+            float aside=onScreen ? 0 : away;
+            // Give an explicit selection its own line. Reserve space for
+            // Offscreen up front, so panning cannot resize the title.
+            bool named=t.Group.Allied==0 && role.Length==0 &&
+                !title.EndsWith(" selected",System.StringComparison.Ordinal) && CompactStrip(ui,showFieldKeys) &&
+                ui.LabelWidth("SELECTED",13,true)<=width-away-50;
+            bool room=!CompactCommands && ui.LabelWidth(title,16,true)<=width-(named ? 0 : aside)-50;
             float left=room ? 50 : 0;
-            if(room) SignAt(mark,new Vector2(x+17,y+24),35,FactionInk(v.Own));
-            var head=new Rect(x+left,y+3,width-aside-left,role.Length==0 ? 36 : 23);
-            ui.Fit(head,title,role.Length==0 ? 22 : 19,White,true);
-            if(role.Length>0) ui.Fit(new Rect(head.x,head.yMax-1,width-left,20),role,16,Steel);
-            if(!onScreen) ui.Fit(new Rect(x+width-aside+8,y+6,aside-8,head.height),"Offscreen",16,Amber,true,TextAnchor.MiddleRight);
+            if(room)
+            {
+                if(t.Group.Allied==0)
+                    CommandStamp(new Rect(x,y+6,39,36),mark,FactionInk(v.Own));
+                else SignAt(mark,new Vector2(x+17,y+24),35,FactionInk(v.Own));
+            }
+            if(named && room)
+            {
+                ui.Fit(new Rect(x+left,y+2,width-away-left,18),"SELECTED",14,CaptionInk,true);
+                ui.Fit(new Rect(x+left,y+20,width-left,24),title,21,White,true);
+                if(!onScreen) ui.Fit(new Rect(x+width-aside+8,y+2,aside-8,18),"Offscreen",16,Amber,true,TextAnchor.MiddleRight);
+            }
+            else
+            {
+                var head=new Rect(x+left,y+3,width-aside-left,role.Length==0 ? 36 : 23);
+                ui.Fit(head,title,role.Length==0 ? 22 : 19,White,true);
+                if(role.Length>0) ui.Fit(new Rect(head.x,head.yMax-1,width-left,20),role,16,Steel);
+                if(!onScreen) ui.Fit(new Rect(x+width-aside+8,y+6,aside-8,head.height),"Offscreen",16,Amber,true,TextAnchor.MiddleRight);
+            }
             if(t.Group.Allied>0)
             {
                 ui.Fit(new Rect(x,y+42,width,22),$"{t.Count} yours   ·   {t.Group.Allied} allied",18,Mint);
@@ -608,7 +632,7 @@ namespace Crossing
             string activity=t.Crew.Summary(t.Count);
             if(activity.Length>0) detail=activity+"  ·  "+detail;
             ui.Fit(new Rect(x,y+65,width,24),detail,17,
-                t.HeldGuard!=null ? Amber : t.Linked>0 ? Mint : Quiet);
+                t.HeldGuard!=null ? Amber : t.Linked>0 ? Mint : CaptionInk);
             if (t.Count==1 && (t.First.BuildTicks>0 || t.First.Queued>0))
             {
                 ui.Fill(new Rect(x,y+InformationHeight-4,width,4),Hair);
@@ -661,6 +685,8 @@ namespace Crossing
             var overview=new Rect(quick.x,y,104,RowHeight);
             var follow=new Rect(overview.xMax,y,100,RowHeight);
             var info=new Rect(follow.xMax,y,quick.xMax-follow.xMax,RowHeight);
+            Divider(follow);
+            Divider(info);
             const KeySurface strip=KeySurface.Strip;
             CommandKey(overview,"Overview",Shortcut(RidgeKey.Overview),()=>ridge!.SetMode(0),surface:strip);
             var subject=t.Group.Follow;
@@ -677,6 +703,9 @@ namespace Crossing
             CommandSurface(Rect.MinMaxRect(group.Workers.x,y,group.All.xMax,group.All.yMax),
                 HudSurface.Navigation,ChartMetal,true,true);
             CommandSurface(tech,HudSurface.Navigation,Enamel,true,true);
+            Divider(group.Army);
+            Divider(group.Scouts);
+            Divider(group.All);
             CommandKey(group.Home,baseLabel,Shortcut(RidgeKey.HQ),SelectHQ,surface:strip,
                 glyph:headquarters ? Sign.Base : t.Lab!=null ? Sign.Depot : Sign.Tower);
             CommandKey(group.Workers,"Workers","",SelectWorkers,t.Workers>0,surface:strip,count:t.Workers,glyph:Sign.Worker);
@@ -843,21 +872,77 @@ namespace Crossing
         // Reflow against native type metrics. No auxiliary click targets.
         internal readonly struct OrderFace
         {
-            internal readonly Rect Emblem,Title,Currency,Terms,Limit;
+            internal readonly Rect Emblem,Verb,Title,Currency,Terms,Limit;
             internal readonly string Amount;
-            // The seal stays within the icon lane. No command text, fee
-            // or focus pixels are exchanged for the availability cue.
-            internal Rect Lock(bool enabled)=>enabled ? default :
-                new Rect(Emblem.xMax-12,Emblem.yMax-15,16,16);
-            internal OrderFace(FieldHud hud,Rect area,string price,int used,int maximum,bool alloy=false)
+            // Separate the lock from the silhouette wherever we can. It
+            // remains part of the same hit target, even while unavailable.
+            private readonly Rect seal;
+            internal Rect Lock(bool enabled)=>enabled ? default : seal;
+            internal OrderFace(FieldHud hud,Rect area,string verb,string price,int used,int maximum,
+                bool alloy=false,bool shortcuts=false,string label="")
             {
                 const float gap=6;
                 var clear=ClearSideRule(area,area,hud.PixelScale);
                 float left=Mathf.Max(area.x+gap,clear.x),right=Mathf.Min(area.xMax-gap,clear.xMax);
                 float split=area.y+Mathf.Floor(area.height*.53f);
-                float side=split-area.y-2;
-                Emblem=new Rect(left,area.y+1,side,side);
-                Title=Rect.MinMaxRect(Emblem.xMax+gap,area.y+1,right,split);
+                // An engraved verb under each mark leaves the full upper
+                // line for the object. Switch the whole cell back to two
+                // wide lines before losing a fee, site caption or binding.
+                float Minimum(string text,int points)
+                {
+                    float pixels=Mathf.Ceil(hud.LabelWidth(text,points,false)*hud.PixelScale);
+                    // On half-pixel boundaries both ends of an odd-width
+                    // label can round inward. The full-width face already
+                    // measures 13-point type against its 12-point minimum.
+                    if(points==12) pixels++;
+                    return Mathf.Ceil(pixels/hud.PixelScale);
+                }
+                string quantity=maximum>0 ? $"{used}/{maximum}" : "";
+                string caption=maximum>0 ? "Sites "+quantity : "";
+                const float mark=30,coin=15,coinGap=2;
+                float lane=0;
+                if(!CompactAt(hud.PixelScale) && CompactStrip(hud,shortcuts))
+                {
+                    float span=Mathf.Max(mark+6,Minimum(verb,13));
+                    float lineWidth=Mathf.Floor(right-left-span-4);
+                    float need=Minimum(price,12);
+                    if(maximum>0) need+=gap+Minimum(caption,12)+(alloy ? coin+coinGap : 0);
+                    if(need<=lineWidth) lane=span;
+                }
+                // Reserve the entire lower line for cost and capacity when
+                // the action fits on one line. Keep the stacked variant for
+                // long names and the large-type layout for accessibility.
+                const float token=23,lockSize=18;
+                float head=left+token+4;
+                float verbEdge=head+Minimum(verb,14);
+                float target=verbEdge+5;
+                float nameEnd=right-lockSize-3;
+                float headNeed=label.Length==0 ? float.PositiveInfinity :
+                    Mathf.Ceil(hud.LabelWidth(label,17,true))+1;
+                if(lane>0 && maximum>0 && nameEnd-target>=headNeed && split-area.y>=token+2)
+                {
+                    lane=0;
+                    Emblem=new Rect(left,area.y+1,token,token);
+                    Verb=Rect.MinMaxRect(head,area.y+1,verbEdge,split);
+                    Title=Rect.MinMaxRect(target,area.y+1,nameEnd,split);
+                    seal=new Rect(right-lockSize,area.y+5,lockSize,lockSize);
+                }
+                else if(lane>0)
+                {
+                    Emblem=new Rect(left+(lane-mark)*.5f,area.y+1,mark,mark);
+                    Verb=Rect.MinMaxRect(left,Emblem.yMax,left+lane,area.yMax-2);
+                    left=Verb.xMax+4;
+                    seal=new Rect(right-18,area.y+5,18,18);
+                    Title=Rect.MinMaxRect(left,area.y+1,seal.x-3,split);
+                }
+                else
+                {
+                    float side=split-area.y-2;
+                    Emblem=new Rect(left,area.y+1,side,side);
+                    Verb=default;
+                    Title=Rect.MinMaxRect(Emblem.xMax+gap,area.y+1,right,split);
+                    seal=new Rect(Emblem.xMax-12,Emblem.yMax-15,16,16);
+                }
                 var bed=Rect.MinMaxRect(left,split,right,area.yMax-3);
                 Currency=default;
                 Limit=default;
@@ -866,31 +951,27 @@ namespace Crossing
                 if(maximum<=0) return;
                 if(alloy)
                 {
-                    float icon=bed.height-2;
-                    Currency=new Rect(left,bed.y+1,icon,icon);
-                    left=Currency.xMax+3;
+                    float icon=lane>0 ? coin : bed.height-2;
+                    Currency=new Rect(left,bed.center.y-icon*.5f,icon,icon);
+                    left=Currency.xMax+(lane>0 ? coinGap : 3);
                     bed.xMin=left;
                 }
-                string quantity=$"{used}/{maximum}";
-                string caption="Sites "+quantity;
                 // At small scales both 12 and 13 points can resolve to the
                 // same eight-pixel font. Reserve complete pixels before
                 // converting to design units, then keep the widths directly.
                 // Subtracting absolute edges can round a tight fit down.
                 float available=Mathf.Floor(bed.width-gap);
-                float Minimum(string text)
-                {
-                    float pixels=Mathf.Ceil(hud.LabelWidth(text,13,false)*hud.PixelScale);
-                    return Mathf.Ceil(pixels/hud.PixelScale);
-                }
-                float cost=Minimum(price);
-                float count=Minimum(caption);
+                int floor=lane>0 ? 12 : 13;
+                float cost=Minimum(price,floor);
+                float count=Minimum(caption,floor);
                 if(count+cost>available)
                 {
                     caption=quantity;
-                    count=Minimum(caption);
+                    count=Minimum(caption,floor);
                 }
-                int size=FieldHud.RequestedSize(16,100,hud.Display?.ScalePercent??100);
+                // The compact quote and the site count should scale
+                // together. Do not spend all spare pixels on the digits.
+                int size=lane>0 ? 15 : FieldHud.RequestedSize(16,100,hud.Display?.ScalePercent??100);
                 float desired=Mathf.Ceil(hud.LabelWidth(price,size,false));
                 float share=Mathf.Max(cost,Mathf.Min(desired,available-count));
                 if(cost+count>available) share=available*cost/(cost+count);
@@ -913,30 +994,43 @@ namespace Crossing
         private void DrawProductionOffer(Rect box,Hull kind,Side company,string verb,string label,
             (string Text,bool Alloy) quote,int used,int limit,bool enabled,Color title)
         {
-            var face=new OrderFace(ui,box,quote.Text,used,limit,quote.Alloy);
+            var face=new OrderFace(ui,box,verb,quote.Text,used,limit,quote.Alloy,showFieldKeys,label);
             var metal=enabled ? FactionInk(company) : Steel;
-            // A solid foot and a closed lock distinguish the two states
-            // without relying on colour, hover or knowledge of prices.
-            if(enabled)
-                ui.Fill(new Rect(face.Emblem.x+3,face.Emblem.yMax-2,face.Emblem.width-6,3),metal);
-            SignAt(Insignia(kind),face.Emblem.center,face.Emblem.width,metal);
+            // A stamped mark (an underline in tight spaces) and a closed
+            // lock distinguish the states without colour or hover.
+            if(enabled && face.Verb.width>0)
+                CommandStamp(face.Emblem,Insignia(kind),metal);
+            else
+            {
+                if(enabled)
+                    ui.Fill(new Rect(face.Emblem.x+3,face.Emblem.yMax-2,face.Emblem.width-6,3),metal);
+                SignAt(Insignia(kind),face.Emblem.center,face.Emblem.width,metal);
+            }
             var seal=face.Lock(enabled);
             if(seal.width>0)
             {
-                ui.Fill(seal,Ink);
+                if(face.Verb.width==0) ui.Fill(seal,Enamel);
                 SignAt(Sign.Lock,seal.center,seal.width,Snow);
             }
-            var pair=CommandPair(ui,face.Title,verb,label,16,20,false);
-            if(pair.Value.width>0)
+            if(face.Verb.width>0)
             {
-                ui.Fit(pair.Lead,verb,16,enabled ? CaptionInk : Steel);
-                ui.Fit(pair.Value,label,20,enabled ? title : CaptionInk,true,minimum:14);
+                ui.Fit(face.Verb,verb,15,enabled ? Snow : CaptionInk,align:TextAnchor.MiddleCenter);
+                ui.Fit(face.Title,label,21,enabled ? title : CaptionInk,true);
             }
-            else ui.Fit(face.Title,verb+" "+label,19,enabled ? title : CaptionInk,true,minimum:12);
+            else
+            {
+                var pair=CommandPair(ui,face.Title,verb,label,16,20,false);
+                if(pair.Value.width>0)
+                {
+                    ui.Fit(pair.Lead,verb,16,enabled ? CaptionInk : Steel);
+                    ui.Fit(pair.Value,label,20,enabled ? title : CaptionInk,true,minimum:14);
+                }
+                else ui.Fit(face.Title,verb+" "+label,19,enabled ? title : CaptionInk,true,minimum:12);
+            }
             if(face.Currency.width>0) SignAt(Sign.Alloy,face.Currency.center,face.Currency.width,CaptionInk);
             ui.Fit(face.Terms,quote.Text,16,Snow,minimum:12);
             if(limit>0)
-                ui.Fit(face.Limit,face.Amount,15,used>=limit ? Amber : enabled ? CaptionInk : Steel,
+                ui.Fit(face.Limit,face.Amount,16,used>=limit ? Amber : CaptionInk,
                     align:TextAnchor.MiddleRight,minimum:12);
         }
 

@@ -3,6 +3,7 @@ Shader "Crossing/RidgeShroud"
     Properties
     {
         _Sight("Current and unknown coverage", 2D) = "black" {}
+        [HideInInspector] _OpaqueCoverage("Full coverage threshold", Float) = .23
         _Ground("Elevation", 2D) = "black" {}
         _BankHeight("Bank elevations", 2D) = "black" {}
         _BankBounds("Bank radius, south and extents", Vector) = (0,0,0,0)
@@ -42,6 +43,7 @@ Shader "Crossing/RidgeShroud"
                 float _MistDetail;
                 float _MistSeconds;
                 float _Top;
+                float _OpaqueCoverage;
             CBUFFER_END
 
             float4 Vertex(uint id : SV_VertexID) : SV_POSITION
@@ -109,7 +111,7 @@ Shader "Crossing/RidgeShroud"
                 float strength = clamp(1.+1.55*(tide-.5),.83,1.20);
                 const float fullShoulder = .34;
                 float2 shoulder = ShoulderLimit*smoothstep(.015,fullShoulder,wide*strength);
-                float2 required = smoothstep(0.,.23,cell);
+                float2 required = smoothstep(0.,_OpaqueCoverage,cell);
                 float fringe = 0.;
                 // Resolve nearby opaque silhouettes above the public grade.
                 // A road marking stays in the bank. Only the extra feather

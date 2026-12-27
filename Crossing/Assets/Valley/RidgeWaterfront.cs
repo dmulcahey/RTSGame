@@ -191,9 +191,10 @@ namespace Crossing
             foreach(var item in planters) stands.Add(item.Plants,item.Root,item.Material);
         }
 
-        internal void DrawBanks(RidgePlanting.Submissions plants)
+        internal void DrawBanks(RidgePlanting.Submissions plants,RidgeShroud.Ground masked)
         {
             plants.Add(stands);
+            strand?.RootSurvey(masked);
             plants.AddGround(strand);
         }
 

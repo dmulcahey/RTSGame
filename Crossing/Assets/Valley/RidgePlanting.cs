@@ -101,6 +101,7 @@ namespace Crossing
         }
 #endif
         private List<Rect>? clear, proposed, clearTrees;
+        private int surveyedRoots=-1;
         private List<ServiceLane>? services;
         private (Vector4 west,Vector4 east,Vector4 ends,Vector4 bends) drives;
         internal float Loss { get; private set; }
@@ -335,6 +336,24 @@ namespace Crossing
             ApplyGround(all);
         }
 
+        // A crown can extend into a surveyed cell while its trunk is still
+        // behind the opaque bank. Suppress the whole decorative tree until
+        // its foot is known. The per-pixel shroud still covers every unknown
+        // fragment. Never feed private apertures back into the survey.
+        internal void RootSurvey(RidgeShroud.Ground ground)
+        {
+            int count=ground.View==null ? -1 : planted;
+            if (!ground.Changed && count==surveyedRoots) return;
+            surveyedRoots=count;
+            bool changed=false;
+            foreach (var stand in stands.Values) changed|=stand.ObserveRoots(ground);
+            if (!changed) return;
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+            pending|=Cause.Ground;
+#endif
+            reusable=false;
+        }
+
         private void ApplyGround(bool all)
         {
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
@@ -388,7 +407,7 @@ namespace Crossing
             return direct;
         }
 
-        private bool PrivateGround => clear is { Count:>0 } || clearTrees is { Count:>0 } ||
+        private bool PrivateGround => surveyedRoots>=0 || clear is { Count:>0 } || clearTrees is { Count:>0 } ||
             services is { Count:>0 } || drives.west.w!=0 || drives.east.w!=0;
 
 #if UNITY_EDITOR
@@ -568,7 +587,17 @@ namespace Crossing
             internal const int Length=32;
             private Vector3 min,max;
             private float smallest,largest;
-            private uint covered;
+            private uint covered, unseen;
+
+            internal bool Unseen(int i)=>(unseen&(1u<<(i%Length)))!=0;
+
+            internal bool Mask(int i,bool hide)
+            {
+                if (Unseen(i)==hide) return false;
+                unseen^=1u<<(i%Length);
+                Retained=null;
+                return true;
+            }
             internal Level? Retained;
             internal Bounds Prefix,Result;
             internal bool HasPrefix;
@@ -608,6 +637,7 @@ namespace Crossing
                 smallest=Mathf.Min(smallest,b.smallest);
                 largest=Mathf.Max(largest,b.largest);
                 covered|=b.covered;
+                unseen|=b.unseen;
                 Retained=null;
             }
 
@@ -629,7 +659,7 @@ namespace Crossing
             internal bool TrySpan(Vector3 eye,float scale,Views planes,Level[] levels,out Level? level)
             {
                 level=null;
-                if (covered!=0) return false;
+                if ((covered|unseen)!=0) return false;
                 float x=eye.x<min.x ? eye.x-min.x : eye.x>max.x ? eye.x-max.x : 0;
                 float y=eye.y<min.y ? eye.y-min.y : eye.y>max.y ? eye.y-max.y : 0;
                 float z=eye.z<min.z ? eye.z-min.z : eye.z>max.z ? eye.z-max.z : 0;
@@ -761,6 +791,7 @@ namespace Crossing
                 foreach(var level in levels) block.Include(level.CacheBounds(matrix));
                 bool covered=areas!=null && Covered(matrix,areas,owner);
                 block.Cover(sites.Count,covered);
+                if (!low && owner.surveyedRoots>=0) block.Mask(sites.Count,true);
                 blocks[blocks.Count-1]=block;
                 Matrices.Add(matrix);
                 sites.Add((center,extent,covered));
@@ -777,6 +808,25 @@ namespace Crossing
                     root=m.GetColumn(3);
                     height=m.m11*levels[0].Top;
                 }
+            }
+
+            // Keep discovery independent of occupation. Either can change
+            // at a paused tick. Only invalidate altered runs and their parent.
+            internal bool ObserveRoots(RidgeShroud.Ground ground)
+            {
+                if (low) return false;
+                bool changed=false;
+                for (int first=0;first<sites.Count;first+=Block.Length)
+                {
+                    var block=blocks[first/Block.Length];
+                    int end=Mathf.Min(first+Block.Length,sites.Count);
+                    bool update=false;
+                    for (int i=first;i<end;i++) update|=block.Mask(i,ground.HiddenRoot(Matrices[i]));
+                    if (!update) continue;
+                    blocks[first/Block.Length]=block;
+                    changed=dirty=true;
+                }
+                return changed;
             }
 
             internal void Occupied(List<Rect> areas,RidgePlanting owner)
@@ -850,7 +900,7 @@ namespace Crossing
                     for(int i=first;i<end;i++)
                     {
                         var (center,extent,covered)=sites[i];
-                        if (covered && !survey) continue;
+                        if (!survey && (covered || block.Unseen(i))) continue;
                         // A stripped fork needs its own last LOD because the
                         // distant leaf proxy normally includes the trunk.
                         bool stripped=Shed>0 && Mathf.Repeat((i+1)*.618034f,1)<Shed;

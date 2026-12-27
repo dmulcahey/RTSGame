@@ -49,8 +49,29 @@ namespace Crossing
             for (int i=0;i<image.Length;i++)
             {
                 coverage[2*i]=image[i];
-                coverage[2*i+1]=image[i]==0 && seen[i]==0 ? (byte)255 : (byte)0;
+                coverage[2*i+1]=UnknownAt(image[i],seen[i]) ? (byte)255 : (byte)0;
             }
+        }
+
+        private static bool UnknownAt(byte current,byte seen) => current==0 && seen==0;
+
+        // Match the mandatory green-channel footprint at mip zero before
+        // transient contact cutouts. A sampled cell can be known yet the
+        // bank at a tree's foot fully opaque. Coordinates are in cells from
+        // the survey corner. Padded texels replicate the final row/column.
+        internal static float UnknownWeight(ReadOnlySpan<byte> current,ReadOnlySpan<byte> seen,
+            int width,int height,float x,float y)
+        {
+            x-=.5f;
+            y-=.5f;
+            int i=Mathf.FloorToInt(x), j=Mathf.FloorToInt(y);
+            int a=Math.Clamp(i,0,width-1), b=Math.Clamp(i+1,0,width-1);
+            int p=Math.Clamp(j,0,height-1)*width, q=Math.Clamp(j+1,0,height-1)*width;
+            float ab=Mathf.LerpUnclamped(UnknownAt(current[p+a],seen[p+a]) ? 1 : 0,
+                UnknownAt(current[p+b],seen[p+b]) ? 1 : 0,x-i);
+            float cd=Mathf.LerpUnclamped(UnknownAt(current[q+a],seen[q+a]) ? 1 : 0,
+                UnknownAt(current[q+b],seen[q+b]) ? 1 : 0,x-i);
+            return Mathf.LerpUnclamped(ab,cd,y-j);
         }
 
         internal static void Colors(ReadOnlySpan<byte> coverage,Span<Color32> colors)
@@ -265,8 +286,15 @@ namespace Crossing
         private static readonly int Tint = Shader.PropertyToID("_Tint");
         private static readonly int Seconds = Shader.PropertyToID("_MistSeconds");
 
+        // The nearest bilinear texel always contributes at least one
+        // quarter. This shared shader invariant must close before that.
+        private readonly float opaqueCoverage;
+
         internal RidgeShroud()
         {
+            opaqueCoverage=mist.GetFloat("_OpaqueCoverage");
+            if (!(opaqueCoverage>0 && opaqueCoverage<.25f))
+                throw new InvalidOperationException("Invalid shroud coverage threshold.");
             mist.SetTexture("_Eddies", Resources.Load<Texture2D>("CurrentDetail"));
             overlay=CreateOverlay();
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
@@ -630,20 +658,69 @@ namespace Crossing
         internal IReadOnlyList<Footprint> Reports(DuelView v) =>
             displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
 
-        internal void Prepare(DuelView? state, bool fullMap,RidgeMotion? motion=null,
-            RidgeSpecialistView? specialists=null)
+        internal static bool Required(DuelView state,bool fullMap) =>
+            !fullMap && !state.PublicAudience && state.Config.Fog && state.Player(state.Seat);
+
+        // A live seat receives contacts, not the replay's exploration plane.
+        // Both have the same local survey here. Borrow it only while preparing
+        // this frame, before apertures cut around currently visible objects.
+        internal readonly ref struct Ground
         {
-            if(state==null) { Forget(); return; }
-            if(fullMap || state.PublicAudience || !state.Config.Fog || !state.Player(state.Seat))
+            internal readonly DuelView? View;
+            internal readonly bool Changed;
+            private readonly ReadOnlySpan<byte> seen,sight;
+            private readonly int left,bottom,width,height;
+            private readonly float opaque;
+
+            internal Ground(RidgeShroud owner,DuelView v,bool changed)
             {
-                CutDisplay();
-                return;
+                View=v;
+                Changed=changed;
+                var sheet=owner.surveys[v.Seat];
+                seen=sheet.Seen;
+                sight=sheet.Sight;
+                left=owner.left;
+                bottom=owner.bottom;
+                width=owner.width;
+                height=owner.height;
+                opaque=owner.opaqueCoverage;
             }
-            var v=state;
-            if(displayed!=v)
+
+            internal bool HiddenRoot(in Matrix4x4 pose)
+            {
+                if(View==null) return false;
+                float x=(OriginX-left+pose.m03*1000)/Cell;
+                float y=(bottom-View.Layout.MainY+pose.m23*1000)/Cell;
+                return RidgeSurveyMask.UnknownWeight(sight,seen,width,height,x,y)>=opaque;
+            }
+        }
+
+        internal Ground BeginFrame(DuelView? state,bool fullMap)
+        {
+            if(state==null) { Forget(); return default; }
+            if(!Required(state,fullMap))
             {
                 CutDisplay();
-                Observe(v);
+                return default;
+            }
+            bool changed=displayed!=state;
+            if(changed)
+            {
+                CutDisplay();
+                Observe(state);
+            }
+            return new Ground(this,state,changed);
+        }
+
+        internal void Prepare(DuelView? state, bool fullMap,RidgeMotion? motion=null,
+            RidgeSpecialistView? specialists=null) =>
+            Prepare(BeginFrame(state,fullMap),motion,specialists);
+
+        internal void Prepare(Ground frame,RidgeMotion? motion=null,RidgeSpecialistView? specialists=null)
+        {
+            var v=frame.View;
+            if(v!=null && frame.Changed)
+            {
                 var sheet=surveys[v.Seat];
                 // Contact carveouts exist in this frame alone. They cannot
                 // discover adjacent terrain or persist after a seat change.
@@ -762,10 +839,10 @@ namespace Crossing
             }
         }
 
-        internal void Present(DuelView? state, Camera lens, bool fullMap,int detail,RidgeMotion? motion=null,
+        internal void Present(Ground frame, Camera lens,int detail,RidgeMotion? motion=null,
             RidgeSpecialistView? specialists=null)
         {
-            Prepare(state,fullMap,motion,specialists);
+            Prepare(frame,motion,specialists);
             if(displayed==null) return;
             mist.SetFloat(Seconds,displayed.Tick/(float)Duel.Rate);
             // Quality changes at a paused tick too. Only the cosmetic volume

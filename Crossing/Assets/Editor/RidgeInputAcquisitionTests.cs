@@ -480,7 +480,7 @@ namespace Crossing.Editor
             var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
             hud.Begin(default);
             bool flag=false,plain=false;
-            foreach(var (width,height) in new[]{(960,540),(1440,900),(1920,1080),(3840,2160)})
+            foreach(var (width,height) in new[]{(960,540),(1440,900),(1600,900),(1920,1080),(3840,2160)})
             foreach(int type in new[]{100,115,130,150})
             {
                 hud.TextSize=type;
@@ -492,7 +492,7 @@ namespace Crossing.Editor
                 // The availability mark is paint over a single command.
                 // A press while locked must never carry into an enabled frame.
                 var probe=DuelDesk.OfferArea(320,400,4,0);
-                var denied=new DuelDesk.OrderFace(hud,probe,"260",0,RidgeCapacity.Sites,true);
+                var denied=new DuelDesk.OrderFace(hud,probe,"Build","260",0,RidgeCapacity.Sites,true);
                 var pointer=hud.Actual(denied.Lock(false)).center;
                 int accepted=0;
                 var submitted=new List<FieldHud.HitKey>();
@@ -555,7 +555,7 @@ namespace Crossing.Editor
                     // Keep the failing rightmost 960px offer and vary the
                     // origin. A fractional split must fit every native slot.
                     var cell=DuelDesk.OfferArea(320,400,count,slot);
-                    var offer=new DuelDesk.OrderFace(hud,cell,"260 alloy",0,RidgeCapacity.Sites);
+                    var offer=new DuelDesk.OrderFace(hud,cell,"Build","260 alloy",0,RidgeCapacity.Sites);
                     Pair(offer.Title,"Build","Depot",false);
                     Pair(offer.Title,"Train","Guard",false);
                     if(count==3) Pair(offer.Title,"Launch","Skimmer",false);
@@ -564,9 +564,9 @@ namespace Crossing.Editor
                     Require(hud.Actual(offer.Terms).x>=area.x+pad &&
                         hud.Actual(offer.Limit).xMax<=area.xMax-pad && hud.Actual(offer.Title).xMax<=area.xMax-pad,
                         "focus covered order terms");
-                    void Check(string amount,int used,int limit,bool alloy=false)
+                    void Check(string amount,int used,int limit,bool alloy=false,string label="")
                     {
-                        var row=new DuelDesk.OrderFace(hud,cell,amount,used,limit,alloy);
+                        var row=new DuelDesk.OrderFace(hud,cell,"Build",amount,used,limit,alloy,label:label);
                         var button=hud.Actual(cell);
                         var sign=hud.Actual(row.Emblem);
                         var name=hud.Actual(row.Title);
@@ -577,7 +577,21 @@ namespace Crossing.Editor
                             !sign.Overlaps(fee) && !name.Overlaps(fee),$"order face {width}/{type}");
                         var mark=hud.Actual(row.Currency);
                         var seal=hud.Actual(row.Lock(false));
-                        bool Clear(Rect box)=>Fits(box) && box.Overlaps(sign) && box.xMax<=name.x &&
+                        // A separate verb is useful only if both it and the
+                        // entire quote clear the sign, seal and focus rails.
+                        if(row.Verb.width>0)
+                        {
+                            var verb=hud.Actual(row.Verb);
+                            Require(Fits(verb) && !verb.Overlaps(sign) && !verb.Overlaps(seal) &&
+                                !verb.Overlaps(name) && !verb.Overlaps(fee) && !verb.Overlaps(mark) &&
+                                !verb.Overlaps(hud.Actual(row.Limit)) && verb.x>=button.x+pad &&
+                                hud.LabelWidth("Build",13,false)*hud.PixelScale<=verb.width &&
+                                (limit==0 || row.Amount.StartsWith("Sites ",StringComparison.Ordinal)),
+                                $"command stamp displaced terms {width}/{type} slot {slot}/{count}");
+                        }
+                        bool Clear(Rect box)=>Fits(box) && (row.Verb.width>0 ?
+                            box.x>=name.xMax && box.xMax<=button.xMax-pad && !box.Overlaps(sign) :
+                            box.Overlaps(sign) && box.xMax<=name.x) &&
                             box.yMax<=fee.y && !box.Overlaps(mark) && !box.Overlaps(hud.Actual(row.Limit));
                         var shifted=seal;
                         shifted.x=name.x;
@@ -608,8 +622,34 @@ namespace Crossing.Editor
                     if(DuelDesk.CompactStrip(hud))
                     {
                         Check("260",0,64,true);
+                            Check("260",0,64,true,"Depot");
+                            Check("180",1,64,true,"Dock");
+                            Check("160",1,64,true,"Tower");
+                            Check("140",1,64,true,"HQ");
                         Check("500",RidgeCapacity.Sites,RidgeCapacity.Sites,true);
                     }
+                }
+                if(width==1920 && type==100)
+                {
+                    var room=new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,label:"Dock");
+                    var overflow=new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,
+                        label:"Long structure name");
+                    Require(room.Verb.yMax<=room.Terms.y && room.Currency.x==room.Emblem.x &&
+                        room.Limit.width>=hud.LabelWidth("Sites 0/64",15,false) &&
+                        overflow.Currency.x>overflow.Emblem.xMax && overflow.Verb.y>=overflow.Emblem.yMax,
+                        "compact caption squeezed the cost or displaced a long name");
+                    var withKeys=new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,true);
+                    var crowdedOffer=new DuelDesk.OrderFace(hud,probe,"Build","260 alloy",64,64);
+                    Require(denied.Verb.width>0 && withKeys.Verb==default && crowdedOffer.Verb==default &&
+                        crowdedOffer.Terms.width>=hud.LabelWidth("260 alloy",12,false) &&
+                        crowdedOffer.Amount=="Sites 64/64","narrow quote displaced the price or the site count");
+                }
+                // At the Balanced 1:1 scale a half-pixel edge can lose one
+                // of the measured pixels even though the logical width fits.
+                if(width==1600 && type==100)
+                {
+                    var odd=new Rect(1.5f,0,3,1);
+                    Require(hud.Actual(odd).width==odd.width-1,"missing inward rounding control");
                 }
             }
             Require(flag && plain,"surrender flag did not yield to large type");

@@ -179,12 +179,22 @@ namespace Crossing
             int dir=Mathf.RoundToInt(Mathf.Atan2(u.FaceX,-u.FaceY)*4/Mathf.PI);
             return Compass[(dir+8)%8];
         }
+        // A prospective angle says nothing about a future interception or
+        // a component. Only the original rules guarantee chip damage.
+        internal static string IncomingEffect(int percent,RidgeCombatRules rules,bool compact)
+        {
+            if(percent>0) return compact ? $"{percent}%" : $"{percent}% damage";
+            int floor=RidgeConfig.PositiveHitFloor(rules);
+            if(floor==0) return compact ? "0 damage" : "No hull damage";
+            return compact ? $"{floor} per hit" : $"{floor} damage per hit";
+        }
+
         private static string IncomingText(DuelView v,Contact u)
         {
             var hit=RidgeTactics.Incoming(v,u);
             if(hit.Source==0) return "";
             string arc=u.Kind==Hull.Heavy ? hit.Sector>0 ? "front · " : hit.Sector<0 ? "rear · " : "side · " : "";
-            string effect=hit.Percent>0 ? $"{hit.Percent}% damage" : "1 damage per hit";
+            string effect=IncomingEffect(hit.Percent,v.CombatRules,false);
             return $"Aimed at by #{hit.Source}   ·   {arc}{(hit.Covered?"cover":"open angle")}   ·   {effect}";
         }
         private static string HeavyStatus(DuelView v,Contact u)
@@ -199,7 +209,7 @@ namespace Crossing
             if(hit.Source>0)
             {
                 string side=hit.Sector>0?"Front":hit.Sector<0?"Rear":"Side";
-                action=side+(hit.Covered?" + cover":"")+(hit.Percent>0 ? $" {hit.Percent}%" : " 1 per hit");
+                action=side+(hit.Covered?" + cover ":" ")+IncomingEffect(hit.Percent,v.CombatRules,true);
             }
             return $"{face} · {u.Rounds}/{v.Config.Magazine} rounds · {action}";
         }

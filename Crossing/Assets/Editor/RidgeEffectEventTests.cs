@@ -1,7 +1,10 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.Serialization;
 using UnityEngine;
+using Object = UnityEngine.Object;
 using Batch = Crossing.RidgeEffects.TraceBatch;
 using Cursor = Crossing.RidgeEffects.EventCursor;
 using Gun = Crossing.RidgeEffects.Gun;
@@ -35,6 +38,9 @@ namespace Crossing.Editor
             ZeroHullContacts();
             PatrolTransit();
             ImmediateExposure();
+            CutwaterExposure();
+            HeldCutwater(false);
+            HeldCutwater(true);
             NativePublication();
             DenseVolley();
             Debug.Log("RIDGE_EFFECT_EVENTS_PASS cursor,paused,redacted,rewind,cut,revoke,loss,sparse,dense,mirror,retire,capacity,zero-hull");
@@ -229,8 +235,9 @@ namespace Crossing.Editor
             Begin();
             marks.Read(move);
             var expected=RidgeField.World(move.TX,move.TY,next.Layout.Station) + Vector3.down*1.25f;
-            Check(Sample(next)==1 && point[0].position==expected && point[0].velocity==Vector3.zero &&
-                Sample(next)==1 && point[0].position==expected,"flight position, elevation or hold");
+            Check(marks.Sample(next,expected,point)==1 && point[0].position==expected && point[0].velocity==Vector3.zero &&
+                point[0].startSize>Gun.At(first,gun).TipDiameter && point[0].remainingLifetime==1f/Duel.Rate &&
+                Sample(next)==1 && point[0].position==expected,"flight glint, position, elevation or hold");
             Check((expected-RidgeEffects.FlightPoint(first,fire)-Vector3.right*4).sqrMagnitude<.000001f,
                 "launch and segment did not share the survey transform");
             marks.Read(end);
@@ -322,6 +329,179 @@ namespace Crossing.Editor
             Check(cutter.sqrMagnitude > patrol.sqrMagnitude && patrol == Release(Hull.Patrol) &&
                 Vector3.Dot(cutter.normalized, patrol.normalized) > .9999f,
                 "superposed foil or invented ejection direction");
+        }
+
+        // Staged oblique instant hit. A full ribbon used to join the two
+        // flashes for the life of the shot. Exercise the actual publication
+        // and both sight cuts without a camera, scene or shader build.
+        private static void CutwaterExposure()
+        {
+            using var pool = new Pool(true);
+            using var batch = new Batch(ColorSpace.Gamma);
+            var gun = new Gun(false, Hull.Cutter);
+            var port = new Vector3(3, 1, -2);
+            var hit = port + new Vector3(6, -1, 8);
+            var shot = Shot(1);
+            shot.Outcome = RidgeImpactOutcome.Hull;
+            bool Local(Vector3 tip)
+            {
+                Vector3 arm = tip - port;
+                return arm.sqrMagnitude > 0 && arm.magnitude < gun.Weight &&
+                    Vector3.Dot(arm.normalized, (hit - port).normalized) > .9999f;
+            }
+            Check(!Local(hit) && !Local(port) && !Local(port + Vector3.up), "bad flare controls");
+            var hidden = shot;
+            hidden.Source = -1;
+            Check(hidden.ValidPayload(RidgeCombatRules.Transit) &&
+                pool.Add(hidden, RidgeCombatRules.Transit, port, hit, 10, 0, gun) == -1, "hidden barrel exposed");
+            foreach (int retained in new[]{shot.Source, shot.Target})
+            {
+                int slot = pool.Add(shot, RidgeCombatRules.Transit, port, hit, 10, 0, gun);
+                Check(slot >= 0 && pool.Live[slot].Sample.End == hit, "lost fitted target");
+                batch.Gather(pool);
+                var onset = batch.Samples[0];
+                Check(batch.Count == 1 && onset.Start == port && Local(onset.End) &&
+                    onset.Tick == shot.Tick && onset.Duration == gun.Duration, "full, late or misplaced flare");
+                pool.Advance(slot, gun.Duration / 2, true, null);
+                batch.Gather(pool);
+                Check(batch.Samples[0].End == onset.End && batch.Samples[0].Duration < onset.Duration,
+                    "moving instead of cooling");
+                batch.Gather(pool, withImpacts:false);
+                Check(batch.Samples[0].End == hit, "effects-off aim cue lost");
+                // A detail change clears particles even if time is held. A
+                // surviving barrel flare cannot replace a missing hit at range.
+                // The old path shortened this to the muzzle on resume.
+                Check(Local(pool.Live[slot].VisibleEnd(true)), "missing short-flare control");
+                pool.ClearImpacts();
+                Check(pool.Advance(slot, gun.Duration / 2, false, null), "paused trace expired");
+                batch.Gather(pool);
+                Check(batch.Count == 1 && batch.Samples[0].End == hit &&
+                    pool.Live[slot].VisibleEnd(true) == hit, "detail switch lost the authorized endpoint");
+                pool.ClearImpacts();
+                Check(pool.Live[slot].VisibleEnd(true) == hit && pool.Live[slot].Sample.End == hit,
+                    "cleared impact reappeared after another detail switch");
+                Check(!pool.Advance(slot, gun.Duration / 2, false, new HashSet<int>{retained}),
+                    "one-sided sight retained a flash");
+                batch.Gather(pool);
+                Check(batch.Count == 0 && batch.Samples[0].Serial == 0, "ghost flash after sight cut");
+            }
+            Vector3 near = Vector3.Lerp(port, hit, .01f);
+            Vector3 shortTip = gun.ExposureEnd(port, near, true);
+            Check(Local(shortTip) && (shortTip - port).sqrMagnitude < (near - port).sqrMagnitude &&
+                new Gun(true, Hull.Cutter).ExposureEnd(port, hit, true) == hit &&
+                new Gun(false, Hull.Heavy).ExposureEnd(port, hit, true) == hit,
+                "near-contact overrun or unrelated profile clipped");
+        }
+
+        // Staged seat report, like the detached field in RidgeMotionTests.
+        // Exercise the actual setting, receipt, Cutwater sockets and submission.
+        // No district, display, audio listener or saved preferences are needed.
+        private static void HeldCutwater(bool batched)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            T Empty<T>() => (T)FormatterServices.GetUninitializedObject(typeof(T));
+            void Bind(object owner, string name, object? value) =>
+                owner.GetType().GetField(name, flags)!.SetValue(owner, value);
+            var root = new GameObject("Held Cutwater control");
+            try
+            {
+                using var motion = new RidgeMotion();
+                var local = new RidgeLocalSettings(Array.Empty<string>());
+                var detail = RidgeLocalSettings.EffectsDetail;
+                using var fleet = new RidgeFleetView(root.transform, local);
+                var lens = root.AddComponent<Camera>();
+                lens.enabled = false;
+                lens.transform.position = Vector3.forward * 1000; // Cull the draw after gathering.
+                var mirror = Empty<RiverMirror>();
+                Bind(mirror, "reflected", lens);
+                var rig = Empty<ViewRig>();
+                Bind(rig, nameof(ViewRig.Tactical), lens);
+                Bind(rig, "commandMirror", mirror);
+                var valley = Empty<ValleyScene>();
+                Bind(valley, "features", new Transform?[RidgeFeature.Limit]);
+                var field = Empty<RidgeField>();
+                Bind(field, "valley", valley);
+                Bind(field, "settings", local);
+                Bind(field, "rig", rig);
+                Bind(field, "fleet", fleet);
+                Bind(field, "layout", RidgeMap.Reference);
+                Bind(field, "motion", motion);
+                var effects = new RidgeEffects(root.transform, field);
+                T Read<T>(string name) => (T)typeof(RidgeEffects).GetField(name, flags)!.GetValue(effects)!;
+                try
+                {
+                    // Select the diagnostic line backend without changing launch arguments.
+                    if ((Read<Batch?>("batch") != null) != batched)
+                    {
+                        Read<Batch?>("batch")?.Dispose();
+                        Read<Pool>("shots").Dispose();
+                        Bind(effects, "shots", new Pool(batched));
+                        Bind(effects, "batch", batched ? new Batch() : null);
+                        Bind(effects, "lines", batched ? Array.Empty<LineRenderer>() : new LineRenderer[BattleEvent.Limit]);
+                    }
+                    var batch = Read<Batch?>("batch");
+                    var lines = Read<LineRenderer[]>("lines");
+                    var pool = Read<Pool>("shots");
+                    var chips = Read<ParticleSystem>("impact");
+                    var shot = Shot(1);
+                    shot.Outcome = RidgeImpactOutcome.Hull;
+                    shot.X = RidgeLayout.OriginX;
+                    shot.TX = shot.X + 2 * RidgeLayout.Bank;
+                    shot.Y = shot.TY = RidgeMap.Reference.MainY;
+                    var source = new Contact { Id=shot.Source, Kind=Hull.Cutter, Seat=1, Health=8, Maximum=8,
+                        X=shot.X, Y=shot.Y, Sighting=1 };
+                    var target = new Contact { Id=shot.Target, Kind=Hull.Skimmer, Seat=0, Health=7, Maximum=8,
+                        X=shot.TX, Y=shot.TY, Sighting=1 };
+                    DuelView Frame(params Contact[] units) => new DuelView { Map=Arena.Ridge, Layout=RidgeMap.Reference,
+                        Tick=shot.Tick, CombatRules=RidgeCombatRules.Transit, EventSerial=shot.Serial,
+                        Events=new[]{shot}, Units=units }.PairedView(Side.FarShore,Side.Custodians);
+                    void Show(DuelView view) => effects.Present(view, motion, RidgeWatch.Scale, playbackPaused:true);
+                    Vector3 Tip() => batch == null ? lines[0].GetPosition(1) : batch.Samples[0].End;
+                    bool Submitted() => batch == null ? lines[0].enabled : batch.Count == 1;
+                    void Set(int level) => Check(local.TrySet(detail.Key, level) && field.EffectsDetail == level,
+                        "detail change not applied");
+                    int off = detail.Min, reduced = detail.Adjust(off,1), full = detail.Max;
+                    foreach (var (first, next, kept) in new[]{(off,reduced,source),(reduced,full,target),(full,off,source)})
+                    {
+                        effects.CutView(0);
+                        Set(first);
+                        var held = Frame(source,target);
+                        Show(held);
+                        var receipt = effects.Incidents(held);
+                        Check(pool.Count == 1 && Submitted() && receipt.Count == 1, "missing Cutwater at onset");
+                        var trace = pool.Live[0];
+                        var hit = trace.Sample.End;
+                        Check(trace.Source == source.Id && trace.Target == target.Id && trace.Gun.Cutwater &&
+                            trace.Sample.Tick == shot.Tick && trace.Sample.Duration == trace.Gun.Duration &&
+                            (first == off ? Tip() == hit && chips.particleCount == 0 :
+                                Tip() != hit && chips.particleCount > 0), "wrong target, time or onset exposure");
+                        foreach (int setting in new[]{next,first,full})
+                        {
+                            Set(setting);
+                            Show(held);
+                            Check(pool.Count == 1 && Submitted() && Tip() == hit && chips.particleCount == 0 &&
+                                pool.Live[0].Sample.Duration == trace.Sample.Duration && pool.Live[0].Until == trace.Until &&
+                                Read<float>("elapsed") == 0, "held switch lost or restarted contact, batch=" + batched);
+                            // Publish invalidates the prior reader even for an identical serial.
+                            Check(receipt.TryTop(out var front) && front.Hits == 1 && front.Serial == shot.Serial &&
+                                front.Impact.Id == shot.Target && front.Damage == shot.Damage &&
+                                Read<Cursor>("cursor").Serial == shot.Serial, "held receipt replayed or lost");
+                        }
+                        Show(Frame(kept));
+                        Check(pool.Count == 0 && !Submitted(), "one-sided sight left a submitted shot");
+                    }
+                }
+                finally
+                {
+                    // The player defers destruction. Edit-mode fixtures release their own native objects now.
+                    Read<Batch?>("batch")?.Dispose();
+                    Read<Pool>("shots").Dispose();
+                    foreach (string name in new[]{"ink","contact","glints","railReport","heavyReport","contactReport"})
+                        if (Read<Object?>(name) is { } item) Object.DestroyImmediate(item);
+                    foreach (var clip in Read<AudioClip[]>("clips")) Object.DestroyImmediate(clip);
+                }
+            }
+            finally { Object.DestroyImmediate(root); }
         }
 
         private static void Consume(ref Cursor reader, DuelView view, bool retire, long serial, params long[] expected)

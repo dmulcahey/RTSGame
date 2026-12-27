@@ -1611,12 +1611,12 @@ namespace Crossing
             driveBends=bends;
         }
 
-        internal void FrameShops(RidgePlanting.Submissions plants,float seconds,float foliage)
+        internal void FrameShops(RidgePlanting.Submissions plants,float seconds,float foliage,RidgeShroud.Ground masked)
         {
             foreach (var home in homes) RidgeSettlements.DrawHome(home,plants,seconds);
             for(int i=0;i<forkTrees.Length;i++) if(standing[i]) plants.Add(forkTrees[i]);
             plants.Add(planting);
-            waterfront?.DrawBanks(plants);
+            waterfront?.DrawBanks(plants,masked);
             plants.AddGround(northTrees);
             plants.Add(uplandForest,foliage);
             SetShopShadows(shopLights,basin.InverseTransformPoint(plants.Eye));

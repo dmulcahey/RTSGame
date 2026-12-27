@@ -40,7 +40,7 @@ namespace Crossing
         private void DrawTraces()
         {
             if (batch == null) return;
-            batch.Gather(shots);
+            batch.Gather(shots, level > 0);
             bool submitted = false;
             PresentTraceAlternatives(batch.Samples, batch.Count, batch.WorldBounds, ref submitted);
             if (submitted || batch.Count == 0) batch.Retire();
@@ -56,6 +56,11 @@ namespace Crossing
             internal Gun Gun;
             internal int Source, Target;
             internal float Until;
+            // A paused or surviving streak can outlive the particles that
+            // marked its target. Only a fresh hit can own a new impact.
+            internal bool ImpactCleared;
+            internal Vector3 VisibleEnd(bool withImpacts) =>
+                Gun.ExposureEnd(Sample.Start, Sample.End, withImpacts && !ImpactCleared);
             internal float Energy => Sample.Duration / Gun.Duration;
         }
 
@@ -127,6 +132,12 @@ namespace Crossing
                 return true;
             }
 
+            internal void ClearImpacts()
+            {
+                var data = rows.AsSpan();
+                for (int i = 0; i < Allocated; i++) data[i].ImpactCleared = true;
+            }
+
             internal void Clear()
             {
                 rows.AsSpan().Slice(0, Allocated).Clear();
@@ -174,7 +185,7 @@ namespace Crossing
                 internal Bounds Bounds;
             }
 
-            internal void Gather(TracePool pool)
+            internal void Gather(TracePool pool, bool withImpacts = true)
             {
                 int prior = Count;
                 cells.Clear();
@@ -219,7 +230,15 @@ namespace Crossing
                     if (r == 0) world = area.Bounds;
                     else world.Encapsulate(area.Bounds);
                     area.First = Count;
-                    for (int i = area.Head; i >= 0; i = next[i]) samples[Count++] = live[i].Sample;
+                    for (int i = area.Head; i >= 0; i = next[i])
+                    {
+                        // Keep the authorized line intact for both-end visibility,
+                        // light retirement and field checks. Only paint the flare.
+                        ref readonly var trace = ref live[i];
+                        var paint = trace.Sample;
+                        paint.End = trace.VisibleEnd(withImpacts);
+                        samples[Count++] = paint;
+                    }
                 }
                 if (prior > Count) samples.Slice(Count, prior - Count).Clear();
                 WorldBounds = world;

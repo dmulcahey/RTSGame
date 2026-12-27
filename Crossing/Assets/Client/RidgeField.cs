@@ -1155,7 +1155,8 @@ namespace Crossing
             var capture=surveyReflections.Select(layout,presented==null,probes.Length);
             bool acquire=capture==SurveyReflections.Work.Acquire;
             plants.Begin(Lens,!workload.Speculate,acquire);
-            valley.FrameShops(plants,UnitTime,workload.Foliage);
+            var ground=shroud.BeginFrame(match,fullMap);
+            valley.FrameShops(plants,UnitTime,workload.Foliage,layout.Flanks ? ground : default);
             foreach(var actor in leads)
                 if(actor.Root.gameObject.activeSelf) actor.Model.SetLens(Lens);
             // Dry paving uses the current public roof bounds even on the
@@ -1168,7 +1169,7 @@ namespace Crossing
             wear.Present(match);
             industry.Present(match,motion.Groups);
             specialists.Present(match,motion);
-            shroud.Present(match,Lens,fullMap,EffectsDetail,motion,specialists);
+            shroud.Present(ground,Lens,EffectsDetail,motion,specialists);
             campuses.Present(match);
             fleet.Present(match,motion);
             scenery.Present(UnitTime);

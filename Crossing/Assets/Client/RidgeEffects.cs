@@ -573,7 +573,11 @@ namespace Crossing
                 bool retained = shots.Advance(i, now, advancing, checkSight ? continuous : null);
                 if (batch != null) continue;
                 if (!retained) lines[i].enabled = false;
-                else if (advancing) Expose(lines[i], trace.Gun, trace.Energy);
+                else
+                {
+                    if (changed) SetExposure(lines[i], trace);
+                    if (advancing) Expose(lines[i], trace.Gun, trace.Energy);
+                }
             }
             FadeFlashes(view, now, advancing);
 
@@ -1093,7 +1097,7 @@ namespace Crossing
                     output[count++] = new ParticleSystem.Particle
                     {
                         position = position, velocity = Vector3.zero, startColor = gun.Tip,
-                        startSize = Apparent(Vector3.Distance(eye, position), gun.TipDiameter),
+                        startSize = Apparent(Vector3.Distance(eye, position), gun.RoundGlint),
                         startLifetime = 1f / Duel.Rate, remainingLifetime = 1f / Duel.Rate,
                         randomSeed = (uint)mark.Actor.Id
                     };
@@ -1301,6 +1305,16 @@ namespace Crossing
             line.SetPropertyBlock(paint);
         }
 
+        private void SetExposure(LineRenderer line, in Trace trace)
+        {
+            var sample = trace.Sample;
+            Vector3 end = trace.VisibleEnd(level > 0);
+            SetLineProfile(line, linePaint ??= new MaterialPropertyBlock(), trace.Gun, (end - sample.Start).magnitude);
+            line.widthMultiplier = sample.Width;
+            line.SetPosition(0, sample.Start);
+            line.SetPosition(1, end);
+        }
+
         private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, in BattleEvent shot, RidgeCombatRules rules)
         {
             float depth = Vector3.Distance(field.Lens.transform.position, (start + end) * .5f);
@@ -1317,11 +1331,8 @@ namespace Crossing
                     line.useWorldSpace = true;
                     line.positionCount = 2;
                 }
-                SetLineProfile(line, linePaint ??= new MaterialPropertyBlock(), gun, (end - start).magnitude);
+                SetExposure(line, trace);
                 Expose(line, gun, 1);
-                line.widthMultiplier = trace.Sample.Width;
-                line.SetPosition(0, start);
-                line.SetPosition(1, end);
                 line.enabled = true;
             }
             lastTrace = Mathf.Max(lastTrace, trace.Until);
@@ -1679,6 +1690,7 @@ namespace Crossing
 
         private void ClearParticles()
         {
+            shots.ClearImpacts();
             ReleaseBounds();
             foreach (var system in particles) system.Clear(false);
             foreach (var state in smoke.Values) unused.Push(state.Emitter);

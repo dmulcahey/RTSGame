@@ -126,6 +126,103 @@ namespace Crossing.Editor
             finally { UnityEngine.Object.DestroyImmediate(root); }
         }
 
+        // Place two staged saplings under genuinely disjoint legal views.
+        // The failing control is the unfiltered draw: its overhanging boughs
+        // can survive the pixel mask when their foot is hidden. A new terrain
+        // layout or a change to per-site batching must retain both decisions.
+        private static void CheckKnownRoots(RidgeMap map,Material surface,Transform root,Plane[] box)
+        {
+            // A nearest-cell test leaks foliage at a diagonal blind corner.
+            // One unknown tap contributes exactly a quarter at the corner
+            // and zero at the visible centre. Both padded edges must clamp.
+            byte[] current={255,0,0,0},seen={0,255,255,0};
+            float Blind(float x,float y)=>RidgeSurveyMask.UnknownWeight(current,seen,2,2,x,y);
+            Check(Blind(.5f,.5f)==0 && Blind(1,1)==.25f && Blind(2,2)==1 &&
+                Blind(0,0)==0 && Blind(2,.5f)==0 && Blind(.5f,2)==0 &&
+                Blind(1.5f,.875f)==.375f && Blind(.75f,1.5f)==.25f,
+                "Root visibility ignored filtered, current, remembered or clamped survey coverage.");
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map,freePlacement:false);
+            using var record=game.Record();
+            for (int i=0;i<game.SeatCount;i++)
+                Check(game.Apply(i,new Directive(Maneuver.Commit,1)),"Root sight deployment rejected.");
+            var west=game.View(0);
+            var east=game.View(1);
+            Vector3 Position(DuelView here,DuelView there)
+            {
+                Check(here.Exploration!=null && there.Exploration!=null &&
+                    RidgeShroud.Required(here,false) && !RidgeShroud.Required(here,true),
+                    "Missing private woodland survey.");
+                var site=here.Units.First(unit=>unit.Seat==here.Seat &&
+                    here.Exploration!.Explored(unit.X,unit.Y) && !there.Exploration!.Explored(unit.X,unit.Y));
+                return RidgeField.World(site.X,site.Y,here.Layout.Station);
+            }
+            var a=Position(west,east);
+            var b=Position(east,west);
+            var field=new RidgePlanting(surface,8);
+            var tile=new ValleyMesh();
+            tile.AddStand("FirWide",Matrix4x4.Translate(a));
+            tile.AddStand("FirWide",Matrix4x4.Translate(b));
+            field.Add(tile,root);
+            // Round-trip the actual transport. An in-process view alone
+            // cannot expose a client relying on an omitted replay plane.
+            static DuelView Packet(DuelView seat)
+            {
+                var codec=typeof(DuelLink).Assembly.GetType("Crossing.DuelWire",true)!;
+                using var bytes=new System.IO.MemoryStream();
+                using (var writer=new System.IO.BinaryWriter(bytes,System.Text.Encoding.UTF8,true))
+                    codec.GetMethod("WriteView")!.Invoke(null,new object?[] {writer,seat,-1,null});
+                bytes.Position=0;
+                using var reader=new System.IO.BinaryReader(bytes);
+                Check(reader.ReadByte()==(byte)codec.GetField("Playing")!.GetValue(null)!,
+                    "Unexpected woodland packet.");
+                var parsed=(DuelView)codec.GetMethod("ReadView")!.Invoke(null,
+                    new object?[] {reader,null,seat.Layout.Scale})!;
+                Check(bytes.Position==bytes.Length && parsed.Seat==seat.Seat &&
+                    parsed.Exploration==null && RidgeShroud.Required(parsed,false),
+                    "Live coverage control no longer exercises a report without replay history.");
+                return parsed;
+            }
+            using var shroud=new RidgeShroud();
+            void Expect(DuelView? seat,int mask,bool full=false)
+            {
+                var frame=shroud.BeginFrame(seat,full);
+                field.RootSurvey(frame);
+                int shown=0;
+                field.Inspect(Vector3.zero,map.Margin*.001f,box,(_,_,poses,first,count)=>{
+                    for(int i=first;i<first+count;i++)
+                    {
+                        var foot=poses[i].MultiplyPoint3x4(Vector3.zero);
+                        int bit=foot==a ? 1 : foot==b ? 2 : 0;
+                        Check(bit!=0 && (shown&bit)==0,"Unknown or duplicate shoreline crown.");
+                        shown|=bit;
+                    }
+                });
+                Check(shown==mask,$"Shoreline crown mask {shown}, expected {mask}.");
+                shroud.Prepare(frame);
+            }
+            var packetWest=Packet(west);
+            var packetEast=Packet(east);
+            Expect(null,3);
+            Expect(packetWest,1);
+            Expect(packetWest,1);
+            Expect(packetEast,2);
+            Expect(packetEast,3,true);
+            Expect(packetWest,1);
+            Expect(null,3);
+            Expect(west,1);
+            Expect(east,2);
+            Expect(east,2);
+            var cut=new List<Rect> { new Rect(b.x-.5f,b.z-.5f,1,1) };
+            field.ClearGround(cut,true);
+            Expect(east,0);
+            Expect(null,1);
+            Expect(west,1);
+            cut.Clear();
+            field.ClearGround(cut,true);
+            Expect(west,1);
+            Expect(null,3);
+        }
+
         // The concrete edge used to receive low plants beyond the dry
         // hull. Exercise a real legal site with five staged stems, then
         // compare live, public probe and restored submissions in order.
@@ -762,7 +859,18 @@ namespace Crossing.Editor
                             tip=Mathf.Max(tip,p.y);
                         }
                         int radius=Mathf.RoundToInt(1000*(reach+RidgePlanting.WindMargin));
-                        if (tip>4*stock+.001f || radius>1000*ValleyTerrain.StrandRadius+1) return false;
+                        if (tip>4*stock+.001f || radius>1000*ValleyTerrain.StrandRadius+1)
+                        {
+                            // Only the far shoulder can carry a mature tree.
+                            // Measure every level against both edges of the
+                            // strip and reserve service depth beyond the gust.
+                            int inset=sea.SideStart-Mathf.Abs(u-RidgeLayout.OriginX);
+                            int dry=RidgePier.For(section.WorldScale,section.Scale).ServiceDistance+radius;
+                            if (radius>1000*ValleyTerrain.ReturnCrown+1 ||
+                                tip>section.Scale.Get(species).HeightM+.001f ||
+                                inset<radius-1 || inset+radius>RidgeCoast.DockHalf+1 ||
+                                sea.RockRise(u,v)<=2*290 || !sea.Dry(u,v,dry,dry)) return false;
+                        }
                         int socket=Mathf.CeilToInt(30*placement.lossyScale.x);
                         int soil=Mathf.RoundToInt(1000*RidgePlanting.WindMargin);
                         for (int i=-1;i<=1;i++)
@@ -783,7 +891,7 @@ namespace Crossing.Editor
                         }
                         return true;
                     }
-                    bool west=false,east=false;
+                    bool west=false,east=false,rejectedInland=false;
                     var growth=new ValleyMesh();
                     ValleyTerrain.Riparian(section,sea,growth);
                     CheckLowShore(section,growth);
@@ -822,6 +930,15 @@ namespace Crossing.Editor
                                     !Young(key,m*Matrix4x4.Scale(Vector3.one*10)),
                                     "Floating, obstructive or oversized leader accepted.");
                             }
+                            if (!rejectedInland && sea.SideStart-Mathf.Abs(x-RidgeLayout.OriginX)>RidgeCoast.DockHalf)
+                            {
+                                // A correctly seated inner sapling must still
+                                // fail if only its height reaches full stature.
+                                var raised=m*Matrix4x4.Scale(new Vector3(1,
+                                    section.Scale.Get(key).HeightM/Height(key,m.m11),1));
+                                Check(!Young(key,raised),"A mature crown reached the inner approach.");
+                                rejectedInland=true;
+                            }
                             if (HasBed(m,growth.Plants!)) rootedByBank[bank]++;
                             saplings.AddStand(key,m);
                             if (bank==0) opening.AddStand(key,m);
@@ -853,8 +970,32 @@ namespace Crossing.Editor
                         Check(rootedByBank.All(n=>n>0) &&
                             !HasBed(saplings.Plants![0].Item2,saplings.Plants!),
                             "Missing close growth at the foreland stems or counting bare stems as cover.");
-                        Debug.Log($"Foreland beds={string.Join(",",rootedByBank)}");
+                        // A lone tree and neighbouring herbs still leave
+                        // a bare cut. Require a smaller companion within one
+                        // mature crown and the low root bed in this survey.
+                        int canopy=0,mixed=0;
+                        foreach (var (key,m) in saplings.Plants!)
+                        {
+                            if (Height(key,m.m11)<=4*stock) continue;
+                            canopy++;
+                            if (!HasBed(m,growth.Plants!)) continue;
+                            foreach (var (other,pose) in saplings.Plants!)
+                            {
+                                float dx=pose.m03-m.m03,dz=pose.m23-m.m23;
+                                if (dx*dx+dz*dz>ValleyTerrain.ReturnCrown*ValleyTerrain.ReturnCrown ||
+                                    Height(other,pose.m11)>4*stock) continue;
+                                mixed++;
+                                break;
+                            }
+                        }
+                        Check(mixed>0 && rejectedInland,"Lost the mixed outer canopy or its clear inner control.");
+                        Debug.Log($"Foreland beds={string.Join(",",rootedByBank)} mature={canopy} mixed={mixed}");
                         Sight(saplings,worker,-221,414,new Vector3(-208.301f,5.126f,416.011f),section);
+                        // ShoreRain return at 1568. Two sightlines over the
+                        // inner fold to the centre of the curving service road.
+                        var returning=new Vector3(-195.579f,17.676f,424.941f);
+                        Sight(saplings,worker,-216.870f,396,returning,section);
+                        Sight(saplings,worker,-217.546f,402,returning,section);
                         Check(west && east,"Lost rooted pockets on one side of the foreland relay.");
                         RelayCover(section,opening,surface,box);
                     }
@@ -864,6 +1005,7 @@ namespace Crossing.Editor
                 }
                 CheckForeshore(apronChart);
                 CheckForeshore(foreland);
+                CheckKnownRoots(foreland,surface,root.transform,box);
                 // The windfall belongs to the standing lot, never the
                 // public shore or the cutting targets. Use the same grove
                 // before and after the change of profile, including its

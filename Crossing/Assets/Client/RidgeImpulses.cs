@@ -56,16 +56,34 @@ namespace Crossing
                 Breech = slate ? new Color(1, .56f, .13f) : new Color(.85f, .95f, 1);
                 Tip = slate ? new Color(1, .73f, .32f) : new Color(.54f, .79f, 1);
                 if (mount == Hull.Cutter && !slate)
+                {
                     LightColour = Breech = new Color(1, .79f, .47f);
+                    Tip = Ember;
+                }
             }
 
-            // A single line covers the resolved segment. Tapers read in
-            // opposite ways even with the colour removed.
+            // Tapers read in opposite ways even with the colour removed.
             private const float RailStart = .90f, RailEnd = 1.14f, SlitStart = 1.17f, SlitEnd = .89f;
             // The Heavy and Cutwater release a short pressure cone. Leave
             // the narrow Far Shore rail and the pale Patrol slit distinct.
             private const float ConeStart = 1.28f, ConeEnd = .60f;
-            private bool Cutwater => !Bronze && (Hull)(Profile >> 1) == Hull.Cutter;
+            internal bool Cutwater => !Bronze && (Hull)(Profile >> 1) == Hull.Cutter;
+            internal float GasReach(float metres) => Mathf.Min(Weight, metres * .8f);
+
+            // CU-N03 shows a short hot tongue at the active barrel. Its
+            // length never advances. The independently resolved impact is
+            // present at onset. Without particles keep the full aim cue.
+            internal Vector3 ExposureEnd(Vector3 port, Vector3 hit, bool withImpacts)
+            {
+                if (!Cutwater || !withImpacts) return hit;
+                Vector3 axis = hit - port;
+                float length = axis.magnitude;
+                return length > 0 ? port + axis * (.60f * GasReach(length) / length) : port;
+            }
+
+            // The bright centre covers a fraction of a particle. Resolve
+            // the Guard's one-tick glint without extending its time or path.
+            internal float RoundGlint => (RailShot ? .184f : .225f) * Weight;
             internal bool Cone => Heavy || Cutwater;
             internal float StartScale => Cone ? ConeStart : Bronze ? RailStart : SlitStart;
             internal float EndScale => Cone ? ConeEnd : Bronze ? RailEnd : SlitEnd;
@@ -159,7 +177,7 @@ namespace Crossing
             var gun = Gun.At(view, actor);
             Streak(port, hit, now, gun, shot, view.CombatRules);
             Pressure(actor, ground, port, (hit - port).normalized, gun,
-                Mathf.Min(gun.Weight, Vector3.Distance(port, hit) * .8f), 0);
+                gun.GasReach(Vector3.Distance(port, hit)), 0);
         }
 
         // Both fire paths share the modelled gas at the bore. A travelling
@@ -185,21 +203,47 @@ namespace Crossing
                 Element(muzzle, at, velocity, tint, size, life, source: (uint)actor.Id);
             }
             emitters.Add(actor.Id);
-            bool ship = actor.Kind == Hull.Cutter;
             bool ivory = !gun.Bronze;
             bool rail = gun.RailShot;
             float scale = gun.Weight;
+            // CU-N03. The socket and white throat light together. Two
+            // asymmetric lobes peel apart over the barrel's recoil. The
+            // warm core stays inside the short tongue for its entire life.
+            if (gun.Cutwater)
+            {
+                var throat = port + bore * (.22f * reach);
+                Gas(port, bore * .12f, Ember, Apparent(port, .50f * scale), gun.Duration);
+                if (count > 1) Gas(throat, bore * reach, Spark, Apparent(port, .38f * scale), gun.Duration * .64f);
+                if (count <= 2) return;
+                Vector3 curl = Across(bore) * (2.1f * reach);
+                Vector3 plume = bore * (1.6f * reach) + Vector3.up * .86f;
+                Gas(throat, plume + curl, Chalk, Apparent(port, .76f * scale), .30f);
+                if (count > 3)
+                    Gas(throat, plume * .78f - curl, new Color(.68f, .65f, .61f, .46f),
+                        Apparent(port, .62f * scale), .23f);
+                return;
+            }
+            // CU-N12 vents along the barrel. Keep the compact white
+            // flash separate from the round supplied by the flight ledger.
+            if (ivory && actor.Kind == Hull.Patrol)
+            {
+                Gas(port, bore * .12f, Arc, Apparent(port, .348f * scale), gun.Duration);
+                if (count > 1) Gas(port, bore * (3.8f * reach), Chalk, Apparent(port, .54f * scale), .234f);
+                if (count > 2) Gas(port, bore * (1.9f * reach) + Vector3.up * .62f,
+                    Chalk, Apparent(port, .38f * scale), .193f);
+                if (count > 3) Gas(port, bore * .8f, Spark, Apparent(port, gun.TipDiameter), .046f);
+                return;
+            }
             // One pressure node centred on the live socket.
-            Color centre = ivory && !ship ? Arc : new Color(1, .79f, .40f);
+            Color centre = ivory ? Arc : new Color(1, .79f, .40f);
             float crown = rail ? .254f : gun.Bronze ? .418f : .348f;
             Gas(port, bore * .12f, centre, Apparent(port, crown * scale), gun.Duration);
             if (count == 1) return;
 
-            // FS-N07/11 reach a needle just ahead of the crown. CU-N12
-            // has a white core and pale exhaust. CU-N03 has a warmer lip.
+            // FS-N07/11 reach a needle just ahead of the crown.
             Vector3 tip = port + bore * ((rail ? .085f : .047f) * reach);
             Gas(tip, bore * ((rail ? 10.2f : 5.3f) * reach),
-                rail || ship && ivory ? Ember : Spark, Apparent(port, gun.TipDiameter),
+                rail ? Ember : Spark, Apparent(port, gun.TipDiameter),
                 rail ? .084f : .073f);
             if (count == 2) return;
 
@@ -215,8 +259,7 @@ namespace Crossing
                 return;
             }
             Color gas = ivory ? new Color(.88f, .89f, .90f, .42f) : new Color(.67f, .49f, .32f, .48f);
-            // Spread the same gas across the Heavy or Cutwater lip,
-            // keeping the Patrol puff tighter and forward of its socket.
+            // Spread the gas across the Heavy lip.
             float driftSpeed = ivory ? 2.40f : 1.75f;
             Vector3 drift = (gun.Cone ? bore * .5f : bore) * driftSpeed + Vector3.up * .85f;
             float spread = gun.Cone ? driftSpeed : .77f;
@@ -264,10 +307,15 @@ namespace Crossing
                 var chippedSlate=new Color(.105f,.136f,.227f);
                 var along=Vector3.Cross(leaf.Value,Vector3.up).normalized;
                 var outboard=FoilRelease(leaf.Value, along, force);
-                Chip(outboard+Vector3.up*.71f,Brass,Apparent(point,.107f),.36f,-72);
-                if(count>2) Chip(outboard-Vector3.up*.22f,chippedSlate,.089f,.348f,-245);
-                if(count>3) Chip(outboard-Vector3.up*.52f+tangent*.115f+along*.114f,chippedSlate,.082f,.325f,-317);
-                if(count>4) Chip(normal*force,Grit,.245f,.162f);
+                // FS-N07. Let the thin backing catch light above the rim
+                // while the two dark scales fall on different sides of it.
+                // Only the disclosed, fitted leaf supplies these axes.
+                Chip(outboard + Vector3.up * 1.85f, Brass, Apparent(point, .16f), .36f, -72);
+                if (count > 2) Chip(outboard - along * (1.72f * force) + Vector3.up * .54f,
+                    chippedSlate, Apparent(point, .13f), .348f, -245);
+                if (count > 3) Chip(outboard + along * (.52f * force) - Vector3.up * .25f,
+                    chippedSlate, Apparent(point, .11f), .325f, -317);
+                if (count > 4) Chip(normal * force, Grit, Apparent(point, .44f * force), .162f);
                 Grain(impact,point,normal,Graphite,count-5,-341,tag);
                 return;
             }

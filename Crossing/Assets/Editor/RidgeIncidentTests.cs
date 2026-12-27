@@ -331,7 +331,7 @@ namespace Crossing.Editor
                 Strike(4, 1, Tick + 1, true) }, hq, Body(2)));
             Check(mixed.TryTop(out var hurt) && hurt.Key == 1 && hurt.AlertSerial == 3 && hurt.Serial == 4 &&
                 hurt.Hits == 4 && hurt.Damage == 1 && hurt.Impact.Id == 2 && !mixed.Acknowledge(1, 1) &&
-                DuelDesk.IncidentText(hurt, Side.Custodians) == ("Guard #2 hit", "4 hits · 1 total damage") &&
+                DuelDesk.IncidentText(hurt, Side.Custodians) == ("Guard #2 hit", "4 hits seen · 1 damage") &&
                 DuelDesk.AttackWindow.TakeHighest(mixed) == IncidentUrgency.Moderate && !mixed.TakeAlert(out _) &&
                 mixed.Acknowledge(1, 3), "zero hull masked or escalated real damage");
             var loss = reader.Show(District(Tick + 3, 6, new[] { Strike(5, 2, Tick + 2, false, true),
@@ -468,6 +468,17 @@ namespace Crossing.Editor
 #endif
         public static void Verify()
         {
+            // Both the narrow status and full tactics report must reflect
+            // zero hull, while the historical bearing retains its floor.
+            foreach(var rule in new[] { RidgeCombatRules.District, RidgeCombatRules.Transit })
+            {
+                Check(DuelDesk.IncomingEffect(0,rule,false) == "No hull damage" &&
+                    DuelDesk.IncomingEffect(0,rule,true) == "0 damage", "bearing invented a hull hit");
+                Check(DuelDesk.IncomingEffect(1,rule,false) == "1% damage" &&
+                    DuelDesk.IncomingEffect(1,rule,true) == "1%", "bearing confused a multiplier and a hit");
+            }
+            Check(DuelDesk.IncomingEffect(0,RidgeCombatRules.Original,false) == "1 damage per hit" &&
+                DuelDesk.IncomingEffect(0,RidgeCombatRules.Original,true) == "1 per hit", "historical chip damage");
             Fronts();
             WideAlerts();
             LossVolley();

@@ -17,7 +17,8 @@ TREES = ("Fir", "FirSlim", "FirWide", "Larch", "LarchSlim", "LarchWide")
 STUDY = "083fd09065af88c4ff2523e3a348ae4938ef21d2a40db0b8a12399d5e17ba4ff"
 REBUILT = {
     "Fir": "50d39141f17d7fa16eda4f3b02cda1c8dde0f6868d68f5da88e7c0475aec8cab",
-    "FirWide": "216dfcc8ac60080710947de8d2d158971f0daffb4a9104b3ddf19964e25613c8"
+    "FirWide": "216dfcc8ac60080710947de8d2d158971f0daffb4a9104b3ddf19964e25613c8",
+    "LarchWide": "c6b0da52cacfa6598023e3414a65a3c344a7afdab636390c244e9e2d7f4d0897"
 }
 
 
@@ -100,7 +101,7 @@ def study(kits, reference):
 # A newly registered master does not inherit either optical role.
 TWIG_BOUNDS = {
     f"{tree}_LOD{level}": tuple(v/2048 for v in box)
-    for tree in ("Fir", "FirWide")
+    for tree in ("Fir", "FirWide", "LarchWide")
     for level, box in enumerate(((360.5, 2011.5, 349.5, 2006.5),
                                  (371.5, 2010.5, 349.5, 2012.5),
                                  (371.5, 2010.5, 349.5, 2012.5)))

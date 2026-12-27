@@ -1255,10 +1255,37 @@ namespace Crossing.Editor
                     return sea.RockRise(summit.X,summit.Y);
                 }
                 int west=Peak(0),east=Peak(1);
-                bool Touches(Vector3 p,out float lift)
+                // A flush decal could pass every position and height check.
+                // Compare real face angles to the same dry ray, not to world
+                // up or the shader's normal map. Reuse the existing half-metre
+                // samples. Revisit with changes to the cleavage or collider.
+                int fractures=0,inland=0,facets=0,contacts=0;
+                float cosine=Mathf.Cos(30*Mathf.Deg2Rad);
+                bool Broken(Vector3 face,Vector3 ground)=>face.y>0 && Vector3.Dot(face,ground)<cosine;
+                // Parallel grooves passed the tilt check. Reuse the same
+                // dry rays to measure the fracture axes on each approach.
+                // Double the angle so opposite sides of a groove count as
+                // one direction. Weight by the actual projected break area.
+                Vector3 westCuts=default,eastCuts=default;
+                static Vector3 CutAxis(Vector3 face,Vector3 ground)
                 {
+                    float x=face.x*ground.y-face.y*ground.x,z=face.z*ground.y-face.y*ground.z;
+                    float w=Mathf.Sqrt(x*x+z*z);
+                    return w>0 ? new Vector3((x*x-z*z)/w,2*x*z/w,w) : Vector3.zero;
+                }
+                // Two equal breaks must diverge more than the existing
+                // 30-degree fracture angle. A field of parallel ribs fails.
+                bool Varied(Vector3 cuts)=>cuts.x*cuts.x+cuts.y*cuts.y<cosine*cosine*cuts.z*cuts.z;
+                var control=CutAxis(Vector3.up+Vector3.right,Vector3.up);
+                Check(!Varied(control+CutAxis(Vector3.up+Vector3.left,Vector3.up)) &&
+                    Varied(control+CutAxis(Vector3.up+Vector3.forward,Vector3.up)),
+                    "Opposite faces of one groove counted as distinct cuts or crossing cuts rejected");
+                bool Touches(Vector3 p,out float lift,out Vector3 bearing)
+                {
+                    bearing=Vector3.up;
                     lift=0;
                     if(!floor.Raycast(new Ray(p+Vector3.up,Vector3.down),out var hit,2))return false;
+                    bearing=hit.normal;
                     lift=p.y-hit.point.y;
                     // 70 mm above the survey and 18 mm below. Allow one
                     // millimetre for the physics engine's ray intersection.
@@ -1273,11 +1300,24 @@ namespace Crossing.Editor
                     int y=map.MainY-Mathf.RoundToInt(1000*p.z);
                     if(sea.RockRise(x,y)<=0 || !seen.Add((Mathf.FloorToInt(2*p.x),Mathf.FloorToInt(2*p.z))))
                         continue;
-                    Check(Touches(p,out float lift) && !sea.Wet(x,y),
+                    Check(Touches(p,out float lift,out var bearing) && !sea.Wet(x,y),
                         $"{map.Code} unsupported dry slate at {p}, lift {lift}");
                     if(lift<=.008f)continue;
                     int bank=p.x<0 ? 1 : 2;
                     exposed|=bank;
+                    contacts++;
+                    // Count a distinct break of at least 30 degrees. A
+                    // sloping, uniformly lifted patch must still fail.
+                    var area=Vector3.Cross(positions[faces[i+1]]-positions[a],
+                        positions[faces[i+2]]-positions[a]);
+                    bool fracture=Broken(area.normalized,bearing);
+                    if(fracture)
+                    {
+                        if((fractures&bank)==0)
+                            Check(!Broken(bearing,bearing),$"{map.Code} flush mineral read as a fracture");
+                        fractures|=bank;
+                        facets++;
+                    }
                     if(Mathf.Abs(x-RidgeLayout.OriginX)>sea.SideStart)
                     {
                         // Real relief at both ends of the surveyed slope.
@@ -1287,8 +1327,16 @@ namespace Crossing.Editor
                         if(3*rise>2*peak)upper|=bank;
                     }
                     else if (map.Outcrops && y<=sea.ShelfTop-RidgeCoast.Slope)
+                    {
                         backs|=bank;
-                    if((rejected&bank)==0 && !Touches(p+Vector3.up*.15f,out _))rejected|=bank;
+                        if(fracture)
+                        {
+                            inland|=bank;
+                            if(p.x<0)westCuts+=CutAxis(area,bearing);
+                            else eastCuts+=CutAxis(area,bearing);
+                        }
+                    }
+                    if((rejected&bank)==0 && !Touches(p+Vector3.up*.15f,out _,out _))rejected|=bank;
                 }
                 Check(exposed==(1<<RidgeMap.Banks)-1 && rejected==exposed,
                     $"{map.Code} missing grade-bound cleavage, exposed={exposed} rejected={rejected}");
@@ -1300,8 +1348,13 @@ namespace Crossing.Editor
                 Check(backs==expectedBacks,$"{map.Code} dry approach {backs}, expected {expectedBacks}");
                 Check(upper==exposed && lower==exposed,
                     $"{map.Code} dry cleavage limited to one height upper={upper} lower={lower}");
+                Check(fractures==exposed && inland==expectedBacks,
+                    $"{map.Code} flat mineral on bank {fractures}/{exposed} or approach {inland}/{expectedBacks}");
+                Check(((expectedBacks&1)==0 || Varied(westCuts)) && ((expectedBacks&2)==0 || Varied(eastCuts)),
+                    $"{map.Code} parallel approach grooves west {westCuts} east {eastCuts}");
                 Debug.Log($"Cape cleavage {map.Code} patches={seen.Count} exposed={exposed} rejected={rejected} " +
-                    $"upper={upper} lower={lower} vertices={positions.Length} triangles={faces.Length/3}");
+                    $"upper={upper} lower={lower} vertices={positions.Length} triangles={faces.Length/3} " +
+                    $"contacts={contacts} fractures={facets} approach={inland}");
             }
             finally { Object.DestroyImmediate(mesh); }
         }

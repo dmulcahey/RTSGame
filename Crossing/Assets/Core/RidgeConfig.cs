@@ -840,6 +840,10 @@ namespace Crossing
                 Shot(attacker,Hull.Depot,damage,rules));
         }
 
+        // Minimum for a positive strike at a fully protected bearing.
+        // Derive it through the same rounding and floor as actual hits.
+        public static int PositiveHitFloor(RidgeCombatRules rules) => RidgeImpactResult.Adjust(1,0,rules);
+
         public int Shot(Hull attacker,Hull target,int damage,RidgeCombatRules rules=RidgeCombatRules.Original)
         {
             int index=attacker is Hull.Patrol or Hull.Heavy ? Counters.Index(attacker,target) : -1;
