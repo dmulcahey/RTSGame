@@ -9,6 +9,10 @@ namespace Crossing
     {
         internal static void SiteTrial()
         {
+            // This opening sends a main patrol past an already paid tower.
+            // Reuse its legal orders and endpoint checks, including the rival.
+            var crossing=RidgeMap.Generate(615,true).WithFrontier(true,true).WithCoast().WithEstuary();
+            OpportunityJourney(crossing,RidgeMap.StartsPerBank,true,"compact crossing",crossing:true);
             FreeSites();
             FreeSupply();
             FreeBankChecks();

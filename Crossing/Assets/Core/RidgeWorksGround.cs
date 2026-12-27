@@ -149,7 +149,8 @@ namespace Crossing
             if(v.Layout.WorldScale && !anchor) return "";
             foreach(var u in v.Visible)
                 if(u.Id!=crew && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
-                    (lot.WorldScale ? Duel.IndustryOverlap(lot,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading) : RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)))
+                    (lot.WorldScale ? Duel.BlocksFoundation(v.Layout,lot,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading) :
+                        RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)))
                     return "Clear the footprint first.";
             foreach(var w in v.Wrecks)
                 if(lot.Contains(w.X,w.Y)) return "Clear the wreck first.";

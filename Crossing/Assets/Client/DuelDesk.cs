@@ -243,7 +243,7 @@ namespace Crossing
             ridge.Present(view,side,watch!=null && watchPov==RidgeWatch.All,watch?.SpeedTenths??RidgeWatch.Minimum,
                 watch?.PlaybackPaused == true);
             ObserveIncidents();
-            ridge.CameraPath.Cutaway(view,CanCommand ? selected : null);
+            ridge.CameraPath.Cutaway(view,CanCommand ? selected : null,watch!=null);
             RefreshMonitor();
             ObserveIssue();
             if(dragging && !dragSurface.Matches(ridge.Lens)) dragging=false;

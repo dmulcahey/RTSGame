@@ -259,7 +259,7 @@ namespace Crossing
             return null;
         }
 
-        private static void OpportunityJourney(RidgeMap survey,int draw,bool travel,string label)
+        private static void OpportunityJourney(RidgeMap survey,int draw,bool travel,string label,bool crossing=false)
         {
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,deployments:draw);
             var initial=new[]{game.View(0),game.View(1)};
@@ -317,6 +317,8 @@ namespace Crossing
                 budget=Math.Max(budget,(m.Width+m.Height)*1000*Rate/v.Config.Speed(Hull.Patrol,v.Own));
             }
             var arrived=new int[lanes.Count];
+            int passing=crossing ? lanes.Single(l=>l.seat==1 && l.name=="main").id : 0;
+            int held=0,resumed=0;
             foreach(var lane in lanes)
                 Scenario.Order(game,lane.seat,new Directive(Maneuver.March,lane.id,lane.target.X,lane.target.Y,
                     flags:OrderFlags.Direct|OrderFlags.Exact));
@@ -368,6 +370,32 @@ namespace Crossing
                     }
                     else if(v.Units.Any(u=>u.Seat==seat && u.Kind==Hull.Tower && At(u,sites[seat]) && u.BuildTicks==0 &&
                         new RidgeSite(u).Foundation(v.Layout).Supported)) built[seat]=game.Tick;
+                    else if(crossing && seat==1 && resumed==0)
+                    {
+                        var patrol=v.ReportedContact(passing)!;
+                        var foreman=v.ReportedContact(builder)!;
+                        var site=RidgeSiting.Site(v.Layout,0,seat,Hull.Tower,sites[seat].X,sites[seat].Y,0,v.BankOf(seat));
+                        var wall=v.Units.SingleOrDefault(u=>u.Seat==seat && u.Kind==Hull.Tower && At(u,sites[seat]));
+                        int price=v.Config.Price(Hull.Tower);
+                        // Observe the actual clearance independently of the siting predicate.
+                        if(site.Distance(patrol.X,patrol.Y)<=v.Layout.Scale.Wall(patrol.Kind))
+                        {
+                            Require(wall==null,$"Foundation stranded passing patrol at tick {game.Tick}");
+                            if(held==0 && foreman.RouteHeld && !Duel.IndustryOverlap(site,v,patrol))
+                            {
+                                Require(foreman.Placement && foreman.FoundationId==0 && foreman.PaidAlloy==price &&
+                                    foreman.PlannedX==site.X && foreman.PlannedY==site.Y && RidgeSiting.InUse(v,site,builder),
+                                    $"Waiting builder lost paid site or disclosed obstruction at tick {game.Tick}");
+                                held=game.Tick;
+                            }
+                        }
+                        else if(wall!=null)
+                        {
+                            Require(held>0 && foreman.FoundationId==wall.Id && wall.PaidAlloy==price,
+                                $"Tower did not resume from escrow after the patrol cleared at tick {game.Tick}");
+                            resumed=game.Tick;
+                        }
+                    }
                 }
                 for(int j=0;j<lanes.Count;j++)
                 {
@@ -429,6 +457,7 @@ namespace Crossing
                     throw new InvalidOperationException($"Seat {seat} {name} patrol {id} stopped at {unit.X}/{unit.Y} "+
                         $"expected {p.X}/{p.Y} state {unit.State} tick {game.Tick}");
                 }
+            Require(!crossing || resumed>held && held>0,$"Missing patrol crossing witness: held={held}, resumed={resumed}");
             Require(!travel || grades.All(h=>h>=RidgeMap.ShelfRise) && bonus.All(mm=>mm>0),
                 "Missing high alloy or actual downhill observation");
         }

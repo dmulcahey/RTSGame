@@ -414,26 +414,28 @@ namespace Crossing
         internal readonly struct Apron
         {
             internal readonly Rect Bounds, Area, Paving;
-            internal readonly bool Oriented;
+            internal readonly bool Oriented,FullPier;
             private readonly Vector3 lip, across, forward, normal;
             internal int FrontAxis => Oriented ? 1 : 2;
             internal readonly float Front;
 
-            internal Apron(Rect world,Rect paving)
+            internal Apron(Rect world,Rect paving,bool fullPier=false)
             {
                 Bounds=Paving=paving;
                 Area=world;
                 Oriented=false;
+                FullPier=fullPier;
                 lip=across=forward=normal=default;
                 Front=world.yMax;
             }
 
             internal Apron(float half,float rear,float deckHalf,float deckRear,
-                Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe)
+                Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe,float? wetLength)
             {
                 this.lip=lip;
                 this.normal=normal;
                 Oriented=true;
+                FullPier=wetLength.HasValue;
                 across=bearing*Vector3.right;
                 forward=bearing*Vector3.forward;
                 Front=Vector3.Dot(toe,normal);
@@ -443,7 +445,7 @@ namespace Crossing
                 float drift=Mathf.Abs(Vector3.Dot(across,normal));
                 float lead=Vector3.Dot(forward,normal);
                 Area=Rect.MinMaxRect(-half,rear,half,(distance+half*drift)/lead);
-                Paving=Rect.MinMaxRect(-deckHalf,deckRear,deckHalf,(distance+deckHalf*drift)/lead);
+                Paving=Rect.MinMaxRect(-deckHalf,deckRear,deckHalf,wetLength ?? (distance+deckHalf*drift)/lead);
                 float r=deckHalf+Mathf.Max(Mathf.Abs(deckRear),Mathf.Abs(Paving.yMax));
                 Bounds=Rect.MinMaxRect(lip.x-r,lip.z-r,lip.x+r,lip.z+r);
             }
@@ -455,7 +457,7 @@ namespace Crossing
 
             internal bool Same(in Apron other) => Area.Equals(other.Area) && Paving.Equals(other.Paving) && Oriented==other.Oriented &&
                 lip.Equals(other.lip) && across.Equals(other.across) && forward.Equals(other.forward) &&
-                normal.Equals(other.normal) && Front==other.Front;
+                normal.Equals(other.normal) && Front==other.Front && FullPier==other.FullPier;
         }
 
         // Only when a visible loading apron replaces bank and strata.
@@ -532,6 +534,12 @@ namespace Crossing
                     }
                     bool rock=Slab(a) && Slab(b) && Slab(c);
                     var site=rock ? apron.Paving : apron.Area;
+                    // Detached strata under an installed estuary pier yield
+                    // to the whole pier in its own bearing. The underlying
+                    // shoreline still follows the shoe's shore-normal cut.
+                    bool pier=rock && apron.FullPier;
+                    int axis=pier ? 2 : apron.FrontAxis;
+                    float front=apron.Oriented && !pier ? apron.Front : site.yMax;
                     if(!apron.Oriented && !rock &&
                         (hi.x<=site.xMin || lo.x>=site.xMax || hi.z<=site.yMin || lo.z>=site.yMax))
                     {
@@ -544,7 +552,7 @@ namespace Crossing
                     {
                         var lower=Vector3.Min(pa,Vector3.Min(pb,pc));
                         var upper=Vector3.Max(pa,Vector3.Max(pb,pc));
-                        if(upper.x<=site.xMin || lower.x>=site.xMax || upper.z<=site.yMin || lower.y>=apron.Front)
+                        if(upper.x<=site.xMin || lower.x>=site.xMax || upper.z<=site.yMin || lower[axis]>=front)
                         {
                             result.Add(a);result.Add(b);result.Add(c);continue;
                         }
@@ -553,7 +561,11 @@ namespace Crossing
                     polygon.Add((a,pa));polygon.Add((b,pb));polygon.Add((c,pc));
                     Trim(0,site.xMin,1,apron.Oriented);Trim(0,site.xMax,-1,apron.Oriented);
                     Trim(2,site.yMin,1,apron.Oriented);
-                    Trim(apron.FrontAxis,apron.Oriented ? apron.Front : site.yMax,-1,apron.Oriented);
+                    Trim(axis,front,-1,apron.Oriented);
+                    // These tall courses are backed by the complete cut
+                    // and bed. Lowering by the shoe depth still leaves their
+                    // crests above a vessel's keel. Retain just the outside.
+                    if(pier)continue;
                     // Return the hidden ground below water. Even when the
                     // dock renderer culls, this remains a closed excavation.
                     if(polygon.Count<3)continue;

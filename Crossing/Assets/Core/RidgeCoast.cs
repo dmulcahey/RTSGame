@@ -377,6 +377,12 @@ namespace Crossing
                 int mouth=map.Estuary ? (exposed ? Roll(key,23100,27000) : Roll(key,14000,17900)) :
                     exposed ? Roll(key,23300,26700) : Roll(key,15000,17900);
                 int along=mouth,level=Lip(0);
+                // Let the river eat into the end of the landing. The dry
+                // working frontage begins beyond a sloping, flared throat.
+                // Keep the bend below the original crossing grade and the
+                // mineral pickup lane above it clear on both sides.
+                if(map.Estuary)
+                    level+=exposed ? Roll(key+70,7200,12300) : Roll(key+70,10400,16200);
                 Mouth(bank,mouth,level);
                 void To(int r,int y,int offset)
                 {
@@ -399,6 +405,9 @@ namespace Crossing
                     int station=bed+Roll(key+1,-4200,4200);
                     int inside=station-workingHalf;
                     int high=BaseY-(bank==shelter ? Roll(key+2,25200,34100) : Roll(key+2,36800,49600))-tide;
+                    int spare=inside-along-2*workingHalf;
+                    int turn=Math.Min(spare*2/3,Roll(key+71,6800,12900));
+                    To(mouth+turn,Lip(0),72);
                     Face(along+2*workingHalf);
                     int run=inside-along;
                     if(run>16000)
@@ -949,6 +958,16 @@ namespace Crossing
                     {
                         bool point=(i+bank+wind)%2==0;
                         int r=SideStart+(point ? Roll(key+4+i,77000,90000) : Roll(key+4+i,60000,73000));
+                        if(map.Estuary && i>=cuts.Length-4)
+                        {
+                            // The three rear slips sit along one continuous
+                            // strand. Carry a common drift through the whole
+                            // beach instead of alternating rock walls at
+                            // the sides of each public start.
+                            int reach=Roll(4280+bank,70100,81100);
+                            int rake=Roll(4282+bank,3400,6600)*(bank==shelter ? -1 : 1);
+                            r=SideStart+reach+(i-(cuts.Length-3))*rake+Roll(key+4+i,-1450,1450);
+                        }
                         if(i==fleetBay)
                             shoals[2+bank]=(OriginX+sign*(r+Roll(sample+4,35000,46500)),
                                 Roll(sample+5,cuts[i]+12500,cuts[i+1]-12500));

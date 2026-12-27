@@ -7,6 +7,8 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal bool IndustrialFootprintClear(RidgeSite proposed)=>WorksClear(proposed);
+
         internal void StageIndustrialOutage(int facility,bool offline)
         {
             using var edit=new Scenario.Edit(this);
@@ -274,8 +276,35 @@ namespace Crossing
             capture.Capture().Verify();
         }
 
+        // Isolate the body check from grade, work orders and escrow. Move
+        // the proposed support along the outside of a real opening. The
+        // last blocked millimetre clears the body but would trap its owner.
+        private static void IndustrialWall()
+        {
+            var survey=ConvoyBoard(IndustrialSeed).WithEstuary();
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
+            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            {
+                var v=game.View(seat);
+                int sign=seat==0 ? -1 : 1;
+                var scale=v.Layout.Scale;
+                var patrol=v.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Patrol)
+                    .OrderByDescending(u=>sign*u.X).First();
+                int wall=scale.Wall(patrol.Kind);
+                var sample=CampusReport.Proposed(seat,v.Own,0,0,true,true,scale:scale);
+                RidgeSite AtGap(int gap)=>CampusReport.Proposed(seat,v.Own,
+                    patrol.X+sign*(sample.HalfX+gap),patrol.Y,true,true,scale:scale);
+                var limit=AtGap(wall);
+                Require(scale.MaximumFoundationExtent>=wall &&
+                    !Duel.IndustryOverlap(limit,v,patrol) && !game.IndustrialFootprintClear(limit) &&
+                    game.IndustrialFootprintClear(AtGap(wall+1)),
+                    $"Works movement clearance on bank {seat} at {wall} mm");
+            }
+        }
+
         internal static void ScaleIndustrialChecks()
         {
+            IndustrialWall();
             foreach(int seat in new[]{0,1})
             {
                 RecordWorksTurn(seat);

@@ -576,12 +576,23 @@ namespace Crossing
                 RidgeConvoy.Blocks(site,kind,x,y);
         }
 
-        // The preview and the builder check the same parked body. A crane
-        // can build beside a stopped convoy even if the convoy cannot turn.
+        // A normal land unit always starts a route with the same wall
+        // clearance it uses in transit. Seating a foundation across that
+        // clearance can strand a physically separate unit permanently.
+        // Large convoys have an aligned exit at their parked bearing.
+        // Earlier survey generations retain their recorded site outcomes.
+        internal static bool BlocksFoundation(RidgeMap map,RidgeSite site,Side side,Hull kind,
+            int x,int y,int heading) =>
+            IndustryOverlap(site,side,kind,x,y,heading) ||
+            map.Estuary && map.WorldScale && RidgeStats.Mobile(kind) &&
+            !RidgeStats.Marine(kind) && !RidgeConvoy.Large(kind) && RidgeConvoy.Blocks(site,kind,x,y);
+
+        // The preview can warn only about disclosed bodies. The builder
+        // checks the physical positions again before creating the obstacle.
         internal static bool OnFootprint(RidgeMap map,RidgeSite site,Side side,Hull kind,
             int x,int y,int heading,int fx,int fy)
         {
-            if(!RidgeStats.Marine(kind)) return IndustryOverlap(site,side,kind,x,y,heading);
+            if(!RidgeStats.Marine(kind)) return BlocksFoundation(map,site,side,kind,x,y,heading);
             var ship=RidgeBody.From(kind,x,y,heading,fx,fy,side,map.Scale);
             var structure=RidgeSiting.TryShore(map,site,out var pier)
                 ? RidgeBody.From(Hull.Dock,pier.X,pier.Y,site.Heading,pier.DX,pier.DY,null,map.Scale)

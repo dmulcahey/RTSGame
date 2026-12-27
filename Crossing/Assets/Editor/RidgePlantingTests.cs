@@ -402,6 +402,10 @@ namespace Crossing.Editor
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 int parents=0,saplings=0,ferns=0,clusters=0,rejected=0;
+                var forms=new HashSet<string>();
+                int terminal=0;
+                float span=Math.Max(chart.Margin,Math.Max(Math.Abs(chart.Top),chart.Bottom))*.002f;
+                var box=GeometryUtility.CalculateFrustumPlanes(Matrix4x4.Ortho(-span,span,-span,span,-span,span));
                 for (int id=0;id<chart.GroveCount;id++)
                 {
                     var wood=new ValleyMesh();
@@ -429,7 +433,11 @@ namespace Crossing.Editor
                         int y=chart.MainY-Mathf.RoundToInt(m.m23*1000);
                         Check(m.determinant>0 && Mathf.RoundToInt(m.m13*1000)==chart.Grade(x,y)-65 &&
                             Fits(key,m,bank,id),$"Estuary {chart.Code} unsupported {key} at {x},{y}.");
-                        if (key is "LarchWide" or "FirWide" or "Fir") saplings++;
+                        if (key is "LarchWide" or "FirWide" or "Fir" or "Larch" or "LarchSlim" or "FirSlim")
+                        {
+                            forms.Add(key);
+                            saplings++;
+                        }
                         if (key=="NurseryGreen") ferns++;
                     }
                     var field=new RidgePlanting(foliage,8);
@@ -437,6 +445,17 @@ namespace Crossing.Editor
                     var first=trunks[0];
                     Check(field.TryTrunk(first.Item2.GetColumn(3),true,out var cut,out float height) &&
                         cut==(Vector3)first.Item2.GetColumn(3) && height>0,"Missing real clearing socket.");
+                    // At the terminal tier the broadleaf proxy carries both
+                    // trunk and leaves. Verify every actual planted pose still
+                    // submits. This is not a claim about pixel coverage.
+                    field.Add(leaves,root);
+                    int submitted=0;
+                    field.Inspect(Vector3.up*span,.0001f,box,(settings,_,_,_,count)=>{
+                        Check(settings.shadowCastingMode==ShadowCastingMode.Off,"Far canopy cast a shadow.");
+                        submitted+=count;
+                    });
+                    Check(submitted==plants.Count,"Terminal tier lost or duplicated a woodlot crown.");
+                    terminal+=submitted;
                     // Deliberately put a stem inside the enclosing rectangle
                     // at a corner that misses the union of the true bodies.
                     foreach (int dx in new[]{-outer.Width,outer.Width})
@@ -454,10 +473,10 @@ namespace Crossing.Editor
                         rejected++;
                     }
                 }
-                Check(parents>0 && saplings>0 && ferns>0 && clusters>0 && rejected>0,
+                Check(parents>0 && forms.Count>1 && ferns>0 && clusters>0 && rejected>0,
                     "Missing mixed canopy, understory or open inlet on "+chart.Code);
                 Debug.Log($"Estuary {chart.Code}/{bank} clusters={clusters} parents={parents} "+
-                    $"saplings={saplings} ferns={ferns} invalidCorners={rejected}");
+                    $"saplings={saplings} forms={forms.Count} ferns={ferns} terminal={terminal} invalidCorners={rejected}");
             }
         }
 
@@ -474,11 +493,13 @@ namespace Crossing.Editor
                 if ((row&8)!=0) Array.Fill(mask,byte.MaxValue,row*width,width);
             var floor=ValleyTerrain.Verges(chart,mask,width,south,default);
             var counts=new int[RidgeMap.Banks];
+            var sedges=new int[RidgeMap.Banks];
             foreach (var (key,m) in floor.Plants!)
             {
                 int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
                 int y=chart.MainY-Mathf.RoundToInt(m.m23*1000);
-                if (chart.Grade(x,y)-Mathf.RoundToInt(m.m13*1000)!=44) continue;
+                int sink=chart.Grade(x,y)-Mathf.RoundToInt(m.m13*1000);
+                if (sink!=44 && sink!=26) continue;
                 int bank=x<RidgeLayout.OriginX ? 0 : 1;
                 int strip=south+Mathf.FloorToInt((chart.MainY-y)*.002f);
                 if ((strip&8)==0 || m.determinant<=0 ||
@@ -499,11 +520,17 @@ namespace Crossing.Editor
                     if (radius>gap*.001f+.001f || p.y>ceiling+.001f)
                         throw new InvalidOperationException($"Mantle {key} entered a clearing or overtopped a patrol at {x},{y}.");
                 }
-                extras.AddStand(key,m);
-                counts[bank]++;
+                if (sink==26 && key=="StrandSedge") sedges[bank]++;
+                if (sink==44)
+                {
+                    extras.AddStand(key,m);
+                    counts[bank]++;
+                }
             }
             foreach (var n in counts) Check(n>0,"Missing public mantle on "+chart.Code);
-            Debug.Log($"Field mantle {chart.Code} on alternate strips west={counts[0]} east={counts[1]}.");
+            foreach (var n in sedges) Check(n>0,"All inland field runs lost their sedge on "+chart.Code);
+            Debug.Log($"Field mantle {chart.Code} on alternate strips west={counts[0]} east={counts[1]} "+
+                $"field sedges={sedges[0]}/{sedges[1]}.");
         }
 
 #if UNITY_INCLUDE_TESTS

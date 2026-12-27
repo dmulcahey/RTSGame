@@ -43,8 +43,9 @@ namespace Crossing
                 }
                 return shade;
             }
-            // Seed the oldest trees first so that the first sapling in
-            // one part cannot displace a mature tree in another.
+            // A lobe describes harvestable ground, not a planting station.
+            // Establish the dominant trees, fill the wider shoulders with
+            // their companions, then let younger cohorts colonize the gaps.
             for (int generation=0;generation<2;generation++)
             foreach (var body in map.GroveBodies(bank,index))
             {
@@ -59,31 +60,47 @@ namespace Crossing
                 float age=Mathf.Clamp01(Pick(.36f,1)+.41f*wet-.38f*exposed);
                 int ox=body.X+Mathf.RoundToInt(body.Width*Pick(-.22f,.22f));
                 int oy=body.Y+Mathf.RoundToInt(body.Depth*Pick(-.22f,.22f));
+                float area=body.Width*.002f*(body.Depth*.002f);
                 if (generation==0)
                 {
-                    var foot=Root(ox,oy);
-                    var ground=new Vector2(foot.x,foot.z);
-                    float shade=Shade(ground,out float gap);
-                    float room=Room(ox,oy,out var home);
-                    if (gap<.85f*room || shade>.46f) continue;
-                    // Open, wet lowlands support spreading crowns. Higher
-                    // shelves carry taller, narrow forks over the seedlings.
-                    int form=wet>.58f && exposed<.45f ? 1 : age>.75f && room>3 ? 2 : 0;
-                    var (name,_,_)=RidgeEast.TreeDesign(form);
-                    var leaf=ValleyTerrain.PlantEnvelope(name+"Leaf",map.Scale);
-                    var trunk=ValleyTerrain.PlantEnvelope(name+"Wood",map.Scale);
-                    var bounds=leaf.Shape;
-                    bounds.Encapsulate(trunk.Shape);
-                    float radius=Mathf.Max(leaf.Radius,trunk.Radius);
-                    float spread=Mathf.Min(room/radius,Mathf.Lerp(.51f,.94f,age));
-                    float rise=Mathf.Min(1.73f*spread,Mathf.Lerp(.61f,1.19f,age));
-                    var pose=Matrix4x4.TRS(foot,Quaternion.Euler(0,draw.Next(360),0),
-                        new Vector3(spread,rise,spread*Pick(.73f,1)));
-                    var light=new Vector3(axis.x,0,axis.y);
-                    pose=Canopy(pose,bounds,home,map,light*(.07f+.08f*exposed),51,light);
-                    wood.AddStand(name+"Wood",pose);
-                    leaves.AddStand(name+"Leaf",pose);
-                    canopy.Add((ground,radius*pose.GetColumn(0).magnitude*.71f));
+                    var spreading=map.Scale.Get("QuayParasol");
+                    int openings=Mathf.CeilToInt(area/(spreading.WidthM*spreading.DepthM));
+                    float bearing=Pick(0,2*Mathf.PI);
+                    for (int j=0;j<openings;j++)
+                    {
+                        float arc=bearing+j*2.399963f;
+                        float reach=j==0 ? 0 : Pick(.45f,.77f);
+                        int x=ox+Mathf.RoundToInt(body.Width*reach*Mathf.Cos(arc));
+                        int y=oy-Mathf.RoundToInt(body.Depth*reach*Mathf.Sin(arc));
+                        var foot=Root(x,y);
+                        var ground=new Vector2(foot.x,foot.z);
+                        float shade=Shade(ground,out float gap);
+                        float room=Room(x,y,out var home);
+                        if (room+RidgePlanting.WindMargin<RidgeLayout.Clearance*.001f ||
+                            shade>.24f || gap<Mathf.Min(.39f*room,1.6f)) continue;
+                        // A tall emergent and lower, spreading companions.
+                        // Allow branches to overlap, never a root or crown
+                        // outside this clearing's true surveyed footprint.
+                        float open=Mathf.Min(room,gap*1.65f);
+                        int form=open>3.2f && j==0 && age>.42f ? 2 :
+                            Pick(0,1)<.18f+.6f*wet-.17f*exposed ? 1 : 0;
+                        var (name,_,_)=RidgeEast.TreeDesign(form);
+                        var leaf=ValleyTerrain.PlantEnvelope(name+"Leaf",map.Scale);
+                        var trunk=ValleyTerrain.PlantEnvelope(name+"Wood",map.Scale);
+                        var bounds=leaf.Shape;
+                        bounds.Encapsulate(trunk.Shape);
+                        float radius=Mathf.Max(leaf.Radius,trunk.Radius);
+                        float growth=j==0 ? Pick(.95f,1.17f) : Pick(.61f,.97f);
+                        float spread=Mathf.Min(open/radius,growth*Mathf.Lerp(.72f,.97f,age));
+                        float rise=Mathf.Min(1.95f*spread,growth*Mathf.Lerp(.79f,1.29f,age));
+                        var pose=Matrix4x4.TRS(foot,Quaternion.Euler(0,draw.Next(360),0),
+                            new Vector3(spread,rise,spread*Pick(.72f,.99f)));
+                        var light=new Vector3(axis.x,0,axis.y);
+                        pose=Canopy(pose,bounds,home,map,light*(.07f+.08f*exposed),51,light);
+                        wood.AddStand(name+"Wood",pose);
+                        leaves.AddStand(name+"Leaf",pose);
+                        canopy.Add((ground,radius*pose.GetColumn(0).magnitude*.66f));
+                    }
                     continue;
                 }
 
@@ -91,8 +108,7 @@ namespace Crossing
                 // uneven scallops. The open upper lip stays sparse. Density
                 // follows surveyed area and the native crown's dimensions.
                 var adult=map.Scale.Get("FirWide");
-                float area=body.Width*.002f*(body.Depth*.002f);
-                int recruits=Mathf.CeilToInt(area*(1.3f+1.05f*age)/(adult.WidthM*adult.DepthM));
+                int recruits=Mathf.CeilToInt(area*(1+.78f*age)/(adult.WidthM*adult.DepthM));
                 float bend=Pick(-.55f,.55f);
                 float turn=Pick(0,2*Mathf.PI);
                 for (int j=0;j<recruits;j++)
@@ -107,14 +123,20 @@ namespace Crossing
                     var foot=Root(x,y);
                     var ground=new Vector2(foot.x,foot.z);
                     float shade=Shade(ground,out float gap);
-                    if (gap<.73f) continue;
-                    float light=Mathf.Clamp01(1-.83f*shade);
-                    float vigor=Mathf.Clamp01((.32f+.66f*age+.42f*light-.48f*r*r)*Pick(.59f,1.24f));
-                    string key=Pick(0,1)<wet ? "FirWide" : exposed>.53f ? "Fir" : "LarchWide";
+                    if (gap<.62f) continue;
+                    // Recruit full spires where a first canopy has left
+                    // space overhead. A stem at the drip line can still
+                    // share the sky with the tree next to it.
+                    float light=Mathf.Clamp01(.48f+.22f*gap-.8f*shade);
+                    float vigor=Mathf.Clamp01((.49f+.66f*age+.32f*light-.48f*r*r)*Pick(.67f,1.25f));
+                    bool fir=Pick(0,1)<.18f+.63f*wet;
+                    bool slender=gap<1.14f || exposed>.61f;
+                    string key=slender ? (fir ? "FirSlim" : "LarchSlim") :
+                        vigor>.68f ? (fir ? "FirWide" : "LarchWide") : (fir ? "Fir" : "Larch");
                     var tree=ValleyTerrain.PlantEnvelope(key,map.Scale);
-                    float height=map.Scale.Get(key).HeightM*(.19f+1.02f*vigor)*light;
-                    float width=Mathf.Min(room,Mathf.Min(height*Pick(.21f,.43f),gap*.75f));
-                    height=Mathf.Min(height,4.8f*width);
+                    float height=map.Scale.Get(key).HeightM*(.26f+1.35f*vigor)*light;
+                    float width=Mathf.Min(room,Mathf.Min(height*Pick(.24f,.42f),gap*1.23f));
+                    height=Mathf.Min(height,(slender ? 5.1f : 4.3f)*width);
                     if (height<.79f) continue;
                     float spread=width/tree.Radius;
                     var pose=Matrix4x4.TRS(foot,Quaternion.Euler(0,draw.Next(360),0),
@@ -130,15 +152,19 @@ namespace Crossing
             // A low, flowering fringe gathers beyond the drip line.
             foreach (var (centre,radius) in canopy)
             {
-                if (radius<.63f) continue;
+                if (radius<.83f) continue;
                 int x=RidgeLayout.OriginX+Mathf.RoundToInt(centre.x*1000);
                 int y=map.MainY-Mathf.RoundToInt(centre.y*1000);
                 var draw=new System.Random(unchecked(x*923+y*717+climate));
                 float angle=(float)draw.NextDouble()*2*Mathf.PI;
-                float reach=radius*(.49f+.64f*(float)draw.NextDouble());
-                int u=x+Mathf.RoundToInt(1000*reach*Mathf.Cos(angle));
-                int v=y-Mathf.RoundToInt(1000*reach*Mathf.Sin(angle));
-                ValleyTerrain.Copse(map,u,v,Mathf.Clamp01(radius*.48f),false,Floor);
+                int skirts=Mathf.CeilToInt(radius*.46f);
+                for (int i=0;i<skirts;i++,angle+=2.399963f)
+                {
+                    float reach=radius*(.49f+.64f*(float)draw.NextDouble());
+                    int u=x+Mathf.RoundToInt(1000*reach*Mathf.Cos(angle));
+                    int v=y-Mathf.RoundToInt(1000*reach*Mathf.Sin(angle));
+                    ValleyTerrain.Copse(map,u,v,Mathf.Clamp01(radius*.48f),false,Floor);
+                }
             }
             void Floor(string key,int x,int y,int yaw,Vector3 size)
             {

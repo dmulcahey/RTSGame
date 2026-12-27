@@ -78,6 +78,8 @@ namespace Crossing
         private int apertureDepth;
         private static readonly int ApertureCount = Shader.PropertyToID("_RidgeApertureCount");
         private static readonly int ApertureData = Shader.PropertyToID("_RidgeApertures");
+        private static readonly int PlantCut = Shader.PropertyToID("_RidgePlantAperture");
+        internal Vector4 PlantAperture { get; set; }
         internal int Apertures { get; set; }
         internal void OpenAperture(float x,float y,float near,float radius)
         {
@@ -267,25 +269,37 @@ namespace Crossing
                 range && peak >= 2000 ? HDRACESPreset.ACES2000Nits : HDRACESPreset.ACES1000Nits);
         }
 
+        private void BindApertures()
+        {
+            if(Apertures!=0) apertureIndex.Bind();
+            if(PlantAperture.w>0) Shader.SetGlobalVector(PlantCut,PlantAperture);
+        }
+
+        private void UnbindApertures()
+        {
+            if(Apertures!=0) apertureIndex.Unbind();
+            if(PlantAperture.w>0) Shader.SetGlobalVector(PlantCut,Vector4.zero);
+        }
+
         private void BeginApertures(ScriptableRenderContext context,Camera camera)
         {
             // A nested mirror or probe temporarily hides its caller's table.
             if (apertureDepth != 0)
             {
-                if (apertureDepth++ == 1) apertureIndex.Unbind();
+                if (apertureDepth++ == 1) UnbindApertures();
                 return;
             }
-            if(camera!=Tactical || Apertures==0) return;
-            apertureIndex.Upload(apertures,Apertures);
-            apertureIndex.Bind();
+            if(camera!=Tactical || Apertures==0 && PlantAperture.w<=0) return;
+            if(Apertures!=0) apertureIndex.Upload(apertures,Apertures);
+            BindApertures();
             apertureDepth = 1;
         }
 
         private void EndApertures(ScriptableRenderContext context,Camera camera)
         {
             if (apertureDepth == 0) return;
-            if (--apertureDepth == 0) apertureIndex.Unbind();
-            else if (apertureDepth == 1) apertureIndex.Bind();
+            if (--apertureDepth == 0) UnbindApertures();
+            else if (apertureDepth == 1) BindApertures();
         }
 
         // The two river mirrors inherit this exclusion from their source lens.
@@ -452,6 +466,7 @@ namespace Crossing
             RenderPipelineManager.beginCameraRendering -= BeginRendering;
             RenderPipelineManager.endCameraRendering -= EndRendering;
             mirrorAir.Clear();
+            if(apertureDepth==1) UnbindApertures();
             apertureIndex.Dispose();
             RenderPipelineManager.beginCameraRendering -= RefreshWaterDepth;
             waterDepth?.Dispose();

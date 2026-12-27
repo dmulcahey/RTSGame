@@ -353,6 +353,17 @@ namespace Crossing
                         descent ? Mathf.Lerp(.08f,.42f,Smooth(.39f,.67f,moisture)) : .15f;
                     bool rough=meadow && !descent && !verge && !drilled;
                     if (rough) chance=Mathf.Lerp(.08f,.66f,Smooth(.22f,.68f,moisture));
+                    // A group shares its catchment with adjacent holdings.
+                    // Broad, continuous runs form in the hollows. Dry spurs
+                    // carry broken stubble rather than the same random tufts.
+                    float colony=0;
+                    if (map.Estuary)
+                    {
+                        float shelter=Hollow(climate,p.x*.43f,p.y*.43f);
+                        colony=Smooth(.32f,.68f,.57f*moisture+.43f*shelter);
+                        chance=drilled ? Mathf.Lerp(.1f,.51f,colony) :
+                            Mathf.Lerp(verge ? .21f : .13f,.89f,colony);
+                    }
                     if (drift.NextDouble()>Mathf.Lerp(chance,.96f,tended)*(.72f+.50f*moisture)) continue;
 
                     // Use the field's surveyed long axis for drilled crops.
@@ -389,6 +400,15 @@ namespace Crossing
                     float pitchAlong=drilled ? drift.Next(510,734) : hedge ? 590 : 480;
                     float high=drilled ? CropHeight(maturity) : hedge ? .6f : .34f+.14f*moisture;
                     bool flowers=!drilled && drift.NextDouble()<.16f+.69f*moisture;
+                    if (map.Estuary && !drilled)
+                    {
+                        // One species dominates a run. A second takes over
+                        // the loose ends and the dry flank of the contour.
+                        high=.42f+.42f*colony;
+                        flowers&=drift.NextDouble()<.22;
+                        stems=drift.Next(6,10)+Mathf.RoundToInt(5*colony);
+                    }
+                    float mix=map.Estuary ? (float)drift.NextDouble() : 0;
                     for (int row=0;row<rows;row++)
                     for (int i=0;i<stems;i++)
                     {
@@ -445,8 +465,18 @@ namespace Crossing
                         int yaw=drift.Next(360);
                         if (patch.HasValue && (sign*px<firstR || sign*px>=radialEnd ||
                             pz+map.Station<firstN || pz+map.Station>=lastN)) continue;
-                        leaves.AddStand(grain ? "FieldBarley" : bloom ? "NurseryBloom" : "NurseryGreen",
-                            Matrix4x4.TRS(root,Quaternion.Euler(0,yaw,0),scale));
+                        string key=grain ? "FieldBarley" : bloom ? "NurseryBloom" : "NurseryGreen";
+                        if (map.Estuary)
+                        {
+                            if (!drilled && !bloom)
+                            {
+                                float edge=Mathf.Abs(2f*i/(stems-1)-1);
+                                float fern=.09f+.59f*colony-.42f*edge;
+                                if (mix>fern) key=moisture<.34f && !verge ? "FieldBarley" : "StrandSedge";
+                            }
+                            GroundCover(map,leaves,key,root,wx,wy,yaw,scale,colony);
+                        }
+                        else leaves.AddStand(key,Matrix4x4.TRS(root,Quaternion.Euler(0,yaw,0),scale));
                     }
                 }
             }
@@ -507,9 +537,10 @@ namespace Crossing
                         }
                     }
                     root.y=(map.Grade(px,py)-26)*.001f;
-                    leaves.AddStand(key,
-                        Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),
-                            new Vector3(spread,tall,spread*.9f)));
+                    var size=new Vector3(spread,tall,spread*.9f);
+                    int yaw=draw.Next(360);
+                    if (map.Estuary) GroundCover(map,leaves,key,root,px,py,yaw,size,heart);
+                    else leaves.AddStand(key,Matrix4x4.TRS(root,Quaternion.Euler(0,yaw,0),size));
                 }
             }
 
@@ -588,7 +619,10 @@ namespace Crossing
             bool Inland(int x,int z)
             {
                 int north=z+map.Station;
-                if (sign*x<29000 || (north>RidgeMap.OldNorth-2000 && north<RidgeMap.ShelfEntry+2000))
+                // In the estuary the public land, gate and road masks above
+                // already resolve the actual crossing and feeder shoulders.
+                if (!map.Estuary && (sign*x<29000 ||
+                    (north>RidgeMap.OldNorth-2000 && north<RidgeMap.ShelfEntry+2000)))
                     return false;
                 foreach (var p in bays)
                 {
@@ -652,6 +686,12 @@ namespace Crossing
                         int grade=map.Grade(RidgeLayout.OriginX+x,map.MainY-z);
                         var root=new Vector3(x,grade-26,z)*.001f;
                         var size=new Vector3(spread,tall,spread*.88f);
+                        if (map.Estuary)
+                        {
+                            GroundCover(map,leaves,key,root,RidgeLayout.OriginX+x,map.MainY-z,
+                                draw.Next(360),size,strength);
+                            continue;
+                        }
                         if (meadow) size=MeadowCrown(key,size,strength);
                         leaves.AddStand(key,Matrix4x4.TRS(root,Quaternion.Euler(0,draw.Next(360),0),size));
                     }

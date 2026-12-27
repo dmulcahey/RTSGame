@@ -12,6 +12,7 @@ namespace Crossing
     internal static class ValleySea
     {
         private static readonly int Estuary = Shader.PropertyToID("_Estuary");
+        private static readonly int TidalCuts = Shader.PropertyToID("_TidalCuts");
         private const int Offshore = 6200000;
         private const int Step = 3000;
         private const float MirrorMargin = 140;
@@ -259,6 +260,7 @@ namespace Crossing
             internal const int Radius = 27000;
             internal int Reach;
             internal float Cover, Sand;
+            internal float Shelf;
             internal float Gap => (Radius - Reach)*.001f;
             private float Weight => Mathf.SmoothStep(0, 1, Reach / 8500f);
             internal Color32 Deposit => new Color(Sand, Cover, Weight, 0);
@@ -267,6 +269,17 @@ namespace Crossing
             {
                 float depth = sounding*.001f;
                 if (Reach == 0 || depth <= RidgeCoast.Draft*.001f) return depth;
+                if(Shelf>0)
+                {
+                    // Use the *actual* depth of the nearest public toe. Let
+                    // the current scour behind the outer bar instead of
+                    // following an entire rectangular chart contour.
+                    float toe=RidgeCoast.Draft*.001f;
+                    float foot=Mathf.SmoothStep(0,1,(depth-toe)/1.27f);
+                    float grade=Mathf.SmoothStep(0,1,(depth-toe)/(4.9f+1.35f*Sand));
+                    float shelf=Mathf.Lerp(1.24f+Shelf*.41f,5.83f+Shelf,grade);
+                    return Mathf.Lerp(depth,Mathf.Clamp(shelf,toe+.23f,depth+1),Weight*foot);
+                }
                 // Preserve the surveyed toe and a full vessel draft under
                 // the whole shelf. Cut a channel behind a recurved outer
                 // bar, then run its ends out into the original deep bed.
@@ -343,8 +356,14 @@ namespace Crossing
                     bool fresh=s.Reach==0;
                     s.Reach=radius-gap;
                     if (!fresh) continue;
-                    s.Sand=Sediment((x-RidgeLayout.OriginX)*.001f,(map.MainY-y)*.001f,map.Estuary);
+                    float wx=(x-RidgeLayout.OriginX)*.001f,wz=(map.MainY-y)*.001f;
+                    s.Sand=Sediment(wx,wz,map.Estuary);
                     s.Cover=Cover(x,y);
+                    if(map.Estuary)
+                    {
+                        float channel=Mathf.PerlinNoise(49+wx*.091f+wz*.034f,71+wz*.062f-wx*.038f);
+                        s.Shelf=.09f+1.32f*(1-s.Sand)+.68f*channel+.44f*(1-s.Cover);
+                    }
                 }
             }
             foreach (var edge in coast.Shores)
@@ -386,6 +405,7 @@ namespace Crossing
         internal static Transform Build(Transform parent,RidgeMap map,Material river,Chart chart)
         {
             RidgeCoast coast = map.Coast ?? throw new ArgumentException("Sea requires a coastal survey.");
+            if(!RiverMirror.Lit)river.SetFloat(TidalCuts,map.Estuary ? 1 : 0);
             const int origin = RidgeLayout.OriginX;
             int top = coast.ShelfTop;
             int station = map.MainY - top;

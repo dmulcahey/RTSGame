@@ -29,6 +29,29 @@ namespace Crossing
             }
         }
 
+        // Public road terminals need real routes even if the grove never
+        // touches the junction itself. Cover the player and inset route
+        // consumers with the same generated geometry, before any clearing.
+        private static void ForestRoads(RidgeMap map)
+        {
+            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            {
+                int links=0;
+                var connected=new bool[map.DrySites];
+                foreach(var segment in map.Roads(seat))
+                {
+                    Require(map.Clear(segment.X,segment.Y,segment.U,segment.V),
+                        $"Forest crossed public road {map.Code} {seat} {segment}");
+                    for(int i=SiteCount;i<map.DrySites;i++)
+                        if((segment.U,segment.V)==map.PickupAt(i,SlotCount/2)) connected[i]=true;
+                    links++;
+                }
+                Require(links>0,"No public routes on "+map.Code);
+                for(int i=SiteCount;i<map.DrySites;i++)
+                    if(map.Site(i).Seat==seat) Require(connected[i],$"Lost public pickup {i} on {map.Code}");
+            }
+        }
+
         // Exercise the compound obstacle in the regular estuary suite.
         // Comparing independent closed-rectangle tests with point, tile,
         // movement and sight queries catches a reverted enclosing box or
@@ -41,6 +64,8 @@ namespace Crossing
             var map=survey.AtScale().WithSites(Array.Empty<RidgeSite>());
             var other=restored.AtScale();
             int rows=0,notches=0,spread=0;
+            ForestRoads(map);
+            int matureBanks=0;
             ulong all=0;
             for(int seat=0;seat<RidgeMap.Banks;seat++)
             for(int i=0;i<map.GroveCount;i++)
@@ -53,9 +78,14 @@ namespace Crossing
                     "Missing or non-reproducible stand "+label);
                 if(bodies.Length>3) spread++;
                 int l=int.MaxValue,t=l,r=int.MinValue,b=r;
+                int cores=0;
                 for(int j=0;j<bodies.Length;j++)
                 {
                     var p=bodies[j];
+                    // A mature belt needs multiple connected areas big
+                    // enough for 10 m canopy spans, beyond its seed patch.
+                    const int radius=5000;
+                    if(p.Width>=radius && p.Depth>=radius) cores++;
                     l=Math.Min(l,p.X-p.Width); r=Math.Max(r,p.X+p.Width);
                     t=Math.Min(t,p.Y-p.Depth); b=Math.Max(b,p.Y+p.Depth);
                     bool connected=j==0;
@@ -68,6 +98,7 @@ namespace Crossing
                     Require(connected && map.Coast!.Dry(p.X,p.Y,p.Width,p.Depth) && map.Blocked(p.X,p.Y),
                         $"Disconnected, submerged or missing body {j} {p} of {label}");
                 }
+                if(cores>=2) matureBanks|=1<<seat;
                 Require((l,t,r,b)==(g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth),
                     "Loose broad phase "+label);
                 foreach(var (x,y) in new[]{(l,t),(r,t),(l,b),(r,b)})
@@ -93,6 +124,7 @@ namespace Crossing
                 rows+=bodies.Length;
             }
             var cut=map.WithClearings(all);
+            Require(matureBanks==(1<<RidgeMap.Banks)-1,"No mature woodland belt on both approaches "+map.Code);
             Require(spread>0 && notches>=map.GroveCount && cut.TerrainRows.Length==map.TerrainRows.Length-rows &&
                 cut.TerrainRows.SequenceEqual(cut.Terrain()) && cut.WithClearings(0).TerrainRows.SequenceEqual(map.TerrainRows),
                 "Missing succession, irregular woodland edges or per-body clearings "+map.Code);
@@ -141,6 +173,15 @@ namespace Crossing
         // normal order path in the felling and supply fixtures.
         public static void WoodlandChecks()
         {
+            // The two shorter return shores projected a mine connector
+            // onto water. On the sparse long survey a closed belt trapped
+            // a perfectly dry street junction. Pin the offending surveys.
+            foreach(var (seed,compact,expanded,rich) in new[]{
+                (68231,false,false,false),(68231,false,false,true),(615,true,true,false)})
+            {
+                var plan=RidgeMap.Generate(seed,compact).WithFrontier(expanded,rich).WithCoast().WithEstuary();
+                ForestRoads(plan.AtScale().WithSites(Array.Empty<RidgeSite>()));
+            }
             foreach(bool compact in new[]{false,true})
             {
                 EstuaryWoods(68231,compact);

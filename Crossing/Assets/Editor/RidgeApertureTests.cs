@@ -16,6 +16,7 @@ namespace Crossing.Editor
     {
         private const int Size=257; // One row of pixel centres on the optical axis.
         private const string Count="_RidgeApertureCount", Data="_RidgeApertures";
+        private const string Plants="_RidgePlantAperture";
 
         private static void Check(bool valid,string message)
         {
@@ -177,21 +178,25 @@ namespace Crossing.Editor
                 Check(!ShaderUtil.ShaderHasError(surface.shader),"Compilation failed for "+name);
             }
 
-            void Draw(Camera source,DuelView report,float depth,bool hole,int count,bool equipment=true)
+            void Draw(Camera source,DuelView report,float depth,bool hole,int count,bool equipment=true,Mesh? mesh=null)
             {
                 begin(default,source);
                 try
                 {
                     Check(Shader.GetGlobalInteger(Count)==count,"Wrong published count for "+source.name);
+                    var plant=source==lens ? rig.PlantAperture : Vector4.zero;
+                    Check(Shader.GetGlobalVector(Plants)==plant,"Wrong vegetation window for "+source.name);
                     var table=Shader.GetGlobalTexture(Data);
                     Check((table!=null)==(count>0),"Unexpected aperture binding for "+source.name);
-                    if (count>0)
+                    if (count>0 || plant.w>0)
                     {
                         begin(default,mirror);
-                        Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null,
+                        Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null &&
+                            Shader.GetGlobalVector(Plants)==Vector4.zero,
                             "A nested mirror inherited command cuts.");
                         end(default,mirror);
-                        Check(Shader.GetGlobalInteger(Count)==count && Shader.GetGlobalTexture(Data)==table,
+                        Check(Shader.GetGlobalInteger(Count)==count && Shader.GetGlobalTexture(Data)==table &&
+                            Shader.GetGlobalVector(Plants)==plant,
                             "Nested camera lost the command table.");
                     }
                     surface.SetFloat("_RidgeEquipment",equipment?1:0);
@@ -202,7 +207,7 @@ namespace Crossing.Editor
                         commands.ClearRenderTarget(true,true,new Color(.5f,.5f,.5f,.5f));
                         commands.SetViewProjectionMatrices(source.worldToCameraMatrix,source.projectionMatrix);
                         var face=source.transform;
-                        commands.DrawMesh(quad,Matrix4x4.TRS(face.position+face.forward*depth,
+                        commands.DrawMesh(mesh??quad,Matrix4x4.TRS(face.position+face.forward*depth,
                             face.rotation,Vector3.one*(2*depth)),surface,0,surface.FindPass(name));
                         Graphics.ExecuteCommandBuffer(commands);
                         var row=AsyncGPUReadback.Request(target,0,0,Size,Size/2,1,0,1,TextureFormat.RGBAFloat);
@@ -221,7 +226,8 @@ namespace Crossing.Editor
                     }
                 }
                 finally { end(default,source); }
-                Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null,
+                Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null &&
+                    Shader.GetGlobalVector(Plants)==Vector4.zero,
                     "Cutaway leaked past "+source.name);
             }
 
@@ -264,6 +270,63 @@ namespace Crossing.Editor
             Check(rig.Apertures==0 && !camera.Covered(full,actor.Id) && camera.Covered(other,actor.Id),
                 "Previous seat's selection survived handover.");
             Draw(lens,other,front,false,0);
+
+            // A close walker in a stand with no structure in front previously
+            // had no opening at all. Probe the three real passes, including
+            // untagged field works on the same material as a native branch.
+            var lone=view.WithEvents(Array.Empty<BattleEvent>());
+            lone.Units=new[]{actor};
+            Observe(lone);
+            selection.Clear();
+            selection.Add(actor.Id);
+            float extent=Mathf.Max(motion[actor.Id].Height,motion[actor.Id].Radius);
+            float reach=6*extent;
+            lens.transform.SetPositionAndRotation(centre-Vector3.forward*reach,Quaternion.Euler(0,5,0));
+            mirror.transform.SetPositionAndRotation(lens.transform.position,lens.transform.rotation);
+            middle=Mathf.FloorToInt(lens.WorldToScreenPoint(centre).x);
+            inside=middle+1;
+            outside=Size-2;
+            front=reach*.5f;
+            camera.Cutaway(lone,selection);
+            Check(rig.PlantAperture.w>0 && rig.Apertures==0 && !camera.Covered(lone,actor.Id) &&
+                !Pick(lone,middle,front),"Foreground plants need a separate aperture without a building or a pick change.");
+            surface.SetFloat("_FlushDeck",1);
+            surface.SetFloat("_Surface",3);
+            Draw(lens,lone,front,true,0,false);
+            Draw(lens,lone,reach+extent,false,0,false);
+            Draw(mirror,lone,front,false,0,false);
+            surface.SetFloat("_Surface",2);
+            var limb=Object.Instantiate(quad);
+            try
+            {
+                var tint=new Color32[limb.vertexCount];
+                Array.Fill(tint,new Color32(31,27,18,3)); // Field-works bark byte.
+                limb.colors32=tint;
+                Draw(lens,lone,front,true,0,false,limb);
+                Draw(lens,lone,front,false,0,true,limb);
+                Draw(lens,lone,front,false,0,false);
+            }
+            finally { Object.DestroyImmediate(limb); }
+            camera.Cutaway(lone,new HashSet<int>());
+            Check(rig.PlantAperture==Vector4.zero,"Deselection kept a plant opening.");
+            camera.Cutaway(lone,selection,watch:true);
+            Check(rig.PlantAperture==Vector4.zero,"Watch inherited a private selection.");
+            camera.Start(lone,true);
+            camera.Focus(actor.Id);
+            camera.Cutaway(lone,null,watch:true);
+            Check(rig.PlantAperture.w>0,"Explicit Watch follow lost a visible actor.");
+            var rival=lone.WithEvents(Array.Empty<BattleEvent>());
+            rival.SwitchPairedViewer(1);
+            Observe(rival);
+            camera.Cutaway(rival,selection);
+            Check(rig.PlantAperture==Vector4.zero,"Seat change retained the former selection.");
+            camera.Cutaway(rival,null,watch:true);
+            Check(rig.PlantAperture==Vector4.zero,"Seat change retained the former follow.");
+            var lost=lone.WithEvents(Array.Empty<BattleEvent>());
+            lost.Units=Array.Empty<Contact>();
+            Observe(lost);
+            camera.Cutaway(lost,selection);
+            Check(rig.PlantAperture==Vector4.zero,"An absent actor opened a window.");
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -277,6 +340,7 @@ namespace Crossing.Editor
             bool asynchronous=ShaderUtil.allowAsyncCompilation;
             int saved=Shader.GetGlobalInteger(Count);
             var data=Shader.GetGlobalTexture(Data);
+            var plants=Shader.GetGlobalVector(Plants);
             var root=new GameObject("Command aperture test");
             var target=RenderTexture.GetTemporary(Size,Size,24,RenderTextureFormat.ARGBFloat,RenderTextureReadWrite.Linear);
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
@@ -294,15 +358,17 @@ namespace Crossing.Editor
                 ShaderUtil.allowAsyncCompilation=false;
                 Shader.SetGlobalInteger(Count,0);
                 Shader.SetGlobalTexture(Data,null);
+                Shader.SetGlobalVector(Plants,Vector4.zero);
                 VerifyIndex();
                 surface.SetFloat("_Surface",2);
                 Exercise(Lens("Command"),Lens("River mirror"),target,surface,Resources.GetBuiltinResource<Mesh>("Quad.fbx"));
-                Debug.Log($"RIDGE APERTURE passed picking, forward, depth, normals, mirror, resets and {RidgeCapacity.Render.Apertures} selections plus overflow.");
+                Debug.Log($"RIDGE APERTURE passed picking, foliage, bark, forward, depth, normals, mirror, resets and {RidgeCapacity.Render.Apertures} selections plus overflow.");
             }
             finally
             {
                 Shader.SetGlobalTexture(Data,data);
                 Shader.SetGlobalInteger(Count,saved);
+                Shader.SetGlobalVector(Plants,plants);
                 ShaderUtil.allowAsyncCompilation=asynchronous;
                 RenderTexture.active=prior;
                 Object.DestroyImmediate(root);

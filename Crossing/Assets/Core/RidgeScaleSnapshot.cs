@@ -85,6 +85,10 @@ namespace Crossing
         // Conservative centre-query bound. Sites use their sweep and
         // mobile units use either clearance or the convoy turning radius.
         internal int MaximumBodyExtent { get; } = RidgeLayout.Clearance;
+        // A foundation query must also find centres just outside the body
+        // sweep whose movement clearance would be lost on installation.
+        private const int WallMargin=100; // mm beyond a standard mobile sweep
+        internal int MaximumFoundationExtent => MaximumBodyExtent+WallMargin;
         private readonly Lazy<Clearance[]> clearance;
         public IReadOnlyList<RidgeSize> All { get; }
         public IReadOnlyList<RidgeScaleFit> Fits { get; }
@@ -309,7 +313,7 @@ namespace Crossing
             {
                 Large = RidgeConvoy.Large(kind);
                 Radius = Large ? turning : RidgeLayout.Clearance;
-                Wall = Large || kind == Hull.Lead ? Radius : Math.Max(RidgeLayout.Clearance,sweep+100);
+                Wall = Large || kind == Hull.Lead ? Radius : Math.Max(RidgeLayout.Clearance,sweep+WallMargin);
                 Service = Wall + (RidgeSite.Access - RidgeLayout.Clearance);
             }
         }

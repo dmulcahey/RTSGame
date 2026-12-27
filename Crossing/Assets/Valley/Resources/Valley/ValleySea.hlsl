@@ -34,6 +34,19 @@ float2 SeaChop(float2 p, float2 curl, float4 groups, float blend,
     float2 along = float2(wind.y,-wind.x);
     float2 reach = float2(dot(p,along),dot(p,wind)) + .22*curl;
     float t = _ValleySeconds * (1-_Still);
+    float2 packetOffset = 0;
+    float gust = .5;
+    UNITY_BRANCH if (_TidalCuts > .5)
+    {
+        // Long gusts curl the shorter crests round one another. Keep all
+        // coordinates world anchored: no camera-facing normals or resets.
+        float4 eddy = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+            (reach+float2(.06,.88)*t)*float2(.013,.022));
+        float2 sweep = 2.7*(eddy.rg-.5) + .87*(groups.rg-.5) + .48*curl;
+        gust = smoothstep(.31,.71,.62*eddy.b+.38*groups.b);
+        packetOffset = along*sweep.x + wind*sweep.y;
+        reach += sweep;
+    }
     // Filter the capillary slopes in their own frames. Turn the second
     // gradient back through the same angle before adding the two.
     float4 chop = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
@@ -46,13 +59,21 @@ float2 SeaChop(float2 p, float2 curl, float4 groups, float blend,
     float2 rough = a + float2(.8*b.x+.6*b.y,.8*b.y-.6*b.x);
     float2 fine = along*rough.x + wind*rough.y;
     float packet = smoothstep(.34,.66,.55*groups.b+.45*chop.b);
-    float2 run = Wave(p,.936*wind-.352*along,1.57,.0063,1.43).yz;
-    float2 crossSea = Wave(p,.697*wind+.717*along,.79,.0029,.57).yz;
+    float2 run = Wave(p+packetOffset,.936*wind-.352*along,1.57,.0063,1.43).yz;
+    float2 crossSea = Wave(p-.63*packetOffset,.697*wind+.717*along,.79,.0029,.57).yz;
     // Withdraw each train before its crests occupy only a few pixels.
     run *= 1-smoothstep(.17,.49,pixel);
     crossSea *= 1-smoothstep(.085,.245,pixel);
     float2 crests = run*(.48+.52*packet) + crossSea*(1.41-packet);
     float scale = blend * (.24+.76*fetch) * (.42+.58*smoothstep(.18,2.4,depth));
+    // Avoid a permanent cross-hatched interference grid. Each gust
+    // raises one train where the other breaks down into capillary ripples.
+    if (_TidalCuts > .5)
+    {
+        crests = run*(.12+.93*gust)*(.31+.69*packet)
+               + crossSea*(.09+.82*(1-gust))*(1-.68*packet);
+        scale *= .59+.70*gust;
+    }
     return (.91*fine+crests) * ((.36+.84*packet)*scale);
 }
 
@@ -137,6 +158,11 @@ float3 SeaBed(float2 p, float3 bed, float path, float inclination, float depth, 
     float suspension = deep * lerp(.25+.28*silt,1,deep);
     float lifted = _RidgeClimate.x * (.29+.71*fetch) * (.66+.34*silt);
     float3 absorb = lerp(float3(.217,.077,.089),channel,suspension);
+    // Scattered daylight survives over the contact, but an open channel
+    // must attenuate even a bright gravel bed. Keep the optical path short
+    // on a visible obstruction instead of colouring a hull like deep water.
+    absorb += _TidalCuts * float3(.16,.13,.085) * (.42+.58*silt) *
+              smoothstep(.83,3.75,min(depth,path*inclination));
     absorb += float3(.059,.061,.038) * (lifted*(1-deep));
     float3 beam = exp(-absorb*path);
     float tongue = (1-smoothstep(1.25+1.43*silt,3.31+2.81*silt,depth))
@@ -205,6 +231,11 @@ void SeaWash(float blend, float fetch, float depth, float visibleDepth,
     float backwash = face * smoothstep(.28,.73,run) * (.32+.68*front) * pockets;
     float swash = (.23+.57*fetch) * lace
                 * (toe*rise + face*(.42*rise+.36*front*pockets) + .62*backwash);
+    // A fractured shoulder throws broken tongues of return wash into the
+    // pockets between stones. The visible face limits the extension.
+    float churn = smoothstep(.19,.67,.52*rise+.29*patches+.19*ripple.w);
+    float broken = 1-smoothstep(.086,.44+.77*run,min(shorePath,visibleDepth));
+    swash += _TidalCuts*broken*lace*churn*(.19+.47*fetch+.21*obstruction);
     float release = .12+.88*smoothstep(.025,.105+.19*run,edge);
     foam = lerp(foam, saturate(1.14*breaker + release*(fringe + swash)), blend);
     water *= 1-blend*contact*(.18+.26*obstruction+.09*patches);

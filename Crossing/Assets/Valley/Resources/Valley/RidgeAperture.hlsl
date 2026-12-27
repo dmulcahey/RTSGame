@@ -7,6 +7,34 @@
 TEXTURE2D(_RidgeApertures);
 int _RidgeApertureCount;
 
+// One inspected actor on the direct lens. xy and radius are in the same
+// unit-depth plane as the structure cuts. z stops at the actor, so a rear
+// crown survives even when it projects over the same pixel. The wood tag
+// comes from the native limb vertices, never interpolated equipment alpha.
+float4 _RidgePlantAperture;
+void RidgePlantAperture(float3 world, float2 pixel, float limb)
+{
+    float4 area = _RidgePlantAperture;
+    UNITY_BRANCH if (area.w > 0 && _FlushDeck > .5 && _RidgeEquipment < .5 &&
+                     (_Surface == 3 || (_Surface == 2 && limb < -.999)))
+    {
+        float3 eye = TransformWorldToView(world);
+        float depth = -eye.z;
+        if (depth <= 0 || depth >= area.z) return;
+        float2 delta = eye.xy - area.xy * depth;
+        float radius = area.w * depth;
+        // Let near-camera branches recede farther than those touching the
+        // vehicle. Use the same stationary screen-door fringe in colour,
+        // depth and normals, including when temporal filtering is disabled.
+        float nearLens = 1 - depth / area.z;
+        radius *= 1 + .40 * nearLens * nearLens;
+        float r2 = radius * radius;
+        float amount = 1 - smoothstep(r2, 2.25 * r2, dot(delta, delta));
+        amount *= smoothstep(0, .25 * area.w * area.z, area.z - depth);
+        if (amount > InterleavedGradientNoise(floor(pixel), 0)) discard;
+    }
+}
+
 // Full precision, power-of-two rows. Offsets are exact integers written
 // with the tree and leaves by ViewRig.ApertureIndex.
 float4 RidgeApertureLoad(uint address, uint width)

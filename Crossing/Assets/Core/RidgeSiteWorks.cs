@@ -30,7 +30,8 @@ namespace Crossing
         {
             if(grid!=null)
             {
-                long radius=(long)Math.Max(site.HalfX,site.HalfY)+Scale.MaximumBodyExtent+2;
+                int extent=layout.Estuary ? Scale.MaximumFoundationExtent : Scale.MaximumBodyExtent;
+                long radius=(long)Math.Max(site.HalfX,site.HalfY)+extent+2;
                 grid.Targets(rows,site.X,site.Y,(int)Math.Min(radius,int.MaxValue));
             }
             return new CandidateRows(rows,units.Count);
@@ -41,6 +42,9 @@ namespace Crossing
         private bool WorksClear(RidgeSite lot,int skip=0,bool knownOnly=false)
         {
             var grid=lot.WorldScale ? PositionCandidates() : null;
+            // A moving shop publishes a support wall at each step. A
+            // vehicle on an assembly pad only occupies its parked body.
+            bool foundation=lot.WorldScale && !RidgeStats.Mobile(lot.Kind);
             Span<uint> rows=stackalloc uint[grid?.Words??0];
             var scan=SiteBodies(lot,grid,rows);
             for(int i=scan.Next();i>=0;i=scan.Next())
@@ -48,7 +52,8 @@ namespace Crossing
                 EconomicBody(false);
                 var u=units[i];
                 if(u.Id!=skip && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
-                    (lot.WorldScale ? IndustryOverlap(lot,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading) :
+                    (foundation ? BlocksFoundation(layout,lot,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading) :
+                        lot.WorldScale ? IndustryOverlap(lot,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading) :
                         RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)) && (!knownOnly || RidgeVisible(lot.Seat,u))) return false;
             }
             foreach(var w in wrecks)

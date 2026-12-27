@@ -61,15 +61,23 @@ namespace Crossing
                 keep.Add((p.X-Clearance,p.Y-Clearance,p.X+Clearance,p.Y+Clearance));
             for(int seat=0;seat<Banks;seat++)
             {
+                foreach(var (start,end) in RoadLinks(seat,reserve:true))
+                {
+                    Access(start);
+                    Access(end);
+                }
                 for(int gate=0;gate<2;gate++)
                 {
                     int x=OriginX+BankSign(seat)*GateRadius(gate);
-                    keep.Add((x-Clearance,SouthY-Spine+RingDiameter/2, x+Clearance,MinY+Clearance));
+                    keep.Add((x-Clearance,SouthY-Spine+RingDiameter/2,x+Clearance,MinY+Clearance));
                 }
                 for(int i=0;i<WorkyardCount;i++) Access(WorkyardEntrance(seat,i));
                 for(int i=0;i<StartsPerBank;i++)
                 {
                     int pad=Candidate(seat,i);
+                    var home=Pad(pad);
+                    const int court=RidgeHomestead.Radius;
+                    keep.Add((home.X-court,home.Y-court,home.X+court,home.Y+court));
                     for(int j=0;j<=SlotCount+GuardStartCount;j++) Access(StartAt(seat,pad,j));
                 }
             }
@@ -109,6 +117,37 @@ namespace Crossing
             var shapes=new WoodShape[RidgeFeature.Limit];
             var sea=Coast!;
             var trees=new List<(int X,int Y,int Width,int Depth)>();
+            var touching=new List<int>();
+
+            // A branch touching two disconnected parts of the same stand
+            // can close a ring around a road terminal, pickup or open field.
+            // For axis-aligned boxes any two touching neighbours of the new
+            // box also share a point inside it. Flood that intersection,
+            // keeping the overlapping part connected at every growth step.
+            bool ConnectedOverlap(int x,int y,int w,int d)
+            {
+                touching.Clear();
+                for(int i=0;i<trees.Count;i++)
+                {
+                    var p=trees[i];
+                    if(Math.Abs(p.X-x)<=p.Width+w && Math.Abs(p.Y-y)<=p.Depth+d) touching.Add(i);
+                }
+                int reached=0;
+                if(touching.Count!=0) reached=1;
+                for(int i=0;i<reached && reached<touching.Count;i++)
+                {
+                    var p=trees[touching[i]];
+                    for(int j=reached;j<touching.Count;j++)
+                    {
+                        var q=trees[touching[j]];
+                        if(Math.Abs(p.X-q.X)>p.Width+q.Width || Math.Abs(p.Y-q.Y)>p.Depth+q.Depth) continue;
+                        (touching[reached],touching[j])=(touching[j],touching[reached]);
+                        reached++;
+                    }
+                }
+                return reached>0 && reached==touching.Count;
+            }
+
             for(int seat=0;seat<Banks;seat++)
             for(int index=0;index<GroveCount;index++)
             {
@@ -119,22 +158,23 @@ namespace Crossing
                 // The feeder and tightly paired shores still have a useful
                 // irregular stand where outward succession is impossible.
                 trees.Clear();
-                trees.Add((x,y,Radius(w,72),Radius(d,71)));
+                trees.Add((x,y,Radius(w,81),Radius(d,78)));
                 int dx=w-Radius(w,49),dy=d-Radius(d,54);
                 int axis=WoodHabitat(x-dx,y-dy)+WoodHabitat(x+dx,y+dy)-
                     WoodHabitat(x-dx,y+dy)-WoodHabitat(x+dx,y-dy);
                 int bend=axis+WildRange(key,-700,700)<0 ? -1 : 1;
                 for(int side=-1;side<=1;side+=2)
                 {
-                    int u=Radius(w,WildRange(key+2+side,4400,6300)/100);
-                    int v=Radius(d,WildRange(key+5+side,4400,6300)/100);
+                    int u=Radius(w,WildRange(key+2+side,5300,7100)/100);
+                    int v=Radius(d,WildRange(key+5+side,4900,7200)/100);
                     trees.Add((x+side*(w-u),y+bend*side*(d-v),u,v));
                 }
                 // Reject crowding of an unplanted seed or an established
                 // neighbour. No subsequent crop can invalidate this path.
                 bool Room(int cx,int cy,int u,int v)
                 {
-                    if(reserved.Intersects((cx-u,cy-v,cx+u,cy+v)) ||
+                    if(BankSign(seat)*(cx-OriginX)-u<NearEdge ||
+                       reserved.Intersects((cx-u,cy-v,cx+u,cy+v)) ||
                        !sea.Dry(cx,cy,u+Clearance,v+Clearance)) return false;
                     bool Meets((int X,int Y,int Width,int Depth) p)=>
                         Math.Abs(cx-p.X)<=u+p.Width+2*Clearance && Math.Abs(cy-p.Y)<=v+p.Depth+2*Clearance;
@@ -148,30 +188,51 @@ namespace Crossing
                     }
                     return true;
                 }
-                int generations=WildRange(key+8,100,300)/100;
+                // A mature belt grows along the contour. Give it room to
+                // develop deep crowns even from a small original seed.
+                // Advance the two ends independently so a blocked tip can
+                // curve around an outcrop or leave a one-sided clearing.
+                bool lateral=Math.Abs(Grade(x,y-ReliefPitch)-Grade(x,y+ReliefPitch))>=
+                    Math.Abs(Grade(x-ReliefPitch,y)-Grade(x+ReliefPitch,y));
+                int generations=index==1 ? 1 : WildRange(key+8,300,600)/100;
+                int left=1,right=2;
                 for(int n=0;n<generations;n++)
                 {
                     int best=int.MinValue;
+                    bool extendLeft=false;
                     (int,int,int,int) next=default;
-                    for(int attempt=0;attempt<16;attempt++)
+                    const int trials=32;
+                    for(int attempt=0;attempt<trials;attempt++)
                     {
-                        int k=key+10+n*100+attempt*6;
-                        var parent=trees[WildRange(k,0,100*(trees.Count-1))/100];
-                        int u=Radius(w,WildRange(k+1,3800,6100)/100);
-                        int v=Radius(d,WildRange(k+2,3800,6100)/100);
+                        int k=200000+id*2000+(n*trials+attempt)*6;
+                        bool west=(attempt&1)==0;
+                        int side=west ? -1 : 1;
+                        var parent=trees[west ? left : right];
+                        int along=WildRange(k,6100,9900),across=WildRange(k+1,5000,8300);
+                        if(attempt>=trials*3/4) { along=along*7/1000*100; across=across*7/1000*100; }
+                        int u=lateral ? along : across,v=lateral ? across : along;
                         int run=parent.Width+u-2*Clearance,rise=parent.Depth+v-2*Clearance;
-                        int cx=parent.X+WildRange(k+3,-run,run);
-                        int cy=parent.Y+WildRange(k+4,-rise,rise);
+                        int cx=parent.X+WildRange(k+2,-run,run);
+                        int cy=parent.Y+WildRange(k+3,-rise,rise);
+                        if(attempt<trials/2)
+                        {
+                            if(lateral) cx=parent.X+side*WildRange(k+4,run/200*100,run);
+                            else cy=parent.Y+side*bend*WildRange(k+4,rise/200*100,rise);
+                        }
                         int open=int.MaxValue;
                         foreach(var p in trees)
                             open=Math.Min(open,Math.Max(Math.Abs(p.X-cx)-p.Width+u,Math.Abs(p.Y-cy)-p.Depth+v));
-                        if(open<Clearance || !Room(cx,cy,u,v)) continue;
-                        int value=WoodHabitat(cx,cy)+open/2+WildRange(k+5,0,700);
+                        if(open<Clearance || !Room(cx,cy,u,v) || !ConnectedOverlap(cx,cy,u,v)) continue;
+                        int length=lateral ? side*(cx-parent.X) : side*bend*(cy-parent.Y);
+                        int value=WoodHabitat(cx,cy)+open/4+length/6+WildRange(k+5,0,1400);
                         if(value<=best) continue;
                         best=value;
+                        extendLeft=west;
                         next=(cx,cy,u,v);
                     }
                     if(best==int.MinValue) break;
+                    if(extendLeft) left=trees.Count;
+                    else right=trees.Count;
                     trees.Add(next);
                 }
                 int l=x,t=y,r=x,b=y;

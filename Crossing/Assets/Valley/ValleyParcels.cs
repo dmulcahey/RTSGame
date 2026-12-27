@@ -144,8 +144,7 @@ namespace Crossing
                 float slope=Mathf.Sqrt(dx*dx+dz*dz);
                 float bowl=(left+right+near+far-4*level)/(4*span);
                 float fold=Mathf.Clamp(bowl*19,-1,1);
-                float run=Smooth(.038f,.155f,slope);
-                eroded=Mathf.Clamp01(run-.61f*fold);
+                float run=SlopeRunoff(slope,fold,out eroded);
                 float flood=1-Smooth(.3f,3.3f,level-.8f*bend);
                 catchment=Mathf.Clamp01(.27f+.51f*fold+.38f*flood+.40f*hollow+.24f*bend-.21f*run);
                 // Work only drained, gently sloping pockets above the wash.
@@ -173,10 +172,10 @@ namespace Crossing
                         -(rise+RidgeMap.ShelfRise*.001f);
                     float toe=Mathf.Clamp(riseAtFoot/reach*12,-1,1);
                     float pool=Mathf.Clamp01(basin+.31f*toe);
-                    float outcrop=Mathf.Clamp01(.19f+.68f*eroded-.27f*toe-.22f*pool
-                        -.20f*humus+.11f*Smooth(0,5,rise)-.19f*hollow);
-                    float water=Mathf.Clamp01(.34f+.57f*pool+.52f*hollow+.18f*humus-.24f*outcrop);
-                    float growth=Mathf.Clamp01(.19f+.95f*water+.12f*humus-.30f*outcrop)
+                    float outcrop=Mathf.Clamp01(.18f+.49f*eroded-.21f*toe-.17f*pool
+                        -.21f*humus+.07f*Smooth(0,5,rise)-.32f*hollow+.21f*bend);
+                    float water=Mathf.Clamp01(.39f+.52f*pool+.56f*hollow+.18f*humus-.17f*outcrop);
+                    float growth=Mathf.Clamp01(.21f+.95f*water+.12f*humus-.20f*outcrop)
                         *(.62f+.38f*Smooth(2,6,road))*(1-.56f*rut);
                     return new Color(water,pool,outcrop,growth);
                 }
@@ -251,6 +250,16 @@ namespace Crossing
 
         internal static float ParcelEdge(RidgeMap map, float x, float z) =>
             map.Wilds ? new FieldPlan(map,x<0 ? 0:1).Sample(x,z,out _,out _) : 100;
+
+        // The passable flanks run near 15%. A constant incline sheds
+        // some loam but does not expose an entire sheet of bedrock.
+        // Concentrate erosion at convex breaks. A positive fold is a bowl.
+        internal static float SlopeRunoff(float grade,float fold,out float eroded)
+        {
+            float run=Smooth(.052f,.224f,grade);
+            eroded=Mathf.Clamp01(.64f*run-.78f*fold);
+            return run;
+        }
 
         // A public footprint of old litter persists even after the trees go.
         // Keep the same capsule on both sides of the inland map boundary.
@@ -472,7 +481,16 @@ namespace Crossing
                         float outer=Mathf.Min(map.LandMargin*.001f-r,Mathf.Min(
                             n-(RidgeLayout.SouthY-map.Bottom)*.001f,map.NorthEnd*.001f-n));
                         float rim=r-(x<0 ? left : right);
-                        float blend=Smooth(0,9,outer)*Smooth(0,5,rim);
+                        // Meet the undressed bank at the actual join. Move
+                        // the start of the blend with the seeded drainage
+                        // rather than revealing a rectangle at one offset.
+                        if (outer<=0 || rim<=0) { paint[k]=new Color32(0,0,128,0); continue; }
+                        float blend=1;
+                        if (outer<17 || rim<8)
+                        {
+                            float wet=Mathf.Clamp01(Hollow(x<0 ? map.Dress(0) : map.Dress(1),x,z));
+                            blend=Smooth(0,5+12*wet,outer)*Smooth(0,3+5*wet,rim);
+                        }
                         (x<0 ? west : east).Sample(x,z,out byte seed,out float depth);
                         depth=Mathf.Min(depth,Mathf.Min(rim-3,roads[k]*(8f/255)-1.65f));
                         paint[k]=new Color32(seed,(byte)(255*Mathf.Clamp01(depth*.20f)),128,(byte)(255*blend));

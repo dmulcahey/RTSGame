@@ -334,6 +334,26 @@ namespace Crossing
         // check depends on the two feeder corridors and the rear plate datum.
         private static void EstuaryApproaches(RidgeMap map,RidgeMap folded,RidgeMap dry,int seat)
         {
+            // A straight working berth is intentional. Its inner end must
+            // turn downriver over a real distance, not end at the old
+            // square lip with only a sub-metre change in the waterline.
+            static bool Flared(RidgeCoast chart,int bank)
+            {
+                int near=int.MaxValue,height=0;
+                foreach(var edge in chart.Shores)
+                {
+                    if(edge.Region!=bank || edge.DY>=0 || edge.Length<2*RidgeCoast.DockHalf) continue;
+                    int r=Math.Min(Math.Abs(edge.X-OriginX),Math.Abs(edge.X+edge.Length-OriginX));
+                    if(r>=near) continue;
+                    near=r;
+                    height=edge.Y;
+                }
+                if(near==int.MaxValue) return false;
+                int sample=OriginX+(bank==0 ? -1 : 1)*(near-RidgeCoast.DryLength/2);
+                return chart.Dry(sample,height+RidgeCoast.DryLength*2,0,0) &&
+                    !chart.Dry(sample,height+RidgeCoast.Draft,0,0);
+            }
+            Require(Flared(map.Coast!,seat),$"{map.Code} bank {seat} has a square river mouth");
             const int pitch=RidgeMap.ReliefPitch,rear=FirstRise+FinalRise;
             int upper=map.Spine-RidgeMap.RingDiameter/2-RidgeMap.GateHalf;
             int changed=0,high=0,peak=0,oldPeak=0;

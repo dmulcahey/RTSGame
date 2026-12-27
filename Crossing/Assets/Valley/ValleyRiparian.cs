@@ -138,18 +138,26 @@ namespace Crossing
                     size=Vector3.Scale(size,new Vector3(blade.Radius/flower.Radius,
                         blade.Rise/flower.Rise,blade.Radius/flower.Radius));
                 }
-                size=MeadowCrown(key,size*(1+.52f*wet),wet);
-                var plant=PlantEnvelope(key,map.Scale);
-                float radius=plant.Radius*size.x,rise=plant.Rise*size.y;
-                var up=StandUp(map,x,y,Mathf.Max(1,Mathf.RoundToInt(500*radius)));
-                float tilt=new Vector2(up.x,up.z).magnitude;
-                // Include the uphill fan and wind in the public buffer.
-                float fit=Mathf.Min(1,(GroveApron*.001f-RidgePlanting.WindMargin)/(radius+rise*tilt));
-                fit=Mathf.Min(fit,MeadowRise/(rise+radius*tilt));
-                if (fit*rise<.15f) return;
-                var turn=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
-                leaves.AddStand(key,Matrix4x4.TRS(root,turn,size*fit));
+                GroundCover(map,leaves,key,root,x,y,yaw,size*(1+.52f*wet),wet);
             }
+        }
+
+        // The low stratum is passable. Keep the whole tilted spray, across
+        // all its LODs and a gust, inside the public verge and below a patrol.
+        // Primary field groups and skirts share the same clearance contract.
+        private static void GroundCover(RidgeMap map,ValleyMesh leaves,string key,Vector3 root,
+            int x,int y,int yaw,Vector3 size,float shelter)
+        {
+            size=MeadowCrown(key,size,shelter);
+            var plant=PlantEnvelope(key,map.Scale);
+            float radius=plant.Radius*Mathf.Max(size.x,size.z),rise=plant.Rise*size.y;
+            var up=StandUp(map,x,y,Mathf.Max(1,Mathf.RoundToInt(500*radius)));
+            float tilt=new Vector2(up.x,up.z).magnitude;
+            float fit=Mathf.Min(1,(GroveApron*.001f-RidgePlanting.WindMargin)/(radius+rise*tilt));
+            fit=Mathf.Min(fit,MeadowRise/(rise+radius*tilt));
+            if (fit*rise<.15f) return;
+            var turn=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
+            leaves.AddStand(key,Matrix4x4.TRS(root,turn,size*fit));
         }
 
         // Reuse the very same mineral exposure as the dry grade. Keep

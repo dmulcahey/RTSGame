@@ -73,7 +73,6 @@ namespace Crossing
         // A public road must never disclose an opening or bend as new sites appear.
         public IEnumerable<(int X,int Y,int U,int V)> Roads(int seat)
         {
-            int direction=BankSign(seat);
             if (FreePlacement && (Structures.Length!=0 || Supports.Length!=0 ||
                 BuiltMask!=Survey.BuiltMask || OpenMask!=Survey.OpenMask || ClearedMask!=Survey.ClearedMask))
             {
@@ -81,33 +80,40 @@ namespace Crossing
                 yield break;
             }
 
-            // Join the two bridgeheads to the resources and the civilian works.
-            // Leave the unoccupied house plots alone. Both possible bends are on
-            // the public survey, chosen without consulting a player's buildings.
-            int centreSlot=RidgeLayout.SlotCount/2;
-            var yard=FreePlacement ? PickupAt(RidgeLayout.Mine(seat)+(D(seat,7)&1),centreSlot)
-                                   : ExitAt(RidgeLayout.Yard(seat),0);
-            IEnumerable<(int,int,int,int)> Join((int X,int Y) a,(int X,int Y) b)
+            foreach(var (start,end) in RoadLinks(seat,reserve:false))
             {
-                var chain=Route(a.X,a.Y,b.X,b.Y);
-                if(chain==null) throw new InvalidOperationException("Unreachable public apron");
+                var a=start;
+                var chain=Route(a.X,a.Y,end.X,end.Y);
+                if(chain==null) throw new InvalidOperationException($"Unreachable public apron {a} to {end}");
                 foreach(var point in chain)
                 {
                     yield return (a.X,a.Y,point.X,point.Y);
                     a=point;
                 }
             }
+        }
+
+        // Share the public terminals with forest succession. Resolve actual
+        // paths only after the standing woodland and all walls are complete.
+        private IEnumerable<((int X,int Y) Start,(int X,int Y) End)> RoadLinks(int seat,bool reserve)
+        {
+            int direction=BankSign(seat);
+            // Join the two bridgeheads to the resources and the civilian works.
+            // Leave the unoccupied house plots alone. Both possible bends are on
+            // the public survey, chosen without consulting a player's buildings.
+            int centreSlot=RidgeLayout.SlotCount/2;
+            var yard=FreePlacement ? PickupAt(RidgeLayout.Mine(seat)+(D(seat,7)&1),centreSlot)
+                                   : ExitAt(RidgeLayout.Yard(seat),0);
             if(Extended)
             {
                 foreach (int gate in new[]{GateRadius(0),GateRadius(1)})
                 {
                     var foot=SurveyPoint(seat,gate,OldNorth);
-                    foreach(var edge in Join(yard,foot)) yield return edge;
-                    foreach(var edge in Join(foot,SurveyPoint(seat,gate,Spine-RingDiameter/2-5000)))
-                        yield return edge;
+                    yield return (yard,foot);
+                    yield return (foot,SurveyPoint(seat,gate,Spine-RingDiameter/2-5000));
                 }
                 foreach(int n in new[]{Street,Spine-RingDiameter/2-5000})
-                    foreach(var edge in Join(SurveyPoint(seat,BayInner,n),SurveyPoint(seat,GateRadius(1),n))) yield return edge;
+                    yield return (SurveyPoint(seat,BayInner,n),SurveyPoint(seat,GateRadius(1),n));
             }
             if(Frontier)
             {
@@ -115,18 +121,22 @@ namespace Crossing
                 var right=At(seat,FarEdge-3600,Spine-28600);
                 var a=At(seat,NearEdge+5400,NorthEnd-10400);
                 var b=At(seat,FarEdge-3600,NorthEnd-10400);
-                foreach(var e in Join(At(seat,BayInner,Spine-RingDiameter/2-5000),left)) yield return e;
-                foreach(var e in Join(At(seat,GateRadius(1),Spine-RingDiameter/2-5000),right)) yield return e;
-                foreach(var e in Join(left,a)) yield return e;
-                foreach(var e in Join(right,b)) yield return e;
-                foreach(var e in Join(a,b)) yield return e;
+                yield return (At(seat,BayInner,Spine-RingDiameter/2-5000),left);
+                yield return (At(seat,GateRadius(1),Spine-RingDiameter/2-5000),right);
+                yield return (left,a);
+                yield return (right,b);
+                yield return (a,b);
                 for(int i=RidgeLayout.SiteCount;i<DrySites;i++)
                 {
                     var p=Site(i);
                     if(p.Seat!=seat)continue;
                     var start=At(seat,Math.Abs(p.X-RidgeLayout.OriginX),p.Y<RidgeLayout.SouthY-ShelfEnd ? NorthEnd-10400 : Street);
-                    if(Wilds && Expanded && Blocked(start.X,start.Y)) start=WorkyardEntrance(seat,2);
-                    foreach(var e in Join(start,PickupAt(i,2)))yield return e;
+                    // A return-shore seam can project onto water at the
+                    // street. Short estuaries have no third workyard, so
+                    // join their already connected outer upland turnout.
+                    if(!reserve && Wilds && (Expanded || Estuary) && Blocked(start.X,start.Y))
+                        start=Expanded ? WorkyardEntrance(seat,2) : b;
+                    yield return (start,PickupAt(i,2));
                 }
             }
             for(int k=0;k<WorkyardCount;k++)
@@ -134,34 +144,34 @@ namespace Crossing
                 var target=WorkyardEntrance(seat,k);
                 var join=k==2 ? At(seat,NearEdge+5400,NorthEnd-10400) :
                     (RidgeLayout.OriginX+direction*69000,k==0?MainY:BypassY);
-                foreach(var e in Join(join,target)) yield return e;
+                yield return (join,target);
             }
             for(int lane=0;lane<2;lane++)
             {
                 int centre=lane==0?MainY:BypassY;
                 var mouth=(RidgeLayout.OriginX+direction*13000,centre);
                 var junction=(RidgeLayout.OriginX+direction*69000,centre+(lane==0? -2200:0)+D(seat,7)*320);
-                foreach(var edge in Join(mouth,junction)) yield return edge;
-                foreach(var edge in Join(junction,yard)) yield return edge;
+                yield return (mouth,junction);
+                yield return (junction,yard);
             }
             if (FreePlacement)
             {
                 // A through route follows the public outcrop line instead of
                 // ending at any of the historical production door positions.
                 var centre=PickupAt(seat*3,centreSlot);
-                foreach(var edge in Join(yard,centre)) yield return edge;
+                yield return (yard,centre);
                 for(int i=1;i<StartsPerBank;i++)
                 {
                     var end=PickupAt(RidgeLayout.HomeNode(RidgeLayout.Candidate(seat,i)),centreSlot);
-                    foreach(var edge in Join(centre,end)) yield return edge;
+                    yield return (centre,end);
                 }
                 yield break;
             }
-            foreach(var edge in Join(ExitAt(3*seat+1,0),yard)) yield return edge;
+            yield return (ExitAt(3*seat+1,0),yard);
             for(int i=0;i<StartsPerBank;i++)
             {
                 var basin=ExitAt(RidgeLayout.Candidate(seat,i),0);
-                foreach(var edge in Join(yard,basin)) yield return edge;
+                yield return (yard,basin);
             }
         }
 

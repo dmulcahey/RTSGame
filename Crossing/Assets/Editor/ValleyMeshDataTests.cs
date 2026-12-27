@@ -412,7 +412,7 @@ namespace Crossing.Editor
         // The same continuous north-facing survey edges as ScaleSea,
         // paired with an owning Custodian report on the selected bank.
         internal static (DuelView report,Contact unit,ShoreSite site) TidalFixture(
-            int seat,int bearing,bool wide=false,bool deep=false,bool legacy=false)
+            int seat,int bearing,bool wide=false,bool deep=false,bool legacy=false,bool estuary=false)
         {
             static ShoreSite Find(RidgeMap map,int seat,int bearing)
             {
@@ -420,6 +420,12 @@ namespace Crossing.Editor
                 foreach(var edge in sea.Shores)
                 {
                     if(edge.Region!=seat || edge.DY!=-1)continue;
+                    if(map.Estuary)
+                    {
+                        var centre=edge.At(edge.Length/2);
+                        if(sea.TryDock(centre.X,centre.Y,out var dock,heading:bearing) &&
+                            sea.TryDock(centre.X,centre.Y,out _))return dock;
+                    }
                     for(int along=15001;along<edge.Length-15000;along+=1447)
                     {
                         var p=edge.At(along);
@@ -431,6 +437,7 @@ namespace Crossing.Editor
             }
 
             var chart=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true).WithWilds().WithCoast();
+            if(estuary)chart=chart.WithEstuary();
             if(wide || deep)
             {
                 var dock=chart.Scale.For(Side.Custodians,Hull.Dock);
@@ -664,6 +671,13 @@ namespace Crossing.Editor
                 const int origin=RidgeLayout.OriginX;
                 const float water=ValleyFall.Water,lip=RidgeCoast.BankHeight*.001f;
                 int changed=0,cuts=0,mineral=0,mass=0,contact=0,depth=0;
+                // Exercise the actual menu's longest north-facing working
+                // station on each bank. A tall course on a remote cape
+                // cannot rescue a blank loading beach at command range.
+                var work=new ShoreEdge[RidgeMap.Banks];
+                foreach(var e in sea.Shores)
+                    if(e.Region<RidgeMap.Banks && e.DY<0 && e.Length>work[e.Region].Length)work[e.Region]=e;
+                int turns=0;
                 foreach(var cut in sea.Cuts)
                 {
                     if(cut.Region>=RidgeMap.Banks)continue;
@@ -698,6 +712,20 @@ namespace Crossing.Editor
                     if(uv[i].w!=21)continue;
                     var a=pnts[i];
                     int side=a.x<0 ? 1 : 2;
+                    if(i<top && uv[i].x==-1 && a.y>lip+.12f)
+                    {
+                        int bank=a.x<0 ? 0 : 1;
+                        var edge=work[bank];
+                        int along=origin+Mathf.RoundToInt(a.x*1000)-edge.X;
+                        int front=edge.Y-map.MainY+Mathf.RoundToInt(a.z*1000);
+                        if(front>0 && front<=ValleyTerrain.TalusReach && along>=0 && along<=edge.Length)
+                        {
+                            int end=Math.Min(along,edge.Length-along);
+                            Check(end<map.Marine.LandingHalf,
+                                $"{map.Code} raised stone occupying a working ramp {along}/{edge.Length}");
+                            turns|=1<<(bank*2+(along>edge.Length/2 ? 1 : 0));
+                        }
+                    }
                     // Require both outer returns well behind the existing
                     // north-facing cape. The v21 pilot cannot cover them.
                     if(a.z>(map.MainY-sea.ShelfTop)*.001f || Mathf.Abs(a.x)<=sea.SideStart*.001f)continue;
@@ -731,9 +759,9 @@ namespace Crossing.Editor
                 }
                 const int both=(1<<RidgeMap.Banks)-1;
                 Check(map.Estuary && map.BoardVersion==RidgeMap.EstuaryVersion && changed==both &&
-                    mineral==both && mass==both && contact==both && depth==both,
-                    $"{map.Code} estuary changed={changed} rock={mineral} ledges={mass} wet={contact} depth={depth}");
-                Debug.Log($"Estuary {map.Code} cuts={cuts} v21Rejected={changed} ledges={mass} triangles={faces.Length/3}");
+                    mineral==both && mass==both && contact==both && depth==both && turns==(1<<(2*RidgeMap.Banks))-1,
+                    $"{map.Code} estuary changed={changed} rock={mineral} ledges={mass} wet={contact} depth={depth} turns={turns}");
+                Debug.Log($"Estuary {map.Code} cuts={cuts} v21Rejected={changed} ledges={mass} turns={turns} triangles={faces.Length/3}");
             }
             finally
             {
@@ -1999,6 +2027,16 @@ namespace Crossing.Editor
                 Chip(side*7800,-pier.DryLength-100,false);
                 Chip(side*7100,-1000,false,0);
                 Chip(side*6800,-1000,false,0,1);
+                if(map.Estuary)
+                {
+                    // A high detached course would pierce the installed
+                    // slip beyond the old 560 mm cutoff. The dry bearing
+                    // under that same triangle must remain untouched.
+                    Chip(side*2200,pier.WetLength/2,true);
+                    Chip(side*2400,pier.WetLength/2,false,0,1);
+                    Chip(side*6400,pier.WetLength-100,true);
+                    Chip(side*6400,pier.WetLength+100,false);
+                }
             }
             bool Matches(ValleyMesh.Apron apron)
             {
@@ -2009,7 +2047,8 @@ namespace Crossing.Editor
                     var indexed=new HashSet<Vector3>();
                     foreach(int i in mesh.triangles) indexed.Add(vertices[i]);
                     foreach(var (point,lowered) in probes)
-                        if (indexed.Contains(point)==lowered || indexed.Contains(point-Vector3.up*.94f)!=lowered) return false;
+                        if (indexed.Contains(point)==lowered ||
+                            indexed.Contains(point-Vector3.up*.94f)!=(lowered && !map.Estuary)) return false;
                     return true;
                 }
                 finally { Object.DestroyImmediate(mesh); }
@@ -2126,6 +2165,15 @@ namespace Crossing.Editor
             Verify(0,0,wide:true);
             Verify(0,0,deep:true);
             Verify(1,3527,wide:true,deep:true);
+            foreach(int bearing in new[]{0,73})
+            {
+                var (report,_,site)=TidalFixture(0,bearing,estuary:true);
+                var observed=new List<ValleyMesh.Apron>();
+                ValleyScene.ObserveAprons(report,observed);
+                var pier=observed.Single();
+                Check(pier.FullPier && pier.Oriented==(bearing!=0),"Missing full estuary slip.");
+                CheckPaving(report.Layout,site,pier,new ValleyMesh.Apron(pier.Area,pier.Area));
+            }
             Debug.Log("Tidal dock cuts passed legacy, cardinal, both bearings, scaled, hidden and inverted controls.");
         }
 

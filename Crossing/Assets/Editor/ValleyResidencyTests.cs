@@ -122,6 +122,15 @@ namespace Crossing.Editor
                 var estuary=coast.WithEstuary().WithSites(Array.Empty<RidgeSite>());
                 Bind(estuary);
                 Check(stone.GetFloat("_EstuarySoil")==1,"Estuary material was inactive.");
+                // The common 15% watershed flank used to saturate like a
+                // cliff. A uniform incline must retain topsoil and leave
+                // headroom for a convex break. Reject the old blanket case.
+                ValleyTerrain.SlopeRunoff(.15f,0,out float flank);
+                ValleyTerrain.SlopeRunoff(.15f,-.6f,out float crest);
+                ValleyTerrain.SlopeRunoff(.15f,.6f,out float foot);
+                bool Separated(float uniform) => foot<uniform && uniform<.5f && crest>uniform;
+                Check(Separated(flank) && !Separated(1),
+                    $"Uniform mineral slope or inverted runoff {foot}/{flank}/{crest}.");
                 var contour=Read(parcels!)[0];
                 var faces=new List<int>();
                 for(int row=1;row<height;row+=4)

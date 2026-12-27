@@ -53,16 +53,54 @@ namespace Crossing
             return false;
         }
 
+        // A single inspected machine, never every unit in a formation. Watch
+        // may follow a currently disclosed sighting but has no player selection.
+        private Vector4 PlantWindow(DuelView report,HashSet<int>? selection,bool watch)
+        {
+            int id=0;
+            if(watch)
+            {
+                if(FocusId==0 || !focusedActor.HasValue || !System.Nullable.Equals(focusedActor,motion.Actor(FocusId))) return default;
+                id=FocusId;
+            }
+            else
+            {
+                if(report.PublicAudience || selection==null || selection.Count==0) return default;
+                if(selection.Count==1) { foreach(int member in selection) id=member; }
+                else if(FocusId!=0 && selection.Contains(FocusId)) id=FocusId;
+                else return default;
+            }
+            var unit=RidgeSelection.Find(report,id);
+            if(unit==null || !RidgeStats.Mobile(unit.Kind) || !motion.Visible(report,unit) ||
+                !watch && !RidgeSelection.CanSelect(report,unit)) return default;
+            ref readonly var pose=ref motion[id];
+            var centre=pose.Position+Vector3.up*pose.Height;
+            var pixel=lens.WorldToScreenPoint(centre);
+            if(pixel.z<=lens.nearClipPlane || pixel.z>=lens.farClipPlane || !lens.pixelRect.Contains(pixel))
+                return default;
+            // Grow from an ordinary command marker to an inspection-sized
+            // subject. Use projected diameter relative to the lens height so
+            // zoom, FOV and resolution changes don't switch whole trees.
+            float size=Mathf.Max(pose.Radius,pose.Height)/pixel.z;
+            float diameter=size*Mathf.Abs(lens.projectionMatrix.m11);
+            float strength=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.04f,.12f,diameter));
+            if(strength<=0) return default;
+            var point=lens.transform.InverseTransformPoint(centre);
+            return new Vector4(point.x/point.z,point.y/point.z,point.z,1.25f*size*strength);
+        }
+
         // The list is rebuilt after presentation, on the seat's real camera.
         // No remembered site, fog texture or simulated opponent is consulted.
-        internal void Cutaway(DuelView? report,HashSet<int>? selection)
+        internal void Cutaway(DuelView? report,HashSet<int>? selection,bool watch=false)
         {
             covered.Clear();
             foreground.Clear();
             coverageReport=null;
             rig.Apertures=0;
-            if(selection==null || report==null || !report.Layout.WorldScale ||
-                !ReferenceEquals(report,view) || report.Seat!=Seat || report.PublicAudience) return;
+            rig.PlantAperture=default;
+            if(report==null || !report.Layout.WorldScale || !ReferenceEquals(report,view) || report.Seat!=Seat) return;
+            rig.PlantAperture=PlantWindow(report,selection,watch);
+            if(selection==null || watch || report.PublicAudience) return;
             coverageReport=report;
             foreach(var c in report.Contacts)
                 if(c.Health>0 && RidgeDesigns.Qualifies(c.Kind) && motion.Visible(c.Id)) foreground.Add(c);

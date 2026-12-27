@@ -477,21 +477,22 @@ namespace Crossing
 
                 // BluewayApron in DockCU. Only the tapered shoe and
                 // 4.03 m cheeks replace the ground. Detached strata can
-                // also rise through the paving across the full dry pier.
+                // also rise through the paving and estuary's wet slip.
                 const int rear=-1450, half=4050, front=ValleyTerrain.TalusReach;
                 var pier=site.Pier;
                 var factor=map.WorldScale ? RidgeKit.Factor(map.Scale.For(Side.Custodians,Hull.Dock)) : Vector3.one;
                 if(site.Heading%900==0 && factor.x==1 && factor.z==1)
                 {
                     // Preserve the original millimetre boundaries exactly.
-                    Rect Footprint(int back,int width)
+                    Rect Footprint(int back,int width,int ahead)
                     {
-                        var box=site.Bounds(back,front,width);
+                        var box=site.Bounds(back,ahead,width);
                         var a=RidgeField.World(box.L,box.B,map.Station);
                         var b=RidgeField.World(box.R,box.T,map.Station);
                         return Rect.MinMaxRect(a.x,a.z,b.x,b.z);
                     }
-                    cuts.Add(new ValleyMesh.Apron(Footprint(rear,half),Footprint(-pier.DryLength,pier.DockHalf)));
+                    cuts.Add(new ValleyMesh.Apron(Footprint(rear,half,front),
+                        Footprint(-pier.DryLength,pier.DockHalf,map.Estuary ? pier.WetLength : front),map.Estuary));
                     continue;
                 }
 
@@ -504,7 +505,8 @@ namespace Crossing
                 var toe=RidgeField.World(site.X+site.DX*front,site.Y+site.DY*front,map.Station);
                 var normal=new Vector3(site.DX,0,-site.DY);
                 cuts.Add(new ValleyMesh.Apron(half*.001f*factor.x,rear*.001f*factor.z,
-                    pier.DockHalf*.001f,-pier.DryLength*.001f,lip,bearing,normal,toe));
+                    pier.DockHalf*.001f,-pier.DryLength*.001f,lip,bearing,normal,toe,
+                    map.Estuary ? pier.WetLength*.001f : null));
             }
         }
 

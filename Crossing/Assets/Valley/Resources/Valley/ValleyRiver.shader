@@ -8,6 +8,7 @@ Shader "Crossing/ValleyRiver"
         _Still("Reflection alignment check", Float) = 0
         [HideInInspector] _RefractionLimit("Maximum refracted viewport shift", Float) = .038
         [HideInInspector] _Estuary("Inlet station, inverse length and bearing", Vector) = (0,0,0,0)
+        [HideInInspector] _TidalCuts("Surveyed estuary", Float) = 0
     }
     SubShader
     {
@@ -50,6 +51,7 @@ Shader "Crossing/ValleyRiver"
                 float _Still;
                 float _RefractionLimit;
                 float _Sheltered;
+                float _TidalCuts;
                 float4 _Estuary;
             CBUFFER_END
 
