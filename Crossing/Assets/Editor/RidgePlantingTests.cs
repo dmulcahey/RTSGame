@@ -340,6 +340,172 @@ namespace Crossing.Editor
             }
         }
 
+        // The first upper tile spans the closed shoulder west of the first
+        // gate. A second, render-only rise used to lift the tree bed here
+        // even while every road and lip probe still matched the survey.
+        private static void CheckFeederBed(RidgeMap chart)
+        {
+            var tile=ValleyTerrain.Hinterland(false,true,chart).First();
+            var mesh=tile.Stone.Bake(tile.Name,true);
+            try
+            {
+                var tags=new List<Vector4>();
+                mesh.GetUVs(0,tags);
+                var vertices=mesh.vertices;
+                int checkedPoints=0;
+                for (int i=0;i<vertices.Length;i++)
+                {
+                    if (tags[i].w!=-2 && tags[i].w!=-1) continue;
+                    var p=vertices[i];
+                    int r=Mathf.RoundToInt(-p.x*1000),n=Mathf.RoundToInt(p.z*1000)+chart.Station;
+                    if (r<RidgeMap.ShelfNear || r>=chart.GateRadius(0)-RidgeMap.GateHalf ||
+                        n<=RidgeMap.OldNorth || n>=RidgeMap.ShelfEntry) continue;
+                    int h=chart.Grade(RidgeLayout.OriginX-r,RidgeLayout.SouthY-n);
+                    if (tags[i].w!=-2 || Mathf.RoundToInt(p.y*1000)!=h)
+                        throw new InvalidOperationException($"Feeder floor {r},{n} expected {h} mm, got {p.y*1000}.");
+                    checkedPoints++;
+                }
+                Check(checkedPoints>0,"No closed feeder bed sampled.");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(mesh); }
+        }
+
+        // A root in a gap between connected bodies used to pass the outer
+        // rectangle check. Inspect the native posed bounds, including wind,
+        // before any per-camera culling can hide an unsupported shoulder.
+        private static void CheckEstuaryWoods(RidgeMap chart,Material foliage,Transform root,
+            Func<string,(Bounds[] boxes,Vector3 factor)> native)
+        {
+            bool Fits(string key,Matrix4x4 m,int bank,int index)
+            {
+                var (bounds,factor)=native(key);
+                var pose=RidgePlanting.PlantPose(m,factor);
+                float left=float.PositiveInfinity,right=float.NegativeInfinity;
+                float near=float.PositiveInfinity,far=float.NegativeInfinity;
+                foreach (var b in bounds)
+                for (int j=0;j<8;j++)
+                {
+                    var p=pose.MultiplyPoint3x4(b.center+Vector3.Scale(b.extents,
+                        new Vector3((j&1)==0 ? -1:1,(j&2)==0 ? -1:1,(j&4)==0 ? -1:1)));
+                    left=Math.Min(left,p.x); right=Math.Max(right,p.x);
+                    near=Math.Min(near,p.z); far=Math.Max(far,p.z);
+                }
+                const float wind=RidgePlanting.WindMargin-.001f;
+                foreach (var body in chart.GroveBodies(bank,index))
+                {
+                    float cx=(body.X-RidgeLayout.OriginX)*.001f,cz=(chart.MainY-body.Y)*.001f;
+                    if (Math.Max(cx-left,right-cx)+wind<=body.Width*.001f &&
+                        Math.Max(cz-near,far-cz)+wind<=body.Depth*.001f) return true;
+                }
+                return false;
+            }
+            for (int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int parents=0,saplings=0,ferns=0,clusters=0,rejected=0;
+                for (int id=0;id<chart.GroveCount;id++)
+                {
+                    var wood=new ValleyMesh();
+                    var leaves=ValleyTerrain.Woodlot(chart,bank,id,wood);
+                    var trunks=wood.Plants!;
+                    var plants=leaves.Plants!;
+                    Check(trunks is { Count:>0 } && plants is { Count:>0 },"Empty estuary wood.");
+                    var again=new ValleyMesh();
+                    var next=ValleyTerrain.Woodlot(chart.Survey,bank,id,again);
+                    Check(trunks.SequenceEqual(again.Plants!) && plants.SequenceEqual(next.Plants!),
+                        "A public stand changed on regeneration.");
+                    var outer=chart.Grove(bank,id);
+                    if (chart.GroveBodies(bank,id).Length>1) clusters++;
+                    for (int i=0;i<trunks.Count;i++)
+                    {
+                        var (key,m)=trunks[i];
+                        var (leaf,pose)=plants[i];
+                        Check(leaf==key.Replace("Wood","Leaf") && pose.Equals(m) && Fits(key,m,bank,id),
+                            "Wood and crown became separated.");
+                        parents++;
+                    }
+                    foreach (var (key,m) in plants)
+                    {
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                        int y=chart.MainY-Mathf.RoundToInt(m.m23*1000);
+                        Check(m.determinant>0 && Mathf.RoundToInt(m.m13*1000)==chart.Grade(x,y)-65 &&
+                            Fits(key,m,bank,id),$"Estuary {chart.Code} unsupported {key} at {x},{y}.");
+                        if (key is "LarchWide" or "FirWide" or "Fir") saplings++;
+                        if (key=="NurseryGreen") ferns++;
+                    }
+                    var field=new RidgePlanting(foliage,8);
+                    field.Add(wood,root);
+                    var first=trunks[0];
+                    Check(field.TryTrunk(first.Item2.GetColumn(3),true,out var cut,out float height) &&
+                        cut==(Vector3)first.Item2.GetColumn(3) && height>0,"Missing real clearing socket.");
+                    // Deliberately put a stem inside the enclosing rectangle
+                    // at a corner that misses the union of the true bodies.
+                    foreach (int dx in new[]{-outer.Width,outer.Width})
+                    foreach (int dy in new[]{-outer.Depth,outer.Depth})
+                    {
+                        int x=outer.X+dx,y=outer.Y+dy;
+                        bool inside=false;
+                        foreach (var body in chart.GroveBodies(bank,id))
+                            inside|=Math.Abs(x-body.X)<=body.Width && Math.Abs(y-body.Y)<=body.Depth;
+                        if (inside) continue;
+                        var bad=first.Item2;
+                        bad.m03=(x-RidgeLayout.OriginX)*.001f;
+                        bad.m23=(chart.MainY-y)*.001f;
+                        Check(!Fits(first.Item1,bad,bank,id),"Accepted a tree in an open inlet.");
+                        rejected++;
+                    }
+                }
+                Check(parents>0 && saplings>0 && ferns>0 && clusters>0 && rejected>0,
+                    "Missing mixed canopy, understory or open inlet on "+chart.Code);
+                Debug.Log($"Estuary {chart.Code}/{bank} clusters={clusters} parents={parents} "+
+                    $"saplings={saplings} ferns={ferns} invalidCorners={rejected}");
+            }
+        }
+
+        // Stage alternating reserved and open strips in the same two-texel
+        // road mask used for seeded-field tests. Identify the verge's deeper
+        // woodland sockets separately from the crop and garden rows.
+        private static void CheckEstuaryMantle(RidgeMap chart,ValleyMesh extras,float ceiling,
+            Func<string,(Bounds[] boxes,Vector3 factor)> native)
+        {
+            const int width=1024,south=128;
+            int rows=south+(chart.NorthEnd+RidgeMap.MaxStation+RidgeCoast.Apron)/500+16;
+            var mask=new byte[width*rows];
+            for (int row=0;row<rows;row++)
+                if ((row&8)!=0) Array.Fill(mask,byte.MaxValue,row*width,width);
+            var floor=ValleyTerrain.Verges(chart,mask,width,south,default);
+            var counts=new int[RidgeMap.Banks];
+            foreach (var (key,m) in floor.Plants!)
+            {
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                int y=chart.MainY-Mathf.RoundToInt(m.m23*1000);
+                if (chart.Grade(x,y)-Mathf.RoundToInt(m.m13*1000)!=44) continue;
+                int bank=x<RidgeLayout.OriginX ? 0 : 1;
+                int strip=south+Mathf.FloorToInt((chart.MainY-y)*.002f);
+                if ((strip&8)==0 || m.determinant<=0 ||
+                    key is not ("NurseryGreen" or "NurseryBloom" or "FieldBarley" or "StrandSedge"))
+                    throw new InvalidOperationException($"Invalid mantle {key} over the reserve at {x},{y}.");
+                int gap=int.MaxValue;
+                for (int id=0;id<chart.GroveCount;id++)
+                foreach (var body in chart.GroveBodies(bank,id))
+                    gap=Math.Min(gap,Math.Max(Math.Abs(x-body.X)-body.Width,Math.Abs(y-body.Y)-body.Depth));
+                var (bounds,factor)=native(key);
+                var pose=RidgePlanting.PlantPose(m,factor);
+                foreach (var b in bounds)
+                for (int j=0;j<8;j++)
+                {
+                    var p=pose.MultiplyVector(b.center+Vector3.Scale(b.extents,
+                        new Vector3((j&1)==0 ? -1:1,(j&2)==0 ? -1:1,(j&4)==0 ? -1:1)));
+                    float radius=new Vector2(p.x,p.z).magnitude+RidgePlanting.WindMargin;
+                    if (radius>gap*.001f+.001f || p.y>ceiling+.001f)
+                        throw new InvalidOperationException($"Mantle {key} entered a clearing or overtopped a patrol at {x},{y}.");
+                }
+                extras.AddStand(key,m);
+                counts[bank]++;
+            }
+            foreach (var n in counts) Check(n>0,"Missing public mantle on "+chart.Code);
+            Debug.Log($"Field mantle {chart.Code} on alternate strips west={counts[0]} east={counts[1]}.");
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
@@ -1567,16 +1733,45 @@ namespace Crossing.Editor
                 Check(leaders>0 && low>0 && high>0 && sloped>0 && leaning>0 && dressed>area,
                     "Standing woodlots lacked canopy or ground variation.");
                 Debug.Log($"Woodlots {map.Code} sites={planted} added=0 shorter={leaders} sheltered={low} open={high} leaning={leaning} sloped={sloped} understory scale area={area:F1}->{dressed:F1}");
-                // A fresh board used to stop at WoodlotSites. Check the
-                // actual submitted layer on both widths, including the
-                // cutting sockets and every native level at the lot edge.
+                void CheckOccupied(ValleyMesh plants,bool all)
+                {
+                    var cover=new RidgePlanting(surface,8);
+                    cover.Add(plants,root.transform);
+                    Check(!cover.TryTrunk(Vector3.zero,true,out _,out _),"Regrowth became a cutting socket.");
+                    int Submitted()
+                    {
+                        int n=0;
+                        cover.Inspect(Vector3.zero,100,box,(_,_,_,_,count)=>n+=count);
+                        return n;
+                    }
+                    int count=plants.Plants!.Count;
+                    Check(Submitted()==count,"Lost understory submissions.");
+                    cover.ClearGround(new List<Rect>{Rect.MinMaxRect(-side,-side,side,side)},all);
+                    Check(Submitted()==0,"Occupied ground retained understory.");
+                    cover.ClearOccupied();
+                    Check(Submitted()==count,"Understory failed to return.");
+                }
+                // Exercise both a fresh Estuary draw and an explicit old
+                // bight. Occupancy can hide only the public verge on its
+                // own. The whole woodland group retires on a confirmed cut.
                 int bankGrowth=0;
                 foreach (var (seed,compact) in new[]{(68231,false),(615,true)})
                 {
-                    Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var roll)
-                        && roll.BoardVersion==RidgeMap.BightVersion,"Missing ordinary bight control.");
+                    Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var fresh)
+                        && fresh.Estuary,"Fresh boards lost the Estuary woods.");
+                    var estuary=fresh.AtScale().WithSites(Array.Empty<RidgeSite>());
+                    CheckFeederBed(estuary);
+                    CheckEstuaryWoods(estuary,surface,root.transform,Native);
+                    var mantle=new ValleyMesh();
+                    CheckEstuaryMantle(estuary,mantle,stock,Native);
+                    CheckOccupied(mantle,false);
+                    var historical=RidgeMap.Generate(seed,compact,RidgeConfig.Standard.CoverCount)
+                        .WithFrontier(true,true).WithCoast().WithBights();
+                    Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,historical,out var roll)
+                        && roll.BoardVersion==RidgeMap.BightVersion,"Missing explicit bight control.");
                     var plain=roll.AtScale().WithSites(Array.Empty<RidgeSite>());
                     var extras=new ValleyMesh();
+                    int casters=0,noncasters=0,runners=0;
                     for (int bank=0;bank<RidgeMap.Banks;bank++)
                     {
                         int layered=0,added=0;
@@ -1587,6 +1782,9 @@ namespace Crossing.Editor
                             var original=source.Leaves.Plants!;
                             var wood=new ValleyMesh();
                             var leaves=ValleyTerrain.Woodlot(plain,bank,id,wood).Plants!;
+                            var lot=plain.Grove(bank,id);
+                            bool away=lot.Y-lot.Depth>=plain.ShelfTop;
+                            var crowns=new ValleyMesh();
                             Check(wood.Plants!.SequenceEqual(sockets.Plants!) && leaves.Count>=original.Count &&
                                 leaves.SequenceEqual(ValleyTerrain.Woodlot(plain,bank,id,new ValleyMesh()).Plants!),
                                 $"Bight {plain.Code}/{bank}/{id} resampled a stand or altered a cut.");
@@ -1604,30 +1802,39 @@ namespace Crossing.Editor
                                     Check(name==key && m.GetColumn(3).Equals(before.GetColumn(3)) &&
                                         (!key.EndsWith("Leaf",StringComparison.Ordinal) || m.Equals(before)),
                                         "Ordinary canopy moved a root or changed a cutting crown.");
-                                    if (key==source.Pine && !m.Equals(before)) layered++;
+                                    if (key==source.Pine && !m.Equals(before))
+                                    {
+                                        layered++;
+                                        // Inspect actual, pre-existing sources that spread
+                                        // beyond their former circular fit. A shortened or
+                                        // tilted tree on its own must not earn this credit.
+                                        if (away && m.GetColumn(0).magnitude>before.GetColumn(0).magnitude+.001f)
+                                            crowns.AddStand(key,m);
+                                    }
                                     continue;
                                 }
+                                if (away && key=="StrandSedge") runners++;
                                 extras.AddStand(key,m);
                                 added++;
                             }
+                            if (crowns.Plants is not { Count:>0 }) continue;
+                            // Ordinary menu command pose measured at both
+                            // signed rolls. Centre on each lot, independent
+                            // of which opening a player selected.
+                            const float commandRange=65,commandPitch=41;
+                            var centre=RidgeField.World(lot.X,lot.Y,plain.Station);
+                            centre.y=plain.Grade(lot.X,lot.Y)*.001f;
+                            var eye=centre-Quaternion.Euler(commandPitch,0,0)*Vector3.forward*commandRange;
+                            var canopy=new RidgePlanting(surface,8);
+                            canopy.Add(crowns,root.transform);
+                            canopy.Inspect(eye,projection,box,(settings,_,_,_,count)=>{
+                                if (settings.shadowCastingMode==ShadowCastingMode.On) casters+=count;
+                                else noncasters+=count;
+                            });
                         }
                         Check(layered>0 && added>0,$"Bare or unlayered bight {plain.Code}/{bank}.");
                     }
-                    var cover=new RidgePlanting(surface,8);
-                    cover.Add(extras,root.transform);
-                    Check(!cover.TryTrunk(Vector3.zero,true,out _,out _),"Regrowth became a cutting socket.");
-                    int Submitted()
-                    {
-                        int n=0;
-                        cover.Inspect(Vector3.zero,100,box,(_,_,_,_,count)=>n+=count);
-                        return n;
-                    }
-                    int expected=extras.Plants!.Count;
-                    Check(Submitted()==expected,"Lost ordinary understory submissions.");
-                    cover.ClearGround(new List<Rect>{Rect.MinMaxRect(-side,-side,side,side)},true);
-                    Check(Submitted()==0,"Occupied ground retained ordinary understory.");
-                    cover.ClearOccupied();
-                    Check(Submitted()==expected,"Ordinary understory failed to return.");
+                    CheckOccupied(extras,true);
 
                     // The older strand stops at the first extraction shelf.
                     // Only the low public fringe can enter this inner strip.
@@ -1648,7 +1855,10 @@ namespace Crossing.Editor
                             $"Bight {plain.Code} obstructed a working shore at {x},{y}.");
                         bankGrowth++;
                     }
-                    Debug.Log($"Bight {plain.Code} inspected understory submissions={expected}.");
+                    Check(casters>0 && noncasters>0 && runners>0,
+                        $"Bight {plain.Code} inland crowns casting={casters}, noncasting={noncasters}, sedge={runners}.");
+                    Debug.Log($"Bight {plain.Code} understory submissions={extras.Plants!.Count}, inland sedge={runners}, "+
+                        $"expanded command crowns casting={casters} noncasting={noncasters}.");
                 }
                 Check(bankGrowth>0,"No transition from ordinary woods to the dry strand.");
                 foreach (var legacy in new[]{survey.WithFlanks().AtScale(),feeder.AtScale()})

@@ -361,7 +361,7 @@ namespace Crossing
 
             private readonly List<Shape> parts=new();
             private readonly List<bool> nodes=new();
-            private readonly List<RidgeSite> groves=new();
+            private readonly List<int> groves=new();
             private readonly List<(Rect Box,Target Target)> labels=new();
             private readonly Plane[] frustum=new Plane[6];
             internal readonly List<Body> Bodies=new();
@@ -578,8 +578,7 @@ namespace Crossing
                     Bodies.Add(row);
                 }
                 for(int id=0;id<shown.Layout.SiteTotal;id++) nodes.Add(KnownNode(shown,id));
-                for(int id=RidgeFeature.Fixed;id<shown.Features.Length;id++)
-                    if(RidgeFelling.Visible(shown,id)) groves.Add(RidgeOrders.WoodlotFootprint(shown,id));
+                SaveGroves(shown);
                 supportStart=parts.Count;
                 Stamp=field.Submitted;
             }
@@ -664,9 +663,19 @@ namespace Crossing
             }
 
             internal bool Known(int id) => (uint)id<nodes.Count && nodes[id];
-            internal int Grove(int x,int y)
+            // Preserve only the visible IDs from the submitted frame. InputReport
+            // requires the same survey, so a delayed click can use its immutable
+            // footprints without retaining the old report or copying every lobe.
+            internal void SaveGroves(DuelView shown)
             {
-                foreach(var grove in groves) if(grove.Contains(x,y)) return grove.Id;
+                groves.Clear();
+                for(int id=RidgeFeature.Fixed;id<shown.Features.Length;id++)
+                    if(RidgeFelling.Visible(shown,id)) groves.Add(id);
+            }
+
+            internal int Grove(RidgeMap map,int x,int y)
+            {
+                foreach(int id in groves) if(RidgeFeature.WoodlotContains(map,id,x,y)) return id;
                 return -1;
             }
 
@@ -704,6 +713,24 @@ namespace Crossing
 
         }
 
+        // The centre of a bent woodlot may be bare ground. Locate a real body
+        // near the focus point (or the witnessed edge for a fracture cue).
+        internal static (int X,int Y,int Width,int Depth) NearestGroveBody(RidgeMap map,int id,int x,int y)
+        {
+            long nearest=long.MaxValue;
+            (int X,int Y,int Width,int Depth) result=default;
+            foreach(var body in RidgeFeature.WoodlotBodies(map,id))
+            {
+                long dx=System.Math.Max(0,System.Math.Abs(x-body.X)-body.Width);
+                long dy=System.Math.Max(0,System.Math.Abs(y-body.Y)-body.Depth);
+                long distance=dx*dx+dy*dy;
+                if(distance>=nearest) continue;
+                nearest=distance;
+                result=body;
+            }
+            return result;
+        }
+
         internal static Target TargetAt(RidgeField field,DuelView current,Vector2 pixel,Target? marker=null)
         {
             var sampled=field.InputReport(current);
@@ -723,7 +750,8 @@ namespace Crossing
             if(target.What==Subject.Pad && (current.Layout.FreePlacement ||
                 !RidgeLayout.Allowed(current.BankOf(current.Seat),current.HomePad,target.Id)))
                 return new Target(Subject.Lost,-1);
-            if(target.What==Subject.Grove && !RidgeFelling.Visible(current,target.Id)) return new Target(Subject.Lost,-1);
+            if(target.What==Subject.Grove && !RidgeOrders.GroveHit(current,target.Id,target.X,target.Y))
+                return new Target(Subject.Lost,-1);
             return target;
         }
 
@@ -885,7 +913,7 @@ namespace Crossing
                 return new Target(Subject.Water,-1,x,y);
             }
             if (!field.TryGround(pixel,out int gx,out int gy)) return default;
-            int grove=prior?.Grove(gx,gy) ?? RidgeOrders.GroveAt(v,gx,gy);
+            int grove=prior?.Grove(v.Layout,gx,gy) ?? RidgeOrders.GroveAt(v,gx,gy);
             if (grove>=0) return new Target(Subject.Grove,grove,gx,gy);
             return v.Layout.Blocked(gx,gy) ? default : new Target(Subject.Ground,-1,gx,gy);
         }

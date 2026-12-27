@@ -61,9 +61,8 @@ namespace Crossing
         // both a face centre and its corners are blocked.
         internal RidgeFellOffer FellFace(RuleQuery view,Contact worker,int id,int ticks)
         {
-            var g=RidgeFeature.Woodlot(this,id);
             var stands=new List<(int X,int Y,long Distance)>();
-            void Face(bool across,int side)
+            void Face((int X,int Y,int Width,int Depth) g,bool across,int side)
             {
                 int edge=across ? g.X+side*g.Width : g.Y+side*g.Depth;
                 int at=edge+side*RidgeSite.Access;
@@ -92,7 +91,10 @@ namespace Crossing
                     Add((across ? w.B : w.R)+1);
                 }
             }
-            Face(true,-1); Face(true,1); Face(false,-1); Face(false,1);
+            foreach(var g in RidgeFeature.WoodlotBodies(this,id))
+            {
+                Face(g,true,-1); Face(g,true,1); Face(g,false,-1); Face(g,false,1);
+            }
             // Check reservations in one authorized walk, independent of the
             // number of candidate edges. Hidden positions never block a face.
             foreach (var other in view.Visible)

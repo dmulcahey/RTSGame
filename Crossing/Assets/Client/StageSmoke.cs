@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 namespace Crossing
 {
@@ -44,17 +45,18 @@ namespace Crossing
                 RequireStage(!Directory.EnumerateFileSystemEntries(home).Contains(isolated,StringComparer.OrdinalIgnoreCase),"fresh profile");
                 Directory.CreateDirectory(isolated);
                 RequireStage(SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal,"Metal");
-                StartCoroutine(CheckStage());
+                StartCoroutine(CheckStage(Array.IndexOf(args,"-crossing-stage-menu")>=0 ? isolated : null));
             }
             catch (Exception error) { Debug.LogException(error); Application.Quit(2); throw; }
         }
 
         private int stageDamage, retiredHosts;
 
-        private IEnumerator CheckStage()
+        private IEnumerator CheckStage(string? menu)
         {
             yield return null; // Let Open initialize the ordinary desk first.
-            var run=StageMatch();
+            var run=menu==null ? StageMatch() : StageMenu(menu);
+            using var cleanup=run as IDisposable;
             double deadline=Time.realtimeSinceStartupAsDouble+120;
             while (true)
             {
@@ -177,13 +179,314 @@ namespace Crossing
             }
         }
 
+        private int[]? menuDraws;
+        private int menuDraw;
+        private bool repeatDraws;
+
+        partial void StageDraw(ref int value)
+        {
+            if (menuDraws==null) return;
+            RequireStage(menuDraw<menuDraws.Length,"unexpected random roll");
+            if (repeatDraws) value=menuDraws[menuDraw];
+            else menuDraws[menuDraw]=value;
+            menuDraw++;
+        }
+
+        private static (int X,int Y) StageShore(RidgeMap map)
+        {
+            // Follow the public shore of this roll, without selecting a map
+            // or assuming a particular dock, unit or occupied start.
+            ShoreEdge edge=default;
+            foreach (var candidate in map.Coast!.Shores)
+                if (candidate.Region<RidgeMap.Banks && candidate.DY<0 && candidate.Length>edge.Length)
+                    edge=candidate;
+            RequireStage(edge.Length>0,"mainland shore");
+            var centre=edge.At(edge.Length/2);
+            return (centre.X,centre.Y);
+        }
+
+        // Sample the actual interior on both banks. The pre-relief shelf
+        // changed across the river but stayed flat along every column.
+        private static (int X,int Y) StageApproach(RidgeMap map)
+        {
+            var coast=map.Coast!;
+            int along=int.MaxValue,across=int.MaxValue;
+            for (int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int dx=0,dy=0;
+                const int step=4*RidgeMap.ReliefPitch;
+                for (int r=map.NearEdge;r<=map.FarEdge-step;r+=step)
+                for (int n=RidgeMap.ShelfEntry;n<=map.NorthEnd-step;n+=step)
+                {
+                    var a=map.SurveyPoint(bank,r,n);
+                    var b=map.SurveyPoint(bank,r+step,n+step);
+                    int h=map.Grade(a.X,a.Y);
+                    dx=Math.Max(dx,Math.Abs(h-map.Grade(b.X,a.Y)));
+                    dy=Math.Max(dy,Math.Abs(h-map.Grade(a.X,b.Y)));
+                }
+                along=Math.Min(along,dy);
+                across=Math.Min(across,dx);
+            }
+            // Look inland from the outer west working shore. Find the
+            // flanking rock on this roll rather than aiming at a saved pose.
+            ShoreEdge edge=default;
+            foreach (var e in coast.Shores)
+                if (e.Region==0 && e.DY<0 && (edge.Length==0 || e.X<edge.X)) edge=e;
+            RequireStage(edge.Length>0,"west shore");
+            var site=edge.At(edge.Length/2);
+            int rise=0,station=0;
+            foreach (var peak in coast.OutcropPeaks)
+            {
+                if (Math.Abs(peak.X-site.X)>2*RidgeCoast.DockHalf || peak.Y<=site.Y) continue;
+                int h=coast.RockRise(peak.X,peak.Y);
+                if (h>rise) { rise=h; station=peak.Y; }
+            }
+            bool dry=coast.Dry(site.X,station,0,0);
+            Debug.Log($"Stage landform acrossMm={across} alongMm={along} shoreRiseMm={rise} dry={dry} approach={site.X},{station}");
+            RequireStage(across>0 && along>0 && rise>0 && dry,"surveyed hills and shore");
+            return (site.X,station);
+        }
+
+        private static Contact StageGuard(DuelView report)
+        {
+            // Follow a real deployed patrol with the strongest local slope.
+            // Never move a unit, draw from hidden state or assume an actor ID.
+            Contact? guard=null;
+            int best=-1;
+            var map=report.Layout;
+            foreach (var actor in report.Contacts)
+            {
+                if (actor.Kind!=Hull.Patrol || actor.Health<=0) continue;
+                int x=actor.X,y=actor.Y;
+                const int step=RidgeMap.ReliefPitch;
+                int slope=Math.Abs(map.Grade(x+step,y)-map.Grade(x-step,y))+
+                    Math.Abs(map.Grade(x,y+step)-map.Grade(x,y-step));
+                if (slope>best) { best=slope; guard=actor; }
+            }
+            return guard ?? throw new InvalidOperationException("No live patrol to inspect");
+        }
+
+        private static bool StageFramed(Camera lens,Vector3 point)
+        {
+            var at=lens.WorldToViewportPoint(point);
+            return at.z>lens.nearClipPlane && at.z<lens.farClipPlane &&
+                at.x>0 && at.x<1 && at.y>0 && at.y<1;
+        }
+
+        private static void StageOverview(Camera lens,RidgeMap map)
+        {
+            foreach (int x in new[]{RidgeLayout.OriginX-map.Margin,RidgeLayout.OriginX+map.Margin})
+            foreach (int y in new[]{map.Top,map.Bottom})
+            {
+                var corner=RidgeField.World(x,y,map.Station);
+                corner.y=map.Grade(x,y)*.001f;
+                RequireStage(StageFramed(lens,corner),"full survey in overview");
+            }
+        }
+
+        // Ordinary signed player. No save, replay, scenario, custom rule,
+        // preset or private camera is supplied. Match only the random draws
+        // of an earlier run when explicitly repeating a comparison.
+        private IEnumerator StageMenu(string folder)
+        {
+            RequireStage(localSettings.OrdinarySession && library!=null && library.List().Length==0 &&
+                board==null && view==null && watch==null && session==null &&
+                adminNext.Digest==RidgeConfig.Standard.Digest &&
+                RidgeLocalSettings.Fields.All(f=>localSettings[f]==f.Default && !localSettings.IsLocked(f.Key)),
+                "ordinary fresh lobby");
+            var prior=Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS");
+            repeatDraws=prior!=null;
+            menuDraws=prior==null ? new int[2] : prior.Split(',').Select(int.Parse).ToArray();
+            RequireStage(menuDraws.Length==2,"random draws");
+            enabled=false; // Advance the production desk once per requested frame.
+            const int width=1920, height=1080;
+            var lens=ridge!.Lens;
+            var surface=new RenderTexture(width,height,24,ViewRig.SceneFormat);
+            RequireStage(lens.allowHDR && QualitySettings.activeColorSpace==ColorSpace.Linear &&
+                GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline &&
+                pipeline.supportsHDR && pipeline.hdrColorBufferPrecision==HDRColorBufferPrecision._64Bits &&
+                surface.Create() && surface.graphicsFormat==ViewRig.SceneFormat && !surface.sRGB,"scene format");
+            lens.targetTexture=surface;
+            lens.aspect=(float)width/height;
+            var cameras=GetComponentsInChildren<Camera>(true).OrderBy(c=>c.depth).ToArray();
+            var request=new RenderPipeline.StandardRequest();
+            int rendered=0;
+            void Rendered(ScriptableRenderContext context,Camera camera)
+            {
+                if (camera==lens && camera.targetTexture==surface) rendered++;
+            }
+            RenderPipelineManager.endCameraRendering+=Rendered;
+            try
+            {
+                ui.LayoutOnly=true;
+                ui.Begin(-Vector2.one);
+                ui.BeginLayout(width,height,-Vector2.one);
+                // Test visible control centres independently of the menu
+                // builder, including any controls covering them.
+                void Press(float x,float y,string name)
+                {
+                    ui.BeginLayout(width,height,-Vector2.one);
+                    DrawRidge();
+                    var point=ui.Actual(new Rect(x,ui.H*.5f+y,1,1)).center;
+                    RequireStage(SheetReady && !FieldPointer && ui.Hit(point,false) && ui.Hit(point,true),name);
+                }
+                Press(ui.W-248,225,"Watch AI vs AI hit");
+                ui.LayoutOnly=false;
+                RequireStage(watch!=null && watchPov==RidgeWatch.All && !watch.Playback &&
+                    view!=null && view.PublicAudience && session==null &&
+                    board==null && view.Layout.Estuary && view.Layout.WorldScale && view.Layout.Span==0 &&
+                    view.Layout.Expanded && view.Layout.Rich && view.Config.Digest==RidgeConfig.Standard.Digest &&
+                    audienceCapture!=null && menuDraw==2,"Watch AI vs AI result "+message);
+                var match=watch!;
+                var map=view!.Layout;
+                string draws=string.Join(",",menuDraws);
+                menuDraws=null;
+                File.WriteAllText(Path.Combine(folder,"settings.txt"),localSettings.EffectiveRows());
+                Debug.Log($"Stage menu draws={draws} repeated={repeatDraws} board={map.Code} v={map.BoardVersion} "+
+                    $"width={map.Width} relief={map.Relief} pov={watchPov} rules={view.Config.Digest} "+
+                    $"sky={RidgeTactics.Sky(RidgeTactics.Phase(view.Config,view.Tick))} quality={QualitySettings.names[QualitySettings.GetQualityLevel()]}");
+                var camera=ridge.CameraPath;
+                var grove=map.Grove(0,map.GroveCount-1);
+                var quay=StageShore(map);
+                var approach=StageApproach(map);
+                int guardId=0;
+                Time.captureDeltaTime=1f/Duel.Rate;
+                using var log=new StreamWriter(Path.Combine(folder,"frames.csv"));
+                log.WriteLine("frame,tick,applied,x,y,z,qx,qy,qz,qw,fov,range,scale,width,height");
+                for (int i=0;i<=18*Duel.Rate;i++)
+                {
+                    if (i!=0)
+                    {
+                        // Publish one live tick. A small positive second poll
+                        // collects the completed grant without issuing another.
+                        int tick=match.Tick;
+                        RequireStage(AdvanceWatch(1000000/Duel.Rate+1),"live grant");
+                        match.DrainLive();
+                        RequireStage(AdvanceWatch(1) && match.Tick==tick+1 && view.Tick==match.Tick,"live publication");
+                    }
+                    if (i==Duel.Rate) WatchBase(0);
+                    if (i==3*Duel.Rate) camera.SurveyFocus(grove.X,grove.Y);
+                    if (i==5*Duel.Rate) camera.SurveyFocus(quay.X,quay.Y);
+                    if (i==7*Duel.Rate) WatchBase(1);
+                    if (i==9*Duel.Rate) ridge.SetMode(0);
+                    // Keep the first eleven seconds comparable. Use the game
+                    // lens and real pan, orbit and wheel gestures for the
+                    // ~35 m approach and ~5.9 m inspection at the same FOV.
+                    if (i==331) camera.SurveyFocus(approach.X,approach.Y+RidgeMap.ReliefCollar);
+                    if (i>=331 && i<376) camera.Orbit(-2);
+                    if (i==370)
+                    {
+                        camera.Tilt(-4);
+                        camera.Zoom(5.4f,lens.pixelRect.center);
+                    }
+                    if (i>=380 && i<401) camera.Pan(Vector2.right*.20f,1f/Duel.Rate,false);
+                    if (i==401)
+                    {
+                        var target=StageGuard(view);
+                        guardId=target.Id;
+                        camera.SurveyFocus(target.X,target.Y);
+                    }
+                    if (i>=401 && i<446) camera.Orbit(1);
+                    if (i==440)
+                    {
+                        camera.Tilt(-9);
+                        camera.Zoom(15.46f,lens.pixelRect.center);
+                    }
+                    if (i>=440 && i<480)
+                    {
+                        var actor=view.ReportedContact(guardId) ?? throw new InvalidOperationException("Lost patrol");
+                        var aim=RidgeField.World(actor.X,actor.Y,map.Station);
+                        var pose=new RidgeCamera.ReturnView(camera);
+                        var delta=Quaternion.Euler(0,-pose.Yaw,0)*(aim-pose.Centre);
+                        camera.Pan(new Vector2(delta.x,delta.z)*(8f/camera.Distance),1f/Duel.Rate,true);
+                    }
+                    if (i==480)
+                    {
+                        camera.Tilt(13);
+                        ridge.SetMode(0);
+                    }
+                    LateUpdate();
+                    foreach (var c in cameras)
+                    {
+                        if (!c.enabled || !c.targetTexture) continue;
+                        request.destination=c.targetTexture;
+                        RenderPipeline.SubmitRenderRequest(c,request);
+                    }
+                    RequireStage(rendered==i+1 && lens.targetTexture==surface && ridge.AppliedQuality &&
+                        RidgeOutput.Observed && RidgeOutput.Width>0 && RidgeOutput.Height>0,"main camera submission");
+                    if (i==330 || i==540) StageOverview(lens,map);
+                    if (i==462)
+                    {
+                        var actor=view.ReportedContact(guardId)!;
+                        RequireStage(ridge.TryPose(view,actor,out var aim),"submitted patrol pose");
+                        aim.y+=map.Scale.For(view.FactionOf(actor.Seat),actor.Kind).HeightM*.5f;
+                        RequireStage(actor.Kind==Hull.Patrol && actor.Health>0 && StageFramed(lens,aim),
+                            "live patrol in view");
+                        Debug.Log($"Stage inspection patrol={actor.Id} seat={actor.Seat} at={actor.X},{actor.Y}");
+                    }
+                    if (i==0)
+                    {
+                        var shore=GetComponentsInChildren<MeshRenderer>().Single(r=>r.enabled &&
+                            !r.forceRenderingOff && r.name=="Tidal approaches and waterline strata");
+                        var ground=shore.sharedMaterial ?? throw new InvalidOperationException("Missing bank material");
+                        RequireStage(ground.name=="Basalt" && ground.HasProperty("_BankFloor") &&
+                            ground.GetFloat("_Surface")==1 && ground.GetFloat("_FlushDeck")>.5f &&
+                            shore.GetComponent<MeshFilter>().sharedMesh.vertexCount>0 &&
+                            (lens.cullingMask & (1<<shore.gameObject.layer))!=0,"active bank surface");
+                        var area=ground.GetVector("_BankArea");
+                        bool floor=ground.GetTexture("_BankFloor") && area.z>0 && area.w>0;
+                        bool Bound(string slot,string asset)=>ground.GetTexture(slot) is Texture value &&
+                            value==Resources.Load<Texture2D>("Valley/"+asset);
+                        bool litter=ground.GetFloat("_LitterMetres")>0 && Bound("_Litter","BankLitter") &&
+                            Bound("_LitterResponse","BankLitterResponse");
+                        bool ballast=ground.GetFloat("_BallastMetres")>0 && Bound("_Ballast","BankBallast") &&
+                            Bound("_BallastResponse","BankBallastResponse");
+                        Debug.Log($"Stage ground floor={floor} litter={litter} ballast={ballast} shader={ground.shader.name}");
+                    }
+                    var p=lens.transform.position;
+                    var q=lens.transform.rotation;
+                    log.WriteLine(FormattableString.Invariant($"{i},{match.Tick},{match.Applied},{p.x:R},{p.y:R},{p.z:R},{q.x:R},{q.y:R},{q.z:R},{q.w:R},{lens.fieldOfView:R},{camera.Distance:R},{RidgeOutput.Scale:R},{RidgeOutput.Width},{RidgeOutput.Height}"));
+                    if (i%2==0)
+                    {
+                        var display=ViewRig.DisplayCopy(surface);
+                        try
+                        {
+                            var image=ViewRig.ReadDisplay(display);
+                            try { File.WriteAllBytes(Path.Combine(folder,$"menu-{i:D3}.png"),image.EncodeToPNG()); }
+                            finally { Destroy(image); }
+                        }
+                        finally { RenderTexture.ReleaseTemporary(display); }
+                    }
+                    yield return null;
+                }
+                var recording=match.CaptureAfterBatch(audienceCapture!);
+                recording.Verify();
+                RequireStage(!recording.Staged && recording.EndTick==match.Tick && recording.InputCount==match.Applied,
+                    "live menu recording");
+                File.WriteAllBytes(Path.Combine(folder,"menu.rcm"),recording.Encode());
+                Debug.Log($"Stage menu complete frames={rendered} tick={match.Tick} applied={match.Applied} replay={recording.FinalFingerprint}");
+            }
+            finally
+            {
+                RenderPipelineManager.endCameraRendering-=Rendered;
+                Time.captureDeltaTime=0;
+                lens.targetTexture=null;
+                surface.Release();
+                Destroy(surface);
+                Leave();
+            }
+        }
+
         private IEnumerator StageMatch()
         {
             RequireStage(localSettings.OrdinarySession && library!=null && library.List().Length==0,"clean defaults");
             const int seed=68231;
-            RequireStage(RidgeMap.TryRollBoard(seed,false,adminNext.CoverCount,null,out var survey),"board");
-            UseBoard(survey,"");
+            RequireStage(RidgeMap.TryRollBoard(seed,false,adminNext.CoverCount,null,out var survey) && board==null,"board");
+            menuDraws=new[]{seed};
+            repeatDraws=true;
             Begin(true);
+            RequireStage(menuDraw==1 && board==null,"ordinary Solo roll");
+            menuDraws=null;
             while (view==null)
             {
                 RequireStage(session!=null,"handshake "+message);
@@ -191,7 +494,8 @@ namespace Crossing
             }
             var start=view;
             RequireStage(session?.Link!=null && start is {Solo:true,Seat:0,Tick:0,Plan:0} &&
-                start.Config.Digest==RidgeConfig.Standard.Digest && start.Layout.Code==survey.Code,"ordinary AI match");
+                start.Config.Digest==RidgeConfig.Standard.Digest && start.Layout.Estuary &&
+                start.Layout.Code==survey.Code,"ordinary AI match");
             var hq=RidgeHomestead.FoundingHQ(start,0) ?? throw new InvalidDataException("Missing HQ");
             var lead=start.Units.Single(c=>c.Kind==Hull.Lead);
             RequireStage(RidgeHomestead.Survey(start,hq.X,hq.Y,hq.Heading).Allowed &&

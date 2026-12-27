@@ -30,9 +30,10 @@ namespace Crossing
         private const int ForelandOffset=OutcropOffset+FrontierProfiles;
         private const int TerraceOffset=ForelandOffset+FrontierProfiles;
         private const int FoldOffset=TerraceOffset+FrontierProfiles;
+        private const int EstuaryOffset=FoldOffset+FrontierProfiles;
         private static bool AssignedExtension(int n)=>
             (uint)n<=(1+RetiredOffset)*ShelfVariants ||
-            n>(1+HeadlandOffset)*ShelfVariants && n<=(1+FoldOffset+FrontierProfiles)*ShelfVariants;
+            n>(1+HeadlandOffset)*ShelfVariants && n<=(1+EstuaryOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
         private int ProfileOffset=>ExtensionGroup==0 ? 0 : (ExtensionGroup-1)/FrontierProfiles*FrontierProfiles;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;

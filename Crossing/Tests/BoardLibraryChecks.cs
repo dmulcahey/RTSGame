@@ -205,6 +205,18 @@ namespace Crossing
                         fold.TryShore(false,out var dryFold) && dryFold.SameSurvey(inner) &&
                         dryFold.TryShore(true,out var restoredFold) && restoredFold.SameSurvey(fold),
                         "Folded terrace identity, editor round trip or scale changed");
+                    var estuary=fold.WithEstuary();
+                    Require(!fold.Estuary && estuary.Estuary && estuary.Folded && estuary.Coastal &&
+                        estuary.BoardVersion==RidgeMap.EstuaryVersion && !estuary.SameSurvey(fold) &&
+                        estuary.WithFolds()==estuary && estuary.WithEstuary()==estuary &&
+                        estuary.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(estuary) &&
+                        changed.WithEstuary().SameSurvey(estuary.AtScale().WithScale(physical)) &&
+                        RidgeMap.TryBlueprint(estuary.Blueprint(),out var estuaryCopy) && estuaryCopy.SameSurvey(estuary) &&
+                        !RidgeMap.TryBlueprint(fold.BoardVersion+estuary.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(estuary.BoardVersion+fold.Blueprint().Substring(2),out _) &&
+                        estuary.TryShore(false,out var dryEstuary) && dryEstuary.SameSurvey(inner) &&
+                        dryEstuary.TryShore(true,out var restoredEstuary) && restoredEstuary.SameSurvey(estuary),
+                        "Estuary identity, editor round trip or scale changed");
                 }
             }
             // Keep both ends of every assigned survey family distinct.
@@ -300,14 +312,53 @@ namespace Crossing
                 RidgeMap.TryBlueprint(firstFold.Blueprint(),out var innerFold) && innerFold.SameSurvey(firstFold) &&
                 RidgeMap.TryBlueprint(lastFold.Blueprint(),out var outerFold) && outerFold.SameSurvey(lastFold) &&
                 !RidgeMap.TryBlueprint(wrong.WithFolds().Blueprint(),out _),"Folded profile bounds");
-            var extra=Enumerable.Range(0,RidgeMap.Fields).Select(i=>lastFold[i]).ToArray();
+            var firstEstuary=firstFold.WithEstuary();
+            var lastEstuary=lastFold.WithEstuary();
+            Require(firstEstuary[extension]==lastFold[extension]+1 && lastEstuary[extension]==lastFold[extension]+count &&
+                RidgeMap.TryBlueprint(firstEstuary.Blueprint(),out var innerEstuary) && innerEstuary.SameSurvey(firstEstuary) &&
+                RidgeMap.TryBlueprint(lastEstuary.Blueprint(),out var outerEstuary) && outerEstuary.SameSurvey(lastEstuary),
+                "Estuary profile bounds");
+            var extra=Enumerable.Range(0,RidgeMap.Fields).Select(i=>lastEstuary[i]).ToArray();
             extra[extension]++;
             bool refused=false;
             try { _=new RidgeMap(extra); }
             catch(ArgumentException) { refused=true; }
-            line=lastFold.Blueprint();
+            line=lastEstuary.Blueprint();
             Require(refused && !RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+extra[extension],out _),
                 $"Unassigned extension {extra[extension]} accepted");
+        }
+
+        // Menu draws are signed. Replay the accepted public seed independently
+        // of the retries, then exercise the same cover edit made by Admin.
+        private static void FreshCoasts()
+        {
+            int cover=RidgeConfig.Standard.CoverCount;
+            var field=RidgeConfig.Setting(RidgeConfig.CoverIndex);
+            int change=cover==field.Min ? field.Max : field.Min;
+            int edits=0;
+            foreach(int seed in new[]{int.MinValue,-76039,int.MaxValue})
+            foreach(bool compact in new[]{false,true})
+            {
+                Require(RidgeMap.TryRollBoard(seed,compact,cover,null,out var map) &&
+                    map.Estuary && map.Expanded && map.Rich && map.Capacity==RidgeMap.MaxStarts &&
+                    map.Width==RidgeMap.WidthMetres(compact,true) && map.CoverCount==cover &&
+                    map.SourceSeed is int accepted && map.SameSurvey(RidgeMap.Generate(accepted,compact,cover)
+                        .WithFrontier(true,true).WithCoast().WithEstuary()),
+                    $"Fresh roll seed={seed} compact={compact} returned v{map.BoardVersion} {map.Code}");
+                if(map.Resite(map.Station,change,compact,out var edited))
+                {
+                    Require(edited.Estuary && edited.CoverCount==change && edited.SourceSeed==map.SourceSeed &&
+                        RidgeMap.TryBlueprint(edited.Blueprint(),out var loaded) && loaded.SameSurvey(edited) &&
+                        edited.Resite(map.Station,cover,compact,out var original) && original.SameSurvey(map),
+                        $"Cover edit changed survey generation seed={seed} compact={compact} {map.Code}");
+                    edits++;
+                }
+                else Require(edited==map,"Refused cover edit replaced the original survey");
+                Require(!map.Resite(map.Station,field.Max+field.Step,compact,out var kept) && kept==map,
+                    "Invalid cover edit replaced the original survey");
+                Console.WriteLine($"ESTUARY draw={seed} compact={compact} seed={map.SourceSeed} board={map.Code}");
+            }
+            Require(edits>0,"No estuary accepted a legal cover edit");
         }
 
         public static void BoardLibraryChecks()
@@ -331,13 +382,23 @@ namespace Crossing
                 Require(initial.TrySet(0,initial[0]+RidgeConfig.Setting(0).Step,out var local) &&
                     host.TrySetDefault(local,out _),"Other draft setup");
                 ReliefSurveys();
+                FreshCoasts();
+                var basis=RidgeMap.Generate(68231,false,ore.CoverCount).WithFrontier(true,true).WithCoast();
                 Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var regular) &&
-                    regular.BoardVersion==RidgeMap.BightVersion && !regular.Relief,"Default roll changed generation");
+                    regular.BoardVersion==RidgeMap.EstuaryVersion && regular.Estuary &&
+                    regular.SameSurvey(basis.WithEstuary()),"Fresh coastal roll lost the default estuary");
+                Require(regular.TryShore(false,out var inlandDraft) &&
+                    RidgeMap.TryRollBoard(615,true,ore.CoverCount,inlandDraft,out var nextDraft) &&
+                    !nextDraft.Coastal && nextDraft.TryShore(true,out var restoredCoast) && restoredCoast.Estuary &&
+                    restoredCoast.SameSurvey(RidgeMap.Generate(615,true,ore.CoverCount)
+                        .WithFrontier(true,true).WithCoast().WithEstuary()),
+                    "Rolling a new inland draft lost the chosen coast");
                 Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var coast,relief:true) &&
-                    coast.Bights && coast.Coastal && coast.Relief && coast.SameSurvey(regular.WithRelief()),
+                    coast.BoardVersion==RidgeMap.ReliefVersion && coast.SameSurvey(basis.WithRelief()),
                     "Roll the explicit relief survey");
-                foreach(var template in new[]{coast.WithHeadlands(),coast.WithGullies(),coast.WithOutcrops(),
-                    coast.WithForeland(),coast.WithTerraces(),coast.WithFolds()})
+                foreach(var template in new[]{basis,basis.WithFlanks(),basis.WithBights(),coast,coast.WithCapes(),
+                    coast.WithHeadlands(),coast.WithGullies(),coast.WithOutcrops(),coast.WithForeland(),
+                    coast.WithTerraces(),coast.WithFolds(),regular})
                     Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,template,out var rolled) &&
                         rolled.SameSurvey(template),"Reroll changed the selected coastal profile");
                 FlankSurvey(RidgeMap.Generate(68231,false,ore.CoverCount).WithFrontier(true,true).WithCoast().WithBights());

@@ -371,7 +371,8 @@ namespace Crossing
             }
             resources=prior?.resources ?? new SurveyResources(this);
             woodland=new (int,int,int,int)[RidgeFeature.Limit];
-            GroveCount=SurveyWoods();
+            GroveCount=SurveyWoods(out var reserved);
+            if(reserved!=null) woodShapes=GrowWoods(reserved);
             woodOrder=WoodOrder();
             woodIndex=Battlefield.WallIndex.Build(Array.ConvertAll(woodOrder,id=>
             {
@@ -398,6 +399,7 @@ namespace Crossing
             pads=survey.pads;
             resources=survey.resources;
             woodland=survey.woodland;
+            woodShapes=survey.woodShapes;
             GroveCount=survey.GroveCount;
             woodOrder=survey.woodOrder;
             woodIndex=survey.woodIndex;
@@ -755,10 +757,16 @@ namespace Crossing
                 Tiles=new RidgeTileRanges(OriginX-map.Margin,map.Top,OriginX+map.Margin,map.Bottom,Boxes);
                 removedBy=map.Wilds ? new ulong[Boxes.Length] : Array.Empty<ulong>();
                 if(!map.Wilds) return;
-                int row=Boxes.Length-Banks*map.GroveCount;
-                for(int seat=0;seat<Banks;seat++)
-                for(int i=0;i<map.GroveCount;i++)
-                    removedBy[row++]=1UL<<RidgeFeature.Grove(seat,i);
+                // Terrain appends the bodies in bank and grove order. A
+                // single witnessed opening retires every row of that stand.
+                int row=Boxes.Length;
+                for(int seat=Banks-1;seat>=0;seat--)
+                for(int i=map.GroveCount-1;i>=0;i--)
+                {
+                    ulong bit=1UL<<RidgeFeature.Grove(seat,i);
+                    int count=map.GroveBodies(seat,i).Length;
+                    while(count-->0) removedBy[--row]=bit;
+                }
             }
 
             internal bool Present(int row,ulong cleared)=>cleared==0 || (removedBy[row]&cleared)==0;
@@ -766,10 +774,9 @@ namespace Crossing
             internal (int L,int T,int R,int B)[] Resolve(ulong cleared)
             {
                 if(cleared==0) return Boxes;
-                // WithWorks validates one live grove per bit. Keep the
-                // original sequence for every compact row and corner ID.
+                // Preserve the original order of surviving rows and corners.
                 int count=Boxes.Length;
-                for(ulong bits=cleared;bits!=0;bits&=bits-1) count--;
+                foreach(ulong mask in removedBy) if((mask&cleared)!=0) count--;
                 var result=new (int,int,int,int)[count];
                 int next=0;
                 for(int i=0;i<Boxes.Length;i++)
@@ -780,7 +787,7 @@ namespace Crossing
 
         // Preserve Quays' closed rectangles, including the operations room,
         // Drift and Old scar. The 1 mm insets leave both lane edges legal.
-        internal (int L, int T, int R, int B)[] Terrain(bool includeCleared=false)
+        private List<(int L,int T,int R,int B)> FixedTerrain()
         {
             const int left = OriginX - Bank + 1, right = OriginX + Bank - 1;
             (int,int,int,int) Cut(int seat,int index)
@@ -807,11 +814,17 @@ namespace Crossing
             else if(Wilds) obstacles.RemoveRange(2,4);
             for(int seat=0;seat<2;seat++) for(int i=0;i<CoverCount;i++) obstacles.Add(Cut(seat,i));
             if(Extended) AddNorthernLimits(obstacles);
+            return obstacles;
+        }
+
+        internal (int L, int T, int R, int B)[] Terrain(bool includeCleared=false)
+        {
+            var obstacles=FixedTerrain();
             for(int seat=0;seat<Banks;seat++) for(int i=0;i<GroveCount;i++)
             {
                 if(!includeCleared && Wilds && Cleared(RidgeFeature.Grove(seat,i))) continue;
-                var g=Grove(seat,i);
-                obstacles.Add((g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth));
+                foreach(var g in GroveBodies(seat,i))
+                    obstacles.Add((g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth));
             }
             return obstacles.ToArray();
         }

@@ -45,7 +45,7 @@ namespace Crossing
             {
                 var rules=HostOptions();
                 var survey=BoardOptions();
-                var occupancy=new System.Random(Guid.NewGuid().GetHashCode());
+                var occupancy=new System.Random(FreshDraw());
                 int Draw(int bank) => survey.StartBasin(bank,occupancy.Next(survey.Slots(bank)),occupancy.Next(RidgeMap.StartsPerBank*2));
                 watch=new RidgeWatch(side,rules,survey,Draw(0)+RidgeMap.StartsPerBank*Draw(1));
                 if(library!=null) audienceCapture=watch.StartRecording();
@@ -53,6 +53,9 @@ namespace Crossing
                 lastFrame=0;
                 watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate);
                 SwitchReport(RidgeWatch.All);
+                // Start live observation at the actual west yard, with both
+                // reports still available. Home fits the complete map.
+                WatchBase(0,opening:true);
             }
             catch(Exception e) { Leave(); Notice(e.Message); }
         }
@@ -120,18 +123,20 @@ namespace Crossing
         // Changing perspective deliberately leaves the camera in place.
         // Resolve a jump against the currently authorized reports only, even
         // if an old header click arrives after a change of perspective.
-        private void WatchBase(int bank)
+        private void WatchBase(int bank,bool opening=false)
         {
             if (watch==null || ridge==null || view==null) return;
             if (!view.Player(bank) || watchPov!=RidgeWatch.All && bank!=watchPov) return;
             var candidate=bank==view.Seat ? activeLedger : secondLedger;
             if (!(candidate is RidgeWatchLedger report) || report.Seat!=bank || report.HomePad<0) return;
-            if(report.HasHome) ridge.CameraPath.SurveyFocus(report.HomeX,report.HomeY);
-            else
+            int x=report.HomeX,y=report.HomeY;
+            if(!report.HasHome)
             {
                 var ore=view.Layout.Site(RidgeLayout.HomeNode(report.HomePad));
-                ridge.CameraPath.SurveyFocus(ore.X,ore.Y);
+                x=ore.X; y=ore.Y;
             }
+            if(opening) ridge.OpenAt(x,y);
+            else ridge.CameraPath.SurveyFocus(x,y);
         }
 
         private const float RailWidth=414;

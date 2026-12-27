@@ -62,7 +62,9 @@ namespace Crossing
                 {
                     // Public geometry and the independent occupancy draws never share a stream.
                     // No invite, readiness order or public rules value predicts either draw.
-                    var survey = board ?? RidgeMap.Generate(RandomNumberGenerator.GetInt32(int.MaxValue), false, config.CoverCount);
+                    var survey = board;
+                    if (survey == null && !RidgeMap.TryRollBoard(RandomNumberGenerator.GetInt32(int.MaxValue),
+                        false, config.CoverCount, null, out survey)) return 3;
                     int Draw(int bank) => survey.StartBasin(bank, RandomNumberGenerator.GetInt32(survey.Slots(bank)),
                         RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank * 2));
                     int starts = Draw(0) + RidgeMap.StartsPerBank * Draw(1);

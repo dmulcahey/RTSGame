@@ -580,6 +580,88 @@ namespace Crossing.Editor
             Present(first,2);
             shroud.Prepare(null,false);
             Check(shroud.Coverage(first)==null,"Teardown retained a private sheet.");
+            WoodlotApertureAndPicks(shroud);
+        }
+
+        // A visible stand used to expose and select its whole enclosing box.
+        // Isolate one report aperture with no sight sources, then exercise the
+        // same target through a real, fog-disabled game and worker dispatch.
+        private static void WoodlotApertureAndPicks(RidgeShroud shroud)
+        {
+            var rules=RidgeConfig.Standard;
+            Check(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var board) && board.Estuary,
+                "Missing ordinary estuary survey.");
+            Check(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var open),"Missing open survey control.");
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,open,survey:board);
+            var ready=new Directive(Maneuver.Commit,1);
+            Check(game.Apply(0,ready) && game.Apply(1,ready),"Woodland deployment failed.");
+            game.Step();
+            var live=game.View(0);
+            var map=live.Layout;
+            var worker=live.Units.Find(u=>u.Seat==live.Seat && u.Kind==Hull.Worker && RidgeFelling.Ready(u)) ??
+                throw new InvalidOperationException("Missing worker for woodlot command.");
+            var crew=new[]{worker.Id};
+            const int cell=RidgeShroud.Cell;
+            int left=RidgeLayout.OriginX-map.Margin;
+            for(int i=0;i<map.GroveCount;i++)
+            {
+                var box=map.Grove(0,i);
+                var bodies=map.GroveBodies(0,i);
+                int id=RidgeFeature.Grove(0,i);
+                (int X,int Y)? gap=null;
+                for(int x=left+(box.X-box.Width-left)/cell*cell+cell/2;x<=box.X+box.Width;x+=cell)
+                for(int y=map.Bottom-(map.Bottom-box.Y-box.Depth)/cell*cell-cell/2;y>=box.Y-box.Depth;y-=cell)
+                {
+                    if(x<box.X-box.Width || y>box.Y+box.Depth) continue;
+                    bool inside=false;
+                    foreach(var b in bodies)
+                        if(Math.Abs(x-b.X)<=b.Width && Math.Abs(y-b.Y)<=b.Depth) inside=true;
+                    if(!inside && !map.Blocked(x,y)) gap=(x,y);
+                }
+                if(gap is not { } path) continue;
+                DuelView Report(bool seen,int health)
+                {
+                    var features=new RidgeFeature[live.Features.Length];
+                    features[id]=new RidgeFeature { Seen=seen,Health=health };
+                    return new DuelView { Seat=0,Tick=live.Tick,Map=Arena.Ridge,Layout=map,Config=rules,
+                        Features=features }.PairedView();
+                }
+                var shown=Report(true,1);
+                var history=new RidgeSelection.History();
+                history.SaveGroves(shown);
+                shroud.Prepare(shown,false);
+                Check(RidgeOrders.GroveAt(shown,path.X,path.Y)<0 && history.Grove(map,path.X,path.Y)<0 &&
+                    shroud.State(shown,path.X,path.Y)==0,"Woodlot filled an open path in picking or shroud.");
+                foreach(var b in bodies)
+                    Check(RidgeOrders.GroveAt(shown,b.X,b.Y)==id && history.Grove(map,b.X,b.Y)==id &&
+                        shroud.State(shown,b.X,b.Y)==2,"Woodlot body lost its reported identity or aperture.");
+                var tip=bodies[^1];
+                var target=new RidgeSelection.Target(RidgeSelection.Subject.Grove,id,tip.X,tip.Y);
+                var order=RidgeOrders.Resolve(live,crew,target);
+                Check(order.Allowed && order.Action==Maneuver.ClearSite && order.X==id && order.WorkerId==worker.Id &&
+                    !RidgeOrders.Resolve(live,crew,new RidgeSelection.Target(RidgeSelection.Subject.Grove,id,path.X,path.Y)).Allowed,
+                    "A gap accepted a cut or a standing body refused its worker.");
+                foreach(var lost in new[]{Report(false,1),Report(true,0)})
+                {
+                    shroud.Prepare(lost,false);
+                    Check(shroud.State(lost,tip.X,tip.Y)==0 && RidgeOrders.GroveAt(lost,tip.X,tip.Y)<0,
+                        "Lost or felled woodlot retained an aperture or pick.");
+                    history.SaveGroves(lost);
+                    Check(history.Grove(map,tip.X,tip.Y)<0,"A later frame inherited a woodlot.");
+                    // Keep the original crew eligible so an absent worker
+                    // cannot account for refusal of the queued intent.
+                    lost.Units=live.Units;
+                    lost.ConfigRevision=live.ConfigRevision;
+                    Check(RidgeOrders.Issue(lost,crew,order,_=>throw new InvalidOperationException("Stale cut sent."))==0,
+                        "Lost or felled woodlot retained an order.");
+                }
+                int sent=0;
+                Check(RidgeOrders.Issue(live,crew,order,d=>{ sent++; return game.Apply(0,d); })==1 && sent==1 &&
+                    game.View(0).ReportedContact(worker.Id) is { State:Work.Fell } cutting && cutting.AimSite==id,
+                    "A real cut did not reach precisely the selected worker and woodlot.");
+                return;
+            }
+            throw new InvalidOperationException("Missing traversable gap inside an estuary woodlot enclosure.");
         }
 
     }

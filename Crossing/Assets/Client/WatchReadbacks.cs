@@ -91,7 +91,7 @@ namespace Crossing
                     Publish();
                 }
 
-                var display = WatchDisplay(target);
+                var display = ViewRig.DisplayCopy(target);
                 try
                 {
                     var source = new Source(frame, generation, label, JsonUtility.ToJson(row),

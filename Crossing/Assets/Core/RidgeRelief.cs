@@ -7,7 +7,7 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        // V14 surveys store no private deployment information. Derive one
+        // V14+ surveys store no private deployment information. Derive one
         // immutable heightfield for all placements, coverings and viewers.
         // Dimensions are wire mm. The 2 m terrain pitch divides StationStep.
         public const int ReliefPitch=StationStep, ReliefShoe=22000, ReliefCollar=3000;
@@ -60,22 +60,26 @@ namespace Crossing
                         support[index]=fixedSite ? (short)-h : Free;
                     }
                 }
-                // Clip steep shoulders, round their joins over one pitch,
-                // then restore the exact bearing of every protected plot.
+                // Clip steep shoulders, round their joins, then restore
+                // the exact bearing of every protected plot.
                 // Both temporary buffers die with this cold survey build.
                 Limit(samples,rows);
                 var rounded=new short[samples.Length];
-                for(int i=0;i<samples.Length;i++)
-                    rounded[i]=Round(samples,i,1,i%columns,columns);
-                for(int i=0;i<samples.Length;i++)
+                if(map.Estuary)
                 {
-                    if(support[i]==Free)
-                    {
-                        samples[i]=Round(rounded,i,columns,i/columns,rows);
-                        support[i]=0;
-                    }
-                    else samples[i]=(short)-support[i];
+                    // A purely axial grade projection carries the square
+                    // corners of a plate far into its neighbouring hillside.
+                    // Cut those corners on the diagonals, then round the
+                    // surrounding apron at a six-metre scale before the
+                    // final one-pitch pass. Keep both exact axial bounds.
+                    int diagonal=(int)Math.Sqrt(2*CellRise*CellRise);
+                    for(int j=1;j<rows;j++) Bevel(j,columns,diagonal);
+                    for(int j=rows-2;j>=0;j--) Bevel(j,-columns,diagonal);
+                    Smooth(3);
                 }
+                Smooth(1);
+                for(int i=0;i<samples.Length;i++)
+                    if(support[i]==Free) support[i]=0;
                 // Separable min-plus distance transforms. A cell cannot
                 // climb faster than the access ramps from any lower point,
                 // or descend faster than that from a fixed bearing. The
@@ -88,13 +92,32 @@ namespace Crossing
                     samples[i]=(short)h;
                     Maximum=Math.Max(Maximum,h);
                 }
+
+                void Bevel(int row,int previous,int rise)
+                {
+                    for(int i=row*columns+1;i<(row+1)*columns-1;i++)
+                    {
+                        Cap(samples,i,previous-1,rise);
+                        Cap(samples,i,previous+1,rise);
+                    }
+                }
+
+                void Smooth(int stride)
+                {
+                    for(int i=0;i<samples.Length;i++)
+                        rounded[i]=Round(samples,i,1,i%columns,columns,stride);
+                    for(int i=0;i<samples.Length;i++)
+                        samples[i]=support[i]==Free ? Round(rounded,i,columns,i/columns,rows,stride)
+                            : (short)-support[i];
+                }
             }
 
             private const short Free=1; // Protected heights are stored negated.
-            private static short Round(short[] h,int i,int step,int p,int count)
+            private static short Round(short[] h,int i,int step,int p,int count,int stride)
             {
                 // Separable 1 4 6 4 1 binomial kernel, clamped endpoints.
-                int lo=i-Math.Min(2,p)*step,hi=i+Math.Min(2,count-1-p)*step;
+                int lo=i-Math.Min(2*stride,p)*step,hi=i+Math.Min(2*stride,count-1-p)*step;
+                step*=stride;
                 return (short)((h[lo]+4*h[Math.Max(lo,i-step)]+6*h[i]+
                     4*h[Math.Min(hi,i+step)]+h[hi]+8)/16);
             }
@@ -165,6 +188,8 @@ namespace Crossing
         {
             private const int One=4096;
             private readonly int margin,end,spine,bend,inner,turn;
+            private readonly bool estuary;
+            private readonly int divide,saddle,reach,tributary;
             private readonly (int R,int N,int W,int D) south,north,yard,far,alloy;
             private readonly (int R,int N,int W,int D)[] homes=new (int,int,int,int)[StartsPerBank];
 
@@ -193,6 +218,16 @@ namespace Crossing
                 turn=BankSign(seat)*(map.WildRange(3199,0,100)==0 ? -1 : 1);
                 bend=map.WildRange(key,-8000,8000);
                 inner=map.WildRange(key+2,-11000,11000);
+                estuary=map.Estuary;
+                if(estuary)
+                {
+                    // A public catchment, independent of the roster, cover
+                    // density, active resources and coast construction order.
+                    divide=map.WildRange(key+3,109000,148000);
+                    saddle=map.WildRange(key+4,68000,105000);
+                    reach=map.WildRange(key+5,86000,129000);
+                    tributary=map.WildRange(key+6,26000,51000);
+                }
             }
 
             // Cubic easing and compact, oblique elliptical shoulders.
@@ -269,6 +304,67 @@ namespace Crossing
                 return h-Spur(margin-r,end-n,85000,79000,23,3400);
             }
 
+            // V22. Start with a watershed running from the rear slips
+            // towards the outer harbour. Cut back from both shores, so
+            // the uncut ground between neighbouring channels forms long
+            // branching ridges. The opposite bank has its own headwaters,
+            // valley lengths and direction of dip. Only the catchment
+            // coordinates stretch across a narrower district.
+            private int Watershed(int r,int n)
+            {
+                int x=r*210/(margin/1000);
+                int z=n+bend+turn*(Lobe(x-64000,54000,13500)-Lobe(x-163000,62000,21200));
+                int crest=divide+turn*(Lobe(n-24000,97000,31000)-Lobe(n-140000,79000,38000)
+                    +Lobe(n-266000,87000,25000));
+                int h=5200+Lobe(x-crest,122000,8600)+Lobe(z-saddle,66000,2900)
+                    +Lobe(z-263000,61000,1800);
+
+                // Distances to a winding bed, tapering to a rounded head.
+                // A narrow floor fans out towards its outlet. The upper
+                // limit on each flank makes branching cuts meet at the
+                // lower channel without excavating an extra hole at joins.
+                void Cut(int across,int pastHead,int bed,int width)
+                {
+                    int side=Math.Max(0,Math.Abs(across)-width);
+                    int tip=Math.Max(0,pastHead);
+                    int d=(int)Battlefield.Length(side,tip);
+                    h=Math.Min(h,bed+d*3/20+Math.Min(d,width)/20);
+                }
+                int river=x-ReliefShoe,sea=210000-x;
+                int inlet=yard.N+turn*((x-yard.R)*27/100+Lobe(x-112000,65000,14000));
+                int baseRun=river*3/100;
+                Cut(z-inlet,x-reach-21000,baseRun,Math.Max(0,9000-river/12));
+                Cut(z-inlet+turn*(x-65000)*7/10,Math.Max(65000-x,x-reach),
+                    baseRun+Math.Max(0,x-65000)/18,0);
+                int upper=145000+inner+turn*((x-84000)*43/100-Lobe(x-81000,53000,9000));
+                Cut(z-upper,x-reach,3200+baseRun,Math.Max(0,8000-river/14));
+
+                // The tidal valley and its hanging tributary eat into the
+                // main divide from the other side. Their confluence migrates
+                // along the rear slope with the district's saddle.
+                int tidal=saddle+turn*((sea-48000)*61/100+Lobe(sea-21000,47000,19000));
+                int low=2400+sea/24;
+                Cut(z-tidal,sea-(181000-reach),low,Math.Max(0,9000-sea/8));
+                Cut(z-tidal-turn*(sea-tributary)*11/10,Math.Max(tributary-sea,sea-88000),
+                    low+Math.Max(0,sea-tributary)/14,0);
+
+                // Long surveys include another drainage basin opening
+                // through the northern shelf. A short survey meets the
+                // same slope above the head of that basin.
+                int mouth=reach+turn*(Lobe(z-270000,50000,24000)-inner);
+                Cut(x-mouth,236000-z,3100+Math.Max(0,LongEnd-z)/22,Math.Max(0,z-250000)/9);
+
+                // Continue the high shoulders and low outlets into the
+                // shared coastal solver. Keep its 42 m return approach
+                // no higher than the rated rear plate at the join.
+                int flank=margin-r;
+                int nose=end-n;
+                int side=RearHeight-Lobe(z-173000,50000,3900)-Lobe(z-281000,46000,3000);
+                h=Math.Min(h,side+Math.Max(0,flank-ReliefCollar)*3/20);
+                h=Math.Min(h,RearHeight+FirstRise+Math.Max(0,nose-ReliefCollar)*3/20);
+                return h-Spur(flank,nose,78000,70000,turn*32,2400);
+            }
+
             // Chamfered distance to the protected plate, including the
             // vertices of every full cell touched by its footprint.
             private static int Gap(int r,int n,(int R,int N,int W,int D) p)
@@ -287,7 +383,7 @@ namespace Crossing
                 int shore=Blend(0,ShelfRise,Ramp(n,OldNorth,ShelfEntry));
                 fixedSite=r<=ReliefShoe;
                 if(fixedSite) return shore;
-                int h=Blend(shore,Uplands(r,n),Ramp(r,ReliefShoe,57000));
+                int h=Blend(shore,estuary ? Watershed(r,n) : Uplands(r,n),Ramp(r,ReliefShoe,57000));
 
                 bool seated=false;
                 void Lot((int R,int N,int W,int D) p,int level,int feather)
@@ -318,7 +414,16 @@ namespace Crossing
                     Gap(r,n,(BayInner,spine,RingDiameter/2,RingDiameter/2)),
                     Gap(r,n,(BayOuter,spine,RingDiameter/2,RingDiameter/2)))));
                 fixedSite=gap==0;
-                return Math.Max(0,Blend(apron,h,Ramp(gap,0,24000)));
+                int shoulder=24000;
+                if(estuary)
+                {
+                    // Extend the apron where the adjacent drainage reaches
+                    // the works. Let the intervening spurs come in close.
+                    int along=r+turn*(n-spine)/3;
+                    shoulder=14000+Lobe(along-reach,47000,30000)
+                        +Lobe(along-divide-tributary,38000,21000);
+                }
+                return Math.Max(0,Blend(apron,h,Ramp(gap,0,shoulder)));
             }
         }
     }

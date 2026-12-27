@@ -28,9 +28,19 @@ namespace Crossing
             throw new System.InvalidOperationException(boardNote);
         }
 
+        // The isolated Stage check can repeat just the two entropy draws of
+        // a previous launch. Both routes still roll and validate a fresh map.
+        partial void StageDraw(ref int value);
+        private int FreshDraw()
+        {
+            int value=System.Guid.NewGuid().GetHashCode();
+            StageDraw(ref value);
+            return value;
+        }
+
         private bool TryFreshBoard(bool compact,out RidgeMap fresh)
         {
-            if(RidgeMap.TryRollBoard(System.Guid.NewGuid().GetHashCode(),compact,adminNext.CoverCount,board,out fresh))
+            if(RidgeMap.TryRollBoard(FreshDraw(),compact,adminNext.CoverCount,board,out fresh))
                 return true;
             boardNote="Survey blocked. Try another roll.";
             return false;
@@ -220,7 +230,7 @@ namespace Crossing
             if(boardNaming && board!=null) { BoardSaveMenu(x,y,board); return; }
             string code=board==null ? "RANDOM" : board.CoverCount==adminNext.CoverCount ? board.Code : "COVER EDIT";
             ui.Label(x,y+8,$"RIDGE   /   MAP {code}   /   RULES {adminNext.Digest}",Mint,500);
-            ui.Fit(new Rect(x,y+31,504,44),board==null ? "New coastal map each game" :
+            ui.Fit(new Rect(x,y+31,504,44),board==null ? "New estuary each game" :
                 boardSlot>0 ? boardTitle : "New layout",28,White,true);
             ui.Fit(new Rect(x,y+76,500,31),$"Hidden starts  ·  AI plan {adminNext.ThinkTicks/(float)Duel.Rate:0.##} s  ·  home patrol {adminNext.PatrolInterval/(float)Duel.Rate:0.##} s  ·  force {adminNext.AttackStrength}",16,Quiet);
             bool change=board?.FeederWoods==true;

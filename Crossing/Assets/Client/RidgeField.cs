@@ -151,14 +151,24 @@ namespace Crossing
         private readonly RidgeMotion motion = RidgeMotion.ForField();
         internal RidgeCompany Company { get; }
         public Camera Lens => rig.Tactical;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         internal bool AppliedQuality => rig.Quality;
-#endif
+        // During fixed-rate capture, readback time is not camera or particle
+        // time. Keep ordinary play on its unscaled clock and workload
+        // diagnostics on real frame timings.
+        internal static float PresentationDelta
+        {
+            get
+            {
+                float capture=Time.captureDeltaTime;
+                return capture>0 ? capture : Time.unscaledDeltaTime;
+            }
+        }
         internal Camera EffectMirror => rig.DeckMirror;
         internal float UnitTime { get; private set; }
         public int Mode => CameraPath.Mode;
         internal RidgeCamera CameraPath { get; }
         private int requestedMode = -1, requestedFocus = -1;
+        private (int X,int Y)? opening;
 
         public RidgeField(Transform root,RidgeLocalSettings settings)
         {
@@ -775,6 +785,7 @@ namespace Crossing
         // Resolve input against this frame's roster, even when a reveal or
         // deletion arrived between Update and the preceding LateUpdate.
         public void SetMode(int mode) { requestedMode = mode; requestedFocus = -1; }
+        internal void OpenAt(int x,int y) => opening=(x,y);
         public void Focus(int id) { requestedFocus = id; requestedMode = -1; }
 
         internal void NextLead()
@@ -1081,6 +1092,7 @@ namespace Crossing
             motion.Clear();
             Company.Clear();
             requestedMode = requestedFocus = -1;
+            opening=null;
         }
 
         public void Present(DuelView? match, Side chosen, bool fullMap=false, int speed=RidgeWatch.Minimum,
@@ -1088,7 +1100,7 @@ namespace Crossing
         {
             if(match==null) RevokeInput();
             else ReleaseCurrent();
-            float dt = Mathf.Min(.1f,Time.unscaledDeltaTime);
+            float dt = Mathf.Min(.1f,PresentationDelta);
             float time = Time.time;
             effects.LastContacts(match);
             if (match==null && presented!=null) RidgeMetalHistory.Cut(Lens);
@@ -1129,7 +1141,12 @@ namespace Crossing
                 {
                     Company.Clear();
                     if(preserveLens) CameraPath.SwitchObserver(match);
-                    else CameraPath.Start(match,fullMap);
+                    else
+                    {
+                        CameraPath.Start(match,fullMap);
+                        if(fullMap && opening is { } yard)
+                            CameraPath.SurveyFocus(yard.X,yard.Y,direct:true);
+                    }
                     preserveLens=false;
                     ResetLeads(match.SeatCount);
                 }
@@ -1153,6 +1170,7 @@ namespace Crossing
                 if (requestedFocus >= 0) CameraPath.Focus(requestedFocus);
             }
             requestedMode = requestedFocus = -1;
+            opening=null;
             CameraPath.Present(match != null,own,dt,time);
             // Keep original sector bounds for the six faces of a static capture.
             var capture=surveyReflections.Select(layout,presented==null,probes.Length);

@@ -121,9 +121,11 @@ internal static partial class NetworkChecks
     {
         const string address="127.0.0.1";
         var config=RidgeConfig.Standard;
-        Require(RidgeMap.TryRollBoard(68231,false,config.CoverCount,null,out var original) &&
-            !original.Relief && original.Coastal,"Original coastal launch board");
+        var original=RidgeMap.Generate(68231,false,config.CoverCount).WithFrontier(true,true).WithCoast().WithBights();
+        Require(!original.Relief && original.Playable(),"Original coastal launch board");
         var chart=original.WithCapes();
+        Require(RidgeMap.TryRollBoard(68231,false,config.CoverCount,null,out var current) &&
+            current.Estuary && current.SameSurvey(original.WithEstuary()),"Default coastal launch board");
         var rule=Duel.GuardProjectileSpeed;
         string Option(int speed) => rule.Key+"="+speed.ToString(System.Globalization.CultureInfo.InvariantCulture);
         Require(!DuelSession.ValidTransit(false,chart,rule.Initial) &&
@@ -157,13 +159,14 @@ internal static partial class NetworkChecks
             }
             catch(ArgumentOutOfRangeException) {}
         }
-        foreach(var profile in new[]{RidgeCombatRules.Transit,RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
+        foreach(var (survey,profile) in new[]{(chart,RidgeCombatRules.Transit),(chart,RidgeCombatRules.Braced),
+            (chart,RidgeCombatRules.Grounded),(current,RidgeCombatRules.Grounded)})
         {
-            using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,chart,
+            using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,survey,
                 pilot:new DuelSession.GuardPilot(profile,rule.Min));
             Wait(()=>{solo.Poll();return solo.Link?.Latest!=null;},"Solo Transit launch");
             var lobby=solo.Link!.Latest!;
-            Require(lobby.Solo && lobby.Layout.Blueprint()==chart.Blueprint() && lobby.Layout.WorldScale &&
+            Require(lobby.Solo && lobby.Layout.Blueprint()==survey.Blueprint() && lobby.Layout.WorldScale &&
                 lobby.CombatRules==profile && lobby.GuardSpeedMmPerSecond==rule.Min &&
                 lobby.Config.Equals(config) && lobby.ConfigRevision==0 && solo.Invite=="" &&
                 solo.Link.Send(new Directive(Maneuver.Commit,1)),"Solo pilot startup rule missing");

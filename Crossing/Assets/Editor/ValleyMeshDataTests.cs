@@ -573,7 +573,8 @@ namespace Crossing.Editor
         {
             var sea=map.Coast!;
             var chart=new ValleySea.Chart(map,sea);
-            var mesh=ValleyTerrain.Estuary(map,sea,chart:chart).Bank.Ground.Bake("Bight beds",true);
+            var batch=ValleyTerrain.Estuary(map,sea,chart:chart).Bank;
+            var mesh=batch.Ground.Bake("Bight beds",true);
             try
             {
                 var vertices=mesh.vertices;
@@ -599,6 +600,151 @@ namespace Crossing.Editor
                 Check(stone==3 && sand==3,$"{map.Code} missing level bank contrast, stone={stone} sand={sand}");
             }
             finally { Object.DestroyImmediate(mesh); }
+            // Examine the detached shoulder courses in the production
+            // apron batch, before the first continuous shore face. A
+            // painted lip cannot satisfy the dry breaks or the wet toe.
+            var visual=batch.Surface.Bake("Bight shoulders",true);
+            try
+            {
+                var uv=new List<Vector4>();
+                visual.GetUVs(0,uv);
+                var p=visual.vertices;
+                var faces=visual.triangles;
+                const float water=ValleyFall.Water,lip=RidgeCoast.BankHeight*.001f;
+                const float keel=water-RidgeCoast.Draft*.001f;
+                int dry=0,wet=0,reef=0,count=0;
+                for(int k=0;k<faces.Length;k+=3)
+                {
+                    int a=faces[k];
+                    if(uv[a].x!=-1)break;
+                    count++;
+                    var b=p[faces[k+1]]; var c=p[faces[k+2]];
+                    var centre=(p[a]+b+c)/3;
+                    int bank=centre.x<0 ? 1 : 2;
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*centre.x);
+                    int y=map.MainY-Mathf.RoundToInt(1000*centre.z);
+                    float low=Mathf.Min(p[a].y,Mathf.Min(b.y,c.y)),high=Mathf.Max(p[a].y,Mathf.Max(b.y,c.y));
+                    if(!sea.Wet(x,y))
+                    {
+                        Check(sea.Grade(x,y)==RidgeCoast.BankHeight && low>=lip-.019f && high<=lip+.071f,
+                            "Bight cleavage escaped its dry bearing.");
+                        var face=Vector3.Cross(b-p[a],c-p[a]).normalized;
+                        if(high>lip+.008f && face.y>0 && face.y<Mathf.Cos(30*Mathf.Deg2Rad))dry|=bank;
+                        continue;
+                    }
+                    // Beyond the reserved talus, even the highest corner
+                    // must be below draft. Use the actual public sounding.
+                    if (sea.Depth(x,y)>RidgeCoast.Draft)
+                    {
+                        Check(high<keel,"Drowned bight shelf crosses the vessel draft.");
+                        if(high>keel-RidgeCoast.Draft*.001f)reef|=bank;
+                    }
+                    if(low<water && high>water)wet|=bank;
+                }
+                Check(dry==3 && wet==3 && reef==3,
+                    $"{map.Code} missing bight geometry dry={dry} wet={wet} reef={reef} triangles={count}");
+                Debug.Log($"Bight shoulders {map.Code} triangles={count} dry={dry} wet={wet} reef={reef}");
+            }
+            finally { Object.DestroyImmediate(visual); }
+        }
+
+        // Follow the public oblique cuts away from the original two capes.
+        // A relabelled v21, a painted contact or a reprise of the same
+        // horizontal apron must not pass as a new surveyed shoreline.
+        private static void CheckEstuary(RidgeMap map,RidgeCoast prior,MeshCollider dry,MeshCollider bed)
+        {
+            var sea=map.Coast!;
+            var chart=new ValleySea.Chart(map,sea);
+            var basin=ValleyTerrain.Estuary(map,sea,chart:chart);
+            var surface=basin.Bank.Surface.Bake("Estuary ledges",true);
+            try
+            {
+                dry.sharedMesh=basin.Bank.Ground.Bake("Estuary ground",true);
+                bed.sharedMesh=basin.Scenery.Single(x=>x.Name=="Submerged cuts").Geometry.Bake("Estuary bed",true);
+                const int origin=RidgeLayout.OriginX;
+                const float water=ValleyFall.Water,lip=RidgeCoast.BankHeight*.001f;
+                int changed=0,cuts=0,mineral=0,mass=0,contact=0,depth=0;
+                foreach(var cut in sea.Cuts)
+                {
+                    if(cut.Region>=RidgeMap.Banks)continue;
+                    int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                    if(Math.Min(Math.Abs(dx),Math.Abs(dy))<100)continue;
+                    // A probe in each half of the same rectangle. A fill
+                    // using only bounding boxes fails at least one.
+                    for(int sign=-1;sign<=1;sign+=2)
+                    {
+                        int x=cut.X+dx/2-sign*Math.Sign(dy)*Math.Abs(dx)/4;
+                        int y=cut.Y+dy/2+sign*Math.Sign(dx)*Math.Abs(dy)/4;
+                        var p=RidgeField.World(x,y,map.Station);
+                        var ray=new Ray(new Vector3(p.x,map.HighGround*.001f+1,p.z),Vector3.down);
+                        bool land=dry.Raycast(ray,out var hit,Mathf.Infinity);
+                        bool wet=bed.Raycast(ray,out var floor,Mathf.Infinity);
+                        Check(land==(sign>0) && wet==(sign<0) && sea.Wet(x,y)==wet &&
+                            (land ? Mathf.Abs(hit.point.y-map.Grade(x,y)*.001f)<.001f : floor.point.y<water),
+                            $"{map.Code} estuary at {x},{y} dry={land} bed={wet} expected dry={sign>0}");
+                        if(prior.Wet(x,y)!=wet)changed|=1<<cut.Region;
+                    }
+                    cuts++;
+                }
+                var uv=new List<Vector4>();
+                surface.GetUVs(0,uv);
+                var pnts=surface.vertices;
+                var colors=surface.colors32;
+                var faces=surface.triangles;
+                int top=pnts.Length-dry.sharedMesh.vertexCount;
+                for(int k=0;k<faces.Length;k+=3)
+                {
+                    int i=faces[k];
+                    if(uv[i].w!=21)continue;
+                    var a=pnts[i];
+                    int side=a.x<0 ? 1 : 2;
+                    // Require both outer returns well behind the existing
+                    // north-facing cape. The v21 pilot cannot cover them.
+                    if(a.z>(map.MainY-sea.ShelfTop)*.001f || Mathf.Abs(a.x)<=sea.SideStart*.001f)continue;
+                    if(i>=top)
+                    {
+                        if(a.y==lip && colors[i].a>=255*ValleyTerrain.CapeSlate && uv[i].x<1) mineral|=side;
+                        continue;
+                    }
+                    if(uv[i].x!=-1)continue;
+                    var b=pnts[faces[k+1]];var c=pnts[faces[k+2]];
+                    var centre=(a+b+c)/3;
+                    int x=origin+Mathf.RoundToInt(1000*centre.x);
+                    int y=map.MainY-Mathf.RoundToInt(1000*centre.z);
+                    float low=Mathf.Min(a.y,Mathf.Min(b.y,c.y)),high=Mathf.Max(a.y,Mathf.Max(b.y,c.y));
+                    if(low<water && high>water) contact|=side;
+                    if(low<water-RidgeCoast.Draft*.001f)depth|=side;
+                    if(low<=lip+.12f || !sea.Wet(x,y))continue;
+                    // A visible crown on an oblique parcel must remain
+                    // inside its wet half and protected from turning hulls.
+                    foreach(var cut in sea.Cuts)
+                    {
+                        var box=cut.Bounds;
+                        if(cut.Region>=RidgeMap.Banks || x<box.L || x>box.R || y<box.T || y>box.B)continue;
+                        long dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                        long clearance=cut.Cross(x,y)+(Math.Abs(dx)+Math.Abs(dy))*map.Marine.StandOff;
+                        Check(clearance>=map.Marine.HullRadius*Math.Sqrt(dx*dx+dy*dy) && !sea.Navigable(x,y),
+                            $"{map.Code} exposed course projects into the turning lane at {x},{y}");
+                        if(Vector3.Cross(b-a,c-a).y>.01f)mass|=side;
+                        break;
+                    }
+                }
+                const int both=(1<<RidgeMap.Banks)-1;
+                Check(map.Estuary && map.BoardVersion==RidgeMap.EstuaryVersion && changed==both &&
+                    mineral==both && mass==both && contact==both && depth==both,
+                    $"{map.Code} estuary changed={changed} rock={mineral} ledges={mass} wet={contact} depth={depth}");
+                Debug.Log($"Estuary {map.Code} cuts={cuts} v21Rejected={changed} ledges={mass} triangles={faces.Length/3}");
+            }
+            finally
+            {
+                Object.DestroyImmediate(surface);
+                foreach(var floor in new[]{dry,bed})
+                {
+                    var mesh=floor.sharedMesh;
+                    floor.sharedMesh=null;
+                    if(mesh!=null)Object.DestroyImmediate(mesh);
+                }
+            }
         }
 
         // A replacement can have the exact same mouth and station. Check the
@@ -853,7 +999,9 @@ namespace Crossing.Editor
                     CheckCoast(foreland);
                     var terraces=foreland.WithTerraces();
                     CheckCoast(terraces.WithSites(Array.Empty<RidgeSite>()));
-                    CheckCoast(terraces.WithFolds().WithSites(Array.Empty<RidgeSite>()));
+                    var folded=terraces.WithFolds().WithSites(Array.Empty<RidgeSite>());
+                    CheckCoast(folded);
+                    CheckEstuary(folded.WithEstuary().WithSites(Array.Empty<RidgeSite>()),folded.Coast!,collider,bed);
                     void CheckCoast(RidgeMap profile)
                     {
                         var sea=profile.Coast!;

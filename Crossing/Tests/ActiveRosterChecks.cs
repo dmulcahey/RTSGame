@@ -469,7 +469,10 @@ namespace Crossing
             int capacity=RidgeWatchWorkload.MobileAt(active,participants,0);
             if(!standard.TrySet(RidgeConfig.IndexOf("capacity"),capacity,out var rules))
                 throw new ArgumentException("Invalid mobile capacity.");
-            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map,relief))
+            // Preserve the recorded v13/v14 workload pair across changes to
+            // fresh lobby maps. Both still use the production survey checks.
+            var basis=RidgeMap.Generate(seed,false,rules.CoverCount).WithFrontier(true,true).WithCoast().WithBights();
+            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,basis,out var map,relief))
                 throw new InvalidOperationException("No playable integrated survey.");
             int expected=relief ? RidgeMap.ReliefVersion : RidgeMap.BightVersion;
             Require(map.BoardVersion==expected,$"Roster survey expected v{expected}, got v{map.BoardVersion}.");

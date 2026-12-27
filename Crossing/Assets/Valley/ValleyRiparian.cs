@@ -10,6 +10,7 @@ namespace Crossing
         // Strand herbs and saplings use the same root bed, in survey mm.
         private const int RiparianSink = 44;
         private const int ReturnSink = 290;
+        private const int GroveApron=750; // Public verge exclusion beyond each body, mm.
 
         private static int Dune(RidgeCoast coast,int apron)
         {
@@ -21,7 +22,7 @@ namespace Crossing
         // The level bights and the sculpted capes both have an open strand.
         // Keep the original relief pilot's planted shelf as surveyed.
         internal static bool LevelBight(RidgeMap map) => !map.Relief && BankSurface(map);
-        private static bool StrandWoods(RidgeMap map) => map.Capes || LevelBight(map);
+        internal static bool StrandWoods(RidgeMap map) => map.Capes || LevelBight(map);
 
         // Only woods within one side slope of the windward return,
         // with at least a full service depth of bare ground before the
@@ -41,10 +42,114 @@ namespace Crossing
             return gap>minimum && gap<=4*lot.Depth ? gap : 0;
         }
 
-        private static Vector3 StandUp(RidgeMap map,int x,int y,int r)
+        internal static Vector3 StandUp(RidgeMap map,int x,int y,int r)
         {
             return new Vector3(map.Grade(x-r,y)-map.Grade(x+r,y),2*r,
                 map.Grade(x,y+r)-map.Grade(x,y-r)).normalized;
+        }
+
+        // Read the public catchment once at the seed source. Use actual
+        // channel and sea water rather than assuming a straight bank.
+        // Converging slopes hold more moisture than an exposed shoulder.
+        internal static (float Wet,float Exposure,Vector2 Down) WoodClimate(RidgeMap map,int bank,int x,int y)
+        {
+            const int sample=RidgeMap.ReliefPitch;
+            int left=map.Grade(x-sample,y),right=map.Grade(x+sample,y);
+            int near=map.Grade(x,y+sample),far=map.Grade(x,y-sample);
+            var down=new Vector2(left-right,near-far)/(2*sample);
+            float bowl=(left+right+near+far-4*map.Grade(x,y))/(float)sample;
+            float slope=Mathf.Clamp01(3*down.magnitude);
+            float shore=0;
+            bool Water(int u,int v)=>map.RiverWet(u,v) || map.Coast!.Wet(u,v);
+            for (int r=sample;r<=RidgeCoast.Slope;r*=2)
+                if (Water(x-r,y) || Water(x+r,y) || Water(x,y-r) || Water(x,y+r))
+                {
+                    shore=1-.75f*r/RidgeCoast.Slope;
+                    break;
+                }
+            float hollow=Hollow(map.Dress(bank),(x-RidgeLayout.OriginX)*.001f,(map.MainY-y)*.001f);
+            float wet=Mathf.Clamp01(hollow+.37f*shore+.63f*bowl-.19f*slope);
+            return (wet,Mathf.Clamp01(slope+.47f*shore-bowl),down);
+        }
+
+        // These woodland margins belong to the public verge, outside the
+        // whole harvestable stand. Use the field's existing occupation,
+        // road and service masks, with no access to the selected start.
+        // A changed crop patch replaces its rows, never these wild beds.
+        private static void Mantle(RidgeMap map,int bank,ValleyMesh leaves,FieldPlan plan,
+            System.Func<int,int,bool> inland,Vector2[] bays,float bayWidth,float bayDepth)
+        {
+            int climate=map.Dress(bank);
+            void Skirt(int x,int y,float width,float depth,bool approach)
+            {
+                var (wet,exposure,down)=WoodClimate(map,bank,x,y);
+                var draw=new System.Random(unchecked(climate+x*307+y*151));
+                float Pick(float a,float b)=>Mathf.Lerp(a,b,(float)draw.NextDouble());
+                float bearing=down.sqrMagnitude>.0001f ? Mathf.Atan2(down.y,down.x) : Pick(-Mathf.PI,Mathf.PI);
+                float shade=Mathf.Clamp01(.31f+.72f*wet-.28f*exposure);
+                int arms=approach ? 4 : 2;
+                for (int arm=0;arm<arms;arm++)
+                {
+                    // The toe of a hollow carries the deepest patch.
+                    // Smaller offshoots spill around its exposed side.
+                    float start=bearing+arm*2.399963f+Pick(-.47f,.47f);
+                    float arc=Pick(.37f,.8f)/(1+.45f*arm);
+                    float reach=Pick(1.8f,5.4f)*(1.2f-.43f*exposure);
+                    int beds=1+Mathf.CeilToInt(arc*(width+depth)*.00045f);
+                    for (int i=0;i<beds;i++)
+                    {
+                        float t=2*(i+Pick(.11f,.89f))/beds-1;
+                        float angle=start+arc*t;
+                        float dx=Mathf.Cos(angle),dz=Mathf.Sin(angle);
+                        float u=dx/width,v=dz/depth;
+                        float edge=approach ? 1/Mathf.Sqrt(u*u+v*v) : 1/Mathf.Max(Mathf.Abs(u),Mathf.Abs(v));
+                        float r=edge+GroveApron+1000*reach*(t*t+Pick(.07f,.47f));
+                        int px=x+Mathf.RoundToInt(dx*r),py=y-Mathf.RoundToInt(dz*r);
+                        Copse(map,px,py,shade*(1-.51f*t*t),false,Plant);
+                    }
+                }
+            }
+            for (int i=0;i<map.GroveCount;i++)
+            foreach (var body in map.GroveBodies(bank,i))
+            {
+                if (body.Y-body.Depth<map.ShelfTop ||
+                    Mathf.Abs(body.X-RidgeLayout.OriginX)>map.LandMargin) continue;
+                Skirt(body.X,body.Y,body.Width,body.Depth,false);
+            }
+            foreach (var bay in bays)
+                Skirt(RidgeLayout.OriginX+Mathf.RoundToInt(bay.x*1000),
+                    map.MainY-Mathf.RoundToInt(bay.y*1000),bayWidth,bayDepth,true);
+
+            void Plant(string key,int x,int y,int yaw,Vector3 size)
+            {
+                if (!inland(x-RidgeLayout.OriginX,map.MainY-y)) return;
+                var root=RidgeField.World(x,y,map.Station);
+                plan.Sample(root.x,root.z,out _,out float depth);
+                if (depth>DrilledDepth) return;
+                root.y=(map.Grade(x,y)-RiparianSink)*.001f;
+                float wet=Mathf.Clamp01(plan.Growth(root.x,root.z));
+                // Flowers occupy the open, drier seam of a colony. Preserve
+                // native metres when moving from fine blades to broad fans.
+                if (key=="FieldBarley" && wet>.24f && wet<.59f && yaw%2==0)
+                {
+                    var blade=PlantEnvelope(key,map.Scale);
+                    key="NurseryBloom";
+                    var flower=PlantEnvelope(key,map.Scale);
+                    size=Vector3.Scale(size,new Vector3(blade.Radius/flower.Radius,
+                        blade.Rise/flower.Rise,blade.Radius/flower.Radius));
+                }
+                size=MeadowCrown(key,size*(1+.52f*wet),wet);
+                var plant=PlantEnvelope(key,map.Scale);
+                float radius=plant.Radius*size.x,rise=plant.Rise*size.y;
+                var up=StandUp(map,x,y,Mathf.Max(1,Mathf.RoundToInt(500*radius)));
+                float tilt=new Vector2(up.x,up.z).magnitude;
+                // Include the uphill fan and wind in the public buffer.
+                float fit=Mathf.Min(1,(GroveApron*.001f-RidgePlanting.WindMargin)/(radius+rise*tilt));
+                fit=Mathf.Min(fit,MeadowRise/(rise+radius*tilt));
+                if (fit*rise<.15f) return;
+                var turn=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
+                leaves.AddStand(key,Matrix4x4.TRS(root,turn,size*fit));
+            }
         }
 
         // Reuse the very same mineral exposure as the dry grade. Keep
@@ -78,8 +183,8 @@ namespace Crossing
         {
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             for (int i=0;i<survey.GroveCount;i++)
+            foreach (var lot in survey.GroveBodies(bank,i))
             {
-                var lot=survey.Grove(bank,i);
                 int run=WindwardReach(survey,lot,includeShort:true);
                 if (run<1000*StrandRadius) continue;
                 var (side,seam,first,length)=RidgeGrove.SharedEdge(survey,lot);
@@ -625,7 +730,8 @@ namespace Crossing
             var survey=map.Survey;
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             {
-                for (int i=0;i<survey.GroveCount;i++) reserve.Add(survey.Grove(bank,i));
+                for (int i=0;i<survey.GroveCount;i++)
+                    foreach (var body in survey.GroveBodies(bank,i)) reserve.Add(body);
                 // A broad reserve around each surveyed road segment also
                 // protects its bends. Ignore inland routes far from the shelf.
                 foreach (var road in map.Roads(bank))
@@ -941,8 +1047,8 @@ namespace Crossing
 
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             for (int i=0;i<survey.GroveCount;i++)
+            foreach (var lot in survey.GroveBodies(bank,i))
             {
-                var lot=survey.Grove(bank,i);
                 int run=WindwardReach(map,lot);
                 if (run==0) continue;
                 int climate=map.Dress(bank);
@@ -1422,8 +1528,8 @@ namespace Crossing
             var reserve=new List<(int X,int Y,int Width,int Depth)>();
             for(int bank=0;bank<RidgeMap.Banks;bank++)
             for(int i=0;i<map.Survey.GroveCount;i++)
+            foreach (var g in map.Survey.GroveBodies(bank,i))
             {
-                var g=map.Survey.Grove(bank,i);
                 if(Outer(Mathf.Abs(g.X-RidgeLayout.OriginX)+g.Width+gap,g.Y-g.Depth-gap))
                     reserve.Add(g);
             }

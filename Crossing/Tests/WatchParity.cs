@@ -210,8 +210,8 @@ namespace Crossing
                 var west=lobby ? Side.Custodians : Side.FarShore;
                 int starts=lobby ? last : 0;
                 var board=RidgeMap.Generate(seed);
-                if(lobby) Require(RidgeMap.TryRollBoard(seed,false,RidgeConfig.Standard.CoverCount,null,out board),
-                    "Missing paired Watch survey.");
+                if(lobby) Require(RidgeMap.TryRollBoard(seed,false,RidgeConfig.Standard.CoverCount,null,out board) &&
+                    board.Estuary && board.BoardVersion==RidgeMap.EstuaryVersion,"Missing default paired Watch estuary.");
                 var live=new RidgeWatch(west,RidgeConfig.Standard,board,starts);
                 using var owner=Scenario.Record(live.WatchFixture,watch:true);
                 // Exactly one interval yields after one completed tick. A clock
@@ -257,6 +257,13 @@ namespace Crossing
                 RejectRecording(()=>live.VerifyOrdinary(saved,board,west,last-starts,out _,out _),"wrong starting draw");
                 RejectRecording(()=>live.VerifyOrdinary(saved,RidgeMap.Generate(seed+1),west,starts,out _,out _),
                     "wrong live survey");
+                if(lobby)
+                {
+                    var old=RidgeMap.Generate(saved.Seed!.Value,false,board.CoverCount)
+                        .WithFrontier(true,true).WithCoast().WithBights();
+                    RejectRecording(()=>live.VerifyOrdinary(saved,old,west,starts,out _,out _),
+                        "same-seed fallback to the previous lobby terrain");
+                }
                 Refuse(saved.Window(1,saved.EndTick),"shifted Watch opening");
                 var human=RecordedMatch.Decode(bytes);
                 var first=human.Inputs[0];

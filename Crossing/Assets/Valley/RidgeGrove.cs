@@ -7,6 +7,158 @@ namespace Crossing
     // single branch end, leaving daylight between the arms of the tree.
     internal static class RidgeGrove
     {
+        // A seed tree, its light gaps and its successive cohorts share
+        // one public feature. Work in survey millimetres until placing the
+        // final root. No tree is planted against the union's bounding box.
+        internal static ValleyMesh EstuaryStand(RidgeMap map,int bank,int index,ValleyMesh wood,int variant)
+        {
+            var leaves=new ValleyMesh();
+            var canopy=new System.Collections.Generic.List<(Vector2 Foot,float Radius)>();
+            int climate=map.Dress(bank);
+            Vector3 Root(int x,int y)=>new Vector3(x-RidgeLayout.OriginX,map.Grade(x,y)-65,map.MainY-y)*.001f;
+            float Room(int x,int y,out (int X,int Y,int Width,int Depth) home)
+            {
+                float best=0;
+                home=default;
+                foreach (var body in map.GroveBodies(bank,index))
+                {
+                    float room=ValleyTerrain.GrowingRoom(body,x-body.X,body.Y-y);
+                    if (room<=best) continue;
+                    home=body;
+                    best=room;
+                }
+                return best;
+            }
+            // Overlapping lobes can recruit the same patch. Resolve their
+            // competition against the earlier roots and actual drip lines.
+            float Shade(Vector2 foot,out float gap)
+            {
+                float shade=0;
+                gap=float.PositiveInfinity;
+                foreach (var (centre,radius) in canopy)
+                {
+                    float distance=(foot-centre).magnitude;
+                    gap=Mathf.Min(gap,distance);
+                    shade=Mathf.Max(shade,1-distance/radius);
+                }
+                return shade;
+            }
+            // Seed the oldest trees first so that the first sapling in
+            // one part cannot displace a mature tree in another.
+            for (int generation=0;generation<2;generation++)
+            foreach (var body in map.GroveBodies(bank,index))
+            {
+                var (wet,exposed,down)=ValleyTerrain.WoodClimate(map,bank,body.X,body.Y);
+                int seed=unchecked(body.X*397+body.Y*109+climate+variant*104729);
+                var draw=new System.Random(seed);
+                float Pick(float lo,float hi)=>Mathf.Lerp(lo,hi,(float)draw.NextDouble());
+                float direction=down.sqrMagnitude>.0001f ? Mathf.Atan2(down.y,down.x) : Pick(-Mathf.PI,Mathf.PI);
+                direction+=Pick(-.65f,.65f);
+                var axis=new Vector2(Mathf.Cos(direction),Mathf.Sin(direction));
+                var side=new Vector2(-axis.y,axis.x);
+                float age=Mathf.Clamp01(Pick(.36f,1)+.41f*wet-.38f*exposed);
+                int ox=body.X+Mathf.RoundToInt(body.Width*Pick(-.22f,.22f));
+                int oy=body.Y+Mathf.RoundToInt(body.Depth*Pick(-.22f,.22f));
+                if (generation==0)
+                {
+                    var foot=Root(ox,oy);
+                    var ground=new Vector2(foot.x,foot.z);
+                    float shade=Shade(ground,out float gap);
+                    float room=Room(ox,oy,out var home);
+                    if (gap<.85f*room || shade>.46f) continue;
+                    // Open, wet lowlands support spreading crowns. Higher
+                    // shelves carry taller, narrow forks over the seedlings.
+                    int form=wet>.58f && exposed<.45f ? 1 : age>.75f && room>3 ? 2 : 0;
+                    var (name,_,_)=RidgeEast.TreeDesign(form);
+                    var leaf=ValleyTerrain.PlantEnvelope(name+"Leaf",map.Scale);
+                    var trunk=ValleyTerrain.PlantEnvelope(name+"Wood",map.Scale);
+                    var bounds=leaf.Shape;
+                    bounds.Encapsulate(trunk.Shape);
+                    float radius=Mathf.Max(leaf.Radius,trunk.Radius);
+                    float spread=Mathf.Min(room/radius,Mathf.Lerp(.51f,.94f,age));
+                    float rise=Mathf.Min(1.73f*spread,Mathf.Lerp(.61f,1.19f,age));
+                    var pose=Matrix4x4.TRS(foot,Quaternion.Euler(0,draw.Next(360),0),
+                        new Vector3(spread,rise,spread*Pick(.73f,1)));
+                    var light=new Vector3(axis.x,0,axis.y);
+                    pose=Canopy(pose,bounds,home,map,light*(.07f+.08f*exposed),51,light);
+                    wood.AddStand(name+"Wood",pose);
+                    leaves.AddStand(name+"Leaf",pose);
+                    canopy.Add((ground,radius*pose.GetColumn(0).magnitude*.71f));
+                    continue;
+                }
+
+                // Offspring travel downhill and laterally, collecting into
+                // uneven scallops. The open upper lip stays sparse. Density
+                // follows surveyed area and the native crown's dimensions.
+                var adult=map.Scale.Get("FirWide");
+                float area=body.Width*.002f*(body.Depth*.002f);
+                int recruits=Mathf.CeilToInt(area*(1.3f+1.05f*age)/(adult.WidthM*adult.DepthM));
+                float bend=Pick(-.55f,.55f);
+                float turn=Pick(0,2*Mathf.PI);
+                for (int j=0;j<recruits;j++)
+                {
+                    float a=turn+2.399963f*j+Pick(-.31f,.31f);
+                    float r=Mathf.Sqrt((j+Pick(.12f,.91f))/recruits);
+                    float t=r*Mathf.Sin(a);
+                    var p=side*t+axis*(r*Mathf.Cos(a)*.78f+bend*t*t+.17f);
+                    int x=ox+Mathf.RoundToInt(body.Width*p.x),y=oy-Mathf.RoundToInt(body.Depth*p.y);
+                    float room=Room(x,y,out var home);
+                    if (room+RidgePlanting.WindMargin<RidgeLayout.Clearance*.001f) continue;
+                    var foot=Root(x,y);
+                    var ground=new Vector2(foot.x,foot.z);
+                    float shade=Shade(ground,out float gap);
+                    if (gap<.73f) continue;
+                    float light=Mathf.Clamp01(1-.83f*shade);
+                    float vigor=Mathf.Clamp01((.32f+.66f*age+.42f*light-.48f*r*r)*Pick(.59f,1.24f));
+                    string key=Pick(0,1)<wet ? "FirWide" : exposed>.53f ? "Fir" : "LarchWide";
+                    var tree=ValleyTerrain.PlantEnvelope(key,map.Scale);
+                    float height=map.Scale.Get(key).HeightM*(.19f+1.02f*vigor)*light;
+                    float width=Mathf.Min(room,Mathf.Min(height*Pick(.21f,.43f),gap*.75f));
+                    height=Mathf.Min(height,4.8f*width);
+                    if (height<.79f) continue;
+                    float spread=width/tree.Radius;
+                    var pose=Matrix4x4.TRS(foot,Quaternion.Euler(0,draw.Next(360),0),
+                        new Vector3(spread,height/tree.Rise,spread*Pick(.67f,1)));
+                    var wind=new Vector3(p.x,0,p.y);
+                    pose=Canopy(pose,tree.Shape,home,map,wind*(.16f+.15f*exposed),Pick(39,71),wind);
+                    leaves.AddStand(key,pose);
+                    canopy.Add((ground,tree.Radius*pose.GetColumn(0).magnitude*.71f));
+                }
+            }
+
+            // The fern mantle breaks around the actual parent canopies.
+            // A low, flowering fringe gathers beyond the drip line.
+            foreach (var (centre,radius) in canopy)
+            {
+                if (radius<.63f) continue;
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(centre.x*1000);
+                int y=map.MainY-Mathf.RoundToInt(centre.y*1000);
+                var draw=new System.Random(unchecked(x*923+y*717+climate));
+                float angle=(float)draw.NextDouble()*2*Mathf.PI;
+                float reach=radius*(.49f+.64f*(float)draw.NextDouble());
+                int u=x+Mathf.RoundToInt(1000*reach*Mathf.Cos(angle));
+                int v=y-Mathf.RoundToInt(1000*reach*Mathf.Sin(angle));
+                ValleyTerrain.Copse(map,u,v,Mathf.Clamp01(radius*.48f),false,Floor);
+            }
+            void Floor(string key,int x,int y,int yaw,Vector3 size)
+            {
+                float room=Room(x,y,out _);
+                if (room<=0) return;
+                var foot=Root(x,y);
+                float shade=Shade(new Vector2(foot.x,foot.z),out float gap);
+                if (gap<.23f) return;
+                if (shade>.42f && key=="NurseryGreen") size*=1.27f;
+                var native=ValleyTerrain.PlantEnvelope(key,map.Scale);
+                float width=native.Radius*size.x,rise=native.Rise*size.y;
+                var up=ValleyTerrain.StandUp(map,x,y,Mathf.Max(1,Mathf.RoundToInt(500*width)));
+                float fit=Mathf.Min(1,room/(width+rise*new Vector2(up.x,up.z).magnitude));
+                if (fit*rise<.18f) return;
+                var turn=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
+                leaves.AddStand(key,Matrix4x4.TRS(foot,turn,size*fit));
+            }
+            return leaves;
+        }
+
         // A woodlot is one public obstacle. Keep its roots, horizontal
         // spread and drawing order, including the paired fellable trunks.
         // Only the vertical growth of the younger layers follows the light.
@@ -76,6 +228,7 @@ namespace Crossing
             var bloom=ValleyTerrain.PlantEnvelope("NurseryBloom",map.Scale);
             bool level=ValleyTerrain.LevelBight(map);
             bool windward=ValleyTerrain.WindwardReach(map,lot)>0;
+            bool inland=!windward && ValleyTerrain.StrandWoods(map);
             bool pairedRim=windward && map.Headlands && SharedEdge(map,lot).Length>0;
             if (windward && !level) Shelter(growth,wood,map,lot,paired,pine,tree.Radius,herb.Radius,bloom.Radius);
             for (int i=0;i<plants.Count;i++)
@@ -105,6 +258,15 @@ namespace Crossing
                 float breadth=Mathf.Sqrt(m.m00*m.m00+m.m20*m.m20);
                 var edge=new Vector2(dx/(float)lot.Width,dz/(float)lot.Depth);
                 float open=Mathf.Clamp01(.5f-Vector2.Dot(edge,belt));
+                if (inland && fir)
+                {
+                    // The first planting fits a circle at each root. That
+                    // leaves whole ranks of thin, equally exposed stems.
+                    // Open the actual crown into the available daylight.
+                    // Cuttable broadleaves above retain their original pose.
+                    plants[i]=(key,InlandLeader(map,lot,m,tree.Shape,edge,belt,open));
+                    continue;
+                }
                 Vector3 lean;
                 if (fir)
                 {
@@ -137,13 +299,11 @@ namespace Crossing
                 }
                 plants[i]=(key,m);
             }
-            if (level)
+            if (inland || level)
             {
-                // Leave every cutting socket and existing root on the level
-                // survey. Saplings seed the light gaps on a real open fetch.
-                // Inland, low runners follow the local trunks and slope.
-                if (windward) UnderCrown(growth,paired,pine,map,lot,-1);
-                else RootBeds(growth,map,lot,pine,paired,belt);
+                // The inland mantle belongs to this same fellable batch.
+                // No permanent copies of a removed stand on the verge.
+                UnderCrown(growth,paired,pine,map,lot,-1,inland);
             }
             else if (windward)
             {
@@ -155,11 +315,36 @@ namespace Crossing
             }
         }
 
+        // The mature cohort runs along a bend in the existing windrow.
+        // Lower shoots occupy the opening beside it. A single sheltered
+        // shoulder can carry a second leader, leaving the other edge low.
+        // Fit the actual rotated native bounds, including the trunk and
+        // distant proxy, rather than widening the whole compartment.
+        private static Matrix4x4 InlandLeader(RidgeMap map,
+            (int X,int Y,int Width,int Depth) lot,Matrix4x4 stem,Bounds crown,
+            Vector2 edge,Vector2 belt,float open)
+        {
+            float along=Vector2.Dot(edge,belt);
+            float cross=edge.y*belt.x-edge.x*belt.y;
+            float bend=.34f*Mathf.Sin(3.2f*along+2*belt.x);
+            float arm=cross-bend;
+            float shoulder=1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.15f,.8f,Mathf.Abs(arm)));
+            float arc=Mathf.Lerp(.3f,1,shoulder)*(1-.46f*open);
+            float width=Mathf.Max(stem.GetColumn(0).magnitude,stem.GetColumn(2).magnitude);
+            // Let established groups rise above the low runners without
+            // turning a narrow fringe sapling into an unsupported spire.
+            float leader=Mathf.Min(width*1.75f,Mathf.Lerp(3.7f,7.8f,arc));
+            stem.m11=Mathf.Lerp(stem.m11,Mathf.Max(stem.m11,leader),.48f+.52f*arc);
+            var opening=new Vector3(-belt.y,0,belt.x)*Mathf.Sign(arm);
+            var light=opening*Mathf.Lerp(.05f,.19f,open)+new Vector3(edge.x,0,edge.y)*.08f;
+            return Canopy(stem,crown,lot,map,light,47+21*cross,opening);
+        }
+
         // Broad crowns suppress lower firs beneath the actual drip line.
         // Let a few established spires at the inland side break above the
         // branches. Preserve each existing foot, lean and root proportions.
         private static void UnderCrown(ValleyMesh leaves,int paired,string pine,RidgeMap map,
-            (int X,int Y,int Width,int Depth) lot,int fallen)
+            (int X,int Y,int Width,int Depth) lot,int fallen,bool inland=false)
         {
             var plants=leaves.Plants!;
             float lip=(map.MainY-lot.Y+lot.Depth)*.001f;
@@ -184,15 +369,15 @@ namespace Crossing
                     float weight=1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.43f,1.72f,here/reach));
                     shade=Mathf.Max(shade,weight);
                 }
-                float inland=Mathf.InverseLerp(0,lot.Depth*.0015f,lip-m.m23);
-                float tip=Mathf.Lerp(2.45f,7.1f,inland)*Mathf.Lerp(1,.48f,shade);
+                float shelter=inland ? 1 : Mathf.InverseLerp(0,lot.Depth*.0015f,lip-m.m23);
+                float tip=Mathf.Lerp(2.45f,7.1f,shelter)*Mathf.Lerp(1,.48f,shade);
                 float min=Mathf.Min(m.GetColumn(0).magnitude,
                     Mathf.Min(m.GetColumn(1).magnitude,m.GetColumn(2).magnitude));
                 float gain=Mathf.Min(1,Mathf.Max(tip/m.m11,1/min));
                 if (gain<1) plants[i]=(key,m*Matrix4x4.Scale(Vector3.one*gain));
             }
-            if (map.Foreland || ValleyTerrain.LevelBight(map))
-                ForestFloor(leaves,map,lot,pine,paired,fallen,shadeTrees);
+            if (inland || map.Foreland || ValleyTerrain.LevelBight(map))
+                ForestFloor(leaves,map,lot,pine,paired,fallen,shadeTrees,inland);
         }
 
         // Real drip lines, bare root plates and windfall form distinct
@@ -200,12 +385,12 @@ namespace Crossing
         // timing intact. A cleared lot retires its own understory too.
         private static void ForestFloor(ValleyMesh leaves,RidgeMap map,
             (int X,int Y,int Width,int Depth) lot,string pine,int paired,int fallen,
-            (Vector3 Centre,float Reach)[] cover)
+            (Vector3 Centre,float Reach)[] cover,bool inland)
         {
             var plants=leaves.Plants!;
             int count=plants.Count;
             int climate=map.Dress(lot.X<RidgeLayout.OriginX ? 0 : 1);
-            bool seedGaps=map.Terraces || ValleyTerrain.LevelBight(map);
+            bool seedGaps=inland || map.Terraces || ValleyTerrain.LevelBight(map);
             // Expose the actual grounded bole through the leaf litter.
             // Suppress only the centre. Keep shelter on its uphill side.
             Vector2 heel=default,branch=default;
@@ -248,8 +433,17 @@ namespace Crossing
                 // Sample the gaps as well. Estimate shade from this
                 // compartment's actual crowns, independent of neighbours.
                 float pineRadius=ValleyTerrain.PlantRadius(pine,map.Scale);
-                int across=Mathf.CeilToInt(lot.Width*.002f/2.73f);
-                int along=Mathf.CeilToInt(lot.Depth*.002f/2.73f);
+                // Short salt-pruned beds can overlap. Space inland colonies
+                // by the registered crown diagonal, retaining the light gaps.
+                const float fringePitch=2.73f;
+                float pitch=fringePitch;
+                if (inland)
+                {
+                    var adult=map.Scale.Get(pine);
+                    pitch=Mathf.Max(pitch,new Vector2(adult.WidthM,adult.DepthM).magnitude);
+                }
+                int across=Mathf.CeilToInt(lot.Width*.002f/pitch);
+                int along=Mathf.CeilToInt(lot.Depth*.002f/pitch);
                 var rows=new System.Random(unchecked(lot.X*71+lot.Y*397+climate));
                 float Offset()=>.09f+.82f*(float)rows.NextDouble();
                 for (int a=0;a<across;a++)
@@ -442,8 +636,8 @@ namespace Crossing
             var survey=map.Survey;
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             for (int i=0;i<survey.GroveCount;i++)
+            foreach (var lot in survey.GroveBodies(bank,i))
             {
-                var lot=survey.Grove(bank,i);
                 int run=ValleyTerrain.WindwardReach(map,lot,includeShort:true);
                 if (run==0) continue;
                 var (side,seam,first,length)=SharedEdge(map,lot);
@@ -609,8 +803,8 @@ namespace Crossing
             var survey=map.Survey;
             int bank=lot.X<RidgeLayout.OriginX ? 0 : 1;
             for (int i=0;i<survey.GroveCount;i++)
+            foreach (var neighbour in survey.GroveBodies(bank,i))
             {
-                var neighbour=survey.Grove(bank,i);
                 int dx=lot.X-neighbour.X;
                 if (Mathf.Abs(dx)!=lot.Width+neighbour.Width) continue;
                 int from=Mathf.Max(lot.Y-lot.Depth,neighbour.Y-neighbour.Depth);

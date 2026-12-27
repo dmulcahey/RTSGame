@@ -227,9 +227,9 @@ namespace Crossing
                 }
                 for (int i=0;i<map.GroveCount;i++)
                 {
-                    var g=map.Grove(bank,i);
-                    int buffer=map.Wilds ? 750 : 0;
-                    clear.Add((g.X,g.Y,g.Width+buffer,g.Depth+buffer));
+                    int buffer=map.Wilds ? GroveApron : 0;
+                    foreach (var g in map.GroveBodies(bank,i))
+                        clear.Add((g.X,g.Y,g.Width+buffer,g.Depth+buffer));
                 }
                 if(map.Coast is { } coast)
                     foreach(var rock in coast.Rocks)
@@ -314,6 +314,7 @@ namespace Crossing
                 // with the verge. Paired crop rows follow the parcel's long
                 // axis. Taper to scattered pockets away from working ground.
                 const int pitch=HoldingPitch;
+                bool meadow=LayeredGrowth(map);
                 int firstN=origin, firstR=map.NearEdge;
                 int lastN=limit, radialEnd=map.LandMargin, seed=0;
                 if (patch is { } region)
@@ -350,13 +351,25 @@ namespace Crossing
                         (north-map.NorthEnd)/(float)RidgeCoast.Slope) : plan.Growth(p.x,p.y);
                     float chance=hedge ? .42f : drilled ? .095f :
                         descent ? Mathf.Lerp(.08f,.42f,Smooth(.39f,.67f,moisture)) : .15f;
+                    bool rough=meadow && !descent && !verge && !drilled;
+                    if (rough) chance=Mathf.Lerp(.08f,.66f,Smooth(.22f,.68f,moisture));
                     if (drift.NextDouble()>Mathf.Lerp(chance,.96f,tended)*(.72f+.50f*moisture)) continue;
 
                     // Use the field's surveyed long axis for drilled crops.
                     // The undrilled verge still turns with the wet margin.
                     float skew=.08f+moisture*.16f;
                     var axis=crop<128 ? new Vector2(-skew,1) : new Vector2(1,skew);
-                    if (hedge)
+                    if (rough)
+                    {
+                        // Outside the service verge, loose fans follow the
+                        // moisture contours across neighbouring holdings.
+                        // No line of vegetation outlines a property cut.
+                        var contour=new Vector2(plan.Growth(p.x,p.y-1)-plan.Growth(p.x,p.y+1),
+                            plan.Growth(p.x+1,p.y)-plan.Growth(p.x-1,p.y));
+                        if (contour.sqrMagnitude>.0001f) axis=contour;
+                        hedge=false;
+                    }
+                    else if (hedge)
                     {
                         float Edge(int u,int v) => verge ? Road(u,v) : plan.Sample(u*.001f,v*.001f,out _,out _);
                         var tangent=new Vector2(Edge(x,z-500)-Edge(x,z+500),Edge(x+500,z)-Edge(x-500,z));
@@ -662,7 +675,7 @@ namespace Crossing
                 byte crop=0;
                 float depth=0;
                 float rim=map.Wilds ? plan.Sample(p.x,p.y,out crop,out depth) : float.PositiveInfinity;
-                bool hedge=verge || rim<3.2f;
+                bool hedge=verge || !meadow && rim<3.2f;
                 if (draw.NextDouble()>(hedge ? .93f : .28f+.74f*wet)) continue;
                 float angle=Mathf.PI*(wet+(float)draw.NextDouble()*.62f);
                 var axis=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
@@ -698,6 +711,7 @@ namespace Crossing
                         new Vector2(flank*.4f,-back).normalized,border,false);
                 Drift(centre+new Vector2(border.Next(-5,6),back*(lot.Depth*.001f+5)),Vector2.right,border,true);
             }
+            if (map.Estuary) Mantle(map,seat,leaves,plan,Inland,bays,bayWidth,bayDepth);
         }
 
         // The survey leaves a bare band around every working face. Retain
@@ -2515,7 +2529,7 @@ namespace Crossing
                         (1-Smooth(end-stationMetres+Pitch,end-stationMetres+TerraceBlend,z));
                     return Mathf.Lerp(bend,aligned,join);
                 }
-                float Clearance(float r, float z)
+                float PlantClearance(float r, float z)
                 {
                     float plot = Mathf.Max(Mathf.Max(near-r,r-far),Mathf.Max(crest-z,z+stationMetres-end));
                     if (relief)
@@ -2540,6 +2554,16 @@ namespace Crossing
                     if (tidal) plot=Mathf.Min(plot,mouth-z);
                     float gate = Mathf.Min(Mathf.Abs(r - entryA),Mathf.Abs(r - entryB)) - RidgeMap.GateHalf*.001f;
                     return Mathf.Min(plot, Mathf.Max(gate, Mathf.Max(gateToe-z,z-crest)));
+                }
+                // The Estuary survey owns the full rise between the two
+                // feeder roads, including the closed shoulders. Their
+                // planting clearance cannot add a second hill to the mesh,
+                // its collider, the soil mask or the escarpment pass.
+                float Clearance(float r,float z)
+                {
+                    float gap=PlantClearance(r,z);
+                    return shelfMap?.Estuary==true
+                        ? Mathf.Min(gap,Mathf.Max(r-limit,Mathf.Max(south-z,z-mouth))) : gap;
                 }
                 var heights = new float[width + 3, Depth + 3];
                 var farms = new float[width + 3, Depth + 3];
@@ -2576,7 +2600,7 @@ namespace Crossing
                         // The solid shoulders separating both survey entries
                         // should read as cut hillsides. Keep the full grade up
                         // to and past every legal edge, including the tile seam.
-                        if (shelfMap != null && shelfMap.Wilds && z > gateToe && z < crest)
+                        if (shelfMap != null && shelfMap.Wilds && !shelfMap.Estuary && z > gateToe && z < crest)
                         {
                             float fold = Hollow(shelfMap.Dress(side<0 ? 0 : 1),x,z);
                             // The same washes that feed the planted bank cut
@@ -2852,7 +2876,7 @@ namespace Crossing
                     {
                         var p = Plant(i,j,new Vector3(Draw(-.96f,.96f),0,Draw(-.96f,.96f)));
                         if (p.z>=mouth-12) continue;
-                        float gap = Clearance(side * p.x, p.z);
+                        float gap = PlantClearance(side * p.x, p.z);
                         if (shelfMap.Wilds && gap >= 4.5f && gap < 16 &&
                             p.z > gateToe+5 && p.z < end-stationMetres+9 && p.y > -.1f)
                         {

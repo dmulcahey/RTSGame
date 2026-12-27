@@ -497,6 +497,28 @@ namespace Crossing
             }
         }
 
+        private void ExposeWoodlot(RidgeMap map,int bank,int index)
+        {
+            foreach(var wood in map.GroveBodies(bank,index))
+            {
+                if(!map.Estuary)
+                {
+                    Expose(wood.X,wood.Y,Math.Max(0,wood.Width-Cell),Math.Max(0,wood.Depth-Cell),false);
+                    continue;
+                }
+                // A cell touching a corner may be entirely centred on a path
+                // between lobes. Only expose samples within a reported body.
+                int x=wood.X-left, z=bottom-wood.Y;
+                int x0=Math.Max(0,(x-wood.Width+Cell/2-1)/Cell);
+                int x1=Math.Min(width-1,(x+wood.Width-Cell/2)/Cell);
+                int z0=Math.Max(0,(z-wood.Depth+Cell/2-1)/Cell);
+                int z1=Math.Min(height-1,(z+wood.Depth-Cell/2)/Cell);
+                if(x0>x1) continue;
+                for(int j=z0;j<=z1;j++)
+                    image.AsSpan(j*width+x0,x1-x0+1).Fill(255);
+            }
+        }
+
         private void ExposeVessel(DuelView v, Contact c, RidgeMotion? motion)
         {
             // Use the actual oriented hull plus a grid-cell cushion. Its
@@ -817,8 +839,7 @@ namespace Crossing
                     {
                         int feature=RidgeFeature.Grove(bank,j);
                         if(feature>=v.Features.Length || !v.Features[feature].Seen || v.Features[feature].Health<=0)continue;
-                        var wood=v.Layout.Grove(bank,j);
-                        Expose(wood.X,wood.Y,Math.Max(0,wood.Width-Cell),Math.Max(0,wood.Depth-Cell),false);
+                        ExposeWoodlot(v.Layout,bank,j);
                     }
                 for(int seat=0;seat<v.SeatCount;seat++)
                     Campus(v,v.WorksFor(seat),v.BankOf(seat),v.FactionOf(seat));

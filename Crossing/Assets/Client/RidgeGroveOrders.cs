@@ -7,20 +7,15 @@ namespace Crossing
 {
     internal static partial class RidgeOrders
     {
-        internal static RidgeSite WoodlotFootprint(DuelView v,int id)
-        {
-            var g=RidgeFeature.Woodlot(v.Layout,id);
-            return new RidgeSite(id,RidgeFeature.Bank(id),default,g.X,g.Y,g.Width,g.Depth);
-        }
+        internal static bool GroveHit(DuelView v,int id,int x,int y) =>
+            RidgeFelling.Visible(v,id) && RidgeFeature.WoodlotContains(v.Layout,id,x,y);
 
         // A terrain ray can hit blocked ground. Only living woodlots in the
         // current seat report are orders. Never pick scenery or a rock screen.
         internal static int GroveAt(DuelView v,int x,int y)
         {
             for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
-            {
-                if(RidgeFelling.Visible(v,id) && WoodlotFootprint(v,id).Contains(x,y)) return id;
-            }
+                if(GroveHit(v,id,x,y)) return id;
             return -1;
         }
 
@@ -34,7 +29,7 @@ namespace Crossing
         internal static Order Fell(DuelView v,IReadOnlyCollection<int> ids,Target target)
         {
             int id=target.Id;
-            if(!Active(v) || target.What!=Subject.Grove || (uint)id>=v.Features.Length || !RidgeFelling.Visible(v,id))
+            if(!Active(v) || target.What!=Subject.Grove || !GroveHit(v,id,target.X,target.Y))
                 return new Order("Choose a visible woodlot.");
             var workers=new List<(int Priority,long Distance,int Id)>();
             string unavailable="Select a worker to clear this woodlot.";

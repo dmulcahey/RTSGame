@@ -151,7 +151,7 @@ namespace Crossing
             internal Chart(RidgeMap map,RidgeCoast coast)
             {
                 (X,Y)=Grid(map,coast);
-                Band=Shoals(coast,X,Y,map.MainY);
+                Band=Shoals(coast,X,Y,map);
                 Dry=new bool[X.Length-1,Y.Length-1];
                 foreach (var b in coast.Land)
                 {
@@ -231,12 +231,23 @@ namespace Crossing
 
         // One strike crosses the dry beach, cut and drowned terrace. Wash
         // fine material into long curved tongues between the harder beds.
-        internal static float Sediment(float x, float z)
+        internal static float Sediment(float x, float z, bool estuary)
         {
             float u = .83f*x + .56f*z, v = .83f*z - .56f*x;
             float bend = Mathf.PerlinNoise(41 + u*.022f, 39 + v*.034f);
             float seam = Mathf.PerlinNoise(21 + u*.048f, 73 + v*.089f + bend);
-            return Mathf.SmoothStep(0, 1, (.68f*bend + .32f*seam - .29f)*2.45f);
+            float fines=.68f*bend + .32f*seam;
+            if (estuary)
+            {
+                // The terraces continue under the water. Scour the hard
+                // ribs along strike and pool fines in their cross joints.
+                // Sample in world metres, independent of chart knot count.
+                float along=(RidgeCoast.RockStrike*Mathf.Abs(x)+z)*.018f;
+                float across=(Mathf.Abs(x)-RidgeCoast.RockStrike*z)*.044f;
+                float fold=Mathf.PerlinNoise(77+along,34+across+.91f*bend);
+                fines+=.49f*(fold-.5f);
+            }
+            return Mathf.SmoothStep(0, 1, (fines - .29f)*2.45f);
         }
 
         // Integrate the public land area around each station. A straight
@@ -271,7 +282,7 @@ namespace Crossing
 
         // Visit only strips around actual ShoreEdges. Do not include the
         // river walls, internal parcel seams or ends of the shipping chart.
-        internal static Shoal[,] Shoals(RidgeCoast coast, int[] xs, int[] ys, int mainY)
+        private static Shoal[,] Shoals(RidgeCoast coast, int[] xs, int[] ys, RidgeMap map)
         {
             const int radius = Shoal.Radius;
             var band = new Shoal[xs.Length,ys.Length];
@@ -332,7 +343,7 @@ namespace Crossing
                     bool fresh=s.Reach==0;
                     s.Reach=radius-gap;
                     if (!fresh) continue;
-                    s.Sand=Sediment((x-RidgeLayout.OriginX)*.001f,(mainY-y)*.001f);
+                    s.Sand=Sediment((x-RidgeLayout.OriginX)*.001f,(map.MainY-y)*.001f,map.Estuary);
                     s.Cover=Cover(x,y);
                 }
             }

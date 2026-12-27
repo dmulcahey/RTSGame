@@ -10,7 +10,9 @@ namespace Crossing
     {
         public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14, CapeVersion=15, HeadlandVersion=16;
         public const int GullyVersion=17, OutcropVersion=18, ForelandVersion=19, TerraceVersion=20, FoldVersion=21;
-        public bool Folded=>ProfileOffset==FoldOffset;
+        public const int EstuaryVersion=22;
+        public bool Estuary=>ProfileOffset==EstuaryOffset;
+        public bool Folded=>ProfileOffset==FoldOffset || Estuary;
         public bool Terraces=>ProfileOffset==TerraceOffset || Folded;
         public bool Foreland=>ProfileOffset==ForelandOffset || Terraces;
         public bool Outcrops=>ProfileOffset==OutcropOffset || Foreland;
@@ -56,6 +58,7 @@ namespace Crossing
         public RidgeMap WithForeland()=>ShoreProfile(ForelandOffset);
         public RidgeMap WithTerraces()=>ShoreProfile(TerraceOffset);
         public RidgeMap WithFolds()=>ShoreProfile(FoldOffset);
+        public RidgeMap WithEstuary()=>ShoreProfile(EstuaryOffset);
         private RidgeMap ShoreProfile(int offset)
         {
             if(!Coastal) throw new InvalidOperationException("Choose a coastal survey first.");
@@ -287,12 +290,18 @@ namespace Crossing
             if(map.Relief)
             {
                 if(map.Headlands) spurs=new Spur[RidgeMap.Banks];
-                northern=new Shoulder(OriginX-SideStart,OriginX+SideStart);
-                western=new Shoulder(ShelfTop,Bottom);
-                eastern=new Shoulder(ShelfTop,Bottom);
+                northern=new Shoulder(OriginX-SideStart,OriginX+SideStart,map.Estuary);
+                western=new Shoulder(ShelfTop,Bottom,map.Estuary);
+                eastern=new Shoulder(ShelfTop,Bottom,map.Estuary);
             }
             int wind=Roll(7,0,100)/100;
             const int workingHalf=DockHalf+500;
+            // On an estuary the headland on one flank shelters a drowned
+            // valley on the other. Sample the same longshore current at the
+            // river, the two outer capes and the island bars. None of these
+            // choices depend on where a player or a dock will be placed.
+            int shelter=map.Estuary ? Roll(4210,0,100)/100 : 0;
+            int tide=map.Estuary ? Roll(4211,-4900,4900) : 0;
 
             void Arc(int key,int a,int ha,int b,int hb,Action<int,int,int,int> strip)
             {
@@ -300,11 +309,21 @@ namespace Crossing
                 if(length<=0) throw new InvalidOperationException("Overlapping shore stations.");
                 int along=a,level=ha;
                 int n=length+Math.Abs(rise)>42000 ? 5 : 3;
+                // Short facets across bedding, long sweeps along the lee
+                // slope. Preserve monotonicity so the authority and the sea
+                // triangulation partition each inlet without overlapping.
+                if(map.Estuary) n=Math.Clamp((length+Math.Abs(rise)+4700)/9400,2,10);
                 for(int i=1;i<n;i++)
                 {
                     int t=10000*i/n+Roll(key+i,-500,500);
                     int at=a+(int)((long)length*t/10000);
-                    int y=ha+(int)((long)rise*t*t*(30000-2*t)/1000000000000L);
+                    int u=t;
+                    if(map.Estuary)
+                    {
+                        int sweep=Roll(10000+key,-4700,4700);
+                        u+=(int)((long)t*(10000-t)*sweep/100000000);
+                    }
+                    int y=ha+(int)((long)rise*u*u*(30000-2*u)/1000000000000L);
                     if(at<=along || at>=b || y==level || y==hb) continue;
                     strip(along,level,at,y);
                     along=at;
@@ -355,7 +374,8 @@ namespace Crossing
                     if(west) Section(bank,X(b),u,ShelfTop,X(a),t,ShelfTop,false);
                     else Section(bank,X(a),t,ShelfTop,X(b),u,ShelfTop,false);
                 }
-                int mouth=exposed ? Roll(key,23300,26700) : Roll(key,15000,17900);
+                int mouth=map.Estuary ? (exposed ? Roll(key,23100,27000) : Roll(key,14000,17900)) :
+                    exposed ? Roll(key,23300,26700) : Roll(key,15000,17900);
                 int along=mouth,level=Lip(0);
                 Mouth(bank,mouth,level);
                 void To(int r,int y,int offset)
@@ -367,6 +387,45 @@ namespace Crossing
                 {
                     Strip(along,level,end,level);
                     along=end;
+                }
+                if(map.Estuary)
+                {
+                    // Three surveyed work sites, separated by tidal cuts.
+                    // The central one straddles the exposed ridge of rock.
+                    // Only working faces stay straight. The long spit and
+                    // the highest bluff need not occur on the same shore.
+                    int bed=(At(1)+At(2))/2;
+                    int last=SideStart-2*workingHalf;
+                    int station=bed+Roll(key+1,-4200,4200);
+                    int inside=station-workingHalf;
+                    int high=BaseY-(bank==shelter ? Roll(key+2,25200,34100) : Roll(key+2,36800,49600))-tide;
+                    Face(along+2*workingHalf);
+                    int run=inside-along;
+                    if(run>16000)
+                    {
+                        int nose=along+run*Roll(key+3,2100,5400)/10000;
+                        int bluff=exposed ? Roll(key+4,5500,11000) : -Roll(key+4,9200,18100);
+                        To(nose,BaseY+bluff,10);
+                    }
+                    To(inside,high,20);
+                    Face(station+workingHalf);
+                    run=last-along;
+                    // A drowned channel and a long eroding promontory.
+                    // Vary the station of the bay, not just the heights of
+                    // a repeated row of peaks. Hold the outer working lip.
+                    int throat=along+run*(bank==shelter ? Roll(key+5,3600,5100) : Roll(key+5,5900,7400))/10000;
+                    int inlet=BaseY+(bank==shelter ? Roll(key+6,16700,24400) : Roll(key+6,5200,14100));
+                    if(bank!=shelter)
+                    {
+                        int shelf=along+(throat-along)*Roll(key+7,3900,5600)/10000;
+                        To(shelf,high+Roll(key+8,4600,12700),30);
+                    }
+                    To(throat,inlet,40);
+                    if(bank==shelter && last-throat>34000)
+                        To(throat+(last-throat)*2/5,inlet-Roll(key+9,4300,15200),50);
+                    To(last,Lip(3),60);
+                    Face(SideStart);
+                    return;
                 }
                 // Keep a level inlet and working cape on both banks. The
                 // wave-cut point runs out beyond the screened rock, while
@@ -428,7 +487,7 @@ namespace Crossing
                         first=Math.Min(first,fishY-workingHalf);
                         last=Math.Max(last,fishY+workingHalf);
                     }
-                    if(i==levels.Length-1) last=r;
+                    if(!map.Estuary && i==levels.Length-1) last=r;
                     if(i!=fishing && home<0)
                     {
                         // Preserve the surveyed ore strip, ship turning
@@ -436,6 +495,36 @@ namespace Crossing
                         // points turn earlier and shelter a longer inlet.
                         bool outer=exposed ? i==0 || i==3 || i==5 : i==1 || i==4;
                         level=SideStart+(outer ? Roll(lane+1,92300,109000) : Roll(lane+1,60400,74400));
+                        if(map.Estuary)
+                        {
+                            // A divide runs into the sea on one bank, a
+                            // flooded basin opens on the other. Stay beyond
+                            // the shared side slope, the ore loading road
+                            // and the fairway for a fully loaded hull.
+                            // Follow a drainage basin across several
+                            // stations. The other bank has a broad spur
+                            // opposite the channel and erodes from behind.
+                            bool lee=bank==shelter;
+                            int reach=(i,lee) switch
+                            {
+                                (0,true)=>Roll(lane+1,82200,101400),
+                                (0,false)=>Roll(lane+1,79300,90100),
+                                (1,true)=>Roll(lane+1,91600,108300),
+                                (1,false)=>Roll(lane+1,67100,75800),
+                                (2,true)=>Roll(lane+1,80600,92200),
+                                (2,false)=>Roll(lane+1,45800,56600),
+                                (3,true)=>Roll(lane+1,54300,69800),
+                                (3,false)=>Roll(lane+1,69400,93700),
+                                (4,true)=>Roll(lane+1,46100,57700),
+                                (4,false)=>Roll(lane+1,99600,114300),
+                                (_,true)=>Roll(lane+1,64100,83900),
+                                _=>Roll(lane+1,88300,95800)
+                            };
+                            if(work) reach=Math.Min(reach,ReturnWidth-Pier.ExitDistance-Marine.StandOff-Draft);
+                            int vein=seams[2+bank].Y;
+                            if(vein>=l-DockHalf && vein<=r+DockHalf) reach=Math.Max(reach,SideRun+2*DockHalf);
+                            level=SideStart+reach;
+                        }
                     }
                     if(i==0)
                     {
@@ -498,6 +587,16 @@ namespace Crossing
                                 Roll(lane+3,60800,71500) : Roll(lane+3,84600,103000));
                             int room=span*2/5,centreRadius=(radius+level)/2;
                             bar=Math.Clamp(bar,centreRadius-room,centreRadius+room);
+                            if(map.Estuary)
+                            {
+                                // Fragment the long slope, without forcing
+                                // a second cape between every pair of docks.
+                                int drift=Math.Min(span/5,2*DryLength);
+                                bar=radius+(level-radius)*(at-along)/span+Roll(lane+3,-drift,drift);
+                                bar=Math.Clamp(bar,SideEnd+Draft,SideStart+ReturnWidth-Pier.ExitDistance-Marine.StandOff-Draft);
+                                if(Math.Abs(at-seams[2+bank].Y)<2*DockHalf)
+                                    bar=Math.Max(bar,SideEnd+2*DockHalf);
+                            }
                             Arc(lane+4,along,radius,at,bar,strip);
                             along=at; radius=bar;
                         }
@@ -505,6 +604,13 @@ namespace Crossing
                     }
                     if(last>first) strip(first,level,last,level);
                     along=last; radius=level;
+                    if(map.Estuary && i==levels.Length-1 && r>last)
+                    {
+                        // Turn the rear beach toward the uplands beyond
+                        // the last slip, instead of extruding its seawall.
+                        int sweep=Math.Min(level-SideStart-SideRun-Draft,(r-last)*(exposed ? 3 : 2)/2);
+                        Arc(lane+8,last,level,r,level-sweep,strip);
+                    }
                 }
             }
 
@@ -745,7 +851,9 @@ namespace Crossing
             int c=SideStart-Roll(2,26500,34000);
             int cape=Roll(3,38000,47000), spit=Roll(4,22000,31000);
             int beach=Roll(5,-4000,3000), cove=Roll(6,6500,12000);
-            int OuterLip(int bank)=>BaseY-(map.Relief && bank==1 ? Roll(3700,8700,15400) : spit);
+            int OuterLip(int bank)=>map.Estuary ? BaseY-(bank==shelter ?
+                Roll(4212,40800,61200) : Roll(4213,16300,25600)) :
+                BaseY-(map.Relief && bank==1 ? Roll(3700,8700,15400) : spit);
             for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 int sign=bank==0?-1:1;

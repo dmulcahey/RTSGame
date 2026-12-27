@@ -197,12 +197,14 @@ namespace Crossing
             const int pitch=RidgeMap.ReliefPitch,half=pitch/2;
             foreach(bool compact in new[]{false,true})
             foreach(int seed in new[]{68231,615})
+            foreach(bool estuary in new[]{false,true})
             {
                 var inland=RidgeMap.Generate(seed,compact).WithFrontier(seed==68231,true).WithWilds();
                 var original=inland.WithCoast().WithBights();
-                var map=original.WithRelief();
+                var map=estuary ? original.WithEstuary() : original.WithRelief();
                 ReliefRestore(map);
                 var dry=inland.WithRelief();
+                var folded=estuary ? original.WithFolds() : null;
                 var surface=map.ReliefSurface;
                 int At(int seat,int r,int n)=>map.Grade(OriginX+(seat==0 ? -r : r),SouthY-n);
                 int peak=0,steepest=0,diagonals=0;
@@ -225,7 +227,7 @@ namespace Crossing
                     {
                         int px=x+u,py=y+v;
                         return map.Grade(px,py)==height && surface.Sample((double)px,py)==height &&
-                            dry.Grade(px,py)==height &&
+                            (estuary || dry.Grade(px,py)==height) &&
                             Math.Abs(1000*map.Terrace((px-OriginX)*.001f,(map.MainY-py)*.001f)-height)<.01f;
                     }
                     if(!Sample(half,half,(nw+se+1)/2) ||
@@ -319,9 +321,57 @@ namespace Crossing
                     Level(map.Campus(seat,1),RidgeMap.RingDiameter/2,RidgeMap.RingDiameter/2);
                     Level(map.Campus(seat,2),RidgeMap.CivicWidth/2,RidgeMap.CivicDepth/2);
                     Level(map.Campus(seat,3),RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2);
+                    if(folded!=null) EstuaryApproaches(map,folded,dry,seat);
                     Console.WriteLine($"PASS {map.Code} bank {seat} peak={peak}mm cross-slope widths={south*pitch}/{north*pitch}mm bank delta={asymmetric}mm perimeter={highSide-lowSide}/{highMouth-lowMouth}mm mixed cells={diagonals}");
                 }
             }
+        }
+
+        // The v21 tidal outline already looked different while the playable
+        // approaches retained v14 heights. Reject that shortcut. Sample only
+        // passable ground, apart from the shore, the civic works and the
+        // inaccessible shoulders between the two gates. This small survey
+        // check depends on the two feeder corridors and the rear plate datum.
+        private static void EstuaryApproaches(RidgeMap map,RidgeMap folded,RidgeMap dry,int seat)
+        {
+            const int pitch=RidgeMap.ReliefPitch,rear=FirstRise+FinalRise;
+            int upper=map.Spine-RidgeMap.RingDiameter/2-RidgeMap.GateHalf;
+            int changed=0,high=0,peak=0,oldPeak=0;
+            for(int r=RidgeMap.ShelfNear;r<map.LandMargin-RidgeMap.CompactInset;r+=pitch)
+            for(int n=SouthY-MaxY+RidgeMap.GateHalf;n<upper;n+=pitch)
+            {
+                var p=map.SurveyPoint(seat,r,n);
+                if(map.Blocked(p.X,p.Y)) continue;
+                int h=map.Grade(p.X,p.Y),old=folded.Grade(p.X,p.Y);
+                if(old!=dry.Grade(p.X,p.Y))
+                    throw new Exception($"Changed v21 inland grade {folded.Code} at {p}");
+                if(Math.Abs(h-old)>=FirstRise) changed++;
+                if(h>=rear+FirstRise) high++;
+                peak=Math.Max(peak,h);
+                oldPeak=Math.Max(oldPeak,old);
+            }
+            int climb=0;
+            for(int gate=0;gate<2;gate++)
+            {
+                int lo=int.MaxValue,hi=int.MinValue;
+                for(int n=RidgeMap.OldNorth;n<=upper;n+=pitch)
+                {
+                    var p=map.SurveyPoint(seat,map.GateRadius(gate),n);
+                    if(map.Blocked(p.X,p.Y)) continue;
+                    int h=map.Grade(p.X,p.Y);
+                    lo=Math.Min(lo,h); hi=Math.Max(hi,h);
+                }
+                if(hi>=lo) climb=Math.Max(climb,hi-lo);
+            }
+            // A real area of new relief and reachable high ground, plus
+            // a longitudinal climb. Isolated spikes and edge-only changes fail.
+            string label=$"{map.Code} bank {seat} interior peak={oldPeak}->{peak}mm "+
+                $"high/changed={high}/{changed} cells gate relief={climb}mm";
+            Require(map.Estuary && !folded.Estuary && folded.Folded &&
+                (long)changed*pitch*pitch>=RidgeMap.RingDiameter*RidgeMap.RingDiameter &&
+                (long)high*pitch*pitch>=RidgeMap.GateHalf*RidgeMap.GateHalf &&
+                climb>=2*FirstRise,"Insufficient estuary relief "+label);
+            Console.WriteLine("PASS Estuary "+label);
         }
     }
 }

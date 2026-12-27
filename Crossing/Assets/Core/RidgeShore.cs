@@ -166,8 +166,9 @@ namespace Crossing
 
         private const int SideRun=42000, ExtraRun=30000;
         public int MaximumNorthSlope=>spurs==null ? Slope+(relief!=null ? ExtraRun : 0) :
-            Math.Max(Slope+ExtraRun,ShelfTop-Math.Min(spurs[0].Top,spurs[1].Top));
-        public int MaximumSideEnd=>SideEnd+(relief!=null ? ExtraRun : 0);
+            Math.Max(northern!.Maximum,ShelfTop-Math.Min(spurs[0].Top,spurs[1].Top));
+        public int MaximumSideEnd=>western==null ? SideEnd :
+            SideStart+Math.Max(western.Maximum,eastern!.Maximum);
         internal int SideToe(int x,int y)=>relief==null ? SideEnd :
             SideStart+(x<OriginX ? western : eastern)!.At(y);
 
@@ -707,10 +708,13 @@ namespace Crossing
             private const int ApronWidth=2*DryLength;
             private readonly int origin;
             private readonly int[] knots;
+            private readonly bool estuary;
             private int[] front;
-            internal Shoulder(int first,int last)
+            internal int Maximum { get; private set; }
+            internal Shoulder(int first,int last,bool estuary)
             {
                 // Share the interior relief grid's half-pitch ghost rows.
+                this.estuary=estuary;
                 origin=first-Pitch/2;
                 knots=new int[(last-first+Pitch-1)/Pitch+2];
                 Array.Fill(knots,int.MaxValue);
@@ -721,14 +725,18 @@ namespace Crossing
                 if(end<start) { (start,end)=(end,start); (from,to)=(to,from); }
                 // The extra pitch covers both knots interpolated at a
                 // query. Round the nearer clipped endpoint down to dry mm.
-                const int pad=ApronWidth+Pitch;
+                // Keep full apron depth and swept clearance on every
+                // working face. Between them leave room for contact and
+                // the tide lip, allowing the hillside to meet the shore.
+                int margin=estuary && from!=to ? 2*Pitch : ApronWidth;
+                int pad=margin+Pitch;
                 int first=Math.Max(0,(start-pad-origin+Pitch-1)/Pitch);
                 for(int i=first;i<knots.Length && origin+i*Pitch<=end+pad;i++)
                 {
                     int at=origin+i*Pitch+(from<to ? -pad : pad);
                     int dx=Math.Clamp(at,start,end)-start;
                     int sample=from+(int)((long)(to-from)*dx/(end-start));
-                    knots[i]=Math.Min(knots[i],sample-ApronWidth-1);
+                    knots[i]=Math.Min(knots[i],sample-margin-1);
                     int offset=origin+i*Pitch-start;
                     if(offset>=0 && offset<=end-start)
                         front[i]=from+(int)((long)(to-from)*offset/(end-start));
@@ -746,6 +754,7 @@ namespace Crossing
             {
                 bool north=direction==0;
                 int standard=north ? Slope : SideRun;
+                Maximum=standard+ExtraRun;
                 var rise=new int[knots.Length];
                 var min=new int[knots.Length];
                 var max=new int[knots.Length];
@@ -759,7 +768,8 @@ namespace Crossing
                         Math.Min(Math.Abs(x-chart.seams[0].X),Math.Abs(x-chart.seams[1].X))-DockHalf)
                         : Math.Abs(p-chart.seams[direction<0 ? 2 : 3].Y)-DockHalf;
                     int adjust=Math.Max(0,free-Pitch);
-                    int room=Math.Clamp(knots[i],standard,standard+ExtraRun);
+                    int outer=estuary ? (north ? Apron+Slope : ReturnWidth) : Maximum;
+                    int room=Math.Clamp(knots[i],standard,outer);
                     max[i]=Math.Min(room,standard+Math.Min(adjust,Math.Max(0,Corner(p)-ApronWidth)));
                     rise[i]=chart.relief!.InlandGrade(x,y)-BankHeight;
                     int bench=Math.Min(standard,Math.Max(north ? 19000 : 17000,rise[i]*49/10));
@@ -794,12 +804,26 @@ namespace Crossing
                     int face=Tent(front,i,radius)-(north ? 107000 : 76000);
                     int head=Math.Min(max[i],standard+8000+mass*15/2+face*85/100);
                     int run=terminal+(int)((head-terminal)*blend/Unit);
+                    if(estuary)
+                    {
+                        // Continue each divide down to the exposed foot.
+                        // A sheltered low shoulder drains to a wider beach.
+                        // Keep the working and mineral pins above, including
+                        // the river toe and the two clamped corner joins.
+                        int beach=Math.Clamp((exposed ? 2 : 5)*Pitch-mass*2,0,ApronWidth);
+                        int foot=Tent(front,i,radius)-beach;
+                        int ledge=Math.Min(standard,terminal+Pitch*4);
+                        run=ledge+(int)((Math.Min(max[i],foot)-ledge)*Math.Min(Unit,3*blend)/Unit);
+                    }
                     knots[i]=Math.Clamp(run,min[i],max[i]);
                 }
                 front=Array.Empty<int>();
                 var raw=(int[])knots.Clone();
                 for(int i=0;i<knots.Length;i++)
+                {
                     knots[i]=Math.Clamp(Tent(raw,i,radius+1),min[i],max[i]);
+                    Maximum=Math.Max(Maximum,knots[i]);
+                }
             }
             internal int At(int x)
             {

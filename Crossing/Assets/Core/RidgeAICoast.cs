@@ -73,8 +73,10 @@ namespace Crossing
                         bool OpensBeach(ShoreSite p)
                         {
                             var box=p.Bounds(-p.Pier.DryLength,0,p.Pier.SlipHalf);
-                            return wood.X+wood.Width>=box.L && wood.X-wood.Width<=box.R &&
-                                wood.Y+wood.Depth>=box.T && wood.Y-wood.Depth<=box.B;
+                            foreach(var body in RidgeFeature.WoodlotBodies(v.Layout,id))
+                                if(body.X+body.Width>=box.L && body.X-body.Width<=box.R &&
+                                    body.Y+body.Depth>=box.T && body.Y-body.Depth<=box.B) return true;
+                            return false;
                         }
                         if(!Beaches(sea,homeBank,wood.X,wood.Y,false).Any(OpensBeach)) continue;
                         var cut=RidgeFelling.Preview(v,crew.Id,id);

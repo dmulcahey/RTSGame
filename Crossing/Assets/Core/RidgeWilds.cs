@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using static Crossing.RidgeLayout;
 
@@ -46,6 +47,143 @@ namespace Crossing
                 value^=value>>16;
                 return low+100*(int)(value%(uint)((high-low)/100+1));
             }
+        }
+
+        // Build this before any passage or occupancy state exists. Use
+        // public service points, including *every* prospective home. Never
+        // reserve a private deployment. Actual access lanes and turning
+        // points leave their shoulders available for regrowth.
+        private RidgeTileRanges WoodClearance()
+        {
+            var keep=FixedTerrain();
+            keep.AddRange(Footprints(Clearance));
+            void Access((int X,int Y) p) =>
+                keep.Add((p.X-Clearance,p.Y-Clearance,p.X+Clearance,p.Y+Clearance));
+            for(int seat=0;seat<Banks;seat++)
+            {
+                for(int gate=0;gate<2;gate++)
+                {
+                    int x=OriginX+BankSign(seat)*GateRadius(gate);
+                    keep.Add((x-Clearance,SouthY-Spine+RingDiameter/2, x+Clearance,MinY+Clearance));
+                }
+                for(int i=0;i<WorkyardCount;i++) Access(WorkyardEntrance(seat,i));
+                for(int i=0;i<StartsPerBank;i++)
+                {
+                    int pad=Candidate(seat,i);
+                    for(int j=0;j<=SlotCount+GuardStartCount;j++) Access(StartAt(seat,pad,j));
+                }
+            }
+            for(int i=0;i<PadCount;i++)
+            {
+                Access(BuildAt(i));
+                if(Structure(i)==Hull.Tower) continue;
+                for(int j=0;j<SlotCount;j++) { Access(ExitAt(i,j)); Access(DeliveryAt(i,j,false)); }
+                for(int j=0;j<BerthCount;j++) Access(Muster(i,j));
+            }
+            for(int i=0;i<DrySites;i++)
+            for(int j=0;j<SlotCount;j++) Access(PickupAt(i,j));
+            return new RidgeTileRanges(OriginX-Margin,Top,OriginX+Margin,Bottom,keep.ToArray());
+        }
+
+        // Relative moisture and shelter from a three-cell catchment. Favour
+        // concave ground, damp toes and stream margins over exposed crests
+        // or sheer faces. All samples come from the actual survey and all
+        // draws are integer public-profile terms, independent of a renderer.
+        private int WoodHabitat(int x,int y)
+        {
+            const int step=3*ReliefPitch;
+            int h=Grade(x,y);
+            int a=Grade(x-step,y),b=Grade(x+step,y),c=Grade(x,y-step),d=Grade(x,y+step);
+            int drainage=Math.Clamp(a+b+c+d-4*h,-step,step);
+            int slope=Math.Abs(a-b)+Math.Abs(c-d);
+            int damp=Math.Max(0,step-h)/4;
+            return drainage+damp-Math.Max(0,slope-step/2);
+        }
+
+        // V22 keeps one feature per resource, including its health, owner
+        // and visibility. Root a connected seed group, then let younger
+        // stands compete for light outside it. The old sector chooses a
+        // starting neighbourhood only. It is not a clip mask for the crown.
+        private WoodShape[] GrowWoods(RidgeTileRanges reserved)
+        {
+            var shapes=new WoodShape[RidgeFeature.Limit];
+            var sea=Coast!;
+            var trees=new List<(int X,int Y,int Width,int Depth)>();
+            for(int seat=0;seat<Banks;seat++)
+            for(int index=0;index<GroveCount;index++)
+            {
+                int id=RidgeFeature.Grove(seat,index),key=100000+id*1000;
+                var seed=woodland[id];
+                int x=seed.X,y=seed.Y,w=seed.Width,d=seed.Depth;
+                int Radius(int extent,int percent)=>Math.Max(1600,extent*percent/10000*100);
+                // The feeder and tightly paired shores still have a useful
+                // irregular stand where outward succession is impossible.
+                trees.Clear();
+                trees.Add((x,y,Radius(w,72),Radius(d,71)));
+                int dx=w-Radius(w,49),dy=d-Radius(d,54);
+                int axis=WoodHabitat(x-dx,y-dy)+WoodHabitat(x+dx,y+dy)-
+                    WoodHabitat(x-dx,y+dy)-WoodHabitat(x+dx,y-dy);
+                int bend=axis+WildRange(key,-700,700)<0 ? -1 : 1;
+                for(int side=-1;side<=1;side+=2)
+                {
+                    int u=Radius(w,WildRange(key+2+side,4400,6300)/100);
+                    int v=Radius(d,WildRange(key+5+side,4400,6300)/100);
+                    trees.Add((x+side*(w-u),y+bend*side*(d-v),u,v));
+                }
+                // Reject crowding of an unplanted seed or an established
+                // neighbour. No subsequent crop can invalidate this path.
+                bool Room(int cx,int cy,int u,int v)
+                {
+                    if(reserved.Intersects((cx-u,cy-v,cx+u,cy+v)) ||
+                       !sea.Dry(cx,cy,u+Clearance,v+Clearance)) return false;
+                    bool Meets((int X,int Y,int Width,int Depth) p)=>
+                        Math.Abs(cx-p.X)<=u+p.Width+2*Clearance && Math.Abs(cy-p.Y)<=v+p.Depth+2*Clearance;
+                    for(int other=0;other<GroveCount;other++)
+                    {
+                        if(other==index) continue;
+                        int row=RidgeFeature.Grove(seat,other);
+                        if(!Meets(woodland[row])) continue;
+                        if(other>index) return false;
+                        foreach(var p in shapes[row].Bodies) if(Meets(p)) return false;
+                    }
+                    return true;
+                }
+                int generations=WildRange(key+8,100,300)/100;
+                for(int n=0;n<generations;n++)
+                {
+                    int best=int.MinValue;
+                    (int,int,int,int) next=default;
+                    for(int attempt=0;attempt<16;attempt++)
+                    {
+                        int k=key+10+n*100+attempt*6;
+                        var parent=trees[WildRange(k,0,100*(trees.Count-1))/100];
+                        int u=Radius(w,WildRange(k+1,3800,6100)/100);
+                        int v=Radius(d,WildRange(k+2,3800,6100)/100);
+                        int run=parent.Width+u-2*Clearance,rise=parent.Depth+v-2*Clearance;
+                        int cx=parent.X+WildRange(k+3,-run,run);
+                        int cy=parent.Y+WildRange(k+4,-rise,rise);
+                        int open=int.MaxValue;
+                        foreach(var p in trees)
+                            open=Math.Min(open,Math.Max(Math.Abs(p.X-cx)-p.Width+u,Math.Abs(p.Y-cy)-p.Depth+v));
+                        if(open<Clearance || !Room(cx,cy,u,v)) continue;
+                        int value=WoodHabitat(cx,cy)+open/2+WildRange(k+5,0,700);
+                        if(value<=best) continue;
+                        best=value;
+                        next=(cx,cy,u,v);
+                    }
+                    if(best==int.MinValue) break;
+                    trees.Add(next);
+                }
+                int l=x,t=y,r=x,b=y;
+                foreach(var p in trees)
+                {
+                    l=Math.Min(l,p.X-p.Width); r=Math.Max(r,p.X+p.Width);
+                    t=Math.Min(t,p.Y-p.Depth); b=Math.Max(b,p.Y+p.Depth);
+                }
+                woodland[id]=((l+r)/2,(t+b)/2,(r-l)/2,(b-t)/2);
+                shapes[id]=new WoodShape(trees.ToArray());
+            }
+            return shapes;
         }
 
         // Civilian service footprints exist before the private deployment

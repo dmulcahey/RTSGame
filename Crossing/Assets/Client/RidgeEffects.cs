@@ -289,7 +289,7 @@ namespace Crossing
                 }
             }
             paused = hold;
-            elapsed += hold ? step : Time.unscaledDeltaTime;
+            elapsed += hold ? step : RidgeField.PresentationDelta;
             return elapsed;
         }
 

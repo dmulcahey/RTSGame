@@ -313,7 +313,7 @@ namespace Crossing
                 {
                     var p=Vector3.Lerp(a,b,k/(float)count);
                     float remaining=Mathf.Min(k,count-k)*length/count;
-                    var cut=new TidalFace(p,remaining,sand:ValleySea.Sediment(p.x,p.z));
+                    var cut=new TidalFace(p,remaining,sand:ValleySea.Sediment(p.x,p.z,map.Estuary));
                     float reedbed=Mathf.PerlinNoise(p.x*.121f+76+offset,p.z*.121f+21);
                     float bend=1-Mathf.SmoothStep(0,1,remaining/3.8f);
                     float mass=Mathf.SmoothStep(0,1,(reedbed+.16f*cut.Bay+.35f*bend-.55f)*3.6f);
@@ -599,7 +599,8 @@ namespace Crossing
             var band=chart.Band;
             var floor=new int[xx.Length,yy.Length];
             var beach=new int[xx.Length,yy.Length];
-            var mineral=map.Headlands ? new byte[xx.Length,yy.Length] : null;
+            bool levelBight=LevelBight(map);
+            var mineral=map.Headlands || levelBight ? new byte[xx.Length,yy.Length] : null;
             float StrandDistance(int i,int j)=>Mathf.Min(Mathf.Min(18,band[i,j].Gap),
                 .001f*Mathf.Max(0,Mathf.Abs(xx[i]-RidgeLayout.OriginX)-RidgeMap.ThirdHalf));
             // The sounding reaches zero at the surveyed lip. Sink the hidden
@@ -617,11 +618,25 @@ namespace Crossing
                 int dz=coast.Grade(x,y+sample)-coast.Grade(x,y-sample);
                 return new Vector3(dx,2*sample,dz).normalized;
             }
-            int GroundPoint(ValleyMesh tile,float x,float z,float h,float gap,Color32 deposit=default)
+            // The wet face, emerged bedding and sediment bars all draw on
+            // the public sand field. Expose stone on points, bury it under
+            // the lee of an inlet, and dissolve it inland below the soil.
+            byte Scour(float z,float gap,Color32 deposit)
+            {
+                if(gap>=OutcropDepth)return 0;
+                float fines=deposit.r/255f;
+                float point=1-Smooth(.39f,.75f,deposit.g/255f);
+                float stone=1-Smooth(.10f,.49f+.23f*point,fines);
+                float end=Smooth(0,TalusShoulder,z-Z(coast.Bottom));
+                float span=Mathf.Lerp(TalusShoulder,OutcropDepth,point);
+                return (byte)Mathf.RoundToInt(255*stone*end*(1-Smooth(.58f,span,gap)));
+            }
+            int GroundPoint(ValleyMesh tile,float x,float z,float h,float gap,Color32 deposit=default,byte scour=0)
             {
                 float slope=(bench-lip)/(RidgeCoast.Slope*.001f);
                 var n=h>lip ? new Vector3(0,1,slope).normalized : Vector3.up;
                 if (tile==dry) deposit=Deposit(x,z,h,gap,deposit);
+                if (scour>deposit.a) deposit.a=scour;
                 return tile.Add(new Vector3(x,h,z),n,deposit,
                     new Vector4(gap,1,h-water,21));
             }
@@ -652,7 +667,6 @@ namespace Crossing
                 }
                 return coast.Grade(x,y)*.001f;
             }
-            bool levelBight=LevelBight(map);
             int Sample(int i,int j,bool land)
             {
                 var lookup=land ? beach : floor;
@@ -682,6 +696,7 @@ namespace Crossing
                         // Meet the unmodified off-map beach at the south seam.
                         float end=Smooth(0,OutcropDepth,(coast.Bottom-y)*.001f);
                         deposit.a=(byte)Mathf.RoundToInt(255*point*bare*reach*end);
+                        mineral![i,j]=deposit.a;
                     }
                 }
                 var tile=land ? dry : submerged;
@@ -696,7 +711,13 @@ namespace Crossing
                     at=tile.Add(new Vector3(X(x),h,Z(y)),FaceNormal(x,y),deposit,
                         new Vector4(gap,1,h-water,21));
                 }
-                else at=GroundPoint(tile,X(x),Z(y),h,gap,deposit);
+                else
+                {
+                    byte scour=0;
+                    if(map.Estuary && land && h==lip)
+                        mineral![i,j]=scour=Scour(Z(y),band[i,j].Gap,deposit);
+                    at=GroundPoint(tile,X(x),Z(y),h,gap,deposit,scour);
+                }
                 lookup[i,j]=at+1;
                 return at;
             }
@@ -849,6 +870,7 @@ namespace Crossing
             }
             var rimTop=new int[chart.Seam.Count];
             var rimBed=new int[chart.Seam.Count];
+            var rimStone=map.Estuary ? new byte[chart.Seam.Count] : null;
             int Point(int k,bool land)
             {
                 if (k>=0) return Sample(k%xx.Length,k/xx.Length,land);
@@ -859,20 +881,59 @@ namespace Crossing
                     var p=chart.Seam[index];
                     var a=band[p.A%xx.Length,p.A/xx.Length].Deposit;
                     var b=band[p.B%xx.Length,p.B/xx.Length].Deposit;
+                    var deposit=Color32.Lerp(a,b,p.T);
+                    byte scour=0;
+                    if(land && rimStone!=null)rimStone[index]=scour=Scour(p.Z,0,deposit);
                     ring[index]=GroundPoint(land ? dry : submerged,p.X,p.Z,
-                        land ? lip : water-bedRecess,0,Color32.Lerp(a,b,p.T))+1;
+                        land ? lip : water-bedRecess,0,deposit,scour)+1;
                 }
                 return ring[index]-1;
             }
             void Polygon(int[] loop,bool land)
             {
+                FoldPoint Knot(int k)
+                {
+                    if(k>=0)
+                    {
+                        int i=k%xx.Length,j=k/xx.Length;
+                        return new FoldPoint(beach[i,j]-1,xx[i],yy[j],coast.Grade(xx[i],yy[j]),
+                            false,mineral:mineral![i,j]);
+                    }
+                    var p=chart.Seam[~k];
+                    return new FoldPoint(rimTop[~k]-1,RidgeLayout.OriginX+p.X*1000,map.MainY-p.Z*1000,
+                        RidgeCoast.BankHeight,false,mineral:rimStone![~k]);
+                }
                 int root=Point(loop[0],land);
                 var tile=land ? dry : submerged;
                 for (int k=2;k<loop.Length;k++)
                 {
                     int b=Point(loop[k-1],land),c=Point(loop[k],land);
-                    if (root!=b && root!=c && b!=c) tile.Face(root,b,c);
+                    if (root==b || root==c || b==c)continue;
+                    tile.Face(root,b,c);
+                    if(map.Estuary && land)
+                    {
+                        var u=Knot(loop[0]); var v=Knot(loop[k-1]); var w=Knot(loop[k]);
+                        if(u.Height==RidgeCoast.BankHeight && v.Height==u.Height && w.Height==u.Height)
+                            wash.Laminae(u,v,w,map.MainY,Vector2.zero,sideStart,false);
+                    }
                 }
+            }
+            // Clip the same cleaved plates as the raised survey to the
+            // actual two triangles of a level shoulder. Keep them in the
+            // apron-cut batch. Only fully level squares may carry a plate.
+            void Shale(int i,int j)
+            {
+                var stone=mineral!;
+                if (stone[i,j]<=255*CapeSlate && stone[i+1,j]<=255*CapeSlate &&
+                    stone[i+1,j+1]<=255*CapeSlate && stone[i,j+1]<=255*CapeSlate) return;
+                FoldPoint Corner(int u,int v)=>new FoldPoint(beach[u,v]-1,xx[u],yy[v],
+                    coast.Grade(xx[u],yy[v]),false,mineral:stone[u,v]);
+                var a=Corner(i,j); var b=Corner(i+1,j);
+                var c=Corner(i+1,j+1); var d=Corner(i,j+1);
+                if(a.Height!=RidgeCoast.BankHeight || b.Height!=a.Height ||
+                    c.Height!=a.Height || d.Height!=a.Height) return;
+                wash.Laminae(a,b,c,map.MainY,Vector2.zero,sideStart,false);
+                wash.Laminae(a,c,d,map.MainY,Vector2.zero,sideStart,false);
             }
             for (int j=0;j<yy.Length-1;j++)
             for (int i=0;i<xx.Length-1;i++)
@@ -891,6 +952,7 @@ namespace Crossing
                 var surface=land ? dry : submerged;
                 int a=Sample(i,j,land),b=Sample(i+1,j,land);
                 int c=Sample(i+1,j+1,land),d=Sample(i,j+1,land);
+                if (land && (levelBight || map.Estuary)) Shale(i,j);
                 if(land && map.Headlands && yy[j]<coast.ShelfTop &&
                     yy[j+1]>coast.ShelfTop-coast.MaximumNorthSlope && Refine(i,j,a,b,c,d))continue;
                 if (land && map.Relief) surface.SlopeFace(a,b,c,d);
@@ -940,11 +1002,68 @@ namespace Crossing
                 return true;
             }
 
+            // Carry fractured courses around the other points in their own
+            // tangent frame. Both ends of every projected parcel stay in the
+            // cut's open wet triangle. Convexity then protects all facets,
+            // including on narrow opposing chords inside a creek.
+            void ShoalBeds(Vector3 start,Vector3 finish,Vector3 normal,float length)
+            {
+                var tangent=Vector3.Cross(Vector3.up,normal);
+                float support=(map.Marine.StandOff*(Mathf.Abs(normal.x)+Mathf.Abs(normal.z))-
+                    map.Marine.HullRadius)*.001f;
+                var corner=new Vector3(normal.x>0 ? Mathf.Max(start.x,finish.x) : Mathf.Min(start.x,finish.x),
+                    lip,normal.z>0 ? Mathf.Max(start.z,finish.z) : Mathf.Min(start.z,finish.z));
+                float Room(Vector3 p) => Mathf.Min((corner.x-p.x)/normal.x,(corner.z-p.z)/normal.z)-.025f;
+                for(float at=.04f;at<length-LastSpall;)
+                {
+                    var a=start+tangent*at;
+                    float joint=Mathf.PerlinNoise(71+a.z*.32f,13+a.x*.31f);
+                    float width=Mathf.Min(length-at-.035f,2.12f+5.73f*joint);
+                    at+=width*(.76f+.42f*joint);
+                    if(width<LastSpall)break;
+                    var b=a+tangent*width;
+                    var centre=(a+b)*.5f;
+                    float fines=ValleySea.Sediment(centre.x,centre.z,true);
+                    float strength=1-Smooth(.18f,.83f,fines);
+                    if(strength<.08f)continue;
+                    float bed=Mathf.PerlinNoise(49+centre.x*.13f,18+centre.z*.17f);
+                    float mass=strength*(.44f+.56f*bed);
+                    float limit=Mathf.Min(support-.06f,.52f+2.55f*mass);
+                    float left=Mathf.Min(limit,Room(a)),right=Mathf.Min(limit,Room(b));
+                    if(Mathf.Max(left,right)<.26f)continue;
+                    left=Mathf.Max(0,left);
+                    right=Mathf.Max(0,right);
+                    // Only the free shoulder can stand above the landing
+                    // bearing. The lower blades yield to every apron cut.
+                    float reach=Mathf.Max(left,right);
+                    var pad=(b-a)*.5f;
+                    bool clear=OpenReturn(centre+normal*(.5f*reach),
+                        .05f+Mathf.Abs(pad.x)+.5f*reach*Mathf.Abs(normal.x),
+                        .05f+Mathf.Abs(pad.z)+.5f*reach*Mathf.Abs(normal.z));
+                    float rise=-.06f-.29f*fines;
+                    if(clear)
+                        rise=CourseHeight(width,Mathf.Min(.82f*reach,.11f+1.65f*mass));
+                    else
+                    {
+                        left=Mathf.Min(left,TalusReach*.001f);
+                        right=Mathf.Min(right,TalusReach*.001f);
+                    }
+                    float dip=(joint>.49f ? 1 : -1)*(.26f+.23f*bed);
+                    float seam=.24f+.53f*joint;
+                    wash.FaultBed(a,b,left,right,rise,dip,seam,0,1,false,true,normal);
+                    // Scatter stays on the shelf, rooted in the same
+                    // rock beneath a full draft, never in the channel.
+                    if(reach>1 && clear)
+                        wash.FaultBed(a+normal*(left*.62f),b+normal*(right*.62f),
+                            left*.38f,right*.38f,.10f+.45f*bed,-dip,1-seam,0,1,true,false,normal);
+                }
+            }
+
             // Keep the dry bearing coincident with its survey and round the
             // shoulder below it. Fade to zero runout at every return, then
             // continue below the lowest wave into the sampled bed.
             void Edge(Vector3 start,Vector3 finish,Vector3 normal,bool tidal=false,bool talus=true,
-                bool folded=false,bool junction=false)
+                bool folded=false,bool junction=false,bool estuarine=false)
             {
                 float length=(finish-start).magnitude;
                 int count=Mathf.Max(1,Mathf.CeilToInt(length/(tidal ? StrandStep : .83f)));
@@ -1062,11 +1181,12 @@ namespace Crossing
                     Parcel(10.52f,11.16f,1.85f,.22f,-.33f,.36f,true);
                     Parcel(12.1f,13.67f,1.86f,.35f,.41f,.52f,true);
                 }
+                else if(estuarine) ShoalBeds(start,finish,normal,length);
                 for (int k=0;k<=count;k++)
                 {
                     var p=Vector3.Lerp(start,finish,k/(float)count);
                     float remaining=Mathf.Min(k,count-k)*length/count;
-                    float sand=tidal ? ValleySea.Sediment(p.x,p.z) : 0;
+                    float sand=tidal ? ValleySea.Sediment(p.x,p.z,map.Estuary) : 0;
                     var cut=new TidalFace(p,remaining,tidal,sand);
                     float fault=cut.Fault, bay=cut.Bay, run=cut.Run;
                     // At the turn the same rock continues behind the toe
@@ -1268,9 +1388,73 @@ namespace Crossing
                     last=top;
                     if(tidal && talus && remaining>.34f)
                         wash.Talus(p-normal*(turn*.07f)-Vector3.up*(turn*.09f),normal,run,fault,bay,remaining,sand);
-                    if(folded && remaining>.82f)
+                    if((folded || estuarine) && remaining>.82f)
                         beachStone!.CapeToe(p,normal,run*toe,remaining,fault,bay,sand,bedFoot,
                             head && Mathf.Abs(p.x)<point.x+9);
+                }
+            }
+            // The two faces at each projecting turn carry one broken
+            // shoulder down into the water. No assumption about which
+            // berth a player has chosen, or which side has observed it.
+            void BightReturn(ShoreEdge edge,bool reverse,float wing)
+            {
+                var corner=edge.At(reverse ? edge.Length : 0);
+                int i=System.Array.BinarySearch(xx,corner.X),j=System.Array.BinarySearch(yy,corner.Y);
+                if (i<0 || j<0 || corner.Y>=coast.Bottom || coast.Grade(corner.X,corner.Y)!=RidgeCoast.BankHeight) return;
+                var shoal=band[i,j];
+                float point=Smooth(.025f,.24f,.5f-shoal.Cover);
+                if(point<=0) return;
+                float mass=point*(1-.62f*shoal.Sand);
+                var normal=new Vector3(edge.DX,0,-edge.DY);
+                var tangent=Vector3.Cross(Vector3.up,normal);
+                var p=new Vector3(X(corner.X),lip,Z(corner.Y));
+                float fault=Mathf.PerlinNoise(47+p.x*.47f,13+p.z*.47f);
+                float dip=(reverse ? -1 : 1)*(.34f+.48f*fault);
+                float split=.23f+.49f*fault;
+                float span=edge.Length*.0005f;
+                // The full beam at the first and last legal ramp sets
+                // the limit for any crown standing above the bearing.
+                float free=Mathf.Min(span,wing);
+                void Shelf(float from,float to,float near,float far,float rise,bool drowned)
+                {
+                    to=Mathf.Min(span,to);
+                    if(to-from<=LastSpall)return;
+                    // Check the entire outward rectangle, not just its
+                    // centre. Level bights have only cardinal land boxes.
+                    int sign=reverse ? -1 : 1;
+                    int depth=Mathf.CeilToInt(1000*Mathf.Max(near,far));
+                    var a=corner.At(1,sign*Mathf.FloorToInt(from*1000));
+                    var b=corner.At(depth,sign*Mathf.CeilToInt(to*1000));
+                    int l=Mathf.Min(a.X,b.X),r=Mathf.Max(a.X,b.X);
+                    int t=Mathf.Min(a.Y,b.Y),bottom=Mathf.Max(a.Y,b.Y);
+                    if(l<coast.Left || r>coast.Right || t<coast.Top || bottom>coast.Bottom)return;
+                    foreach(var box in coast.Land)
+                        if(l<=box.R && r>=box.L && t<=box.B && bottom>=box.T)return;
+                    var first=p+tangent*(sign*from);
+                    var last=p+tangent*(sign*to);
+                    if(reverse) { (first,last)=(last,first); (near,far)=(far,near); }
+                    wash.FaultBed(first,last,near,far,rise,dip,split,0,1,drowned,false,normal,drowned ? deep : null);
+                }
+                const float reach=TalusReach*.001f;
+                // The crest breaks down to buried fragments before the
+                // working beach. Only the drowned bed fans out beyond the
+                // turning reserve, always under a full draft.
+                Shelf(.01f,free,reach,reach*(.63f+.37f*fault),CourseHeight(free,.59f*mass),false);
+                Shelf(Mathf.Max(.01f,free-.15f),2.4f+4.7f*mass,reach*(.73f+.27f*fault),
+                    reach*(.17f+.62f*mass),-.24f+.21f*mass,false);
+                Shelf(.04f,2.7f+4.1f*mass,1.6f+3.9f*mass,.75f+1.65f*fault,1+.69f*mass,true);
+            }
+            if(levelBight)
+            {
+                int beam=RidgeCoast.HullBeam/2;
+                if(map.WorldScale)
+                    foreach(var hull in map.Scale.All)
+                        if(hull.Kind==Hull.Ferry)beam=Mathf.Max(beam,hull.HalfX);
+                float wing=(map.Marine.LandingHalf-beam)*.001f;
+                foreach(var edge in coast.Shores)
+                {
+                    BightReturn(edge,false,wing);
+                    BightReturn(edge,true,wing);
                 }
             }
             foreach (var edge in coast.Shores)
@@ -1295,7 +1479,8 @@ namespace Crossing
                 int radius=Mathf.Min(Mathf.Abs(cut.X-RidgeLayout.OriginX),Mathf.Abs(cut.EndX-RidgeLayout.OriginX));
                 bool outer=map.Capes && cut.Region<RidgeMap.Banks && Mathf.Max(cut.Y,cut.EndY)<coast.BaseY;
                 Edge(new Vector3(X(cut.X),lip,Z(cut.Y)),new Vector3(X(cut.EndX),lip,Z(cut.EndY)),
-                    normal,true,false,outer && radius>coast.SideStart,outer && radius==coast.SideStart);
+                    normal,true,false,outer && radius>coast.SideStart,outer && radius==coast.SideStart,
+                    map.Estuary && cut.Region<RidgeMap.Banks);
             }
             // A separate stream preserves the inlet, talus and island trees.
             // Keep the ledges in the same apron-clipped visual strata.
@@ -1317,7 +1502,7 @@ namespace Crossing
             {
                 var corner=new Vector3(X(edge.X),lip,Z(edge.Y));
                 var normal=new Vector3(edge.DX,0,-edge.DY);
-                reefs.Strata(corner,normal,edge.Length*.001f,edge.Region>=RidgeMap.Banks);
+                reefs.Strata(corner,normal,edge.Length*.001f,edge.Region>=RidgeMap.Banks,map.Estuary);
             }
             var headlands=new Landscape(canopy ?? new ValleyMesh(),map.Dress(1)+1711,true,uplands.Rock);
             var rims=new List<Vector3[,]>(2);
@@ -1527,7 +1712,10 @@ namespace Crossing
                     // Erode into that contact rather than drawing a strip
                     // the full length of every resistant bed.
                     float flake=Smooth(CapeSlate,.63f,p.Mineral/255f);
-                    float taper=Mathf.Abs(x)>sideStart ? Smooth(.06f,.33f,lift) : Smooth(.13f,.54f,lift);
+                    // Level bights already taper exposure by the public
+                    // land coverage and sediment at each dry vertex.
+                    float taper=!p.Raised ? 1 :
+                        Mathf.Abs(x)>sideStart ? Smooth(.06f,.33f,lift) : Smooth(.13f,.54f,lift);
                     Exposure=flake*taper*Smooth(.19f,.51f,seam+.25f*fold);
                 }
                 internal Lamina(Lamina a,Lamina b,float t)
@@ -1815,12 +2003,13 @@ namespace Crossing
             // interpolate the approved run at their own chart station.
             public void FaultBed(Vector3 a,Vector3 b,float left,float right,
                 float rise,float dip,float split,float firstPhase,float lastPhase,
-                bool toe,bool linked)
+                bool toe,bool linked,Vector3? shore=null,float? drownedFloor=null)
             {
                 const float water=ValleyFall.Water;
                 const float root=water-RidgeCoast.Draft*.001f-.44f;
-                float width=b.x-a.x;
+                float width=shore.HasValue ? Vector3.Dot(b-a,Vector3.Cross(Vector3.up,shore.Value)) : b.x-a.x;
                 float crest=(toe ? 0 : a.y-water)+rise;
+                float sink=crest+RidgeCoast.Draft*.001f+.12f;
                 bool high=!toe && crest>=1.1f;
                 float direction=Mathf.Sign((lastPhase-firstPhase)*dip);
                 int strike=Mathf.RoundToInt(10*(a.x+b.x));
@@ -1865,12 +2054,16 @@ namespace Crossing
                     {
                         float at=Mathf.Lerp(lo,hi,u);
                         var p=Vector3.Lerp(a,b,at);
-                        p.z+=Mathf.Lerp(left,right,at)*Mathf.Lerp(back,front,v);
-                        p.y=y;
+                        float distance=Mathf.Lerp(left,right,at)*Mathf.Lerp(back,front,v);
+                        if (shore.HasValue) p+=shore.Value*distance;
+                        else p.z+=distance;
+                        p.y=drownedFloor.HasValue ? (y==root ? drownedFloor.Value : y-sink) : y;
                         return p;
                     }
+                    // Detached courses must yield to both paving wings,
+                    // not just the smaller footprint of the loading shoe.
                     int Add(Vector3 p,Vector3 n,float shade)=>Rock.Add(p,n,
-                        Weather(p,n,stone,shade),new Vector4(0,0,p.y-water,21));
+                        Weather(p,n,stone,shade),new Vector4(shore.HasValue ? -1 : 0,0,p.y-water,21));
                     void Face(Vector3 p,Vector3 q,Vector3 r,float shade)
                     {
                         var n=Vector3.Cross(q-p,r-p).normalized;
@@ -2099,7 +2292,7 @@ namespace Crossing
             // A low succession of dipping plates along each exposed
             // point. Sweep the broader roots inland and the narrower
             // plates down the face. Separate banks use a public seed.
-            public void Strata(Vector3 start,Vector3 normal,float length,bool island)
+            public void Strata(Vector3 start,Vector3 normal,float length,bool island,bool estuary)
             {
                 var tangent=Vector3.Cross(Vector3.up,normal);
                 float turn=Mathf.Atan2(tangent.z,tangent.x);
@@ -2117,7 +2310,7 @@ namespace Crossing
                     var seat=start+tangent*s;
                     // A dipping bed breaks out at the exposed points, but
                     // disappears under the gravel along sheltered reaches.
-                    float sand=ValleySea.Sediment(seat.x,seat.z);
+                    float sand=ValleySea.Sediment(seat.x,seat.z,estuary);
                     float weight=Mathf.Max(point*(1-.48f*sand),crest*(.94f-.83f*sand));
                     if(weight<.36f || Unit()>.28f+weight) continue;
                     // The top course dips underneath the dry terrace.

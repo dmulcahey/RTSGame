@@ -123,25 +123,28 @@ namespace Crossing
             throw new InvalidOperationException($"Missing {needed} supported test sites.");
         }
 
-        // Filling the depot rows does not put every hostile start in
-        // sight. Stage a worker on a legal frontage of each hostile base.
-        // The same physical rays and private reports still decide disclosure.
+        // Relief can hide a depot as well as a starting base. Use the full
+        // sensor scan to stage a witness only where sight is actually missing.
+        // The normal observation pass must still publish every physical ID.
         internal RidgeSite[] StageSiteWitnesses(int viewer)
         {
             var field=CurrentPassages;
             foreach(var site in field.Structures)
             {
-                if(site.Kind!=Hull.Base || !Hostile(viewer,site.Seat)) continue;
+                if(!Hostile(viewer,site.Seat) || SiteVisible(viewer,site,default)) continue;
                 bool placed=false;
-                foreach(var p in site.WorkFrontage(field))
+                foreach(var p in site.WorkFrontage(field).Concat(Enumerable.Range(0,RidgeLayout.BerthCount).Select(site.Muster)))
                 {
                     var face=site.Nearest(p.X,p.Y);
                     if(!OpenProjectStand(Hull.Worker,p.X,p.Y) || !field.FireLine(p.X,p.Y,face.X,face.Y)) continue;
-                    StageLandmarkActor(viewer,Hull.Worker,p.X,p.Y);
+                    int id=StageLandmarkActor(viewer,Hull.Worker,p.X,p.Y);
+                    if(!SiteVisible(viewer,site,default))
+                        throw new InvalidOperationException($"Worker {id} cannot see {site.Kind} {site.Id} from {p}.");
+                    Console.WriteLine($"STAGED worker {id} at {p} overlooking {site.Kind} {site.Id} for seat {viewer}");
                     placed=true;
                     break;
                 }
-                if(!placed) throw new InvalidOperationException($"No open witness position at base {site.Id}.");
+                if(!placed) throw new InvalidOperationException($"No open witness at {site.Kind} {site.Id} ({site.X},{site.Y}).");
             }
             RefreshSiteRows();
             return field.Structures.ToArray();

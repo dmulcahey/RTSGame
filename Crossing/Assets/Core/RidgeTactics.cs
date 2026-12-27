@@ -407,6 +407,14 @@ namespace Crossing
             InlandSlots+(id-FirstExtra)/RidgeMap.Banks;
         public static (int X,int Y,int Width,int Depth) Woodlot(RidgeMap map,int id)=>
             map.Grove(Bank(id),GroveIndex(id));
+        public static ReadOnlySpan<(int X,int Y,int Width,int Depth)> WoodlotBodies(RidgeMap map,int id)=>
+            map.GroveBodies(Bank(id),GroveIndex(id));
+        public static bool WoodlotContains(RidgeMap map,int id,int x,int y)
+        {
+            foreach(var p in WoodlotBodies(map,id))
+                if(Math.Abs((long)x-p.X)<=p.Width && Math.Abs((long)y-p.Y)<=p.Depth) return true;
+            return false;
+        }
         public int Health;
         public bool Seen;
         public static int Service(int bank)=>bank*PerBank+RidgeMap.Breaks;
@@ -432,6 +440,7 @@ namespace Crossing
         public static (int X,int Y) Point(RidgeMap map,int id,int x,int y)
         {
             if(Relay(id)) return map.ServicePoint(id/PerBank);
+            if(map.Estuary && IsGrove(id)) return map.GrovePoint(id,x,y);
             var p=CoverBox(map,id);
             int dx=x-p.X, dy=y-p.Y;
             int px=Math.Clamp(dx,-p.Width,p.Width),py=Math.Clamp(dy,-p.Depth,p.Depth);

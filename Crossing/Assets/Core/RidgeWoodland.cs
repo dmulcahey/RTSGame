@@ -7,15 +7,94 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        // One immutable row per public screen, shared with occupied and
-        // cleared maps. A row describes geometry only. The authority and
-        // each seat still supply their own current knowledge of damage.
+        // The index uses one tight enclosure per public feature. The same
+        // immutable bodies are shared with occupied and cleared maps. Damage
+        // and knowledge of a clearing still belong to each recipient.
         private readonly (int X,int Y,int Width,int Depth)[] woodland;
+        private readonly WoodShape[]? woodShapes;
         private readonly int[] woodOrder;
         private readonly Battlefield.WallIndex? woodIndex;
 
-        private int SurveyWoods()
+        // Closed half-extents in survey mm, including actor clearance.
+        // Overlapping bodies are one obstruction and one felling target.
+        public ReadOnlySpan<(int X,int Y,int Width,int Depth)> GroveBodies(int seat,int index)
         {
+            _=Grove(seat,index); // Validate before mapping into interleaved IDs.
+            return WoodBodies(RidgeFeature.Grove(seat,index));
+        }
+
+        private ReadOnlySpan<(int X,int Y,int Width,int Depth)> WoodBodies(int id) =>
+            woodShapes!=null && RidgeFeature.IsGrove(id) ? woodShapes[id].Bodies : woodland.AsSpan(id,1);
+
+        // A worker, observer or weapon needs a real face. Compile the
+        // exposed intervals once so no query aims at an internal seam, even
+        // from within the remembered footprint after the stand is gone.
+        private sealed class WoodShape
+        {
+            internal readonly (int X,int Y,int Width,int Depth)[] Bodies;
+            internal readonly (int L,int T,int R,int B)[] Lips;
+            internal WoodShape((int X,int Y,int Width,int Depth)[] bodies)
+            {
+                Bodies=bodies;
+                var edges=new List<(int,int,int,int)>();
+                void Face(bool across,int at,int low,int high)
+                {
+                    while(low<=high)
+                    {
+                        int start=low,end=high;
+                        foreach(var p in bodies)
+                        {
+                            if(across ? Math.Abs(at-p.X)>p.Width : Math.Abs(at-p.Y)>p.Depth) continue;
+                            int a=across ? p.Y-p.Depth : p.X-p.Width;
+                            int b=across ? p.Y+p.Depth : p.X+p.Width;
+                            if(b<low) continue;
+                            if(a<=low) start=Math.Max(start,b+1);
+                            else end=Math.Min(end,a-1);
+                        }
+                        if(start>low) { low=start; continue; }
+                        edges.Add(across ? (at,low,at,end) : (low,at,end,at));
+                        low=end+1;
+                    }
+                }
+                foreach(var p in bodies)
+                {
+                    int l=p.X-p.Width,r=p.X+p.Width,t=p.Y-p.Depth,b=p.Y+p.Depth;
+                    Face(true,l-1,t,b); Face(true,r+1,t,b);
+                    Face(false,t-1,l,r); Face(false,b+1,l,r);
+                }
+                Lips=edges.ToArray();
+            }
+
+            internal (int X,int Y) Point(int x,int y)
+            {
+                long best=long.MaxValue;
+                (int,int) result=default;
+                foreach(var e in Lips)
+                {
+                    int px=Math.Clamp(x,e.L,e.R),py=Math.Clamp(y,e.T,e.B);
+                    long dx=(long)x-px,dy=(long)y-py,d=dx*dx+dy*dy;
+                    if(d>=best) continue;
+                    best=d;
+                    result=(px,py);
+                }
+                return result;
+            }
+        }
+
+        // The compound silhouette is only present on Estuary. Old surveys
+        // retain their single rectangle and its original corner tie-break.
+        public ReadOnlySpan<(int L,int T,int R,int B)> GroveLips(int id)
+        {
+            if(!RidgeFeature.IsGrove(id) || !RidgeFeature.Exists(this,id))
+                throw new ArgumentOutOfRangeException(nameof(id));
+            return woodShapes==null ? default : woodShapes[id].Lips;
+        }
+
+        internal (int X,int Y) GrovePoint(int id,int x,int y) => woodShapes![id].Point(x,y);
+
+        private int SurveyWoods(out RidgeTileRanges? reserved)
+        {
+            reserved=null;
             // Grove placement tests both banks' screens and inland lots.
             for(int seat=0;seat<Banks;++seat)
             for(int i=0;i<Breaks;++i)
@@ -25,7 +104,8 @@ namespace Crossing
             for(int i=0;i<inland;++i)
                 woodland[RidgeFeature.Grove(seat,i)]=SurveyGrove(seat,i);
             if(!Coastal) return inland;
-            var belts=PlantWoods();
+            if(Estuary) reserved=WoodClearance();
+            var belts=PlantWoods(reserved);
             for(int seat=0;seat<Banks;++seat)
             for(int i=0;i<belts.Length;++i)
                 woodland[RidgeFeature.Grove(seat,inland+i)]=belts[i].At(seat);
@@ -52,10 +132,14 @@ namespace Crossing
             {
                 if(woodIndex!=null && (i=rows.Next())==woodOrder.Length) break;
                 int id=woodOrder[i];
-                ref readonly var p=ref woodland[id];
-                int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
-                int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
-                if(dx<=edge && dy<=edge && dx*dx+dy*dy<=edge*edge && intact(id)) return id;
+                foreach(var p in WoodBodies(id))
+                {
+                    int dx=Math.Max(0,Math.Abs(x-p.X)-p.Width);
+                    int dy=Math.Max(0,Math.Abs(y-p.Y)-p.Depth);
+                    if(dx>edge || dy>edge || dx*dx+dy*dy>edge*edge) continue;
+                    if(intact(id)) return id;
+                    break;
+                }
             }
             return -1;
         }
@@ -78,7 +162,7 @@ namespace Crossing
         // Dimensions include actor clearance, as in WildGrove. Keep an
         // accessible edge around each belt. Only consecutive compartments
         // within a belt touch. Either one can be cut independently.
-        private WoodPair[] PlantWoods()
+        private WoodPair[] PlantWoods(RidgeTileRanges? reserved)
         {
             var sea=Coast!;
             var woods=new List<WoodPair>(RidgeFeature.GroveSlots-InlandGroves);
@@ -140,6 +224,7 @@ namespace Crossing
             const int gap=2*Clearance;
             bool Free(int bank,int x,int y,int w,int d,int companion)
             {
+                if(reserved!=null && (reserved.Intersects((x-w,y-d,x+w,y+d)) || !sea.Dry(x,y,w,d))) return false;
                 foreach(var o in obstacles)
                     if(Math.Abs(x-o.X)<=w+o.W+gap && Math.Abs(y-o.Y)<=d+o.D+gap) return false;
                 for(int i=0;i<woods.Count;i++)
@@ -163,6 +248,8 @@ namespace Crossing
                     int w=WildRange(seed,6500,9300),d=WildRange(seed+1,6100,8700);
                     bool Place(int bank,out (int X,int Y) p)
                     {
+                        p=default;
+                        int best=int.MinValue;
                         for(int attempt=0;attempt<48;attempt++)
                         {
                             int k=seed+10+bank*180+attempt*3;
@@ -182,11 +269,13 @@ namespace Crossing
                             if(r-w<lo || r+w>hi || y-d<top || y+d>bottom) continue;
                             int x=OriginX+BankSign(bank)*r;
                             if(!Free(bank,x,y,w,d,companion)) continue;
+                            if(!Estuary) { p=(x,y); return true; }
+                            int habitat=WoodHabitat(x,y)+WildRange(k+2,0,900);
+                            if(habitat<=best) continue;
+                            best=habitat;
                             p=(x,y);
-                            return true;
                         }
-                        p=default;
-                        return false;
+                        return best!=int.MinValue;
                     }
                     if(!Place(0,out var a) || !Place(1,out var b)) { previous=-1;continue; }
                     previous=woods.Count;
@@ -195,7 +284,11 @@ namespace Crossing
             }
             // Leave the clear inner and outer beaches, both gate throats,
             // uphill mining approaches and the upper return road navigable.
-            Belt(1,Rich?11:9,NearEdge,LandMargin-gap,sea.BaseY+18000,ShelfTop-gap);
+            // Return some of the former coastal strip to the playable
+            // interior, including the previously bare gate-to-works slopes.
+            int inland=Estuary ? 4 : 0;
+            Belt(1,(Rich?11:9)-inland,NearEdge,LandMargin-gap,sea.BaseY+18000,ShelfTop-gap);
+            if(Estuary) Belt(4,inland,NearEdge,LandMargin-gap,SouthY-ShelfEnd,SouthY-ShelfEntry-gap);
             Belt(2,Flanks?2:4,Neck+gap,LandMargin-gap,MinY+GateHalf,MaxY-gap);
             if(Flanks)
             {

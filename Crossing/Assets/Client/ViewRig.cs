@@ -13,6 +13,38 @@ namespace Crossing
         // The desktop URP asset uses 64-bit HDR. URP inherits an offscreen
         // texture's format even for lighting *before* its SDR tone map.
         internal const GraphicsFormat SceneFormat = GraphicsFormat.R16G16B16A16_SFloat;
+        internal static RenderTexture DisplayCopy(RenderTexture texture)
+        {
+            var previous = RenderTexture.active;
+            bool srgb = GL.sRGBWrite;
+            var display = RenderTexture.GetTemporary(texture.width, texture.height, 0,
+                RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            try
+            {
+                // Convert only the finished image to display sRGB, never the lighting input.
+                GL.sRGBWrite = display.sRGB;
+                Graphics.Blit(texture, display);
+                return display;
+            }
+            catch { RenderTexture.ReleaseTemporary(display); throw; }
+            finally { RenderTexture.active = previous; GL.sRGBWrite = srgb; }
+        }
+
+        internal static Texture2D ReadDisplay(RenderTexture display)
+        {
+            var previous = RenderTexture.active;
+            var frame = new Texture2D(display.width, display.height, TextureFormat.RGB24, false);
+            try
+            {
+                RenderTexture.active = display;
+                frame.ReadPixels(new Rect(0, 0, display.width, display.height), 0, 0, false);
+                frame.Apply(false);
+                return frame;
+            }
+            catch { UnityEngine.Object.Destroy(frame); throw; }
+            finally { RenderTexture.active = previous; }
+        }
+
         public readonly Camera Tactical, Close;
         internal Camera DeckMirror => commandMirror.Lens;
         public readonly RenderTexture Inset;

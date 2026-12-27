@@ -138,7 +138,7 @@ namespace Crossing
             if (owner == typeof(RidgeMap)) return field is "pads" or "resources" or
                 "sourceSeed" or "restoreCoast" or "coast" or "bridgeRuns" or
                 "reliefSurface" or "TravelCuts" or "river" or
-                "woodland" or "woodIndex" or "woodOrder" or "<GroveCount>k__BackingField" or
+                "woodland" or "woodShapes" or "woodIndex" or "woodOrder" or "<GroveCount>k__BackingField" or
                 "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls" or
                 "ground" or "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
             // The controller clears and repopulates this list from the seat

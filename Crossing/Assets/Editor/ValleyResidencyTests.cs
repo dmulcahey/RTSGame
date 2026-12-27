@@ -95,10 +95,10 @@ namespace Crossing.Editor
         {
             Check(SystemInfo.supportsAsyncGPUReadback && SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal,
                 "Offscreen Metal readback required.");
-            var wild=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithCoast().WithBights()
-                .AtScale().WithSites(Array.Empty<RidgeSite>());
+            var coast=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithCoast().AtScale();
+            var wild=coast.WithBights().WithSites(Array.Empty<RidgeSite>());
             // An unpaved subregion crossing both banks, including odd mip heights.
-            const int width=256,height=82;
+            const int width=512,height=82;
             var roads=new byte[width*height];
             Array.Fill(roads,byte.MaxValue);
             var stone=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
@@ -115,9 +115,58 @@ namespace Crossing.Editor
                 ValleyResidency.Retire(stage,trim,map,stone,ref parcels,ref soil,owned);
             try
             {
+                // Reuse the unpaved patch across both river banks. On the
+                // estuary a steep face cannot be drilled, even if it was
+                // farmland on the old flat survey. Check the actual parcel
+                // texels against grades in public survey millimetres.
+                var estuary=coast.WithEstuary().WithSites(Array.Empty<RidgeSite>());
+                Bind(estuary);
+                Check(stone.GetFloat("_EstuarySoil")==1,"Estuary material was inactive.");
+                var contour=Read(parcels!)[0];
+                var faces=new List<int>();
+                for(int row=1;row<height;row+=4)
+                for(int col=1;col<width;col+=4)
+                {
+                    int x=RidgeLayout.OriginX+500*(col-width/2)+250;
+                    int y=estuary.MainY-500*(row-height/2)-250;
+                    if (Math.Abs(x-RidgeLayout.OriginX)<RidgeMap.ReliefShoe) continue;
+                    const int reach=6000;
+                    int dx=estuary.Grade(x+reach,y)-estuary.Grade(x-reach,y);
+                    int dz=estuary.Grade(x,y+reach)-estuary.Grade(x,y-reach);
+                    if(dx*dx+dz*dz<(reach/5)*(reach/5)) continue; // At least 10% grade.
+                    int depth=4*(row*width+col)+1;
+                    faces.Add(depth);
+                }
+                bool Unworked() => faces.TrueForAll(k=>contour[k]==0);
+                Check(faces.Count>0 && Unworked(),"Estuary steep terrain was missing or drilled.");
+                contour[faces[0]]=255;
+                Check(!Unworked(),"Accepted a worked strip cutting across the steep face.");
+                Debug.Log($"Ground contours {estuary.Code} steep faces clear={faces.Count}");
+                // The pre-Bights survey has the same inland holdings. Its
+                // full-depth rows give a control independent of the new soil
+                // response. Check G on the GPU, excluding cut edges, loading
+                // traces and old woodland. Check for both worked ground and
+                // thinner patches away from the boundaries.
+                Bind(coast.WithFlanks().WithSites(Array.Empty<RidgeSite>()));
+                Check(stone.GetFloat("_EstuarySoil")==0,"Estuary material survived a return to the old survey.");
+                var control=parcels!.GetPixelData<byte>(0).ToArray();
+                bool BrokenSwath(byte[] candidate)
+                {
+                    bool worked=false, thinner=false;
+                    for (int i=0;i<control.Length;i+=4)
+                    {
+                        if (control[i+1]!=255 || control[i+2]!=128 || control[i+3]!=255 ||
+                            candidate[i]!=control[i] || candidate[i+2]!=128 || candidate[i+3]!=255) continue;
+                        worked |= candidate[i+1]==255;
+                        thinner |= candidate[i+1]>0 && candidate[i+1]<255;
+                    }
+                    return worked && thinner;
+                }
                 Bind(wild);
                 var fields=Read(parcels!);
                 var roots=Read(soil!);
+                Check(BrokenSwath(fields[0]) && !BrokenSwath(control),
+                    "Field interiors lost their soil response or the uniform control passed.");
                 Check(Array.Exists(fields[0],v=>v!=0) && Array.Exists(roots[0],v=>v!=0),
                     "Empty survey cannot prove recovery.");
                 parcels!.Apply(false,true);
@@ -181,14 +230,18 @@ namespace Crossing.Editor
             Check(Centre()==(0,128),"Submerged receiver inherited terrestrial shade.");
         }
 
-        // Exercise the ordinary generator before any relief or combat pilot.
-        // Keeping this independent of the presentation predicate catches a
-        // return to binding the floor or scans only on a later survey.
-        private static RidgeMap RollBank(bool compact)
+        // Exercise the ordinary generator and an explicit earlier choice.
+        // Neither a default regression nor a silently upgraded old survey
+        // should be able to hide an unbound soil layer.
+        private static RidgeMap RollBank(bool compact,bool historical=false)
         {
-            Check(RidgeMap.TryRollBoard(68231,compact,RidgeConfig.Standard.CoverCount,null,out var map) &&
-                map.BoardVersion==RidgeMap.BightVersion && !map.Relief &&
-                map.Width==RidgeMap.WidthMetres(compact,true),"Unexpected ordinary coastal survey.");
+            int cover=RidgeConfig.Standard.CoverCount;
+            var template=historical ? RidgeMap.Generate(68231,compact,cover).WithFrontier(true,true)
+                .WithCoast().WithBights() : null;
+            int expected=historical ? RidgeMap.BightVersion : RidgeMap.EstuaryVersion;
+            Check(RidgeMap.TryRollBoard(68231,compact,cover,template,out var map) &&
+                map.BoardVersion==expected && map.Relief!=historical && map.Estuary!=historical &&
+                map.Width==RidgeMap.WidthMetres(compact,true),$"Expected coastal survey v{expected}.");
             return map.AtScale();
         }
 
@@ -210,14 +263,16 @@ namespace Crossing.Editor
                 (Vector4 Area,int Width,int[] Level,byte[] Raw)? apron=null;
                 foreach(var (version,compact) in new[]{(RidgeMap.BightVersion,false),(RidgeMap.BightVersion,true),
                     (RidgeMap.ReliefVersion,false),(RidgeMap.CapeVersion,false),(RidgeMap.HeadlandVersion,true),
-                    (RidgeMap.OutcropVersion,false),(RidgeMap.ForelandVersion,false)})
+                    (RidgeMap.OutcropVersion,false),(RidgeMap.ForelandVersion,false),
+                    (RidgeMap.EstuaryVersion,false),(RidgeMap.EstuaryVersion,true)})
                 {
                     var legacy=RidgeMap.Generate(compact ? 615 : 68231,compact).WithFrontier(!compact,true)
                         .WithWilds().WithCoast().WithFlanks().AtScale();
                     var capes=legacy.WithCapes();
                     var map=(version switch
                     {
-                        RidgeMap.BightVersion=>RollBank(compact),
+                        RidgeMap.BightVersion=>RollBank(compact,true),
+                        RidgeMap.EstuaryVersion=>RollBank(compact),
                         RidgeMap.ReliefVersion=>legacy.WithRelief(),
                         RidgeMap.HeadlandVersion=>capes.WithHeadlands(),
                         RidgeMap.OutcropVersion=>capes.WithOutcrops(),
@@ -378,8 +433,8 @@ namespace Crossing.Editor
                     int centres=0;
                     for (int bank=0;bank<RidgeMap.Banks;bank++)
                     for (int i=0;i<map.GroveCount;i++)
+                    foreach (var lot in map.GroveBodies(bank,i))
                     {
-                        var lot=map.Grove(bank,i);
                         int x=(int)((long)(lot.X-coast.Left)*strip.width/(coast.Right-coast.Left));
                         int y=Mathf.FloorToInt((coast.ShelfTop-lot.Y)*.001f*strip.height/area.w);
                         if (y<0 || y>=strip.height) continue;
@@ -475,7 +530,7 @@ namespace Crossing.Editor
                         image.width==extent && image.height==extent && image.mipmapCount==(ballast ? 11 : 12) &&
                         !image.isReadable && image.filterMode==FilterMode.Trilinear &&
                         image.wrapMode==TextureWrapMode.Repeat,"Invalid texture import "+slot);
-                    // Metal cannot read compressed BC3 blocks directly. Sample
+                    // Read through the actual compressed texture. Sample
                     // at 16x16 to select mip 6 (1K) or 7 (2K), leaving the
                     // production texture compressed and CPU-inaccessible.
                     const int side=16;
@@ -490,6 +545,24 @@ namespace Crossing.Editor
                         request.WaitForCompletion();
                         Check(!request.hasError,"Bank scan readback failed "+slot);
                         var block=request.GetData<Color32>();
+                        if(slot=="_BallastResponse" || slot=="_LitterResponse")
+                        {
+                            // BedPatch rotates a scan's mean tilt into a visible lattice.
+                            // Reuse this mip readback. Allow three byte levels for mip
+                            // quantization and compression, below the old eight-level lean.
+                            bool Level(float x,float y)=>Math.Abs(x-127.5f)<=3 && Math.Abs(y-127.5f)<=3;
+                            int sumX=0,sumY=0;
+                            for(int i=0;i<block.Length;i++)
+                            {
+                                sumX+=block[i].a;
+                                sumY+=block[i].g;
+                            }
+                            float meanX=(float)sumX/block.Length,meanY=(float)sumY/block.Length;
+                            Debug.Log($"Bank normals {slot} {image.format} X/Y={meanX:F2}/{meanY:F2}");
+                            Check(Level(meanX,meanY),$"{slot} mean normal expected 127.5±3, got {meanX}/{meanY}.");
+                            Check(!Level(meanX-8,meanY) && !Level(meanX,meanY-8),
+                                "Rotating a tilted bank scan would produce bands.");
+                        }
                         // Independent source-block means, bottom row first. Alpha
                         // is registered height or normal X, never transparency.
                         int high=block[13*side+12].a,low=block[5*side+8].a,rough=block[4*side+1].b;
@@ -502,16 +575,16 @@ namespace Crossing.Editor
                         else if(slot=="_BallastResponse")
                         {
                             var sample=block[4*side+1];
-                            Check(Math.Abs(sample.a-120)<16 && Math.Abs(sample.g-116)<16 &&
+                            Check(Math.Abs(sample.a-128)<16 && Math.Abs(sample.g-124)<16 &&
                                 Math.Abs(rough-142)<16 && Math.Abs(sample.r-227)<16,
-                                $"Aggregate X/Y/roughness/cavity expected 120/116/142/227, got {sample.a}/{sample.g}/{rough}/{sample.r}.");
+                                $"Aggregate X/Y/roughness/cavity expected 128/124/142/227, got {sample.a}/{sample.g}/{rough}/{sample.r}.");
                         }
                         else if(slot=="_Litter")
                             Check(Math.Abs(high-135)<16 && Math.Abs(low-58)<16,
                                 $"Litter height expected 135/58, got {high}/{low}.");
                         else
-                            Check(Math.Abs(high-131)<16 && Math.Abs(low-115)<16 && rough>200,
-                                $"Forest X/roughness expected 131/115/>200, got {high}/{low}/{rough}.");
+                            Check(Math.Abs(high-130)<16 && Math.Abs(low-114)<16 && rough>200,
+                                $"Forest X/roughness expected 130/114/>200, got {high}/{low}/{rough}.");
                     }
                     finally
                     {
@@ -524,6 +597,8 @@ namespace Crossing.Editor
                 stone.SetTexture("_Litter",stone.GetTexture("_LitterResponse"));
                 Check(!ForestBound(),"The forest controls accepted exchanged surface maps.");
                 Clear(coast.WithFlanks());
+                Bind(RollBank(false,true));
+                Bind(RollBank(true,true));
                 Bind(RollBank(true));
                 Clear(inland.WithRelief());
                 Bind(coast.WithRelief());

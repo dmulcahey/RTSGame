@@ -104,14 +104,29 @@ namespace Crossing
             woodOffer=RidgeFelling.Preview(v,u.Id,woodChoice);
             var scene=ridge;
             if(scene==null) return;
-            var lot=RidgeOrders.WoodlotFootprint(v,woodChoice);
-            DrawSiteFootprint(lot,woodOffer.Allowed ? Mint : Amber);
+            DrawWoodlot(scene,v.Layout,woodChoice,woodOffer.Allowed ? Mint : Amber);
             if(!woodOffer.Allowed ||
                 !ui.Project(scene.Lens,scene.Ground(woodOffer.X,woodOffer.Y),out var point) ||
                 !ridgePins.OnField(Center(point,10))) return;
             ui.Fill(Center(point,10),Ink);
             ui.Fill(Center(point,6),Mint);
             RidgeTag(null,0,point,10,$"Cut #{woodChoice+1}",76,Mint,true);
+        }
+
+        // The public work faces already omit seams inside the stand. Use
+        // exactly those edges for the single selectable woodlot outline.
+        private void DrawWoodlot(RidgeField scene,RidgeMap map,int id,Color tint)
+        {
+            if(!map.Estuary)
+            {
+                var g=RidgeFeature.Woodlot(map,id);
+                DrawSiteFootprint(new RidgeSite(id,RidgeFeature.Bank(id),default,g.X,g.Y,g.Width,g.Depth),tint);
+                return;
+            }
+            var lens=scene.Lens;
+            Vector3 Pixel(int x,int y)=>lens.WorldToScreenPoint(scene.Ground(x,y));
+            foreach(var face in map.GroveLips(id))
+                DrawSiteStroke(Pixel(face.L,face.T),Pixel(face.R,face.B),lens.nearClipPlane,tint);
         }
 
         private void FellingControls(DuelView v,Contact u)
@@ -159,8 +174,10 @@ namespace Crossing
                 ui.Button(new Rect(191,481,118,36),"Locate",()=>
                 {
                     if(!Current()) return;
-                    var g=RidgeFeature.Woodlot(view!.Layout,id);
-                    ridge?.CameraPath.SurveyFocus(g.X,g.Y);
+                    var map=view!.Layout;
+                    var envelope=RidgeFeature.Woodlot(map,id);
+                    var body=RidgeSelection.NearestGroveBody(map,id,envelope.X,envelope.Y);
+                    ridge?.CameraPath.SurveyFocus(body.X,body.Y);
                 },size:15,binding:new HudTarget(u.Id,target:id));
                 ui.Button(new Rect(317,481,247,36),active ? "Stop clearing" : "Clear woodlot",()=>
                 {

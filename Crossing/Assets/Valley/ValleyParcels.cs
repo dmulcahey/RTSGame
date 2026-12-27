@@ -115,28 +115,77 @@ namespace Crossing
 
             // Signed distance to the same flood ribbon and swales for
             // both the sharp property cuts and the much broader soil beds.
-            private float Drainage(float x,float z,out float bend,out float hollow,out float rise)
+            private float Drainage(float x,float z,out float bend,out float hollow,out float rise,
+                out float eroded,out float catchment)
             {
                 bend = Mathf.PerlinNoise(19+phase+x*.012f,55+z*.011f)-.5f;
                 hollow = Hollow(climate,x,z)-.5f;
                 rise = survey.Terrace(x,z)-RidgeMap.ShelfRise*.001f;
+                if (survey.Estuary) return Bench(x,z,bend,hollow,rise,out eroded,out catchment);
+                eroded=catchment=0;
                 float flood = Mathf.Abs(x)-bankEdge-12-bend*29-hollow*5;
                 float swale = 10+rise*1.35f-bend*28-hollow*36;
                 return Mathf.Min(flood,swale);
             }
 
+            // In the estuary the limits of a worked bench follow the relief.
+            // A six-metre reach spans three survey cells. Opposing slopes
+            // measure grade and their mean distinguishes a spur from a bowl
+            // at the same height. Work in metres, before any viewer's roads,
+            // holdings or live canopy can affect the public substrate.
+            private float Bench(float x,float z,float bend,float hollow,float rise,
+                out float eroded,out float catchment)
+            {
+                const float span=3*RidgeMap.ReliefPitch*.001f;
+                float left=survey.Terrace(x-span,z),right=survey.Terrace(x+span,z);
+                float near=survey.Terrace(x,z-span),far=survey.Terrace(x,z+span);
+                float level=rise+RidgeMap.ShelfRise*.001f;
+                float dx=(right-left)/(2*span), dz=(far-near)/(2*span);
+                float slope=Mathf.Sqrt(dx*dx+dz*dz);
+                float bowl=(left+right+near+far-4*level)/(4*span);
+                float fold=Mathf.Clamp(bowl*19,-1,1);
+                float run=Smooth(.038f,.155f,slope);
+                eroded=Mathf.Clamp01(run-.61f*fold);
+                float flood=1-Smooth(.3f,3.3f,level-.8f*bend);
+                catchment=Mathf.Clamp01(.27f+.51f*fold+.38f*flood+.40f*hollow+.24f*bend-.21f*run);
+                // Work only drained, gently sloping pockets above the wash.
+                // One continuous contour replaces the cadastral grid. A
+                // negative margin puts both planted stalks and rows outside.
+                float usable=3.4f+18*bend-8*hollow-8*catchment;
+                return Mathf.Min(usable,Mathf.Min(7-88*slope,4*(level-.45f)));
+            }
+
             public Color32 Soil(float x,float z,float road,Color32 plot)
             {
-                float dry=Drainage(x,z,out float bend,out float hollow,out float rise);
+                float dry=Drainage(x,z,out float bend,out float hollow,out float rise,
+                    out float eroded,out float basin);
+                float cover=plot.a*(1f/255);
+                float humus=cover*Mathf.Max(0,1-plot.b*(2f/255));
+                float rut=cover*Mathf.Max(0,plot.b*(2f/255)-1);
+                if (survey.Estuary)
+                {
+                    // Read the broader shoulders as well as the local fold.
+                    // A convex spur exposes coarse stone. Its foot collects
+                    // mineral fines and moist litter under the same roots.
+                    const float reach=10*RidgeMap.ReliefPitch*.001f;
+                    float riseAtFoot=(survey.Terrace(x-reach,z)+survey.Terrace(x+reach,z)+
+                        survey.Terrace(x,z-reach)+survey.Terrace(x,z+reach))*.25f
+                        -(rise+RidgeMap.ShelfRise*.001f);
+                    float toe=Mathf.Clamp(riseAtFoot/reach*12,-1,1);
+                    float pool=Mathf.Clamp01(basin+.31f*toe);
+                    float outcrop=Mathf.Clamp01(.19f+.68f*eroded-.27f*toe-.22f*pool
+                        -.20f*humus+.11f*Smooth(0,5,rise)-.19f*hollow);
+                    float water=Mathf.Clamp01(.34f+.57f*pool+.52f*hollow+.18f*humus-.24f*outcrop);
+                    float growth=Mathf.Clamp01(.19f+.95f*water+.12f*humus-.30f*outcrop)
+                        *(.62f+.38f*Smooth(2,6,road))*(1-.56f*rut);
+                    return new Color(water,pool,outcrop,growth);
+                }
                 // The public terrace, in metres. The steeper banks shed
                 // fines. Their feet are sheltered and hold water longer.
                 float dx=survey.Terrace(x+3,z)-survey.Terrace(x-3,z);
                 float dz=survey.Terrace(x,z+3)-survey.Terrace(x,z-3);
                 float grade=Smooth(.045f,.64f,dx*dx+dz*dz);
                 float flow=1-Smooth(-4,13,dry);
-                float cover=plot.a*(1f/255);
-                float humus=cover*Mathf.Max(0,1-plot.b*(2f/255));
-                float rut=cover*Mathf.Max(0,plot.b*(2f/255)-1);
                 float stone=Mathf.Clamp01(.19f+.48f*grade+.19f*Smooth(-2,3,rise)
                     +.24f*bend-.28f*hollow-.16f*flow-.12f*humus);
                 float wet=Mathf.Clamp01(.49f+.83f*hollow+.21f*flow+.11f*humus-.12f*stone);
@@ -153,7 +202,17 @@ namespace Crossing
             // without turning that entire surface into a planted hedge.
             public float Sample(float x, float z, out byte crop, out float cultivated)
             {
-                float dry = Drainage(x,z,out float bend,out float hollow,out _);
+                float dry = Drainage(x,z,out float bend,out float hollow,out _,out _,out _);
+                if (survey.Estuary)
+                {
+                    // Keep a single local drill direction through each
+                    // bank's broken holdings. No crop or phase discontinuity
+                    // can cut a line through grass or a grove.
+                    int maturity=46+(int)((district>>8)%54);
+                    crop=(byte)(longFields ? 127-maturity : 128+maturity);
+                    cultivated=Mathf.Clamp(dry,0,5);
+                    return Mathf.Abs(dry);
+                }
                 float u = x-skew*z + bend*26 + hollow*1.6f;
                 float v = z+skew*x - bend*14 + hollow*2.1f;
                 float cross = longFields ? u : v, run = longFields ? v : u;
@@ -170,6 +229,16 @@ namespace Crossing
                 float edge = dry < 0 ? -dry : Mathf.Min(dry,Mathf.Min(side,end));
                 bool grass = dry < 0 || (farm>>24) < (longFields ? 38u : 63u);
                 cultivated = grass ? Mathf.Min(edge,GrassRim) : edge;
+                if (!grass && LayeredGrowth(survey))
+                {
+                    // Wet hollows reclaim the low end of a holding. On the
+                    // exposed side the seed thins into loose mineral soil.
+                    // Both plant placement and the ground map read this same
+                    // depth. Keep the actual verge and every drill axis fixed.
+                    float drained=Smooth(1,10,dry);
+                    float rooted=Smooth(-.31f,-.06f,hollow+.27f*bend);
+                    cultivated=Mathf.Min(edge,Mathf.Lerp(GrassRim,5,drained*rooted));
+                }
 
                 // R controls both maturity and furrow direction. Keep it
                 // constant within a holding and work its longer dimension.
@@ -308,11 +377,8 @@ namespace Crossing
             }
             // Visit only the projected footprints, not every tree at every
             // texel. Distance is in metres even on a fractional final row.
-            for (int bank=0;bank<RidgeMap.Banks;bank++)
-            for (int i=0;i<survey.CoverCount+survey.GroveCount;i++)
+            void Understory((int X,int Y,int Width,int Depth) g,bool grove)
             {
-                bool grove=i>=survey.CoverCount;
-                var g=grove ? survey.Grove(bank,i-survey.CoverCount) : survey.Cover(bank,i);
                 float radius=Copse(g,grove,out int dx,out int dy);
                 float cx=(g.X-coast.Left)*.001f, cz=(coast.ShelfTop-g.Y)*.001f;
                 float halfX=dx*.001f, halfZ=dy*.001f;
@@ -331,6 +397,12 @@ namespace Crossing
                     pixels[k]=(byte)Mathf.Max(pixels[k],Mathf.RoundToInt(255*coverage));
                 }
             }
+            for (int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                for (int i=0;i<survey.CoverCount;i++) Understory(survey.Cover(bank,i),false);
+                for (int i=0;i<survey.GroveCount;i++)
+                    foreach (var body in survey.GroveBodies(bank,i)) Understory(body,true);
+            }
             floor.Apply(true,true);
             stone.SetTexture("_BankFloor",floor);
             stone.SetVector("_BankArea",new Vector4(x0,z0,width*.001f,depth*.001f));
@@ -347,6 +419,7 @@ namespace Crossing
             Material stone, ref Texture2D? parcels, ref Texture2D? soil, List<UnityEngine.Object> owned)
         {
             stone.SetFloat("_Cultivated", map.Wilds ? 1 : 0);
+            stone.SetFloat("_EstuarySoil",map.Estuary ? 1 : 0);
             if (!map.Wilds) return default;
             // BindStreets already supplied an empty, public map in the
             // selected placement mode. Survey alone drops that mode.
@@ -381,10 +454,30 @@ namespace Crossing
             for (int j=0;j<height;j++)
             {
                 float z=(j+.5f-south)*pitch, n=z+map.Station*.001f;
+                float Dry(int side)
+                {
+                    var bank=map.RiverAt(side,z);
+                    return Mathf.Lerp(RidgeMap.ThirdHalf*.001f,side*bank.Dry,bank.Blend);
+                }
+                float left=map.Estuary ? Dry(-1) : 0, right=map.Estuary ? Dry(1) : 0;
                 for (int i=0;i<width;i++)
                 {
                     int k=j*width+i;
                     float x=(i+.5f-width*.5f)*pitch, r=Mathf.Abs(x);
+                    if (map.Estuary)
+                    {
+                        // Extend the continuous soil across the old gate
+                        // rectangles. Meet the surveyed dry edge and fade
+                        // only into the surrounding bank material.
+                        float outer=Mathf.Min(map.LandMargin*.001f-r,Mathf.Min(
+                            n-(RidgeLayout.SouthY-map.Bottom)*.001f,map.NorthEnd*.001f-n));
+                        float rim=r-(x<0 ? left : right);
+                        float blend=Smooth(0,9,outer)*Smooth(0,5,rim);
+                        (x<0 ? west : east).Sample(x,z,out byte seed,out float depth);
+                        depth=Mathf.Min(depth,Mathf.Min(rim-3,roads[k]*(8f/255)-1.65f));
+                        paint[k]=new Color32(seed,(byte)(255*Mathf.Clamp01(depth*.20f)),128,(byte)(255*blend));
+                        continue;
+                    }
                     float low=Mathf.Min(Mathf.Min(map.LandMargin*.001f-r,r-map.NearEdge*.001f),
                         Mathf.Min(n-(RidgeLayout.SouthY-map.Bottom)*.001f,toe-n));
                     float high=Mathf.Min(Mathf.Min(map.FarEdge*.001f-r,r-map.NearEdge*.001f),
@@ -516,14 +609,16 @@ namespace Crossing
                 RidgeMap.ThirdHalf*.001f,RidgeLayout.Bank*.001f));
             stone.SetVector("_LowBanks",new Vector4(southBank.x,southBank.y,middleBank.x,middleBank.y));
 
+            void Understory((int X,int Y,int Width,int Depth) g,bool grove)
+            {
+                float radius=Copse(g,grove,out int dx,out int dy);
+                Trace(Texel(g.X-dx,g.Y-dy),Texel(g.X+dx,g.Y+dy),radius,-1);
+            }
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             {
-                for (int i=0;i<map.CoverCount+map.GroveCount;i++)
-                {
-                    var g=i<map.CoverCount ? map.Cover(bank,i) : map.Grove(bank,i-map.CoverCount);
-                    float radius=Copse(g,map.Coastal && i>=map.CoverCount,out int dx,out int dy);
-                    Trace(Texel(g.X-dx,g.Y-dy),Texel(g.X+dx,g.Y+dy),radius,-1);
-                }
+                for (int i=0;i<map.CoverCount;i++) Understory(map.Cover(bank,i),false);
+                for (int i=0;i<map.GroveCount;i++)
+                    foreach (var body in map.GroveBodies(bank,i)) Understory(body,map.Coastal);
                 if (map.FreePlacement) continue;
                 // Prepare both faces for both factions, even if the workshop
                 // never travels there. No active-campus information is read.

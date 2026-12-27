@@ -29,10 +29,123 @@ namespace Crossing
             }
         }
 
+        // Exercise the compound obstacle in the regular estuary suite.
+        // Comparing independent closed-rectangle tests with point, tile,
+        // movement and sight queries catches a reverted enclosing box or
+        // a single-row clearing. No screenshot or per-tick probe is needed.
+        private static void EstuaryWoods(int seed,bool compact)
+        {
+            Require(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var survey) &&
+                survey.Estuary,"Ordinary roll missing Estuary woods");
+            Require(RidgeMap.TryBlueprint(survey.Blueprint(),out var restored),"Estuary woods reload");
+            var map=survey.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var other=restored.AtScale();
+            int rows=0,notches=0,spread=0;
+            ulong all=0;
+            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            for(int i=0;i<map.GroveCount;i++)
+            {
+                int id=RidgeFeature.Grove(seat,i);
+                string label=$"{map.Code} stand {id}";
+                var bodies=map.GroveBodies(seat,i);
+                var g=map.Grove(seat,i);
+                Require(bodies.Length>=3 && bodies.SequenceEqual(other.GroveBodies(seat,i)),
+                    "Missing or non-reproducible stand "+label);
+                if(bodies.Length>3) spread++;
+                int l=int.MaxValue,t=l,r=int.MinValue,b=r;
+                for(int j=0;j<bodies.Length;j++)
+                {
+                    var p=bodies[j];
+                    l=Math.Min(l,p.X-p.Width); r=Math.Max(r,p.X+p.Width);
+                    t=Math.Min(t,p.Y-p.Depth); b=Math.Max(b,p.Y+p.Depth);
+                    bool connected=j==0;
+                    for(int k=0;k<j;k++)
+                    {
+                        var q=bodies[k];
+                        if(Math.Abs(p.X-q.X)<p.Width+q.Width && Math.Abs(p.Y-q.Y)<p.Depth+q.Depth)
+                            connected=true;
+                    }
+                    Require(connected && map.Coast!.Dry(p.X,p.Y,p.Width,p.Depth) && map.Blocked(p.X,p.Y),
+                        $"Disconnected, submerged or missing body {j} {p} of {label}");
+                }
+                Require((l,t,r,b)==(g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth),
+                    "Loose broad phase "+label);
+                foreach(var (x,y) in new[]{(l,t),(r,t),(l,b),(r,b)})
+                {
+                    bool covered=false;
+                    foreach(var p in bodies)
+                        covered|=Math.Abs(p.X-x)<=p.Width && Math.Abs(p.Y-y)<=p.Depth;
+                    Require(covered==RidgeFeature.WoodlotContains(map,id,x,y),"False wood pick "+label);
+                    if(covered || map.Blocked(x,y)) continue;
+                    Require(map.Visible(x,y,x,y) && map.Clear(x,y,x,y) &&
+                        RidgeTactics.Fringe(map,1,Hull.Scout,x,y,q=>q==id)==-1,
+                        "An empty corner still grants cover or stops sight "+label);
+                    notches++;
+                }
+                foreach(var e in map.GroveLips(id))
+                {
+                    int x=(e.L+e.R)/2,y=(e.T+e.B)/2;
+                    Require(!RidgeFeature.WoodlotContains(map,id,x,y) && RidgeFeature.Point(map,id,x,y)==(x,y) &&
+                        RidgeTactics.Fringe(map,1,Hull.Scout,x,y,q=>q==id)==id,
+                        "Internal seam or missing fringe "+label);
+                }
+                all|=1UL<<id;
+                rows+=bodies.Length;
+            }
+            var cut=map.WithClearings(all);
+            Require(spread>0 && notches>=map.GroveCount && cut.TerrainRows.Length==map.TerrainRows.Length-rows &&
+                cut.TerrainRows.SequenceEqual(cut.Terrain()) && cut.WithClearings(0).TerrainRows.SequenceEqual(map.TerrainRows),
+                "Missing succession, irregular woodland edges or per-body clearings "+map.Code);
+            bool rejected=false;
+            try { map.GroveBodies(0,map.GroveCount); }
+            catch(ArgumentOutOfRangeException) { rejected=true; }
+            Require(rejected,"Grove overflow aliased a valid feature");
+            Console.WriteLine($"ESTUARY woods {map.Code} bodies={rows} stands={map.GroveCount*RidgeMap.Banks} openCorners={notches} spread={spread}");
+            if(seed==68231) EstuaryCut(survey,compact?1:0);
+        }
+
+        // Stage one worker at a real south-facing edge of the hill stand.
+        // Use ordinary orders and decoded packets for the cut and fog checks.
+        private static void EstuaryCut(RidgeMap survey,int seat)
+        {
+            var d=CutBoard(survey);
+            int id=RidgeFeature.Grove(seat,5+2*survey.Pairs);
+            var map=d.View(seat).Layout;
+            var bodies=RidgeFeature.WoodlotBodies(map,id);
+            var south=bodies[0];
+            foreach(var p in bodies) if(p.Y+p.Depth>south.Y+south.Depth) south=p;
+            int x=south.X,y=south.Y+south.Depth+RidgeSite.Access;
+            int worker=d.SpanFixture(seat,Hull.Worker,0,x-OriginX,y-map.MainY);
+            var start=ShelterPacket(d,seat);
+            var offer=RidgeFelling.Preview(start,worker,id);
+            Require(!map.Blocked(x,y) && offer.Allowed && (offer.X,offer.Y)==(x,y) &&
+                !RidgeFelling.Visible(ShelterPacket(d,1-seat),id),"Unusable or revealed compound cutting face");
+            Order(d,seat,Maneuver.ClearSite,worker,id);
+            Advance(d,offer.Ticks);
+            var open=ShelterPacket(d,seat);
+            var hidden=ShelterPacket(d,1-seat);
+            Require(open.Layout.ClearedMask==1UL<<id && open.Features[id].Health==0 &&
+                !hidden.Layout.Cleared(id) && hidden.Features[id].Health>0 &&
+                open.Layout.TerrainRows.Length==map.TerrainRows.Length-bodies.Length,
+                "Compound cutting broke the single health or audience boundary");
+            foreach(var p in bodies)
+            {
+                var site=new RidgeSite(0,seat,Hull.Tower,p.X,p.Y);
+                Require(!open.Layout.Blocked(p.X,p.Y) && hidden.Layout.Blocked(p.X,p.Y) &&
+                    open.Layout.SiteObstaclesClear(site) && !hidden.Layout.SiteObstaclesClear(site),
+                    "Incomplete or leaked compound removal");
+            }
+        }
+
         // Geometry only. Worker, volley and recipient packet checks use the
         // normal order path in the felling and supply fixtures.
         public static void WoodlandChecks()
         {
+            foreach(bool compact in new[]{false,true})
+            {
+                EstuaryWoods(68231,compact);
+                EstuaryWoods(615,compact);
+            }
             Require(RidgeFeature.Grove(0,0)==10 && RidgeFeature.Grove(1,0)==18 &&
                 RidgeFeature.Grove(1,7)==25 && RidgeFeature.Grove(1,26)==63,
                 "grove identities outside the old and extended reports");
@@ -64,6 +177,8 @@ namespace Crossing
                     {
                         int id=RidgeFeature.Grove(bank,i);
                         var g=map.Grove(bank,i);
+                        Require(map.GroveBodies(bank,i).Length==1 && map.GroveBodies(bank,i)[0]==g,
+                            "A historical grove acquired compound edges");
                         Require(RidgeFeature.Exists(map,id) && RidgeFeature.Bank(id)==bank &&
                             RidgeFeature.GroveIndex(id)==i && (occupied&(1UL<<id))==0 &&
                             RidgeFeature.Woodlot(saved,id)==g,"duplicate or moved woodlot");

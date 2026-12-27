@@ -460,8 +460,7 @@ namespace Crossing
 
         internal void InspectIncident(int x,int y,bool direct)
         {
-            SurveyFocus(x,y);
-            if(direct && active && view!=null) FinishMove();
+            SurveyFocus(x,y,direct:direct);
         }
 
         private void FinishMove()
@@ -493,7 +492,7 @@ namespace Crossing
             return true;
         }
 
-        internal void SurveyFocus(int x,int y,bool works=false)
+        internal void SurveyFocus(int x,int y,bool works=false,bool direct=false)
         {
             if (!active || view==null) return;
             Mode = FocusId = 0;
@@ -502,6 +501,7 @@ namespace Crossing
             commandAim.y = view.Layout.Grade(x,y)*.001f;
             if(works) FlyTo(82*AspectScale,36,0);
             else FlyTo(Mathf.Clamp(distance,26f*AspectScale,65f*AspectScale),CommandPitch,yaw);
+            if(direct) FinishMove();
         }
 
         private void FlyTo(float range, float angle, float heading)

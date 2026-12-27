@@ -229,7 +229,35 @@ namespace Crossing
             }
             finally
             {
-                SceneManager.UnloadSceneAsync(scene);
+                ReleaseProxies(scene);
+            }
+        }
+
+        private static void ReleaseProxies(Scene scene)
+        {
+            // CommandPost.Awake can bake the fall before its own scene
+            // counts as loaded. Unity refuses to unload the only scene.
+            // Keep the sampled tracks usable immediately in either case.
+            if (Application.isPlaying && SceneManager.loadedSceneCount == 1)
+                SceneManager.sceneLoaded += AfterLoad;
+            else Unload();
+
+            void AfterLoad(Scene loaded, LoadSceneMode mode)
+            {
+                if (loaded == scene) return;
+                SceneManager.sceneLoaded -= AfterLoad;
+                if (scene.IsValid() && scene.isLoaded) Unload();
+            }
+
+            void Unload()
+            {
+                var release = SceneManager.UnloadSceneAsync(scene);
+                if (release == null) Debug.LogError("Fall physics scene unload refused.");
+                else release.completed += _ =>
+                {
+                    if (scene.IsValid() && scene.isLoaded) Debug.LogError("Fall physics scene still loaded.");
+                    else Debug.Log("Fall physics scene released.");
+                };
             }
         }
 

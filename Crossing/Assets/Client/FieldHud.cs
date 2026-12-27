@@ -175,10 +175,10 @@ namespace Crossing
 
         internal Font InspectorFont => sans;
         public bool Diagnose { get; set; }
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-        // Watch and Editor checks exercise the real controls, repaint
+        // Batch and Editor checks exercise the real controls, repaint
         // focus and handler ordering outside an IMGUI drawing context.
         internal bool LayoutOnly { get; set; }
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         private float layoutHeight;
 #endif
         // A layout-only camera can render to a larger surface than the
@@ -329,9 +329,7 @@ namespace Crossing
 
         internal void FillPixels(Rect pixels, Color color)
         {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(LayoutOnly) return;
-#endif
             GUI.color = color.linear;
             GUI.DrawTexture(pixels, Texture2D.whiteTexture);
             GUI.color = Color.white;
@@ -374,9 +372,7 @@ namespace Crossing
         public void Text(Rect box, string text, int size, Color color, bool bold = false,
             TextAnchor align = TextAnchor.MiddleLeft, bool fixedWidth = false)
         {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(LayoutOnly) return;
-#endif
             // The HUD scale sets the frame, not a second reduction in
             // requested type size. Keep native text when the cell permits.
             int panel=Display?.ScalePercent??100;

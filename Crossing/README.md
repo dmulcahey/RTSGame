@@ -63,6 +63,8 @@ An opponent must see both the producer and its bay to see the assembly. Scouting
 
 Open **Map**. If an inland board is selected, choose **Random each game** first to return to the coastal default. Then choose **Roll new map**. New coastal surveys are 710 m wide on Compact and 790 m on Standard. Older saved boards keep their original shores.
 
+Fresh games use the Estuary coast. Ridges and stands of trees affect what your scouts can see and where your crews can pass. **Roll new map** keeps the selected coastal survey style. Choose **Random each game** for a fresh Estuary map. Saved maps and replays keep their original terrain.
+
 The sea runs behind both home districts. Sail round the headland into the northern basin, cross past the islands and turn down the opposite shore to land behind a base. The central river stays separate. Scout the return beach for rare ore and the water for shoals. Two adjoining woodlots screen the direct approach inland. Bring an empty worker to clear a way through, or go around the trees.
 
 Choose a worker, select **Dock** and position it with clear dry access and room for a vessel to leave. Check the berth before ordering. Once construction finishes, select the dock to launch a vessel. A blocked exit can hold a paid job. Move the obstruction and check the queue in **J**.
@@ -133,7 +135,9 @@ For a human match, both players need the same build and native helper. DL34 chec
 
 ### Watch a simulation
 
-Choose the board and western faction, then **Watch AI vs AI**. Press **1** for the unrestricted view, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switch to full vision to compare the two armies. Switching views preserves the same patch of ground, even in fog. Click a base button or press **4** for the western base and **5** for the eastern base. Each AI view permits only its own base shortcut.
+Choose the board and western faction, then **Watch AI vs AI**. Live play opens over the western base with unrestricted vision. Press **Home** for an overview. Click a base button or press **4** for the western base and **5** for the eastern base.
+
+Press **1** for unrestricted vision, **2** for AI A or **3** for AI B. Each opponent has to discover the enemy for itself. Previously observed ground does not tell you whether an enemy is still there. Switching perspectives preserves the same patch of ground, even in fog. Each AI view permits only its own base shortcut.
 
 In a match with more than two seats, use **All** or choose a seat on the view bar. Choose **Review match** to look back while the live simulation continues. Drag the timeline or use **Back** and **Step** to move one tick at a time. **Play** and **Pause** control the review. Choose **Return to live** to rejoin the action and capture a live issue. If the match has finished, choose **Go to end**.
 

@@ -90,42 +90,18 @@ namespace Crossing
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
         }
 
-        private static RenderTexture WatchDisplay(RenderTexture texture)
-        {
-            var previous = RenderTexture.active;
-            bool srgb = GL.sRGBWrite;
-            var display = RenderTexture.GetTemporary(texture.width, texture.height, 0,
-                RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-            try
-            {
-                // Convert only the finished image to display sRGB, never the lighting input.
-                GL.sRGBWrite = display.sRGB;
-                Graphics.Blit(texture, display);
-                return display;
-            }
-            catch { RenderTexture.ReleaseTemporary(display); throw; }
-            finally { RenderTexture.active = previous; GL.sRGBWrite = srgb; }
-        }
-
         private static byte[] WatchImage(RenderTexture texture, out string pixelsSha256)
         {
-            var display = WatchDisplay(texture);
+            var display = ViewRig.DisplayCopy(texture);
             try { return ReadWatchDisplay(display, out pixelsSha256); }
             finally { RenderTexture.ReleaseTemporary(display); }
         }
 
         private static byte[] ReadWatchDisplay(RenderTexture display, out string pixelsSha256)
         {
-            var previous = RenderTexture.active;
-            var frame = new Texture2D(display.width, display.height, TextureFormat.RGB24, false);
-            try
-            {
-                RenderTexture.active = display;
-                frame.ReadPixels(new Rect(0, 0, display.width, display.height), 0, 0, false);
-                frame.Apply(false);
-                return EncodeWatchFrame(frame, out pixelsSha256);
-            }
-            finally { RenderTexture.active = previous; Destroy(frame); }
+            var frame = ViewRig.ReadDisplay(display);
+            try { return EncodeWatchFrame(frame, out pixelsSha256); }
+            finally { Destroy(frame); }
         }
 
         private static byte[] EncodeWatchFrame(Texture2D frame, out string pixelsSha256)

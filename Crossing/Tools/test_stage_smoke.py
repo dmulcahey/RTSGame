@@ -9,6 +9,9 @@ from unittest.mock import patch
 import stage_smoke as smoke
 from test_feature_evidence import BATCH
 
+LOBBY = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"+BATCH+
+         "Fall physics scene released.\n")
+
 
 class StageSmoke(unittest.TestCase):
     @classmethod
@@ -34,7 +37,7 @@ class StageSmoke(unittest.TestCase):
                         smoke.dependencies(host, host, self.bindings)
 
     def test_completion(self):
-        text = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"+BATCH+
+        text = (LOBBY+
                 "Stage smoke IL2CPP Metal NativeGraphicsJobs seed=1 board=A0001111 invalid=refused "
                 "tick=32 damage=5 inputs=8 replay="+"A"*64+" retired=2 save=confirmed refusal=reported reads=revoked closed=combined\n"
                 "Input System module state changed to: Shutdown.\n")
@@ -52,6 +55,72 @@ class StageSmoke(unittest.TestCase):
         for tail in (text, "Leak Detected: native array\n", "InvalidOperationException: failure\n"):
             with self.assertRaises(ValueError):
                 smoke.results(text+tail)
+
+    def test_ordinary_lobby_releases_physics(self):
+        # Match the actual failure during startup, including a later clean quit.
+        log = LOBBY + "Input System module state changed to: Shutdown.\n"
+        self.assertEqual(smoke.graphics(log), "NativeGraphicsJobs")
+        for late in ("", "Unloading the last loaded scene (build index: -1), is not supported.",
+                     "Fall physics scene unload refused.", "Fall physics scene still loaded.",
+                     "Fall physics scene released."):
+            invalid = log.replace("Fall physics scene released.", "") if not late else log+late+"\n"
+            with self.subTest(late=late), self.assertRaisesRegex(ValueError, "was not retired"):
+                smoke.graphics(invalid)
+
+    def test_ordinary_menu_needs_real_bank_materials(self):
+        # A valid signed build can ship the assets but skip the floor or
+        # either scan on a default roll. Keep this independent of Watch.
+        text = (LOBBY+
+                "Stage menu draws=-7,1 repeated=False board=A0001111 v=22 width=790 "
+                "relief=True pov=-1 rules=initial sky=Day quality=PC\n"
+                "Stage landform acrossMm=700 alongMm=1020 shoreRiseMm=3250 dry=True approach=-200000,-389000\n"
+                "Stage ground floor=True litter=True ballast=True shader=Crossing/ValleySurface\n"
+                "Stage inspection patrol=13 seat=0 at=-201000,-32000\n"
+                "Stage menu complete frames=541 tick=541 applied=2 replay="+"A"*64+"\n"
+                "Input System module state changed to: Shutdown.\n")
+        result = smoke.menu_result(text)
+        self.assertEqual(result["draws"], [-7, 1])
+        self.assertEqual(result["landform"]["alongMm"], 1020)
+        self.assertEqual(result["inspection"]["patrol"], 13)
+        for old in (13, 21):
+            with self.subTest(version=old), self.assertRaisesRegex(ValueError, "menu map"):
+                smoke.menu_result(text.replace("v=22", f"v={old}"))
+        repeat = text.replace("repeated=False", "repeated=True")
+        self.assertTrue(smoke.menu_result(repeat, [-7, 1])["repeated"])
+        with self.assertRaisesRegex(ValueError, "entropy"):
+            smoke.menu_result(repeat, [-7, 2])
+        for key in ("floor", "litter", "ballast"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "presentation fallback"):
+                smoke.menu_result(text.replace(key+"=True", key+"=False"))
+        for original, changed in (("pov=-1", "pov=0"), ("relief=True", "relief=False"),
+                                  ("acrossMm=700", "acrossMm=0"), ("alongMm=1020", "alongMm=0"),
+                                  ("shoreRiseMm=3250", "shoreRiseMm=0"), ("dry=True", "dry=False"),
+                                  ("patrol=13", "patrol=0"), ("seat=0", "seat=-1"),
+                                  ("quality=PC", "quality=Mobile"), ("Crossing/ValleySurface", "Fallback"),
+                                  ("tick=541", "tick=1"), ("applied=2", "applied=0"), ("Shutdown.", "Stopping.")):
+            with self.subTest(key=original), self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(original, changed))
+        with self.assertRaises(ValueError):
+            smoke.menu_result(text+text)
+
+    def test_menu_opens_at_live_yard(self):
+        poses = [dict(frame=i, tick=i+1, applied=2, x=i-200 if i>89 else -200,
+                      y=49, z=40, fov=39, range=65, scale=1, width=1920, height=1080,
+                      qx=.35, qy=0, qz=0, qw=.94) for i in range(541)]
+        for i in (330, 540):
+            poses[i].update(range=1116, x=0)
+        poses[390]["range"] = 35
+        poses[462]["range"] = 5.9
+        report = dict(frames=541, applied=2, width=790)
+        smoke.menu_poses(poses, report)
+        for i, key, value in ((0,"range",1116), (0,"x",0), (89,"x",0), (269,"x",-200), (-1,"range",65),
+                              (144,"x",-200), (204,"range",41), (330,"range",65), (390,"range",65),
+                              (462,"range",35), (462,"fov",20), (-1,"qx",0),
+                              (1,"width",0), (2,"tick",5)):
+            changed = poses.copy()
+            changed[i] = {**poses[i], key: value}
+            with self.subTest(index=i, key=key), self.assertRaises(ValueError):
+                smoke.menu_poses(changed, report)
 
     def test_bound_launch(self):
         with tempfile.TemporaryDirectory() as tmp:

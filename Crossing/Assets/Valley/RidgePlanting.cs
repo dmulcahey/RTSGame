@@ -1080,6 +1080,7 @@ namespace Crossing
         // independent of the road, work sites, starting seat or adjacent lots.
         public static ValleyMesh Woodlot(RidgeMap map,int seat,int index,ValleyMesh wood,int variant=0)
         {
+            if (map.Estuary) return RidgeGrove.EstuaryStand(map.Survey,seat,index,wood,variant);
             var stand=WoodlotSites(map,seat,index,wood,variant);
             // The public woodlot owns its roots and its clearing lifetime.
             // Competing crowns do not require a raised terrain survey.

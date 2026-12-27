@@ -1167,7 +1167,8 @@ internal static partial class NetworkChecks
         var initial = link.Latest!;
         Require(waiting.Link!.Closed && next.Invite.Length == 0 && initial.Solo && !initial.Paused &&
             initial.Tick == 0 && initial.Own == Side.FarShore && initial.FactionOf(PairedOpponent(initial)) == Side.Custodians &&
-            initial.Layout.WorldScale && initial.Config.Equals(RidgeConfig.Standard) && initial.ConfigRevision == 0 &&
+            initial.Layout.WorldScale && initial.Layout.Estuary &&
+            initial.Config.Equals(RidgeConfig.Standard) && initial.ConfigRevision == 0 &&
             link.Send(new Directive(Maneuver.Commit, 1)), "Ridge rematch ownership or defaults");
         Wait(() => link.Latest!.Tick > 0, "Ridge AI did not commit");
         Require(link.Send(new Directive(Maneuver.Tune, 102, 1)), "live site edit");
@@ -1555,7 +1556,7 @@ internal static partial class NetworkChecks
         RidgePair(a.Latest!, b.Latest!);
         foreach (var view in new[] { a.Latest!, b.Latest! })
         {
-            Require(view.Config.Equals(maximum) && view.Config.Encode() == encoded && view.Tick == 0 &&
+            Require(view.Layout.Estuary && view.Config.Equals(maximum) && view.Config.Encode() == encoded && view.Tick == 0 &&
                 view.Stock == maximum.StartAlloy && view.Rare == maximum.StartRare &&
                 view.Remaining[RidgeLayout.HomeNode(view.HomePad)] == maximum.Deposit(view.BankOf(view.Seat) * 3) &&
                 Headquarters(view).Maximum == maximum.Hits(Hull.Base) &&

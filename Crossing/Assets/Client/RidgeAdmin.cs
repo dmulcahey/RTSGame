@@ -790,7 +790,7 @@ namespace Crossing
             }
             var chosen=fresh!;
             if (!chosen.FeederWoods) { adminNote="Roll a current map before preparing relief."; return; }
-            var candidate=chosen.Coastal ? chosen.WithCapes() : chosen.WithRelief();
+            var candidate=chosen.Coastal ? chosen.WithEstuary() : chosen.WithRelief();
             if (!candidate.Playable()) { adminNote="The new relief blocks a route. Roll a different map."; return; }
             UseBoard(candidate,"Relief draft ready. Save a copy to keep this map.");
             adminNote=boardNote;
@@ -871,8 +871,13 @@ namespace Crossing
             adminOpen=true;
             var unchanged=adminNext.Encode();
             var rule=Duel.GuardProjectileSpeed;
-            check(RidgeMap.TryRollBoard(68231,false,adminNext.CoverCount,null,out var starting),"Solo pilot map");
-            board=starting;
+            // An explicitly loaded older coast must still reject travel
+            // until its owner chooses a new draft. Fresh rolls have relief.
+            var starting=RidgeMap.Generate(68231,false,adminNext.CoverCount)
+                .WithCapacity(RidgeMap.MaxStarts).WithFrontier(true,true).WithCoast().WithBights();
+            check(starting.Playable(),"historical Solo pilot map");
+            UseBoard(starting,"");
+            check(BoardOptions().Code==starting.Code,"changed explicit Solo map");
             void Click(float x,float y)
             {
                 ui.BeginLayout(1440,900,-Vector2.one);
@@ -884,7 +889,7 @@ namespace Crossing
             PilotSpeed(rule.Initial);
             check(!SoloGuardSpeed.HasValue,"historical board admitted");
             Click(170,267);
-            check(board?.Relief==true && !starting.Relief,"relief draft or old survey changed");
+            check(board?.Estuary==true && !starting.Relief,"relief draft or old survey changed");
             Click(268,350);
             check(SoloGuardSpeed==rule.Initial && soloPilot?.Rules==RidgeCombatRules.Transit,"Guard speed default");
             Click(421,350);

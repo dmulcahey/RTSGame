@@ -293,7 +293,8 @@ namespace Crossing
                 }
                 else
                 {
-                    var bounds = grove ? RidgeFeature.Woodlot(map, id) : map.Cover(bank, id % RidgeFeature.PerBank);
+                    var bounds = grove ? RidgeSelection.NearestGroveBody(map, id, edge.X, edge.Y) :
+                        map.Cover(bank, id % RidgeFeature.PerBank);
                     var centre = field.Ground(bounds.X, bounds.Y);
                     low = Vector3.Lerp(point, centre, .35f) + Vector3.up * .63f;
                     high = Vector3.Lerp(point, centre, .61f) + Vector3.up * 2.47f;

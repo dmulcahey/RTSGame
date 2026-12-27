@@ -1069,7 +1069,7 @@ namespace Crossing
             OpeningChoices(x,y);
             if(session==null)
             {
-                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random Ridge   ›":$"Map   ·   {board.Capacity} possible homes   ·   {board.Width} m  ›",
+                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random estuary   ›":$"Map   ·   {board.Capacity} possible homes   ·   {board.Width} m  ›",
                     ()=>boardOpen=!boardOpen,active:boardOpen);
                 if(boardOpen) BoardMenu(y);
             }

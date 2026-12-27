@@ -50,7 +50,8 @@ namespace Crossing
         public string Code => ((uint)Fingerprint).ToString("X8", CultureInfo.InvariantCulture);
         public int Fingerprint { get; private set; }
         private const int CapacityVersion=5, SpacingVersion=6;
-        public int BoardVersion => Folded ? FoldVersion : Terraces ? TerraceVersion : Foreland ? ForelandVersion :
+        public int BoardVersion => Estuary ? EstuaryVersion : Folded ? FoldVersion :
+            Terraces ? TerraceVersion : Foreland ? ForelandVersion :
             Outcrops ? OutcropVersion : Gullies ? GullyVersion :
             Headlands ? HeadlandVersion :
             Capes ? CapeVersion : Relief ? ReliefVersion :
@@ -185,7 +186,7 @@ namespace Crossing
             // V4's second field meant required participants. Those maps had
             // six physical basins. Preserve their identity when reading old files.
             if(!int.TryParse(numbers[0],NumberStyles.None,CultureInfo.InvariantCulture,out int version) ||
-                version<4 || version>FoldVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
+                version<4 || version>EstuaryVersion || numbers[0]!=version.ToString(CultureInfo.InvariantCulture)) return false;
             bool legacy=version==4, extended=version>=Version, spaced=version>=SpacingVersion;
             if(numbers.Length!=LandFields+2+(extended ? 2 : spaced ? 1 : 0) ||
                (legacy && numbers[1]!="2") ||
@@ -227,7 +228,7 @@ namespace Crossing
 
         // Retain the chosen coast during an editor round trip through inland.
         // V11–13 return to a plain v10 inland board on save. V14 persists
-        // the relief generation on both sides of the edit. V15 through v21
+        // the relief generation on both sides of the edit. V15 and later
         // retain their distinct coasts over v14 inland only in the editor.
         private int restoreCoast;
         public bool TryShore(bool coastal,out RidgeMap revised)
@@ -236,8 +237,7 @@ namespace Crossing
             if(coastal==Coastal) return true;
             if(!FeederWoods) return false;
             var candidate=coastal ? WithCoast() : WithProfile(Relief ? ReliefInlandOffset : FeederOffset);
-            if(!Relief || Capes || restoreCoast is CapeOffset or HeadlandOffset or GullyOffset or OutcropOffset or
-                ForelandOffset or TerraceOffset or FoldOffset)
+            if(!Relief || Capes || restoreCoast>=CapeOffset)
             {
                 if(coastal && restoreCoast>CoastOffset) candidate=candidate.ShoreProfile(restoreCoast);
                 if(!coastal) candidate.restoreCoast=ProfileOffset;
@@ -248,9 +248,9 @@ namespace Crossing
         }
 
         // Reroll terrain and bridge locations while retaining authored scale,
-        // density, bank type, cover and available starts. New boards keep
-        // the established generation. Only a relief request or a template
-        // that already uses that generation opts into the district pilot.
+        // density, bank type, cover and available starts. Fresh coasts use
+        // Estuary on every attempt. Preserve the chosen survey generation
+        // on a reroll and explicit v14 relief controls on historical inputs.
         public static bool TryRollBoard(int seed,bool compact,int cover,RidgeMap? template,out RidgeMap revised,
             bool relief=false)
         {
@@ -263,10 +263,16 @@ namespace Crossing
             {
                 var survey=Generate(unchecked(seed+attempt)&int.MaxValue,compact,cover)
                     .WithCapacity(template?.Capacity??MaxStarts).WithFrontier(expanded,dense);
-                var candidate=coastal ? survey.WithCoast().WithBights() : survey.WithWilds();
-                if(template?.Capes==true) candidate=candidate.ShoreProfile(template.ProfileOffset);
-                else if(relief || template?.Relief==true) candidate=candidate.WithRelief();
+                RidgeMap candidate;
+                if(!coastal) candidate=survey.WithWilds();
+                else if(template?.Coastal==true) candidate=survey.WithProfile(template.ProfileOffset);
+                else if(relief) candidate=survey.WithCoast();
+                else candidate=survey.WithCoast().WithEstuary();
+                if(relief || template?.Relief==true) candidate=candidate.WithRelief();
                 if(!candidate.Playable()) continue;
+                // Like Resite, retain an unsaved coast choice while the
+                // player is adjusting an inland draft in the map picker.
+                if(!coastal && template!=null) candidate.restoreCoast=template.Survey.restoreCoast;
                 revised=candidate;
                 return true;
             }

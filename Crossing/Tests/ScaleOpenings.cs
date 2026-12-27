@@ -210,16 +210,17 @@ namespace Crossing
                 var foreland=outcrops.WithForeland();
                 var terraces=foreland.WithTerraces();
                 var folds=terraces.WithFolds();
-                foreach(var target in new[]{revised,capes,raised,gullies,outcrops,foreland,terraces,folds})
+                var estuary=folds.WithEstuary();
+                foreach(var target in new[]{revised,capes,raised,gullies,outcrops,foreland,terraces,folds,estuary})
                 {
-                    var template=target.Capes ? target : original;
+                    var template=target.Estuary ? null : target.Capes ? target : original;
                     bool rolled=RidgeMap.TryRollBoard(seed,compact,original.CoverCount,template,out var fresh,relief:!target.Capes);
                     if(!rolled || !fresh.SameSurvey(target))
                         failures.Add(new Exception($"Seed {seed} compact={compact} rerolled {target.Code} to {fresh.Code}"));
                     try { CheckHomeSurvey(target,$"seed={seed} compact={compact} code={target.Code}"); }
                     catch(Exception ex) { failures.Add(ex); Console.Error.WriteLine("SITES FAILED "+ex.Message); }
                 }
-                foreach(var survey in new[]{original,revised,capes,raised,gullies,outcrops,foreland,terraces,folds})
+                foreach(var survey in new[]{original,revised,capes,raised,gullies,outcrops,foreland,terraces,folds,estuary})
                 for(int draw=0;draw<RidgeMap.PairedDrawCount;draw++)
                 {
                     int start=draw%RidgeMap.StartsPerBank;

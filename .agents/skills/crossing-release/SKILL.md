@@ -34,6 +34,21 @@ Check the exit status. Inspect `server-build.log`, `checks.log` and `build.log` 
 
 On failure preserve the first diagnostic. Fix the missing prerequisite, stale input or build error before retrying. For an unexpected source change, compare the seal and prepare a fresh copy. Never promote an unexplained mismatch.
 
+## Check the live menu
+
+For ordinary AI vs AI presentation, also exercise **Watch AI vs AI** in the signed player. From the verified copy root with the same build log, choose a fresh output under a private temporary parent.
+
+```sh
+menu=$(mktemp -d /private/tmp/crossing-menu.XXXXXXXX)
+Crossing/Tools/python.sh -B Crossing/Tools/stage_smoke.py --build-log "${evidence:?}/build.log" --menu --out "${menu:?}/ordinary"
+```
+
+Require exit zero and inspect `receipt.json`, `unity.log` and `menu/` privately. Start with a fresh roll. The signed check starts live opponents with default settings. Require Estuary v22, actual rises on both axes, a dry shore approach, active bank layers, commands and a recording. Review unedited stills and motion across both yards, woodland, quay and overview. Check the 35 m approach and 5.9 m patrol inspection, then return to overview. A Day inspection only establishes the close view. Check wet contact separately in actual rain. Include another independent map.
+
+Use a fresh output for every run. To repeat a roll add `--draws MAP START` with the first receipt’s two `result.draws` integers. A failure may leave only `Stage menu draws=` in the Unity log. On the same survey match map, rules, settings, ticks, commands, replay fingerprint, camera and effective rendering. Across survey changes repeat the draws, compare comparable views and disclose changed terrain, poses and outcomes. Distinguish missing content, inactive features and shortcomings in active features.
+
+After authorized delivery, pair `--installed --draws MAP START` with the signed receipt’s draws to check parity in an isolated profile. With `--installed` alone, expect a new roll. The menu check hits the real control through layout and captures the rendered world. Test HUD drawing separately. It cannot prove raw input, saved player preferences, wall-clock performance or physical presentation.
+
 ## Install only when authorized
 
 Confirm the exact destination, current application identity and absence of active sessions using it. Leave other sessions and all personal data untouched. Before replacement, [compare the staged app and helper](references/qualification.md#compare-a-local-app-with-the-build-receipt) with the retained signed comparison. If absent, recover an equivalent verified receipt or rebuild with the flag before proceeding. Follow the [replacement and recovery steps](references/qualification.md#authorized-development-replacement) for the authorized payload. The release tool verifies packages and rehearses on replicas. It has no live installer. Repeat the same read-only comparison on the installed app.
