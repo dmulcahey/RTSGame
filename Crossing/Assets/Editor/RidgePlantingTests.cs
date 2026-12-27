@@ -1057,6 +1057,40 @@ namespace Crossing.Editor
                         var returning=new Vector3(-195.579f,17.676f,424.941f);
                         Sight(saplings,worker,-216.870f,396,returning,section);
                         Sight(saplings,worker,-217.546f,402,returning,section);
+                        // ShoreRain brace 1428. A collar in shallow soil
+                        // passed the worker rays but grew through Guard 19.
+                        // Use the actual hull and all native levels. A
+                        // staged conifer must fail the same sight test.
+                        // The old seeded LarchWide foot is the negative
+                        // control for the patrol clearance check.
+                        var guard=RidgeScale.For(Side.Custodians,Hull.Patrol);
+                        const float gx=-215.5f,gz=426.125f;
+                        float clearance=new Vector2(guard.WidthM,guard.DepthM).magnitude*.5f;
+                        bool Intrudes(float x,float z)=>
+                            new Vector2(x-gx,z-gz).sqrMagnitude<clearance*clearance;
+                        Check(Intrudes(-215.205f,425.828f) && !growth.Plants!.Any(p=>
+                            p.Item1 is ("LarchWide" or "FirWide" or "Fir") && Intrudes(p.Item2.m03,p.Item2.m23)),
+                            "A decorative trunk occupied the Guard's working position.");
+                        Sight(saplings,guard,gx,gz,new Vector3(-217.985f,.708f,423.19f),section);
+                        // Counting the far side of the bluff used to
+                        // conceal a bare approach. Inspect the saddle face
+                        // independently on the actual paired survey. A
+                        // bare trunk cannot pass for a rooted colony.
+                        bool OnFace((string Key,Matrix4x4 Pose) plant,List<(string,Matrix4x4)> floor)
+                        {
+                            var (key,m)=plant;
+                            if (Height(key,m.m11)>4*stock || m.m03>=0) return false;
+                            int u=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                            int v=section.MainY-Mathf.RoundToInt(m.m23*1000);
+                            const int r=RidgeMap.ReliefPitch/2;
+                            return sea.SideStart-Mathf.Abs(u-RidgeLayout.OriginX)<RidgeCoast.DockHalf &&
+                                sea.RockRise(u-r,v)>sea.RockRise(u+r,v) && HasBed(m,floor);
+                        }
+                        int face=saplings.Plants!.Count(p=>OnFace(p,growth.Plants!));
+                        Check(face>0 && !saplings.Plants!.Any(p=>OnFace(p,saplings.Plants!)),
+                            "The public approach lost its rooted younger growth.");
+                        Debug.Log($"Foreland approach younger={face} sites/batches/triangles (bough approach) "+
+                            Cost(opening,new ValleyMesh(),bough,new Vector3(-194.516f,18.956f,426.282f)));
                         Check(west && east,"Lost rooted pockets on one side of the foreland relay.");
                         RelayCover(section,opening,surface,box);
                     }
@@ -1076,7 +1110,8 @@ namespace Crossing.Editor
                     var before=new ValleyMesh();
                     var after=new ValleyMesh();
                     var prior=ValleyTerrain.Woodlot(apronChart,0,id,before).Plants!;
-                    var poses=ValleyTerrain.Woodlot(foreland,0,id,after).Plants!;
+                    var woodlot=ValleyTerrain.Woodlot(foreland,0,id,after);
+                    var poses=woodlot.Plants!;
                     Check(before.Plants!.SequenceEqual(after.Plants!),"A windfall changed a cutting socket.");
                     // Forest-floor ageing can contract the low plants
                     // only. Preserve their exact anchor, species and axes.
@@ -1160,7 +1195,19 @@ namespace Crossing.Editor
                             break;
                         }
                     }
-                    Debug.Log($"Grove {id} contracted={reduced} close companions={rooted}");
+                    // Count the new mid-layer independently of the old
+                    // low tufts, including its registered native rise.
+                    bool Middle((string,Matrix4x4) p)=>p.Item1 is ("NurseryGreen" or "StrandSedge") &&
+                        Height(p.Item1,p.Item2.m11)>stock;
+                    int middle=poses.Skip(prior.Count).Count(Middle);
+                    Check(middle>0 && rooted>0,$"Grove {id} lost its new upper fans or rooted companions.");
+                    var (fan,fanPose)=poses.Skip(prior.Count).First(Middle);
+                    Check(!Middle((fan,fanPose*Matrix4x4.Scale(Vector3.one*.25f))),
+                        "A stunted tuft counted as the upper layer.");
+                    var broad=poses.Where(p=>p.Item1.EndsWith("Leaf",StringComparison.Ordinal));
+                    Debug.Log($"Grove {id} contracted={reduced} close companions={rooted} middle={middle} "+
+                        $"broad={string.Join(",",broad.Select(p=>p.Item1))} sites/batches/triangles "+
+                        $"(bough stand) {Cost(woodlot,after,bough,standEye)}");
                     var group=new RidgePlanting(surface,8);
                     group.Add(added,root.transform);
                     Check(!group.TryTrunk(bough,true,out _,out _),"Windfall became a cutting target.");

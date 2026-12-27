@@ -9,7 +9,7 @@ Shader "Crossing/ValleySurface"
         [HideInInspector] _RareCargo("Rare ore", Float) = 0
         [HideInInspector] _RidgeScar("Skin area", Vector) = (0,0,0,0)
         [HideInInspector] _RidgeLoss("Missing health", Float) = 0
-        [HideInInspector] _BrokenSupport("Exposed support failure", Float) = 0
+        [HideInInspector] _BrokenSupport("Failed fitting rest centre and inverse reach", Vector) = (0,0,0,0)
         [PerRendererData] [HideInInspector] _RidgeRoleHistory("Rigid role history", Float) = 0
         _Stone("River rock", 2D) = "gray" {}
         _Asphalt("Asphalt", 2D) = "gray" {}
@@ -28,6 +28,9 @@ Shader "Crossing/ValleySurface"
         [HideInInspector] _Litter("Forest pigment and relief", 2D) = "black" {}
         [HideInInspector] _LitterResponse("Forest cavities, normal Y, roughness, normal X", 2D) = "gray" {}
         [HideInInspector] _LitterMetres("Public woodland repeat (m)", Float) = 0
+        [HideInInspector] _Ballast("Worn gravel and relief", 2D) = "black" {}
+        [HideInInspector] _BallastResponse("Gravel cavities, normal Y, roughness, normal X", 2D) = "gray" {}
+        [HideInInspector] _BallastMetres("Public aggregate repeat (m)", Float) = 0
         [HideInInspector] _StoneHeight("Rock Face 03 height", 2D) = "gray" {}
         [HideInInspector] _SoilHeight("Rocky Terrain 02 height", 2D) = "gray" {}
         [HideInInspector] _AsphaltHeight("Worn Asphalt height", 2D) = "gray" {}
@@ -129,6 +132,7 @@ Shader "Crossing/ValleySurface"
                 float4 _HighBank, _LowBanks, _LandscapeRim;
                 float4 _BankArea, _BankAxes;
                 float _StoneMetres, _SoilMetres, _AsphaltMetres, _LitterMetres;
+                float _BallastMetres;
                 float4 _FieldCuts, _Drill;
                 float _PlantingPhase, _ParcelLod;
                 float4 _FootingGrid, _FootingShape;
@@ -140,7 +144,7 @@ Shader "Crossing/ValleySurface"
                 float4 _SpanBay;
                 float4 _ApronSize, _ApronBanks, _ApronEdge;
                 float _RidgeLoss;
-                float _BrokenSupport;
+                float4 _BrokenSupport;
                 float _TerminalFinish;
             CBUFFER_END
             #include "RidgeAperture.hlsl"
@@ -259,6 +263,49 @@ Shader "Crossing/ValleySurface"
                 return normalize(n + (tangent * tangentNormal.x + bitangent * tangentNormal.y) * gain * amount);
             }
 
+            // A private condition names a failed side only. Show crushed
+            // cladding wrapping the part, never a guessed projectile hole.
+            // The rest frame stays with the fold and the articulated rails.
+            // Return stripped paint, tarnish, bright splinter edges and cavity.
+            float4 FailedFitting(Varying i, inout float3 n)
+            {
+                float3 p = (i.local - _BrokenSupport.xyz) * _BrokenSupport.w;
+                float across = p.x + .43*p.y;
+                float along = p.z - .17*p.y;
+                float px = clamp(length(fwidth(p)),.003,.3);
+                float fine = 1-smoothstep(.015,.083,px);
+                float fold = along + .47*across - .54*abs(across-.12);
+                float2 grain = float2(9*across+6*along,11*along-4*across);
+                // Splinter boundaries vary by facet. Attenuate subpixel chips
+                // before filtering the larger buckle at command distance.
+                float2 cell = floor(grain);
+                float seed = frac(dot(cell,float2(.437,.742))+.136*cell.x*cell.y);
+                float2 cut = frac(grain)-.5;
+                float nick = saturate(1-2.3*max(abs(cut.x+.32*cut.y),abs(cut.y-.2*cut.x)));
+                float chip = nick*(seed-.33)*fine;
+                float tear = abs(fold-.15*abs(across+.08)+.023*chip);
+                float spur = abs(along-.33*across+.07)+.64*abs(across+.13);
+                float split = min(tear+.09*abs(across+.05),spur);
+                float wedge = max(.54*abs(across+.16)+.35*abs(along),abs(fold));
+                float width = min(wedge,split+.075) - .17*chip;
+                float bare = 1-smoothstep(.115,.31+px,width);
+                float crush = 1-smoothstep(.014,.109+px,split);
+                float rip = 1-smoothstep(.006,.037+px,split);
+                float edge = saturate((1-smoothstep(.012,.055+px,abs(width-.14)))*(.56+chip)
+                                    + 1.65*chip + .86*(crush-rip));
+                // Resolve the surface gradient of the depression in world
+                // space for both forward light and camera normals. No change
+                // to the silhouette, shadow caster or authoritative receiver.
+                float depth = (-.032*crush + .008*edge - .009*rip)/_BrokenSupport.w;
+                float3 dx = ddx(i.world), dy = ddy(i.world);
+                float3 r = cross(dy,n), s = cross(n,dx);
+                float det = dot(dx,r);
+                float3 grad = r*ddx(depth) + s*ddy(depth);
+                float gain = min(rcp(max(abs(det),1e-10)),rsqrt(max(dot(grad,grad),1e-20)));
+                n = normalize(n - grad * (sign(det)*gain*fine));
+                return float4(bare,saturate(.32+.53*crush+chip),edge*fine,rip*fine);
+            }
+
             // The active GTAO raster pass reads camera normals. Keep the
             // same folded lamina and relief in that pass and in forward.
             float3 SprayNormal(Varying i)
@@ -290,6 +337,7 @@ Shader "Crossing/ValleySurface"
             TEXTURE2D(_Habitat);
             TEXTURE2D(_BankFloor);
             TEXTURE2D(_Litter); TEXTURE2D(_LitterResponse);
+            TEXTURE2D(_Ballast); TEXTURE2D(_BallastResponse);
             TEXTURE2D(_ParcelTint);
             TEXTURE2D(_ParcelRelief);
             TEXTURE2D(_Canopy); SAMPLER(sampler_Canopy);
@@ -492,7 +540,6 @@ Shader "Crossing/ValleySurface"
                 return g;
             }
 
-            #include "SurfaceWear.hlsl"
 
             // Signed metres on the existing road grid. The two steel mouths
             // stay 9.7 m wide through the river walks, then fan into dressed
@@ -584,31 +631,32 @@ Shader "Crossing/ValleySurface"
             // Two maps share a registered footprint. Red and blue in the
             // linear response hold cavity visibility and dry roughness.
             // Turn each normal back into world XZ before blending it.
-            void ForestPatch(float2 cell,float2 uv,float2 dx,float2 dy,
+            void BedPatch(TEXTURE2D(pigment), TEXTURE2D(relief), float2 cell,float2 uv,float2 dx,float2 dy,
                              out float4 colour,out float4 response)
             {
                 float2x2 turn = PatchRotation(cell);
                 float2 tile = mul(turn,uv)+RainColumn(cell).xy;
                 float2 gx = mul(turn,dx), gy = mul(turn,dy);
-                colour = SAMPLE_TEXTURE2D_GRAD(_Litter,sampler_Stone,tile,gx,gy);
-                float4 data = SAMPLE_TEXTURE2D_GRAD(_LitterResponse,sampler_Stone,tile,gx,gy);
+                colour = SAMPLE_TEXTURE2D_GRAD(pigment,sampler_Stone,tile,gx,gy);
+                float4 data = SAMPLE_TEXTURE2D_GRAD(relief,sampler_Stone,tile,gx,gy);
                 response = float4(mul(data.ag*2-1,turn),data.rb);
             }
 
-            void ForestFloor(float2 p,float2 dx,float2 dy,out float4 colour,out float4 response)
+            void GroundBed(TEXTURE2D(pigment), TEXTURE2D(relief), float metres,
+                           float2 p,float2 dx,float2 dy,out float4 colour,out float4 response)
             {
                 float2 baseCell;
                 float upper;
-                float scale = rcp(_LitterMetres);
+                float scale = rcp(metres);
                 float3 w = PatchWeights(p,scale,baseCell,upper);
                 float2 uv = p*scale;
                 dx *= scale;
                 dy *= scale;
                 float4 a,b,c,r,s,t;
-                ForestPatch(baseCell+upper,uv,dx,dy,a,r);
-                ForestPatch(baseCell+float2(1-upper,upper),uv,dx,dy,b,s);
-                ForestPatch(baseCell+float2(upper,1-upper),uv,dx,dy,c,t);
-                // Keep a twig over lower moss at a tile change. Increasing
+                BedPatch(pigment,relief,baseCell+upper,uv,dx,dy,a,r);
+                BedPatch(pigment,relief,baseCell+float2(1-upper,upper),uv,dx,dy,b,s);
+                BedPatch(pigment,relief,baseCell+float2(upper,1-upper),uv,dx,dy,c,t);
+                // Keep raised twigs or gravel across a tile change. Increasing
                 // the transition width at distance avoids a sharp mip switch.
                 float3 pile = w*float3(.5+a.a,.5+b.a,.5+c.a);
                 float peak = max(pile.x,max(pile.y,pile.z));
@@ -618,6 +666,8 @@ Shader "Crossing/ValleySurface"
                 colour = a*w.x+b*w.y+c*w.z;
                 response = r*w.x+s*w.y+t*w.z;
             }
+
+            #include "SurfaceWear.hlsl"
 
             float3 TurfPatch(float2 cell, float2 uv, float2 dx, float2 dy, out float2 slope)
             {
@@ -2179,7 +2229,8 @@ Shader "Crossing/ValleySurface"
                                 UNITY_BRANCH if (spread>0)
                                 {
                                     float4 colour;
-                                    ForestFloor(i.world.xz,bankDx,bankDy,colour,floorResponse);
+                                    GroundBed(_Litter,_LitterResponse,_LitterMetres,
+                                        i.world.xz,bankDx,bankDy,colour,floorResponse);
                                     float veil = smoothstep(.16,.50,colour.a+.32*spread-.23*grains.rise);
                                     forest = spread*veil*(1-fragment);
                                     float damp = saturate(.74*groundWater+.48*_RidgeClimate.y);
@@ -2311,7 +2362,7 @@ Shader "Crossing/ValleySurface"
                     }
                     if (terraceTurf > 0) n = normalize(n+float3(turfSlope.x,0,turfSlope.y)*terraceTurf);
                     UNITY_BRANCH if ((foundation.landing.w>0 || foundation.service.z>0) && dryTop && i.normal.y>.8)
-                        RidgeLanding(foundation.landing,foundation.service,footprint,min(i.edges.x,foundation.toLip),i.edges.z,i.normal,
+                        RidgeLanding(i.world.xz,foundation.landing,foundation.service,footprint,min(i.edges.x,foundation.toLip),i.edges.z,i.normal,
                             sand,shale,grains,bankDx,bankDy,laneSteps,moisture,albedo,n,roughness,metal,wetness);
                 }
                 else if (_Surface < .5 || (_Surface < 1.5 && _FlushDeck > .5 && i.edges.w < -.5 && FieldMargin(fieldSupport,i.edges.w) < 0))
@@ -2917,29 +2968,15 @@ Shader "Crossing/ValleySurface"
                     }
                 }
                 RidgeScar(i.local,_RidgeScar,_RidgeLoss,albedo,metal,roughness);
-                // Stripped cladding wraps the failed fitting in rest space.
-                // The private report awards a side, never a fracture origin.
-                // Keep its collision shape and let the fine tears fade first.
-                UNITY_BRANCH if (_BrokenSupport>.5)
+                UNITY_BRANCH if (_BrokenSupport.w>0)
                 {
-                    float run=i.local.x+.61*i.local.y;
-                    float seam=i.local.z-.22+.28*run-.37*abs(run-.51);
-                    float span=clamp(length(fwidth(i.local)),.003,.25);
-                    float fine=1-smoothstep(.012,.063,span);
-                    float tooth=abs(frac(8.2*run+1.5*seam)-.5);
-                    float bend=seam+.078*abs(frac(2.7*run)-.5)+.042*tooth*fine;
-                    float split=min(abs(bend),abs(bend+.56*abs(run-.84)+.018));
-                    float rip=1-smoothstep(.008,.018+span,split);
-                    float lip=1-smoothstep(.026,.066+span,split);
-                    float peel=1-smoothstep(.085,.21+span,split+fine*(tooth-.25)*.17);
-                    float3 axis=abs(SafeNormalize(i.localNormal));
-                    float bevel=smoothstep(.08,.29,1-max(max(axis.x,axis.y),axis.z));
-                    float bright=saturate(lip*fine+.39*bevel);
-                    float3 bed=lerp(float3(.032,.027,.022),float3(.40,.137,.038),peel);
-                    float3 raw=lerp(bed,float3(.71,.574,.40),bright);
-                    albedo=lerp(raw,albedo,.22*(1-peel))*(1-.94*rip*fine);
-                    roughness=lerp(.79,.37,bright);
-                    metal=lerp(.16,.71,bright);
+                    float4 finish=FailedFitting(i,n);
+                    // Keep the underlying paint and hardware at the ends.
+                    float3 oxidized=lerp(float3(.032,.038,.042),float3(.14,.115,.084),finish.y);
+                    float3 alloy=lerp(oxidized,float3(.68,.65,.54),finish.z);
+                    albedo=lerp(albedo,alloy,finish.x)*(1-.94*finish.w);
+                    roughness=lerp(roughness,lerp(.88,.32,finish.z),finish.x);
+                    metal=lerp(metal,lerp(.13,.83,finish.z),finish.x);
                 }
                 float4 coord = TransformWorldToShadowCoord(i.world, false);
                 Light sun = GetMainLight(coord, true, false);
@@ -3165,6 +3202,7 @@ Shader "Crossing/ValleySurface"
                     SprayColor(i.edges);
                     n = SprayNormal(i);
                 }
+                UNITY_BRANCH if (_BrokenSupport.w>0) FailedFitting(i,n);
                 normalWS = half4(PackNormalWSToTexture(n),0);
                 #ifdef _WRITE_RENDERING_LAYERS
                     renderingLayers = EncodeMeshRenderingLayer();

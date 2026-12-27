@@ -214,12 +214,7 @@ namespace Crossing
                     shade=Mathf.Max(shade,Mathf.Clamp01(1-(point-new Vector2(centre.x,centre.z)).sqrMagnitude/(reach*reach)));
                 float slope=1-m.GetColumn(1).normalized.y;
                 float gain=ValleyTerrain.CoastalGrowth(climate,m.GetColumn(3),name,shade,slope);
-                if (branch.sqrMagnitude>0)
-                {
-                    float t=Mathf.Clamp01(Vector2.Dot(point-heel,branch)/branch.sqrMagnitude);
-                    float distance=(point-heel-branch*t).magnitude;
-                    gain*=Mathf.SmoothStep(.38f,1,Mathf.InverseLerp(.13f,.78f,distance));
-                }
+                if (fallen>=0) gain*=Mathf.SmoothStep(.38f,1,Mathf.InverseLerp(.13f,.78f,Bole(point)));
                 // The old ground fans inherited the size of the orchard
                 // stock. Leave the largest in shade and reduce exposed tips.
                 var herb=ValleyTerrain.PlantEnvelope(name,map.Scale);
@@ -233,56 +228,68 @@ namespace Crossing
                 plants[i]=(name,m*Matrix4x4.Scale(Vector3.one*gain));
             }
 
-            // The mature bole pass skips young trees. Grow patchy collars
-            // under isolated shoots, spreading into the adjoining hollow.
-            // Separate streams keep every older root and its yaw stable.
-            for (int i=paired;i<count;i++)
+            // A couple of small shoots at the foot used to suppress an
+            // entire colony. Grow the upper layer at the uneven drip line
+            // instead. Give the leader room to fan out, curl around its
+            // downslope side and break up into lower runners. Keep the
+            // sunny side of the crown and the length of the bole open.
+            for (int i=0;i<count;i++)
             {
                 var (name,stem)=plants[i];
-                if (name!=pine || i==fallen || stem.m11<.8f*stem.GetColumn(1).magnitude) continue;
-                float width=stem.GetColumn(0).magnitude*ValleyTerrain.PlantRadius(pine,map.Scale);
-                float shelter=Mathf.Clamp(width,.35f,.88f);
-                int rooted=0;
-                foreach (var (key,m) in plants)
-                {
-                    if (key is not ("NurseryGreen" or "StrandSedge")) continue;
-                    float dx=m.m03-stem.m03,dz=m.m23-stem.m23;
-                    if (dx*dx+dz*dz<shelter*shelter && ++rooted>=2) break;
-                }
-                if (rooted>=2) continue;
-                int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*stem.m03),y=map.MainY-Mathf.RoundToInt(1000*stem.m23);
+                bool mature=i<paired;
+                if (!mature && (name!=pine || i==fallen || stem.m11<.8f*stem.GetColumn(1).magnitude)) continue;
+                var root=new Vector2(stem.m03,stem.m23);
+                float width=mature ? cover[i].Reach :
+                    stem.GetColumn(0).magnitude*ValleyTerrain.PlantRadius(pine,map.Scale);
+                float shelter=Mathf.Clamp(width,.48f,mature ? 2.42f : 1.23f);
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*root.x),y=map.MainY-Mathf.RoundToInt(1000*root.y);
                 var seed=new System.Random(unchecked(x*193+y*547+climate));
                 float Pick(float a,float b)=>Mathf.Lerp(a,b,(float)seed.NextDouble());
                 int step=RidgeMap.ReliefPitch/2;
                 var fall=new Vector2(map.Grade(x-step,y)-map.Grade(x+step,y),
                     map.Grade(x,y+step)-map.Grade(x,y-step));
                 float angle=fall.sqrMagnitude>0 ? Mathf.Atan2(fall.y,fall.x) : Pick(-Mathf.PI,Mathf.PI);
-                var down=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
-                var across=new Vector2(-down.y,down.x)*(seed.Next(2)==0 ? -1 : 1);
-                int fans=4+Mathf.CeilToInt(6*shelter);
+                float arc=Pick(1.48f,3.73f)*(seed.Next(2)==0 ? -1 : 1);
+                float bias=Pick(-1.15f,.82f),breadth=Pick(.73f,1.19f);
+                // The established floor already owns the small shoots.
+                // Space this taller cohort by its fan width along the arc
+                // and retain the widest colonies in the mature shade.
+                int fans=2+Mathf.CeilToInt(shelter*Mathf.Abs(arc)/(mature ? .43f : .68f));
                 for (int j=0;j<fans;j++)
                 {
-                    float t=(j+Pick(.16f,.84f))/fans;
-                    float along=t*(j%3==0 ? -.81f : 1.66f);
-                    var d=shelter*(across*along+down*(Pick(-.48f,.41f)+.37f*along*along));
+                    float t=(j+Pick(.09f,.91f))/fans;
+                    float turn=angle+bias+arc*(t-.43f);
+                    float span=shelter*(Pick(.31f,.89f)+.48f*t*t);
+                    var d=new Vector2(Mathf.Cos(turn),Mathf.Sin(turn))*span;
                     int u=x+Mathf.RoundToInt(1000*d.x),v=y-Mathf.RoundToInt(1000*d.y);
                     float room=ValleyTerrain.GrowingRoom(lot,u-lot.X,lot.Y-v);
-                    float age=(1-.62f*t)*Pick(.71f,1.19f);
-                    string key=j==0 || Pick(0,1)<.62f-.29f*t ? "NurseryGreen" : "StrandSedge";
-                    float broad=age*Pick(.58f,1.08f);
-                    var size=new Vector3(broad,age*Pick(.26f,.59f),broad*Pick(.52f,.94f));
+                    float age=(1-.64f*t*t)*Pick(.74f,1.23f);
+                    string key=j==0 || Pick(0,1)<.74f-.33f*t ? "NurseryGreen" : "StrandSedge";
                     int yaw=seed.Next(360);
-                    if (room<=0) continue;
+                    float broad=age*breadth*Pick(.91f,1.72f),slim=Pick(.51f,.93f);
+                    if (room<=0 || Bole(root+d)<.53f) continue;
+                    var foot=new Vector3(u-RidgeLayout.OriginX,map.Grade(u,v)-65,map.MainY-v)*.001f;
+                    float leaf=ValleyTerrain.CoastalGrowth(climate,foot,key,1-t,0);
                     var herb=ValleyTerrain.PlantEnvelope(key,map.Scale);
-                    int r=Mathf.Max(1,Mathf.RoundToInt(500*size.x*herb.Radius));
+                    float height=age*(mature ? 1.32f : 1.05f)*Mathf.Lerp(.57f,1,leaf);
+                    height=Mathf.Min(height,(mature ? 1.28f : 1.07f)/herb.Rise);
+                    int r=Mathf.Max(1,Mathf.RoundToInt(500*broad*herb.Radius));
                     var up=new Vector3(map.Grade(u-r,v)-map.Grade(u+r,v),2*r,
                         map.Grade(u,v+r)-map.Grade(u,v-r)).normalized;
-                    float extent=herb.Radius*size.x+herb.Rise*size.y*new Vector2(up.x,up.z).magnitude;
-                    if (room<extent*.43f) continue;
-                    var foot=new Vector3(u-RidgeLayout.OriginX,map.Grade(u,v)-65,map.MainY-v)*.001f;
-                    var turn=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
-                    leaves.AddStand(key,Matrix4x4.TRS(foot,turn,size*Mathf.Min(1,room/extent)));
+                    float extent=herb.Radius*broad+herb.Rise*height*new Vector2(up.x,up.z).magnitude;
+                    float gain=Mathf.Min(1,room/extent);
+                    if (gain<.49f || herb.Rise*height*gain<.34f) continue;
+                    var size=new Vector3(broad,height,broad*slim);
+                    var basis=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
+                    leaves.AddStand(key,Matrix4x4.TRS(foot,basis,size*gain));
                 }
+            }
+
+            float Bole(Vector2 point)
+            {
+                if (branch.sqrMagnitude<=0) return float.PositiveInfinity;
+                float t=Mathf.Clamp01(Vector2.Dot(point-heel,branch)/branch.sqrMagnitude);
+                return (point-heel-branch*t).magnitude;
             }
         }
 

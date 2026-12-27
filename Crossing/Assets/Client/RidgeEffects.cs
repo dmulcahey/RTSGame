@@ -725,7 +725,7 @@ namespace Crossing
         {
             if (target.Health <= 0 || target.BuildTicks != 0 || target.Health >= target.Maximum ||
                 target.Detail.DamagedBraces != GuardBrace.None) return false;
-            if (target.Kind != Hull.Patrol || before.CombatRules != RidgeCombatRules.Braced) return true;
+            if (target.Kind != Hull.Patrol || !before.CombatRules.HasBraces()) return true;
             var old = RidgeSelection.Find(before, target.Id);
             return old != null && target.SameSighting(old) && old.Detail.DamagedBraces == GuardBrace.None;
         }

@@ -139,6 +139,16 @@ namespace Crossing
             System.Func<string,int,int,int,Vector3,int,bool> leader)
         {
             var roots=new List<(Vector2 Foot,int Gap)>();
+            var understory=new List<(string Key,int X,int Y,int Yaw,Vector3 Size,int Gap)>();
+            bool Spaced(Vector2 foot,int gap,bool high)
+            {
+                foreach (var root in roots)
+                {
+                    float apart=(high ? .45f : .39f)*(gap+root.Gap);
+                    if ((foot-root.Foot).sqrMagnitude<apart*apart) return false;
+                }
+                return true;
+            }
             int lip=coast.ShelfTop-RidgeCoast.Slope;
             const int half=RidgeMap.ReliefPitch/2;
             foreach (var peak in coast.OutcropPeaks)
@@ -184,7 +194,8 @@ namespace Crossing
                             !coast.Dry(x,y,apron,apron)) continue;
                         float wet=Mathf.Clamp01(Hollow(climate,(x-RidgeLayout.OriginX)*.001f,
                             (map.MainY-y)*.001f));
-                        if (j>=12)
+                        bool young=j>=12;
+                        if (young)
                         {
                             if (coast.RockRise(x,y)<=0 && coast.RockRise(x-half,y)<=0 &&
                                 coast.RockRise(x+half,y)<=0) continue;
@@ -193,7 +204,14 @@ namespace Crossing
                             float wide=(.48f+age)*breadth;
                             float top=(.22f+.72f*age)*(.82f+.34f*wet);
                             low(herb,x,y,yaw,new Vector3(wide,top,wide*slim));
-                            continue;
+                            // The dense core can lie entirely on bare rock.
+                            // Probe the surrounding spray for young trees
+                            // on the bluff side draining into the saddle.
+                            // Stay off the inner fold and the flat approach.
+                            if (!bluff || coast.SideStart-Mathf.Abs(x-RidgeLayout.OriginX)>=RidgeCoast.DockHalf)
+                                continue;
+                            int step=x<RidgeLayout.OriginX ? half : -half;
+                            if (coast.RockRise(x-step,y)<=coast.RockRise(x+step,y)) continue;
                         }
                         if (!ForeshoreSlate(map,coast,x,y,out float slate) || slate>=CapeSlate) continue;
                         // A rejected first seed used to dwarf the whole patch.
@@ -204,8 +222,21 @@ namespace Crossing
                         int edge=coast.SideStart-Mathf.Abs(x-RidgeLayout.OriginX);
                         int room=Mathf.Min(edge,RidgeCoast.DockHalf-edge);
                         int lift=coast.RockRise(x,y);
+                        // A shallow toe can carry herbs but a rigid stem
+                        // there can occupy an approaching chassis. Require
+                        // the inner bank to support the root plate over a
+                        // full clearance, without consulting live actors.
+                        if (lift<=ReturnSink) continue;
+                        if (edge>=RidgeCoast.DockHalf)
+                        {
+                            const int spanMM=RidgeLayout.Clearance;
+                            if (coast.RockRise(x-spanMM,y)<=2*ReturnSink ||
+                                coast.RockRise(x+spanMM,y)<=2*ReturnSink ||
+                                coast.RockRise(x,y-spanMM)<=2*ReturnSink ||
+                                coast.RockRise(x,y+spanMM)<=2*ReturnSink) continue;
+                        }
                         bool deep=room>1000*StrandRadius && lift>2*ReturnSink;
-                        bool high=!led || deep && age>.6f;
+                        bool high=!young && (!led || deep && age>.6f);
                         bool mature=deep && high;
                         string key=tint<.28f+.32f*wet ? "FirWide" : "LarchWide";
                         var envelope=PlantEnvelope(key,map.Scale);
@@ -214,11 +245,14 @@ namespace Crossing
                         // Give the taller shoots to its hollows, not its crest.
                         if (edge>=RidgeCoast.DockHalf)
                             topHeight=Mathf.Max(2*MeadowRise,topHeight-.001f*lift);
-                        float tall=topHeight*(high ? Mathf.Min(1,.53f+.59f*age) : .31f+.46f*age);
+                        // Open-grown shoots reach farther than the
+                        // compressed lower tier under mature branches.
+                        float vigorAtFoot=young ? Mathf.Min(1,.46f+.54f*age) : .31f+.46f*age;
+                        float tall=topHeight*(high ? Mathf.Min(1,.53f+.59f*age) : vigorAtFoot);
                         if (!mature) tall=Mathf.Max(tall,MeadowRise+.001f*ReturnSink);
                         float radius=mature ? Mathf.Min(ReturnCrown,room*.001f) : StrandRadius;
                         float width=Mathf.Min((radius-RidgePlanting.WindMargin)/envelope.Radius,
-                            tall*breadth*(high ? 1.17f : 1.67f));
+                            tall*breadth*(high ? 1.17f : young ? 1.36f : 1.67f));
                         int gap=Mathf.CeilToInt(1000*(width*envelope.Radius+RidgePlanting.WindMargin));
                         if (mature)
                         {
@@ -230,13 +264,8 @@ namespace Crossing
                         if (coast.RockRise(x-rim,y)<=0 || coast.RockRise(x+rim,y)<=0 ||
                             coast.RockRise(x,y-rim)<=0 || coast.RockRise(x,y+rim)<=0) continue;
                         var foot=new Vector2(x,y);
+                        if (!Spaced(foot,gap,high)) continue;
                         bool fits=true;
-                        foreach (var root in roots)
-                        {
-                            float apart=(high ? .45f : .39f)*(gap+root.Gap);
-                            if ((foot-root.Foot).sqrMagnitude<apart*apart) { fits=false;break; }
-                        }
-                        if (!fits) continue;
                         int grade=map.Grade(x,y);
                         for (int i=-1;fits && i<=1;i++)
                         for (int k=-1;fits && k<=1;k++)
@@ -247,7 +276,15 @@ namespace Crossing
                                 ForeshoreSlate(map,coast,a,b,out float collar) && collar<CapeSlate;
                         }
                         var size=new Vector3(width,tall/envelope.Rise,width*slim);
-                        if (!fits || !leader(key,x,y,yaw,size,gap)) continue;
+                        if (!fits) continue;
+                        if (young)
+                        {
+                            // Resolve these after every established root.
+                            // Filling a gap must never displace a leader.
+                            understory.Add((key,x,y,yaw,size,gap));
+                            continue;
+                        }
+                        if (!leader(key,x,y,yaw,size,gap)) continue;
                         roots.Add((foot,gap));
                         led=true;
                         // Leaf mould gathers against the uphill side of a
@@ -288,6 +325,32 @@ namespace Crossing
                             low(runner,u,v,turn,spray);
                         }
                     }
+                }
+            }
+            foreach (var (key,x,y,yaw,size,gap) in understory)
+            {
+                var foot=new Vector2(x,y);
+                if (!Spaced(foot,gap,false) || !leader(key,x,y,yaw,size,gap)) continue;
+                roots.Add((foot,gap));
+                // Trail shorter runners in either direction along the
+                // actual contour. The same slate, lane and grade checks
+                // apply even when only the far side remains exposed.
+                var up=StandUp(map,x,y,half);
+                var seam=new Vector2(up.z,-up.x).normalized;
+                if (seam.sqrMagnitude==0) continue;
+                var seed=new System.Random(unchecked(x*613+y*47));
+                float Draw(float a,float b)=>Mathf.Lerp(a,b,(float)seed.NextDouble());
+                for (int i=0;i<5;i++)
+                {
+                    float distance=(i%2==0 ? 1 : -1)*(.15f+i*.14f)*Draw(.81f,1.17f);
+                    int u=x+Mathf.RoundToInt(1000*distance*seam.x);
+                    int v=y-Mathf.RoundToInt(1000*distance*seam.y);
+                    float width=Draw(.89f,1.57f)*(1-.12f*i);
+                    string herb=i<2 ? "NurseryGreen" : "StrandSedge";
+                    var spray=new Vector3(width,width*Draw(.47f,.77f),width*Draw(.62f,.94f));
+                    int turn=seed.Next(360);
+                    if (v<=lip && Mathf.Abs(u-RidgeLayout.OriginX)<coast.SideStart &&
+                        coast.RockRise(u,v)>0 && coast.Dry(u,v,apron,apron)) low(herb,u,v,turn,spray);
                 }
             }
         }
@@ -449,7 +512,12 @@ namespace Crossing
             // remain prominent in knots instead of drawing a continuous
             // yellow contour along every break in the grass.
             float age=Smooth(.18f,.83f,tips);
-            float gain=.33f+.46f*mass+.21f*age;
+            // The native blades have already been fitted to the slope
+            // and the clear route. Keep contiguous beds at full spread in
+            // damp folds, with isolated shoots restricted to the dry gaps.
+            float gain=.39f+.44f*mass+.17f*age;
+            if (key is "NurseryGreen" or "StrandSedge")
+                gain=Mathf.Lerp(gain,1,Smooth(.25f,.77f,mass+.18f*wet+.13f*shade));
             if (key=="FieldBarley") gain*=.54f+.46f*Smooth(.37f,.81f,shelter);
             if (key=="NurseryBloom") gain=.51f+.46f*mass;
             return gain;
@@ -715,10 +783,11 @@ namespace Crossing
                     }
                 }
             }
-            // Where the existing raised beds meet the shelf, water
-            // carries short runners down into the gravel. Find the toe
-            // on the surveyed cross section. The bend in a built drive
-            // is private and remains exclusively an ObserveStrand cut.
+            // A short spray across a ridge left isolated tufts at the foot
+            // and a bare strip between the trees and the gravel. Let seed
+            // collect in overlapping runs along the actual break of slope.
+            // Trace each root on its own cross section, so a run can wind
+            // around a projecting rib or split at an opening in the bank.
             if (map.Foreland)
             foreach (var peak in coast.OutcropPeaks)
             {
@@ -726,25 +795,50 @@ namespace Crossing
                 float Draw(float a,float b)=>Mathf.Lerp(a,b,(float)seed.NextDouble());
                 int rise=coast.RockRise(peak.X,peak.Y);
                 int outward=peak.X<RidgeLayout.OriginX ? -1 : 1;
+                int climate=map.Dress(outward<0 ? 0 : 1);
                 int edge=coast.SideStart-Mathf.Abs(peak.X-RidgeLayout.OriginX);
                 int side=edge<RidgeCoast.DockHalf ? -outward : outward;
                 const int step=RidgeMap.ReliefPitch/4;
-                for (int i=-1;i<=1;i++)
+                int length=Mathf.Min(2*rise+step,RidgeCoast.DryLength);
+                int groups=Mathf.CeilToInt(length/(1000*StrandRadius));
+                for (int i=0;i<groups;i++)
                 {
-                    int y=peak.Y+Mathf.RoundToInt(rise*(i+Draw(-.51f,.51f)));
-                    int x=peak.X;
-                    if (coast.RockRise(x,y)<=0) continue;
-                    while (Mathf.Abs(x-peak.X)<RidgeCoast.DockHalf &&
-                        coast.RockRise(x+side*step,y)>0) x+=side*step;
-                    var fall=StandUp(map,x,y,step);
-                    var flow=new Vector2(fall.x,fall.z);
-                    if (flow.sqrMagnitude<.01f) continue;
-                    flow.Normalize();
-                    float angle=Draw(-1.36f,1.36f);
-                    var along=new Vector2(flow.y,-flow.x);
-                    float reach=Draw(1.57f,3.11f);
-                    var axis=flow*reach+along*angle;
-                    SeedBank(x,y,axis,Draw(-1.21f,1.21f),Draw(.57f,.96f),Draw(.06f,.47f),null,meadow:true);
+                    int cy=peak.Y+Mathf.RoundToInt(length*(2*(i+Draw(.1f,.9f))/groups-1));
+                    float span=Draw(1.7f,3.32f),bend=Draw(-.92f,.87f);
+                    float spread=Draw(.58f,1.45f),sweep=Draw(.13f,.69f);
+                    float cohort=Draw(-.28f,.33f);
+                    int buds=Mathf.CeilToInt(span*(7+3*spread));
+                    for (int j=0;j<buds;j++)
+                    {
+                        float t=2*(j+Draw(.08f,.92f))/buds-1;
+                        float scatter=Draw(-1,1);
+                        float gap=sweep+bend*t*t+spread*scatter*(1-.57f*t*t);
+                        float age=(1-.67f*t*t)*(1-.32f*scatter*scatter)*Draw(.8f,1.28f);
+                        float mix=Draw(0,1),broad=Draw(.77f,1.28f),slim=Draw(.48f,.94f);
+                        int yaw=seed.Next(360);
+                        int y=cy+Mathf.RoundToInt(1000*span*t),x=peak.X;
+                        if (y>coast.ShelfTop-RidgeCoast.Slope || coast.RockRise(x,y)<=0) continue;
+                        while (Mathf.Abs(x-peak.X)<RidgeCoast.DockHalf &&
+                            coast.RockRise(x+side*step,y)>0) x+=side*step;
+                        x+=side*Mathf.RoundToInt(1000*gap);
+                        if (Mathf.Abs(x-RidgeLayout.OriginX)>=coast.SideStart || !coast.Dry(x,y,apron,apron)) continue;
+                        float wet=Hollow(climate,(x-RidgeLayout.OriginX)*.001f,(map.MainY-y)*.001f);
+                        // Broad leaves cluster against damp stone. The long
+                        // tips break into lower narrow blades and seed heads
+                        // on the dry side. No built drive enters the sampler.
+                        float shade=1-Smooth(0,StrandRadius,gap);
+                        string key=mix<.19f+.35f*shade+.28f*wet+cohort ? "NurseryGreen" :
+                            mix>.94f && age>.71f ? "NurseryBloom" : "StrandSedge";
+                        float width=(.55f+1.13f*age)*broad;
+                        float height=(.3f+.81f*age)*(.68f+.38f*shade);
+                        var size=new Vector3(width,height,width*slim);
+                        if (coast.RockRise(x,y)>0) YoungCover(key,x,y,yaw,size);
+                        else
+                        {
+                            size.y*=.54f;
+                            RootOnSlope(key,x,y,yaw,size,null,false,MeadowRise*.5f,meadow:true);
+                        }
+                    }
                 }
             }
 

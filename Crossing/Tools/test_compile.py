@@ -557,13 +557,20 @@ class ServerProcess {{
         initial, _ = projections.check(self.project)
         kits = self.project/'Assets/Valley/Resources/Valley/Kits'
         socket = kits/'CombatPatrolCU.prefab'
+        company = self.project/'Assets/Client/RidgeCompany.cs'
         fit = self.project/'Assets/Client/RidgeWalkerFit.cs'
         rig = self.project/'Assets/Client/RidgeCombatMount.cs'
         parts = self.project/'Assets/Client/RidgeRigParts.cs'
+        factory = self.project/'Assets/Walkers/WalkerFactory.cs'
+        contact = self.project/'Assets/Core/RidgeFlightContacts.cs'
         binding = 'Patrol RidgeCombatMount binding'
         tests = ((socket, 'm_Name: Muzzle', 'm_Name: Lost', 'Stale Patrol master'),
                  (socket, 'y: 0.425, z: 0.648', 'y: 0.257, z: 1.172', 'Stale Patrol master'),
                  (kits/'CombatPatrolFS_LOD2.asset', 'Mesh:', 'Lost:', 'Stale Patrol master'),
+                 (company, 'Hull.Patrol && side == Side.FarShore', 'Hull.Patrol && side == Side.Custodians',
+                  'Patrol RidgeCompany binding'),
+                 (fit, 'RidgeCompany.Armoured(kind,side),size', 'false,size', 'Patrol RidgeWalkerFit binding'),
+                 (fit, 'bool cu = size.Faction ==', 'bool cu = size.Faction !=', 'Patrol RidgeWalkerFit binding'),
                  (rig, 'gauge/fit.Head.y,length);', 'gauge/fit.Head.y,length*.5f);', binding),
                  (rig, 'Origin + Vector3.Scale(Scale,point)', 'Origin + point', binding),
                  (rig, 'barrel.localScale = tube.Scale;', 'barrel.localScale = Vector3.one;', binding),
@@ -572,6 +579,11 @@ class ServerProcess {{
                  (rig, 'tube.AtRest(port.localPosition)', 'port.localPosition', binding),
                  (rig, 'new GuardTube(fit,port).AtRest(port)', 'port*2', binding),
                  (parts, 'Copy(slide,slices.slide)', 'Copy(owner,slices.slide)', 'Patrol RidgeRigParts binding'),
+                 (contact, 'new Station(-491,183,', 'new Station(-491,184,', 'stale projection'),
+                 (contact, 'new Plate(-225,-460,', 'new Plate(-225,-459,', 'stale projection'),
+                 (factory, 'LightTrack = .395f', 'LightTrack = .412f', 'stale projection'),
+                 (factory, '.110f,.714f', '.110f,.733f', 'stale projection'),
+                 (factory, 'Mathf.Max(splay.y,splay.z)', 'splay.y', 'Patrol WalkerFactory binding'),
                  (fit, '.44f*size.DepthM', '.45f*size.DepthM', 'stale projection'))
         for path, old, new, error in tests:
             with self.subTest(source=path.name, edit=new):

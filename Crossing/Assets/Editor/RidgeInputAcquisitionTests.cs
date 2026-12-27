@@ -200,6 +200,56 @@ namespace Crossing.Editor
             journal.Clear();
             Require(journal.Count==0 && journal.Submitted==0 &&
                 journal.OrderLine(v,7,0,0,out _,out _,out _)==null,"closed link leaked an outcome");
+            SparseOrders(game,game.View(0),first,target);
+        }
+
+        // The previous full strip consumed the whole lane. Reuse this
+        // deployment and ground target, staging just the pointer pixel.
+        // The desk submits hits, the ordinary resolver and host own orders.
+        private static void SparseOrders(Duel game,DuelView v,int worker,RidgeSelection.Target target)
+        {
+            var guard=v.Units.Find(u=>u.Seat==v.Seat && u.Kind==Hull.Patrol)!;
+            var owner=new GameObject("Operation palette hit test");
+            owner.SetActive(false);
+            try
+            {
+                var desk=owner.AddComponent<DuelDesk>();
+                const int w=1920,h=1080;
+                var hud=desk.InspectPalette(v,guard.Id,w,h);
+                var hits=new List<FieldHud.HitKey>();
+                hud.SaveHits(hits);
+                Require(hits.Count==4,"unexpected operations hit list");
+                var operations=hits[2].Pixels;
+                var stop=hits[3].Pixels;
+                var gap=(operations.max+stop.min)*.5f;
+                Require(operations==hits[0].Pixels && stop==hits[1].Pixels &&
+                    !hud.Hit(gap,false) && !hud.Hit(gap,true) &&
+                    !hud.Hit(operations.max+new Vector2(.5f,-1),false) &&
+                    !hud.Hit(stop.min+new Vector2(-.5f,1),false) &&
+                    hud.Hit(operations.max-Vector2.one*.5f,false) && hud.Hit(stop.min+Vector2.one*.5f,false),
+                    "operation gutter swallowed the field or released a control pixel");
+                Require(hud.Traverse(1) && hud.Highlight(hits[2].Box) &&
+                    hud.Traverse(1) && hud.Highlight(hits[3].Box),"operation focus or stop displaced");
+                desk.InspectPalette(v,worker,w,h);
+                Require(hud.Hit(gap,false) && !hud.SameHit(hits,gap),"stale field click reached construction");
+                desk.InspectPalette(v,guard.Id,w,h);
+                var selection=new HashSet<int>{guard.Id};
+                int sent=0;
+                bool March(Vector2 pointer)
+                {
+                    if(hud.Hit(pointer,false)) return false;
+                    var intent=RidgeOrders.Resolve(v,selection,target);
+                    return RidgeOrders.Issue(v,selection,intent,d=>
+                    {
+                        sent++;
+                        return d.Action==Maneuver.March && d.Unit==guard.Id && d.X==target.X && d.Y==target.Y &&
+                            game.Apply(v.Seat,d,out var result) && result.Stage==RidgeOrderStage.Accepted;
+                    })==1;
+                }
+                Require(!March(operations.center) && !March(stop.center) && March(gap) && sent==1,
+                    "guard order intercepted, duplicated or misdirected");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(owner); }
         }
 
         private sealed class Orders : FieldHud.IOrders
@@ -479,6 +529,21 @@ namespace Crossing.Editor
                 "currency mark changed the quoted terms");
             var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
             hud.Begin(default);
+            // Staged owner quote. A refit is priced per support from the
+            // active rules even at full HP. Never read a foreign condition.
+            var unit=new Contact { Id=19, Kind=Hull.Patrol, Seat=0, Health=1, Maximum=1,
+                Detail=new FieldDetail { Deployed=true, DamagedBraces=GuardBrace.Port } };
+            var report=new DuelView { Map=Arena.Ridge, CombatRules=RidgeCombatRules.Braced }.PairedView();
+            int cost=report.Config.RepairCost+1;
+            Require(report.Config.TrySet(RidgeConfig.IndexOf("repairCost"),cost,out var changed),"repair price edit");
+            report.Config=changed;
+            string repair=DuelDesk.OperationFee(report,unit);
+            unit.Seat=1;
+            Require(repair==$"Repair · {cost} alloy per brace" && DuelDesk.OperationFee(report,unit)=="",
+                "stale or foreign repair price");
+            unit.Seat=0;
+            unit.Detail=default;
+            Require(DuelDesk.OperationFee(report,unit)=="","repair price survived restoration");
             bool flag=false,plain=false;
             foreach(var (width,height) in new[]{(960,540),(1440,900),(1600,900),(1920,1080),(3840,2160)})
             foreach(int type in new[]{100,115,130,150})
@@ -489,6 +554,21 @@ namespace Crossing.Editor
                 Require(hud.LabelWidth(DuelDesk.SupplyGap(RidgeConfig.MaxPriceQuote),12,false)<=advice.width-222 &&
                     hud.LabelWidth(DuelDesk.GatherTask(true,false,true),13,true)<=advice.width-222,
                     $"opening supply advice clipped at {width}/{type}");
+                var opRow=new DuelDesk.ActionPalette(hud,320,350,"Deployed","",false);
+                var keyRow=new DuelDesk.ActionPalette(hud,320,350,"Deployed","",true);
+                var service=new DuelDesk.ActionPalette(hud,320,350,"Deployed",repair,false);
+                var offers=new DuelDesk.ActionPalette(hud,320,350,null,"",false);
+                Require(opRow.Split && !offers.Split && !keyRow.Stacked && !service.Stacked &&
+                    (type==100 || !opRow.Stacked) && opRow.Operations==service.Operations &&
+                    keyRow.Operations==opRow.Operations && service.Stop==offers.Stop && opRow.Stop==offers.Stop &&
+                    service.Commands.xMax<=service.Stop.x && !service.Status.Overlaps(service.Price) &&
+                    hud.Actual(service.Price).width>=hud.LabelWidth(repair,15,false)*hud.PixelScale,
+                    $"status, fee or keyboard target clipped at {width}/{type}");
+                service.Block(hud);
+                Require(hud.Hit(hud.Actual(service.Price).center,false) &&
+                    !hud.Hit((hud.Actual(service.Commands).max+hud.Actual(service.Stop).min)*.5f,false),
+                    "price let a press through or claimed the unused field");
+                hud.BeginLayout(width,height,default);
                 // The availability mark is paint over a single command.
                 // A press while locked must never carry into an enabled frame.
                 var probe=DuelDesk.OfferArea(320,400,4,0);

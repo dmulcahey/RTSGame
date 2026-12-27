@@ -371,6 +371,78 @@ namespace Crossing.Editor
                 "original, untyped, lethal or foreign zero hull disclosed an incident");
         }
 
+        // Staged seat reports for one admitted hit. Compare the HUD with
+        // the real pointer preview, never assume the host accepted an order.
+        private static void BraceFunding(RidgeIncident fault, BattleEvent hit, Contact guard)
+        {
+            var worker = Body(7, Hull.Worker);
+            var spare = Body(8, Hull.Worker);
+            var report = Frame(Tick, hit.Serial, new[] { hit }, worker, spare, guard);
+            report.CombatRules = RidgeCombatRules.Grounded;
+            report.GuardSpeedMmPerSecond = Duel.GuardProjectileSpeed.Initial;
+            int cost = report.Config.RepairCost;
+            var target = new RidgeSelection.Target(RidgeSelection.Subject.Unit, guard.Id);
+            RidgeOrders.Order Preview(Contact who) => RidgeOrders.Resolve(report, new[] { who.Id }, target);
+            string Detail(bool compact = false) => DuelDesk.IncidentText(fault, report.Own, report, compact).Detail;
+            string empty = $"Broken · {cost} alloy to fix, 0 in stock";
+            Check(!Preview(worker).Allowed && Detail() == empty &&
+                DuelDesk.IncidentText(fault, report.Own, report, true) ==
+                    ("Guard #19 · Port", $"Brace out · 0/{cost} alloy"), "unfunded repair prompted a dispatch");
+
+            var hud = new FieldHud { LayoutOnly = true, Display = new RidgeHudSettings() };
+            hud.Begin(default);
+            hud.BeginLayout(1440, 810, default);
+            float width = Mathf.Max(hud.LabelWidth("Guard #19 · Port", 13, true),
+                hud.LabelWidth($"Brace out · 0/{cost} alloy", 13, false)) + 1;
+            Check(DuelDesk.IncidentText(fault, report.Own, report, hud: hud, width: width) ==
+                DuelDesk.IncidentText(fault, report.Own, report, true), "alert ignored its measured text area");
+
+            worker.State = Work.Build;
+            worker.PaidAlloy = cost;
+            Check(Preview(worker).WorkerId == worker.Id && !Preview(spare).Allowed && Detail() == empty,
+                "refundable escrow became stock or paid for a different worker");
+            worker.State = Work.Idle;
+            worker.PaidAlloy = 0;
+            report.KeepAlloy = report.Stock = cost;
+            Check(Preview(worker).Action == Maneuver.Repair && Detail() == $"Broken · {cost} alloy to fix" &&
+                Detail(true) == $"Brace out · {cost} alloy", "manual quote subtracted the Service reserve");
+            Check(report.Config.TrySet(RidgeConfig.IndexOf("repairCost"), cost + 1, out var changed), "repair edit");
+            report.Config = changed;
+            report.AlloyFraction = 25;
+            Check(!Preview(worker).Allowed && Detail() == $"Broken · {cost + 1} alloy to fix, {cost}.25 in stock",
+                "stale price or rounded wallet after a live edit");
+
+            worker.State = Work.Repair;
+            worker.RepairId = guard.Id;
+            Check(Preview(worker).WorkerId == worker.Id && Detail() == "Broken · Repair assigned" &&
+                Detail(true) == "Brace out · Assigned", "existing order lost its claim after stock changed");
+            report.Stock = changed.RepairCost;
+            Check(!Preview(spare).Allowed && Detail() == "Broken · Repair assigned",
+                "a second worker could displace a posted repair");
+            worker.Duty = Duty.Service;
+            Check(Detail() == "Broken · Repair assigned", "reserve changed an assignment into a payment");
+            worker.Seat = 1;
+            Check(Detail() == $"Broken · {changed.RepairCost} alloy to fix", "foreign job influenced a private quote");
+            worker.Seat = 0;
+            worker.RepairId = spare.Id;
+            Check(Detail() == $"Broken · {changed.RepairCost} alloy to fix", "unrelated repair claimed this Guard");
+            worker.Duty = Duty.Off;
+            worker.State = Work.Idle;
+            worker.Kind = Hull.Workshop;
+            worker.RepairId = guard.Id;
+            worker.Detail = new FieldDetail { Mode = FieldOp.Service, Target = guard.Id };
+            Check(Detail() == "Broken · Repair assigned", "workshop service omitted");
+            worker.Kind = Hull.Cradle;
+            worker.RepairId = -1;
+            worker.Detail = new FieldDetail { Mode = FieldOp.Recover, Target = guard.Id };
+            Check(Detail() == "Broken · Repair assigned", "Cradle recovery omitted");
+            report.EffectsThrough = hit.Serial;
+            Check(Detail() == "Failed" && Detail(true) == "Port brace failed", "seek retained a private quote");
+            report.EffectsThrough = 0;
+            report.SwitchPairedViewer(1);
+            Check(Detail() == "Failed" && Detail(true) == "Port brace failed", "other seat retained a private quote");
+        }
+
         // Ordered, staged Braced receipts through the real listener and
         // front reader. Full HP alone proves neither failure nor recovery.
         private static void BraceFailures()
@@ -406,10 +478,12 @@ namespace Crossing.Editor
             Check(alarm.TryTop(out var fault) && fault.Impact.Brace == GuardBrace.Port &&
                 !fault.Impact.Harmless && fault.Urgency == IncidentUrgency.High &&
                 fault.Damage == 0 && fault.Losses == 0 && fault.Hits == 1 &&
-                DuelDesk.IncidentText(fault, first.Own, first) == ("Guard #19 · Port brace", "Broken · Send a worker") &&
+                DuelDesk.IncidentText(fault, first.Own, first) ==
+                    ("Guard #19 · Port brace", $"Broken · {first.Config.RepairCost} alloy to fix, 0 in stock") &&
                 DuelDesk.IncidentText(fault, first.Own).Detail == "Failed" &&
                 DuelDesk.AttackWindow.TakeHighest(alarm) == IncidentUrgency.High && !alarm.TakeAlert(out _) &&
                 alarm.Acknowledge(1, 1), "intact hull silenced a real support failure");
+            BraceFunding(fault, port, broken);
             var stopped = Strike(2, Tick + 1, GuardBrace.None);
             var follow = reader.Show(Report(Tick + 1, 2, new[] { stopped }, broken));
             Check(follow.TryGet(1, out var kept) && kept.Hits == 2 && kept.Acknowledged &&
@@ -433,8 +507,8 @@ namespace Crossing.Editor
             var front = volley.Show(mixed);
             Check(front.Count == 1 && front.TryTop(out var batch) && batch.Impact.Brace == GuardBrace.Starboard &&
                 batch.Damage == 1 && batch.Hits == 4 && batch.Losses == 0 &&
-                DuelDesk.IncidentText(batch, mixed.Own, mixed).Detail == "Repair · 4 hits · 1 hull dmg" &&
-                DuelDesk.IncidentText(batch, mixed.Own, mixed, true).Detail == "Repair starboard brace" &&
+                DuelDesk.IncidentText(batch, mixed.Own, mixed).Detail == "Broken · 4 hits · 1 hull dmg" &&
+                DuelDesk.IncidentText(batch, mixed.Own, mixed, true).Detail == "Starboard brace out" &&
                 front.TakeAlert(out _) && !front.TakeAlert(out _), "mixed volley invented hull damage or duplicate alerts");
             var lost = Hit(5, 19, North, Tick + 1, true);
             lost.Outcome = RidgeImpactOutcome.Hull;

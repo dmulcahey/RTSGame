@@ -1665,8 +1665,8 @@ namespace Crossing
         // legacy bank must clear the floor and both sources of rigid bark.
         internal static void BindBankLitter(RidgeMap layout,Material ground,Material wood,Material trees)
         {
-            // Physical span of the Forest Leaves 02 scan, rounded to mm.
-            const float repeat=3.001f;
+            // Physical spans of Forest Leaves 02 and Brown Mud Rocks 01 in metres.
+            const float repeat=3.001f, ballast=1.300f;
             var response=layout.Foreland ? Load<Texture2D>("BankLitterResponse") : null;
             void Register(Material surface)
             {
@@ -1674,6 +1674,9 @@ namespace Crossing
                 surface.SetTexture("_LitterResponse",response);
             }
             ground.SetTexture("_Litter",layout.Foreland ? Load<Texture2D>("BankLitter") : null);
+            ground.SetFloat("_BallastMetres",layout.Foreland ? ballast : 0);
+            ground.SetTexture("_Ballast",layout.Foreland ? Load<Texture2D>("BankBallast") : null);
+            ground.SetTexture("_BallastResponse",layout.Foreland ? Load<Texture2D>("BankBallastResponse") : null);
             Register(ground);
             Register(wood);
             Register(trees);

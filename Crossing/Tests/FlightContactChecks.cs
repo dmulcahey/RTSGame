@@ -238,6 +238,24 @@ namespace Crossing
             Braces(RidgeCombatRules.Braced);
             Braces(RidgeCombatRules.Braced,true);
 
+            // Use the actual foreland relief rather than a flat scale lot.
+            foreach(var profile in new[]{RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
+            foreach(bool resized in new[]{false,true})
+            {
+                var land=prior.WithForeland();
+                var g=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,
+                    survey:resized ? land.WithScale(changed) : land,combatRules:profile);
+                Scenario.Order(g,0,Ready);
+                Scenario.Order(g,1,Ready);
+                g.StageScaleDuel();
+                int cross=g.StageScaleActor(0,Hull.Patrol,(-246700,-414250),hold:true);
+                int steep=g.StageScaleActor(0,Hull.Patrol,(-207900,-410525),hold:true);
+                int flat=g.StageScaleActor(0,Hull.Patrol,(-205200,-412125),hold:true);
+                int ward=g.StageScaleActor(1,Hull.Patrol,(-244060,-417770),hold:true);
+                int bow=g.StageScaleActor(1,Hull.Patrol,(-209500,-412125),hold:true);
+                g.CheckGroundStroke(cross,steep,flat,ward,bow,resized);
+            }
+
             var compact=RidgeMap.Generate(615,true).WithFrontier(true,true).WithCoast().WithBights().WithRelief();
             ScaleBattle(rules,map:compact).CheckFlightCut();
             for(int seat=0;seat<2;seat++) GuardSetup(rules).CheckDockSections(seat,rules);
@@ -535,7 +553,7 @@ namespace Crossing
         {
             var fs=Find(fsId)!;
             var cu=Find(cuId)!;
-            bool enabled=CombatRules==RidgeCombatRules.Braced;
+            bool enabled=CombatRules.HasBraces();
             FlightSection prior=default;
             void Posture(FieldOp op)
             {
@@ -631,6 +649,156 @@ namespace Crossing
             Cut(false,rotated:true);
             if(enabled) RejectFlightProbe(()=>ValidateFlightSection(cu,prior),"stale brace after packing");
             Console.WriteLine($"PASS staged {CombatRules} Guard supports, both sides, first contact, pack, scaled={resized}");
+        }
+
+        // Staged cuts through independently projected native rails and deck
+        // sections. Reproject after a survey, tread or rig change. Keep both
+        // the missing material and the false positive on the old yaw frame.
+        internal void CheckGroundStroke(int cross,int steep,int flat,int wardId,int bowId,bool resized)
+        {
+            bool grounded=CombatRules==RidgeCombatRules.Grounded;
+            var slope=Find(cross)!;
+            var bank=Find(steep)!;
+            var apron=Find(flat)!;
+            var ward=Find(wardId)!;
+            var bow=Find(bowId)!;
+            foreach(bool up in new[]{true,false})
+            {
+                var op=up ? FieldOp.Deploy : FieldOp.Pack;
+                foreach(int id in new[]{cross,steep,flat})
+                    Scenario.Order(this,0,new Directive(Maneuver.Operate,id,(int)op));
+                foreach(int id in new[]{wardId,bowId})
+                    Scenario.Order(this,1,new Directive(Maneuver.Operate,id,(int)op));
+                using var staged=new Scenario.Edit(this);
+                ward.SetFacing(1000000,0);
+                bow.SetFacing(1000,0);
+                slope.SetFacing(1000000,592593);
+                bank.SetFacing(-1000,0);
+                apron.SetFacing(1000000,-592593);
+                EnterPhase(RidgePhase.Travel);
+                try
+                {
+                    BeginFlightContacts();
+                    EndFlightContacts();
+                    void Ray(Unit target,int dx,int dy,int low,GuardBrace hand,double stock,double edited)
+                    {
+                        int x=target.MapX+dx,y=target.MapY+dy;
+                        int baseZ=CurrentPassages.Grade(target.MapX,target.MapY);
+                        const int drop=800;
+                        var segment=new Segment(x,y,baseZ+low+drop,x,y,baseZ+low);
+                        bool found=FirstFlightContact(segment,int.MaxValue,out var hit,out int id,out var section);
+                        if(!up || hand==GuardBrace.None)
+                        {
+                            if(found || hit.Found || id!=0 || section.Fit!=null)
+                                throw new InvalidOperationException($"Phantom shin {CombatRules} at {x},{y}: {id}");
+                            return;
+                        }
+                        double expected=resized ? edited : stock;
+                        double actual=low+drop*(1-hit.Time);
+                        if(!found || id!=target.Id || section.Brace!=hand || Math.Abs(actual-expected)>.05)
+                            throw new InvalidOperationException($"Shin {CombatRules} at {x},{y} expected {hand}/{expected}, got {id}/{section.Brace}/{actual}");
+                        ValidateFlightSection(target,section);
+                    }
+                    var port=grounded ? GuardBrace.Port : GuardBrace.None;
+                    var starboard=grounded ? GuardBrace.Starboard : GuardBrace.None;
+                    Ray(slope,241,-292,83,port,113.629,97.909);
+                    Ray(slope,-77,349,280,starboard,300.563,288.533);
+                    Ray(slope,176,-296,177,grounded ? GuardBrace.None : GuardBrace.Port,304.349,299.684);
+                    Ray(bank,157,228,267,port,342.068,342.237);
+                    Ray(bank,70,-449,-30,starboard,47.584,46.446);
+                    // The uphill deck now intercepts before the shin.
+                    if(grounded)
+                        Plate(bank,(0,-397,1022),(0,-397,222),resized ? 0 : 1,
+                            (1022-(resized ? 528.888 : 471.098))/800);
+                    else Ray(bank,0,-397,222,GuardBrace.Starboard,244.005,230.711);
+                    Ray(apron,resized ? -166 : -176,resized ? -280 : -296,resized ? 190 : 177,GuardBrace.Port,304.349,324.405);
+
+                    // Measured downhill firing station and unshortened first
+                    // tick. These are synthetic sweeps, with no aim or damage
+                    // assumptions. The two factions see the same map axes.
+                    void Plate(Unit target,(int X,int Y,int Z) a,(int X,int Y,int Z) b,
+                        int part,double time,GuardBrace side=GuardBrace.None)
+                    {
+                        int x=target.MapX,y=target.MapY,z=CurrentPassages.Grade(x,y);
+                        var segment=new Segment(x+a.X,y+a.Y,z+a.Z,x+b.X,y+b.Y,z+b.Z);
+                        bool found=FirstFlightContact(segment,int.MaxValue,out var hit,out int id,out var section);
+                        if(part<0)
+                        {
+                            if(found || hit.Found || id!=0 || section.Fit!=null)
+                                throw new InvalidOperationException($"Unexpected {CombatRules} contact at {a} to {b}: {id}/{hit.Part}");
+                            return;
+                        }
+                        if(!found || id!=target.Id || section.Ordinal!=part || section.Brace!=side ||
+                            Math.Abs(hit.Time-time)>2e-6)
+                            throw new InvalidOperationException($"{CombatRules} {target.Id} expected {part}/{side} at {time}, got {id}/{hit.Part}/{section.Brace} at {hit.Time}");
+                        ValidateFlightSection(target,section);
+                    }
+                    if(!resized)
+                    {
+                        bool rail=up && !grounded;
+                        Plate(slope,(2192,-3097,-214),(-87,123,445),rail ? 5 : 0,
+                            grounded ? .896627424 : rail ? .889237881 : .918809724,
+                            rail ? GuardBrace.Port : GuardBrace.None);
+                    }
+                    // A level deck stops this ray on a side wall. The tilted
+                    // deck leaves it clear of both hull and exposed supports.
+                    Plate(slope,(355,-1185,450),(-871,879,450),grounded ? -1 : 0,
+                        resized ? .433022551 : .429500988);
+                    // Upward and downward cuts through the Ward's tilted
+                    // chassis. Both shoulder plates remain independently level.
+                    Plate(ward,(0,0,200),(0,0,1150),0,grounded
+                        ? (resized ? .267191017 : .235820236) : (resized ? .264532064 : .233741243));
+                    Plate(ward,(0,0,1150),(0,0,200),2,grounded
+                        ? (resized ? .401815579 : .454244771) : (resized ? .496847494 : .543104455));
+                    foreach(int hand in new[]{-1,1})
+                    {
+                        var p=resized ? (521,hand*332,825) : (483,hand*345,771);
+                        Plate(ward,p,p,!up ? -1 : hand<0 ? 3 : 8,0,hand<0 ? GuardBrace.Port : GuardBrace.Starboard);
+                    }
+                    // The measured bow approach crossed the entire
+                    // lower body before the inset saddle. First entry, from
+                    // the native fixed triangles, wins in both postures. The
+                    // earlier profile still uses its level nose section.
+                    Plate(bow,(3448,0,385),(-550,0,524),grounded ? 0 : 1,grounded
+                        ? (resized ? .839796505 : .823119350) : (resized ? .734981410 : .746567756));
+                    if(grounded)
+                    {
+                        // Reject a filled waist, the open gap under the keel
+                        // and a glancing pass beside the folded chine.
+                        // Approach and retreat through the adjacent solid face.
+                        if(resized)
+                        {
+                            Plate(bow,(-252,-4,472),(-169,-12,518),-1,0);
+                            Plate(bow,(82,-143,391),(-318,-113,243),-1,0);
+                            Plate(bow,(155,13,540),(177,21,538),-1,0);
+                            Plate(bow,(155,26,558),(158,-13,543),0,.297665420);
+                            Plate(bow,(158,-13,543),(155,26,558),0,0);
+                        }
+                        else
+                        {
+                            Plate(bow,(-241,16,447),(-166,9,490),-1,0);
+                            Plate(bow,(66,-134,364),(-295,-106,225),-1,0);
+                            Plate(bow,(128,33,512),(149,41,511),-1,0);
+                            Plate(bow,(129,48,529),(131,7,514),0,.313891620);
+                            Plate(bow,(131,7,514),(129,48,529),0,0);
+                        }
+                    }
+                    foreach(var target in new[]{ward,slope})
+                    {
+                        var fit=Scale.FlightPlate(sides[target.Seat],Hull.Patrol,false,up)!;
+                        foreach(ref readonly var p in fit.Sections)
+                        {
+                            // Any yaw and tread rotation must fit the grid,
+                            // including a high corner outside the yaw circle.
+                            double r=Math.Max(Math.Abs(p.Left),Math.Abs(p.Right));
+                            double f=Math.Max(Math.Abs(p.Rear),Math.Abs(p.Nose));
+                            if(fit.GroundRadius<Math.Sqrt(r*r+f*f+p.High*p.High))
+                                throw new InvalidOperationException("Inclined Guard outside flight candidate radius");
+                        }
+                    }
+                }
+                finally { EnterPhase(RidgePhase.Idle); }
+            }
         }
 
         private static void RejectFlightProbe(Action operation,string why)

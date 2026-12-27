@@ -9,8 +9,9 @@ namespace Crossing
     public sealed partial class RidgeMap
     {
         public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14, CapeVersion=15, HeadlandVersion=16;
-        public const int GullyVersion=17, OutcropVersion=18, ForelandVersion=19;
-        public bool Foreland=>ProfileOffset==ForelandOffset;
+        public const int GullyVersion=17, OutcropVersion=18, ForelandVersion=19, TerraceVersion=20;
+        public bool Terraces=>ProfileOffset==TerraceOffset;
+        public bool Foreland=>ProfileOffset==ForelandOffset || Terraces;
         public bool Outcrops=>ProfileOffset==OutcropOffset || Foreland;
         public bool Gullies=>ProfileOffset==GullyOffset || Outcrops;
         public bool Headlands=>ProfileOffset==HeadlandOffset || Gullies;
@@ -52,6 +53,7 @@ namespace Crossing
         public RidgeMap WithGullies()=>ShoreProfile(GullyOffset);
         public RidgeMap WithOutcrops()=>ShoreProfile(OutcropOffset);
         public RidgeMap WithForeland()=>ShoreProfile(ForelandOffset);
+        public RidgeMap WithTerraces()=>ShoreProfile(TerraceOffset);
         private RidgeMap ShoreProfile(int offset)
         {
             if(!Coastal) throw new InvalidOperationException("Choose a coastal survey first.");
@@ -910,7 +912,7 @@ namespace Crossing
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
             sailingIndex=Battlefield.WallIndex.Build(sailing);
-            if(map.Outcrops) (beds,outcropPeaks)=CompileBeds(wind,map.Foreland);
+            if(map.Outcrops) (beds,outcropPeaks)=CompileBeds(wind,map.Foreland,map.Terraces);
         }
 
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>

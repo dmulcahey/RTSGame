@@ -28,12 +28,16 @@ internal static partial class NetworkChecks
     {
         // Independent protocol assertion. A new peer requires a deliberate
         // update here and an old-peer refusal in StalledReader.
-        const uint expected = 0x33334C44u;
+        // Reject an arena addition that could alias scale or combat bits
+        // before the first packet is sent, including future map codes.
+        foreach(Arena arena in Enum.GetValues(typeof(Arena)))
+            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps a DL34 profile flag");
+        const uint expected = 0x34334C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x32334C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x33334C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -98,13 +102,16 @@ internal static partial class NetworkChecks
     {
         Require(view.Map == Arena.Ridge && view.Remaining.Length == view.Layout.SiteTotal,
             "expected finite Ridge deposits");
+        // Independent of the production predicates used by both codecs.
+        bool supportsBraces=view.CombatRules is RidgeCombatRules.Braced or RidgeCombatRules.Grounded;
+        bool supportsFlight=supportsBraces || view.CombatRules==RidgeCombatRules.Transit;
         var ids = new HashSet<int>();
         foreach (var c in view.Units)
         {
             Require(c.Id > 0 && ids.Add(c.Id) && c.Health > 0 && c.Health <= c.Maximum,
                 $"duplicate or dead contact {c.Id}");
             var braces=c.Detail.DamagedBraces;
-            Require(braces==GuardBrace.None || view.CombatRules==RidgeCombatRules.Braced &&
+            Require(braces==GuardBrace.None || supportsBraces &&
                 c.Kind==Hull.Patrol && braces is GuardBrace.Port or GuardBrace.Starboard or GuardBrace.Both,
                 $"invalid brace condition for {c.Id}");
             if (c.Seat == view.Seat) continue;
@@ -136,7 +143,7 @@ internal static partial class NetworkChecks
             Require((hit.Brace!=GuardBrace.None)==(braceHit || fixedBrace) && hit.IsRepair==(fixedBrace || hit.Repaired>0),
                 "wrong brace or repair classification");
             if(braceHit || fixedBrace)
-                Require(view.CombatRules==RidgeCombatRules.Braced && !hit.Lethal && hit.Damage==0 && hit.Repaired==0 &&
+                Require(supportsBraces && !hit.Lethal && hit.Damage==0 && hit.Repaired==0 &&
                     (braceHit ? hit.Phase==RidgeEventPhase.Impact && hit.Brace is GuardBrace.Port or GuardBrace.Starboard :
                         hit.Phase==RidgeEventPhase.Instant && hit.Brace is GuardBrace.Port or GuardBrace.Starboard) &&
                     (view.ReportedContact(hit.Target) is not { } target || target.Kind==Hull.Patrol),
@@ -148,7 +155,7 @@ internal static partial class NetworkChecks
                 bool launch = hit.Phase == RidgeEventPhase.Launch;
                 bool contact = hit.Phase == RidgeEventPhase.Impact;
                 bool point = (hit.X,hit.Y,hit.Z) == (hit.TX,hit.TY,hit.TZ);
-                Require(view.CombatRules is RidgeCombatRules.Transit or RidgeCombatRules.Braced && hit.Repaired == 0 &&
+                Require(supportsFlight && hit.Repaired == 0 &&
                     (launch ? hit.Source > 0 && hit.LaunchSerial == serial :
                         hit.Source == -1 && hit.LaunchSerial >= 0 && hit.LaunchSerial < serial) &&
                     (contact ? hit.Target > 0 : hit.Target == -1) &&
@@ -1047,7 +1054,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {

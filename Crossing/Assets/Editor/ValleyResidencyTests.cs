@@ -422,28 +422,34 @@ namespace Crossing.Editor
                 CheckMap("Stone","rock_face_03",2.7f,147,(14,7,55),(12,3,128),(9,13,212));
                 CheckMap("Soil","rocky_terrain_02",90,102,(5,12,48),(6,15,128),(7,14,138));
                 CheckMap("Asphalt","worn_asphalt",2,84,(1,3,67),(8,0,98));
-                // A switch must clear both samplers, even on a bank of
+                // A switch must clear both scan pairs, even on a bank of
                 // identical dimensions. A missing or exchanged channel
                 // must fail independently of the shader's default values.
                 var coast=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast().AtScale();
                 var woods=coast.WithForeland();
                 bool Registered(Material m)=>Mathf.Abs(m.GetFloat("_LitterMetres")-3.001f)<.0001f &&
                     m.GetTexture("_LitterResponse")==Resources.Load<Texture2D>("Valley/BankLitterResponse");
+                bool AggregateBound()=>Mathf.Abs(stone.GetFloat("_BallastMetres")-1.300f)<.0001f &&
+                    stone.GetTexture("_Ballast")==Resources.Load<Texture2D>("Valley/BankBallast") &&
+                    stone.GetTexture("_BallastResponse")==Resources.Load<Texture2D>("Valley/BankBallastResponse");
                 bool ForestBound()=>Registered(stone) && Registered(wood) && Registered(trees) &&
                     stone.GetTexture("_Litter")==Resources.Load<Texture2D>("Valley/BankLitter");
                 ValleyScene.BindBankLitter(woods,stone,wood,trees);
                 Check(ForestBound(),"Forest floor not bound on the new approach.");
-                foreach(string slot in new[]{"_Litter","_LitterResponse"})
+                Check(AggregateBound(),"Service bed not bound on the new approach.");
+                foreach(string slot in new[]{"_Litter","_LitterResponse","_Ballast","_BallastResponse"})
                 {
                     var image=stone.GetTexture(slot) as Texture2D ??
                         throw new InvalidOperationException("Missing scan "+slot);
                     var profile=(TextureImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(image));
-                    Check(profile.sRGBTexture==(slot=="_Litter") && !profile.alphaIsTransparency &&
-                        image.width==2048 && image.height==2048 && image.mipmapCount==12 &&
+                    bool ballast=slot=="_Ballast" || slot=="_BallastResponse";
+                    int extent=ballast ? 1024 : 2048;
+                    Check(profile.sRGBTexture==(slot=="_Litter" || slot=="_Ballast") && !profile.alphaIsTransparency &&
+                        image.width==extent && image.height==extent && image.mipmapCount==(ballast ? 11 : 12) &&
                         !image.isReadable && image.filterMode==FilterMode.Trilinear &&
                         image.wrapMode==TextureWrapMode.Repeat,"Invalid texture import "+slot);
                     // Metal cannot read compressed BC3 blocks directly. Sample
-                    // the 2K chain at 16x16 to select mip 7, leaving the
+                    // at 16x16 to select mip 6 (1K) or 7 (2K), leaving the
                     // production texture compressed and CPU-inaccessible.
                     const int side=16;
                     var prior=RenderTexture.active;
@@ -455,12 +461,25 @@ namespace Crossing.Editor
                         var request=AsyncGPUReadback.Request(sampled,0,
                             UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm);
                         request.WaitForCompletion();
-                        Check(!request.hasError,"Forest floor readback failed "+slot);
+                        Check(!request.hasError,"Bank scan readback failed "+slot);
                         var block=request.GetData<Color32>();
                         // Independent source-block means, bottom row first. Alpha
                         // is registered height or normal X, never transparency.
                         int high=block[13*side+12].a,low=block[5*side+8].a,rough=block[4*side+1].b;
-                        if(slot=="_Litter")
+                        if(slot=="_Ballast")
+                        {
+                            int peak=block[15*side+7].a, dip=block[2*side+13].a;
+                            Check(Math.Abs(peak-169)<16 && Math.Abs(dip-43)<16,
+                                $"Aggregate height expected 169/43, got {peak}/{dip}.");
+                        }
+                        else if(slot=="_BallastResponse")
+                        {
+                            var sample=block[4*side+1];
+                            Check(Math.Abs(sample.a-120)<16 && Math.Abs(sample.g-116)<16 &&
+                                Math.Abs(rough-142)<16 && Math.Abs(sample.r-227)<16,
+                                $"Aggregate X/Y/roughness/cavity expected 120/116/142/227, got {sample.a}/{sample.g}/{rough}/{sample.r}.");
+                        }
+                        else if(slot=="_Litter")
                             Check(Math.Abs(high-135)<16 && Math.Abs(low-58)<16,
                                 $"Litter height expected 135/58, got {high}/{low}.");
                         else
@@ -473,6 +492,8 @@ namespace Crossing.Editor
                         RenderTexture.ReleaseTemporary(sampled);
                     }
                 }
+                stone.SetTexture("_Ballast",stone.GetTexture("_BallastResponse"));
+                Check(!AggregateBound(),"Exchanged gravel maps were accepted.");
                 stone.SetTexture("_Litter",stone.GetTexture("_LitterResponse"));
                 Check(!ForestBound(),"The forest controls accepted exchanged surface maps.");
                 ValleyScene.BindBankLitter(coast.WithOutcrops(),stone,wood,trees);
@@ -480,8 +501,12 @@ namespace Crossing.Editor
                     Check(material.GetFloat("_LitterMetres")==0 && material.GetTexture("_LitterResponse")==null,
                         "A previous survey retained the forest response.");
                 Check(stone.GetTexture("_Litter")==null,"A previous survey retained forest colour.");
+                Check(stone.GetFloat("_BallastMetres")==0 && stone.GetTexture("_BallastResponse")==null &&
+                    stone.GetTexture("_Ballast")==null,"A previous survey retained gravel.");
                 ValleyScene.BindBankLitter(woods,stone,wood,trees);
-                Check(ForestBound(),"Returning to the approach lost its surface maps.");
+                Check(ForestBound() && AggregateBound(),"Returning to the approach lost its surface maps.");
+                stone.SetTexture("_BallastResponse",null);
+                Check(!AggregateBound(),"Missing gravel response was accepted.");
                 trees.SetTexture("_LitterResponse",null);
                 Check(!ForestBound(),"Missing conifer response was accepted.");
 

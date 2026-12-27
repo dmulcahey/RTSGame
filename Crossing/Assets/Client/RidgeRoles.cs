@@ -171,9 +171,9 @@ namespace Crossing
             var deck = fitting.Pose(position, heading, distance, weight, time);
             if (unit.Kind==Hull.Worker && reports && fitting.Ready(time)) receipts++;
             if (clamped) fitting.Reset();
-            int? bearing=unit.Kind==Hull.Patrol && unit.WorldScale && unit.Detail.Deployed &&
-                report.CombatRules==RidgeCombatRules.Braced ? Duel.FlightBearing(unit.FaceX,unit.FaceY) : (int?)null;
-            fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface,unit.Detail.DamagedBraces,bearing);
+            var hold=unit.Kind==Hull.Patrol && unit.WorldScale && unit.Detail.Deployed &&
+                report.CombatRules.HasBraces() ? new Hold(report,unit,faction) : (Hold?)null;
+            fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface,unit.Detail.DamagedBraces,hold);
             fitting.Weapon?.Track(position, aim,
                 reports ? unit.Rounds : 0, time);
             return deck;
@@ -266,7 +266,7 @@ namespace Crossing
 
         internal Vector3? GuardServicePoint(Contact unit,GuardBrace side,Camera lens)
         {
-            if(report==null || report.CombatRules!=RidgeCombatRules.Braced ||
+            if(report==null || !report.CombatRules.HasBraces() ||
                 unit.Kind!=Hull.Patrol || !unit.WorldScale || !unit.Detail.Deployed || unit.Health<=0 ||
                 !ReferenceEquals(report.ReportedContact(unit.Id),unit)) return null;
             return CurrentFitting(report,unit)?.ServicePoint(side,lens,mountedMeshes);
@@ -456,6 +456,17 @@ namespace Crossing
             }
         }
 
+        private readonly struct Hold
+        {
+            internal readonly int X,Y,Bearing;
+            internal readonly RidgeMap? Map;
+            internal Hold(DuelView report,Contact unit,Side faction)
+            {
+                X=unit.X; Y=unit.Y; Bearing=Duel.FlightBearing(unit.FaceX,unit.FaceY);
+                Map=faction==Side.FarShore && report.CombatRules==RidgeCombatRules.Grounded ? report.Layout : null;
+            }
+        }
+
         private sealed class Fitting
         {
             // Dimensions here are in the original WalkerMesh.BuildDeck space.
@@ -593,15 +604,23 @@ namespace Crossing
                 {
                     // These two dedicated native parts do not carry the
                     // shell's health block. Keep their intact mesh and bounds.
-                    if(broken) block.SetFloat(Broken,1);
+                    if(broken)
+                    {
+                        // The wing and shin each have one native frame across
+                        // LODs. Their bounds differ slightly as fittings drop
+                        // out. Use a single rest frame even across a fade.
+                        var envelope=levels[0].localBounds;
+                        for(int i=1;i<levels.Length;++i) envelope.Encapsulate(levels[i].localBounds);
+                        var centre=envelope.center;
+                        block.SetVector(Broken,new Vector4(centre.x,centre.y,centre.z,1/envelope.extents.z));
+                    }
                     foreach(var part in levels) part.SetPropertyBlock(broken ? block : null);
                 }
             }
             private SupportFinish? finish;
 
-            // The swept inner sections use yaw alone. The chassis and soles
-            // still follow the sampled slope. Join their two frames with the
-            // existing Ward actuator or Sweep links, outside the weapon rig.
+            // The Ward and the original Braced Sweep have yaw-only contacts.
+            // Only the Grounded Sweep also articulates the swept receiver.
             private sealed class HoldMount
             {
                 private readonly Vector3 socket,receiver,foot;
@@ -633,6 +652,15 @@ namespace Crossing
                         : new Vector3(-1,.047f,.306f);
                     var ray=new Ray(plate.TransformPoint(from),plate.TransformVector(shoe==null ? Vector3.down : Vector3.right).normalized);
                     return service.Hit(lens,Time.frameCount,ray,out float at,solidOnly:true) ? ray.GetPoint(at) : (Vector3?)null;
+                }
+
+                internal void Seat((double R,double F,double U) shift)
+                {
+                    var end=foot+new Vector3((float)shift.R,(float)shift.U,(float)shift.F)*.001f;
+                    shoe!.SetLocalPositionAndRotation(end,Quaternion.identity);
+                    var run=end-receiver;
+                    plate.localRotation=Quaternion.LookRotation(run,Vector3.Cross(Vector3.forward,run));
+                    plate.localScale=new Vector3(gauge,gauge,run.magnitude/plate.Find("Ankle").localPosition.z);
                 }
 
                 internal void FollowDeck()
@@ -686,6 +714,17 @@ namespace Crossing
 
             private HoldMount? port,starboard;
             private Quaternion? supportSlope;
+            private Hold planted;
+            private Quaternion inclination;
+
+            private void Retract()
+            {
+                if(planted.Map==null) return;
+                port!.Seat(default);
+                starboard!.Seat(default);
+                planted=default;
+            }
+
             internal Vector3? ServicePoint(GuardBrace side,Camera lens,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes)
             {
                 var mount=side==GuardBrace.Port ? port : side==GuardBrace.Starboard ? starboard : null;
@@ -693,7 +732,7 @@ namespace Crossing
             }
 
             internal void Posture(bool deployed,Vector3 position,Quaternion heading,float seconds,Material surface,
-                GuardBrace failures,int? holdBearing)
+                GuardBrace failures,Hold? contact)
             {
                 if (survey != null)
                 {
@@ -728,19 +767,39 @@ namespace Crossing
                 finish?.Show(deployed ? failures : GuardBrace.None);
                 if (support.gameObject.activeSelf != deployed) support.gameObject.SetActive(deployed);
                 // Planted supports stay on their feet through deck vibration.
+                var hold=contact.GetValueOrDefault();
+                if(hold.Map==null) Retract();
                 if (!deployed) return;
-                if(!holdBearing.HasValue)
+                if(supportSlope.HasValue && (!contact.HasValue || hold.Map!=null))
                 {
-                    if(supportSlope.HasValue)
-                    {
-                        port!.FollowDeck();
-                        starboard!.FollowDeck();
-                        supportSlope=null;
-                    }
+                    port!.FollowDeck();
+                    starboard!.FollowDeck();
+                    supportSlope=null;
+                }
+                if(!contact.HasValue)
+                {
                     support.SetPositionAndRotation(position,heading);
                     return;
                 }
-                var yaw=Quaternion.Euler(0,holdBearing.Value*.1f,0);
+                var yaw=Quaternion.Euler(0,hold.Bearing*.1f,0);
+                if(hold.Map!=null)
+                {
+                    // Keep the prepared stance only for the same public
+                    // survey, scale, position and chassis bearing.
+                    if(!ReferenceEquals(planted.Map,hold.Map) || planted.X!=hold.X ||
+                        planted.Y!=hold.Y || planted.Bearing!=hold.Bearing)
+                    {
+                        var grade=RidgePatrolPose.Measure(hold.Map,hold.X,hold.Y,hold.Bearing,
+                            Side.FarShore,deployed:true);
+                        inclination=grade.Up==0 ? yaw : yaw*Quaternion.FromToRotation(Vector3.up,
+                            new Vector3((float)grade.Right,(float)grade.Up,(float)grade.Forward));
+                        port!.Seat(grade.AnkleShift(true));
+                        starboard!.Seat(grade.AnkleShift(false));
+                        planted=hold;
+                    }
+                    support.SetPositionAndRotation(position,inclination);
+                    return;
+                }
                 support.SetPositionAndRotation(position,yaw);
                 var slope=Quaternion.Inverse(yaw)*heading;
                 if(supportSlope.HasValue && supportSlope.Value.Equals(slope)) return;
@@ -1052,6 +1111,7 @@ namespace Crossing
 
             internal void Reset()
             {
+                Retract();
                 if (Kind == Hull.Worker) Load(0, false, 0);
                 FinishHandoff();
                 released=default;

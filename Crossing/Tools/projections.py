@@ -25,6 +25,8 @@ def patrol_inputs(project):
         yield project/'Tools'/script
     for code in ('RidgeWalkerFit', 'RidgeCombatMount', 'RidgeRigParts', 'RidgeRoles', 'RidgeCompany'):
         yield project/'Assets/Client'/(code+'.cs')
+    yield project/'Assets/Walkers/WalkerFactory.cs'
+    yield project/'Assets/Core/RidgeFlightContacts.cs'
     yield project/'Assets/Resources/RidgeLod.json'
     valley = project/'Assets/Valley/Resources/Valley'
     yield valley/'RidgeWorks.mat'

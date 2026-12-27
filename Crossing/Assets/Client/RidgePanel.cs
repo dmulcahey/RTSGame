@@ -226,7 +226,7 @@ namespace Crossing
                 RidgeSelectionInfo(v,t,onScreen,selection.x+12,selection.y);
             }
             string title="";
-            string? advice=contextual ? RidgeActions(v,t,actions.x,actions.y,out title) : null;
+            string? advice=contextual ? RidgeActions(v,t,actions.x,actions.y,targeting,out title) : null;
             if (study) advice=RidgeProjects(v,t.First!,projects) ?? advice;
             advice=RidgeShortcuts(v,t,selection,actions,onScreen) ?? advice;
             StandingPanel(v,t);
@@ -507,7 +507,7 @@ namespace Crossing
 
         internal static string? BraceStatus(DuelView v,Contact u)
         {
-            if(v.CombatRules!=RidgeCombatRules.Braced || u.Kind!=Hull.Patrol ||
+            if(!v.CombatRules.HasBraces() || u.Kind!=Hull.Patrol ||
                 v.PublicAudience || u.Seat!=v.Seat || !v.Player(v.Seat)) return null;
             // Other sources of cover remain valid. Packing cannot restore
             // a failed part and a single refit cannot clear two failures.
@@ -1116,14 +1116,91 @@ namespace Crossing
             return new Rect(x+slot*width,y,width,TaskHeight);
         }
 
-        private string? RidgeActions(DuelView v,RidgeTotals t,float x,float y,out string title)
+        // Keep the two learned targets fixed. A short status fits under
+        // Operations. A binding, larger type or a running job gets as much
+        // of the old reading surface as its text actually needs.
+        internal readonly struct ActionPalette
+        {
+            internal readonly Rect Band,Commands,Operations,Stop,Status,Price;
+            internal readonly bool Stacked;
+            internal bool Split=>Commands.xMax<Stop.x;
+            internal ActionPalette(FieldHud hud,float x,float y,string? state,string fee,bool shortcuts)
+            {
+                Band=new Rect(x,y+OrderHeight,ActionWidth,TaskHeight);
+                Commands=new Rect(x,Band.y,OfferWidth,TaskHeight);
+                Stop=new Rect(Commands.xMax,Band.y,ActionWidth-OfferWidth,TaskHeight);
+                Operations=Status=Price=default;
+                Stacked=false;
+                if(state==null) return;
+                Operations=new Rect(x,Band.y,158,TaskHeight);
+                int panel=hud.Display?.ScalePercent??100;
+                float Width(string caption,int size)=>hud.LabelWidth(caption,
+                    Mathf.Max(size,FieldHud.RequestedSize(size,hud.TextSize,panel)),false);
+                var second=KeyText(Operations,hud.PixelScale,0,true).Detail;
+                if(fee.Length==0 && !CompactAt(hud.PixelScale) && CompactStrip(hud,shortcuts) &&
+                    Width(state,15)*hud.PixelScale<=hud.Actual(second).width)
+                {
+                    Commands=Operations;
+                    Status=second;
+                    Stacked=true;
+                    return;
+                }
+                const float inset=12;
+                // Reserve a physical pixel for independently snapped edges.
+                float need=Mathf.Max(Width(state,16),fee.Length==0 ? 0 : Width(fee,15));
+                float span=Mathf.Min(OfferWidth-Operations.width-2*inset,
+                    Mathf.Ceil(need+1/hud.PixelScale));
+                float line=fee.Length==0 ? TaskHeight : TaskHeight*.5f;
+                Status=new Rect(Operations.xMax+inset,Band.y,span,line);
+                if(fee.Length!=0) Price=new Rect(Status.x,Status.yMax,span,line);
+                Commands=new Rect(x,Band.y,Operations.width+2*inset+span,TaskHeight);
+            }
+
+            internal void Block(FieldHud hud)
+            {
+                if(!Split) hud.Block(Band);
+                else { hud.Block(Commands); hud.Block(Stop); }
+            }
+        }
+
+        internal static string OperationFee(DuelView v,Contact actor) =>
+            actor.Detail.DamagedBraces!=GuardBrace.None && BraceStatus(v,actor)!=null ?
+                $"Repair · {v.Config.RepairCost} alloy per brace" : "";
+
+#if UNITY_EDITOR
+        // Inactive test desk. Read the production palette's submitted hits,
+        // including parent blockers and the real keyboard traversal order.
+        internal FieldHud InspectPalette(DuelView report,int actor,int width,int height)
+        {
+            ui.LayoutOnly=true;
+            ui.Display=hudSettings;
+            ui.Begin(default);
+            ui.BeginLayout(width,height,default);
+            selected.Clear();
+            selected.Add(actor);
+            var actions=ActionArea;
+            RidgeActions(report,CountRidge(report),actions.x,actions.y,false,out _);
+            return ui;
+        }
+#endif
+
+        private string? RidgeActions(DuelView v,RidgeTotals t,float x,float y,bool targeting,out string title)
         {
             const float orderWidth=OfferWidth;
-            var band=new Rect(x,y+OrderHeight,ActionWidth,TaskHeight);
-            var stop=new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height);
-            CommandSurface(new Rect(x,band.y,orderWidth,band.height),HudSurface.Command,Enamel,true,false);
-            CommandSurface(stop,HudSurface.Command,ChartMetal,false,true);
-            ui.Block(band);
+            bool studying=!targeting && t.Count==1 && t.First!=null && RidgeAdvance.StudyAt(v,t.First).Id>0;
+            bool train=(t.Producer!=null || studying) && !placement.HasValue;
+            bool building=t.Builders>0 && !train;
+            var active=!targeting && !placement.HasValue && !train && !building && !t.ShowConvoy &&
+                t.Count==1 && t.First is { BuildTicks:0 } unit &&
+                (RidgeDesigns.Added(unit.Kind) || unit.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout) ? unit : null;
+            string? state=active==null ? null : OperationStatus(v,active,CompactCommands);
+            string fee=active==null ? "" : OperationFee(v,active);
+            var palette=new ActionPalette(ui,x,y,state,fee,showFieldKeys);
+            var band=palette.Band;
+            var stop=palette.Stop;
+            CommandSurface(palette.Commands,HudSurface.Command,Enamel,true,palette.Split);
+            CommandSurface(stop,HudSurface.Command,ChartMetal,palette.Split,true);
+            palette.Block(ui);
             if (ChoosingOperationTarget)
             {
                 title=OperationHint(v,false);
@@ -1158,9 +1235,6 @@ namespace Crossing
                     "Cancel","Esc",CancelBuild,active:true);
                 return null;
             }
-            bool studying=t.Count==1 && t.First!=null && RidgeAdvance.StudyAt(v,t.First).Id>0;
-            bool train=(t.Producer!=null || studying) && !placement.HasValue;
-            bool building=t.Builders>0 && !train;
             bool launching=train && t.Producer?.Kind==Hull.Dock;
             string? advice=null;
             if (placement.HasValue && v.Layout.FreePlacement)
@@ -1306,12 +1380,15 @@ namespace Crossing
                     DrawProductionOffer(face,kind,v.Own,verb,label,quote,used,limit,live,tint);
                 }
             }
-            else if (!placement.HasValue && t.Count==1 && t.First is Contact active && active.BuildTicks==0 &&
-                (RidgeDesigns.Added(active.Kind) || active.Kind is Hull.Patrol or Hull.Heavy or Hull.Scout))
+            else if (state!=null)
             {
-                CommandKey(new Rect(x,band.y,158,band.height),"Operations",Shortcut(RidgeKey.Operations),ToggleOperations,
-                    active:operationsOpen);
-                ui.Fit(new Rect(x+170,band.y,orderWidth-182,band.height),OperationStatus(v,active,CompactCommands),16,White);
+                CommandKey(palette.Operations,"Operations",Shortcut(RidgeKey.Operations),ToggleOperations,
+                    active:operationsOpen,detail:palette.Stacked ? state : "");
+                if(!palette.Stacked)
+                {
+                    ui.Fit(palette.Status,state,16,White);
+                    if(fee.Length!=0) ui.Fit(palette.Price,fee,15,Amber);
+                }
             }
             else
             {

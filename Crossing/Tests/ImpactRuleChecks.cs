@@ -260,9 +260,8 @@ namespace Crossing
 
         // Deliberately staged protocol controls. A lamp, deck or hull
         // identifier cannot be passed off as a broken hold or a paid patch.
-        private static void BraceProtocol()
+        private static void BraceProtocol(RidgeCombatRules profile)
         {
-            const RidgeCombatRules profile=RidgeCombatRules.Braced;
             var hit=new BattleEvent { Phase=RidgeEventPhase.Impact, Source=-1, Target=19, Serial=3,
                 Outcome=RidgeImpactOutcome.BraceHit, Brace=GuardBrace.Port };
             var mend=new BattleEvent { Source=13, Target=19, Serial=4,
@@ -300,7 +299,8 @@ namespace Crossing
 
         internal static void ImpactPilot()
         {
-            BraceProtocol();
+            BraceProtocol(RidgeCombatRules.Braced);
+            BraceProtocol(RidgeCombatRules.Grounded);
             const RidgeCombatRules district=RidgeCombatRules.District, prior=RidgeCombatRules.Original;
             Require(!RuntimeHelpers.IsReferenceOrContainsReferences<RidgeLaunchContext>(),"Payload retained a reference");
             var c=RidgeConfig.Standard;
@@ -311,7 +311,7 @@ namespace Crossing
                 foreach(Hull target in Enum.GetValues<Hull>())
                     Require(payload.Counter(target)==c.Shot(gun,target,n),"Copied counter mismatch "+gun+"/"+target);
             }
-            foreach(var rule in new[]{prior,district,RidgeCombatRules.Transit,RidgeCombatRules.Braced})
+            foreach(var rule in new[]{prior,district,RidgeCombatRules.Transit,RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
                 Require(RidgeConfig.PositiveHitFloor(rule)==(rule==prior ? 1 : 0) &&
                     RidgeImpactResult.Resolve(9,0,0,rule).HullDamage==RidgeConfig.PositiveHitFloor(rule),
                     $"Tactical floor differs from protected hit under {rule}");
@@ -325,7 +325,7 @@ namespace Crossing
                 try { c.CaptureLaunch(Hull.Patrol,amount,district); throw new Exception("Nonpositive launch accepted"); }
                 catch(ArgumentOutOfRangeException) {}
             }
-            foreach(var invalid in new[]{(RidgeCombatRules)0,(RidgeCombatRules)5})
+            foreach(var invalid in new[]{(RidgeCombatRules)0,(RidgeCombatRules)6})
             {
                 try { c.Shot(Hull.Cutter,Hull.Base,1,invalid); throw new Exception("Invalid direct rule accepted"); }
                 catch(ArgumentOutOfRangeException) {}

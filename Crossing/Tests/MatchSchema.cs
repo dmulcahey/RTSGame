@@ -205,7 +205,7 @@ namespace Crossing
         {
             int entries=Verify();
             DuelChecks.CapacityBudgets();
-            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}/v{(int)RidgeCombatRules.Transit}/v{(int)RidgeCombatRules.Braced}");
+            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}/v{(int)RidgeCombatRules.Transit}/v{(int)RidgeCombatRules.Braced}/v{(int)RidgeCombatRules.Grounded}");
         }
 
         // Excluding the outer cache must not silently exempt a new
@@ -441,7 +441,7 @@ namespace Crossing
                     throw new InvalidOperationException($"Review combat state contract {key} ({actual}).");
             }
             Combat("Crossing.Duel.<CombatRules>k__BackingField","Crossing.RidgeCombatRules");
-            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2,Transit=3,Braced=4");
+            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2,Transit=3,Braced=4,Grounded=5");
             Combat("Crossing.Duel.<GuardSpeedMmPerSecond>k__BackingField","System.Int32");
             Combat("Crossing.Duel.flights","Crossing.Duel+FlightLedger");
             Combat("Crossing.BattleEvent.Outcome","Crossing.RidgeImpactOutcome");
@@ -474,7 +474,7 @@ namespace Crossing
             // queued commands, labs and the private deployment outcome. Site
             // trigonometry and preset version derive from those inputs. The
             // legacy byte sequence is checked independently in ScaleWire.
-            // Only Braced assigns the prior reserved actor byte. The
+            // Only brace profiles assign the prior reserved actor byte. The
             // retired site/owner arrays never contributed bytes on Ridge.
             // Explicit rosters persist participant declarations, permissions,
             // active seats and exact surveyed starts. Restore rebuilds home

@@ -27,7 +27,8 @@ namespace Crossing
             var quiet=SeatPacket(live,out var staged);
             const int map=sizeof(byte)+5*sizeof(int), profile=map+sizeof(byte)+sizeof(int);
             const int geometry=profile+sizeof(int);
-            int speed=geometry+RidgeMountGeometry.Identity.Length;
+            int speed=geometry+LaunchGeometry.Length;
+            Require(GeometryOffset(quiet,transit)==geometry,"Transit packet changed its recorded fit");
             Require(live.Events.Length==0 && live.CombatRules==transit && staged.CombatRules==transit &&
                 staged.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
                 quiet[map]==(0x80|0x20|(byte)Arena.Ridge) &&
@@ -60,6 +61,9 @@ namespace Crossing
                 RefusePacket(changed,$"Transit packet aim revision {invalid}");
             }
             Bad(quiet,geometry,(byte)(quiet[geometry]^1),"foreign Patrol geometry");
+            var wrongFit=(byte[])quiet.Clone();
+            ReplaceGeometry(wrongFit,transit,RidgeCombatRules.Grounded);
+            RefusePacket(wrongFit,"Grounded fit in a Transit packet");
             Bad(quiet,speed,(byte)(quiet[speed]^1),"off-step projectile speed");
             var flat=staged.WithEvents(staged.Events);
             flat.Layout=prior.ForDeployment(true);
@@ -212,18 +216,19 @@ namespace Crossing
                     c.SeenAfter=cut;
                 }
             TransitDelivery(staged,rows,map,speed);
-            BracedWire(survey,config,quiet,map,speed);
+            BracedWire(survey,config,quiet,map,speed,RidgeCombatRules.Braced,0x10);
+            BracedWire(survey,config,quiet,map,speed,RidgeCombatRules.Grounded,0x08);
         }
 
         // Stage just the condition and two detached cue rows. Check a
         // production publication and incremental send as well as raw bytes.
         // These tests do not establish physical exposure or legal recovery.
-        private static void BracedWire(RidgeMap survey,RidgeConfig config,byte[] transit,int map,int speed)
+        private static void BracedWire(RidgeMap survey,RidgeConfig config,byte[] transit,int map,int speed,
+            RidgeCombatRules profile,byte tag)
         {
-            const RidgeCombatRules profile=RidgeCombatRules.Braced;
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey,combatRules:profile);
             var ready=new Directive(Maneuver.Commit,1);
-            Require(game.Apply(0,ready) && game.Apply(1,ready),"Braced deployment");
+            Require(game.Apply(0,ready) && game.Apply(1,ready),$"{profile} deployment");
             game.Step();
             var publish=game.NetworkPublisher();
             using var body=new DuelTransport.ReportBody();
@@ -244,8 +249,9 @@ namespace Crossing
             var first=Deliver(publish(game.Participants.All));
             var quiet=SeatPacket(first);
             var expected=(byte[])transit.Clone();
-            expected[map]=(byte)(0x80|0x10|(byte)Arena.Ridge);
-            Require(first.CombatRules==profile && quiet.SequenceEqual(expected),"Quiet Braced report changed legacy layout");
+            expected[map]=(byte)(0x80|tag|(byte)Arena.Ridge);
+            ReplaceGeometry(expected,RidgeCombatRules.Transit,profile);
+            Require(first.CombatRules==profile && quiet.SequenceEqual(expected),$"Quiet {profile} report changed legacy layout");
             static void Refuse(byte[] bad,DuelView? prior=null)
             {
                 using var input=new BinaryReader(new MemoryStream(bad,false));
@@ -253,9 +259,19 @@ namespace Crossing
                 RejectRecording(()=>DuelWire.ReadView(input,prior),"invalid brace report or rules change");
             }
             Refuse(transit,first);
-            var mixed=(byte[])quiet.Clone();
-            mixed[map]|=0x20;
-            Refuse(mixed);
+            var stale=(byte[])quiet.Clone();
+            ReplaceGeometry(stale,profile,profile==RidgeCombatRules.Grounded ?
+                RidgeCombatRules.Braced : RidgeCombatRules.Grounded);
+            Refuse(stale);
+            // Other known flags must conflict. The next low bit would
+            // instead be an unknown arena. Neither may silently alias Ridge.
+            foreach(byte flag in new byte[]{0x40,0x20,0x10,0x08,0x04})
+            {
+                if(flag==tag) continue;
+                var mixed=(byte[])quiet.Clone();
+                mixed[map]|=flag;
+                Refuse(mixed);
+            }
             var actor=first.Units.First(c=>c.Kind==Hull.Patrol && c.Seat==0);
             int id=actor.Id;
             game.StageArchivedBraces(id,GuardBrace.Port);
@@ -274,6 +290,7 @@ namespace Crossing
             NetworkChecks.PrivateView(visible);
             var old=(byte[])packed.Clone();
             old[map]=transit[map];
+            ReplaceGeometry(old,profile,RidgeCombatRules.Transit);
             Refuse(old);
             var worker=staged.Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
             void BadPosture(Contact unit,GuardBrace value)
@@ -397,7 +414,15 @@ namespace Crossing
             DuelTransport.WriteReport(w,writer.Epoch,2,retry,Array.Empty<BattleEvent>(),0,none);
             var valid=frame.ToArray();
             var stale=(byte[])valid.Clone();
-            stale[TransitReportHeader+map]^=0x20;
+            // Between the two brace profiles even a fully valid payload
+            // cannot justify changing contact rules within a session.
+            bool braced=staged.CombatRules is RidgeCombatRules.Braced or RidgeCombatRules.Grounded;
+            var alternateFit=staged.CombatRules==RidgeCombatRules.Grounded ?
+                RidgeCombatRules.Braced : RidgeCombatRules.Grounded;
+            ReplaceGeometry(stale,staged.CombatRules,alternateFit);
+            RejectRecording(()=>Receive(stale,current),"changed live geometry with the same profile");
+            if(!braced) stale=(byte[])valid.Clone();
+            stale[TransitReportHeader+map]^=(byte)(braced ? 0x10|0x08 : 0x20);
             RejectRecording(()=>Receive(stale,current),"changed live combat tag");
             var change=(byte[])valid.Clone();
             var speedField=Duel.GuardProjectileSpeed;
@@ -408,6 +433,14 @@ namespace Crossing
                 "rejected report consumed the live receiver");
             using var body=new DuelTransport.ReportBody();
             body.Build(writer.Epoch,1,staged,rows,0,none,0);
+            if(braced)
+            {
+                retry.CombatRules=staged.CombatRules==RidgeCombatRules.Braced ?
+                    RidgeCombatRules.Grounded : RidgeCombatRules.Braced;
+                RejectRecording(()=>body.Build(writer.Epoch,2,retry,Array.Empty<BattleEvent>(),0,none,0),
+                    "sender switched contact rules");
+                retry.CombatRules=staged.CombatRules;
+            }
             retry.GuardSpeedMmPerSecond=alternate;
             RejectRecording(()=>body.Build(writer.Epoch,2,retry,Array.Empty<BattleEvent>(),0,none,0),
                 "sender changed projectile speed");

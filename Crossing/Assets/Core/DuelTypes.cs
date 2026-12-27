@@ -1361,7 +1361,7 @@ namespace Crossing
 
     // This match identity is independent of survey and field format.
     // Rules are immutable for the lifetime of the host and its recording.
-    public enum RidgeCombatRules : byte { Original=1, District=2, Transit=3, Braced=4 }
+    public enum RidgeCombatRules : byte { Original=1, District=2, Transit=3, Braced=4, Grounded=5 }
 
     // A brace belongs to the vehicle. Port and starboard are its own
     // sides, independent of either seat, heading on screen or camera.
@@ -1370,10 +1370,12 @@ namespace Crossing
     public static class RidgeCombatProfile
     {
         public static bool Travels(this RidgeCombatRules rules) =>
-            rules is RidgeCombatRules.Transit or RidgeCombatRules.Braced;
+            rules==RidgeCombatRules.Transit || rules.HasBraces();
+        public static bool HasBraces(this RidgeCombatRules rules) =>
+            rules is RidgeCombatRules.Braced or RidgeCombatRules.Grounded;
         public static bool BraceService(Hull kind) => kind is Hull.Worker or Hull.Cradle or Hull.Workshop;
         public static bool ValidBraces(this RidgeCombatRules rules,Hull kind,GuardBrace value) =>
-            value==GuardBrace.None || rules==RidgeCombatRules.Braced && kind==Hull.Patrol &&
+            value==GuardBrace.None || rules.HasBraces() && kind==Hull.Patrol &&
             (value&~GuardBrace.Both)==0;
     }
 

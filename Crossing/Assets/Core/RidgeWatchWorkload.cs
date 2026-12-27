@@ -586,7 +586,7 @@ namespace Crossing
                 {
                     w.Write(full.Layout.BoardVersion);
                     w.Write(RidgeMountGeometry.AimRevision);
-                    w.Write(RidgeMountGeometry.Identity);
+                    w.Write(RidgeMountGeometry.Identity(full.CombatRules));
                     w.Write(full.GuardSpeedMmPerSecond);
                 }
                 w.Write(full.Tick); w.Write(full.Winner); w.Write(full.ActiveMask);
@@ -601,7 +601,7 @@ namespace Crossing
                     w.Write(a.Id); w.Write(a.Seat); w.Write((int)a.Kind); w.Write((int)a.Detail.Mode);
                     w.Write(a.Detail.Target); w.Write(a.Detail.Left); w.Write(a.Detail.Total);
                     w.Write(a.Detail.Deployed); w.Write(a.Detail.Fitted); w.Write(a.Detail.Offline);
-                    if(full.CombatRules==RidgeCombatRules.Braced && a.Kind==Hull.Patrol)
+                    if(full.CombatRules.HasBraces() && a.Kind==Hull.Patrol)
                         w.Write((byte)a.Detail.DamagedBraces);
                     w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write(a.FaceX); w.Write(a.FaceY);
                     w.Write(a.Health); w.Write(a.Maximum); w.Write(a.TargetX); w.Write(a.TargetY);
@@ -623,7 +623,7 @@ namespace Crossing
                     w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                     w.Write(e.Damage); w.Write(e.Repaired); w.Write(e.Lethal);
                     if(typed) w.Write((byte)e.Outcome);
-                    if(full.CombatRules==RidgeCombatRules.Braced) w.Write((byte)e.Brace);
+                    if(full.CombatRules.HasBraces()) w.Write((byte)e.Brace);
                     if(transit)
                     {
                         w.Write((byte)e.Phase); w.Write(e.LaunchSerial);

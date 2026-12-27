@@ -15,17 +15,20 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL33 admits the Braced opt-in report. Original, District and Transit
-    // retain their exact layouts. Only flight profiles use 64-bit cursors.
+    // DL34 adds a distinct Grounded flag. Same-width flight profiles
+    // retain their own contact rules. Existing report bytes stay exact.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x33334C44;
+        public const uint Version = 0x34334C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
-        private const byte ScaledArena = 0x80, DistrictArena = 0x40, TransitArena = 0x20, BracedArena = 0x10;
-        private const byte CombatMask = DistrictArena | TransitArena | BracedArena;
+        // Low three bits are the arena. Each scaled combat profile after
+        // Original must select exactly one flag, never a combination.
+        private const byte ScaledArena = 0x80, DistrictArena = 0x40, TransitArena = 0x20,
+            BracedArena = 0x10, GroundedArena = 0x08;
+        private const byte CombatMask = DistrictArena | TransitArena | BracedArena | GroundedArena;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
         public static bool ValidToken(string token)
@@ -141,6 +144,7 @@ namespace Crossing
             RidgeCombatRules.District => DistrictArena,
             RidgeCombatRules.Transit => TransitArena,
             RidgeCombatRules.Braced => BracedArena,
+            RidgeCombatRules.Grounded => GroundedArena,
             _ => throw new InvalidDataException("Unknown combat rules.")
         };
 
@@ -194,7 +198,7 @@ namespace Crossing
             if (transit)
             {
                 w.Write(RidgeMountGeometry.AimRevision);
-                foreach (char c in RidgeMountGeometry.Identity) w.Write((byte)c);
+                foreach (char c in RidgeMountGeometry.Identity(v.CombatRules)) w.Write((byte)c);
                 w.Write(v.GuardSpeedMmPerSecond);
             }
             w.Write(v.SeatCount); w.Write(v.Paired);
@@ -948,6 +952,7 @@ namespace Crossing
                 DistrictArena => RidgeCombatRules.District,
                 TransitArena => RidgeCombatRules.Transit,
                 BracedArena => RidgeCombatRules.Braced,
+                GroundedArena => RidgeCombatRules.Grounded,
                 _ => throw new InvalidDataException("Mixed combat tags.")
             };
             v.Map = (Arena)((byte)v.Map & ~(ScaledArena | CombatMask));
@@ -964,7 +969,7 @@ namespace Crossing
             {
                 if (r.ReadInt32() != RidgeMountGeometry.AimRevision)
                     throw new InvalidDataException("Incompatible Patrol aim revision.");
-                foreach (char c in RidgeMountGeometry.Identity)
+                foreach (char c in RidgeMountGeometry.Identity(v.CombatRules))
                     if (r.ReadByte() != c) throw new InvalidDataException("Incompatible Patrol geometry.");
                 v.GuardSpeedMmPerSecond = r.ReadInt32();
                 if (previous != null && previous.GuardSpeedMmPerSecond != v.GuardSpeedMmPerSecond)

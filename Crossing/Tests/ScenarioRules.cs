@@ -33,10 +33,12 @@ namespace Crossing
             var speed=Duel.GuardProjectileSpeed;
             if(key==speed.Key)
             {
-                if(output!=null) throw new ArgumentException("Inspect the Transit setting without --output.");
-                return Json(new { simulation=(int)RidgeCombatRules.Transit, survey="scaled relief",
-                    aimRevision=RidgeMountGeometry.AimRevision,
-                    patrolGeometry=RidgeMountGeometry.Identity, fields=new[]{new {
+                if(output!=null) throw new ArgumentException("Inspect projectile speed without --output.");
+                var profiles=Enum.GetValues<RidgeCombatRules>().Where(rule=>rule.Travels())
+                    .Select(rule=>new { simulation=(int)rule, name=rule.ToString(),
+                        patrolGeometry=RidgeMountGeometry.Identity(rule) }).ToArray();
+                return Json(new { profiles, survey="scaled relief",
+                    aimRevision=RidgeMountGeometry.AimRevision, fields=new[]{new {
                         key=speed.Key, group=speed.Group, label=speed.Label, value=speed.Initial,
                         initial=speed.Initial, min=speed.Min, max=speed.Max, step=speed.Step,
                         unit=speed.Suffix, live=speed.Live, actor=false, future=false,

@@ -568,7 +568,7 @@ namespace Crossing
                     throw new ArgumentOutOfRangeException(nameof(guardProjectileSpeed));
             }
             else if(guardProjectileSpeed.HasValue)
-                throw new ArgumentException("Guard projectile speed requires Transit or Braced.",nameof(guardProjectileSpeed));
+                throw new ArgumentException("Guard projectile speed requires a flight profile.",nameof(guardProjectileSpeed));
             CombatRules=combatRules;
             ActiveMask=Participants.All;
             units=new ActorRoster(SeatCount);

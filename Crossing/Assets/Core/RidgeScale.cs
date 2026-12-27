@@ -49,7 +49,16 @@ namespace Crossing
         // that uses it. Advance this revision for changes to the chassis
         // bounds, rounding, admission or bore solution. Legacy scales omit it.
         internal const int AimRevision = 2;
-        internal const string Identity = RidgeScaleData.PatrolGeometry;
+
+        // Grounded alone also binds tread and contact geometry. Keep
+        // earlier flight profiles on the exact original launch identity.
+        internal static string Identity(RidgeCombatRules rules) => rules switch
+        {
+            RidgeCombatRules.Transit or RidgeCombatRules.Braced => RidgeScaleData.PatrolGeometry,
+            RidgeCombatRules.Grounded => RidgeScaleData.GroundedGeometry,
+            _ => throw new ArgumentOutOfRangeException(nameof(rules))
+        };
+
         internal readonly int PivotRight, PivotUp, PivotForward, PortRight, PortUp, PortForward;
 
         // Neutral undeployed chassis, all yaws and native LODs. Outward

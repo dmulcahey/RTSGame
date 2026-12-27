@@ -39,6 +39,8 @@ The 2K [Fern 02](https://polyhaven.com/a/fern_02) and [Fir Tree 01](https://poly
 
 The Foreland survey (v19) uses Rob Tuytel’s [Forest Leaves 02](https://polyhaven.com/a/forest_leaves_02) from Poly Haven ([CC0](https://polyhaven.com/license)). The two 2K maps share a 3.001 m repeat. `BankLitter` carries sRGB diffuse colour with linear relative height in alpha. `BankLitterResponse` packs occlusion, OpenGL normal Y, roughness and OpenGL normal X in linear RGBA order. The blend follows public ground and woodland history and does not displace the playable surface.
 
+Foreland’s service approach uses Rob Tuytel’s [Brown Mud Rocks 01](https://polyhaven.com/a/brown_mud_rocks_01) from Poly Haven ([CC0](https://polyhaven.com/license)). The two 1K maps repeat at 1.300 m. BankBallast and BankBallastResponse follow the same channel order as the woodland maps. The surveyed access and live track history remain independent of these surface details.
+
 The Ridge skyline and water share the unmodified 2K [Wasteland Clouds PureSky](https://polyhaven.com/a/wasteland_clouds_puresky) panorama under the same Poly Haven CC0 terms. The original file is 4,614,016 bytes. Its verified SHA-256 is `c9be5b722797528f2deae5969d6af061e75fca912675bcb11d467de5eea427c6`. The rescue sky and the existing steel environment retain Rocky Ridge.
 
 ## Ridge market and quay workers

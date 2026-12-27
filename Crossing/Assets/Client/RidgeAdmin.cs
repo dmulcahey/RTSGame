@@ -33,9 +33,9 @@ namespace Crossing
         private int adminIndex;
         private int adminGroup, adminSlot, adminLast, adminEpoch, adminId = -1;
         private bool adminMenu, adminClosing, soloPilotPage;
-        private int? soloGuardSpeed;
-        private bool soloBraced;
-        private string PilotLabel => soloBraced ? "Solo • Braced" : "Solo • Transit";
+        private DuelSession.GuardPilot? soloPilot;
+        private int? SoloGuardSpeed => soloPilot?.Speed;
+        private string PilotLabel => $"Solo • {soloPilot?.Rules}";
         private int adminEdit = -1, adminRevision;
         private enum EditScope { Type, Actor, Future }
         private EditScope adminScope, entryScope;
@@ -93,7 +93,7 @@ namespace Crossing
         }
 
         private string AdminSummary() => adminError.Length != 0 ? "Check default" :
-            soloGuardSpeed is int speed ? $"{PilotLabel} {Duel.GuardProjectileSpeed.Format(speed)}" :
+            SoloGuardSpeed is int speed ? $"{PilotLabel} {Duel.GuardProjectileSpeed.Format(speed)}" :
             $"{adminNext.Name}   {adminNext.Digest}";
 
         private RidgeConfig HostOptions()
@@ -797,36 +797,42 @@ namespace Crossing
             ++adminEpoch;
         }
 
-        private void PilotSpeed(int? speed,bool? braced=null)
+        private void PilotSpeed(int? speed,RidgeCombatRules? mode=null)
         {
             if (speed is int value && (!DuelSession.ValidTransit(true,board,value) || adminError.Length!=0)) return;
-            soloGuardSpeed=speed;
-            soloBraced=speed.HasValue && (braced ?? soloBraced);
+            soloPilot=speed.HasValue ? new DuelSession.GuardPilot(
+                mode ?? soloPilot?.Rules ?? RidgeCombatRules.Transit,speed.Value) : null;
             ++adminEpoch;
         }
 
         private void DrawSoloPilot(float x, float y)
         {
             var rule=Duel.GuardProjectileSpeed;
-            bool active=soloGuardSpeed.HasValue;
-            int speed=soloGuardSpeed ?? rule.Initial;
+            bool active=SoloGuardSpeed.HasValue;
+            int speed=SoloGuardSpeed ?? rule.Initial;
             bool free=adminSlot==0 && adminSaved==null && !adminNaming;
             bool ready=free && board?.Relief==true && adminError.Length==0;
             ui.Label(x,y+17,"SOLO    /    COMBAT PILOT",Mint,415);
             AdminButton(new Rect(x+431,y+8,170,38),"Back to rules",()=>SetSoloPilot(false),enabled:!adminNaming);
             ui.Text(new Rect(x,y+64,600,46),"Guard projectile travel",26,White,true);
             ui.Text(new Rect(x,y+117,600,72),
-                "Braced adds breakable Guard supports to Transit fire.\n" +
-                "It applies once at Solo launch. You cannot change it in play.",18,Quiet);
+                "Transit adds travel. Braced adds support damage.\n" +
+                "Grounded fits Guard hulls and Far Shore braces to slopes.\n" +
+                "Your choice applies only to the next Solo match.",18,Quiet);
             string map=board==null ? "No map selected" : $"Map {board.Code}   ·   v{board.BoardVersion}";
             ui.Text(new Rect(x,y+205,600,34),map+(board?.Relief==true ? "    /    Relief ready" : "    /    Relief required"),19,White,true);
             AdminButton(new Rect(x,y+251,296,43),"Prepare relief map",PilotMap,enabled:free && board?.Relief!=true);
             ui.Text(new Rect(x+310,y+243,290,60),"Changes the map draft.\nSaved maps stay intact.",16,Quiet);
-            AdminButton(new Rect(x,y+327,194,45),"Original",()=>PilotSpeed(null),!active,free);
-            AdminButton(new Rect(x+204,y+327,194,45),"Transit",()=>PilotSpeed(speed,false),
-                active && !soloBraced,ready && (!active || soloBraced));
-            AdminButton(new Rect(x+408,y+327,194,45),"Braced",()=>PilotSpeed(speed,true),
-                soloBraced,ready && !soloBraced);
+            void Flight(float offset, RidgeCombatRules mode)
+            {
+                bool selected=soloPilot?.Rules==mode;
+                AdminButton(new Rect(x+offset,y+327,143,45),mode.ToString(),
+                    ()=>PilotSpeed(speed,mode),selected,ready && !selected);
+            }
+            AdminButton(new Rect(x,y+327,143,45),"Original",()=>PilotSpeed(null),!active,free);
+            Flight(153,RidgeCombatRules.Transit);
+            Flight(306,RidgeCombatRules.Braced);
+            Flight(459,RidgeCombatRules.Grounded);
             ui.Text(new Rect(x,y+400,600,30),rule.Label,19,White,true);
             AdminButton(new Rect(x,y+445,90,45),"−",()=>PilotSpeed(speed-rule.Step),
                 enabled:ready && active && speed>rule.Min,size:22,value:speed);
@@ -874,35 +880,41 @@ namespace Crossing
                 check(ui.Hit(ui.Actual(new Rect(x,y,1,1)).center,true),"Solo pilot target");
             }
             Click(540,62);
-            check(soloPilotPage && !soloGuardSpeed.HasValue && !starting.Relief,"open Solo pilot");
+            check(soloPilotPage && !SoloGuardSpeed.HasValue && !starting.Relief,"open Solo pilot");
             PilotSpeed(rule.Initial);
-            check(!soloGuardSpeed.HasValue,"historical board admitted");
+            check(!SoloGuardSpeed.HasValue,"historical board admitted");
             Click(170,267);
             check(board?.Relief==true && !starting.Relief,"relief draft or old survey changed");
-            Click(334,350);
-            check(soloGuardSpeed==rule.Initial && !soloBraced,"Guard speed default");
-            Click(546,350);
-            check(soloBraced && soloGuardSpeed==rule.Initial,"Braced Solo pilot");
-            Click(334,350);
-            check(!soloBraced && soloGuardSpeed==rule.Initial,"return to Transit");
+            Click(268,350);
+            check(SoloGuardSpeed==rule.Initial && soloPilot?.Rules==RidgeCombatRules.Transit,"Guard speed default");
+            Click(421,350);
+            check(soloPilot?.Rules==RidgeCombatRules.Braced && SoloGuardSpeed==rule.Initial,"Braced Solo pilot");
+            Click(574,350);
+            check(soloPilot?.Rules==RidgeCombatRules.Grounded && SoloGuardSpeed==rule.Initial,"Grounded Solo pilot");
             Click(592,464);
-            check(soloGuardSpeed==rule.Initial+rule.Step,"Guard speed step");
+            check(soloPilot?.Rules==RidgeCombatRules.Grounded && SoloGuardSpeed==rule.Initial+rule.Step,
+                "Changing speed lost the terrain fit");
+            Click(92,465);
+            Click(268,350);
+            check(soloPilot?.Rules==RidgeCombatRules.Transit && SoloGuardSpeed==rule.Initial,"return to Transit");
+            Click(592,464);
+            check(SoloGuardSpeed==rule.Initial+rule.Step,"Guard speed step");
             PilotSpeed(rule.Max);
             PilotSpeed(rule.Max+rule.Step);
-            check(soloGuardSpeed==rule.Max,"Guard speed upper bound");
+            check(SoloGuardSpeed==rule.Max,"Guard speed upper bound");
             PilotSpeed(rule.Min);
             PilotSpeed(rule.Min+1);
-            check(soloGuardSpeed==rule.Min,"Guard speed lower bound or off-step value");
-            Click(166,350);
+            check(SoloGuardSpeed==rule.Min,"Guard speed lower bound or off-step value");
+            Click(115,350);
             Click(540,27);
-            check(!soloPilotPage && !soloBraced && !soloGuardSpeed.HasValue && adminNext.Encode()==unchanged,
+            check(!soloPilotPage && !soloPilot.HasValue && adminNext.Encode()==unchanged,
                 "Original control or preset drift");
             if (launch)
             {
                 Click(540,62);
-                Click(334,350);
+                Click(268,350);
                 Click(92,465);
-                check(soloGuardSpeed==rule.Initial-rule.Step,"Solo launch adjustment");
+                check(SoloGuardSpeed==rule.Initial-rule.Step,"Solo launch adjustment");
             }
         }
 #endif
@@ -936,7 +948,7 @@ namespace Crossing
             ui.Fit(new Rect(x,y+43,v==null || transit ? 388 : 600,38),
                 $"{RidgeConfig.Count} preset settings   /   {changed} changed",20,White);
             if (v==null)
-                AdminButton(new Rect(x+398,y+47,203,36),soloGuardSpeed.HasValue ? PilotLabel : "Solo pilot",
+                AdminButton(new Rect(x+398,y+47,203,36),SoloGuardSpeed.HasValue ? PilotLabel : "Solo pilot",
                     ()=>SetSoloPilot(true),enabled:!adminNaming && adminSaved==null && adminSlot==0);
             else if (transit)
                 ui.Fit(new Rect(x+396,y+47,205,36),v.CombatRules+" "+Duel.GuardProjectileSpeed.Format(v.GuardSpeedMmPerSecond),17,Mint);

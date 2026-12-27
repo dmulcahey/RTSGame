@@ -275,12 +275,18 @@ namespace Crossing
                 RidgeMap.TryBlueprint(landward.Blueprint(),out var openLand) && openLand.SameSurvey(landward) &&
                 RidgeMap.TryBlueprint(seaward.Blueprint(),out var openSea) && openSea.SameSurvey(seaward) &&
                 !RidgeMap.TryBlueprint(wrong.WithForeland().Blueprint(),out _),"Foreland profile bounds");
-            var extra=Enumerable.Range(0,RidgeMap.Fields).Select(i=>seaward[i]).ToArray();
+            var firstShelf=landward.WithTerraces();
+            var lastShelf=seaward.WithTerraces();
+            Require(firstShelf[extension]==seaward[extension]+1 && lastShelf[extension]==seaward[extension]+count &&
+                RidgeMap.TryBlueprint(firstShelf.Blueprint(),out var lowShelf) && lowShelf.SameSurvey(firstShelf) &&
+                RidgeMap.TryBlueprint(lastShelf.Blueprint(),out var highShelf) && highShelf.SameSurvey(lastShelf) &&
+                !RidgeMap.TryBlueprint(wrong.WithTerraces().Blueprint(),out _),"Terrace profile bounds");
+            var extra=Enumerable.Range(0,RidgeMap.Fields).Select(i=>lastShelf[i]).ToArray();
             extra[extension]++;
             bool refused=false;
             try { _=new RidgeMap(extra); }
             catch(ArgumentException) { refused=true; }
-            line=seaward.Blueprint();
+            line=lastShelf.Blueprint();
             Require(refused && !RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+extra[extension],out _),
                 $"Unassigned extension {extra[extension]} accepted");
         }

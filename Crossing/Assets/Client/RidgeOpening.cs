@@ -333,32 +333,61 @@ namespace Crossing
             item.Urgency==IncidentUrgency.Information ? Snow :
             item.Losses!=0 || item.Urgency==IncidentUrgency.Critical ? Coral : Amber;
 
+        // Only the displayed, isolated failure needs a price. An existing
+        // assignment can have pinned terms. It promises neither payment nor
+        // completion. A Cradle recovery targets the Guard through FieldDetail.
+        private static (string Full,string Short) BraceWork(DuelView v,int id,FieldHud? hud,float width)
+        {
+            foreach(var crew in v.Contacts)
+            {
+                if(crew.Seat!=v.Seat || crew.Health<=0 || crew.BuildTicks!=0) continue;
+                if(crew.Kind==Hull.Worker && crew.State==Work.Repair && crew.RepairId==id ||
+                    crew.Kind==Hull.Workshop && crew.Detail.Mode==FieldOp.Service && crew.RepairId==id ||
+                    crew.Kind==Hull.Cradle && crew.Detail.Mode==FieldOp.Recover && crew.Detail.Target==id)
+                    return ("Repair assigned","Assigned");
+            }
+            // Stock is a fact, not an order verdict. Only the chosen worker
+            // refunds its own escrow. Automatic service also respects reserve.
+            int cost=v.Config.RepairCost;
+            if(v.Stock>=cost) return ($"{cost} alloy to fix",$"{cost} alloy");
+            string stock=StockAmount(v.Stock,v.AlloyFraction);
+            string shortfall=$"{stock}/{cost} alloy";
+            if(hud!=null && hud.LabelWidth("Brace out · "+shortfall,13,false)>width)
+                shortfall="Low stock";
+            return ($"{cost} alloy to fix, {stock} in stock",shortfall);
+        }
+
         internal static (string Title,string Detail) IncidentText(in RidgeIncident item,Side own,
-            DuelView? report=null,bool compact=false)
+            DuelView? report=null,bool compact=false,FieldHud? hud=null,float width=0)
         {
             var impact=item.Impact;
             string name=$"{RidgeTitle(impact.Kind,own)} #{impact.Id}";
             if(impact.Brace!=GuardBrace.None)
             {
-                // The incident records the struck side. Only the owner's
-                // current condition can justify a repair prompt. The other
-                // support may still be broken even after this one recovers.
+                // The incident records the struck side. The other support
+                // may still be broken after this one recovers.
                 var live=report==null || !report.CombatRules.ValidBraces(impact.Kind,impact.Brace) ?
                     null : IncidentCondition(report,item);
                 bool broken=live!=null && (live.Detail.DamagedBraces&impact.Brace)!=0;
                 string part=impact.Brace+" brace";
-                if(compact)
-                {
-                    string shortTitle=item.Damage>0 ? $"{name} · {item.Damage} dmg" : name+" hit";
-                    return (shortTitle,live==null ? part+" failed" :
-                        broken ? "Repair "+part.ToLowerInvariant() : part+" intact");
-                }
-                string state=live==null ? "Failed" : broken ? "Repair" : "Now intact";
+                string state=live==null ? "Failed" : broken ? "Broken" : "Now intact";
                 string history=item.Losses>0 ? $" · {item.Losses} lost" : "";
                 if(item.Hits>1) history+=$" · {item.Hits} hits";
                 if(item.Damage>0) history+=$" · {item.Damage} hull dmg";
-                if(broken && history.Length==0) state="Broken · Send a worker";
-                return (name+" · "+part,state+history);
+                bool quote=broken && history.Length==0;
+                (string Full,string Short) work=quote ? BraceWork(report!,impact.Id,hud,width) : default;
+                string heading=name+" · "+part;
+                string line=state+(quote ? " · "+work.Full : history);
+                if(!compact && (hud==null || hud.LabelWidth(heading,13,true)<=width &&
+                    hud.LabelWidth(line,13,false)<=width)) return (heading,line);
+                if(quote)
+                {
+                    heading=name+" · "+impact.Brace;
+                    if(hud!=null && hud.LabelWidth(heading,13,true)>width) heading=$"#{impact.Id} · {impact.Brace}";
+                    return (heading,"Brace out · "+work.Short);
+                }
+                string shortTitle=item.Damage>0 ? $"{name} · {item.Damage} dmg" : name+" hit";
+                return (shortTitle,part+(live==null ? " failed" : broken ? " out" : " intact"));
             }
             string title=impact.Lost ? name+" lost" : name+" hit";
             string detail=item.Hits==1 && item.Losses==1 ? "Destroyed in combat" :
@@ -442,11 +471,8 @@ namespace Crossing
             bool elsewhere=priority.Key!=item.Key;
             Key(elsewhere ? "Top alert" : "Look",elsewhere ? 93 : 66,RidgeKey.Urgent,
                 ()=>InspectFront(priority,cut,false));
-            var (text,detail)=IncidentText(item,v.Own,v);
             float width=right-area.x-50;
-            if(impact.Brace!=GuardBrace.None && (ui.LabelWidth(text,13,true)>width ||
-                ui.LabelWidth(detail,13,false)>width))
-                (text,detail)=IncidentText(item,v.Own,v,compact:true);
+            var (text,detail)=IncidentText(item,v.Own,v,hud:ui,width:width);
             if(IncidentCondition(v,item) is Contact live)
             {
                 string health=$"{live.Health} / {live.Maximum} HP";

@@ -211,8 +211,8 @@ def patrol_geometry(doc):
 
     # These are the live authoring owners. Refuse formula or axis changes
     # until the physical conversion and independent pose check are reviewed.
-    def source(name):
-        data = snapshot(ROOT / ("Crossing/Assets/Client/" + name + ".cs")).decode()
+    def source(name, folder="Client"):
+        data = snapshot(ROOT / "Crossing/Assets" / folder / (name + ".cs")).decode()
         # Preserve socket and prefab identities, ignore labels and comments.
         def token(m):
             value = m[0]
@@ -243,7 +243,38 @@ def patrol_geometry(doc):
                     f"Check Patrol {owner} binding near {statement.split(';', 1)[0].strip()}")
 
     fit, rig = source("RidgeWalkerFit"), source("RidgeCombatMount")
+    # Read the two Patrol tread diagonals from the production stance.
+    # Only Grounded uses them for collision. Neither the launch geometry
+    # nor the earlier flight recordings change when the feet are refitted.
+    # Patrols use the light tread for CU and the shore heavy tread for FS.
+    # Bind the actual faction selector as well as the dimensions. A valid
+    # radius from the wrong chassis tilts contact independently of the mesh.
+    company = source("RidgeCompany")
+    bindings("RidgeCompany", company,
+             "bool Armoured(Hull kind, Side side) =>"
+             "kind == Hull.Heavy || (kind == Hull.Patrol && side == Side.FarShore);")
+    factory = source("WalkerFactory", "Walkers")
+    bindings("WalkerFactory", factory,
+             "Vector2 HeavyAnkle(bool shore) => shore ? new Vector2(F,F) : new Vector2(F,F);",
+             "Vector4 HeavySplay(bool shore) => shore ? new Vector4(F,F,F,F) : new Vector4(F,F,F,F);",
+             "var splay = HeavySplay(shore);"
+             "float x = armoured ? splay.x + Mathf.Max(splay.y,splay.z) : LightTrack;"
+             "float z = armoured ? HeavyAnkle(shore).y : LightAnkle;"
+             "return new Vector2(size.x*x,size.z*z).magnitude;")
+    spread, = re.findall(r"HeavySplay\(boolshore\)=>shore\?newVector4\(([.\d]+)f,([.\d]+)f,([.\d]+)f,", factory)
+    frame, inner, outer = map(exact, spread)
+    tread = dict(LightTrack=measure(factory, r"constfloatLightTrack=([.\d]+)f,LightAnkle="),
+                 LightAnkle=measure(factory, r",LightAnkle=([.\d]+)f;"),
+                 HeavyTrack=frame + max(inner, outer),
+                 HeavyAnkle=measure(factory, r"HeavyAnkle\(boolshore\)=>shore\?newVector2\([.\d]+f,([.\d]+)f\)"))
+    require(all(v > 0 for v in tread.values()), "Check Patrol tread dimensions")
     bindings("RidgeWalkerFit", fit,
+             "RidgeWalkerFit Resolve(Side side,Hull kind,RidgeScaleSnapshot scale) {"
+             "var size = scale.For(side,kind);"
+             "return kind==Hull.Lead ? new RidgeWalkerFit(side,size)"
+             ": new RidgeWalkerFit(RidgeCompany.Armoured(kind,side),size); }",
+             "bool cu = size.Faction == Side.Custodians;",
+             "PlantRadius = !Scaled ? (armoured ? F : F*Stock) : WalkerFactory.PlantRadius(armoured,!cu,Body);",
              "const float Stock = RidgeCompany.Scale;",
              "Body = !Scaled ? Vector3.one * Stock : Stock * new Vector3(size.ScaleX,scout ? 1 : size.ScaleY,size.ScaleZ);",
              "float radial = guard && cu ? F * Body.x : Stride;"
@@ -284,7 +315,7 @@ def patrol_geometry(doc):
              'var slide = Part(fan ? "" : "",start,end-start);')
     require(measure(rig, r"floatgauge=([.\d]+)f\*fit\.Head\.x;") > 0, "Check Patrol tube gauge")
     values = {
-        "Stock": measure(source("RidgeCompany"), r"constfloatScale=([.\d]+)f;"),
+        "Stock": measure(company, r"constfloatScale=([.\d]+)f;"),
         "ClipUp": measure(fit, r"Clips=new\(0,([.\d]+)f,"),
         "ClipForward": measure(fit, r"Clips=new\(0,[.\d]+f,(-?[.\d]+)f\);"),
         "SeatUp": measure(rig, r"SeatHeight\(boolflat\)=>flat\?[.\d]+f:([.\d]+)f;"),
@@ -335,35 +366,52 @@ def patrol_geometry(doc):
     # Repainting a mesh or resizing a field design does not define a new
     # launch contract. PhysicalRevision already identifies match dimensions.
     identity = digest(json.dumps(["Patrol/+Z/mm/1", frames, values], sort_keys=True).encode())
+    # Keep the existing flight identities byte-exact. Only the terrain fit
+    # consumes surveyed tread offsets and the closed bow. Record the measured
+    # sections in order, including seams. Advance the model on changes to the
+    # interpretation, clipping or transform that leave these inputs unchanged.
+    contact = source("RidgeFlightContacts", "Core")
+    sections = re.findall(r"privatestaticreadonly(?:Plate|Station)\[\](\w+)=\{([^{}]+)\};", contact)
+    require(len(dict(sections)) == len(sections) and
+            {"PatrolShellCU", "PatrolCU", "PatrolFS", "SweepShinFS", "WardWingCU"} <= dict(sections).keys(),
+            "Check Grounded contact sections")
+    grounded = digest(json.dumps(["Patrol/terrain/mm/1", identity, tread, sections], sort_keys=True).encode())
     checks = [f'(size.Faction == Side.{records(doc)[key]["side"]} && size.Key == "{key}" && '
               f'(size.SourceWidth,size.SourceDepth,size.SourceHeight) == {tuple(axes)})'
               for key, axes in frames.items()]
-    return ('        // From the authenticated Patrol mounts and world-scale fittings.\n' +
+    geometry = ('        // From the authenticated Patrol mounts and world-scale fittings.\n' +
             f'        internal const string PatrolGeometry = "{identity}";\n' +
+            f'        internal const string GroundedGeometry = "{grounded}";\n' +
             "".join(f"        internal const int Patrol{k} = {v};\n" for k,v in values.items()) +
             "        internal static bool PatrolFrame(RidgeSize size) =>\n            " +
             " ||\n            ".join(checks) + ";\n")
+    contacts = ("    // Native millimetres from WalkerFactory.PlantRadius.\n"
+                "    internal static class RidgePatrolTread\n    {\n" +
+                "".join(f"        internal const int {k} = {v};\n" for k,v in tread.items()) +
+                "    }\n")
+    return geometry, contacts
 
 
 def projections(doc):
     def cs(values):
         return ", ".join("null" if v is None else str(v) for v in values)
 
-    def code(name, body):
+    def code(name, body, sibling=""):
         return (HEADER + "#nullable enable\nnamespace Crossing\n{\n    internal static class " + name +
-                "\n    {\n" + body + "    }\n}\n").encode()
+                "\n    {\n" + body + "    }\n" + sibling + "}\n").encode()
 
     roles = " or ".join("Hull." + h for h in sorted(doc["foundations"]))
     rows = []
     for key, row in records(doc).items():
         role = "null, null" if row["side"] is None else f'Side.{row["side"]}, Hull.{row["hull"]}'
         rows.append(f'            new RidgeSize("{key}", {role}, {cs(row["native"])}, {cs(dimensions(row))}),\n')
+    mount, tread = patrol_geometry(doc)
     designs = code("RidgeScaleData",
                    f'        internal const int Version = {doc["version"]};\n'
-                   + patrol_geometry(doc) +
+                   + mount +
                    f'        internal static bool Shared(Hull kind) => kind is {roles};\n'
                    '        internal static RidgeSize[] Designs() => new RidgeSize[]\n        {\n' +
-                   "".join(rows) + "        };\n")
+                   "".join(rows) + "        };\n", tread)
     parts = []
     for c in doc["components"]:
         offset = f', socketY: {c["socketY"]}' if "socketY" in c else ""

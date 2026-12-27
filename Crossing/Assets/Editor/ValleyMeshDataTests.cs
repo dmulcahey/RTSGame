@@ -998,8 +998,20 @@ namespace Crossing.Editor
                                         if(face.z<=.01f || RidgeCoast.RockStrike*Mathf.Abs(face.x)<=face.z)return 0;
                                         return face.x<0 ? -1 : 1;
                                     }
+                                    // A fin can still have a broad crown. Require a
+                                    // bank-facing slope with at least half as much
+                                    // run as rise. If the shoulder is subdivided,
+                                    // measure across its connected faces instead.
+                                    bool Back(Vector3 a,Vector3 b,Vector3 c)
+                                    {
+                                        if(Mathf.Min(a.y,Mathf.Min(b.y,c.y))>lip ||
+                                            Mathf.Max(a.y,Mathf.Max(b.y,c.y))<=lip+ValleyTerrain.TalusReach*.001f)return false;
+                                        var face=Vector3.Cross(b-a,c-a);
+                                        return face.z<0 && 2*face.y>Mathf.Abs(face.z);
+                                    }
                                     var rockColors=visual.colors32;
                                     bool Tinted(Color32 tone)=>tone.r!=tone.g || tone.b!=tone.g;
+                                    int backs=0;
                                     int caps=0,planes=0,left=0,right=0,minerals=0;
                                     for(int j=0;j<indices.Length;j+=3)
                                     {
@@ -1012,6 +1024,7 @@ namespace Crossing.Editor
                                             if(facing<0)left|=bank;
                                             if(facing>0)right|=bank;
                                         }
+                                        if(Back(vertices[a],vertices[b],vertices[c]))backs|=bank;
                                         if(!Crown(vertices[a],vertices[b],vertices[c]))continue;
                                         if(Tinted(rockColors[a]) || Tinted(rockColors[b]) || Tinted(rockColors[c])) minerals|=bank;
                                         caps|=bank;
@@ -1028,6 +1041,9 @@ namespace Crossing.Editor
                                     var nose=root+Vector3.forward;
                                     Check(Crown(root,nose,end) && !Crown(root,nose,end*.2f+root*.8f) &&
                                         caps==ridges,$"{profile.Code} missing inclined broad shoulders on banks {caps}");
+                                    Check(Back(rimPoint,nose,rimPoint+Vector3.right) &&
+                                        !Back(rimPoint,root,rimPoint+Vector3.right) && backs==ridges,
+                                        $"{profile.Code} missing landward rock shoulders on banks {backs}");
                                     int exposed=0,rejected=0;
                                     foreach(var p in extensions)
                                     {
@@ -1293,6 +1309,19 @@ namespace Crossing.Editor
                 // up or the shader's normal map. Reuse the existing half-metre
                 // samples. Revisit with changes to the cleavage or collider.
                 int fractures=0,inland=0,facets=0,contacts=0;
+                // A few fractured peaks used to pass while the road cut
+                // ended in a bare wedge. Reuse the same dry rays one
+                // survey pitch beyond the last peak on each Foreland bank.
+                int returns=0,expectedBacks=0,westEnd=int.MaxValue,eastEnd=int.MaxValue;
+                foreach(var peak in sea.OutcropPeaks)
+                {
+                    expectedBacks|=peak.X<RidgeLayout.OriginX ? 1 : 2;
+                    if(peak.X<RidgeLayout.OriginX)westEnd=Math.Min(westEnd,peak.Y);
+                    else eastEnd=Math.Min(eastEnd,peak.Y);
+                }
+                bool RoadCut(int bank,int y,Vector3 bearing) =>
+                    y<(bank==1 ? westEnd : eastEnd)-RidgeMap.ReliefPitch &&
+                    (bank==1 ? bearing.x : -bearing.x)>Mathf.Abs(bearing.z);
                 float cosine=Mathf.Cos(30*Mathf.Deg2Rad);
                 bool Broken(Vector3 face,Vector3 ground)=>face.y>0 && Vector3.Dot(face,ground)<cosine;
                 // Parallel grooves passed the tilt check. Reuse the same
@@ -1362,6 +1391,7 @@ namespace Crossing.Editor
                     else if (map.Outcrops && y<=sea.ShelfTop-RidgeCoast.Slope)
                     {
                         backs|=bank;
+                        if(map.Foreland && RoadCut(bank,y,bearing))returns|=bank;
                         if(fracture)
                         {
                             inland|=bank;
@@ -1375,9 +1405,11 @@ namespace Crossing.Editor
                     $"{map.Code} missing grade-bound cleavage, exposed={exposed} rejected={rejected}");
                 // Check actual exposed, dry, contacting triangles on
                 // the approach, separate from the high seaward ridge.
-                int expectedBacks=0;
-                foreach (var peak in sea.OutcropPeaks)
-                    expectedBacks|=peak.X<RidgeLayout.OriginX ? 1 : 2;
+                if(map.Foreland)
+                {
+                    Check(!RoadCut(1,westEnd,Vector3.right) && !RoadCut(2,eastEnd,-Vector3.right) &&
+                        returns==expectedBacks,$"{map.Code} road cut lost end stone {returns}/{expectedBacks}");
+                }
                 Check(backs==expectedBacks,$"{map.Code} dry approach {backs}, expected {expectedBacks}");
                 Check(upper==exposed && lower==exposed,
                     $"{map.Code} dry cleavage limited to one height upper={upper} lower={lower}");

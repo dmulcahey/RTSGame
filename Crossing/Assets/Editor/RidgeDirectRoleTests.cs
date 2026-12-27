@@ -328,6 +328,8 @@ namespace Crossing.Editor
                         foreach(GuardBrace hand in new[]{GuardBrace.Port,GuardBrace.Starboard})
                         {
                             int painted=0,expected=0;
+                            Vector4? finish=null;
+                            float back=float.PositiveInfinity,front=float.NegativeInfinity;
                             foreach(Transform part in holds[0])
                             {
                                 if((part.localPosition.x<0)!=(hand==GuardBrace.Port))continue;
@@ -335,7 +337,18 @@ namespace Crossing.Editor
                                 {
                                     renderer.GetPropertyBlock(block);
                                     Assert.IsTrue(renderer.sharedMaterial.HasProperty(broken),"Missing support finish");
-                                    if(block.GetFloat(broken)>0) painted++;
+                                    var mark=block.GetVector(broken);
+                                    if(mark!=Vector4.zero)
+                                    {
+                                        Assert.IsTrue(mark.w>0 && !float.IsInfinity(mark.w));
+                                        if(finish.HasValue) Assert.AreEqual(finish.Value,mark,"Split across support LODs");
+                                        finish=mark;
+                                        var bounds=renderer.localBounds;
+                                        Assert.IsTrue(bounds.Contains((Vector3)mark),"Condition centre outside the fitting");
+                                        back=Mathf.Min(back,bounds.min.z);
+                                        front=Mathf.Max(front,bounds.max.z);
+                                        painted++;
+                                    }
                                     expected++;
                                 }
                             }
@@ -343,6 +356,9 @@ namespace Crossing.Editor
                             if((damage&hand)!=0)
                             {
                                 Assert.Greater(painted,0,$"{side} lost {hand} mark");
+                                var frame=finish.GetValueOrDefault();
+                                Assert.AreEqual(back,frame.z-1/frame.w,1e-5f);
+                                Assert.AreEqual(front,frame.z+1/frame.w,1e-5f);
                                 Assert.Less(painted,expected,"Failure bled onto intact screen or shoe");
                             }
                             else Assert.AreEqual(0,painted,"Stale or mirrored failure");
@@ -475,6 +491,116 @@ namespace Crossing.Editor
             }
         }
 
+        // A level receiver can pass every ankle check. Compare the
+        // authoritative body basis to the actual presentation grade, even
+        // when no leg is deployed. Recheck after rig or survey changes.
+        private static void GuardChassisOnForeland(RidgeMap board)
+        {
+            foreach(var side in new[]{Side.Custodians,Side.FarShore})
+            {
+                var stock=board.Scale.For(side,Hull.Patrol);
+                var resized=board.Scale.With(new RidgeScaleEdit(stock.Key,stock.Width*95/100,
+                    stock.Depth*110/100,stock.Height*107/100));
+                foreach(var map in new[]{board,board.WithScale(resized)})
+                {
+                    var fit=RidgeWalkerFit.For(side,Hull.Patrol,true,map.Scale);
+                    foreach(var (x,y) in new[]{(-207900,-410525),(-246700,-414250)})
+                    {
+                        var point=new Vector3((x-RidgeLayout.OriginX)*.001f,map.Grade(x,y)*.001f,
+                            (map.MainY-y)*.001f);
+                        var normal=RidgeMotion.Grade(map,point,fit.PlantRadius).normalized;
+                        Assert.Greater((normal-Vector3.up).sqrMagnitude,.001f,"Lost sloped control");
+                        foreach(int bearing in new[]{2700,1207,593})
+                        foreach(bool deployed in new[]{true,false})
+                        {
+                            var pose=RidgePatrolPose.Measure(map,x,y,bearing,side,deployed);
+                            var local=new Vector3((float)pose.Right,(float)pose.Up,(float)pose.Forward);
+                            var yaw=Quaternion.Euler(0,bearing*.1f,0);
+                            Assert.Less((yaw*local-normal).magnitude,.00001f,
+                                $"{side} Guard receiver tilted away from its chassis");
+                            if(!deployed || side==Side.Custodians)
+                                foreach(bool left in new[]{true,false})
+                                    Assert.AreEqual((0d,0d,0d),pose.AnkleShift(left));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Deliberately staged foreland grade. The two soles need different
+        // travel even under one common incline. Check both authored joints
+        // and a vertical ray which crosses only the planted port rail.
+        private static void GuardFeetOnForeland()
+        {
+            var root=new GameObject("Guard foreland");
+            try
+            {
+                using var roles=new RidgeRoles(root.transform);
+                var groups=new RidgeMotion.ReportGroups();
+                var lens=new GameObject("Foot lens").AddComponent<Camera>();
+                lens.enabled=false;
+                lens.transform.SetParent(root.transform,false);
+                lens.orthographic=true;
+                lens.orthographicSize=.1f;
+                var board=RidgeMap.Generate(68231).WithFrontier(true,true).WithCoast().WithForeland().AtScale();
+                GuardChassisOnForeland(board);
+                var baseSize=board.Scale.For(Side.FarShore,Hull.Patrol);
+                var edited=board.Scale.With(new RidgeScaleEdit(baseSize.Key,baseSize.Width*95/100,
+                    baseSize.Depth*110/100,baseSize.Height*107/100));
+                var roster=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
+                int frame=0;
+                foreach(bool resized in new[]{false,true})
+                {
+                    var map=resized ? board.WithScale(edited) : board;
+                    const int x=-207900,y=-410525;
+                    var station=new Vector3(1,2,3);
+                    lens.transform.position=station+Vector3.up*2;
+                    var fit=RidgeWalkerFit.For(Side.FarShore,Hull.Patrol,true,map.Scale);
+                    int span=Mathf.RoundToInt(1000*fit.PlantRadius);
+                    var normal=new Vector3(map.Grade(x-span,y)-map.Grade(x+span,y),2*span,
+                        map.Grade(x,y+span)-map.Grade(x,y-span));
+                    var chassis=Quaternion.FromToRotation(Vector3.up,normal)*Quaternion.Euler(0,270,0);
+                    foreach(var profile in new[]{RidgeCombatRules.Braced,RidgeCombatRules.Grounded,
+                        RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
+                    {
+                        var unit=new Contact { Id=20,Kind=Hull.Patrol,WorldScale=true,Health=1,Maximum=1,
+                            X=x,Y=y,FaceX=-1000,Sighting=1,Detail=new FieldDetail { Deployed=true } };
+                        var view=new DuelView { Tick=++frame,Seat=0,Layout=map,Map=Arena.Ridge,
+                            CombatRules=profile,Units=new[]{unit} }.WithRoster(roster);
+                        roles.Begin(view,groups);
+                        roles.Add(unit,Side.FarShore,station,chassis,0,0);
+                        roles.Draw();
+                        var hold=Array.Find(root.GetComponentsInChildren<Transform>(),t=>t.name=="Field hold")!;
+                        var receiver=Array.Find(hold.GetComponentsInChildren<Transform>(),
+                            t=>t.name=="SweepShinFS" && t.localPosition.x<0)!;
+                        var kit=new RidgeIndustry.PickKit(receiver,
+                            new System.Collections.Generic.Dictionary<Mesh,RidgeIndustry.PickMesh>());
+                        var ray=new Ray(station+new Vector3(.157f,1.067f,-.228f),Vector3.down);
+                        bool struck=kit.Hit(lens,frame,ray,out float at,solidOnly:true) && at<.8f;
+                        Assert.AreEqual(profile==RidgeCombatRules.Grounded,struck,"Retained a different profile's shin");
+                        if(!struck) continue;
+                        Assert.AreEqual(resized ? .34346f : .34332f,1.067f-at,.0002f);
+                        Assert.IsTrue(roles.GuardServicePoint(unit,GuardBrace.Port,lens).HasValue);
+                        foreach(int sign in new[]{-1,1})
+                        {
+                            Transform Part(string name) => Array.Find(hold.GetComponentsInChildren<Transform>(),
+                                t=>t.name==name && t.localPosition.x*sign>0)!;
+                            var shoe=Part("SweepShoeFS");
+                            var shin=Part("SweepShinFS");
+                            Assert.Less(Vector3.Distance(shoe.position,shin.Find("Ankle").position),.00001f);
+                            var hip=station+chassis*Vector3.Scale(fit.Body,new Vector3(sign*.322f,.440f,0));
+                            Assert.Less(Vector3.Distance(shin.position,hip),.00001f);
+                            var sole=station+chassis*Vector3.right*(sign*.665f*fit.Body.x);
+                            float travel=sign<0 ? (resized ? -6.585f : -7.208f) : (resized ? -14.415f : -15.792f);
+                            Assert.Less(Vector3.Distance(sole+Vector3.up*(travel*.001f),
+                                shoe.TransformPoint(Vector3.down*.07f)),.00001f);
+                        }
+                    }
+                }
+            }
+            finally { RidgeRoles.DestroyOwned(root); }
+        }
+
         // Replay the previous two writes on a sibling with the same parent.
         // The firing solution stays owned by the mount. Exercise both a
         // traversing head and a partially recoiled one with a moving origin.
@@ -485,6 +611,7 @@ namespace Crossing.Editor
             DisclosedGuardLaunch();
             GuardSupportCondition();
             GuardSupportSlope();
+            GuardFeetOnForeland();
             foreach (Side side in new[] { Side.Custodians,Side.FarShore })
             foreach (Hull kind in new[] { Hull.Heavy,Hull.Patrol })
             foreach (bool scaled in new[] { true,false })

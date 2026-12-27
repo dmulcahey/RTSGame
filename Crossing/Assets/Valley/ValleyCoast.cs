@@ -35,6 +35,7 @@ namespace Crossing
         // Signed X and Z are world metres. Measure from the true survey
         // summit, with the radial component mirrored on the east bank.
         internal const float CapeSlate=.43f;
+        private const float BluffStone=.69f;
         private static float BedStrike(float radius,float advance,float slip) =>
             (RidgeCoast.RockStrike*radius+advance)*StrikeUnit+.18f*advance+.74f*slip;
 
@@ -85,9 +86,14 @@ namespace Crossing
             float wx=(x-RidgeLayout.OriginX)*.001f,wz=(map.MainY-y)*.001f;
             float joint=Mathf.Clamp01(Mathf.PerlinNoise(47+wx*.47f,13+wz*.47f));
             float strongest=0;
+            int left=x,right=x,last=int.MaxValue;
             foreach (var peak in coast.OutcropPeaks)
             {
+                if ((peak.X<RidgeLayout.OriginX)!=(x<RidgeLayout.OriginX)) continue;
+                left=Mathf.Min(left,peak.X);
+                right=Mathf.Max(right,peak.X);
                 if (Mathf.Abs(peak.X-x)>RidgeCoast.DockHalf) continue;
+                last=Mathf.Min(last,peak.Y);
                 var top=new Vector2(Mathf.Abs(peak.X-RidgeLayout.OriginX)*.001f,(map.MainY-peak.Y)*.001f);
                 float sheet=Bedding(wx,wz,top,joint,out float dip);
                 strongest=Mathf.Max(strongest,sheet*(.68f+.32f*dip));
@@ -97,6 +103,29 @@ namespace Crossing
             float wet=Mathf.Clamp01(Hollow(map.Dress(x<RidgeLayout.OriginX ? 0 : 1),wx,wz));
             float crown=Smooth(210,1480,rise);
             slate=Smooth(45,640,rise)*Smooth(.08f,.79f,strongest+.37f*crown-.26f*wet);
+            if (map.Foreland && slate<1)
+            {
+                // Both flanks draining into the surveyed saddle expose
+                // the same resistant stone beyond the last summit. The
+                // lee retains its rooting pockets, independent of sites.
+                const int stride=RidgeMap.ReliefPitch/5;
+                int fall=coast.RockRise(x-stride,y)-coast.RockRise(x+stride,y);
+                if(last!=int.MaxValue && fall!=0 && (fall>0 ? right>x : left<x))
+                {
+                    float grade=Mathf.Abs(fall)/(2f*stride);
+                    float flank=Smooth(.41f,.82f,grade);
+                    // Soil fills hollows running down the saddle. A
+                    // resistant toe outlasts the final summit, with a
+                    // broken skirt where the grade meets the road.
+                    float toe=Smooth(95,710,rise);
+                    float fold=Mathf.PerlinNoise(73+.23f*wz-.065f*wx,9+.13f*wx+.06f*wz);
+                    float crust=fold+.24f*(joint-.5f)-.26f*(wet-.5f);
+                    float wall=Smooth(.44f,.68f,crust);
+                    float shoulder=Smooth(-1250,2150,last-y);
+                    wall=Mathf.Max(wall,shoulder*(.66f+.33f*fold));
+                    slate=Mathf.Max(slate,toe*flank*wall);
+                }
+            }
             return true;
         }
 
@@ -704,7 +733,17 @@ namespace Crossing
                     float wx=(x-RidgeLayout.OriginX)*.001f,wz=(map.MainY-y)*.001f;
                     int sx=RidgeLayout.OriginX+Mathf.RoundToInt(wx*1000),sy=map.MainY-Mathf.RoundToInt(wz*1000);
                     int h=coast.Grade(sx,sy);
-                    if(length<=pitch*pitch && Mathf.Abs(p.Height+q.Height-2*h)<=2*tolerance &&
+                    // A planar grade can still span a change from exposed
+                    // bed to rooting soil. In a narrow chart strip, leaving
+                    // that chord intact folds the rock up into a vertical
+                    // glint. Share the contact on the same physical pitch
+                    // used to sample the bluff's local slope.
+                    const int contact=RidgeMap.ReliefPitch/5;
+                    bool splitBed=map.Foreland && crosses && p.Raised && q.Raised &&
+                        Mathf.Abs(dx)>contact && Mathf.Abs(dy)<contact &&
+                        Mathf.Min(p.Mineral,q.Mineral)<=255*CapeSlate &&
+                        Mathf.Max(p.Mineral,q.Mineral)>=255*BluffStone;
+                    if(!splitBed && length<=pitch*pitch && Mathf.Abs(p.Height+q.Height-2*h)<=2*tolerance &&
                         (!crosses || Quarter(p,q,x,y) && Quarter(q,p,x,y)))
                     {
                         halves[key]=new FoldPoint(-1,x,y,h,false);
@@ -737,7 +776,8 @@ namespace Crossing
                         if(p.Raised && q.Raised && t.Raised &&
                             (p.Mineral>255*CapeSlate || q.Mineral>255*CapeSlate || t.Mineral>255*CapeSlate))
                             uplands.Laminae(p,q,t,map.MainY,
-                                p.X<RidgeLayout.OriginX ? westSummit : eastSummit,sideStart);
+                                p.X<RidgeLayout.OriginX ? westSummit : eastSummit,sideStart,
+                                approach && map.Foreland);
                         return;
                     }
                     if(pq && qt && tp)
@@ -1015,9 +1055,9 @@ namespace Crossing
                     float mass=0,breakage=0;
                     if(bedded)
                     {
-                        // Recess the soft matrix between the blades.
-                        // Keep the bearing at every surveyed vertex.
-                        // Do not bridge a cleft with a rounded talus cap.
+                        // Keep the survey at the dry bearing. A narrow
+                        // weathered foot joins the backs of the larger
+                        // masses wherever the return exposes them.
                         float rock=Smooth(.27f,.73f,fault+.16f*(bay-.5f));
                         float u=Mathf.Abs(p.x)-point.x;
                         float plate=Bedding(p.x,p.z,point,fault,out float dip);
@@ -1036,14 +1076,18 @@ namespace Crossing
                         // Rejoin the eroded foot below the fracture.
                         float foot=TalusReach*.001f*taper*Mathf.Lerp(.12f,.56f,rock);
                         float lipRock=prow*(u<0 ? 1-Smooth(.18f,1.26f,-u) : 1);
-                        bearing=Mathf.Lerp(foot,.92f*TalusReach*.001f,lipRock);
+                        float shoulder=Smooth(1.12f,3.62f,u)*(1-Smooth(17,24,u));
+                        float shale=Mathf.Lerp(.48f,.83f,breakage);
+                        float shelf=Mathf.Max(lipRock,shoulder*shale);
+                        bearing=Mathf.Lerp(foot,.92f*TalusReach*.001f,shelf);
                         course=Vector3.forward*bearing;
                         float sandLine=.11f+.43f*(1-rock);
                         float brow=Mathf.Lerp(p.y-.085f-.23f*(1-rock),p.y+.21f+.038f*dip,lipRock);
-                        top=V(0,p.y,.74f,.75f+5*lipRock);
-                        V(Mathf.Lerp(.18f,.89f,lipRock),brow,.63f+.42f*lipRock,
-                            .56f+1.72f*lipRock,deposit:sandLine*(1-lipRock));
-                        V(.07f+.44f*lipRock,water+.19f+.19f*bay,.42f,-.54f,deposit:sandLine);
+                        brow=Mathf.Lerp(brow,p.y+.13f+.125f*breakage,shoulder);
+                        top=V(0,p.y,.74f,.75f+5*shelf);
+                        V(Mathf.Lerp(.18f,.89f,shelf),brow,.63f+.42f*shelf,
+                            .56f+1.72f*shelf,deposit:sandLine*(1-shelf));
+                        V(.07f+.44f*shelf,water+.19f+.19f*bay,.42f,-.54f,deposit:sandLine);
                         bearing=foot;
                         course=Vector3.forward*foot;
                         V(.89f,water+.02f+.19f*rock,.85f,2.9f);
@@ -1418,7 +1462,7 @@ namespace Crossing
                 internal readonly Vector3 Position;
                 internal readonly Vector2 Bed;
                 internal readonly float Exposure;
-                internal Lamina(FoldPoint p,int origin,Vector2 summit,float sideStart)
+                internal Lamina(FoldPoint p,int origin,Vector2 summit,float sideStart,bool bluff)
                 {
                     float x=(p.X-RidgeLayout.OriginX)*.001f,z=(origin-p.Y)*.001f;
                     float lift=(p.Height-RidgeCoast.BankHeight)*.001f;
@@ -1430,6 +1474,16 @@ namespace Crossing
                     float across=(radial-RidgeCoast.RockStrike*run)*StrikeUnit;
                     float fold=Mathf.PerlinNoise(43+x*.19f,7+z*.14f)-.5f;
                     float seam=Mathf.PerlinNoise(32.17f+.51f*x,54.26f+.39f*z);
+                    if(bluff)
+                    {
+                        // Wider masses run across the bluff, clipped by the
+                        // same buried pockets that shelter the root bed.
+                        Bed=new Vector2((across-.12f*lift+.54f*fold)/2.94f,
+                            (along+.16f*lift+.28f*across-.43f*fold)/1.76f);
+                        Exposure=Smooth(CapeSlate,BluffStone,p.Mineral/255f)*
+                            Smooth(.055f,.31f,lift)*(.79f+.21f*seam);
+                        return;
+                    }
                     Bed=new Vector2((across+.28f*lift+.54f*fold)/1.63f,
                         (along-.31f*lift+.24f*across-.43f*fold)/2.42f);
                     // Root pockets and the toe come from the public cut.
@@ -1531,6 +1585,101 @@ namespace Crossing
                 Flake(ground,p,r,s,high,toe,end,stone,.68f+.59f*rake);
             }
 
+            // Anchor eroded masses in the mineral field. A cell supplies
+            // a deterministic centre only. Strikes turn, exposed portions
+            // overlap and disappear into the soil before the next break.
+            private void Bluff(System.ReadOnlySpan<Lamina> ground,int i,int j,
+                Vector2 low,Vector2 high)
+            {
+                uint k=JointKey(i-29,j+37);
+                uint h=JointKey(j+79,i-43);
+                float turn=(h&255)/255f,reach=((h>>8)&255)/255f;
+                float scale=((h>>16)&255)/255f,age=((h>>24)&255)/255f;
+                float tip=(k&255)/255f,wear=((k>>8)&255)/255f;
+                var at=new Vector2(i+.13f+.74f*((k>>16)&255)/255f,
+                    j+.13f+.74f*((k>>24)&255)/255f);
+                float skew=turn-.48f;
+                var strike=new Vector2(1,-skew);
+                var seam=new Vector2(.045f+.63f*skew,1);
+                // A cross joint turns a shorter, older section of
+                // the same beds into a buttress.
+                if((k&3)==0)(strike,seam)=(seam,strike*(-1));
+                seam*=.46f+.33f*scale;
+                strike*=.53f+.22f*reach+.13f*scale;
+                float dx=Mathf.Abs(strike.x)+Mathf.Abs(seam.x);
+                float dy=Mathf.Abs(strike.y)+Mathf.Abs(seam.y);
+                if(at.x+dx<low.x || at.x-dx>high.x || at.y+dy<low.y || at.y-dy>high.y)return;
+                Vector2 Grain(float x,float y)=>at+strike*x+seam*y;
+                // The resistant course has two benches with a weathered
+                // saddle. Break the crest inboard so the ends can feather
+                // out into soil instead of outlining the whole footprint.
+                var a=Grain(-.96f,-.13f+.25f*age);
+                var b=Grain(-.81f+.23f*reach,-.68f-.19f*tip);
+                var c=Grain(.04f+.34f*age,-.77f-.19f*wear);
+                var d=Grain(.81f+.18f*reach,-.27f+.11f*tip);
+                var e=Grain(.59f+.22f*wear,.56f+.18f*age);
+                var f=Grain(-.34f+.43f*turn,.81f+.18f*scale);
+                var g=Grain(-.91f+.18f*tip,.44f+.24f*wear);
+                float notch=-.19f+.30f*tip;
+                float step=-.18f+.10f*wear;
+                float knee=-.50f+.18f*turn;
+                var q=Grain(notch,knee);
+                var p=Vector2.Lerp(Vector2.Lerp(a,b,.32f+.28f*wear),q,.051f+.088f*scale);
+                var r=Vector2.Lerp(d,q,.051f+.122f*tip);
+                // One broken corner remains steep. Let its break widen
+                // into the flat step, never a full-length upright seam.
+                float loss=(h&1)==0 ? .14f+.12f*turn : .048f+.035f*tip;
+                float apron=(h&1)==0 ? .032f+.040f*reach : .16f+.088f*age;
+                var s=Vector2.Lerp(p,g,loss);
+                var lip=Grain(notch,knee+apron);
+                var t=Grain(.54f-.12f*wear,step+.18f+.07f*scale);
+                var u=Vector2.Lerp(g,q,.051f+.149f*age);
+                var v=Vector2.Lerp(f,r,.065f+.17f*turn);
+                float cut=.088f-.009f*age,back=.063f+.023f*scale;
+                float dip=.051f+.036f*wear,toe=.056f+.030f*reach;
+                float scar=.016f+.014f*age,chip=.013f+.013f*wear;
+                var stone=LinearTint(Granite(age>.84f ? 2 : scale<.28f ? 5 : 3));
+                var fresh=LinearTint(0xadb0a5);
+                float tone=.72f+.31f*age;
+                Flake(ground,a,b,p,0,0,back,stone,.84f);
+                Flake(ground,a,p,s,0,back,chip,stone,.74f);
+                Flake(ground,b,c,q,0,0,cut,stone,.78f);
+                Flake(ground,b,q,p,0,cut,back,stone,tone);
+                Flake(ground,c,d,r,0,0,dip,stone,.76f);
+                Flake(ground,c,r,q,0,dip,cut,stone,.86f);
+                Flake(ground,d,e,t,0,0,scar,stone,.82f);
+                Flake(ground,d,t,r,0,scar,dip,stone,.51f);
+                Flake(ground,e,f,v,0,0,toe,stone,.77f);
+                Flake(ground,e,v,t,0,toe,scar,stone,.73f+.19f*tip);
+                Flake(ground,f,g,u,0,0,back,stone,.84f);
+                Flake(ground,f,u,v,0,back,toe,stone,tone);
+                Flake(ground,g,a,s,0,0,chip,stone,.84f);
+                Flake(ground,g,s,u,0,chip,back,stone,.76f);
+                Flake(ground,p,q,lip,back,cut,scar,stone,tone);
+                Flake(ground,p,lip,s,back,scar,chip,stone,.82f);
+                Flake(ground,q,r,t,cut,dip,scar,stone,tone);
+                Flake(ground,q,t,lip,cut,scar,scar,stone,.84f);
+                Flake(ground,s,lip,u,chip,scar,back,stone,.64f);
+                Flake(ground,u,lip,v,back,scar,toe,stone,.77f);
+                Flake(ground,lip,t,v,scar,scar,toe,stone,tone);
+                // When the weak end has retreated, an older chip survives
+                // in its sediment. Accent the broken tip alone. Keep the
+                // continuous rim in the colour of the parent rock.
+                if(age<.54f && reach>.22f)
+                {
+                    var left=Grain(.38f+.20f*age,-.83f);
+                    var foot=Grain(.68f+.11f*wear,-.97f);
+                    var right=Grain(.99f,-.87f+.21f*turn);
+                    var heel=Grain(.89f-.12f*tip,-.36f-.18f*wear);
+                    var knot=Grain(.71f+.064f*wear,-.71f-.095f*tip);
+                    float rise=.044f+.033f*scale;
+                    Flake(ground,left,foot,knot,0,0,rise,stone,.67f);
+                    Flake(ground,foot,right,knot,0,0,rise,fresh,.76f);
+                    Flake(ground,right,heel,knot,0,0,rise,stone,.89f);
+                    Flake(ground,heel,left,knot,0,0,rise,stone,.81f);
+                }
+            }
+
             // Shared joints for both sides of a fracture, independent of
             // the order in which the survey tessellator visits them.
             private const float JointShift=.23f;
@@ -1554,15 +1703,25 @@ namespace Crossing
                     j+(((h>>8)&255)*(2*JointShift/255)-JointShift));
             }
 
-            public void Laminae(FoldPoint a,FoldPoint b,FoldPoint c,int origin,Vector2 summit,float sideStart)
+            public void Laminae(FoldPoint a,FoldPoint b,FoldPoint c,int origin,Vector2 summit,float sideStart,bool bluff)
             {
                 System.Span<Lamina> tri=stackalloc Lamina[3];
-                tri[0]=new Lamina(a,origin,summit,sideStart);
-                tri[1]=new Lamina(b,origin,summit,sideStart);
-                tri[2]=new Lamina(c,origin,summit,sideStart);
+                tri[0]=new Lamina(a,origin,summit,sideStart,bluff);
+                tri[1]=new Lamina(b,origin,summit,sideStart,bluff);
+                tri[2]=new Lamina(c,origin,summit,sideStart,bluff);
                 if(tri[0].Exposure<.20f && tri[1].Exposure<.20f && tri[2].Exposure<.20f)return;
                 var low=Vector2.Min(tri[0].Bed,Vector2.Min(tri[1].Bed,tri[2].Bed));
                 var high=Vector2.Max(tri[0].Bed,Vector2.Max(tri[1].Bed,tri[2].Bed));
+                if(bluff)
+                {
+                    // The maximum radius along either axis, including
+                    // the swing of an oblique cross fault, is .88 + .52 × .79 beds.
+                    const float radius=.88f+.52f*.79f;
+                    for(int i=Mathf.FloorToInt(low.x-radius);i<=high.x+radius;i++)
+                    for(int j=Mathf.FloorToInt(low.y-radius);j<=high.y+radius;j++)
+                        Bluff(tri,i,j,low,high);
+                    return;
+                }
                 for(int i=Mathf.FloorToInt(low.x-JointShift);i<=high.x+JointShift;i++)
                 for(int j=Mathf.FloorToInt(low.y-JointShift);j<=high.y+JointShift;j++)
                 {
@@ -1621,6 +1780,7 @@ namespace Crossing
                 const float root=water-RidgeCoast.Draft*.001f-.44f;
                 float width=b.x-a.x;
                 float crest=(toe ? 0 : a.y-water)+rise;
+                bool high=!toe && crest>=1.1f;
                 float direction=Mathf.Sign((lastPhase-firstPhase)*dip);
                 int strike=Mathf.RoundToInt(10*(a.x+b.x));
                 int dipKey=Mathf.RoundToInt(13*(a.z+b.z)+211*split);
@@ -1698,6 +1858,9 @@ namespace Crossing
                         Add(s,n2.normalized,shade*.94f);
                         Rock.Face(first,first+1,first+2,first+3);
                     }
+                    float bank=a.y-water;
+                    bool shoulder=high && height>bank;
+                    float ridge=Mathf.Lerp(split,.18f+.60f*twist,.35f);
                     // Keep the primary incline through the crest. Below
                     // it the wave joint eats deeper into the soft seams,
                     // leaving a low spur and a shorter, offset upper ledge.
@@ -1712,11 +1875,29 @@ namespace Crossing
                             float s=Grain(key+21+i);
                             float chip=Grain(key+35+i);
                             float grainAlong=pitch>0 ? p.x : 1-p.x;
-                            float profile=.86f+Mathf.Abs(pitch)*(grainAlong-.6f)+
-                                (.20f-.33f*seam)*(p.y-.5f)+.12f*(chip-.5f);
-                            float top=height*Mathf.Clamp(profile,.39f,1);
+                            float top;
+                            if(shoulder)
+                            {
+                                // The usable run can narrow from metres to
+                                // a few hand spans in a single chord. Shed
+                                // the high course with the rock supporting it.
+                                float along=Mathf.Lerp(lo,hi,p.x);
+                                float depth=Mathf.Lerp(left,right,along);
+                                float phase=Mathf.Lerp(firstPhase,lastPhase,along);
+                                float flank=1-Mathf.Abs(phase-ridge);
+                                float heightLimit=Mathf.Min(height-bank,depth*(front-back)*.93f);
+                                float bedSlope=(.36f+.39f*grain)*flank+.19f*grainAlong+.16f*chip;
+                                top=bank+heightLimit*Mathf.Clamp01(.21f+bedSlope);
+                            }
+                            else
+                            {
+                                float profile=.86f+Mathf.Abs(pitch)*(grainAlong-.6f)+
+                                    (.20f-.33f*seam)*(p.y-.5f)+.12f*(chip-.5f);
+                                top=height*Mathf.Clamp(profile,.39f,1);
+                            }
                             float wave=.08f+.20f*s+.08f*p.x;
                             float line=water+top*wave;
+                            if(shoulder)line=Mathf.Min(line,a.y-.14f);
                             float splitDepth=.12f+.26f*joint+.19f*chip;
                             float bite=(1-s)*p.y;
                             float length=level switch
@@ -1741,6 +1922,33 @@ namespace Crossing
                             float centre=.5f+slide*(Mathf.Clamp01((y-water)/height)-.41f);
                             float u=Mathf.Lerp(centre,p.x,length);
                             float v=Mathf.Lerp(.41f+.13f*grain,p.y,length);
+                            if(shoulder && level>=3)
+                            {
+                                float outer=Smooth(.14f,.75f,p.y);
+                                if(level==3)
+                                    y=Mathf.Min(y,Mathf.Min(a.y-.11f+.31f*outer,water+.50f*top));
+                                if(level==4)
+                                {
+                                    // The rear shoulder sinks into the sill.
+                                    // Keep the outer shoulder on its broken
+                                    // toe and let the ends run into a saddle.
+                                    float heel=a.y-.052f+.045f*(chip-.5f);
+                                    float end=Smooth(.39f,.48f,Mathf.Abs(.5f-p.x));
+                                    float scarp=water+top*(.53f+.22f*s);
+                                    float saddle=Mathf.Lerp(a.y,water+top,.33f+.27f*grain);
+                                    float flank=Mathf.Max(outer,end);
+                                    y=Mathf.Min(water+top-.015f,Mathf.Lerp(heel,Mathf.Lerp(scarp,saddle,end),flank));
+                                    u=Mathf.Clamp01(.5f+(p.x-.5f)*(.94f+.047f*chip+.14f*end));
+                                    v=Mathf.Lerp(.018f+.026f*s,.07f+.93f*p.y,flank);
+                                }
+                                if(level==5)
+                                {
+                                    u=Mathf.Lerp(.36f+.25f*joint,p.x,.69f+.12f*chip);
+                                    // Carry the crest off the rear bearing even
+                                    // on the narrower side of a tapering run.
+                                    v=.34f+.068f*twist+.425f*v;
+                                }
+                            }
                             current[i]=Seat(u,v,y);
                         }
                         if(level>0)
@@ -1783,7 +1991,7 @@ namespace Crossing
                 // At a working shoulder the waves expose compact stones.
                 // Cut across their lower face. In shelter the same run
                 // splits into larger, overlapping ridges and shoals.
-                if(crest<1.1f)
+                if(!high)
                 {
                     Block(13,0,1,.01f,1,crest,angle,true);
                     if(width>1)
@@ -1796,7 +2004,7 @@ namespace Crossing
                 }
                 float cut=.24f+.53f*reach;
                 float top=linked ? .88f+.12f*bed : 1;
-                Block(13,0,1,0,.69f+.21f*reach,crest*top,angle,true);
+                Block(13,0,1,0,1,crest*top,angle,true);
                 if(width>.68f)
                 {
                     if(cut<.5f)Block(79,.18f*bed,.49f+.31f*reach,.21f,.97f,crest*(.82f+.16f*reach),angle*.91f,true);

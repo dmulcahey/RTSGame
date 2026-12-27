@@ -184,7 +184,7 @@ namespace Crossing
 
         private enum BedFace { Apron, Bluff, Hollow }
 
-        private (ForeshoreBed[],(int X,int Y)[]) CompileBeds(int wind,bool foreland)
+        private (ForeshoreBed[],(int X,int Y)[]) CompileBeds(int wind,bool foreland,bool terraces)
         {
             var formed=new List<ForeshoreBed>();
             var peaks=new List<(int X,int Y)>();
@@ -229,7 +229,7 @@ namespace Crossing
                         length-=half;
                     }
                     if(length<ForeshoreBed.Minimum) return;
-                    var bed=new ForeshoreBed(axis,width,origin,length,windward,sign,face);
+                    var bed=new ForeshoreBed(axis,width,origin,length,windward,sign,face,terraces);
                     formed.Add(bed);
                     bed.AddPeaks(peaks);
                 }
@@ -280,10 +280,27 @@ namespace Crossing
                 _=>int.MaxValue
             };
             internal static int Minimum=>(shape.Length-1)*RidgeMap.ReliefPitch;
-            private readonly (int X,int H)[] knots;
+            // V20. Along each strike, independent setbacks from the crown
+            // (thousandths of span) describe the inland and outer edges
+            // of a resistant stratum. Where the notch drops below it,
+            // the tread disappears and exposes the original toe.
+            private static readonly (int Inner,int Outer)[] bench=
+                { (281,197),(185,289),(373,186),(578,229),(219,493),(140,421),(206,344) };
+            private static readonly (int Inner,int Outer)[] fold=
+                { (200,292),(448,165),(156,427),(303,287),(437,154),(274,296),(170,210) };
+
+            private struct Section
+            {
+                public int X,H;
+                public int West,East,WestToe,EastToe;
+            }
+
+            private readonly Section[] knots;
+            private readonly bool terraces;
+            private const int Tip=RidgeMap.ReliefPitch/5;
             private readonly int left,right,start,end,stride;
 
-            internal ForeshoreBed(int axis,int width,int origin,int length,bool windward,int sign,BedFace face)
+            internal ForeshoreBed(int axis,int width,int origin,int length,bool windward,int sign,BedFace face,bool terraces)
             {
                 left=axis-width; right=axis+width; start=origin;
                 var profile=face==BedFace.Bluff ? bluff : face==BedFace.Hollow ? hollow : shape;
@@ -301,12 +318,40 @@ namespace Crossing
                     reverse=face==BedFace.Bluff && windward;
                     sign=-sign;
                 }
-                knots=new (int,int)[profile.Length];
+                this.terraces=terraces;
+                knots=new Section[profile.Length];
                 for(int i=0;i<profile.Length;i++)
                 {
-                    var p=profile[reverse ? profile.Length-1-i : i];
-                    knots[i]=(axis+sign*span*p.Drift/1000,span*p.Height/1000);
+                    int index=reverse ? profile.Length-1-i : i;
+                    var p=profile[index];
+                    ref Section k=ref knots[i];
+                    k.X=axis+sign*span*p.Drift/1000;
+                    k.H=span*p.Height/1000;
+                    if(!terraces) continue;
+
+                    // Drain the low col without moving either summit.
+                    if(index==profile.Length/2) k.H=span*(face==BedFace.Bluff ? 287 : 221)/1000;
+                    var step=(face==BedFace.Bluff ? bench : fold)[index];
+                    k.West=Math.Max(Tip,span*(sign>0 ? step.Outer : step.Inner)/1000);
+                    k.East=Math.Max(Tip,span*(sign>0 ? step.Inner : step.Outer)/1000);
+                    // Leave a three-pitch half-span at the depot, tapering
+                    // to the original two-pitch work lane beyond the pad.
+                    const int pad=3*RidgeMap.ReliefPitch,lane=2*RidgeMap.ReliefPitch;
+                    int room=Math.Max(lane,pad-Math.Max(0,i*stride-2*pad)/3);
+                    int inner=face==BedFace.Bluff ? room-lane : 0;
+                    int outer=face==BedFace.Hollow ? room : 0;
+                    k.WestToe=Spread(k.X-left-(sign>0 ? outer : inner),k.H,span);
+                    k.EastToe=Spread(right-k.X-(sign<0 ? outer : inner),k.H,span);
                 }
+            }
+
+            // Keep a quarter of the spare shoulder clear, including
+            // the rounded tip allowance. All limits are affine between
+            // knots, so the toe stays inside the public strip throughout.
+            private static int Spread(int room,int h,int span)
+            {
+                int spare=room-Tip/2-(8*h+6)/7;
+                return Math.Clamp(3*spare/4,0,3*span/8);
             }
 
             internal void AddPeaks(List<(int X,int Y)> peaks)
@@ -325,26 +370,41 @@ namespace Crossing
             // keeping the other axial derivative below 0.96 as well.
             private static int Height(int crest,int distance)
             {
-                const int tip=RidgeMap.ReliefPitch/5;
-                int fall=distance<tip ? distance*distance/(2*tip) : distance-tip/2;
+                int fall=distance<Tip ? distance*distance/(2*Tip) : distance-Tip/2;
                 int h=crest-fall*7/8;
-                return h<=0 ? 0 : h>=tip/2 ? h-tip/4 : h*h/tip;
+                return h<=0 ? 0 : h>=Tip/2 ? h-Tip/4 : h*h/Tip;
             }
 
-            private (int X,int H) Station(int y)
+            private Section Station(int y)
             {
                 int d=start-Math.Clamp(y,end,start);
                 int i=Math.Min(d/stride,knots.Length-2);
                 long t=(d-i*stride)*Unit/stride;
                 long w=t*t*(3*Unit-2*t)/(Unit*Unit);
                 var a=knots[i]; var b=knots[i+1];
-                return (a.X+(int)((b.X-a.X)*w/Unit),a.H+(int)((b.H-a.H)*w/Unit));
+                int Blend(int first,int last)=>first+(int)((last-first)*w/Unit);
+                var p=new Section{ X=Blend(a.X,b.X),H=Blend(a.H,b.H) };
+                if(terraces)
+                {
+                    p.West=Blend(a.West,b.West); p.East=Blend(a.East,b.East);
+                    p.WestToe=Blend(a.WestToe,b.WestToe); p.EastToe=Blend(a.EastToe,b.EastToe);
+                }
+                return p;
             }
+
+            // Carry one eighth of the flank gradient over the landing
+            // for drainage. The upper face keeps its slope below the lip.
+            // For this strike the largest axial derivative is 0.91 on
+            // a face, 0.82 on a landing. Spread only contracts toe drift.
+            private static int Traverse(int d,int start,int shift)=>
+                d-Math.Clamp((d-start)*7/8,0,shift);
 
             internal int Rise(int x,int y)
             {
                 var p=Station(y);
-                return Height(p.H,Math.Abs(x-p.X));
+                int d=Math.Abs(x-p.X);
+                if(terraces) d=x<p.X ? Traverse(d,p.West,p.WestToe) : Traverse(d,p.East,p.EastToe);
+                return Height(p.H,d);
             }
 
             // Bound crest drift and rise independently. Each component
@@ -354,10 +414,16 @@ namespace Crossing
             {
                 var first=Station(t);
                 int x0=first.X,x1=x0,h0=first.H,h1=h0;
-                void Include((int X,int H) p)
+                var min=first; var max=first;
+                void Include(Section p)
                 {
                     x0=Math.Min(x0,p.X); x1=Math.Max(x1,p.X);
                     h0=Math.Min(h0,p.H); h1=Math.Max(h1,p.H);
+                    if(!terraces) return;
+                    min.West=Math.Min(min.West,p.West); max.West=Math.Max(max.West,p.West);
+                    min.East=Math.Min(min.East,p.East); max.East=Math.Max(max.East,p.East);
+                    min.WestToe=Math.Min(min.WestToe,p.WestToe); max.WestToe=Math.Max(max.WestToe,p.WestToe);
+                    min.EastToe=Math.Min(min.EastToe,p.EastToe); max.EastToe=Math.Max(max.EastToe,p.EastToe);
                 }
                 Include(Station(b));
                 for(int i=1;i+1<knots.Length;i++)
@@ -367,6 +433,19 @@ namespace Crossing
                 }
                 int far=Math.Max(x1-l,r-x0);
                 int near=Math.Max(0,Math.Max(x0-r,l-x1));
+                // Traverse increases with distance and setback, decreases
+                // with spread. Across the crest the original far limit is
+                // conservative since a landing can only add height.
+                if(terraces && r<x0)
+                {
+                    near=Traverse(near,min.West,max.WestToe);
+                    far=Traverse(far,max.West,min.WestToe);
+                }
+                else if(terraces && l>x1)
+                {
+                    near=Traverse(near,min.East,max.EastToe);
+                    far=Traverse(far,max.East,min.EastToe);
+                }
                 return (Height(h0,far),Height(h1,near));
             }
         }

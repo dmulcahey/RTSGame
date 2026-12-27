@@ -165,7 +165,8 @@ namespace Crossing
         // The owner supplies the entire tick's motion and elevations. A
         // short final shot spans only the matching prefix of that motion.
         internal static bool Actor(in Segment shot,in RidgeBody start,int dx,int dy,
-            int baseZ,int endBaseZ,int height,out Hit hit,double duration=1,RidgeFlightPlate? plate=null)
+            int baseZ,int endBaseZ,int height,out Hit hit,double duration=1,RidgeFlightPlate? plate=null,
+            in RidgePatrolPose grade=default,bool grounded=false)
         {
             if(height<0) throw new ArgumentOutOfRangeException(nameof(height));
             RequireDuration(duration,nameof(duration));
@@ -190,25 +191,41 @@ namespace Crossing
             {
                 var a=start.Core.ToLocal(shot.X,shot.Y);
                 var b=start.Core.ToLocal(tx,ty);
+                // The body and planted Sweep share the same fixed survey
+                // rotation. Transform both ends once, before clipping parts.
+                var startYaw=(R:a.X,F:-a.Y,U:(double)shot.Z-baseZ);
+                var endYaw=(R:b.X,F:-b.Y,U:relativeZ);
+                bool inclined=grade.Up!=0;
+                var p0=inclined ? grade.Local(startYaw.R,startYaw.F,startYaw.U) : startYaw;
+                var p1=inclined ? grade.Local(endYaw.R,endYaw.F,endYaw.U) : endYaw;
                 var sections=plate.Sections;
-                for(int i=0;i<sections.Length;i++)
+                // Grounded Ward replaces the two inset lower boxes with
+                // the fixed shell, even on level land. Keep the saddle and
+                // every support ordinal stable for the contact ledger.
+                bool shell=grounded && plate.HasShell;
+                if(shell && plate.EnterShell(p0,p1,limit,out double entry)) Take(ref hit,entry,0);
+                for(int i=shell ? 2 : 0;i<sections.Length;i++)
                 {
                     double first=0,last=limit;
                     ref readonly var p=ref sections[i];
-                    if(Axis((double)shot.Z-baseZ,relativeZ,p.Low,p.High,ref first,ref last) &&
-                       Axis(a.X,b.X,p.Left,p.Right,ref first,ref last) &&
-                       Axis(-a.Y,-b.Y,p.Rear,p.Nose,ref first,ref last))
+                    if(Axis(p0.U,p1.U,p.Low,p.High,ref first,ref last) &&
+                       Axis(p0.R,p1.R,p.Left,p.Right,ref first,ref last) &&
+                       Axis(p0.F,p1.F,p.Rear,p.Nose,ref first,ref last))
                         Take(ref hit,first,i);
                 }
                 // The same relative interval and timing govern every part.
                 // Ordinals follow the fixed body, then port, then starboard.
                 if(plate.Braces is { } braces)
                 {
+                    // Ward plates stay level on their articulated shoulders.
+                    bool planted=inclined && braces.Shin;
+                    if(!planted) { p0=startYaw; p1=endYaw; }
                     int part=sections.Length;
                     for(int side=-1;side<=1;side+=2)
                     {
-                        var v0=braces.Native(a.X,-a.Y,(double)shot.Z-baseZ,side);
-                        var v1=braces.Native(b.X,-b.Y,relativeZ,side);
+                        var stroke=planted ? braces.Set(side,grade) : default;
+                        var v0=braces.Native(p0.R,p0.F,p0.U,side,stroke);
+                        var v1=braces.Native(p1.R,p1.F,p1.U,side,stroke);
                         foreach(ref readonly var p in braces.Sections)
                         {
                             double first=0,last=limit;

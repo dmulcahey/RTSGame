@@ -163,7 +163,7 @@ namespace Crossing
             writer.Write(Duel.Rate);
             var io = new MatchStream(writer);
             if (Duel.HasPhysical(match.StateVersion)) io.Physical(match.Scale);
-            if(match.CombatRules.Travels()) Duel.TransitProfile(io,match.Scale,match.GuardSpeedMmPerSecond);
+            if(match.CombatRules.Travels()) Duel.TransitProfile(io,match.Scale,match.CombatRules,match.GuardSpeedMmPerSecond);
             if (!entry.Paired) writer.Write(entry.SeatCount);
             writer.Write(new Guid(entry.Id).ToByteArray());
             writer.Write(entry.CreatedUtc.Ticks);
@@ -400,7 +400,7 @@ namespace Crossing
                 data.ReadInt32() == Duel.Rate, "Incompatible match. Open with its original game version.");
             var io = new MatchStream(data);
             if (Duel.HasPhysical(state)) io.Physical(scale);
-            int speed=combat.Travels() ? Duel.TransitProfile(io,scale) : 0;
+            int speed=combat.Travels() ? Duel.TransitProfile(io,scale,combat) : 0;
             bool paired = state != Duel.RosterStateFormat;
             int seats = paired ? RidgeCapacity.PairedSeats : io.Count(0, RidgeCapacity.Participants);
             MatchStream.Check(data.ReadBytes(16).SequenceEqual(new Guid(id).ToByteArray()), "Incorrect match identifier.");

@@ -6,7 +6,7 @@ TEXTURE2D(_WearPatches);
 
 // CU-N01. The footing and optional service bend are independent reported
 // records. Follow the dry receiver and reuse its registered aggregate.
-void RidgeLanding(float4 yard,float4 service,float2 footprint,float gap,float height,float3 grade,
+void RidgeLanding(float2 position,float4 yard,float4 service,float2 footprint,float gap,float height,float3 grade,
                   float3 sand,float3 shale,BankGrain grains,float2 dx,float2 dy,float2 offset,
                   float moisture,inout float3 albedo,
                   inout float3 n,inout float roughness,inout float metal,inout float wetness)
@@ -75,6 +75,45 @@ void RidgeLanding(float4 yard,float4 service,float2 footprint,float gap,float he
     float3 clay = grains.binder*float3(.79,.66,.59);
     float worn = saturate(.62*wheel+.37*grains.basin+.17*(1-grain)-.33*berm);
     float3 aggregate = lerp(gravel,clay,worn*(1-chips))*(1+.094*berm);
+    // The riverbed carries through the service cut. At the margin,
+    // loose aggregate enters from the verge in fans. Traffic crushes
+    // the centre and sorts raised stones onto the lip of each bearing.
+    // Use public survey data only. Live tracks are handled separately.
+    float pebble = 0;
+    float seal = 0;
+    float voids = grains.basin;
+    float2 substrate = grains.slope;
+    float friction = .84*grains.roughness;
+    UNITY_BRANCH if (_BallastMetres>0 && firm*landing<1)
+    {
+        float4 stone,bed;
+        GroundBed(_Ballast,_BallastResponse,_BallastMetres,position,dx,dy,stone,bed);
+        float fan = saturate(.32+.61*margin+.33*berm+.31*(scuff.x-.5)+.24*(moisture-.5));
+        pebble = smoothstep(.31,.72,stone.a+.21*(fan-.5)+.19*(grain-.5));
+        float strength = saturate(.54+.27*fan+.24*pebble-.46*wheel)*(1-chips);
+        float pocket = saturate(.63*grains.basin+.58*(1-stone.a)+.84*(.88-bed.z));
+        voids = lerp(voids,pocket,strength);
+        // Preserve the large scale variation of the binder under the
+        // scan and the angular flakes in relief above it. Fines retain
+        // moisture in the shade, while expelled grit dries on the rim.
+        float3 face = stone.rgb*(1.04+.54*grains.rise+.37*pebble+.23*berm);
+        face *= (.34+.66*bed.z)*(1-.26*pocket);
+        // Loose dark scree dominates the edges. On the driven crown
+        // the binder shows between dry stones, except where the tyre
+        // has pressed clay back over them. Keep breaks on high spots.
+        float road = run*(1-margin);
+        float bearing = smoothstep(.18,.82,broken+.33*(pocket-.5));
+        seal = run*hollow*bearing*(1-chips)*(1-.72*pebble);
+        float crest = saturate(road*(.63+.28*grain)+.63*berm)*(1-seal);
+        float3 dressed = lerp(face,gravel,.39*crest*(1-.61*pebble));
+        aggregate = lerp(aggregate,dressed,strength);
+        float3 compacted = lerp(clay,face,.46+.27*pocket);
+        aggregate = lerp(aggregate,compacted*.62,seal);
+        substrate = lerp(substrate,bed.xy*(1+.26*pebble),strength)*(1-.42*seal);
+        friction = lerp(friction,bed.w,strength);
+        float torn = smoothstep(.43,.95,.37*grains.basin+.74*pocket+.31*(1-scuff.z));
+        earth *= 1-.86*torn*margin*run*(1-.71*pebble)*(1-firm*landing);
+    }
     float2 course = abs(frac((yard.xy+float2(0,.44))/float2(3.2,2.65)+.5)-.5)*float2(3.2,2.65);
     float joint = Stripe(min(course.x,course.y),.014,aa);
     float3 concrete = float3(.276,.223,.164)*(.56+.49*grain+.87*shale);
@@ -107,18 +146,21 @@ void RidgeLanding(float4 yard,float4 service,float2 footprint,float gap,float he
     axis *= 1-smoothstep(1.32,2.4,slope);
     float wallSlope = smoothstep(.02,.131*breadth,flank)*(1-smoothstep(.131*breadth,.246*breadth,flank));
     float2 profile = -.27*axis*sign(service.x*lane)*run*broken*wallSlope;
-    float pool = smoothstep(.56,.87,.87*grains.basin+.46*wheel+.13*moisture-.35*berm)
+    float pool = smoothstep(.56,.87,.87*voids+.46*wheel+.13*moisture-.35*berm-.23*pebble)
         *(1-.89*chips)*(1-slab);
+    // Ponded rain joins low points along the compressed band. The
+    // native wet BRDF handles sky return, leaving raised grit rough.
+    pool = max(pool,seal*smoothstep(.14,.65,voids+.16*moisture)*(1-slab));
     float rain = _RidgeClimate.y;
     float damp = saturate(.061+.19*grate+rain*(.104+.66*pool+.17*slab*joint));
     float polish = saturate(.06+.19*wheel+.16*slab+.81*pool*rain+.47*grate);
     float cover = earth*lerp(.96,1,slab);
     albedo = lerp(albedo,finish*(1-.28*pool*rain),cover);
     metal = lerp(metal,(.34+.14*rail)*grate,cover);
-    roughness = lerp(roughness,lerp(.84*grains.roughness,.242,polish),cover);
+    roughness = lerp(roughness,lerp(friction,.242,polish),cover);
     wetness = lerp(wetness,damp,cover);
     float3 baseNormal = normalize(grade);
-    float2 tilt = (profile+grains.slope*(1-.37*wheel))*(1-slab)*(1-.82*pool*rain);
+    float2 tilt = (profile+substrate*(1-.37*wheel))*(1-slab)*(1-.82*pool*rain);
     float3 bias = float3(tilt.x,0,tilt.y);
     float3 courseNormal = normalize(baseNormal+bias-baseNormal*dot(baseNormal,bias));
     n = normalize(lerp(n,courseNormal,cover*(.88-.19*slab)));

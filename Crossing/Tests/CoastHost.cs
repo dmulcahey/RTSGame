@@ -141,11 +141,26 @@ internal static partial class NetworkChecks
             !DuelSession.ReadTransit(true,chart,"braced.braced."+Option(rule.Max),out _,out _) &&
             !DuelSession.ReadTransit(true,original,"braced."+Option(rule.Max),out _,out _) &&
             DuelSession.ReadTransit(true,chart,"braced."+Option(rule.Min),out var lo,out pilot) &&
-            lo==rule.Min && pilot==RidgeCombatRules.Braced,"Solo pilot boundary");
-        foreach(var profile in new[]{RidgeCombatRules.Transit,RidgeCombatRules.Braced})
+            lo==rule.Min && pilot==RidgeCombatRules.Braced &&
+            !DuelSession.ReadTransit(false,chart,"grounded."+Option(rule.Min),out _,out _) &&
+            !DuelSession.ReadTransit(true,original,"grounded."+Option(rule.Min),out _,out _) &&
+            !DuelSession.ReadTransit(true,chart,"grounded.braced."+Option(rule.Min),out _,out _) &&
+            !DuelSession.ReadTransit(true,chart,"grounded."+Option(rule.Min+1),out _,out _) &&
+            DuelSession.ReadTransit(true,chart,"grounded."+Option(rule.Max),out hi,out pilot) &&
+            hi==rule.Max && pilot==RidgeCombatRules.Grounded,"Solo pilot boundary");
+        foreach(var invalid in new[]{(RidgeCombatRules.District,rule.Min),(RidgeCombatRules.Grounded,rule.Min+1)})
+        {
+            try
+            {
+                _=new DuelSession.GuardPilot(invalid.Item1,invalid.Item2);
+                throw new Exception("Invalid Solo pilot accepted");
+            }
+            catch(ArgumentOutOfRangeException) {}
+        }
+        foreach(var profile in new[]{RidgeCombatRules.Transit,RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
         {
             using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,chart,
-                guardProjectileSpeed:rule.Min,braced:profile==RidgeCombatRules.Braced);
+                pilot:new DuelSession.GuardPilot(profile,rule.Min));
             Wait(()=>{solo.Poll();return solo.Link?.Latest!=null;},"Solo Transit launch");
             var lobby=solo.Link!.Latest!;
             Require(lobby.Solo && lobby.Layout.Blueprint()==chart.Blueprint() && lobby.Layout.WorldScale &&

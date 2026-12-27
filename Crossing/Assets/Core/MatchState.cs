@@ -59,12 +59,12 @@ namespace Crossing
 
         // Flight profiles carry these fixed-width values. The physical
         // catalogue still binds fitted dimensions separately from bore data.
-        internal static int TransitProfile(MatchStream io, RidgeScaleSnapshot scale, int speed=0)
+        internal static int TransitProfile(MatchStream io, RidgeScaleSnapshot scale, RidgeCombatRules rules, int speed=0)
         {
             MatchStream.Check(TransitMounts(scale),"Missing Patrol mount geometry.");
             MatchStream.Check(io.Number(RidgeMountGeometry.AimRevision)==RidgeMountGeometry.AimRevision,
                 "Incompatible Patrol aim revision.");
-            foreach(char c in RidgeMountGeometry.Identity)
+            foreach(char c in RidgeMountGeometry.Identity(rules))
                 MatchStream.Check(io.Byte((byte)c)==c,"Incompatible Patrol mount geometry.");
             speed=io.Number(speed);
             MatchStream.Check(GuardProjectileSpeed.Accepts(speed),"Invalid Guard projectile speed.");
@@ -110,7 +110,7 @@ namespace Crossing
             MatchStream.Check(version == RosterStateFormat || version == StateFor(io.WorldRules, scale),
                 "Incompatible checkpoint physical profile.");
             if (HasPhysical(version)) io.Physical(scale);
-            speed=combatRules.Travels() ? TransitProfile(io,scale,source?.GuardSpeedMmPerSecond??0) : 0;
+            speed=combatRules.Travels() ? TransitProfile(io,scale,combatRules,source?.GuardSpeedMmPerSecond??0) : 0;
             // Check every checkpoint, even when seeking from a later mark.
             // The arena keeps its original position ahead of the seat data.
             arena = source?.map ?? default;

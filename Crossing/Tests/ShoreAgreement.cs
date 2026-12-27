@@ -578,6 +578,62 @@ namespace Crossing
                 }
         }
 
+        // A crest-only witness also passes a smooth, unbroken cone.
+        // Check a connected landing on the actual grade of each bank,
+        // and reject version swaps before they can move a recorded shot.
+        private static void TerraceSurvey(RidgeMap old,RidgeMap map,bool district)
+        {
+            const int step=RidgeMap.ReliefPitch/8;
+            var sea=map.Coast!;
+            string record=map.Blueprint();
+            Require(!old.Terraces && map.Foreland && map.Terraces && map.BoardVersion==RidgeMap.TerraceVersion &&
+                old.WithTerraces().SameSurvey(map) && old.Coast!.OutcropPeaks.SequenceEqual(sea.OutcropPeaks) &&
+                RidgeMap.TryBlueprint(record,out var copy) && copy.AtScale(map.WorldScale).SameSurvey(map) &&
+                !RidgeMap.TryBlueprint(RidgeMap.ForelandVersion+record.Substring(record.IndexOf(',')),out _),
+                $"Terrace identity {map.Code}");
+            int banks=0;
+            foreach(var p in sea.OutcropPeaks)
+            {
+                Require(old.Grade(p.X,p.Y)==map.Grade(p.X,p.Y),$"Terrace crown {map.Code} {p}");
+                for(int side=-1;side<=1;side+=2)
+                {
+                    int run=0,x=p.X;
+                    for(int d=step;d<=3*RidgeMap.ReliefPitch;d+=step)
+                    {
+                        int next=p.X+side*d;
+                        int prior=old.Grade(x,p.Y)-old.Grade(next,p.Y);
+                        int drop=map.Grade(x,p.Y)-map.Grade(next,p.Y);
+                        run=prior>step/2 && drop>0 && drop<step/4 ? run+step : 0;
+                        if(run>=3*step) banks|=p.X<OriginX ? 1 : 2;
+                        x=next;
+                    }
+                }
+            }
+            Require(banks==3,$"Missing connected landing {map.Code} banks={banks}");
+            if(!district) return;
+
+            // Recorded district crest. Scan the whole crossing independently
+            // in integer mm before asking either direct or prepared sight.
+            const int x0=-224578,y=-408000;
+            foreach(var survey in new[]{old,map})
+            foreach(var (radius,margin) in new[]{(875,10),(1000,-100)})
+            {
+                var field=survey.WithSites(Array.Empty<RidgeSite>());
+                int l=x0-radius,r=x0+radius,top=field.Grade(l,y);
+                for(int x=l+1;x<=r;x++) top=Math.Max(top,field.Grade(x,y));
+                int height=field.Grade(l,y)+RidgeTactics.SensorHeight;
+                Require(field.Grade(l,y)==field.Grade(r,y) && height-top==margin,
+                    $"Changed grazing clearance {survey.Code} {radius} expected {margin} got {height-top}");
+                foreach(var (a,b) in new[]{(l,r),(r,l)})
+                {
+                    var rays=new RidgeMap.SurveyRays();
+                    rays.Begin(field,a,y,r-l);
+                    Require(field.FireLine(a,y,b,y)==(height>top) && rays.FireLine(b,y)==(height>top),
+                        $"Terrace grazing shot {survey.Code} {a} to {b}");
+                }
+            }
+        }
+
         // Survey construction, independent of the movement and rendering
         // readers. An axis-only implementation mislabels the two half-cells
         // of every cut. Exercise the real chart in both scale directions.
@@ -587,11 +643,12 @@ namespace Crossing
             foreach(bool compact in new[]{false,true})
             foreach(bool expanded in new[]{false,true})
             foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion,
-                RidgeMap.GullyVersion,RidgeMap.OutcropVersion,RidgeMap.ForelandVersion})
+                RidgeMap.GullyVersion,RidgeMap.OutcropVersion,RidgeMap.ForelandVersion,RidgeMap.TerraceVersion})
             {
                 var old=RidgeMap.Generate(seed,compact).WithFrontier(expanded,true).WithCoast().WithBights();
                 var prior=old.WithRelief().AtScale();
-                var map=version==RidgeMap.ForelandVersion ? prior.WithForeland() :
+                var map=version==RidgeMap.TerraceVersion ? prior.WithTerraces() :
+                    version==RidgeMap.ForelandVersion ? prior.WithForeland() :
                     version==RidgeMap.OutcropVersion ? prior.WithOutcrops() :
                     version==RidgeMap.GullyVersion ? prior.WithGullies() :
                     version==RidgeMap.HeadlandVersion ? prior.WithHeadlands() :
@@ -601,6 +658,7 @@ namespace Crossing
                 if(map.Headlands) RaisedBanks(prior.WithCapes(),map);
                 if(map.Gullies) GullyColumns(prior.WithHeadlands(),map,seed==68231 && !compact && expanded);
                 if(map.Outcrops) OutcropSurvey(prior.WithGullies(),map,seed==68231 && !compact && expanded);
+                if(map.Terraces) TerraceSurvey(prior.WithForeland(),map,seed==68231 && !compact && expanded);
                 Require(old.Coast!.Cuts.IsEmpty && !sea.Cuts.IsEmpty && old.Code!=map.Code,
                     map.Code+" coast profile identity");
                 if(seed==68231 && expanded)

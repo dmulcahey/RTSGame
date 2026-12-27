@@ -217,6 +217,61 @@ class PrefabTests(unittest.TestCase):
             self.assertEqual(literal(owner, 'Peak'+code), int(np.ceil(peak)))
             self.assertEqual(literal(owner, 'Drop'+code), int(np.floor(slope*1000)))
 
+    def test_grounded_patrol_shell(self):
+        # An internal plate can pass the containment check below despite
+        # missing the first visible contact. Guard the closed bow and each
+        # diagonal before transfer. Revisit with the next native refit.
+        from collections import Counter
+        import numpy as np
+
+        folder = Path(__file__).resolve().parent
+        receipt = json.loads((folder/'Masters/PatrolCU.json').read_text())
+        contact = (folder.parents[2]/'Assets/Core/RidgeFlightContacts.cs').read_text()
+        table, = re.findall(r'Station\[\]\s+PatrolShellCU\s*=\s*\{([^{}]+)\};', contact)
+        rows = re.findall(r'new\s+Station\(([^()]+)\)', table)
+        points = []
+        for row in rows:
+            f, width, keel, bottom, low, high, top, roof = map(float, row.split(','))
+            points.extend((r, f, u) for r, u in (
+                (-width, low), (-keel, bottom), (keel, bottom), (width, low),
+                (width, high), (top, roof), (-top, roof), (-width, high)))
+        # Compare native coordinates at the precision of the measured fit.
+        index = {tuple(p): i for i, p in enumerate(np.rint(np.array(points)*100).astype(int))}
+        self.assertEqual(len(index), len(points))
+        self.assertGreaterEqual(len(rows), 2)
+
+        def cyclic(i, j, k):
+            return min((i, j, k), (j, k, i), (k, i, j))
+
+        last = len(points)-8
+        expected = Counter()
+        for start in range(0, last, 8):
+            for corner in range(8):
+                i, j = start+corner, start+(corner+1)%8
+                expected[cyclic(i, j, j+8)] += 1
+                expected[cyclic(i, j+8, i+8)] += 1
+        for corner in range(5, 11):
+            i, j = corner%8, (corner+1)%8
+            expected[cyclic(4, j, i)] += 1
+            expected[cyclic(4+last, i+last, j+last)] += 1
+
+        def triangles(v, faces):
+            fixed = faces[(v[faces, 10] == 0).all(axis=1)]
+            xyz = np.rint(v[:, [0, 2, 1]].astype(float)*100000).astype(int)
+            mapped = np.array([index.get(tuple(p), -1) for p in xyz])[fixed]
+            return Counter(cyclic(*f) for f in mapped[(mapped >= 0).all(axis=1)])
+
+        for key in policies.read().keys('PatrolCU'):
+            with self.subTest(key=key):
+                v, faces = self._patrol_mesh(key, receipt)
+                self.assertEqual(triangles(v, faces), expected)
+                # A missing strip or a rotating mount masquerading as hull
+                # must fail even with unchanged mesh bounds.
+                fixed = v[:, 10] == 0
+                v = v.copy()
+                v[fixed, 10] = 1
+                self.assertFalse(triangles(v, faces))
+
     def test_flight_plates(self):
         # The flight and kit owners share this pre-import check. Revisit
         # when a fixed section, pose channel, rack placement or LOD changes.
@@ -324,9 +379,7 @@ class PrefabTests(unittest.TestCase):
                             levelled[:, 2] -= slopes[i]*points[:, 0]
                             parts = plate_components(levelled, faces)
                         arch = kit == 'DockCU' and i < 4
-                        # CU tactical silhouette retains the saddle only.
-                        omitted = kit == 'PatrolCU' and level == 2 and i < 2
-                        self.assertEqual(plate_inside(parts, box, arch), not omitted, (key, i, box.tolist()))
+                        self.assertTrue(plate_inside(parts, box, arch), (key, i, box.tolist()))
                     bad = boxes[-1].copy()
                     if patrol:
                         bad[0, 2] = 0  # Extend the plate through the leg gap.

@@ -34,13 +34,14 @@ namespace Crossing
                   record MATCH --output FILE --outcrops 1 --case SCRIPT --at T --applied N
                     Reproduce a scaled v17 coastal Original exactly before replaying its orders on v18.
                   record MATCH --output FILE --foreland 1 --case SCRIPT --at T --applied N
+                  record MATCH --output FILE --terraces 1 --case SCRIPT --at T --applied N
                     Reproduce a scaled v18 coastal Original exactly before replaying its orders on v19.
                   record MATCH --output FILE --district 1
                     Same survey and player orders with District combat. Requires an exact Original rerun.
-                  record MATCH --output FILE (--transit 1 | --braced 1) [--guard-projectile-speed N]
+                  record MATCH --output FILE (--transit 1 | --braced 1 | --grounded 1) [--guard-projectile-speed N]
                     Same controls on a scaled relief Original. Set the Guard round speed in mm/s at launch.
                   rules --key guardProjectileSpeed
-                    Show the Guard speed for Transit and Braced. It is separate from the live preset.
+                    Show the Guard speed for Transit, Braced and Grounded. It is separate from the live preset.
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1 | --maneuvers 1]
                   record --output FILE --movement-roster TOTAL --participants N
@@ -174,19 +175,22 @@ All artifacts are private. Exports require new files. Successful migrations and 
                     case "record":
                     {
                         string destination = Output(a);
-                        bool braced=a.Requested("braced");
-                        bool transit=braced || a.Number("transit",0,1)==1;
-                        if(transit || a.Number("district",0,1)==1)
+                        // Consume exactly one opt-in mode. End rejects mixed
+                        // switches before reading the source or creating output.
+                        var profile=a.Requested("grounded") ? RidgeCombatRules.Grounded :
+                            a.Requested("braced") ? RidgeCombatRules.Braced :
+                            a.Number("transit",0,1)==1 ? RidgeCombatRules.Transit :
+                            a.Number("district",0,1)==1 ? RidgeCombatRules.District : RidgeCombatRules.Original;
+                        if(profile!=RidgeCombatRules.Original)
                         {
                             string path=a.Word();
-                            int? speed=transit ? a.Number("guard-projectile-speed",Duel.GuardProjectileSpeed.Initial) : null;
+                            int? speed=profile.Travels() ? a.Number("guard-projectile-speed",Duel.GuardProjectileSpeed.Initial) : null;
                             a.End();
-                            Export(destination,RecordCombat(Read(path),
-                                braced ? RidgeCombatRules.Braced :
-                                transit ? RidgeCombatRules.Transit : RidgeCombatRules.District,speed));
+                            Export(destination,RecordCombat(Read(path),profile,speed));
                             break;
                         }
-                        int version=a.Requested("foreland") ? RidgeMap.ForelandVersion :
+                        int version=a.Requested("terraces") ? RidgeMap.TerraceVersion :
+                            a.Requested("foreland") ? RidgeMap.ForelandVersion :
                             a.Requested("outcrops") ? RidgeMap.OutcropVersion :
                             a.Requested("gullies") ? RidgeMap.GullyVersion :
                             a.Number("headlands",0,1)==1 ? RidgeMap.HeadlandVersion :
@@ -601,6 +605,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
             var survey=start.View(0).Layout.Survey;
             int previous=version switch
             {
+                RidgeMap.TerraceVersion=>RidgeMap.ForelandVersion,
                 RidgeMap.ForelandVersion=>RidgeMap.OutcropVersion,
                 RidgeMap.OutcropVersion=>RidgeMap.GullyVersion,
                 RidgeMap.GullyVersion=>RidgeMap.HeadlandVersion,
@@ -615,7 +620,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
             if(!start.Participants.Paired || start.Solo || !start.FreeSites || !start.CanWatch || !survey.Coastal ||
                 survey.BoardVersion!=previous ||
                 source.CombatRules!=RidgeCombatRules.Original) throw new InvalidDataException(error);
-            var target=version==RidgeMap.ForelandVersion ? survey.WithForeland() :
+            var target=version==RidgeMap.TerraceVersion ? survey.WithTerraces() :
+                version==RidgeMap.ForelandVersion ? survey.WithForeland() :
                 version==RidgeMap.OutcropVersion ? survey.WithOutcrops() :
                 version==RidgeMap.GullyVersion ? survey.WithGullies() :
                 version==RidgeMap.HeadlandVersion ? survey.WithHeadlands() :
@@ -657,7 +663,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
             if(combat!=RidgeCombatRules.District && !combat.Travels() ||
                 guardProjectileSpeed.HasValue && (!combat.Travels() ||
                 !Duel.GuardProjectileSpeed.Accepts(guardProjectileSpeed.Value)))
-                throw new ArgumentException("Choose District, Transit or Braced. Inspect the Guard range with rules --key guardProjectileSpeed.");
+                throw new ArgumentException("Choose District, Transit, Braced or Grounded. Inspect the Guard range with rules --key guardProjectileSpeed.");
             var source=OpenArchive(bytes,true);
             if(source.Staged || source.StartTick!=0 || source.InputCount==0 ||
                 source.CombatRules!=RidgeCombatRules.Original || source.Seed==null ||

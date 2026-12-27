@@ -7,6 +7,7 @@ namespace Crossing
         internal const int Version = 1;
         // From the authenticated Patrol mounts and world-scale fittings.
         internal const string PatrolGeometry = "73e907a47130865906b68a7c39a5ae8b9b0f384cd2bc7b09c7f7a3aadbc4ebc4";
+        internal const string GroundedGeometry = "6f2f10e7c79f4faf69667138555e4b3704130162549c0f5037f6f9eccc9fcc19";
         internal const int PatrolStock = 750;
         internal const int PatrolClipUp = 1081;
         internal const int PatrolClipForward = -152;
@@ -106,5 +107,13 @@ namespace Crossing
             new RidgeSize("LarchSlim", null, null, 2398, 2047, 6054, 2398, 2047, 6054),
             new RidgeSize("LarchWide", null, null, 2640, 3239, 6038, 2640, 3239, 6038),
         };
+    }
+    // Native millimetres from WalkerFactory.PlantRadius.
+    internal static class RidgePatrolTread
+    {
+        internal const int LightTrack = 395;
+        internal const int LightAnkle = 382;
+        internal const int HeavyTrack = 500;
+        internal const int HeavyAnkle = 714;
     }
 }

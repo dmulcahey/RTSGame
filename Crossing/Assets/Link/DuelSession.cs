@@ -55,7 +55,29 @@ namespace Crossing
         // Only a fresh loopback Solo game may opt in. Startup parameters
         // never enter invitations, historical presets or restored matches.
         internal static string TransitPrefix => Duel.GuardProjectileSpeed.Key + "=";
-        private const string BracedTag="braced.";
+        private const string BracedTag="braced.", GroundedTag="grounded.";
+
+        public readonly struct GuardPilot
+        {
+            public readonly RidgeCombatRules Rules;
+            public readonly int Speed;
+
+            public GuardPilot(RidgeCombatRules rules, int speed)
+            {
+                if (!rules.Travels()) throw new ArgumentOutOfRangeException(nameof(rules));
+                if (!Duel.GuardProjectileSpeed.Accepts(speed)) throw new ArgumentOutOfRangeException(nameof(speed));
+                Rules=rules;
+                Speed=speed;
+            }
+        }
+
+        private static string PilotPrefix(RidgeCombatRules rules) => rules switch
+        {
+            RidgeCombatRules.Transit => TransitPrefix,
+            RidgeCombatRules.Braced => BracedTag+TransitPrefix,
+            RidgeCombatRules.Grounded => GroundedTag+TransitPrefix,
+            _ => throw new ArgumentOutOfRangeException(nameof(rules))
+        };
 
         public static bool ValidTransit(bool solo, RidgeMap? board, int speed) =>
             solo && board != null && board.Relief && Duel.GuardProjectileSpeed.Accepts(speed);
@@ -64,9 +86,9 @@ namespace Crossing
             out RidgeCombatRules profile)
         {
             speed=0;
-            bool braced=option.StartsWith(BracedTag,StringComparison.Ordinal);
-            profile=braced ? RidgeCombatRules.Braced : RidgeCombatRules.Transit;
-            string prefix=braced ? BracedTag+TransitPrefix : TransitPrefix;
+            profile=option.StartsWith(GroundedTag,StringComparison.Ordinal) ? RidgeCombatRules.Grounded :
+                option.StartsWith(BracedTag,StringComparison.Ordinal) ? RidgeCombatRules.Braced : RidgeCombatRules.Transit;
+            string prefix=PilotPrefix(profile);
             return option.StartsWith(prefix,StringComparison.Ordinal) &&
                 int.TryParse(option.Substring(prefix.Length),System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture,out speed) &&
@@ -86,7 +108,7 @@ namespace Crossing
 
         public DuelSession(string path, Side side, Arena map, bool solo, string address, RidgeConfig? config = null, RidgeMap? board = null,
             MatchLibrary? library = null, string? resumeId = null, int practiceTick = -1, int practiceApplied = -1,
-            ReportPolicy? reports = null, int? guardProjectileSpeed = null, bool braced = false)
+            ReportPolicy? reports = null, GuardPilot? pilot = null)
             : this(side, solo ? "127.0.0.1" : address, Guid.NewGuid().ToString("N"), reports)
         {
             if (!Allowed(this.address)) throw new ArgumentException("Choose a private IPv4 address.");
@@ -111,13 +133,11 @@ namespace Crossing
                     throw new ArgumentException("Choose a valid board with matching cover.");
                 args.Add(board.Blueprint());
             }
-            if (braced && !guardProjectileSpeed.HasValue)
-                throw new ArgumentException("Braced needs a Solo projectile speed.",nameof(braced));
-            if (guardProjectileSpeed is int speed)
+            if (pilot is GuardPilot trial)
             {
-                if (!ValidTransit(solo,board,speed))
+                if (!ValidTransit(solo,board,trial.Speed))
                     throw new ArgumentException("A Guard projectile pilot needs a fresh Solo match, a relief map and a valid launch speed.");
-                args.Add((braced ? BracedTag : "")+TransitPrefix+speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                args.Add(PilotPrefix(trial.Rules)+trial.Speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             void Status(string line)
             {

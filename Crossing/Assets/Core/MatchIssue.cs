@@ -230,7 +230,7 @@ namespace Crossing
             if(view.CombatRules.Travels())
             {
                 aimRevision=RidgeMountGeometry.AimRevision;
-                patrolGeometry=RidgeMountGeometry.Identity;
+                patrolGeometry=RidgeMountGeometry.Identity(view.CombatRules);
             }
             board = view.Layout.Code;
             boardVersion=view.Layout.BoardVersion;
@@ -267,7 +267,7 @@ namespace Crossing
                 (int)v.CombatRules != simulation || v.CombatRules != source.CombatRules ||
                 v.GuardSpeedMmPerSecond!=guardSpeedMmPerSecond || guardSpeedMmPerSecond!=source.GuardSpeedMmPerSecond ||
                 aimRevision!=(source.CombatRules.Travels() ? RidgeMountGeometry.AimRevision : 0) ||
-                patrolGeometry!=(source.CombatRules.Travels() ? RidgeMountGeometry.Identity : "") ||
+                patrolGeometry!=(source.CombatRules.Travels() ? RidgeMountGeometry.Identity(source.CombatRules) : "") ||
                 v.Config.Encode() != settings || v.Paused != paused || v.Stock != stock || v.Rare != rare ||
                 v.EventSerial != eventSerial)
                 throw new InvalidDataException("The displayed report no longer matches the recording.");
