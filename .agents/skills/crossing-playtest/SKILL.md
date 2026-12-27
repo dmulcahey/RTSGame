@@ -47,7 +47,11 @@ Before another build [plan the ordered overlays](../../../Crossing/Tools/depende
 
 ## Interpret the result
 
-For a performance comparison pin hardware, quality, actual resolution, activity, rendering path and recording. Check cheap cost signals early. Isolate matched runs through the project launcher. Compare frame-time tails and measured simulation progress at the intended speed with repeated controls. Hold regressions beyond measured variation. Report held views, replay advancement, live host progress and actual presentation separately. Preserve clean integration checks and full coverage at integration or when impact is unclear.
+During visual production, prioritize large, visible improvements in playable scenes. Use proven, scalable techniques. Accept reasonable extra cost for clear gains. Reconsider expensive changes with little visible benefit. Investigate substantial, accumulating or disproportionate costs. Preserve a transformative candidate while testing cheaper ways to achieve it. Correct unscalable designs immediately. Leave detailed optimization and recovery to performance engineering.
+
+Use cheap signals during iteration. Measure periodically and at meaningful integrations. A measured regression warrants judgment against the visual benefit and cumulative cost. Neither a fixed percentage nor baseline parity decides visual acceptance. Keep correctness, privacy, fidelity, activity and final qualification requirements intact.
+
+For performance claims, pin hardware, quality, actual resolution, activity, camera, rendering path and recording. Isolate matched runs through the project launcher. Compare frame-time tails and measured simulation progress at the intended speed with repeated controls. Report geometry, CPU, valid GPU time, held views, replay advancement, live host progress and actual presentation separately. Identify missing evidence. Preserve clean builds and full coverage at integration or when impact is unclear.
 
 For a failed batch, identify affected keys from the receipt. Group by the first failing operation. Use [failure-only retry](../../../Crossing/Tools/Watch.md#retry-failed-sequences) for a complete failed capture on unchanged inputs. Planning writes `retry.json`. Launch it separately and check the failed keys in original order with every transition. After a fix, run every sequence that depends on the change. Use a fresh batch plan and output for a subset, keep the original intact and report the subset separately. Rerun the full batch when dependencies are unclear or when qualifying the joined build.
 
