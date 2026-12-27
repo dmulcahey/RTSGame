@@ -19,7 +19,7 @@ Crossing/Tools/Atlas/atlas library --discover --asset CU-Cradle
 
 Here `originals[primary]` identifies CU-U01. For April or Lintel follow `game_rigs`. The supported [component keys](../../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority) are `CU-Base/gun`, `FS-Base/gun`, `CU-Tower/gun`, `FS-Tower/gun` and `Lift-public/entrance`. Confirm the actual `fit` before editing.
 
-The [case runner](../../../../Crossing/Tools/Atlas/README.md#verify-independent-checks-together) lists seven configured private cases. These commands cover **archived captures only**. Use the current Blender pair and [Watch](../../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) for changed assemblies. Set `branch` to an owned case root containing both recipes.
+Set `branch` to the owned case root. Find case IDs by `contract.json` and check `available` in the [case runner](../../../../Crossing/Tools/Atlas/README.md#verify-independent-checks-together) report for configured recipes. The FS-N10 and FS-N02 validation example requires both recipes and checks **retained captures only**. Use the current Blender pair and [Watch](../../../../Crossing/Tools/Watch.md#compare-a-sequence-of-settled-stops) for changed assemblies.
 
 ```sh
 A=Crossing/Tools/Atlas/atlas
@@ -81,7 +81,7 @@ Use the [evidence recorder](../../../../Crossing/Tools/Atlas/evidence/README.md)
 | rendering | Pipeline, quality, platform, build and rendering configuration |
 | tool | Verification tools, versions, fixtures and expected results |
 
-Keep one record directory for successive revisions of the same asset. Archive each previous contract before editing. Changes to shared contract terms, references or tools invalidate all dependent results. Keep detailed versioned inputs separate from stable contract terms so a local edit can trigger a local check.
+Keep one record directory for successive revisions of the same asset. Keep a compact [contract snapshot per revision](../../../../Crossing/Tools/Atlas/evidence/README.md#incremental-records) for lineage verification. Protect linked inputs and evidence. Apply [project retention](../../../../AGENTS.md#project-output-retention) to redundant copies after final use. Changes to shared contract terms, references or tools invalidate all dependent results. Keep detailed versioned inputs separate from stable contract terms so a local edit can trigger a local check.
 
 Map each named test in `checks` to all its direct and indirect inputs, including verifier changes. Attach reference identity and acceptance criteria to the relevant inputs. Run the plan before editing, after changes and before claiming reuse. Reuse evidence only while its scope, dependencies, outputs and assumptions remain valid. A missing input, altered checker or new conflicting observation blocks reuse for that result. Verify a related change invalidates its dependent checks and an unrelated change preserves the others. Record why each retained result remains valid.
 
@@ -140,9 +140,9 @@ Choose controls for the risk. Pair a clean join with broken mapping, a registere
 
 ## 9. Prove changes in three phases
 
-**Archived method qualification.** This describes the original research programme. Use it only as a reference when introducing a new production technique. Adapt the cases to real production work. No pilot asset, held-out test, blind review or timing comparison is required for an ordinary correction. For another recurring method see [reuse](reuse.md).
+Use these controls when qualifying a new production technique. Adapt the cases to current production work. No pilot asset, held-out test, blind review or timing comparison is required for an ordinary correction. For another recurring method see [reuse](reuse.md).
 
-1. **Correct current failures.** Use CU-N14, FS-N12 and CU-W01. Measure troublesome relationships directly from evaluated geometry, demonstrate isolated shader inspection, challenge with known failures, confirm protected unrelated features remain unchanged and show selective revalidation. Require independent Unity acceptance for each.
+1. **Challenge known defects.** Where relevant, use the documented CU-N14, FS-N12 and CU-W01 defects as negative controls against the current method. Measure troublesome relationships directly from evaluated geometry, demonstrate isolated shader inspection, challenge with known failures, confirm protected unrelated features remain unchanged and show selective revalidation. Require independent Unity acceptance for each.
 2. **Prove generalization.** Select previously untested Atlas assets covering articulated machinery, complex architecture, a curved vehicle or vessel and meaningful layered particles. Record eligibility and the selection before work. Give a fresh modeler only the installed skills, project resources and tools, without private development guidance. Have an independent reviewer judge the complete results against the original Atlas. Record gaps and rerun affected checks after fixes.
 3. **Measure efficiency.** Compare established and revised workflows on matched complexity, starting resources, hardware, cache conditions and acceptance criteria. Use isolated sequential runs, identical workload and independent acceptance. Report observed changes in active authoring, repeated corrections, redundant renders, reimports, builds and time to acceptance. Include wait and review costs. Missing baselines or unaccepted cases cannot establish savings. Repeat to test reproducibility. Retain demonstrated gains, simplify or retire overhead without improved outcomes and feed the evidence into the next skill revision.
 

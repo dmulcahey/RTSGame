@@ -11,7 +11,7 @@ Help newcomers find the next useful action and recover from mistakes. Let practi
 
 Start with the player, intent, pressure and costly mistake. Inspect the current player path and requirements where available. Otherwise work from the brief and identify assumptions. Treat existing behavior as evidence. Keep a narrow correction local. A design request alone authorizes no implementation, installation or external action.
 
-Follow the target project's design guidance and authorized verification route. Preserve saves and sessions. For The Crossing, use hands-off, offscreen checks and start game-asset and assembled visual reviews with $crossing-atlas-mesh.
+Follow the target project's design guidance and authorized verification route. Preserve saves and sessions. For The Crossing, start game-asset and assembled visual reviews with $crossing-atlas-mesh. Follow [player memory safety](../../../Crossing/Tools/Scheduling.md#player-memory-safety) for hands-off, offscreen checks.
 
 Open only what affects the decision.
 
@@ -25,6 +25,12 @@ Open only what affects the decision.
 Use familiar verbs and stable positions. Show common actions before teaching shortcuts. Give essential actions visible pointer and keyboard routes where supported. Display effective bindings. Keep required actions, labels and blocked reasons accessible without relying solely on hover, color, sound or a chord.
 
 Show who may act, how to cancel and what happens when context changes. Distinguish preview, sent, accepted and executed orders. Separate local preferences from host rules and requested, effective and saved values. Respect what each seat may know across text, summaries, audio, caches, accessible output and role changes.
+
+## Check The Crossing’s HUD
+
+Check save and reload for the [local presets](../../../Crossing/Assets/Client/RidgeHudSettings.cs) Balanced (default), Immersive, Command, High contrast and Custom. Exercise temporary Cinematic separately. Check how an attempt to load it from disk is handled and report any gap against the persistence requirement. Verify that leaving Cinematic restores the prior preset and preserves selection, perspective, orders and seat knowledge.
+
+[Measure painted coverage and blocked battlefield input separately](references/verification.md#reader-and-visual-evidence) in matched moving views. Aim for 8–12% visible coverage when idle, 12–18% with normal selection, 18–25% expanded tactical and 0% in optional Cinematic. Derive drawing and hit regions from one layout. Preserve essential cues and test both gaps and controls.
 
 ## Show the result
 

@@ -1,6 +1,6 @@
 # Reproducible playback
 
-First [recheck a retained Watch sequence or batch](../SKILL.md#start-with-current-watch-evidence). Use the following specialist controls only for unresolved layer, lifecycle or visibility questions. The historical fixtures below do not qualify a new player.
+First [recheck a retained Watch sequence or batch](../SKILL.md#start-with-current-watch-evidence). Use the following specialist controls only for unresolved layer, lifecycle or visibility questions.
 
 Use the [Unity inspection tools and invocation](../../../../Crossing/Tools/Atlas/README.md) with the project rendering pipeline in an isolated copy. Follow [playtest](../../crossing-playtest/SKILL.md) for real player evidence. Use the shared benchmark wrapper and offscreen rendering. Keep staged playback, production gameplay and timing runs labeled separately.
 
@@ -10,16 +10,6 @@ Use the [Unity inspection tools and invocation](../../../../Crossing/Tools/Atlas
 4. Capture uninterrupted action from use distance, closest supported inspection and opposite side. Match projection and lighting within each comparison. Manual render requests can omit one-frame instanced bodies. Confirm the same bodies, receivers, attachments, submeshes and shader paths are present before differencing. Never compare incompatible render paths. Preserve a neutral whole-assembly view for disputed sources.
 5. Verify a real gameplay event after inspection. Compare the same cues against the Atlas at ordinary speed and distance with the live camera, lights, environment and authorized observer. A staged peak does not settle [lifecycle](lifecycle.md) or [load](scaling.md).
 
-## Replay the archived controls
+## Isolate water and dry impacts
 
-Archived SpectatorProof `combined9` controls apply only to their historical inputs. They require the private run, baseline, associated surveys and the [qualified benchmark environment](../../../../Crossing/Tools/dependencies/README.md#python). Run from the private project root. Use the planned group list selected before the capture. Keep case-specific speeds, actor IDs and expected counts with those fixtures. Watch can replay current gameplay and verify saved frames. Seeks and viewpoint switches clear transient cues. Use the [private preset verifier and challenge](lifecycle.md#pause-sight-and-ownership) for layer and pool records.
-
-```sh
-A=design/review/atlas-pilots
-RUN="$A/runs/combined9"
-Crossing/Tools/python.sh -B .agents/skills/crossing-playtest/scripts/check_groups.py "$RUN/groups.txt" "$RUN/result.log"
-Crossing/Tools/python.sh --benchmark -B "$A/independent-effects/review.py" "$A/runs/baseline" "$RUN"
-Crossing/Tools/python.sh --benchmark -B "$A/independent-effects/layers.py" "$RUN"
-```
-
-Read the effects and independent-effects pilot notes before interpreting their scope. In the cutter example compare full output, foam only, spray only, bare hull and restored output. Verify the same receiver and layer state, then repeat with the second stem shape and a dry event with fragments suppressed and restored. Retain the first failed frame and the historical pause failure. Missing records leave the corresponding check unverified.
+Use current authorized recordings. For each of two stem shapes compare full output, foam only, spray only, bare hull and restored output. Confirm the same visible receiver and matching unaffected layer state. For a dry impact suppress and restore fragments. Test [pause, recovery and pool reuse](lifecycle.md#pause-sight-and-ownership) separately. Missing records leave the check unverified. For a failure keep the first differing frame and inputs needed for diagnosis under [project retention](../../../../AGENTS.md#project-output-retention).

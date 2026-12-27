@@ -11,7 +11,9 @@ Identify the action on the selected plate. Distinguish measured proportions from
 
 ## Start with current Watch evidence
 
-Use [playtest](../crossing-playtest/SKILL.md#recheck-before-recapturing) for retained evidence, staging, settings, independent batches and timing. Schedule independent weapons, recordings and visibility cases together. Keep suppression and restoration, camera motion and perspective transitions ordered.
+Use [playtest](../crossing-playtest/SKILL.md#recheck-before-recapturing) for retained evidence, staging, settings, independent batches and timing. Check [player memory safety](../../../Crossing/Tools/Scheduling.md#player-memory-safety) before scheduling independent weapons, recordings and visibility cases together. Keep suppression and restoration, camera motion and perspective transitions ordered.
+
+Compare weapons without labels at play speed. Match cadence, [mount recoil](../../../Crossing/Assets/Client/RidgeCombatMount.cs), travel, material-specific [impact](../../../Crossing/Assets/Client/RidgeEffects.cs) and [persistent damage](../../../Crossing/Assets/Client/RidgeDamageCues.cs) to the authorized event and state. Contrast misses, deflection, penetration success and failure, unit and building damage and repair where supported. Restore condition after seeking without replaying expired effects. Report gaps. Never invent flight, interception or component loss. Broad combat rollout needs Dave’s separate approval.
 
 ## Prove the event in the played view
 
@@ -27,10 +29,10 @@ Missing coverage remains unverified. Watch consistency alone cannot establish pa
 
 For new or perceptually changed effects, show a fresh reader an authorized crowded sequence at command distance and normal speed. Keep ordinary overlays, terrain, lighting and a similar nearby cue. Without pausing or giving the answer, ask what happened, to whom and with what consequence. Ask about source class only where knowable. “Cannot tell” may be correct. Check that shape or motion conveys the cue independently of color and leaves nearby events legible. Preserve essential signals ahead of decorative layers under [load](references/scaling.md). Record perception, disclosure and cost separately. Never expose private information for clarity. A model review cannot establish human usability.
 
-Verify real gameplay through [offscreen playtest](../crossing-playtest/SKILL.md) and independent [assembly review](../crossing-atlas-mesh/references/assembly.md). Keep lifecycle, disclosure, cost and visual outcomes separate in the [shared history](../crossing-atlas-mesh/references/verification.md). Confirm representative performance and regressions before final reuse. Keep [joint product qualification](../crossing-atlas-mesh/references/verification.md#joint-product-qualification) separate.
+Verify real gameplay through [offscreen playtest](../crossing-playtest/SKILL.md) and independent [assembly review](../crossing-atlas-mesh/references/assembly.md). Keep lifecycle, disclosure, cost and visual outcomes separate in the [shared history](../crossing-atlas-mesh/references/verification.md). [Release temporary captures](../../../AGENTS.md#project-output-retention) after final use. Confirm representative performance and regressions before final reuse. Keep [joint product qualification](../crossing-atlas-mesh/references/verification.md#joint-product-qualification) separate.
 
 ## Reference by problem
 
 - Use the [event contract](references/event-contract.md) for triggers and clocks, [layer authoring](references/layer-authoring.md) for response and [material controls](../crossing-atlas-surfaces/SKILL.md) for finishes.
-- Use [playback inspection](references/playback-inspection.md) for isolation, [archived controls](references/playback-inspection.md#replay-the-archived-controls) for historical comparisons and [lifecycle](references/lifecycle.md) for reset and disclosure.
+- Use [playback inspection](references/playback-inspection.md) for isolation and [lifecycle](references/lifecycle.md) for reset and disclosure.
 - Use [scaling](references/scaling.md) for load and distance and the [correction procedure](../crossing-atlas-mesh/references/correction.md) for a substantive rejection.
