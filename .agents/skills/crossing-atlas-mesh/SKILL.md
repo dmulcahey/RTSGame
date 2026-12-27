@@ -22,6 +22,8 @@ Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md) with one w
 
 Return the requested artifact or finding, strongest relevant views, evidence, status, unresolved limits and next correction. Identify what remains unaccepted.
 
+When successive attempts miss the same visual target, check the limits they share. Compare source quality, real consumer constraints, rendering, gameplay coupling and production method before another variation. Keep proven protections. For the environment expansion use only free sources, tools and comparisons. Verify game use, modification and distribution rights, attribution and provider hashes where available. Inspect external data privately and keep native, editable game assets.
+
 ## Find the working assembly
 
 From the private project root and [qualified environment](../../../Crossing/Tools/dependencies/README.md#python), [query by design ID](references/verification.md#choose-tools-for-the-affected-work).
@@ -48,7 +50,7 @@ Use the [supported fit keys](references/verification.md#choose-tools-for-the-aff
 
 ## Iterate without losing work
 
-The district integrator owns the whole picture. Use a private [target board](references/assembly.md#inspect-the-assembled-view) anchored to legal gameplay. Start at command distance. Keep concepts separate from unedited captures and check every applicable approved minimum before rollout.
+The district integrator owns the whole picture. Anchor private concepts to legal gameplay. Follow the [gameplay-first review](references/assembly.md#inspect-the-assembled-view) for the district, keeping the first reviewer unprimed. Judge quality and coherence with creative freedom over composition. Start at command distance. Keep concepts separate from unedited captures and check every applicable approved minimum before rollout.
 
 For a district, lock matched views, exposure and a neutral reference with representative shadows, weather, atmosphere, water, reflections, units and HUD active. Settle surveyed ground and access. Block in major occluders, canopy and sightlines together. Prove representative density, contact and materials across woodland, open ground and shore before [finishing light and surfaces](../crossing-atlas-surfaces/SKILL.md#recheck-the-affected-views). Keep independent masters moving under a single shared shader owner.
 

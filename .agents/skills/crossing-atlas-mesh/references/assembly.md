@@ -22,7 +22,12 @@ For costs that multiply, compare prior and candidate on the same representative 
 
 ## Inspect the assembled view
 
-For a district study, pair the working waterfront and woodland views with the same recorded cameras. Include strategic, industrial and ground detail, neutral light and adverse weather. Mark generated targets and their approval scope. Real geography, working routes, scale, actors and permitted sight govern where concepts drift. Compare the complete alternative before judging individual features. Show a held-out direction and motion with and without the HUD. Keep the approved references, recordings and measurements private.
+For an independent district review, use the existing review record in two passes.
+
+1. Give a fresh reviewer only the unedited gameplay and questions. Check prior exposure first. Withhold reference images and descriptions, scores, preferred treatments and other assessments. Include ordinary HUD play and motion through varied terrain, distances, weather, transitions and held-out views. Record first impressions before revealing references. Does this look photorealistic? Would it impress in a contemporary AAA strategy game? Does it feel naturally formed and inhabited? What looks artificial or repetitive? Does it invite exploration? Identify model impressions separately from human observations.
+2. Reveal the approved boards, Atlas and applicable references. Judge the entire playable world for artistry, physical credibility, richness and coherence. Identify gaps by attribute at comparable scale. Preserve Atlas designs and gameplay truth. Choose the strongest cohesive result without copying incidental details. Keep the owner's actual approvals separate.
+
+For a district study, measure progress with matched recorded cameras at the working waterfront and woodland. Include strategic, industrial and ground detail, neutral light and adverse weather. Mark generated targets and their approval scope. Real geography, working routes, scale, actors and permitted sight govern where concepts drift. Compare the complete alternative before judging individual features. Show a held-out direction and motion with and without the HUD. Keep the approved references, recordings and measurements private.
 
 Before multiplying variants, include adjacent materials, actual gameplay units, a light receiver, floor and a moving contact. Record camera, clock, pose, weather, exposure, visibility, seed and build. Restore a single isolated change under those same conditions. If vegetation, lighting, framing or simulation state changed unintentionally, repair the comparison. Capture normal use, reverse, close and command distance. Check shadows, depth and motion as well as color.
 
