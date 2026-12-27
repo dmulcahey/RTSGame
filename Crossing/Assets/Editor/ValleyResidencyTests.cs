@@ -414,6 +414,8 @@ namespace Crossing.Editor
             Check(SystemInfo.supportsAsyncGPUReadback && SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal,
                 "Offscreen Metal readback required.");
             var stone=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
+            var wood=new Material(stone);
+            var trees=new Material(stone);
             try
             {
                 ValleyScene.BindBankHeights(stone);
@@ -425,10 +427,11 @@ namespace Crossing.Editor
                 // must fail independently of the shader's default values.
                 var coast=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast().AtScale();
                 var woods=coast.WithForeland();
-                bool ForestBound()=>Mathf.Abs(stone.GetFloat("_LitterMetres")-3.001f)<.0001f &&
-                    stone.GetTexture("_Litter")==Resources.Load<Texture2D>("Valley/BankLitter") &&
-                    stone.GetTexture("_LitterResponse")==Resources.Load<Texture2D>("Valley/BankLitterResponse");
-                ValleyScene.BindBankLitter(woods,stone);
+                bool Registered(Material m)=>Mathf.Abs(m.GetFloat("_LitterMetres")-3.001f)<.0001f &&
+                    m.GetTexture("_LitterResponse")==Resources.Load<Texture2D>("Valley/BankLitterResponse");
+                bool ForestBound()=>Registered(stone) && Registered(wood) && Registered(trees) &&
+                    stone.GetTexture("_Litter")==Resources.Load<Texture2D>("Valley/BankLitter");
+                ValleyScene.BindBankLitter(woods,stone,wood,trees);
                 Check(ForestBound(),"Forest floor not bound on the new approach.");
                 foreach(string slot in new[]{"_Litter","_LitterResponse"})
                 {
@@ -472,11 +475,15 @@ namespace Crossing.Editor
                 }
                 stone.SetTexture("_Litter",stone.GetTexture("_LitterResponse"));
                 Check(!ForestBound(),"The forest controls accepted exchanged surface maps.");
-                ValleyScene.BindBankLitter(coast.WithOutcrops(),stone);
-                Check(stone.GetFloat("_LitterMetres")==0 && stone.GetTexture("_Litter")==null &&
-                    stone.GetTexture("_LitterResponse")==null,"A previous survey retained forest detail.");
-                ValleyScene.BindBankLitter(woods,stone);
+                ValleyScene.BindBankLitter(coast.WithOutcrops(),stone,wood,trees);
+                foreach(var material in new[]{stone,wood,trees})
+                    Check(material.GetFloat("_LitterMetres")==0 && material.GetTexture("_LitterResponse")==null,
+                        "A previous survey retained the forest response.");
+                Check(stone.GetTexture("_Litter")==null,"A previous survey retained forest colour.");
+                ValleyScene.BindBankLitter(woods,stone,wood,trees);
                 Check(ForestBound(),"Returning to the approach lost its surface maps.");
+                trees.SetTexture("_LitterResponse",null);
+                Check(!ForestBound(),"Missing conifer response was accepted.");
 
                 void CheckMap(string role,string scan,float repeat,int mean,params (int x,int y,int expected)[] anchors)
                 {
@@ -509,7 +516,12 @@ namespace Crossing.Editor
                     Debug.Log($"Bank height {scan} {texture.format} {texture.width} mips={levels.Length} mean={levels[levels.Length-1][0]} repeat={repeat}");
                 }
             }
-            finally { Object.DestroyImmediate(stone); }
+            finally
+            {
+                Object.DestroyImmediate(trees);
+                Object.DestroyImmediate(wood);
+                Object.DestroyImmediate(stone);
+            }
         }
 
         public static void Run()

@@ -222,7 +222,36 @@ namespace Crossing
                                 ForeshoreSlate(map,coast,a,b,out float collar) && collar<CapeSlate;
                         }
                         var size=new Vector3(width,tall/envelope.Rise,width*slim);
-                        if (fits && leader(key,x,y,yaw,size,gap)) roots.Add((foot,gap));
+                        if (!fits || !leader(key,x,y,yaw,size,gap)) continue;
+                        roots.Add((foot,gap));
+                        // Leaf mould gathers against the uphill side of a
+                        // rooted stem. Follow its contour onto the shoulder.
+                        // Use a separate seed so the same leaders and gaps
+                        // survive every rejection. The existing low path
+                        // rejects exposed slate, reservations and oversize
+                        // crowns and takes the contact normal at each foot.
+                        var bed=new System.Random(unchecked(x*613+y*47+climate));
+                        float Pick(float a,float b)=>Mathf.Lerp(a,b,(float)bed.NextDouble());
+                        var tilt=StandUp(map,x,y,half);
+                        var fall=new Vector2(tilt.x,tilt.z);
+                        fall=fall.sqrMagnitude<.01f ? down : fall.normalized;
+                        var seam=new Vector2(fall.y,-fall.x)*(bed.Next(2)==0 ? -1 : 1);
+                        float spread=gap*.001f;
+                        int runners=bed.Next(4,8);
+                        for (int h=0;h<runners;h++)
+                        {
+                            float reach=(h+Pick(.1f,.9f))/runners;
+                            float length=reach*spread*(h%2==0 ? 1 : -.67f);
+                            var delta=seam*length-fall*Pick(-.08f,.27f);
+                            int u=x+Mathf.RoundToInt(1000*delta.x),v=y-Mathf.RoundToInt(1000*delta.y);
+                            if (v>lip || Mathf.Abs(u-RidgeLayout.OriginX)>=coast.SideStart ||
+                                coast.RockRise(u,v)<=0 || !coast.Dry(u,v,apron,apron)) continue;
+                            float room=(1-.57f*reach)*Pick(.84f,1.15f);
+                            string runner=Pick(0,1)<.35f+.35f*wet ? "NurseryGreen" : "StrandSedge";
+                            float widthAtFoot=room*Pick(.64f,1.12f);
+                            low(runner,u,v,bed.Next(360),new Vector3(widthAtFoot,
+                                (.33f+.25f*wet)*room,widthAtFoot*Pick(.68f,1)));
+                        }
                     }
                 }
             }

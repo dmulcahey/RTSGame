@@ -149,13 +149,31 @@ namespace Crossing
             flightContacts.End(this);
         }
 
-        private bool FirstFlightContact(in Segment shot,int sourceId,out Hit hit,out int targetId,double duration=1)
+        // Host-only, valid for one travel cut. The actual fitted table
+        // distinguishes section zero from terrain, a miss or an ordinary
+        // firing body. An ordinal has no meaning across different fits.
+        private readonly struct FlightSection
+        {
+            internal readonly RidgeFlightPlate? Fit;
+            internal readonly int Ordinal;
+            internal FlightSection(RidgeFlightPlate fit,int ordinal)
+            { Fit=fit; Ordinal=ordinal; }
+
+            internal void Validate(RidgeFlightPlate? expected)
+            {
+                if(Fit!=expected || Fit!=null && (uint)Ordinal>=(uint)Fit.Sections.Length)
+                    throw new InvalidOperationException("Stale or invalid swept flight section.");
+            }
+        }
+
+        private bool FirstFlightContact(in Segment shot,int sourceId,out Hit hit,out int targetId,
+            out FlightSection section,double duration=1)
         {
             RequireDuration(duration,nameof(duration));
             if(sourceId<=0) throw new ArgumentOutOfRangeException(nameof(sourceId));
             if(flightContacts==null || RidgePreparation.InRange || !flightContacts.Ready(this))
                 throw new InvalidOperationException("Stale physical flight contact query.");
-            return flightContacts.First(this,shot,sourceId,out hit,out targetId,duration);
+            return flightContacts.First(this,shot,sourceId,out hit,out targetId,out section,duration);
         }
 
         private struct FlightBody
@@ -226,7 +244,8 @@ namespace Crossing
                  game.Phase==RidgePhase.Combat && game.Revision==revision+1) &&
                 stamp.SameSensorRows(game,game.units.Hot.PositionVersion);
 
-            internal bool First(Duel game,in Segment shot,int sourceId,out Hit hit,out int targetId,double duration)
+            internal bool First(Duel game,in Segment shot,int sourceId,out Hit hit,out int targetId,
+                out FlightSection section,double duration)
             {
                 if(Terrain(shot,game.CurrentPassages,out hit)==TerrainResult.Unsupported)
                     throw new ArgumentOutOfRangeException(nameof(shot),"Flight outside the authoritative survey.");
@@ -234,6 +253,7 @@ namespace Crossing
                 // Solid ground wins a simultaneous contact, then frozen
                 // roster rank and part. Paired actor IDs need not be ordered.
                 int bestRank=-1;
+                section=default;
                 targetId=hit.Found ? -1 : 0;
                 if(hit.Found && hit.Time==0) return true;
                 var rows=new CandidateRows(Grid.FlightRows(shot),game.units.Count);
@@ -242,9 +262,10 @@ namespace Crossing
                 {
                     ref readonly var pose=ref poses[i];
                     if(pose.Id==sourceId) continue;
+                    var fit=game.Scale.FlightPlate(pose.Faction,pose.Kind,pose.Building);
                     if(!Actor(shot,pose.Shape(game.Scale),pose.DX,pose.DY,pose.Z,pose.TZ,pose.Height,out var at,
-                        duration,game.Scale.FlightPlate(pose.Faction,pose.Kind,pose.Building)) ||
-                        !at.Before(hit,i,bestRank)) continue;
+                        duration,fit) || !at.Before(hit,i,bestRank)) continue;
+                    section=fit==null ? default : new FlightSection(fit,at.Part);
                     hit=at;
                     targetId=pose.Id;
                     bestRank=i;

@@ -353,6 +353,14 @@ class PublicReflectionInputs(unittest.TestCase):
                     'albedo=bark*(pine||i.edges.z<-.5?i.color.rgb/barkMean:',
                     'Relief(i.world,uv,n,UnpackNormal(SAMPLE_TEXTURE2D(_BarkBump,sampler_Bark,grain)),.91)')):
                 raise ValueError('Review fir grain')
+            # The same survey change invalidates the mineral and bark
+            # responses. Lose either attachment and one cohort quietly
+            # keeps the old surface. Revisit when the bark layout changes.
+            if ('BindBankLitter(layout,fieldStone,fieldWorks,fieldTrees);' not in owner or
+                    'Register(ground);Register(wood);Register(trees);' not in owner or
+                    'if(_LitterMetres>0&&(pine||i.edges.z<-.5))' not in code or
+                    'SAMPLE_TEXTURE2D(_LitterResponse,sampler_Bark,imprint)' not in code):
+                raise ValueError('Review fir grain floor response')
             for material in ('foliage', 'alloy'):
                 for slot, scan in (('_Bark', 'bark'), ('_BarkBump', 'relief')):
                     if f'{material}.SetTexture("{slot}",{scan});' not in owner:
@@ -362,6 +370,9 @@ class PublicReflectionInputs(unittest.TestCase):
         check(g, s)
         for old, new in (('abs(kind - 3)', 'abs(kind - 2)'), ('v.color.a != 0', 'false'),
                          ('length(axes.up.xyz)', '1'), ('axes._m00_m10_m20', 'axes._m00_m01_m02'),
+                         ('fieldStone,fieldWorks,fieldTrees', 'fieldStone,fieldWorks,fieldWorks'),
+                         ('Register(trees);', ''), ('(pine || i.edges.z<-.5)', 'pine'),
+                         ('sampler_Bark,imprint', 'sampler_Bark,grain'),
                          ('i.local*axes', 'i.local'), ('foliage.SetTexture("_BarkBump"', 'alloy.SetTexture("_BarkBump"')):
             with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'fir grain'):
                 check(g.replace(old, new), s.replace(old, new))
@@ -386,6 +397,27 @@ class PublicReflectionInputs(unittest.TestCase):
                          ('skyVisibility *= terrainOpen;', ''), ('float terrainOpen = 1;', 'float terrainOpen = 0;')):
             with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'terrain horizon'):
                 check(shader.replace(old, new))
+
+    # A return inside the optional probe branch left Metal warning about
+    # RidgeDome on both shared receivers. Check the fallback before import.
+    # Revisit with the sky blend. The actual Metal compile remains decisive.
+    def test_dome_fallback(self):
+        def check(sky):
+            body = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', sky, flags=re.S)
+            dome, end, _ = body.partition('float3RidgeDome(')[2].partition('}returnresult;}')
+            base, branch, probe = dome.partition('UNITY_BRANCH')
+            if ('float3result=clear+cloud;' not in base or not branch or
+                    'result=lerp(result,sky,skyWeight);' not in probe or
+                    'returnlerp(' in dome or not end):
+                raise ValueError('Review sky fallback and probe exit')
+
+        sky = SHADER.with_name('Atmosphere.hlsl').read_text()
+        check(sky)
+        for old, new in (('result = clear + cloud;', 'result;'),
+                         ('result = lerp(result,sky,skyWeight);', 'return lerp(result,sky,skyWeight);'),
+                         ('return result;', 'return sky;')):
+            with self.subTest(change=old), self.assertRaisesRegex(ValueError, 'sky fallback'):
+                check(sky.replace(old, new))
 
     # The old moving stone mask dimmed terrain independently of a walker.
     # Check shared illumination before import. Revisit with the two forward

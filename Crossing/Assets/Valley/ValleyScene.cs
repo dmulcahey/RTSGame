@@ -162,6 +162,7 @@ namespace Crossing
             Material apron = fieldApron = Surface("Apron", 0);
             Material stone = fieldStone = Surface("Basalt", 1);
             Material alloy = fieldWorks = Surface("Field works", 2);
+            Material foliage = fieldTrees = Surface("Wind breaks", 3);
             if (flushDeck)
             {
                 alloy.SetFloat("_FlushDeck",1);
@@ -170,7 +171,6 @@ namespace Crossing
                 stone.SetVector("_WardDriveSize",new Vector4(RidgeSettlements.DriveHalfWidth,RidgeSettlements.DriveReach,0,0));
                 BindStreets(RidgeMap.Reference);
             }
-            Material foliage = fieldTrees = Surface("Wind breaks", 3);
             if (flushDeck)
             {
                 foliage.SetFloat("_FlushDeck",1);
@@ -1257,7 +1257,7 @@ namespace Crossing
             var habitat=ValleyTerrain.BindParcels(layout,pixels,width,parcelHeight,south,
                 fieldStone,ref parcels,ref soil,owned);
             ValleyTerrain.BindBankFloor(layout,fieldStone,ref bankFloor,owned);
-            BindBankLitter(layout,fieldStone);
+            BindBankLitter(layout,fieldStone,fieldWorks,fieldTrees);
             // The instanced shoulders sample the neutral road and soil maps.
             // Never read a report, a harvest amount, or a chosen start here.
             if (layout.Extended && northTrees != null)
@@ -1661,15 +1661,22 @@ namespace Crossing
             paint.SetTexture("_AsphaltHeight",Load<Texture2D>("worn_asphalt_Displacement"));
         }
 
-        // One shared material survives survey changes. Leave the legacy
-        // banks unbound and release their references on a return visit.
-        internal static void BindBankLitter(RidgeMap layout,Material paint)
+        // The shared materials survive a change of survey. A return to a
+        // legacy bank must clear the floor and both sources of rigid bark.
+        internal static void BindBankLitter(RidgeMap layout,Material ground,Material wood,Material trees)
         {
             // Physical span of the Forest Leaves 02 scan, rounded to mm.
             const float repeat=3.001f;
-            paint.SetFloat("_LitterMetres",layout.Foreland ? repeat : 0);
-            paint.SetTexture("_Litter",layout.Foreland ? Load<Texture2D>("BankLitter") : null);
-            paint.SetTexture("_LitterResponse",layout.Foreland ? Load<Texture2D>("BankLitterResponse") : null);
+            var response=layout.Foreland ? Load<Texture2D>("BankLitterResponse") : null;
+            void Register(Material surface)
+            {
+                surface.SetFloat("_LitterMetres",layout.Foreland ? repeat : 0);
+                surface.SetTexture("_LitterResponse",response);
+            }
+            ground.SetTexture("_Litter",layout.Foreland ? Load<Texture2D>("BankLitter") : null);
+            Register(ground);
+            Register(wood);
+            Register(trees);
         }
 
         private Material Surface(string name, int kind)

@@ -95,7 +95,7 @@ namespace Crossing
             new(RidgeKey.Back,"Previous tick",KeyCode.Comma,RidgeFocus.Watch),
             new(RidgeKey.Step,"Next tick",KeyCode.Period,RidgeFocus.Watch),
             new(RidgeKey.History,"Recent orders",KeyCode.F3),
-            new(RidgeKey.Urgent,"Inspect warning",KeyCode.PageUp),
+            new(RidgeKey.Urgent,"Most urgent incident",KeyCode.PageUp),
             new(RidgeKey.NextIncident,"Next incident",KeyCode.PageDown),
             new(RidgeKey.Acknowledge,"Acknowledge warning",KeyCode.Slash),
             new(RidgeKey.ReturnView,"Return to previous view",KeyCode.F12),

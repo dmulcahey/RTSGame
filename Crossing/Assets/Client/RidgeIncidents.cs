@@ -47,6 +47,7 @@ namespace Crossing
         private readonly List<Front> fronts = new();
         private readonly Dictionary<long,int> positions = new();
         private readonly Dictionary<(int,int),Front> cells = new();
+        private Dictionary<int,(int Hits,long Damage)>? unresolved;
         private long lastSerial;
         private int nextAlert, oldest = int.MaxValue;
         private ulong generation, cut = 1;
@@ -98,7 +99,34 @@ namespace Crossing
             hit.Lost || hit.Kind == Hull.Worker || RidgeDesigns.Building(hit.Kind) || RidgeDesigns.Industrial(hit.Kind)
                 ? IncidentUrgency.High : IncidentUrgency.Moderate;
 
-        internal void Observe(DuelView view, in RidgeEffects.ListenerEvent cue)
+        // The cursor admits only fresh, ordered rows. A casualty can vanish
+        // before earlier hits in this receipt are presented. Hold their totals
+        // until an authorized loss of that same body, never a sound or pose.
+        internal RidgeEffects.ListenerEvent Observe(DuelView view, DuelView? previous, int row)
+        {
+            var cue = RidgeEffects.ListenerEvent.Hit(view, previous, row);
+            if (cue.Allows(view)) Add(view, cue);
+            else if (previous != null && !view.PublicAudience && (uint)row < (uint)view.Events.Length)
+            {
+                var shot = view.Events[row];
+                if (!shot.Lethal && shot.Repaired == 0 &&
+                    shot.Phase is RidgeEventPhase.Instant or RidgeEventPhase.Impact &&
+                    shot.Serial > lastSerial && shot.Serial > previous.EventSerial &&
+                    previous.Tick <= shot.Tick && RidgeSelection.Find(view, shot.Target) == null &&
+                    RidgeSelection.Find(previous, shot.Target) is { } prior &&
+                    Impact.Owned(view, prior.Seat) && prior.InSighting(shot) &&
+                    RidgeSelection.SameSession(previous, view))
+                {
+                    lastSerial = shot.Serial;
+                    unresolved ??= new();
+                    unresolved.TryGetValue(shot.Target, out var sum);
+                    unresolved[shot.Target] = (sum.Hits + 1, sum.Damage + shot.Damage);
+                }
+            }
+            return cue;
+        }
+
+        private void Add(DuelView view, in RidgeEffects.ListenerEvent cue)
         {
             var hit = default(Impact).Observe(view, cue);
             if (hit.Serial <= lastSerial || !hit.Visible(view)) return;
@@ -141,6 +169,12 @@ namespace Crossing
             item.Hits++;
             if (hit.Lost)
             {
+                if (unresolved != null && unresolved.TryGetValue(hit.Id, out var sum))
+                {
+                    item.Hits += sum.Hits;
+                    item.Damage += sum.Damage;
+                    unresolved.Remove(hit.Id);
+                }
                 front.LastLossTick = hit.Tick;
                 item.Losses++;
             }
@@ -202,6 +236,7 @@ namespace Crossing
 
         internal void Publish(int tick)
         {
+            unresolved?.Clear();
             Expire(tick);
             generation++;
         }
@@ -213,6 +248,7 @@ namespace Crossing
             fronts.Clear();
             cells.Clear();
             positions.Clear();
+            unresolved?.Clear();
             lastSerial = nextAlert = 0;
             oldest = int.MaxValue;
         }

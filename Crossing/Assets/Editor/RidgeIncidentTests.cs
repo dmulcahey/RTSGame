@@ -20,6 +20,7 @@ namespace Crossing.Editor
         {
             private readonly RidgeIncidents book = new();
             private RidgeEffects.EventCursor cursor;
+            internal int AdmittedCues { get; private set; }
 
             internal Read Show(DuelView view)
             {
@@ -28,7 +29,7 @@ namespace Crossing.Editor
                 {
                     var stream = cursor.Unread(view, BattleEvent.PresentationTicks);
                     while (stream.Read(out _, out int row))
-                        book.Observe(view, RidgeEffects.ListenerEvent.Hit(view, cursor.Previous, row));
+                        if (book.Observe(view, cursor.Previous, row).Allows(view)) AdmittedCues++;
                     cursor.Accept(stream);
                     book.Publish(view.Tick);
                 }
@@ -61,6 +62,7 @@ namespace Crossing.Editor
             Contact Worker(int id)
             {
                 var worker = Body(id, Hull.Worker);
+                worker.Maximum = 75;
                 worker.WorldScale = true;
                 worker.X = X(id);
                 worker.Y = sample.Layout.MainY;
@@ -250,6 +252,50 @@ namespace Crossing.Editor
                 reset.Count == 0, "explicit cut replayed a stale tail");
         }
 
+        // A ShoreRain volley removes its victim before the report arrives.
+        // A single pass must count both hits, including interleaved attacks,
+        // without replaying the vanished actor's earlier effects or warnings.
+        private static void LossVolley()
+        {
+            var first = Hit(1, 1, North);
+            first.Damage = 5;
+            var loss = Hit(3, 1, North, loss: true);
+            loss.Damage = 10;
+            var reader = new Reader();
+            reader.Show(Frame(Tick - 1, 0, Array.Empty<BattleEvent>(), Body(1), Body(2), Body(3)));
+            var end = Frame(Tick, 4, new[] { first, Hit(2, 2, South), loss, Hit(4, 3, South) }, Body(3));
+            var log = reader.Show(end);
+            Check(log.Count == 2 && log.TryTop(out var dead) && dead.Impact.Id == 1 && dead.Impact.Lost &&
+                dead.Hits == 2 && dead.Damage == 15 && dead.Losses == 1 && dead.AlertSerial == 3 &&
+                DuelDesk.IncidentText(dead, Side.Custodians) == ("Guard #1 lost", "1 lost · 2 hits") &&
+                log.TryNext(dead.Key, out var other) && other.Impact.Id == 3 && other.Hits == 1 &&
+                other.Damage == 1 && reader.AdmittedCues == 2, "incomplete volley, invented cue or crossed fronts");
+            Check(log.TakeAlert(out var danger) && danger.AlertSerial == 3 &&
+                log.TakeAlert(out var normal) && normal.AlertSerial == 4 && !log.TakeAlert(out _) &&
+                log.Acknowledge(3, 3) && !reader.Show(end).TakeAlert(out _) && reader.AdmittedCues == 2,
+                "volley emitted an extra warning or replayed a held receipt");
+
+            // Missing, stale and foreign contacts cannot contribute totals.
+            var missing = new Reader();
+            missing.Show(Frame(Tick - 1, 0, Array.Empty<BattleEvent>(), Body(1)));
+            Check(missing.Show(Frame(Tick, 1, new[] { first })).Count == 0 && missing.AdmittedCues == 0,
+                "a disappearance without an authorized casualty raised a warning");
+            missing.Show(Frame(Tick, 1, Array.Empty<BattleEvent>(), Body(1)));
+            var later = missing.Show(Frame(Tick, 3, new[] { first, loss }));
+            Check(later.TryTop(out var fresh) && fresh.Hits == 1 && fresh.Damage == 10,
+                "a previous receipt supplied an unconfirmed hit");
+            var retired = Body(1);
+            retired.SeenAfter = 1;
+            var stale = new Reader();
+            stale.Show(Frame(Tick, 0, Array.Empty<BattleEvent>(), retired));
+            Check(stale.Show(Frame(Tick, 3, new[] { first, loss })).TryTop(out var seen) &&
+                seen.Hits == 1 && seen.Damage == 10, "retired sighting increased loss totals");
+            var enemy = new Reader();
+            enemy.Show(Frame(Tick - 1, 0, Array.Empty<BattleEvent>(), Body(1, seat: 1)));
+            Check(enemy.Show(Frame(Tick, 3, new[] { first, loss })).Count == 0,
+                "a foreign loss raised a defending warning");
+        }
+
         // Deliberately staged District receipts. All survivors have one HP,
         // including the HQ. Neither health nor role proves a damaging hit.
         private static void ZeroHull()
@@ -424,6 +470,7 @@ namespace Crossing.Editor
         {
             Fronts();
             WideAlerts();
+            LossVolley();
             ZeroHull();
             TransitRecovery();
             RepairFeedback();

@@ -158,19 +158,33 @@ Shader "Crossing/RidgeShroud"
                         // survey millimetre for the transition at its top.
                         float rise = surfaceY-grade;
                         float allowance = .015;
-                        UNITY_BRANCH if(rise>allowance && rise<.04)
+                        // A planar feather also wraps over steep, exposed
+                        // banks and buries the feet of clear silhouettes.
+                        // Estimate their downhill tilt over one survey cell.
+                        // Reuse the public samples for both corrections.
+                        float dry = smoothstep(.18,.36,min(grade,surfaceY)-_WaterLevel);
+                        float bankWeight = smoothstep(.5*fullShoulder,fullShoulder,wide.y);
+                        float face = 0.;
+                        UNITY_BRANCH if((rise>allowance && rise<.04) || dry*bankWeight>0.)
                         {
                             float2 dx = float2(1./_SightGrid.z,0.);
                             float2 dz = float2(0.,1./_SightGrid.w);
-                            float across = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dx,0).r
-                                         + SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv-dx,0).r;
-                            float along = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dz,0).r
-                                        + SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv-dz,0).r;
-                            allowance = clamp(grade-.5*min(across,along),allowance,.04-.001);
+                            float east = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dx,0).r;
+                            float west = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv-dx,0).r;
+                            float north = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv+dz,0).r;
+                            float south = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv-dz,0).r;
+                            allowance = clamp(grade-.5*min(east+west,north+south),allowance,.04-.001);
+                            float2 fall = grade-float2(min(east,west),min(north,south));
+                            float2 gradient = fall*_SightGrid.zw/_Survey.zw;
+                            float slope = saturate(max(gradient.x,gradient.y));
+                            // Squared horizontal fraction of the face normal.
+                            // Ease out on gentle ground without outlining it.
+                            float tilt = slope*slope;
+                            face = bankWeight*tilt/(1.+tilt);
                         }
                         float bare = (1.-smoothstep(allowance,.04,rise))
                                    * smoothstep(0.,.18,surfaceY-_WaterLevel);
-                        UNITY_BRANCH if(bare>0.)
+                        UNITY_BRANCH if(bare>0. || face>0.)
                         {
                             float tapTotal = a.r+b.r+c.r+d.r;
                             axes = SightAxes(tile,r,tapTotal);
@@ -192,7 +206,6 @@ Shader "Crossing/RidgeShroud"
                             // cells must also be current (each weighs at least
                             // .25). Fade across the remaining subcell margin.
                             float interior = all(cell==0.) ? smoothstep(SurveyRadius,1.,current) : 0.;
-                            float dry = smoothstep(.18,.36,min(grade,surfaceY)-_WaterLevel);
                             float overlap = 2.*(1.-wide.x)*min(wide.x,wide.y);
 
                             // In a narrow opening the broad mips can bury the
@@ -204,8 +217,14 @@ Shader "Crossing/RidgeShroud"
                             float excess = nearby - (1.-wide.x);
                             float opening = smoothstep(.5*ShoulderLimit,.5,wide.x)
                                           * smoothstep(.25,fullShoulder,excess);
+                            // Ease the optional shoulder only where the
+                            // local footprint is clearer than the wide mip.
+                            // Reach full slope response at the same two-tap
+                            // gain that admits the narrow-opening correction.
+                            // Keep it continuous up to the raised silhouette.
                             float relief = max(interior*overlap,opening);
-                            contact = land*bare*dry*relief*min(shoulder.x,shoulder.y);
+                            float exposed = face*smoothstep(0.,.25,excess);
+                            contact = land*dry*max(bare*relief,exposed)*min(shoulder.x,shoulder.y);
                         }
                         // Restore only surplus shoulder, equally on both
                         // channels. The mandatory floor stays in place even

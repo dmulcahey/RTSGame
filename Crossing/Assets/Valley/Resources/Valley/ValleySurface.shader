@@ -366,6 +366,15 @@ Shader "Crossing/ValleySurface"
                 layer.roughness += SAMPLE_TEXTURE2D_GRAD(_StoneRough,sampler_Stone,uv,gx,gy).r*weight;
             }
 
+            // Old growth follows the face of the substrate. Keep this
+            // stationary through lighting changes, harvest and seat swaps.
+            // The two colours bracket the dry fern bed and sheltered turf.
+            float3 CushionColour(float shelter,float textureValue)
+            {
+                float3 tips = lerp(float3(.112,.120,.040),float3(.060,.105,.022),saturate(shelter));
+                return tips*(.48+.77*saturate(textureValue))*(1-.33*_RidgeClimate.y);
+            }
+
             BankLayer BankShale(float3 p,float3 dx,float3 dy,float3 grade,float3 view,float2 strike,float2 crossBed)
             {
                 float3 a = float3(strike.x,0,strike.y), b = float3(crossBed.x,0,crossBed.y);
@@ -2231,9 +2240,32 @@ Shader "Crossing/ValleySurface"
                             float crownDry = smoothstep(.45,.75,i.edges.z);
                             plate *= lerp(1,clamp(.36+1.64*i.color.rgb,.61,1.19),crownDry);
                         }
+                        float stoneRough = lerp(.75,bed.roughness-.064*scour,intact);
+                        float3 bedTilt = bed.tilt;
+                        // Root thin moss in the same fixed substrate as the
+                        // fern bed. Parallax on the stone is a viewing effect,
+                        // so the split face's displaced depth cannot place it.
+                        // Leave cleavage and grain visible through thin tuftCover.
+                        UNITY_BRANCH if (_LitterMetres>0 && i.edges.z>0)
+                        {
+                            float shelf = smoothstep(.47,.91,grade.y)*crest*(1-scour)*(1-apron);
+                            float shelter = saturate(.43*drainage+.27*stand.r+.18*stand.g+.30*stand.b);
+                            float carpetRate = rcp(_LitterMetres);
+                            float4 tuftScan = SAMPLE_TEXTURE2D_GRAD(_LitterResponse,sampler_Stone,
+                                i.world.xz*carpetRate,bankDx*carpetRate,bankDy*carpetRate);
+                            float tuftWeight = saturate(.42*(1-tuftScan.r)+.36*tuftScan.b+2.87*sod.g);
+                            float bedCover = smoothstep(.36,.82,.57*shelter+.43*moss);
+                            float tuftCover = shelf*bedCover*smoothstep(.22,.70,tuftWeight);
+                            float3 tuftTips = (sod*float3(.86,1.13,.47)+float3(.018,.026,.006))*
+                                (.43+.81*tuftScan.r)*(1-.34*_RidgeClimate.y);
+                            plate = lerp(plate,tuftTips,.73*tuftCover);
+                            stoneRough = lerp(stoneRough,max(.37,tuftScan.b-.12*_RidgeClimate.y),tuftCover);
+                            float3 matNormal = float3(tuftScan.a,0,tuftScan.g)*2-float3(1,0,1);
+                            bedTilt += .27*tuftCover*(matNormal-grade*dot(grade,matNormal));
+                        }
                         albedo = lerp(albedo,plate,outcrop);
-                        roughness = lerp(roughness,lerp(.75,bed.roughness-.064*scour,intact),outcrop);
-                        n = normalize(lerp(n,normalize(grade+bed.tilt),outcrop));
+                        roughness = lerp(roughness,stoneRough,outcrop);
+                        n = normalize(lerp(n,normalize(grade+bedTilt),outcrop));
                         terraceTurf *= 1-outcrop;
                     }
                     // The same public haul marks descend from the shelf to
@@ -2375,6 +2407,26 @@ Shader "Crossing/ValleySurface"
                     albedo = bark * (pine || i.edges.z < -.5 ? i.color.rgb / barkMean : .52 + 4.6 * i.color.rgb);
                     n = Relief(i.world,uv,n,UnpackNormal(SAMPLE_TEXTURE2D(_BarkBump,sampler_Bark,grain)),.91);
                     roughness = .88;
+                    // Splash darkens the foot and the rain-facing ridges.
+                    // Broken old wood retains growth on the lee and on ledges.
+                    // Use the existing porous floor scan in metres, independent
+                    // of wind, the camera, live shadows and private occupants.
+                    UNITY_BRANCH if (_LitterMetres>0 && (pine || i.edges.z<-.5))
+                    {
+                        float3 face = normalize(i.normal);
+                        float rise = pine ? i.local.y*i.edges.y : i.local.y;
+                        float foot = 1-smoothstep(.05,1.46,rise);
+                        float catchment = smoothstep(.13,.91,face.y);
+                        float lee = saturate(.5-.5*dot(face.xz,normalize(RainLean)));
+                        float2 imprint = (i.world.xz + float2(.66,.75)*i.world.y)/_LitterMetres;
+                        float pore = SAMPLE_TEXTURE2D(_LitterResponse,sampler_Bark,imprint).r;
+                        float ridge = smoothstep(.024,.067,bark.g);
+                        float shelter = saturate(.56*foot+.44*catchment+.26*lee);
+                        float cushion = smoothstep(.60,.89,shelter+.51*(.63-pore)+.24*(ridge-.46));
+                        float damp = saturate(.34*foot+_RidgeClimate.y*(.81-.43*lee+.17*catchment));
+                        albedo = lerp(albedo*(1-.39*damp),CushionColour(shelter,pore),cushion);
+                        roughness = lerp(.88-.43*damp*ridge,.91-.18*damp,cushion);
+                    }
                     emission = 0;
                 }
                 else if (_Surface < 2.5)

@@ -253,6 +253,7 @@ namespace Crossing
         {
             if(ridge==null || view==null || cut!=incidentCut || !LiveFront(out var log) ||
                 !log.TryGet(item.Key,out var now) || now.AlertSerial!=item.AlertSerial ||
+                now.Impact.Id!=item.Impact.Id || now.Impact.Seat!=item.Impact.Seat ||
                 view.Tick-now.Tick>BattleEvent.PresentationTicks) return false;
             if(acknowledge)
             {
@@ -288,6 +289,12 @@ namespace Crossing
             return true;
         }
 
+        // Cycling controls the displayed front and acknowledgement. A new
+        // priority must remain reachable without moving the camera until
+        // the player explicitly asks to go there.
+        private static RidgeIncident UrgentFront(RidgeIncidents.Read log,in RidgeIncident shown) =>
+            log.TryTop(out var priority) ? priority : shown;
+
         private bool IncidentInput()
         {
             bool back=keys.Down(RidgeKey.ReturnView), next=keys.Down(RidgeKey.NextIncident);
@@ -305,7 +312,7 @@ namespace Crossing
                 if(IncidentPair(log,currentFront,out var shown,out var successor))
                 {
                     if(next && successor.Key>0) InspectFront(successor,log.Cut,false);
-                    else if(!next) InspectFront(shown,log.Cut,ack);
+                    else if(!next) InspectFront(ack ? shown : UrgentFront(log,shown),log.Cut,ack);
                 }
             }
             return true;
@@ -325,6 +332,17 @@ namespace Crossing
                 item.Damage==0 ? item.Hits==1 ? "No hull damage" : $"{item.Hits} hits · no hull damage" :
                 item.Hits==1 ? $"{item.Damage} damage taken" : $"{item.Hits} hits · {item.Damage} total damage";
             return (title,detail);
+        }
+
+        // Damage is a front-wide history. Only the named survivor's
+        // current seat report can supply condition, including later repairs.
+        private static Contact? IncidentCondition(DuelView v,in RidgeIncident item)
+        {
+            var at=item.Impact;
+            if(at.Lost || !at.Visible(v) || !v.InPlay(v.Seat)) return null;
+            var live=RidgeSelection.Find(v,at.Id);
+            return live!=null && live.Seat==at.Seat && live.Kind==at.Kind &&
+                live.Health<=live.Maximum ? live : null;
         }
 
         private partial void DrawIncidentMarks(DuelView v,Rect box)
@@ -371,23 +389,42 @@ namespace Crossing
             PanelFace(area,HudSurface.Warning,fill,true);
             ui.Fill(new Rect(area.x,area.y,4,area.height),edge);
             SignAt(Insignia(impact.Kind),new Vector2(area.x+24,area.center.y),27,edge);
+            var priority=UrgentFront(log,item);
             float right=area.xMax;
             void Key(string label,float width,RidgeKey key,System.Action action)
             {
                 right-=width;
                 var slot=new Rect(right,area.y,width,area.height);
                 Divider(slot);
-                var recipient=key==RidgeKey.NextIncident ? next : item;
+                var recipient=key==RidgeKey.NextIncident ? next : key==RidgeKey.Urgent ? priority : item;
                 CommandKey(slot,label,Shortcut(key),action,
-                    binding:new HudTarget(recipient.Key,(int)key,recipient.AlertSerial,revision:v.ConfigRevision,sighting:(long)cut));
+                    binding:new HudTarget(recipient.Key,(int)key,recipient.AlertSerial,state:recipient.Impact.Id,
+                        revision:v.ConfigRevision,sighting:(long)cut));
             }
             if(returning) Key("Return",88,RidgeKey.ReturnView,()=>ReturnToPost(cut));
             if(!item.Acknowledged) Key("Acknowledge",124,RidgeKey.Acknowledge,()=>InspectFront(item,cut,true));
             if(next.Key>0)
                 Key($"Next · {log.Count}",89,RidgeKey.NextIncident,()=>InspectFront(next,cut,false));
-            Key("Look",66,RidgeKey.Urgent,()=>InspectFront(item,cut,false));
+            bool elsewhere=priority.Key!=item.Key;
+            Key(elsewhere ? "Top alert" : "Look",elsewhere ? 93 : 66,RidgeKey.Urgent,
+                ()=>InspectFront(priority,cut,false));
             var (text,detail)=IncidentText(item,v.Own);
             float width=right-area.x-50;
+            if(IncidentCondition(v,item) is Contact live)
+            {
+                string health=$"{live.Health} / {live.Maximum} HP";
+                float meter=Mathf.Ceil(ui.LabelWidth(health,16,true));
+                float copy=Mathf.Ceil(Mathf.Max(ui.LabelWidth(text,16,true),ui.LabelWidth(detail,15,false)));
+                // Keep the action cells stable. When text expands, the
+                // incident and the receipt take precedence over the meter.
+                if(width>=copy+meter+24)
+                {
+                    var rect=new Rect(right-meter-12,area.y+3,meter,22);
+                    ui.Fit(rect,health,16,White,true,TextAnchor.MiddleRight);
+                    DamageMeter(new Rect(rect.x,area.yMax-13,meter,7),live);
+                    width-=meter+24;
+                }
+            }
             ui.Fit(new Rect(area.x+44,area.y,width,22),text,18,edge,true);
             ui.Fit(new Rect(area.x+44,area.y+21,width,21),detail,16,Snow);
             return true;

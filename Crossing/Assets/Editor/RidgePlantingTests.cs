@@ -719,6 +719,23 @@ namespace Crossing.Editor
                     var opening=new ValleyMesh();
                     var saplings=new ValleyMesh();
                     int[] leadersByBank=new int[RidgeMap.Banks];
+                    int[] rootedByBank=new int[RidgeMap.Banks];
+                    // A floating crown can be a correctly placed stem with
+                    // no close growth to connect it to a fogged slope. This
+                    // checks the assembled bed only. Watch still owns the
+                    // actual visibility and contact under changing shade.
+                    bool HasBed(Matrix4x4 stem,List<(string,Matrix4x4)> patch)
+                    {
+                        int count=0;
+                        foreach (var (herb,pose) in patch)
+                        {
+                            if (herb is not ("NurseryGreen" or "StrandSedge")) continue;
+                            float dx=pose.m03-stem.m03,dz=pose.m23-stem.m23;
+                            if (dx*dx+dz*dz>ValleyTerrain.StrandRadius*ValleyTerrain.StrandRadius*.25f) continue;
+                            if (++count>=2) return true;
+                        }
+                        return false;
+                    }
                     // Only rooted shoots on the new, positive shoulders
                     // can exceed the herb envelope. Sample the collar and
                     // check the actual nursery bounds at every detail level.
@@ -805,6 +822,7 @@ namespace Crossing.Editor
                                     !Young(key,m*Matrix4x4.Scale(Vector3.one*10)),
                                     "Floating, obstructive or oversized leader accepted.");
                             }
+                            if (HasBed(m,growth.Plants!)) rootedByBank[bank]++;
                             saplings.AddStand(key,m);
                             if (bank==0) opening.AddStand(key,m);
                             continue;
@@ -832,6 +850,10 @@ namespace Crossing.Editor
                     if (section.Foreland)
                     {
                         Check(leadersByBank.All(n=>n>0),"A bare bank lost its foreland leaders.");
+                        Check(rootedByBank.All(n=>n>0) &&
+                            !HasBed(saplings.Plants![0].Item2,saplings.Plants!),
+                            "Missing close growth at the foreland stems or counting bare stems as cover.");
+                        Debug.Log($"Foreland beds={string.Join(",",rootedByBank)}");
                         Sight(saplings,worker,-221,414,new Vector3(-208.301f,5.126f,416.011f),section);
                         Check(west && east,"Lost rooted pockets on one side of the foreland relay.");
                         RelayCover(section,opening,surface,box);
@@ -842,6 +864,81 @@ namespace Crossing.Editor
                 }
                 CheckForeshore(apronChart);
                 CheckForeshore(foreland);
+                // The windfall belongs to the standing lot, never the
+                // public shore or the cutting targets. Use the same grove
+                // before and after the change of profile, including its
+                // untouched neighbour and the authored Fir end rings.
+                void CheckWindfall(int id)
+                {
+                    var before=new ValleyMesh();
+                    var after=new ValleyMesh();
+                    var prior=ValleyTerrain.Woodlot(apronChart,0,id,before).Plants!;
+                    var poses=ValleyTerrain.Woodlot(foreland,0,id,after).Plants!;
+                    Check(before.Plants!.SequenceEqual(after.Plants!),"A windfall changed a cutting socket.");
+                    if (id==16)
+                    {
+                        Check(prior.SequenceEqual(poses),"A windfall leaked across the cut.");
+                        return;
+                    }
+                    var added=new ValleyMesh();
+                    int changed=0;
+                    float Gap(Vector3 p)=>p.y-.001f*foreland.Grade(
+                        RidgeLayout.OriginX+Mathf.RoundToInt(1000*p.x),foreland.MainY-Mathf.RoundToInt(1000*p.z));
+                    for (int i=0;i<poses.Count;i++)
+                    {
+                        var (key,m)=poses[i];
+                        if (i<prior.Count && prior[i].Equals(poses[i])) continue;
+                        Inside(key,m,0,id,foreland);
+                        if (i<prior.Count)
+                        {
+                            Check(key==prior[i].Item1 && key=="FirWide" &&
+                                Mathf.Abs(prior[i].Item2.GetColumn(1).normalized.y)<.35f,
+                                "Windthrow moved a standing tree.");
+                            changed++;
+                            var placed=RidgePlanting.PlantPose(m,Native(key).factor);
+                            for (int lod=0;lod<3;lod++)
+                            {
+                                var vertices=MeshAt(key,lod).vertices;
+                                bool Seated(Matrix4x4 tree)
+                                {
+                                    float bottom=float.PositiveInfinity,top=float.NegativeInfinity;
+                                    for (int j=0;j<10;j+=2)
+                                    {
+                                        float gap=Gap(tree.MultiplyPoint3x4(vertices[j]));
+                                        bottom=Mathf.Min(bottom,gap);
+                                        top=Mathf.Max(top,gap);
+                                        if (Mathf.Abs(Gap(tree.MultiplyPoint3x4(vertices[j+1])))>.13f) return false;
+                                    }
+                                    return bottom<0 && top>0;
+                                }
+                                Check(Seated(placed) && !Seated(Matrix4x4.Translate(Vector3.up)*placed),
+                                    $"Loose {key} windfall on level {lod}.");
+                            }
+                        }
+                        else Check((key is "NurseryGreen" or "StrandSedge") &&
+                            Mathf.Abs(Gap(m.GetColumn(3))+.065f)<.001f,"A root fan left the soil.");
+                        added.AddStand(key,m);
+                    }
+                    Check(changed==1 && poses.Count>prior.Count,"Missing windfall and shelter bed.");
+                    var group=new RidgePlanting(surface,8);
+                    group.Add(added,root.transform);
+                    Check(!group.TryTrunk(bough,true,out _,out _),"Windfall became a cutting target.");
+                    void Draw(float scale,int tier)
+                    {
+                        int seen=0;
+                        group.Inspect(bough,scale,box,(_,mesh,_,_,count)=>{
+                            Check(added.Plants!.Any(p=>MeshAt(p.Item1,tier)==mesh),"Stale windfall detail.");
+                            seen+=count;
+                        });
+                        Check(seen==added.Plants!.Count,"Lost a windfall instance after retirement.");
+                    }
+                    Draw(100,0);
+                    Check(group.RetireDrawCache() && !group.RetireDrawCache(),"Stale windfall submissions.");
+                    Draw(.0001f,2);
+                    Debug.Log($"Windfall {foreland.Code}/{id} rooted={poses.Count-prior.Count}.");
+                }
+                CheckWindfall(16);
+                CheckWindfall(17);
                 // The projecting lip and exposed worker side are a
                 // single view. Check the complete public verge even
                 // without the private service lane removing its plants.

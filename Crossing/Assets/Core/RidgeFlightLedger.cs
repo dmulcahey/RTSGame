@@ -144,6 +144,7 @@ namespace Crossing
             internal int Row,Target;
             internal double Time;
             internal Segment Span;
+            internal FlightSection Section;
             internal bool Terminal;
             internal int CreditSource;
             public readonly int CompareTo(FlightStep other)
@@ -151,6 +152,17 @@ namespace Crossing
                 int order=Time.CompareTo(other.Time);
                 return order!=0 ? order : Row.CompareTo(other.Row);
             }
+        }
+
+        // Check the sweep against the struck body before changing health.
+        // Keep the section private. This fit identifies occupied geometry,
+        // not armor, penetration, a failed system or a seat disclosure.
+        private RidgeImpactResult ResolveImpact(in GuardRound round,Unit victim,in FlightSection section)
+        {
+            section.Validate(Scale.FlightPlate(sides[victim.Seat],victim.Kind,victim.BuildTicks!=0));
+            var ray=round.Path.Ray;
+            var line=new RidgeShotLine(ray.X,ray.Y,ray.TX,ray.TY);
+            return ResolveImpact(round.Launch,victim,line,round.Fringe);
         }
 
         private int ResolveFlights(CandidateGrid? index,MapSight eyes,ref int oldestWreck)
@@ -168,13 +180,13 @@ namespace Crossing
                 int age=Tick-round.Tick;
                 if(!round.Path.Interval(age,out var step,out double duration))
                     throw new InvalidOperationException("Expired Guard round survived a travel cut.");
-                bool contact=FirstFlightContact(step,round.Source,out var hit,out int target,duration);
+                bool contact=FirstFlightContact(step,round.Source,out var hit,out int target,out var section,duration);
                 if(contact)
                     step=new Segment(step.X,step.Y,step.Z,RidgeFlightPath.At(step.X,step.TX,hit.Time),
                         RidgeFlightPath.At(step.Y,step.TY,hit.Time),RidgeFlightPath.At(step.Z,step.TZ,hit.Time));
                 order[i]=new FlightStep
                 {
-                    Row=i,Target=target,Time=contact ? hit.Elapsed : duration,Span=step,
+                    Row=i,Target=target,Section=section,Time=contact ? hit.Elapsed : duration,Span=step,
                     Terminal=contact || age==round.Path.Steps
                 };
                 if(i!=0 && order[i].Time<order[i-1].Time) sorted=false;
@@ -196,9 +208,7 @@ namespace Crossing
                 if(step.Target>0)
                 {
                     victim=Find(step.Target)??throw new InvalidOperationException("Missing swept contact.");
-                    var ray=round.Path.Ray;
-                    var line=new RidgeShotLine(ray.X,ray.Y,ray.TX,ray.TY);
-                    var result=ResolveImpact(round.Launch,victim,line,round.Fringe);
+                    var result=ResolveImpact(round,victim,step.Section);
                     end.Phase=RidgeEventPhase.Impact;
                     end.Target=victim.Id;
                     end.Damage=result.HullDamage;

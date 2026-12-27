@@ -82,6 +82,14 @@ namespace Crossing
                 journal.Submit(1, new Directive(Maneuver.March, 1, first.Units[0].X, first.Units[0].Y), first.Tick);
                 Paint(3);
                 check(LiveFront(out var active) && active.Count == 3 && camera.FocusId == 1, "initial front");
+                // Even a reused front and alert serial cannot transfer
+                // a queued click to a different victim within that front.
+                check(active.TryAt(0,out var stale) && IncidentCondition(first,stale)?.Id == stale.Impact.Id &&
+                    IncidentCondition(quiet,stale) == null, "warning lost current condition or exposed an expired report");
+                check(active.TryAt(1,out var replacement), "missing alternate victim");
+                stale.Impact = replacement.Impact;
+                check(!InspectFront(stale,active.Cut,false) && !InspectFront(stale,active.Cut,true) &&
+                    currentFront == 0 && camera.FocusId == 1, "crossed victim inherited incident navigation");
                 field.RevokeInput();
                 Press(look);
                 DispatchIncident(false, true, false);
@@ -95,7 +103,15 @@ namespace Crossing
                 Focus(next);
                 Paint(4);
                 check(ui.Activate() && currentFront == 1, "focused next did not advance from third to first");
-                check(DispatchIncident(false, true, false) && currentFront == 2, "shortcut skipped second front");
+                check(DispatchIncident(false, false, false) && currentFront == 3,
+                    "urgent shortcut stayed at the browsed front");
+                check(DispatchIncident(false, true, false) && currentFront == 1,
+                    "priority navigation did not retain the original cycle");
+                Paint(4);
+                Press(look);
+                check(currentFront == 3, "pointer missed the most urgent front after cycling");
+                check(DispatchIncident(false,true,false) && currentFront == 1 &&
+                    DispatchIncident(false,true,false) && currentFront == 2, "shortcut skipped second front");
                 Paint(4);
                 Press(next);
                 check(currentFront == 3, "pointer did not cycle to third front");

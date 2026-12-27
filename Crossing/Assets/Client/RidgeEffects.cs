@@ -1153,9 +1153,8 @@ namespace Crossing
             // A packet can combine a hit with loss of sight. Consume the
             // serial, but never start a new cue towards a vanished survivor.
             // Only an authorized lethal report can outlive the struck body.
-            var disclosed = ListenerEvent.Hit(view, previous, row);
+            var disclosed = incidents.Observe(view, previous, row);
             if (!disclosed.Allows(view)) return;
-            incidents.Observe(view, disclosed);
             var shot = disclosed.Shot;
             var victim = disclosed.Target;
             float height = victim == null ? .5f : RidgeField.Height(view, victim);

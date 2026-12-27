@@ -60,8 +60,11 @@ float3 RidgeDome(float3 ambient, float3 n, float3 key, float3 direction, float s
     // the sunward lobe without projecting the same sharp shadow twice.
     float lobe = .27 + opening*(.19 + .12*shade);
     float3 cloud = key * (RidgeCloudReturn() * up * lobe * air);
-    float3 baseSky = clear + cloud;
-    UNITY_BRANCH if (RidgeTransport().x > 0)
+    // Initialize a single result before the optional probe branch. Metal
+    // must also return the original sky on the diagnostic zero path.
+    float3 result = clear + cloud;
+    float skyWeight = RidgeTransport().x;
+    UNITY_BRANCH if (skyWeight > 0)
     {
         // A coarse lobe of the actual registered panorama. Steer it
         // between the projected receiving hemisphere and zenith. Its
@@ -70,12 +73,19 @@ float3 RidgeDome(float3 ambient, float3 n, float3 key, float3 direction, float s
         float3 radiance = RidgeRainLight(axis);
         float energy = dot(radiance,float3(.2126,.7152,.0722));
         float3 diffuse = radiance / (.31+energy);
-        // Preserve the low-frequency sky probe and the transmitted
-        // cloud term. The local aperture and reported roof follow.
-        float3 sky = clear*.62 + cloud*.82 + diffuse*((.20+.53*up)*air);
-        return lerp(baseSky,sky,RidgeTransport().x);
+        // The dry probe already includes skylight. Replace its sky-facing
+        // share with the registered lobe at the same open-ground energy.
+        // Wasteland Clouds mip 7, ValleyScene.Sunlight: zenith luminance
+        // .1544 before the compression above, .3325 after. Retain the
+        // panorama gradient and leave aperture and roof to the receiver.
+        const float zenithResponse = .3325;
+        float3 registered = diffuse * (dot(clear,float3(.2126,.7152,.0722)) / zenithResponse);
+        float3 dry = lerp(clear,registered,up);
+        float3 returned = lerp(diffuse*((.20+.53*up)*air), dry*(.38*air), RidgeClearDay());
+        float3 sky = clear*.62 + cloud*.82 + returned;
+        result = lerp(result,sky,skyWeight);
     }
-    return baseSky;
+    return result;
 }
 
 // Limit only sky reflections. A filtered rough lobe sees more of the

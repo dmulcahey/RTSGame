@@ -340,7 +340,8 @@ namespace Crossing
                         var p=shore.At(f,r);
                         int z=RidgeCoast.Water+up;
                         var ray=new Segment(p.X,p.Y,z,p.X,p.Y,z);
-                        bool found=FirstFlightContact(ray,building ? gun.Id : skimmer,out var hit,out int actor);
+                        bool found=FirstFlightContact(ray,building ? gun.Id : skimmer,out var hit,out int actor,out var section);
+                        CheckFittedSection(section,dock,part);
                         if(found!=(part>=0) || actor!=(part<0 ? 0 : dock.Id) ||
                             found && (hit.Part!=part || hit.Time!=0 || hit.Elapsed!=0))
                             throw new InvalidOperationException($"Dock {seat}/{building} ({r},{f},{up}) expected {part}, got {actor}/{hit.Part}");
@@ -383,10 +384,10 @@ namespace Crossing
                     const int z=RidgeCoast.Water+450;
                     var ray=new Segment(a.X,a.Y,z,b.X,b.Y,z);
                     var reverse=new Segment(b.X,b.Y,z,a.X,a.Y,z);
-                    if(!FirstFlightContact(ray,gun.Id,out var near,out int first) || first!=skimmer ||
-                        !FirstFlightContact(ray,skimmer,out var far,out int last) || last!=dock.Id || far.Part!=4 ||
+                    if(!FirstFlightContact(ray,gun.Id,out var near,out int first,out var ordinary) || first!=skimmer || ordinary.Fit!=null ||
+                        !FirstFlightContact(ray,skimmer,out var far,out int last,out _) || last!=dock.Id || far.Part!=4 ||
                         !(near.Elapsed>0 && near.Elapsed<far.Elapsed && far.Elapsed<1) ||
-                        !FirstFlightContact(reverse,gun.Id,out var arm,out int back) || back!=dock.Id ||
+                        !FirstFlightContact(reverse,gun.Id,out var arm,out int back,out _) || back!=dock.Id ||
                         arm.Part!=4 || arm.Elapsed!=0)
                         throw new InvalidOperationException($"Dock {seat} wrong foreground contact");
                 }
@@ -448,6 +449,24 @@ namespace Crossing
             }
         }
 
+        // The same ordinal may belong to a rack, quay or chassis. Keep
+        // these cheap checks beside the independent measured-section cuts.
+        private void CheckFittedSection(FlightSection section,Unit target,int expected)
+        {
+            var fit=Scale.FlightPlate(sides[target.Seat],target.Kind,target.BuildTicks!=0)!;
+            section.Validate(expected<0 ? null : fit);
+            if(expected>=0 && section.Ordinal!=expected)
+                throw new InvalidOperationException($"Expected fitted section {expected}, got {section.Ordinal}.");
+            if(expected!=0) return;
+            RejectFlightProbe(()=>default(FlightSection).Validate(fit),"missing fitted section zero");
+            RejectFlightProbe(()=>section.Validate(null),"fitted contact on an ordinary body");
+            RejectFlightProbe(()=>new FlightSection(fit,-1).Validate(fit),"negative section");
+            RejectFlightProbe(()=>new FlightSection(fit,fit.Sections.Length).Validate(fit),"outside fitted section");
+            if(target.Kind==Hull.Dock)
+                RejectFlightProbe(()=>section.Validate(Scale.DockPlate(sides[target.Seat],target.BuildTicks==0)),
+                    "section from a different commissioning state");
+        }
+
         internal void CheckGuardSections(int x,int y,int spacing)
         {
             using var staged=new Scenario.Edit(this);
@@ -467,7 +486,8 @@ namespace Crossing
                     int px=u.MapX+(u==fs ? f : r),py=u.MapY+(u==fs ? r : -f);
                     int z=CurrentPassages.Grade(u.MapX,u.MapY)+(int)Math.Round(up*fit.Up);
                     var ray=new RidgeFlightSweep.Segment(px,py,z,px,py,z);
-                    bool found=FirstFlightContact(ray,int.MaxValue,out var hit,out int actor);
+                    bool found=FirstFlightContact(ray,int.MaxValue,out var hit,out int actor,out var section);
+                    CheckFittedSection(section,u,part);
                     if(found!=(part>=0) || actor!=(part<0 ? 0 : u.Id) ||
                         found && (hit.Part!=part || hit.Time!=0 || hit.Elapsed!=0))
                         throw new InvalidOperationException($"Guard {u.Id} ({right},{forward},{up}) expected part {part}, got {actor}/{hit.Part}");
@@ -522,11 +542,11 @@ namespace Crossing
                 EnterPhase(RidgePhase.Travel);
                 BeginFlightContacts();
                 EndFlightContacts();
-                if(!FirstFlightContact(ray,source,out var tie,out int winner) || winner!=ally || tie.Time!=0 ||
-                    !FirstFlightContact(ray,ally,out var end,out int tail) || tail!=last.Id || end.Time!=0)
+                if(!FirstFlightContact(ray,source,out var tie,out int winner,out _) || winner!=ally || tie.Time!=0 ||
+                    !FirstFlightContact(ray,ally,out var end,out int tail,out _) || tail!=last.Id || end.Time!=0)
                     throw new InvalidOperationException("Lost flight rank tie or last installed slot");
                 RidgeAdd(1,Hull.Worker,(from.MapX,from.MapY));
-                RejectFlightProbe(()=>FirstFlightContact(ray,ally,out _,out _),"changed flight membership");
+                RejectFlightProbe(()=>FirstFlightContact(ray,ally,out _,out _,out _),"changed flight membership");
                 EnterPhase(RidgePhase.Idle);
                 EnterPhase(RidgePhase.Travel);
                 RejectFlightProbe(BeginFlightContacts,"oversized flight roster");
@@ -541,7 +561,7 @@ namespace Crossing
             {
                 BeginFlightContacts();
                 EndFlightContacts();
-                if(FirstFlightContact(ray,ally,out var hit,out int stale) || hit.Found || stale!=0)
+                if(FirstFlightContact(ray,ally,out var hit,out int stale,out _) || hit.Found || stale!=0)
                     throw new InvalidOperationException("Retired flight body survived a smaller rebuild");
             }
             finally { EnterPhase(RidgePhase.Idle); }
@@ -571,7 +591,7 @@ namespace Crossing
                 RejectFlightProbe(EndFlightContacts,"end without motion inputs");
                 BeginFlightContacts();
                 RejectFlightProbe(BeginFlightContacts,"recapture during travel");
-                RejectFlightProbe(()=>FirstFlightContact(default,source,out _,out _),"unfinished motion");
+                RejectFlightProbe(()=>FirstFlightContact(default,source,out _,out _,out _),"unfinished motion");
                 RidgeTravel();
                 EndFlightContacts();
                 RejectFlightProbe(EndFlightContacts,"duplicate travel seal");
@@ -603,7 +623,9 @@ namespace Crossing
                         if(!sample.Found || first.Found && sample.Elapsed>=first.Elapsed) continue;
                         first=sample; id=key;
                     }
-                    bool found=FirstFlightContact(s,owner,out var at,out int actual,duration);
+                    bool found=FirstFlightContact(s,owner,out var at,out int actual,out var section,duration);
+                    if(actual<=0 && section.Fit!=null)
+                        throw new InvalidOperationException($"{label} fitted terrain or miss");
                     // Only the independent inverse-fit comparison allows
                     // floating error. Occupancy, rank and part stay exact.
                     static bool Same(double a,double b)=>Math.Abs(a-b)<=1e-12;
@@ -684,16 +706,16 @@ namespace Crossing
                 }
 
                 var outside=new RidgeFlightSweep.Segment(RidgeLayout.OriginX,field.Top-1,0,RidgeLayout.OriginX,field.Bottom,0);
-                RejectFlightProbe(()=>FirstFlightContact(outside,source,out _,out _),"outside survey");
+                RejectFlightProbe(()=>FirstFlightContact(outside,source,out _,out _,out _),"outside survey");
                 var watch=units[0];
                 var valid=new RidgeFlightSweep.Segment(watch.MapX,watch.MapY,0,watch.MapX,watch.MapY,0);
-                RejectFlightProbe(()=>FirstFlightContact(valid,0,out _,out _),"invalid source");
+                RejectFlightProbe(()=>FirstFlightContact(valid,0,out _,out _,out _),"invalid source");
                 foreach(double bad in DuelChecks.BadFlightDurations)
-                    RejectFlightProbe(()=>FirstFlightContact(valid,source,out _,out _,bad),"invalid flight duration");
+                    RejectFlightProbe(()=>FirstFlightContact(valid,source,out _,out _,out _,bad),"invalid flight duration");
                 double original=watch.X;
                 watch.X+=1;
                 watch.X=original;
-                RejectFlightProbe(()=>FirstFlightContact(valid,source,out _,out _),"reversed position edit");
+                RejectFlightProbe(()=>FirstFlightContact(valid,source,out _,out _,out _),"reversed position edit");
                 Console.WriteLine($"PASS staged flight contacts, {probes} indexed/exhaustive comparisons, {movers} movers, {pruned} local queries pruned");
             }
             finally { EnterPhase(RidgePhase.Idle); }
