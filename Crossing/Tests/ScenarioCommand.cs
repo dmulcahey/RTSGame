@@ -29,6 +29,12 @@ namespace Crossing
                   record MATCH --output FILE --relief 1 --case SCRIPT --at T --applied N
                   record MATCH --output FILE --capes 1 --case SCRIPT --at T --applied N
                   record MATCH --output FILE --headlands 1 --case SCRIPT --at T --applied N
+                  record MATCH --output FILE --gullies 1 --case SCRIPT --at T --applied N
+                    Replay a scaled v16 coastal Original on v17 after reproducing the v16 archive exactly.
+                  record MATCH --output FILE --outcrops 1 --case SCRIPT --at T --applied N
+                    Reproduce a scaled v17 coastal Original exactly before replaying its orders on v18.
+                  record MATCH --output FILE --foreland 1 --case SCRIPT --at T --applied N
+                    Reproduce a scaled v18 coastal Original exactly before replaying its orders on v19.
                   record MATCH --output FILE --district 1
                     Same survey and player orders with District combat. Requires an exact Original rerun.
                   record MATCH --output FILE --transit 1 [--guard-projectile-speed N]
@@ -92,6 +98,12 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 if (!int.TryParse(input, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n > max)
                     throw new ArgumentException("Invalid --" + key);
                 return n;
+            }
+            internal bool Requested(string key)
+            {
+                string? value=Flag(key);
+                if(value!=null && value!="1") throw new ArgumentException($"Use --{key} 1.");
+                return value!=null;
             }
             internal void End()
             {
@@ -172,7 +184,10 @@ All artifacts are private. Exports require new files. Successful migrations and 
                                 transit ? RidgeCombatRules.Transit : RidgeCombatRules.District,speed));
                             break;
                         }
-                        int version=a.Number("headlands",0,1)==1 ? RidgeMap.HeadlandVersion :
+                        int version=a.Requested("foreland") ? RidgeMap.ForelandVersion :
+                            a.Requested("outcrops") ? RidgeMap.OutcropVersion :
+                            a.Requested("gullies") ? RidgeMap.GullyVersion :
+                            a.Number("headlands",0,1)==1 ? RidgeMap.HeadlandVersion :
                             a.Number("capes",0,1)==1 ? RidgeMap.CapeVersion :
                             a.Number("relief",0,1)==1 ? RidgeMap.ReliefVersion : 0;
                         if(version!=0)
@@ -584,6 +599,9 @@ All artifacts are private. Exports require new files. Successful migrations and 
             var survey=start.View(0).Layout.Survey;
             int previous=version switch
             {
+                RidgeMap.ForelandVersion=>RidgeMap.OutcropVersion,
+                RidgeMap.OutcropVersion=>RidgeMap.GullyVersion,
+                RidgeMap.GullyVersion=>RidgeMap.HeadlandVersion,
                 RidgeMap.HeadlandVersion=>RidgeMap.CapeVersion,
                 RidgeMap.CapeVersion=>RidgeMap.ReliefVersion,
                 RidgeMap.ReliefVersion=>RidgeMap.BightVersion,
@@ -595,7 +613,10 @@ All artifacts are private. Exports require new files. Successful migrations and 
             if(!start.Participants.Paired || start.Solo || !start.FreeSites || !start.CanWatch || !survey.Coastal ||
                 survey.BoardVersion!=previous ||
                 source.CombatRules!=RidgeCombatRules.Original) throw new InvalidDataException(error);
-            var target=version==RidgeMap.HeadlandVersion ? survey.WithHeadlands() :
+            var target=version==RidgeMap.ForelandVersion ? survey.WithForeland() :
+                version==RidgeMap.OutcropVersion ? survey.WithOutcrops() :
+                version==RidgeMap.GullyVersion ? survey.WithGullies() :
+                version==RidgeMap.HeadlandVersion ? survey.WithHeadlands() :
                 version==RidgeMap.CapeVersion ? survey.WithCapes() : survey.WithRelief();
             if(!RidgeMap.TryRollBoard(seed,survey.Span!=0,start.Config.CoverCount,target.Capes ? target : survey,
                     out var current,relief:true) || !current.AtScale().WithScale(source.Scale).SameSurvey(target))

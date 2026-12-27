@@ -337,6 +337,20 @@ namespace Crossing
                 return Spot(strip,Quaternion.Euler(pitch,180,0),range,intensity);
             }
 
+            private Light RailLamp(int side,float station)
+            {
+                // Centre of the amber drum on the CU guardrail. Aim across
+                // the walk even on a non-uniformly scaled pier. The short
+                // spill stops above the tide, including the swell crest.
+                var fitting=Child(shell,"Rail light");
+                var lens=new Vector3(side*7.918f,1.82f,station);
+                fitting.localPosition=lens;
+                var toe=new Vector3(side*6.96f,Deck,station);
+                var aim=Vector3.Scale(toe-lens,shell.localScale);
+                float range=Mathf.Min(1.64f,(lens.y-.18f)*shell.localScale.y);
+                return Spot(fitting,Quaternion.LookRotation(aim),range,4.4f);
+            }
+
             private Light[] Install()
             {
                 var door=Spot(Socket(shell,"WorkLight"),Quaternion.Euler(83,0,0),4.85f,
@@ -350,7 +364,9 @@ namespace Crossing
                 // Neither the waterside lamps nor the sun can light that bay.
                 Light Cove(int side) => HallStrip(new Vector3(side*6.42f,3.114f,-4.112f),65,4.03f,22f);
                 return new[] { door,port,starboard,Cove(-1),Cove(1),
-                    HallStrip(new Vector3(0,4.426f,-7.30f),73,5.85f,38) };
+                    HallStrip(new Vector3(0,4.426f,-7.30f),73,5.85f,38),
+                    RailLamp(-1,4.142f),RailLamp(1,4.142f),
+                    RailLamp(-1,16.028f),RailLamp(1,16.028f) };
             }
 
             private void Illuminate(bool on)

@@ -176,8 +176,14 @@ namespace Crossing
                 foliage.SetFloat("_FlushDeck",1);
                 foliage.SetTexture("_BranchMap", Load<Texture2D>("Grove"));
                 foliage.SetTexture("_BranchBump", Load<Texture2D>("Grove_nor_gl"));
-                alloy.SetTexture("_Bark", Load<Texture2D>("pine_tree_01_bark_diff_1k"));
-                alloy.SetTexture("_BarkBump", Load<Texture2D>("pine_tree_01_bark_nor_gl_1k"));
+                foliage.SetTexture("_FrondMap", Load<Texture2D>("Understory"));
+                foliage.SetTexture("_FrondBump", Load<Texture2D>("Understory_nor_gl"));
+                var bark=Load<Texture2D>("pine_tree_01_bark_diff_1k");
+                var relief=Load<Texture2D>("pine_tree_01_bark_nor_gl_1k");
+                alloy.SetTexture("_Bark",bark);
+                alloy.SetTexture("_BarkBump",relief);
+                foliage.SetTexture("_Bark",bark);
+                foliage.SetTexture("_BarkBump",relief);
                 planting = new RidgePlanting(foliage,basin.gameObject.layer);
                 // Public landings never encode the civilization or occupied basin.
                 waterfront=RidgeWaterfront.Build(basin, alloy, foliage);
@@ -1123,7 +1129,9 @@ namespace Crossing
             // The key, retained public cube and weather share the same
             // clear-day reference. Preserve the original rescue light.
             light.intensity = 1.88f * (wideRiver ? RidgeWeather.Lighting.ClearGain : 1f);
-            light.shadowStrength = .91f;
+            // A blocked beam contributes no direct light. The exposed
+            // hemisphere and indirect bank return remain independent.
+            light.shadowStrength = wideRiver ? 1f : .91f;
             light.shadowBias = .047f;
             light.shadowNormalBias = .19f;
             light.shadowNearPlane = .15f;
@@ -1249,6 +1257,7 @@ namespace Crossing
             var habitat=ValleyTerrain.BindParcels(layout,pixels,width,parcelHeight,south,
                 fieldStone,ref parcels,ref soil,owned);
             ValleyTerrain.BindBankFloor(layout,fieldStone,ref bankFloor,owned);
+            BindBankLitter(layout,fieldStone);
             // The instanced shoulders sample the neutral road and soil maps.
             // Never read a report, a harvest amount, or a chosen start here.
             if (layout.Extended && northTrees != null)
@@ -1650,6 +1659,17 @@ namespace Crossing
             paint.SetTexture("_StoneHeight",Load<Texture2D>("rock_face_03_Displacement"));
             paint.SetTexture("_SoilHeight",Load<Texture2D>("rocky_terrain_02_Displacement"));
             paint.SetTexture("_AsphaltHeight",Load<Texture2D>("worn_asphalt_Displacement"));
+        }
+
+        // One shared material survives survey changes. Leave the legacy
+        // banks unbound and release their references on a return visit.
+        internal static void BindBankLitter(RidgeMap layout,Material paint)
+        {
+            // Physical span of the Forest Leaves 02 scan, rounded to mm.
+            const float repeat=3.001f;
+            paint.SetFloat("_LitterMetres",layout.Foreland ? repeat : 0);
+            paint.SetTexture("_Litter",layout.Foreland ? Load<Texture2D>("BankLitter") : null);
+            paint.SetTexture("_LitterResponse",layout.Foreland ? Load<Texture2D>("BankLitterResponse") : null);
         }
 
         private Material Surface(string name, int kind)

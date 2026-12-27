@@ -153,9 +153,48 @@ namespace Crossing
                         dry.TryShore(true,out var back) && back.SameSurvey(raised) &&
                         RidgeMap.TryBlueprint(dry.Blueprint(),out var plainRelief) &&
                         plainRelief.WithCoast().SameSurvey(current),"Raised coast editor round trip");
+                    var cut=raised.WithGullies();
+                    Require(!raised.Gullies && cut.Gullies && cut.Headlands && cut.BoardVersion==RidgeMap.GullyVersion &&
+                        cut.Code!=raised.Code && !cut.SameSurvey(raised) && cut.WithHeadlands()==cut &&
+                        cut.WithGullies()==cut && cut.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(cut) &&
+                        changed.WithGullies().SameSurvey(cut.AtScale().WithScale(physical)) &&
+                        RidgeMap.TryBlueprint(cut.Blueprint(),out var reopened) && reopened.SameSurvey(cut) &&
+                        !RidgeMap.TryBlueprint(raised.BoardVersion+cut.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(cut.BoardVersion+raised.Blueprint().Substring(2),out _),
+                        "Eroded headland lost its profile, physical scale or generation");
+                    Require(cut.TryShore(false,out var inlandCut) && inlandCut.SameSurvey(inner) &&
+                        inlandCut.TryShore(true,out var backCut) && backCut.SameSurvey(cut) &&
+                        RidgeMap.TryBlueprint(inlandCut.Blueprint(),out var openCut) &&
+                        openCut.WithCoast().SameSurvey(current),"Eroded coast editor round trip");
+                    var beds=cut.WithOutcrops();
+                    Require(!cut.Outcrops && cut.Code==(compact?"635CD563":"5B55F3AC") &&
+                        beds.Outcrops && beds.Gullies && beds.BoardVersion==RidgeMap.OutcropVersion &&
+                        beds.Code!=cut.Code && !beds.SameSurvey(cut) && beds.WithGullies()==beds &&
+                        beds.WithOutcrops()==beds && beds.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(beds) &&
+                        changed.WithOutcrops().SameSurvey(beds.AtScale().WithScale(physical)) &&
+                        RidgeMap.TryBlueprint(beds.Blueprint(),out var chart) && chart.SameSurvey(beds) &&
+                        !RidgeMap.TryBlueprint(cut.BoardVersion+beds.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(beds.BoardVersion+cut.Blueprint().Substring(2),out _),
+                        "Apron relief identity, scale or generation");
+                    Require(beds.TryShore(false,out var dryBeds) && dryBeds.SameSurvey(inner) &&
+                        dryBeds.TryShore(true,out var again) && again.SameSurvey(beds) &&
+                        RidgeMap.TryBlueprint(dryBeds.Blueprint(),out var reopenedBeds) &&
+                        reopenedBeds.WithCoast().SameSurvey(current),"Outcrop coast editor round trip");
+                    var slope=beds.WithForeland();
+                    Require(!beds.Foreland && (compact || beds.Code=="7EBDB17D") &&
+                        slope.Foreland && slope.Outcrops && slope.BoardVersion==RidgeMap.ForelandVersion &&
+                        !slope.SameSurvey(beds) && slope.Code!=beds.Code && slope.WithOutcrops()==slope &&
+                        slope.WithFrontier(false,false).WithFrontier(true,true).SameSurvey(slope) &&
+                        changed.WithForeland().SameSurvey(slope.AtScale().WithScale(physical)) &&
+                        RidgeMap.TryBlueprint(slope.Blueprint(),out var reach) && reach.SameSurvey(slope) &&
+                        !RidgeMap.TryBlueprint(beds.BoardVersion+slope.Blueprint().Substring(2),out _) &&
+                        !RidgeMap.TryBlueprint(slope.BoardVersion+beds.Blueprint().Substring(2),out _) &&
+                        slope.TryShore(false,out var plainSlope) && plainSlope.SameSurvey(inner) &&
+                        plainSlope.TryShore(true,out var shoreSlope) && shoreSlope.SameSurvey(slope),
+                        "Foreland profile, scale or previous survey changed");
                 }
             }
-            // Preserve v14 and v15, cover both ends of v16 and reject the next extension.
+            // Preserve v14–v18 and cover both ends of the new survey range.
             var prior=RidgeMap.Generate(RidgeMap.ShelfVariants-1).WithFrontier(true,true).WithCoast().WithRelief();
             var first=RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithCapes();
             int extension=RidgeMap.Fields-1;
@@ -203,7 +242,47 @@ namespace Crossing
                 !RidgeMap.TryBlueprint(invalid.Blueprint(),out _),"Unplayable headlands accepted");
             line=end.Blueprint();
             Require(!RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+(end[extension]+1),out _),
-                $"Unassigned extension {end[extension]+1} was accepted");
+                $"Gullies read as v16 on extension {end[extension]+1}");
+
+            // This is the first profile family that crosses the byte boundary.
+            // Verify the actual public integers and canonical blueprint round trip.
+            var g0=start.WithGullies();
+            var g1=end.WithGullies();
+            var narrow=g1.WithFrontier(false,true);
+            var wide=g0.WithFrontier(true,false);
+            Require(g0[extension]==end[extension]+1 && g1[extension]==end[extension]+count &&
+                narrow[extension]==byte.MaxValue && wide[extension]==byte.MaxValue+1,
+                "Unexpected erosion survey interval");
+            foreach(var survey in new[]{g0,narrow,wide,g1})
+            {
+                var wire=new RidgeMap(Enumerable.Range(0,RidgeMap.Fields).Select(i=>survey[i]).ToArray());
+                Require(wire.Gullies && wire.SameSurvey(survey) &&
+                    RidgeMap.TryBlueprint(survey.Blueprint(),out var read) && read.SameSurvey(wire),
+                    $"Eroded survey changed on extension {survey[extension]}");
+            }
+            var wrong=invalid.WithGullies();
+            Require(!wrong.Playable() && !RidgeMap.TryBlueprint(wrong.Blueprint(),out _),
+                "Unplayable eroded survey accepted");
+            var apron=g0.WithOutcrops();
+            var terminal=g1.WithOutcrops();
+            Require(apron[extension]==g1[extension]+1 && terminal[extension]==g1[extension]+count &&
+                RidgeMap.TryBlueprint(apron.Blueprint(),out var opener) && opener.SameSurvey(apron) &&
+                RidgeMap.TryBlueprint(terminal.Blueprint(),out var closer) && closer.SameSurvey(terminal) &&
+                !RidgeMap.TryBlueprint(wrong.WithOutcrops().Blueprint(),out _),"Outcrop profile bounds");
+            var landward=apron.WithForeland();
+            var seaward=terminal.WithForeland();
+            Require(landward[extension]==terminal[extension]+1 && seaward[extension]==terminal[extension]+count &&
+                RidgeMap.TryBlueprint(landward.Blueprint(),out var openLand) && openLand.SameSurvey(landward) &&
+                RidgeMap.TryBlueprint(seaward.Blueprint(),out var openSea) && openSea.SameSurvey(seaward) &&
+                !RidgeMap.TryBlueprint(wrong.WithForeland().Blueprint(),out _),"Foreland profile bounds");
+            var extra=Enumerable.Range(0,RidgeMap.Fields).Select(i=>seaward[i]).ToArray();
+            extra[extension]++;
+            bool refused=false;
+            try { _=new RidgeMap(extra); }
+            catch(ArgumentException) { refused=true; }
+            line=seaward.Blueprint();
+            Require(refused && !RidgeMap.TryBlueprint(line[..(line.LastIndexOf(',')+1)]+extra[extension],out _),
+                $"Unassigned extension {extra[extension]} accepted");
         }
 
         public static void BoardLibraryChecks()
@@ -232,6 +311,9 @@ namespace Crossing
                 Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var coast,relief:true) &&
                     coast.Bights && coast.Coastal && coast.Relief && coast.SameSurvey(regular.WithRelief()),
                     "Roll the explicit relief survey");
+                foreach(var template in new[]{coast.WithHeadlands(),coast.WithGullies(),coast.WithOutcrops(),coast.WithForeland()})
+                    Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,template,out var rolled) &&
+                        rolled.SameSurvey(template),"Reroll changed the selected coastal profile");
                 FlankSurvey(RidgeMap.Generate(68231,false,ore.CoverCount).WithFrontier(true,true).WithCoast().WithBights());
                 var previous=RidgeMap.Generate(615,true).WithFrontier(false,false).WithCoast().WithFlanks();
                 FlankSurvey(previous);

@@ -309,7 +309,7 @@ namespace Crossing
         }
 
         private static bool Understory(string key) =>
-            key is "NurseryGreen" or "NurseryBloom" or "StrandSedge" or "FieldBarley";
+            key is "NurseryGreen" or "NurseryBloom" or "StrandSedge" or "FieldBarley" or "BeachcombOre";
 
         // Separate field and shore batches supply their own observed areas.
         // Share the ground-cover test without exchanging either observer's list.

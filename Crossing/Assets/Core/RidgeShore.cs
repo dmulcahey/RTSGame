@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -174,6 +175,202 @@ namespace Crossing
         // In world X,Z the bedding runs parallel to (RockStrike,1).
         public const int RockStrike=3;
 
+        // V18. Two mineral beds can emerge on each level approach. Each
+        // crosses a different part of the public foreshore. No site, unit,
+        // clearing or private start can create, hide or move a ridge.
+        private readonly ForeshoreBed[]? beds;
+        private readonly (int X,int Y)[]? outcropPeaks;
+        public ReadOnlySpan<(int X,int Y)> OutcropPeaks=>outcropPeaks;
+
+        private enum BedFace { Apron, Bluff, Hollow }
+
+        private (ForeshoreBed[],(int X,int Y)[]) CompileBeds(int wind,bool foreland)
+        {
+            var formed=new List<ForeshoreBed>();
+            var peaks=new List<(int X,int Y)>();
+            const int half=RidgeMap.ReliefPitch/2;
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int sign=bank==0 ? -1 : 1;
+                int corner=OriginX+sign*SideStart;
+                if(!foreland)
+                {
+                    Add(half,ServiceDistance-half,bank==wind,BedFace.Apron);
+                    Add(3*DryLength,3*DryLength+DockHalf,bank!=wind,BedFace.Apron);
+                }
+                else
+                {
+                    // V19 follows the two sides of the public saddle.
+                    // Widen at the woodlot then fold around the working
+                    // approach, opening again towards the sheltered quay.
+                    const int axis=(ServiceDistance+3*DryLength)/2;
+                    const int wing=axis-2*RidgeMap.ReliefPitch-half;
+                    Add(half,half+wing,bank==wind,BedFace.Bluff);
+                    Add(axis,axis+wing,bank!=wind,BedFace.Hollow);
+                }
+
+                void Add(int near,int far,bool windward,BedFace face)
+                {
+                    int width=(far-near)/2;
+                    int axis=corner-sign*(near+width);
+                    // The old shoulder changes slope only at half-pitch
+                    // stations. Begin beyond its furthest toe across this
+                    // whole strip, then stop two dock depths short of
+                    // the nearest actual tide cut, even on a short cove.
+                    int origin=ShelfTop-Slope;
+                    for(int x=axis-width;x<=axis+width;x+=half)
+                        origin=Math.Min(origin,ShelfTop-northern!.At(x));
+                    int lip=spurs![bank].Top-2*RidgeMap.ReliefPitch;
+                    int length=Math.Min(origin-lip-2*DryLength,ForeshoreBed.Limit(face));
+                    while(length>=ForeshoreBed.Minimum)
+                    {
+                        int depth=(length+2*DryLength+1)/2;
+                        if(Dry(axis,origin-depth,width,depth)) break;
+                        length-=half;
+                    }
+                    if(length<ForeshoreBed.Minimum) return;
+                    var bed=new ForeshoreBed(axis,width,origin,length,windward,sign,face);
+                    formed.Add(bed);
+                    bed.AddPeaks(peaks);
+                }
+            }
+            return (formed.ToArray(),peaks.ToArray());
+        }
+
+        private int OutcropRise(int x,int y)
+        {
+            if(beds!=null)
+                foreach(var bed in beds)
+                    if(bed.Intersects(x,y,x,y))return bed.Rise(x,y);
+            return 0;
+        }
+
+        // Conservative support for a dry cell or shared edge. Survey
+        // mm, inclusive ordered bounds. Both endpoint heights can be
+        // level while the interval crosses an elevated bed.
+        public bool CrossesOutcrop(int l,int t,int r,int b)
+        {
+            if(beds!=null && t<ShelfTop-Slope)
+                foreach(var bed in beds)
+                    if(bed.Intersects(l,t,r,b))return true;
+            return false;
+        }
+
+        private sealed class ForeshoreBed
+        {
+            // Lateral drift and crest relief, in thousandths of the
+            // available half-width or longitudinal stride, whichever is
+            // smaller. The saddle separates two unequal resistant peaks.
+            private static readonly (int Drift,int Height)[] shape=
+                { (-350,0),(-180,430),(70,705),(348,380),(-90,610),(-345,320),(20,0) };
+            // Inward drift and rise per thousand mm of stride. Two
+            // resistant crowns shelter a low col on the windward bluff.
+            // The hollow climbs later and ends before the dock work face.
+            private static readonly (int Drift,int Height)[] bluff=
+                { (150,0),(350,346),(100,620),(410,441),(65,566),(-80,480),(-190,0) };
+            private static readonly (int Drift,int Height)[] hollow=
+                { (530,0),(340,390),(350,497),(145,359),(8,630),(-330,377),(-450,0) };
+            // Runs are capped in survey mm, not scaled with a building.
+            // At these spans the flank clears its lateral bed boundary by
+            // at least 0.85 m at every knot, hence between knots as well.
+            internal static int Limit(BedFace face)=>face switch
+            {
+                BedFace.Bluff=>39000,
+                BedFace.Hollow=>32000,
+                _=>int.MaxValue
+            };
+            internal static int Minimum=>(shape.Length-1)*RidgeMap.ReliefPitch;
+            private readonly (int X,int H)[] knots;
+            private readonly int left,right,start,end,stride;
+
+            internal ForeshoreBed(int axis,int width,int origin,int length,bool windward,int sign,BedFace face)
+            {
+                left=axis-width; right=axis+width; start=origin;
+                var profile=face==BedFace.Bluff ? bluff : face==BedFace.Hollow ? hollow : shape;
+                stride=length/(profile.Length-1);
+                end=start-stride*(profile.Length-1);
+                int span=Math.Min(stride,width);
+                bool reverse=!windward;
+                if(face!=BedFace.Apron)
+                {
+                    // A short cove pulls the hollow back from the build
+                    // site. Exposed bluffs reverse strike. Both weather down
+                    // six percent on that bank, keeping the same saddle.
+                    if(face==BedFace.Hollow) axis-=sign*(Limit(face)/(profile.Length-1)-stride);
+                    if((face==BedFace.Bluff)==windward) span=span*94/100;
+                    reverse=face==BedFace.Bluff && windward;
+                    sign=-sign;
+                }
+                knots=new (int,int)[profile.Length];
+                for(int i=0;i<profile.Length;i++)
+                {
+                    var p=profile[reverse ? profile.Length-1-i : i];
+                    knots[i]=(axis+sign*span*p.Drift/1000,span*p.Height/1000);
+                }
+            }
+
+            internal void AddPeaks(List<(int X,int Y)> peaks)
+            {
+                for(int i=1;i+1<knots.Length;i++)
+                    if(knots[i].H>knots[i-1].H && knots[i].H>knots[i+1].H)
+                        peaks.Add((knots[i].X,start-i*stride));
+            }
+
+            internal bool Intersects(int l,int t,int r,int b)=>
+                l<right && r>left && t<start && b>end;
+
+            // Smooth transverse shoulders with a 7:8 limit. Smoothstep
+            // has a maximum derivative of 1.5. The largest successive
+            // height plus drift contribution is (320+365*7/8)/1000,
+            // keeping the other axial derivative below 0.96 as well.
+            private static int Height(int crest,int distance)
+            {
+                const int tip=RidgeMap.ReliefPitch/5;
+                int fall=distance<tip ? distance*distance/(2*tip) : distance-tip/2;
+                int h=crest-fall*7/8;
+                return h<=0 ? 0 : h>=tip/2 ? h-tip/4 : h*h/tip;
+            }
+
+            private (int X,int H) Station(int y)
+            {
+                int d=start-Math.Clamp(y,end,start);
+                int i=Math.Min(d/stride,knots.Length-2);
+                long t=(d-i*stride)*Unit/stride;
+                long w=t*t*(3*Unit-2*t)/(Unit*Unit);
+                var a=knots[i]; var b=knots[i+1];
+                return (a.X+(int)((b.X-a.X)*w/Unit),a.H+(int)((b.H-a.H)*w/Unit));
+            }
+
+            internal int Rise(int x,int y)
+            {
+                var p=Station(y);
+                return Height(p.H,Math.Abs(x-p.X));
+            }
+
+            // Bound crest drift and rise independently. Each component
+            // is monotone between knots. Enclose a whole site or ray,
+            // becoming exact at a single integer station.
+            internal (int Low,int High) Bounds(int l,int t,int r,int b)
+            {
+                var first=Station(t);
+                int x0=first.X,x1=x0,h0=first.H,h1=h0;
+                void Include((int X,int H) p)
+                {
+                    x0=Math.Min(x0,p.X); x1=Math.Max(x1,p.X);
+                    h0=Math.Min(h0,p.H); h1=Math.Max(h1,p.H);
+                }
+                Include(Station(b));
+                for(int i=1;i+1<knots.Length;i++)
+                {
+                    int y=start-i*stride;
+                    if(t<y && y<b) Include(knots[i]);
+                }
+                int far=Math.Max(x1-l,r-x0);
+                int near=Math.Max(0,Math.Max(x0-r,l-x1));
+                return (Height(h0,far),Height(h1,near));
+            }
+        }
+
         // V16. Continue the first return inland as a folded spur. Its
         // centre follows the surveyed point and recess. Its flanks die at
         // the quay and the turn into the outer beach. The front stays two
@@ -196,7 +393,7 @@ namespace Crossing
             if(spurs==null || y>=ShelfTop) return 0;
             var spur=spurs[x<OriginX ? 0 : 1];
             if(corner<0) return spur.Rise(-corner,y,ShelfTop-northern!.At(x));
-            if(y<=ShelfTop-Slope) return 0;
+            if(y<=ShelfTop-Slope) return OutcropRise(x,y);
             long fold=spur.Woodland(corner,ShelfTop-y);
             if(fold==0) return 0;
             int h=relief!.InlandGrade(x,y);
@@ -206,13 +403,14 @@ namespace Crossing
 
         // Broad phase for rays crossing either raised face. Reject only
         // boxes disjoint from the support of both Rise and Woodland.
-        internal bool MayCrossRock(int x,int y,int tx,int ty)
+        public bool MayCrossRock(int x,int y,int tx,int ty)
         {
             if(spurs==null || Math.Min(y,ty)>=ShelfTop) return false;
             int west=OriginX-SideStart,east=OriginX+SideStart;
             int l=Math.Min(x,tx),r=Math.Max(x,tx),b=Math.Max(y,ty);
             return spurs[0].Overlaps(west-r,west-l,b,ShelfTop) ||
-                spurs[1].Overlaps(l-east,r-east,b,ShelfTop);
+                spurs[1].Overlaps(l-east,r-east,b,ShelfTop) ||
+                CrossesOutcrop(l,Math.Min(y,ty),r,b);
         }
 
         private static long Lift(long initial,long fold)=>initial+(Unit-initial)*fold/Unit;
@@ -221,14 +419,19 @@ namespace Crossing
         {
             internal readonly int Top;
             private readonly int crest,width;
-            private readonly long tilt;
+            private readonly long tilt,erosion;
 
-            internal Spur(int front,long tilt,int crest,int width)
+            internal Spur(int front,long tilt,int crest,int width,bool gullies)
             {
                 Top=front+2*RidgeMap.ReliefPitch;
                 this.tilt=tilt;
                 this.crest=crest;
                 this.width=width;
+                // On gully profiles reserve slope for the slant of the
+                // foot. A channel adds at most 0.34 × 0.949 < 1/3 to it.
+                // Clamp per bank during construction. The old grades
+                // and interval tests never pass through a displacement.
+                erosion=gullies ? Math.Clamp(3*(96*Unit/100-tilt),0,Unit) : 0;
             }
 
             // The wider point carries a longer face. In both cases the
@@ -247,10 +450,12 @@ namespace Crossing
             // ledge towards the exposed end. Bevel their corner with the
             // fourth plane. Each advancing coordinate can only lift the
             // result, so the interval tests below enclose every junction.
+            private static int Bedding(int across,int inland,int run)=>
+                6*RockStrike*run+5*(across+RockStrike*inland);
+
             private static long Facet(long side,long face,int across,int inland,int run)
             {
-                int span=6*RockStrike*run;
-                long bed=Ramp(span+5*(across+RockStrike*inland),span);
+                long bed=Ramp(Bedding(across,inland,run),6*RockStrike*run);
                 long cut=Math.Min(bed,Math.Min(face,side));
                 long bevel=Math.Max(0,side+face-Unit);
                 // Sixteenths of a run. Round the first and last eighths
@@ -267,8 +472,63 @@ namespace Crossing
 
             private int Height(long x,long y,int r,int station)=>
                 (int)(((3*crest/8)*Facet(x,y,r-crest,station-Peak.Y,Run)+Unit/2)/Unit);
-            internal int Rise(int r,int y,int toe)=>r<=0 || r>=width || y<=Top || y>=toe ?
-                0 : Height(Across(r),Along(y,Foot(r),toe),r,y);
+
+            // V17. Two channels between resistant beds on the forward
+            // face. Sample farther seaward along the same radial column.
+            // All distances below are survey mm. Strike projects onto
+            // (3,1)/sqrt(10) plus 0.18 of the seaward run, in millionths.
+            // The dry lip, summit, inland toe and working quay stay fixed.
+            private static long Strike(int radial,int run)=>948683L*radial+496228L*run;
+
+            // Rounded minimum, monotone in either argument. Squaring is
+            // confined to the joining width even for a long ray interval.
+            private static long Join(long a,long b,int width)
+            {
+                long v=Math.Max(0,width-Math.Abs(a-b));
+                return Math.Min(a,b)-v*v/(4*width);
+            }
+
+            // Each slot has a long windward side and a steeper lee side.
+            // Separate endpoints let Bounds enclose both flanks even
+            // where a rectangle straddles a channel centre or both beds.
+            private static long Slot(long left,long right,int centre)=>
+                Join(340*(left+(2400-centre)*Unit)/(1000*Unit),
+                    500*((1640+centre)*Unit-right)/(1000*Unit),134);
+
+            // Keep one eighth of a survey cell above both lower edges.
+            // The oblique bed can end before the face. A shift right up to
+            // either edge erases the first raised mm after quantization.
+            private int Clearance(int r,int run,int depth)=>
+                Math.Min(depth,Bedding(r-crest,-run,Run)/(5*RockStrike))-RidgeMap.ReliefPitch/8;
+
+            private int Shift(int advance,int depth,long left,long right)
+            {
+                if(advance<=0 || depth<=0) return 0;
+                long cut=Math.Max(Slot(left,right,160),Slot(left,right,5320));
+                if(cut<=0) return 0;
+                // The rise gains at most 27/32 per mm. A 17% stretch
+                // stays below unit pitch. The return shortens by at most
+                // 65%, so station order cannot reverse. Round the last
+                // 164 mm into the undisturbed slope.
+                long ends=Join(17L*advance/100,65L*depth/100,145);
+                long v=Join(ends,cut,124);
+                const int blend=82;
+                long eased=v<=0 ? 0 : v>=2*blend ? v-blend : v*v/(4*blend);
+                return (int)(erosion*eased/Unit);
+            }
+
+            internal int Rise(int r,int y,int toe)
+            {
+                if(r<=0 || r>=width || y<=Top || y>=toe) return 0;
+                int foot=Foot(r);
+                if(erosion>0 && y<Peak.Y)
+                {
+                    int run=Peak.Y-y,depth=y-foot;
+                    long q=Strike(r-crest,run);
+                    y-=Shift(Math.Min(run,Run-depth),Clearance(r,run,depth),q,q);
+                }
+                return Height(Across(r),Along(y,foot,toe),r,y);
+            }
 
             // The woodland reaches farther laterally. Preserve the service
             // lane and start below the working apron. Its inward face and
@@ -303,6 +563,20 @@ namespace Crossing
             {
                 if(r<=0 || l>=width || b<=Top || t>=toe) return default;
                 int first=Foot(Math.Max(0,l)),last=Foot(Math.Min(r,width));
+                if(erosion>0 && t<Peak.Y)
+                {
+                    // Enclose every displaced station before bounding the
+                    // original planes. Strike increases in both coordinates.
+                    // A point collapses to its exact shift, so ray and site
+                    // subdivision still terminate at a wire sample.
+                    int far=Peak.Y-t,near=Peak.Y-b;
+                    int minDepth=t-last,maxDepth=b-first;
+                    long lo=Strike(l-crest,near),hi=Strike(r-crest,far);
+                    int most=Shift(Math.Min(far,Run-minDepth),Clearance(r,near,maxDepth),hi,lo);
+                    int least=Shift(Math.Min(near,Run-maxDepth),Clearance(l,far,minDepth),lo,hi);
+                    t-=most;
+                    b-=least;
+                }
                 long x0=Math.Min(Across(l),Across(r)),x1=Across(Math.Clamp(crest,l,r));
                 long y0=Math.Min(Along(t,last,toe),Along(b,first,toe));
                 long y1=b<first+Run ? Along(b,first,toe) : t>last+Run ? Along(t,last,toe) : Unit;
@@ -485,6 +759,18 @@ namespace Crossing
                 var east=spurs[1].Bounds(l-right,t,r-right,b,ShelfTop-northern.At(right));
                 low+=Math.Max(west.Low,east.Low);
                 high+=Math.Max(west.High,east.High);
+            }
+            if(beds!=null && t<ShelfTop-Slope)
+            {
+                int floor=0,ceiling=0;
+                foreach(var bed in beds)
+                    if(bed.Intersects(l,t,r,b))
+                    {
+                        var range=bed.Bounds(l,t,r,b);
+                        floor=Math.Max(floor,range.Low);
+                        ceiling=Math.Max(ceiling,range.High);
+                    }
+                low+=floor; high+=ceiling;
             }
             return (low,high);
         }

@@ -25,9 +25,12 @@ namespace Crossing
         // may silently open a raw survey with different ground.
         private const int RetiredOffset=CapeOffset+FrontierProfiles;
         private const int HeadlandOffset=RetiredOffset+2*FrontierProfiles;
+        private const int GullyOffset=HeadlandOffset+FrontierProfiles;
+        private const int OutcropOffset=GullyOffset+FrontierProfiles;
+        private const int ForelandOffset=OutcropOffset+FrontierProfiles;
         private static bool AssignedExtension(int n)=>
             (uint)n<=(1+RetiredOffset)*ShelfVariants ||
-            n>(1+HeadlandOffset)*ShelfVariants && n<=(1+HeadlandOffset+FrontierProfiles)*ShelfVariants;
+            n>(1+HeadlandOffset)*ShelfVariants && n<=(1+ForelandOffset+FrontierProfiles)*ShelfVariants;
         private int ExtensionGroup=>plan[Extension]==0 ? 0 : (plan[Extension]-1)/ShelfVariants;
         private int ProfileOffset=>ExtensionGroup==0 ? 0 : (ExtensionGroup-1)/FrontierProfiles*FrontierProfiles;
         private int ShelfProfile=>ExtensionGroup-ProfileOffset;

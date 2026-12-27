@@ -292,6 +292,130 @@ class PublicReflectionInputs(unittest.TestCase):
             with self.subTest(lost=lost), self.assertRaisesRegex(ValueError, 'deck shelter'):
                 self.reported_shelter(*changed)
 
+    # A missing role silently turns the new crowns into opaque sheets in
+    # depth or the sun map. Check the common shader path before import.
+    # Revisit with the packed leaf roles, sampler layout or lighting model.
+    def test_cutout_pages(self):
+        def check(shader, scene, atmosphere):
+            def compact(text):
+                return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+            code = compact(shader)
+            owner = compact(scene)
+            for slot, scan in (('_FrondMap', 'Understory'), ('_FrondBump', 'Understory_nor_gl')):
+                if (f'foliage.SetTexture("{slot}",Load<Texture2D>("{scan}"));' not in owner or
+                        f'SAMPLE_TEXTURE2D({slot},sampler_BranchMap,uv)' not in code):
+                    raise ValueError('Missing cutout page')
+            if (any(item not in code for item in (
+                    'boolHasSpray(float4edges){return_Surface==3&&_FlushDeck>.5&&'
+                    '(abs(edges.w-1)<.001||abs(edges.w-2)<.001||abs(edges.w-4)<.001||abs(edges.w-5)<.001);}',
+                    'floatcolumn=round(edges.w)-(edges.w>3.5?4:1);',
+                    'returnfloat2((edges.y+column)*.5,edges.z);',
+                    'if(edges.w>3.5)texel=SAMPLE_TEXTURE2D(_FrondMap',
+                    'if(i.edges.w>3.5)bump=UnpackNormal(SAMPLE_TEXTURE2D(_FrondBump',
+                    'clip(texel.a-.45h);')) or
+                    code.count('SprayColor(i.edges)') != 4 or code.count('SprayNormal(i)') != 2 or
+                    'boolneedles=abs(kind-2)<.001||abs(kind-5)<.001;' not in compact(atmosphere)):
+                raise ValueError('Misrouted cutout page')
+
+        sources = [SHADER.read_text(), (PROJECT / 'Assets/Valley/ValleyScene.cs').read_text(),
+                   SHADER.with_name('Atmosphere.hlsl').read_text()]
+        check(*sources)
+        for i, old, replacement in ((0, 'edges.w - 4', 'edges.w - 3'), (0, '? 4 : 1', '? 5 : 1'),
+                                    (0, 'SprayColor(i.edges);', 'discard;'),
+                                    (0, 'if (i.edges.w > 3.5)', 'if (i.edges.w > 4.5)'),
+                                    (1, 'Understory_nor_gl', 'Grove_nor_gl'), (2, 'kind-5', 'kind-4')):
+            changed = sources.copy()
+            changed[i] = changed[i].replace(old, replacement, 1)
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, 'cutout page'):
+                check(*changed)
+
+    # The editable kits pack wind and UVs in the same channel as kind.
+    # Conifer transfer owns the allowed families and homogeneous triangles.
+    # This source check catches a lost pose path or binding before import.
+    # Recheck with plant submission, wood layout or bark sampling changes.
+    def test_conifer_grain(self):
+        def compact(text):
+            return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+
+        def check(shader, scene):
+            code = compact(shader)
+            owner = compact(scene)
+            if any(s not in code for s in (
+                    'return_Surface==3&&_FlushDeck>.5&&abs(kind-3)<.001;',
+                    'if(forward&&FirBark(v.edges.w))',
+                    'if(any(v.edges.xyz!=0)||v.color.a!=0||v.edges.w!=3)o.edges.w=0;',
+                    'PlantPoseaxes=_PlantPoses[plantIndex];',
+                    'float3(length(axes.right.xyz),length(axes.up.xyz),length(axes.forward.xyz))',
+                    'float3(length(axes._m00_m10_m20),length(axes._m01_m11_m21),length(axes._m02_m12_m22))',
+                    'ValleyVertex(v,true,true)', 'ValleyVertex(v,_FlushDeck>.5,false)',
+                    'elseif(BarkBand(i.color.a)||FirBark(i.edges.w))',
+                    'DominantUV(i.local*axes,i.localNormal/axes)',
+                    'albedo=bark*(pine||i.edges.z<-.5?i.color.rgb/barkMean:',
+                    'Relief(i.world,uv,n,UnpackNormal(SAMPLE_TEXTURE2D(_BarkBump,sampler_Bark,grain)),.91)')):
+                raise ValueError('Review fir grain')
+            for material in ('foliage', 'alloy'):
+                for slot, scan in (('_Bark', 'bark'), ('_BarkBump', 'relief')):
+                    if f'{material}.SetTexture("{slot}",{scan});' not in owner:
+                        raise ValueError('Review fir grain binding')
+        g = SHADER.read_text()
+        s = (PROJECT / 'Assets/Valley/ValleyScene.cs').read_text()
+        check(g, s)
+        for old, new in (('abs(kind - 3)', 'abs(kind - 2)'), ('v.color.a != 0', 'false'),
+                         ('length(axes.up.xyz)', '1'), ('axes._m00_m10_m20', 'axes._m00_m01_m02'),
+                         ('i.local*axes', 'i.local'), ('foliage.SetTexture("_BarkBump"', 'alloy.SetTexture("_BarkBump"')):
+            with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'fir grain'):
+                check(g.replace(old, new), s.replace(old, new))
+
+    # The bank map is immutable for the survey. Its old woodland bed
+    # can survive a clearing, so it must never occlude the live sky.
+    # The Editor owns texel reconstruction and both widths. Revisit with
+    # the packed format or the sky binding.
+    def test_bank_horizon(self):
+        def check(text):
+            active = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+            shore = active.partition('abs(i.edges.w-21)<.1)')[2].split('elseif(_Surface<.5', 1)[0]
+            if (active.count('terrainOpen') != 3 or 'floatterrainOpen=1;' not in active or
+                    'stand=SAMPLE_TEXTURE2D_GRAD(_BankFloor,sampler_Parcels,' not in shore or
+                    'terrainOpen=1-influence*stand.b;' not in shore or
+                    'skyVisibility*=terrainOpen;' not in active):
+                raise ValueError('Review immutable terrain horizon')
+        shader = SHADER.read_text()
+        check(shader)
+        for old, new in (('influence*stand.b', 'influence*stand.g'),
+                         ('stand = SAMPLE_TEXTURE2D_GRAD(_BankFloor', 'stand = SAMPLE_TEXTURE2D_GRAD(_Habitat'),
+                         ('skyVisibility *= terrainOpen;', ''), ('float terrainOpen = 1;', 'float terrainOpen = 0;')):
+            with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'terrain horizon'):
+                check(shader.replace(old, new))
+
+    # The old moving stone mask dimmed terrain independently of a walker.
+    # Check shared illumination before import. Revisit with the two forward
+    # paths or the bank light. Native motion still owns visible acceptance.
+    def test_shared_illumination(self):
+        walker = (PROJECT / 'Assets/Walkers/Resources/WalkerSurface.hlsl').read_text()
+        surface = SHADER.read_text()
+
+        def check(stone, actor):
+            def body(text):
+                return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+            world, unit = body(stone), body(actor)
+            beam = 'sun.color*=RidgeBeam();'
+            if any(s.count(beam) != n or s.count('ambient=RidgeDome(') != n
+                   for s, n in ((world, 1), (unit, 2))):
+                raise ValueError('Unpaired beam and sky')
+            if ('sun.shadowAttenuation=shadow;'+beam not in world or
+                    'if(HasSpray(i.edges))lit+=RidgeLeafLight(albedo,n,v,sun.direction,sun.color,shadow,' not in world or
+                    'LightingPhysicallyBased(brdf,lamp,f.normal,v,_ValleySun.w<.5,false)' not in unit):
+                raise ValueError('Check shadowed leaves and diffuse bank light')
+
+        check(surface, walker)
+        for index, term in ((0, 'sun.shadowAttenuation = shadow;'), (0, 'sun.color,shadow,i.edges.z'),
+                            (1, 'RidgeDome(ambient,n,'), (1, 'RidgeDome(ambient,f.normal,'),
+                            (1, 'sun.color *= RidgeBeam();'), (1, '_ValleySun.w < .5, false')):
+            pair = [surface, walker]
+            pair[index] = pair[index].replace(term, '', 1)
+            with self.subTest(lost=term), self.assertRaises(ValueError):
+                check(*pair)
+
     # Catch a second sun on wet plates before compiling the player. Revisit
     # with RidgeField if another directional joins the clustered bank fill.
     # Actual glint and material response still need opposite player views.
@@ -311,6 +435,50 @@ class PublicReflectionInputs(unittest.TestCase):
                          ('v, true, false', 'v, false, false')):
             with self.subTest(change=old), self.assertRaisesRegex(ValueError, 'bank bounce'):
                 check(source.replace(old, new))
+
+    # Low-cost guard against reintroducing a mirrored leaf underside or a
+    # second unmasked sky. Update with the leaf payload or forward tiers.
+    # Actual visibility, hue and specular behavior need two player views.
+    def test_leaf_response(self):
+        assets = PROJECT / 'Assets'
+        world = SHADER.read_text()
+        sky = (assets / 'Valley/Resources/Valley/Atmosphere.hlsl').read_text()
+        walker = (assets / 'Walkers/Resources/WalkerSurface.hlsl').read_text()
+
+        def check(terrain, air, actor):
+            def compact(code):
+                return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', code, flags=re.S)
+            field, dome, unit = map(compact, (terrain, air, actor))
+            forward = field.partition('half4Fragment(')[2].partition('ENDHLSL')[0]
+            normals = field.partition('voidNormalsFragment(')[2].partition('ENDHLSL')[0]
+            leaf = ('if(HasSpray(i.edges)){float3opposite=RidgeDome(ValleyAmbient(-n),-n,'
+                    'sun.color,sun.direction,shadow,1);ambient+=RidgeLeafDiffuse(opposite,i.edges.z,i.edges.w);}')
+            stop = 'ambient*=openSky;ambient*=RidgeDiffuseAccess(skyVisibility,albedo,metal);'
+            if not (0 <= forward.find(leaf) < forward.find(stop) and
+                    'float3SprayNormal(Varyingi){' in field and
+                    'n=SprayNormal(i);' in forward and
+                    'if(HasSpray(i.edges)){SprayColor(i.edges);n=SprayNormal(i);}' in normals and
+                    forward.count('RidgeLeafDiffuse(') == 1 and
+                    'HasSpray(i.edges)?RidgeLeafFresnel(nv):Pow4(1-saturate(nv))' in forward and
+                    'floatrim=1-saturate(abs(nv));' in dome and
+                    'GTAOMultiBounce(saturate(access),diffuse)' in dome and
+                    unit.count('ambient*=RidgeDiffuseAccess(skyVisibility,f.paint,f.metal);') == 2):
+                raise ValueError('Review aperture and leaf transport')
+
+        check(world, sky, walker)
+        changed = 'SprayNormal(i, normalize(n + float3(0,1.21,0)));'
+        before, _, after = world.rpartition('SprayNormal(i);')
+        with self.assertRaisesRegex(ValueError, 'leaf transport'):
+            check(before + changed + after, sky, walker)
+        with self.assertRaisesRegex(ValueError, 'leaf transport'):
+            check(world.replace('SprayNormal(i);', changed, 1), sky, walker)
+        for index, token in ((0, 'ValleyAmbient(-n)'), (0, 'RidgeLeafFresnel(nv)'),
+                             (0, 'skyVisibility,albedo,metal'), (1, 'abs(nv)'),
+                             (1, 'GTAOMultiBounce('), (2, 'skyVisibility,f.paint,f.metal')):
+            changed = [world, sky, walker]
+            changed[index] = changed[index].replace(token, '', 1)
+            with self.subTest(removed=token), self.assertRaisesRegex(ValueError, 'leaf transport'):
+                check(*changed)
 
     def test_shared_sky(self):
         assets = PROJECT / 'Assets'

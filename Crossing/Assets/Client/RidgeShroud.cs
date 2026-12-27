@@ -254,7 +254,7 @@ namespace Crossing
 
         private Survey[] surveys=Array.Empty<Survey>();
         private readonly RidgeMap.SurveyRays rays=new();
-        private Texture2D? mask, ground, ink;
+        private Texture2D? mask, ground, ink, bankHeight;
         private readonly Material? overlay;
         private byte[] image=Array.Empty<byte>();
         private int width,height,left,bottom;
@@ -289,6 +289,64 @@ namespace Crossing
             material.SetVector("_Remembered",Palette(RidgeSurveyMask.Remembered));
             material.SetVector("_ClearCell",Palette(RidgeSurveyMask.ClearCell));
             return material;
+        }
+
+        // The exploration cells are two metres apart. Interpolating their
+        // centres across a folded crest can put the real slope above the
+        // silhouette threshold. Refine just the public rock supports once
+        // per survey. The two halves have independent west and east grades.
+        internal static Texture2D? BankHeights(RidgeMap map,out Vector4 bounds)
+        {
+            bounds=Vector4.zero;
+            if(!map.Headlands || map.Coast is not RidgeCoast coast) return null;
+            int near=map.Margin,far=0,top=map.ShelfTop,bottom=map.Top;
+            for(int b=map.ShelfTop;b>map.Top;b-=Cell)
+            for(int r=0;r<map.Margin;r+=Cell)
+            {
+                if(!coast.MayCrossRock(OriginX+r,b,OriginX+r+Cell,b-Cell) &&
+                   !coast.MayCrossRock(OriginX-r,b,OriginX-r-Cell,b-Cell)) continue;
+                near=Math.Min(near,r);
+                far=Math.Max(far,r+Cell);
+                bottom=Math.Max(bottom,b);
+                top=Math.Min(top,b-Cell);
+            }
+            if(far<=near || bottom<=top) return null;
+            // Subdivide the public relief pitch until even the rounded
+            // 400 mm crown resolves inside the 15 mm bare-ground band.
+            // A one-cell collar blends back into the ordinary height map.
+            const int step=RidgeMap.ReliefPitch/16;
+            near=Math.Max(0,near-Cell);
+            far+=Cell;
+            bottom+=Cell;
+            top-=Cell;
+            int w=(far-near)/step+1,h=(bottom-top)/step+1;
+            bounds=new Vector4(near,map.MainY-bottom,far-near,bottom-top)*.001f;
+            var texture=new Texture2D(w*2,h,TextureFormat.RFloat,false,true)
+            {
+                name="Bank elevations",filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp
+            };
+            try
+            {
+                var data=texture.GetPixelData<float>(0);
+                for(int j=0;j<h;j++)
+                {
+                    int y=bottom-j*step;
+                    for(int i=0;i<w;i++)
+                    {
+                        int r=near+i*step;
+                        int k=j*2*w+i;
+                        data[k]=map.Grade(OriginX-r,y)*.001f;
+                        data[k+w]=map.Grade(OriginX+r,y)*.001f;
+                    }
+                }
+                texture.Apply(false,true);
+                return texture;
+            }
+            catch
+            {
+                Release(texture);
+                throw;
+            }
         }
 
         private void Size(RidgeMap map)
@@ -335,6 +393,11 @@ namespace Crossing
                     peak=Mathf.Max(peak,y);
                 }
             ground!.SetPixelData(metres,0); ground.Apply(false,false);
+            var previous=bankHeight;
+            bankHeight=BankHeights(map.Survey,out var bounds);
+            mist.SetVector("_BankBounds",bounds);
+            mist.SetTexture("_BankHeight",bankHeight);
+            if(previous!=null) Release(previous);
             mist.SetFloat("_Top",peak+21);
             Vector3 origin=RidgeField.World(left,bottom,map.Station);
             mist.SetVector("_Survey",new Vector4(origin.x,origin.z,width*Cell*.001f,height*Cell*.001f));
@@ -731,6 +794,7 @@ namespace Crossing
             if(mask!=null) Release(mask);
             if(ground!=null) Release(ground);
             if(ink!=null) Release(ink);
+            if(bankHeight!=null) Release(bankHeight);
             if(overlay!=null) Release(overlay);
             Release(mist);
         }

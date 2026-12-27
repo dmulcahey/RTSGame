@@ -41,7 +41,7 @@ namespace Crossing
         internal static float CapeSpine(float x,float z,Vector2 summit)
         {
             float rise=Mathf.Abs(x)-Mathf.Abs(summit.x),reach=z-summit.y;
-            if(rise<=-18 || rise>=22 || reach<=-6 || reach>=21)return 0;
+            if(rise<=-18 || rise>=22 || reach<=-13 || reach>=21)return 0;
             float slip=Mathf.PerlinNoise(31+.39f*x,53+.28f*z)-.5f;
             float bed=BedStrike(rise,reach,slip);
             float toe=reach-.24f*rise+.72f*slip;
@@ -52,12 +52,52 @@ namespace Crossing
                 return flank*Smooth(first,first+2.61f,toe)*(1-Smooth(last-3.1f,last,toe));
             }
             // Long resistant ridges, each exposed on a different turn of
-            // the slope. The soil survives between them and across the rear.
+            // the slope. The soil survives between them.
             float left=Rib(-2.1f,-.054f,2.21f,-2.4f,11.5f);
             float crest=Rib(2.31f,.069f,2.74f,-3.9f,15.9f);
             float edge=Rib(8.17f,-.10f,3.28f,-1.6f,18.7f);
             float far=Rib(12.70f,.046f,1.74f,-4.3f,12.1f);
-            return Mathf.Max(Mathf.Max(left,crest),Mathf.Max(edge,far));
+            // Branch from the high shoulder before the bench. Leave
+            // the damp channels between the strongest ribs intact.
+            float wing=Rib(-4.91f,-.037f,1.62f,1.23f,10.72f);
+            float spur=Rib(10.61f,.012f,1.59f,.72f,18.3f);
+            float front=Mathf.Max(Mathf.Max(left,crest),Mathf.Max(edge,far));
+            front=Mathf.Max(front,Mathf.Max(wing,spur));
+            if(toe>=1.55f)return front;
+
+            // Shorter sheets turn inland across the back of the spur.
+            // Part them around a channel of deeper soil below the summit.
+            float back=Rib(-5.76f,-.065f,1.88f,-9.67f,1.55f);
+            float heel=Rib(-8.81f,.111f,1.35f,-8.68f,1.05f);
+            return Mathf.Max(front,Mathf.Max(back,heel));
+        }
+
+        // On the second approach, use the surveyed crests as the
+        // bedding origins. One contact shared by terrain and roots,
+        // independent of observation, working sites or clearing.
+        internal static bool ForeshoreSlate(RidgeMap map,RidgeCoast coast,int x,int y,out float slate)
+        {
+            slate=0;
+            if (!map.Outcrops || y>coast.ShelfTop-RidgeCoast.Slope ||
+                Mathf.Abs(x-RidgeLayout.OriginX)>=coast.SideStart) return false;
+            int rise=coast.RockRise(x,y);
+            if (rise<=0) return false;
+            float wx=(x-RidgeLayout.OriginX)*.001f,wz=(map.MainY-y)*.001f;
+            float joint=Mathf.Clamp01(Mathf.PerlinNoise(47+wx*.47f,13+wz*.47f));
+            float strongest=0;
+            foreach (var peak in coast.OutcropPeaks)
+            {
+                if (Mathf.Abs(peak.X-x)>RidgeCoast.DockHalf) continue;
+                var top=new Vector2(Mathf.Abs(peak.X-RidgeLayout.OriginX)*.001f,(map.MainY-peak.Y)*.001f);
+                float sheet=Bedding(wx,wz,top,joint,out float dip);
+                strongest=Mathf.Max(strongest,sheet*(.68f+.32f*dip));
+            }
+            // Preserve damp soil between the resistant beds. As the
+            // public fold rises, more of the connected stone is exposed.
+            float wet=Mathf.Clamp01(Hollow(map.Dress(x<RidgeLayout.OriginX ? 0 : 1),wx,wz));
+            float crown=Smooth(210,1480,rise);
+            slate=Smooth(45,640,rise)*Smooth(.08f,.79f,strongest+.37f*crown-.26f*wet);
+            return true;
         }
 
         // A cut can leave a narrow remainder of a broad slab. Erode
@@ -419,17 +459,53 @@ namespace Crossing
                 woodWest=Grove(westSummit);
                 woodEast=Grove(eastSummit);
             }
+            // Below the last woodland rise the same beds emerge flush
+            // with the terrace. Stop before the first public working seam,
+            // independent of any placed dock or observed service drive.
+            int serviceDepth=RidgePier.For(map.WorldScale,map.Scale).ServiceDistance;
+            float duneEdge=map.Headlands ? Z(Dune(coast,serviceDepth+Mathf.CeilToInt(1000*StrandRadius))) : 0;
+            // Leave two survey cells outside the scaled landing. The
+            // signed gap saturates inland, so larger services can opt out.
+            float apronGap=(serviceDepth+2*RidgeMap.ReliefPitch)*.001f;
             // On dry tag 21 only, A is exposed mineral. Preserve the
             // sounding's sediment, cover and reach in RGB. Include the
             // exact intersection points inserted by diagonal clipping.
             Color32 Deposit(float x,float z,float height,float gap,Color32 value)
             {
+                if (map.Headlands && height==lip && gap>apronGap &&
+                    z>=woodWest.y && z<duneEdge && Mathf.Abs(x)<sideStart-TalusShoulder)
+                {
+                    // Scour on the two flanks leaves room between them for
+                    // deep soils. Sediment and damp hollows interrupt the
+                    // stone. No extra geometry or change of ground level.
+                    var shoulder=x<0 ? woodWest : woodEast;
+                    float radial=Mathf.Abs(x);
+                    bool flank=radial>shoulder.x;
+                    const float stem=RidgeCoast.ServiceDistance*.001f;
+                    var head=flank ? new Vector2(sideStart-.80f*stem,duneEdge)
+                        : new Vector2(shoulder.x-.64f*stem,duneEdge-1.2f);
+                    float bank=1-Smooth(4,7.7f,Mathf.Abs(radial-head.x));
+                    if (bank<=0 || !coast.Dry(RidgeLayout.OriginX+Mathf.RoundToInt(x*1000),
+                            map.MainY-Mathf.RoundToInt(z*1000),serviceDepth,serviceDepth)) return value;
+                    float joint=Mathf.Clamp01(Mathf.PerlinNoise(47+x*.47f,13+z*.47f));
+                    float plate=Bedding(x,z,head,joint,out _);
+                    float hollow=Mathf.Clamp01(Hollow(map.Dress(x<0 ? 0 : 1),x,z));
+                    float residue=.17f*(hollow-.5f)+.12f*(1-joint)+.11f*(value.r/255f)*(value.b/255f);
+                    float span=Smooth(shoulder.y,shoulder.y+2,z)*(1-Smooth(duneEdge-4,duneEdge,z));
+                    value.a=(byte)Mathf.RoundToInt(255*bank*span*Smooth(.09f,.76f,plate-residue));
+                    return value;
+                }
                 bool lifted=map.Headlands && height>lip;
                 if (!map.Capes || !lifted && (height!=lip || gap>=OutcropDepth)) return value;
                 float radius=Mathf.Abs(x)-sideStart;
                 if(lifted && radius<0)
                 {
                     int sx=RidgeLayout.OriginX+Mathf.RoundToInt(x*1000),sy=map.MainY-Mathf.RoundToInt(z*1000);
+                    if (ForeshoreSlate(map,coast,sx,sy,out float slate))
+                    {
+                        value.a=(byte)Mathf.RoundToInt(255*slate);
+                        return value;
+                    }
                     int rise=coast.RockRise(sx,sy);
                     if(rise<=0)return value;
                     float seam=Mathf.Clamp01(Mathf.PerlinNoise(47+x*.47f,13+z*.47f));
@@ -582,7 +658,11 @@ namespace Crossing
             {
                 bool r0=coast.RockRise(xx[i],yy[j])>0,r1=coast.RockRise(xx[i+1],yy[j])>0;
                 bool r2=coast.RockRise(xx[i+1],yy[j+1])>0,r3=coast.RockRise(xx[i],yy[j+1])>0;
-                if(!r0 && !r1 && !r2 && !r3)return false;
+                // A dry terrace can carry an entire outcrop between
+                // level knots. Admit the surveyed support, then test each
+                // shared edge independently of the cell that reached it.
+                bool approach=map.Outcrops && coast.CrossesOutcrop(xx[i],yy[j],xx[i+1],yy[j+1]);
+                if(!approach && !r0 && !r1 && !r2 && !r3)return false;
                 FoldPoint Corner(int index,int column,int row,bool raised) =>
                     new FoldPoint(index,xx[column],yy[row],coast.Grade(xx[column],yy[row]),raised,
                         mineral:mineral![column,row]);
@@ -592,9 +672,18 @@ namespace Crossing
                 var sw=Corner(d,i,j+1,r3);
 
                 // Reject a chord deviating above or below Grade by more
-                // than 4 mm at its centre. Hold one metre across a new
-                // bed, then refine only the bends down to an eighth metre.
-                const int pitch=RidgeMap.ReliefPitch/2;
+                // than 4 mm at its centre. The folded approach can cross
+                // the chord twice. Check its quarters too and allow one
+                // more halving than on the broader cape.
+                const int pitch=RidgeMap.ReliefPitch/2,tolerance=4;
+                bool Quarter(FoldPoint end,FoldPoint other,float x,float y)
+                {
+                    float wx=((end.X+x)*.5f-RidgeLayout.OriginX)*.001f;
+                    float wz=(map.MainY-(end.Y+y)*.5f)*.001f;
+                    int h=coast.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(wx*1000),
+                        map.MainY-Mathf.RoundToInt(wz*1000));
+                    return Mathf.Abs(3*end.Height+other.Height-4*h)<=4*tolerance;
+                }
                 bool Divide(FoldPoint p,FoldPoint q,out FoldPoint mid)
                 {
                     mid=default;
@@ -602,17 +691,22 @@ namespace Crossing
                     // Bound two further turns next to an unsplit exterior
                     // edge, including nearly collinear clipped strips.
                     int depth=1+Mathf.Max(p.Depth,q.Depth);
-                    if(depth>7 || !p.Raised && !q.Raised)return false;
+                    if(depth>7 || !approach && !p.Raised && !q.Raised)return false;
                     float dx=q.X-p.X,dy=q.Y-p.Y;
                     float length=dx*dx+dy*dy;
-                    if(length<=pitch*pitch/64)return false;
+                    if(length<=pitch*pitch/(approach ? 256f : 64f))return false;
                     var key=p.Index<q.Index ? (p.Index,q.Index) : (q.Index,p.Index);
                     if(halves!.TryGetValue(key,out mid))return mid.Index>=0;
+                    bool crosses=approach && coast.CrossesOutcrop(
+                        Mathf.FloorToInt(Mathf.Min(p.X,q.X)),Mathf.FloorToInt(Mathf.Min(p.Y,q.Y)),
+                        Mathf.CeilToInt(Mathf.Max(p.X,q.X)),Mathf.CeilToInt(Mathf.Max(p.Y,q.Y)));
+                    if(!crosses && (!p.Raised && !q.Raised || length<=pitch*pitch/64))return false;
                     float x=(p.X+q.X)*.5f,y=(p.Y+q.Y)*.5f;
                     float wx=(x-RidgeLayout.OriginX)*.001f,wz=(map.MainY-y)*.001f;
                     int sx=RidgeLayout.OriginX+Mathf.RoundToInt(wx*1000),sy=map.MainY-Mathf.RoundToInt(wz*1000);
                     int h=coast.Grade(sx,sy);
-                    if(length<=pitch*pitch && Mathf.Abs(p.Height+q.Height-2*h)<=8)
+                    if(length<=pitch*pitch && Mathf.Abs(p.Height+q.Height-2*h)<=2*tolerance &&
+                        (!crosses || Quarter(p,q,x,y) && Quarter(q,p,x,y)))
                     {
                         halves[key]=new FoldPoint(-1,x,y,h,false);
                         return false;
@@ -724,6 +818,10 @@ namespace Crossing
                 if(land && map.Headlands && yy[j]<coast.ShelfTop &&
                     yy[j+1]>coast.ShelfTop-coast.MaximumNorthSlope && Refine(i,j,a,b,c,d))continue;
                 if (land && map.Relief) surface.SlopeFace(a,b,c,d);
+                // ValleySea traverses this chart in reverse row order.
+                // Keep the same southwest-to-northeast diagonal so the
+                // interpolated sounding follows the submerged triangle.
+                else if (!land) surface.Face(d,a,b,c);
                 else surface.Face(a,b,c,d);
             }
 
@@ -829,10 +927,14 @@ namespace Crossing
                         // convex turning reserve, seaward of the upper bed.
                         if(toe)
                         {
-                            x.z+=.32f*left;
-                            y.z+=.32f*right;
-                            left*=.68f;
-                            right*=.68f;
+                            // The outer chips sit on the inundated part of
+                            // the same foot. Leave a water-filled fracture
+                            // between them and the tall, sheltered slabs.
+                            float heel=open ? .56f : .32f;
+                            x.z+=heel*left;
+                            y.z+=heel*right;
+                            left*=1-heel;
+                            right*=1-heel;
                         }
                         else rise=CourseHeight(b-a,rise);
                         if(x.x>y.x) { (x,y)=(y,x); (left,right)=(right,left); }
@@ -843,9 +945,10 @@ namespace Crossing
                     // The highest scarps fall away from the public point.
                     // Split at the abraded nose, with an opposing dip on
                     // the lee side. Lower crags sink among the splinters.
+                    Parcel(-4.67f,-2.18f,.39f,.21f,.22f,.62f);
                     Parcel(-.94f,1.67f,.49f,.19f,-.21f,.70f);
-                    Parcel(3.15f,11.38f,2.25f,1.31f,.39f,.32f,linked:true);
-                    Parcel(5.17f,11.82f,1.65f,.91f,-.37f,.79f,linked:true);
+                    Parcel(1.73f,11.38f,1.53f,1.45f,.39f,.32f,linked:true);
+                    Parcel(5.17f,11.82f,1.65f,1.08f,-.37f,.79f,linked:true);
                     Parcel(9.37f,15.68f,1.17f,.72f,.38f,.46f);
                     Parcel(12.81f,17.44f,2.38f,1.27f,.47f,.22f);
                     Parcel(15.32f,20.23f,1.82f,.89f,-.24f,.55f);
@@ -862,9 +965,9 @@ namespace Crossing
                     Parcel(.56f,1.25f,.52f,.28f,-.23f,.75f,true);
                     Parcel(1.39f,2.68f,.53f,.42f,.33f,.19f,true);
                     Parcel(2.72f,3.25f,.52f,.22f,.16f,.58f,true);
-                    Parcel(4.25f,5.59f,2.86f,.39f,-.17f,.41f,true);
-                    Parcel(5.48f,6.24f,2.43f,.21f,.18f,.68f,true);
-                    Parcel(6.82f,8.43f,2.37f,.48f,.37f,.47f,true);
+                    Parcel(3.82f,5.52f,2.86f,.58f,-.17f,.41f,true);
+                    Parcel(5.39f,6.43f,2.83f,.77f,.18f,.68f,true);
+                    Parcel(6.82f,8.43f,2.37f,.55f,.37f,.47f,true);
                     Parcel(8.22f,8.91f,1.86f,.25f,-.22f,.19f,true);
                     Parcel(9.53f,10.66f,2.54f,.43f,-.37f,.71f,true);
                     Parcel(10.52f,11.16f,1.85f,.22f,-.33f,.36f,true);
@@ -1020,9 +1123,19 @@ namespace Crossing
                         // through the bed without altering the ship chart.
                         float sill=water-RidgeCoast.Draft*.001f-.18f;
                         float u=Mathf.Abs(p.x)-point.x;
-                        float heel=Mathf.Clamp01(1-Mathf.Abs(u-5.85f)/2.26f);
-                        float rib=Mathf.Clamp01(1-Mathf.Abs(u-13.32f)/3.4f);
+                        // Continue the same strike below the tide. A wide
+                        // heel supports a narrower step. If the high edge
+                        // follows the full reach exactly, the refracted
+                        // outline collapses to two triangular points.
+                        float section=(RidgeCoast.RockStrike*u+p.z-point.y)*StrikeUnit+.61f*(bay-fault);
+                        float heel=Smooth(1.18f,3.14f,section)*(1-Smooth(5.28f,6.18f,section));
+                        float rib=Smooth(8.31f,9.12f,section)*(1-Smooth(11.88f,14.73f,section));
                         float reef=Mathf.Max(heel,rib);
+                        float seam=section+.69f*(mass-breakage);
+                        float cleft=Smooth(9.78f,10.29f,seam)*(1-Smooth(10.49f,11.15f,seam));
+                        float ledge=heel*Smooth(1.41f,3.88f,seam)*(1-.29f*Smooth(4.92f,5.26f,section));
+                        float table=Mathf.Max(ledge,
+                            rib*(1-Smooth(11.78f,13.43f,seam))*(1-.66f*cleft));
                         float step=Mathf.Max(Mathf.Abs(p.z-point.y),Mathf.Abs(u));
                         float spread=(1-Smooth(23,27,step))*Smooth(-4,0,u);
                         float extent=spread*(1.95f+3.17f*reef+1.32f*mass+.63f*bay);
@@ -1040,7 +1153,7 @@ namespace Crossing
                         Shelf(.32f,sill-.06f-cutback,.97f,3.34f);
                         Shelf(.43f,sill-.91f+.37f*mass,.47f,-.47f);
                         Shelf(.61f,sill-.25f-.21f*bay,.81f,2.3f);
-                        Shelf(.84f,sill-.06f-1.61f*(1-reef),1.15f,2.72f);
+                        Shelf(.84f,sill-.06f-1.61f*(1-table),1.15f,2.72f);
                         Shelf(.95f,sill-1.42f-.57f*breakage,.61f,-.14f);
                         V(root+extent,deep,.38f,.09f);
                     }
@@ -1281,65 +1394,64 @@ namespace Crossing
             private readonly struct Lamina
             {
                 internal readonly Vector3 Position;
-                internal readonly float Station,Exposure;
+                internal readonly float Station,Across,Exposure;
                 internal Lamina(FoldPoint p,int origin,Vector2 summit,float sideStart)
                 {
                     float x=(p.X-RidgeLayout.OriginX)*.001f,z=(origin-p.Y)*.001f;
                     float lift=(p.Height-RidgeCoast.BankHeight)*.001f;
                     Position=new Vector3(x,p.Height*.001f,z);
-                    // Long rising cleavage across the folded grade, with
-                    // shorter cross faults interrupting individual leaves.
-                    float seam=Mathf.PerlinNoise(43+Mathf.Abs(x)*.71f,7+z*.47f);
                     float radial=Mathf.Abs(x)-Mathf.Abs(summit.x),run=z-summit.y;
+                    float seam=Mathf.PerlinNoise(43+Mathf.Abs(x)*.71f,7+z*.47f);
                     float shear=Mathf.PerlinNoise(31+x*.39f,53+z*.28f)-.5f;
                     float strike=BedStrike(radial,run,shear);
-                    // Wider hanging planes taper to fast chips at the foot.
-                    // Throw successive bands out of register across the
-                    // transverse clefts, with one datum on both sides.
-                    float fold=Smooth(.34f,.72f,seam);
-                    // Cross joints truncate the edge of each sheet. Offset
-                    // the far fragment across a worn, buried channel. Vary
-                    // the dip with the fault, so raking light cannot track
-                    // the same bevel through an entire flank.
-                    float across=run-.48f*radial+.73f*shear;
-                    float split=Mathf.PerlinNoise(32.17f+.29f*strike,54.26f+.63f*across);
-                    float slip=.36f*fold+.74f*Smooth(.35f,.62f,split);
-                    float rake=Mathf.PerlinNoise(72+x*1.27f,29+z*.83f);
-                    Station=1.37f*strike+slip+.33f*rake;
-                    float flake=Smooth(CapeSlate,.84f,p.Mineral/255f);
+                    // The two coordinates are affine on the actual bearing
+                    // triangle. Across the folded bank steep joints throw a
+                    // sheet sideways, then erode it on the low side.
+                    float along=run-.32f*radial+.41f*shear;
+                    float split=Mathf.PerlinNoise(32.17f+.29f*strike,54.26f+.47f*along);
+                    float displaced=Smooth(.34f,.65f,split);
+                    Station=.93f*strike+.38f*displaced+.35f*(seam-.5f);
+                    Across=along+.58f*seam+.73f*strike;
+                    float flake=Smooth(CapeSlate,.81f,p.Mineral/255f);
                     float taper=Mathf.Abs(x)>sideStart ? Smooth(.07f,.51f,lift) : Smooth(.47f,1.17f,lift);
-                    float joint=Smooth(.021f,.16f,Mathf.Abs(split-.48f));
-                    float tilt=.44f+.56f*Smooth(.26f,.83f,rake);
-                    Exposure=flake*taper*Smooth(.16f,.49f,seam)*joint*tilt;
+                    float socket=Smooth(.009f,.098f,Mathf.Abs(split-.48f));
+                    Exposure=flake*taper*(.68f+.32f*Mathf.Clamp01(seam))*(.38f+.62f*socket);
                 }
-                internal Lamina(Lamina a,Lamina b,float station)
+                internal Lamina(Lamina a,Lamina b,float t)
                 {
-                    float t=(station-a.Station)/(b.Station-a.Station);
                     Position=Vector3.Lerp(a.Position,b.Position,t);
-                    Station=station;
+                    Station=Mathf.Lerp(a.Station,b.Station,t);
+                    Across=Mathf.Lerp(a.Across,b.Across,t);
                     Exposure=Mathf.Lerp(a.Exposure,b.Exposure,t);
                 }
             }
 
             private static int SliceRock(System.Span<Lamina> input,System.Span<Lamina> output,
-                float station,bool upper)
+                float plane,bool upper,bool across)
             {
                 int n=0;
                 var a=input[input.Length-1];
+                float x=across ? a.Across : a.Station;
                 foreach(var b in input)
                 {
-                    if(a.Station<station && station<b.Station)output[n++]=new Lamina(a,b,station);
-                    if(b.Station<station && station<a.Station)output[n++]=new Lamina(b,a,station);
-                    if(upper ? b.Station<=station : b.Station>=station)output[n++]=b;
+                    float y=across ? b.Across : b.Station;
+                    // Always intersect the same edge from low to high,
+                    // including when the other triangle walks it backwards.
+                    if(x<plane && plane<y)output[n++]=new Lamina(a,b,(plane-x)/(y-x));
+                    if(y<plane && plane<x)output[n++]=new Lamina(b,a,(plane-y)/(x-y));
+                    if(upper ? y<=plane : y>=plane)output[n++]=b;
                     a=b;
+                    x=y;
                 }
                 return n;
             }
 
-            // Clip mineral planes to each actual surveyed triangle. The
-            // two buried edges of each leaf cross its neighbours at the
-            // identical point. Low relief (up to 70 mm) exposes the fresh
-            // cut between plates, with no new tread, cliff or contact.
+            // The joints cross survey cells. Cut long
+            // dipping plates against the grade, then break them diagonally
+            // through their entire width. The exposed edge, broad mineral
+            // plane and chipped tail sink into the same bearing. Four
+            // half-plane cuts take a convex triangle to at most seven
+            // points. Keep relief within -18/+70 mm of the collider.
             public void Laminae(FoldPoint a,FoldPoint b,FoldPoint c,int origin,Vector2 summit,float sideStart)
             {
                 System.Span<Lamina> tri=stackalloc Lamina[3];
@@ -1349,51 +1461,110 @@ namespace Crossing
                 if(tri[0].Exposure<.18f && tri[1].Exposure<.18f && tri[2].Exposure<.18f)return;
                 float minimum=Mathf.Min(tri[0].Station,Mathf.Min(tri[1].Station,tri[2].Station));
                 float maximum=Mathf.Max(tri[0].Station,Mathf.Max(tri[1].Station,tri[2].Station));
-                System.Span<Lamina> left=stackalloc Lamina[4],shape=stackalloc Lamina[5];
-                System.Span<Vector3> points=stackalloc Vector3[5];
-                Color stone=LinearTint(Granite(1));
+                float low=Mathf.Min(tri[0].Across,Mathf.Min(tri[1].Across,tri[2].Across));
+                float high=Mathf.Max(tri[0].Across,Mathf.Max(tri[1].Across,tri[2].Across));
+                System.Span<Lamina> left=stackalloc Lamina[4],band=stackalloc Lamina[5];
+                System.Span<Lamina> start=stackalloc Lamina[6],piece=stackalloc Lamina[7];
+                System.Span<Vector3> points=stackalloc Vector3[7];
                 for(int i=Mathf.FloorToInt(minimum);i<=maximum;i++)
                 {
-                    float fracture=Mathf.Clamp01(Mathf.PerlinNoise(37+i*.67f,71.78f));
-                    float point=.19f+.23f*fracture;
-                    float shelf=.47f+.21f*fracture;
-                    float notch=.025f+.032f*fracture;
-                    for(int k=0;k<3;k++)
+                    float fault=Mathf.Clamp01(Mathf.PerlinNoise(37+i*.67f,71.78f));
+                    float length=2.14f+4.23f*fault;
+                    float shift=length*(.08f+.63f*Mathf.PerlinNoise(28+i,35.31f));
+                    for(int j=Mathf.FloorToInt((low-shift)/length);shift+j*length<high;j++)
                     {
-                        float u=i+(k==0 ? .03f : k==1 ? point : shelf);
-                        float v=i+(k==0 ? point : k==1 ? shelf : .94f-.17f*fracture);
-                        if(minimum>=v || maximum<=u)continue;
-                        int count=SliceRock(tri,left,u,false);
-                        if(count<3)continue;
-                        count=SliceRock(left.Slice(0,count),shape,v,true);
-                        if(count<3)continue;
-                        bool visible=false;
-                        for(int j=0;j<count;j++)
+                        float joint=shift+j*length;
+                        float scar=Mathf.Clamp01(Mathf.PerlinNoise(61.37f+i*.81f,23+j*1.36f));
+                        // Open the buried bevel to daylight. The narrow,
+                        // uniformly dark face used to ring every plate.
+                        float point=.18f+.16f*scar;
+                        float lip=.54f+.19f*fault-.09f*scar;
+                        float tail=.82f+.13f*scar;
+                        float crown=.079f+.009f*scar,heel=.036f+.032f*fault;
+                        Color stone=LinearTint(Granite(scar<.36f ? 3 : scar>.62f ? 4 : 1));
+                        // Leave a short stone in the eroded joint. Its head
+                        // rests against the main slab and its pointed heel
+                        // runs below the surface, clear of the next course.
+                        for(int k=0;k<5;k++)
                         {
-                            var q=shape[j];
-                            float lift=Mathf.Lerp(k==0 ? 0 : k==1 ? .088f : notch,
-                                k==0 ? .088f : k==1 ? notch : 0,(q.Station-u)/(v-u));
-                            float h=lift*q.Exposure-.018f;
-                            points[j]=q.Position+Vector3.up*h;
-                            visible|=h>0;
-                        }
-                        if(!visible)continue;
-                        float shade=k==0 ? .69f : k==1 ? 1.29f : .87f;
-                        for(int j=2;j<count;j++)
-                        {
-                            var normal=Vector3.Cross(points[j-1]-points[0],points[j]-points[0]).normalized;
-                            if(normal.y<=0)continue;
-                            int first=-1;
-                            for(int t=0;t<3;t++)
+                            bool chip=k>=3;
+                            var (lo,hi,rise,end,shade)=k switch
                             {
-                                var q=points[t==0 ? 0 : j-2+t];
-                                int at=Rock.Add(q,normal,Weather(q,normal,stone,shade),
-                                    new Vector4(-1,0,q.y-ValleyFall.Water,21));
-                                if(t==0)first=at;
+                                0 => (.022f, point, 0f, crown, .91f+.17f*scar),
+                                1 => (point, lip, crown, heel, 1.13f+.08f*fault),
+                                2 => (lip, tail, heel, 0f, .92f+.19f*fault),
+                                3 => (.28f,.48f, 0f,.065f,.84f+.15f*scar),
+                                _ => (.48f,.75f,.065f, 0f,1.03f)
+                            };
+                            float u=i+lo,v=i+hi;
+                            if(minimum>=v || maximum<=u)continue;
+                            float x=joint+(chip ? .03f : .46f);
+                            float y=joint+(chip ? .44f : length-.06f);
+                            if(low>=y || high<=x)continue;
+                            int n=SliceRock(tri,left,u,false,false);
+                            if(n<3)continue;
+                            n=SliceRock(left.Slice(0,n),band,v,true,false);
+                            if(n<3)continue;
+                            // Both ends of each plate turn below the grade.
+                            // Split at the buried bevels even for a fragment
+                            // wholly contained inside one terrain triangle.
+                            float first=chip ? x+.18f : x+.34f;
+                            // A diagonal break cuts the exposed edge of a
+                            // long plate. Clip at the root and both banks
+                            // so a coarse triangle cannot bridge the gap.
+                            bool split=!chip && length>3.15f;
+                            float throat=joint+length*(.41f+.18f*scar);
+                            float width=.23f+.24f*fault;
+                            int intervals=chip ? 2 : split ? 6 : 3;
+                            float stop=x;
+                            for(int m=0;m<intervals;m++)
+                            {
+                                float begin=stop;
+                                stop=m==0 ? first : m==intervals-1 ? y : m==intervals-2 ? y-.21f :
+                                    m==1 ? throat-width : m==2 ? throat : throat+width*.71f;
+                                if(high<=begin || low>=stop)continue;
+                                int size=SliceRock(band.Slice(0,n),start,begin,false,true);
+                                if(size<3)continue;
+                                size=SliceRock(start.Slice(0,size),piece,stop,true,true);
+                                if(size<3)continue;
+                                bool visible=false;
+                                for(int t=0;t<size;t++)
+                                {
+                                    var q=piece[t];
+                                    float lift=Mathf.Lerp(rise,end,(q.Station-u)/(v-u));
+                                    float cut=Mathf.Clamp01((q.Across-begin)/(stop-begin));
+                                    float broken=m==0 ? cut : m==intervals-1 ? 1-cut : 1;
+                                    if(split && (m==2 || m==3))
+                                    {
+                                        float depth=1-.63f*Smooth(.16f,.69f,q.Station-i);
+                                        broken-=depth*(m==2 ? cut : 1-cut);
+                                    }
+                                    float h=lift*q.Exposure*broken-.018f;
+                                    points[t]=q.Position+Vector3.up*h;
+                                    visible|=h>0;
+                                }
+                                if(visible)RockFacet(points.Slice(0,size),stone,shade);
                             }
-                            Rock.Face(first,first+1,first+2);
                         }
                     }
+                }
+            }
+
+            private void RockFacet(System.Span<Vector3> points,Color stone,float shade)
+            {
+                for(int j=2;j<points.Length;j++)
+                {
+                    var normal=Vector3.Cross(points[j-1]-points[0],points[j]-points[0]).normalized;
+                    if(normal.y<=0)continue;
+                    int first=-1;
+                    for(int t=0;t<3;t++)
+                    {
+                        var q=points[t==0 ? 0 : j-2+t];
+                        int at=Rock.Add(q,normal,Weather(q,normal,stone,shade),
+                            new Vector4(-1,0,q.y-ValleyFall.Water,21));
+                        if(t==0)first=at;
+                    }
+                    Rock.Face(first,first+1,first+2);
                 }
             }
 
@@ -1437,7 +1608,15 @@ namespace Crossing
                     top-=rise*(.26f+.22f*split)*lift*(1-Smooth(.06f,.42f,v));
                     // Erode the exposed high end, rather than terminating
                     // its full thickness with a vertical face.
-                    if(linked) top-=rise*.67f*Smooth(.61f,.98f,r);
+                    if(linked)
+                    {
+                        // One long dipping back. The undercut is deepest
+                        // toward the water and rises through the middle,
+                        // unlike the remnant stones on the foreshore.
+                        float back=Smooth(.04f,.59f,r)*(1-.91f*Smooth(.59f,1,r));
+                        float shoulderRise=.39f+.53f*Smooth(.05f,.54f,v);
+                        top=a.y+rise*(.074f+back*shoulderRise)-.115f*depth-.072f*(1-back);
+                    }
                     float baseY=water-RidgeCoast.Draft*.001f-.44f;
                     float slick=water-.17f+.26f*r-.15f*d;
                     float bevel=.067f+.17f*(1-lift)+.076f*d;
@@ -1465,7 +1644,7 @@ namespace Crossing
                         var p=first ? a : b;
                         float reach=Mathf.Min(first ? left : right,TalusReach*.001f-.025f);
                         float fall=dip<0 ? 1-station : station;
-                        float high=Smooth(0,.82f,fall)*(1-Smooth(.73f,1,fall));
+                        float high=Smooth(.04f,.59f,fall)*(1-.91f*Smooth(.59f,1,fall));
                         float edgeY=p.y+rise*(inner ? .44f : .78f)*high;
                         float toeY=water-.29f+.22f*fall;
                         Vector3 Seat(float f,float level)=>new Vector3(p.x,level,p.z+f*reach);
@@ -1520,6 +1699,29 @@ namespace Crossing
                 }
                 Vector3 Inside(Vector3 q,float cut,float sink)=>
                     new Vector3(Mathf.Lerp(q.x,middle.x,cut),q.y-sink,Mathf.Lerp(q.z,middle.z,cut));
+                // A narrow return shortens the bearing, not the dip of
+                // the parent bed. Let only the broken rim retain the full
+                // vertical throw. Inside, one inclined mineral plane meets
+                // the surviving high edge without raising the silhouette.
+                bool table=linked && rise>.44f;
+                float PlaneRise(Vector3 q)=>.116f*strike*Mathf.Sign(dip)*(q.x-middle.x)+.104f*(q.z-middle.z);
+                float datum=0;
+                if(table)
+                {
+                    float high=crown[0].y,up=PlaneRise(crown[0]);
+                    for(int k=1;k<sides;k++)
+                    {
+                        high=Mathf.Max(high,crown[k].y);
+                        up=Mathf.Max(up,PlaneRise(crown[k]));
+                    }
+                    datum=high-up;
+                }
+                Vector3 Plate(int k)
+                {
+                    var point=Inside(crown[k],.28f,.005f);
+                    if(table)point.y=datum+PlaneRise(point);
+                    return point;
+                }
                 for(int i=0;i<sides;i++)
                 {
                     int j=(i+1)%sides;
@@ -1528,9 +1730,9 @@ namespace Crossing
                     float width=new Vector2(lane.x,lane.z).magnitude;
                     float rake=Mathf.Sign(strike*axis.x+.38f*axis.z);
                     float vein=Mathf.PerlinNoise(crown[i].x*.98f,crown[i].z*.43f);
-                    int pieces=toe ? 1 : Mathf.Max(1,Mathf.RoundToInt(width/(.18f+.24f*vein)));
-                    var inside=Inside(crown[i],.28f,.005f);
-                    var next=Inside(crown[j],.28f,.005f);
+                    int pieces=toe ? 1 : Mathf.Max(1,Mathf.RoundToInt(width/(.27f+.31f*vein)));
+                    var inside=Plate(i);
+                    var next=Plate(j);
                     Vector3 Slice(Vector3[] ring,float along,float gouge)
                     {
                         if(along<=0)return ring[i];
@@ -1538,10 +1740,11 @@ namespace Crossing
                         // The whole fracture leans. Keep the mapping
                         // strictly monotone even on the short end facets.
                         float level=.5f*(ring[i].y+ring[j].y)-a.y;
-                        float bias=Mathf.Clamp(rake*(.11f+level)*(.44f+.45f*vein),-.64f,.64f);
+                        float bias=Mathf.Clamp(rake*(.19f+level)*(.64f+.52f*vein),-.68f,.68f);
                         float t=along*(1+bias)/(1+bias*(2*along-1));
                         var q=Vector3.Lerp(ring[i],ring[j],t);
-                        return Inside(q,object.ReferenceEquals(ring,crown) ? 0 : gouge,.76f*gouge);
+                        bool crest=object.ReferenceEquals(ring,crown);
+                        return Inside(q,crest ? .23f*gouge : gouge,(crest ? 1.16f : .78f)*gouge);
                     }
                     float prior=0,wear=0;
                     void Break(float t,float notch,float light)
@@ -1568,17 +1771,17 @@ namespace Crossing
                     {
                         float pitch=Mathf.PerlinNoise(.17f+q*1.31f+split,crown[i].z*.6f);
                         float t=(q+.36f*(pitch-.5f))/pieces;
-                        float splitWidth=(.064f+.12f*pitch)/pieces;
-                        Break(t-splitWidth,.022f+.043f*vein,.83f+.29f*vein);
-                        Break(t,.074f+.093f*pitch,.49f);
+                        float splitWidth=(.095f+.18f*pitch)/pieces;
+                        Break(t-splitWidth,.015f+.041f*vein,.83f+.29f*vein);
+                        Break(t,.098f+.16f*pitch,.49f);
                         Break(t+.58f*splitWidth,.006f,1.38f);
                     }
                     Break(1,0,.91f+.24f*vein);
                     Triangle(inside,next,crown[j],1.18f);
                 }
-                var root=Inside(crown[0],.28f,.005f);
+                var root=Plate(0);
                 for(int i=1;i<sides-1;i++)
-                    Triangle(root,Inside(crown[i+1],.28f,.005f),Inside(crown[i],.28f,.005f),1.17f);
+                    Triangle(root,Plate(i+1),Plate(i),1.17f);
             }
 
             // Long, overlapping shelves, weathered back into the bank.

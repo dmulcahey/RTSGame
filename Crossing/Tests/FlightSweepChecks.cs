@@ -56,6 +56,11 @@ namespace Crossing
                 Headlands(map,capes);
                 var banks=prior.WithHeadlands().AtScale().WithSites(Array.Empty<RidgeSite>());
                 SpurShots(capes,banks);
+                var gullies=prior.WithGullies().AtScale().WithSites(Array.Empty<RidgeSite>());
+                SpurShots(capes,gullies);
+                GullyShots(banks,gullies);
+                OutcropShots(gullies,prior.WithOutcrops().AtScale().WithSites(Array.Empty<RidgeSite>()));
+                OutcropShots(gullies,prior.WithForeland().AtScale().WithSites(Array.Empty<RidgeSite>()));
                 if(seed==68231 && !compact) GrazingSight(capes,banks);
                 var counts=Transitions(map);
                 transitions+=counts.Hit; misses+=counts.Miss;
@@ -64,6 +69,8 @@ namespace Crossing
             Check(contacts>0 && clear>0 && crests>0 && slopes>0,"Degenerate terrain sample");
             Console.WriteLine($"PASS exhaustive triangle oracle, both widths and banks, two seeds, {contacts} hits/{clear} clear, {crests} interior crossings, {slopes} independent sight comparisons");
             Console.WriteLine("PASS prior and outside surveys refused, open water and actual diagonal shoreline cut");
+            Console.WriteLine("PASS gully ties and 1 mm clearance both directions, earlier headland blocks, retained crest");
+            Console.WriteLine("PASS apron and foreland, oblique ties and 1 mm clearance, both banks, warm sweeps and sight allocation");
             Console.WriteLine($"PASS mixed survey oracle, {transitions} contacts/{misses} clear across north, returns, shoulders, corner ties and reverse seams");
         }
 
@@ -207,6 +214,83 @@ namespace Crossing
                     Check(Terrain(above,map,out _)==TerrainResult.Clear,"Spurious "+label);
                 }
             }
+        }
+
+        // The crest stays fixed on the next survey. A stale projectile
+        // chart can pass there and block the new channels. The staged
+        // half-metre section here crosses the outer cut on both banks.
+        // Revisit its station if the surveyed folds change.
+        private static void GullyShots(RidgeMap prior,RidgeMap map)
+        {
+            const int outward=2250,seaward=6375,span=250;
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                var p=map.Coast!.SpurPeak(bank);
+                int x=p.X+(p.X<OriginX ? -outward : outward),y=p.Y-seaward;
+                int z=Enumerable.Range(x-span,2*span+1).Max(at=>map.Grade(at,y));
+                var tie=new Segment(x-span,y,z,x+span,y,z);
+                string label=$"{map.Code} gully {bank} at {x},{y}";
+                Check(prior.Headlands && !prior.Gullies && map.Gullies &&
+                    prior.Grade(p.X,p.Y)==map.Grade(p.X,p.Y),"Changed crest or missing "+label);
+                foreach(var shot in new[]{tie,Reverse(tie)})
+                {
+                    var expected=ShoulderOracle(map,shot,null);
+                    var actual=Terrain(shot,map,out var hit);
+                    Check(expected.HasValue && actual==TerrainResult.Contact,"Missed tie "+label);
+                    At(hit,(double)expected!.Value,label);
+                    var above=new Segment(shot.X,y,z+1,shot.TX,y,z+1);
+                    Check(!ShoulderOracle(map,above,null).HasValue &&
+                        Terrain(above,map,out _)==TerrainResult.Clear,"Blocked clearance "+label);
+                    var old=ShoulderOracle(prior,above,null);
+                    var previous=Terrain(above,prior,out var control);
+                    Check(old.HasValue && previous==TerrainResult.Contact,"Missing stale-chart control "+label);
+                    At(control,(double)old!.Value,"Earlier "+label);
+                }
+            }
+        }
+
+        // A stale apron reads clear even when a short oblique flight
+        // clips the new face. Exhaust half a metre at each actual knot.
+        // Keep oracle and setup allocations outside the warmed query pair.
+        private static void OutcropShots(RidgeMap prior,RidgeMap map)
+        {
+            const int arm=RidgeMap.ReliefPitch,span=arm/8;
+            var rays=new RidgeMap.SurveyRays();
+            int open=0;
+            foreach(var p in map.Coast!.OutcropPeaks)
+            {
+                int z=map.Grade(p.X,p.Y);
+                var tie=new Segment(p.X-span,p.Y-span/2,z,p.X+span,p.Y+span/2,z);
+                string label=$"{map.Code} outcrop {p}";
+                foreach(var shot in new[]{tie,Reverse(tie)})
+                {
+                    var expected=ShoulderOracle(map,shot,null);
+                    var status=Terrain(shot,map,out var hit);
+                    Check(expected is >0 and <1 && status==TerrainResult.Contact,"Missed "+label);
+                    At(hit,(double)expected!.Value,label);
+                    var clear=new Segment(shot.X,shot.Y,z+1,shot.TX,shot.TY,z+1);
+                    Check(Terrain(shot,prior,out _)==TerrainResult.Clear &&
+                        !ShoulderOracle(map,clear,null).HasValue &&
+                        Terrain(clear,map,out _)==TerrainResult.Clear,"Wrong clearance "+label);
+                    int dx=shot.X<p.X ? arm : -arm;
+                    int x=p.X-dx,tx=p.X+dx;
+                    rays.Begin(map,x,p.Y,2*arm);
+                    // The east forest already blocks some horizontal
+                    // shots. Its walls and the ground are separate tests.
+                    bool visible=prior.Visible(x,p.Y,tx,p.Y);
+                    if(visible) open|=p.X<OriginX ? 1 : 2;
+                    Check(visible==map.Visible(x,p.Y,tx,p.Y) &&
+                        prior.FireLine(x,p.Y,tx,p.Y)==visible && !map.FireLine(x,p.Y,tx,p.Y) &&
+                        !rays.FireLine(tx,p.Y),"Stale sight "+label);
+                    long before=GC.GetAllocatedBytesForCurrentThread();
+                    bool changed=Terrain(shot,map,out var warm)!=status || warm.Time!=hit.Time ||
+                        Terrain(clear,map,out _)!=TerrainResult.Clear ||
+                        map.FireLine(x,p.Y,tx,p.Y) || rays.FireLine(tx,p.Y);
+                    long bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+                    Check(!changed && bytes==0,$"Warm {label} changed={changed} allocated={bytes}");
+                }
+            }
+            Check(open==3,"Missing unoccluded crest comparison on "+map.Code);
         }
 
         // A legal low ray on the first ShoreRain fold could pass every

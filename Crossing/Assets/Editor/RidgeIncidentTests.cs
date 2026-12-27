@@ -314,6 +314,63 @@ namespace Crossing.Editor
                 "original, untyped, lethal or foreign zero hull disclosed an incident");
         }
 
+        // Staged Transit impacts. One casualty is acknowledged, then
+        // ordinary strikes keep that same front alive across its expiry.
+        // Exercise both a falling priority and continuing industrial danger.
+        private static void TransitRecovery()
+        {
+            const int age = BattleEvent.PresentationTicks;
+            DuelView Report(int tick, long serial, bool loss, int target, params Contact[] bodies)
+            {
+                var hit = Hit(serial, target, North, tick, loss);
+                hit.Phase = RidgeEventPhase.Impact;
+                hit.Outcome = RidgeImpactOutcome.Hull;
+                var view = Frame(tick, serial, target == 0 ? Array.Empty<BattleEvent>() : new[] { hit }, bodies);
+                view.CombatRules = RidgeCombatRules.Transit;
+                view.GuardSpeedMmPerSecond = Duel.GuardProjectileSpeed.Initial;
+                return view;
+            }
+            foreach (var role in new[] { Hull.Patrol, Hull.Worker })
+            {
+                var reader = new Reader();
+                var survivor = Body(2, role);
+                reader.Show(Report(Tick - 1, 0, false, 0, Body(1), survivor));
+                var first = reader.Show(Report(Tick, 1, true, 1, survivor));
+                Check(DuelDesk.AttackWindow.TakeHighest(first) == IncidentUrgency.High &&
+                    first.Acknowledge(1, 1), "first Transit loss or acknowledgement");
+                var repeat = reader.Show(Report(Tick + age / 2, 2, false, 2, survivor));
+                Check(!repeat.TakeAlert(out _), "routine damage repeated an acknowledged loss");
+                var edge = reader.Show(Report(Tick + age, 3, false, 2, survivor));
+                Check(edge.TryGet(1, out var prior) && prior.Impact.Lost && prior.Acknowledged &&
+                    !edge.TakeAlert(out _), "casualty retired at the inclusive boundary");
+                var same = reader.Show(Report(Tick + age + 1, 3, false, 0, survivor));
+                var expected = role == Hull.Worker ? IncidentUrgency.High : IncidentUrgency.Moderate;
+                Check(same.TryGet(1, out var now) && now.Impact.Id == 2 && now.Urgency == expected &&
+                    now.Acknowledged && !same.TakeAlert(out _), "expired loss pinned priority on " + role);
+                var loss = reader.Show(Report(Tick + age + 2, 4, true, 2));
+                Check(loss.TryTop(out var renewed) && renewed.Key == 1 && renewed.AlertSerial == 4 &&
+                    renewed.Impact.Id == 2 && renewed.Impact.Lost && renewed.Losses == 2 &&
+                    DuelDesk.AttackWindow.TakeHighest(loss) == IncidentUrgency.High && !loss.TakeAlert(out _) &&
+                    !loss.Acknowledge(1, 1) && loss.Acknowledge(1, 4), "new Transit loss suppressed on " + role);
+            }
+
+            var sector = new Reader();
+            var hq = Body(1, Hull.Base);
+            var worker = Body(2, Hull.Worker);
+            var guard = Body(3);
+            var alarm = sector.Show(Report(Tick, 1, false, 1, hq));
+            Check(alarm.Acknowledge(1, 1), "missing HQ notice");
+            sector.Show(Report(Tick + age / 2, 2, false, 2, hq, worker));
+            sector.Show(Report(Tick + age, 3, false, 3, hq, worker, guard));
+            var active = sector.Show(Report(Tick + age + 1, 3, false, 0, hq, worker, guard));
+            Check(active.TryGet(1, out var high) && high.Urgency == IncidentUrgency.High &&
+                high.Impact.Id == 2 && !active.TakeAlert(out _), "lost a current high-priority witness");
+            var fresh = sector.Show(Report(Tick + age + 2, 4, false, 1, hq, worker, guard));
+            Check(fresh.TryTop(out var critical) && critical.AlertSerial == 4 &&
+                DuelDesk.AttackWindow.TakeHighest(fresh) == IncidentUrgency.Critical && !fresh.TakeAlert(out _),
+                "renewed HQ strike stayed acknowledged");
+        }
+
         private static void Locality()
         {
             const int anchor = -1, reach = RidgeLayout.Bank, age = BattleEvent.PresentationTicks;
@@ -368,6 +425,7 @@ namespace Crossing.Editor
             Fronts();
             WideAlerts();
             ZeroHull();
+            TransitRecovery();
             RepairFeedback();
             var reader=new Reader();
             var active=reader.Show(Frame(Tick,3,new[] {Hit(1,1,North),Hit(2,2,South),

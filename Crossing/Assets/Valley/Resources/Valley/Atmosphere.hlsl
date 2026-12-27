@@ -31,12 +31,145 @@ float RidgeCloudReturn()
     return _RidgeClimate.x * (1 - saturate(_ValleySun.y));
 }
 
+// Trial weights for diffuse dome, foliage, ground and glossy sky.
+// The ordinary candidate uses the complete transport model.
+float4 RidgeTransport()
+{
+    return float4(1,1,1,1);
+}
+
+float3 RidgeRainLight(float3 ray);
+
+// Split the same public source into a beam and diffuse cloud across land,
+// foliage and equipment. A substantial beam remains through the opening.
+// Deck, local cover and the surveyed horizon mask only the upper dome.
+float RidgeBeam()
+{
+    return 1 - .5 * RidgeCloudReturn();
+}
+
+float3 RidgeDome(float3 ambient, float3 n, float3 key, float3 direction, float shade, float air)
+{
+    float up = saturate(.5 + .5*n.y);
+    float opening = saturate(.5 + .5*dot(n,direction));
+    // Blue zenith, more neutral toward the illuminated horizon. At night
+    // keep the authored palette, including the walkers' visibility floor.
+    float3 skylight = lerp(float3(.76,.93,1.10),float3(1.02,1.08,1.04),opening);
+    float3 clear = ambient * lerp(skylight,float3(1,1,1),_RidgeClimate.z);
+    // Overcast sky brightens toward zenith. Retain a wide penumbra in
+    // the sunward lobe without projecting the same sharp shadow twice.
+    float lobe = .27 + opening*(.19 + .12*shade);
+    float3 cloud = key * (RidgeCloudReturn() * up * lobe * air);
+    float3 baseSky = clear + cloud;
+    UNITY_BRANCH if (RidgeTransport().x > 0)
+    {
+        // A coarse lobe of the actual registered panorama. Steer it
+        // between the projected receiving hemisphere and zenith. Its
+        // angular width excludes the separately shadowed solar disc.
+        float3 axis = normalize(n + float3(0,.65,0));
+        float3 radiance = RidgeRainLight(axis);
+        float energy = dot(radiance,float3(.2126,.7152,.0722));
+        float3 diffuse = radiance / (.31+energy);
+        // Preserve the low-frequency sky probe and the transmitted
+        // cloud term. The local aperture and reported roof follow.
+        float3 sky = clear*.62 + cloud*.82 + diffuse*((.20+.53*up)*air);
+        return lerp(baseSky,sky,RidgeTransport().x);
+    }
+    return baseSky;
+}
+
+// Limit only sky reflections. A filtered rough lobe sees more of the
+// blocked hemisphere. Local scene reflections and point lights are separate.
+float RidgeSkySpecular(float access, float roughness, float rayY)
+{
+    float dome = saturate(.5 + .5*rayY);
+    float lost = 1-saturate(access);
+    float prior = 1-lost*dome*(.28+.72*saturate(roughness));
+    // The fraction of a reflected lobe above the horizon depends on
+    // its width. A narrow wet reflection sees an almost binary opening.
+    float spread = min(1,.045+1.45*roughness*roughness);
+    float exposed = smoothstep(-spread,spread,rayY);
+    return lerp(prior,1-lost*exposed,RidgeTransport().w);
+}
+
+// Only the two forward lit passes require Unity Core's multi-bounce
+// approximation. It redistributes blocked diffuse light by reflectance.
+// The reported roof term is separate. Never lift it, direct shadows,
+// local lights or specular visibility with the diffuse return.
+#if defined(UNITY_COMMON_LIGHTING_INCLUDED)
+float3 RidgeDiffuseAccess(float access, float3 pigment, float metal)
+{
+    float3 diffuse = saturate(pigment)*(1-saturate(metal));
+    return saturate(GTAOMultiBounce(saturate(access),diffuse));
+}
+#endif
+
+// Only the original two tiles are arranged heel-to-tip. On the new
+// sheets each shoot occupies a different island. Use the middle of
+// the response there so atlas position cannot change the material.
+float RidgeLeafSpan(float tip, float kind)
+{
+    return kind > 3.5 ? .5 : saturate(tip);
+}
+
+float RidgeLeafThinness(float tip, float kind)
+{
+    bool needles = abs(kind-2) < .001 || abs(kind-5) < .001;
+    return (.42 + .58*RidgeLeafSpan(tip,kind)) * (needles ? .63 : 1);
+}
+
+// Transmitted diffuse light samples the other side of this lamina. Do not
+// infer transmission through the rest of the crown, a roof or a building.
+// The same local and reported aperture masks both hemispheres afterwards.
+float3 RidgeLeafDiffuse(float3 opposite, float tip, float kind)
+{
+    float thin = RidgeLeafThinness(tip,kind);
+    // The folded leaf sees sky on both sides. A porous spray transmits
+    // more diffuse green than the thick needle core or a woody stem.
+    float3 optical = lerp(float3(.48,.61,.32),float3(.66,.91,.44),RidgeTransport().y);
+    return opposite * optical * thin;
+}
+
+// Both windings use the same grazing angle. Clamping a negative N.V to
+// zero turned whole back faces into mirrors in the wet canopy.
+float RidgeLeafFresnel(float nv)
+{
+    float rim = 1-saturate(abs(nv));
+    return rim*rim*rim*rim;
+}
+
+// Thin, cut-out foliage transmits a backlit lobe. The authored twig-to-tip
+// gradient and species control optical thickness. Solid crowns, bark and
+// untagged proxy geometry do not emit a uniform halo. Both sides use the
+// posed, normal-mapped leaf and the actual directional light's visibility.
+float3 RidgeLeafLight(float3 pigment, float3 n, float3 view, float3 lightDir,
+                      float3 light, float visibility, float tip, float kind)
+{
+    float nl = dot(n,lightDir);
+    float nv = dot(n,view);
+    float forward = saturate(dot(-view,lightDir));
+    float scatter = forward*forward;
+    float through = saturate(.24 - .76*nl*nv);
+    float edge = (1-abs(nv)) * scatter;
+    float thin = RidgeLeafThinness(tip,kind);
+    float leaf = thin * (through*(.48 + .74*scatter) + .36*edge);
+    // Wrapped incidence illuminates the opposite side only where
+    // the visible key actually crosses the blade. A broad forward
+    // lobe carries sun through the thin outer lamina.
+    float back = saturate((.24-nl*nv)/1.24);
+    float forwardLobe = scatter*scatter;
+    float transmitted = thin*(back*(1.24+1.58*forwardLobe)+.53*edge);
+    leaf = lerp(leaf,transmitted,RidgeTransport().y);
+    return pigment * float3(.92,1,.64) * light * (visibility*leaf);
+}
+
 // Public rain and night weights, independent of the hue of the key.
-// The former rain light gave .16 of the midnight return in linear RGB.
-// Film persists into the dry spell, so it is not a measure of overcast.
+// Dark exposed plates also receive the clear dome. Keep a broad return
+// in rain, with the same dry and wet night endpoint. A film can persist
+// into a dry spell and therefore cannot select the incident sky.
 float3 RidgeEquipmentSky(float3 pigment, float up, float emission, float access)
 {
-    float phase = saturate(.16 * _RidgeClimate.x + _RidgeClimate.z);
+    float phase = saturate(.10 * RidgeClearAir() + .22 * _RidgeClimate.x + _RidgeClimate.z);
     float dark = 1 - smoothstep(.05,.38,dot(pigment,float3(.2126,.7152,.0722)));
     float sky = saturate(.52 + .48*up) * saturate(access);
     // A negative walker emission is an active timed flash.
@@ -96,7 +229,7 @@ float RidgeLocalSky(float3 p, float3 normalWS, float3 lightDir, float keyFade)
 {
     float visibility = 1;
     UNITY_BRANCH if (_ValleySun.w >= .5 && MainLightShadowsAvailable() &&
-                     !MainLightScreenShadowsAvailable() && keyFade < 1)
+                     !MainLightScreenShadowsAvailable() && keyFade < 1 && _MainLightShadowParams.x > 0)
     {
         // Bias probes into the outward hemisphere. Limit the half chord so
         // neither endpoint falls behind the receiver's own tangent plane.
@@ -114,13 +247,44 @@ float RidgeLocalSky(float3 p, float3 normalWS, float3 lightDir, float keyFade)
             overhead = max(overhead,loss);
             reach *= 3;
         }
-        // Half the cosine-weighted dome lies within 45 degrees of its axis.
-        // Approximate that cap with the strongest local obstruction, so a foot
-        // or an eave need not span all four depths to interrupt the skylight.
-        // Use the broad mean outside the cap. Keep the lateral return and the
-        // same shadow strength, fade and fully enclosed limit as before.
-        float cover = .5 * (overhead + blocked * .25);
-        visibility = 1 - cover * .75 * projected * (1-keyFade) * saturate(_MainLightShadowParams.x);
+        // Sample the upper canopy on the same viewer's cascade, never
+        // from a world tree list. The previous column stops at 3.375 m.
+        // Offset two oblique chords along the receiver's tangent so their
+        // endpoints stay outside its plane. Keep local contact if the
+        // ground is sheltered, even where the high hemisphere is open.
+        float3 lateral = cross(normalWS,lightDir) * 2.75;
+        float crown = RidgeSkyBlocker(p+axis*reach, reach*chord, lightDir);
+        float3 fork = p+axis*6;
+        float left = RidgeSkyBlocker(fork-lateral, 6*chord, lightDir);
+        float right = RidgeSkyBlocker(fork+lateral, 6*chord, lightDir);
+        float upper = .5*crown + .25*(left+right);
+        float localCover = .5*overhead + .125*blocked;
+        float aperture = (1 - .82*localCover)*(1 - .68*upper);
+        UNITY_BRANCH if (RidgeTransport().y > 0)
+        {
+            // Reuse the same authorized chord samples. Two high chords
+            // covering the same crown are correlated. Preserve the darker
+            // local contact and fill only their overlapping solid angle.
+            float nearLoss = .82*localCover;
+            float farLoss = .68*upper;
+            float overlap = min(nearLoss,farLoss);
+            float separate = (1-max(nearLoss,farLoss))*(1-.36*overlap);
+            aperture = lerp(aperture,separate,RidgeTransport().y);
+        }
+        UNITY_BRANCH if (RidgeTransport().z > 0)
+        {
+            // Sample the shoulders of the short contact cone. Keep both
+            // endpoints on the receiver's outward side and in the same
+            // shadow-map cascade. No static tree or unit list is sampled.
+            float3 elbow = p+axis*.48;
+            float3 wing = lateral*.125;
+            float lowA = RidgeSkyBlocker(elbow-wing,.48*chord,lightDir);
+            float lowB = RidgeSkyBlocker(elbow+wing,.48*chord,lightDir);
+            float fringe = saturate(.5*(lowA+lowB)-localCover);
+            aperture *= 1-.72*fringe*RidgeTransport().z;
+        }
+        float weight = projected*(1-keyFade)*saturate(_MainLightShadowParams.x);
+        visibility = lerp(1,aperture,weight);
     }
     return visibility;
 }

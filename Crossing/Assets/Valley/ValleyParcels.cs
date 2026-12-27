@@ -198,10 +198,50 @@ namespace Crossing
         internal static float BankColumnX(int column,int columns,float pitch) =>
             (2*column+1-columns)*(.5f*pitch);
 
+        // Eight horizons at one, two, four and eight cell radii. A ridge
+        // hides a fraction of the upper dome equal to the sine of its
+        // elevation. Remove the local upward tangent already represented
+        // by the receiver normal. Signed relief around the same point
+        // collects fines at concave feet and exposes the convex shoulders.
+        // Public terrain only. Standing timber, occupancy and their shadows
+        // are viewer-dependent, even after a player returns to this survey.
+        internal static (byte Occlusion,byte Fines) BankRelief(int[] grade,int columns,int rows,
+            int x,int y,float stepX,float stepZ)
+        {
+            int at=y*columns+x;
+            int centre=grade[at];
+            if (centre<=RidgeCoast.Water) return (0,128);
+            float blocked=0, concavity=0;
+            for (int v=-1;v<=1;v++)
+            for (int u=-1;u<=1;u++)
+            {
+                if (u==0 && v==0) continue;
+                int stride=v*columns+u;
+                float unit=.001f/Mathf.Sqrt(u*u*stepX*stepX+v*v*stepZ*stepZ);
+                float horizon=0;
+                for (int d=1;d<=8;d*=2)
+                {
+                    if ((uint)(x+u*d)>=(uint)columns || (uint)(y+v*d)>=(uint)rows) break;
+                    float slope=(grade[at+d*stride]-centre)*unit/d;
+                    horizon=Mathf.Max(horizon,slope);
+                    concavity+=slope;
+                }
+                if (horizon<=0) continue;
+                float tangent=0;
+                if ((uint)(x-u)<(uint)columns && (uint)(y-v)<(uint)rows)
+                    tangent=Mathf.Max(0,(grade[at+stride]-grade[at-stride])*(.5f*unit));
+                static float Sine(float slope) => slope/Mathf.Sqrt(1+slope*slope);
+                blocked+=Mathf.Max(0,Sine(horizon)-Sine(tangent));
+            }
+            static byte Pack(float value) => (byte)Mathf.RoundToInt(255*Mathf.Clamp01(value));
+            return (Pack(blocked/8),Pack(.5f+concavity/8));
+        }
+
         // The inland textures stop before the northern woods. Preserve their
         // original grids and mips. The coastal strip carries the same wet
         // hollows as riparian planting in R and historic copse cover in G.
-        // Only a change of public survey rebuilds it. Rain, observed cuts,
+        // B stores horizon loss and A stores fine deposits, neutral at
+        // half scale. Only a change of survey rebuilds it. Rain, observed cuts,
         // traffic, working foundations and actual shadows remain live.
         internal static void BindBankFloor(RidgeMap map,Material stone,
             ref Texture2D? floor,List<UnityEngine.Object> owned)
@@ -229,7 +269,7 @@ namespace Crossing
             const int pitch=2000; // Maximum millimetres per texel, as in Habitat.
             int width=coast.Right-coast.Left, depth=coast.ShelfTop-tip;
             int columns=(width+pitch-1)/pitch, rows=(depth+pitch-1)/pitch;
-            floor=new Texture2D(columns,rows,TextureFormat.RG16,true,true)
+            floor=new Texture2D(columns,rows,TextureFormat.RGBA32,true,true)
             {
                 name="Public bank hollows and litter",wrapMode=TextureWrapMode.Clamp,
                 filterMode=FilterMode.Trilinear
@@ -239,13 +279,27 @@ namespace Crossing
             float stepX=width*.001f/columns, stepZ=depth*.001f/rows;
             int west=survey.Dress(0), east=survey.Dress(1);
             var pixels=floor.GetPixelData<byte>(0);
+            // One temporary elevation per texel. Never repeat a coastline
+            // query while walking the surrounding horizon.
+            var grade=new int[columns*rows];
             for (int j=0;j<rows;j++)
             for (int i=0;i<columns;i++)
             {
                 float x=BankColumnX(i,columns,stepX), z=z0+(j+.5f)*stepZ;
-                int k=2*(j*columns+i);
+                int index=j*columns+i, k=4*index;
+                int u=RidgeLayout.OriginX+Mathf.RoundToInt(1000*x);
+                int v=survey.MainY-Mathf.RoundToInt(1000*z);
+                grade[index]=survey.Grade(u,v);
                 pixels[k]=(byte)Mathf.RoundToInt(255*Mathf.Clamp01(Hollow(x<0 ? west : east,x,z)));
                 pixels[k+1]=0;
+            }
+            for (int j=0;j<rows;j++)
+            for (int i=0;i<columns;i++)
+            {
+                int k=4*(j*columns+i);
+                var relief=BankRelief(grade,columns,rows,i,j,stepX,stepZ);
+                pixels[k+2]=relief.Occlusion;
+                pixels[k+3]=relief.Fines;
             }
             // Visit only the projected footprints, not every tree at every
             // texel. Distance is in metres even on a fractional final row.
@@ -267,7 +321,7 @@ namespace Crossing
                 {
                     float x=Mathf.Max(0,Mathf.Abs((col+.5f)*stepX-cx)-halfX);
                     float z=Mathf.Max(0,Mathf.Abs((row+.5f)*stepZ-cz)-halfZ);
-                    int k=2*(row*columns+col)+1;
+                    int k=4*(row*columns+col)+1;
                     float coverage=TraceWeight(radius,Mathf.Sqrt(x*x+z*z));
                     pixels[k]=(byte)Mathf.Max(pixels[k],Mathf.RoundToInt(255*coverage));
                 }

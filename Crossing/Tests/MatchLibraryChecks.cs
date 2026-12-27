@@ -207,7 +207,7 @@ namespace Crossing
         {
             var prior=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithBights();
             var library=new MatchLibrary(folder);
-            var games=new[]{prior,prior.WithRelief(),prior.WithCapes(),prior.WithHeadlands()}.Select(map=>
+            var games=new[]{prior,prior.WithRelief(),prior.WithCapes(),prior.WithHeadlands(),prior.WithGullies(),prior.WithOutcrops(),prior.WithForeland()}.Select(map=>
             {
                 var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,combatRules:combat);
                 using var record=game.Record(Duel.Rate,Duel.Rate,watch:true);
@@ -681,6 +681,38 @@ namespace Crossing
                 fields.GetProperty("aimRevision").GetInt32()==RidgeMountGeometry.AimRevision &&
                 fields.GetProperty("guardSpeedMmPerSecond").GetInt32()==speed.Max,
                 "Recording summary lost survey or launch profile");
+
+            // The gully family crosses the byte boundary. Use real orders
+            // and a fresh library reader so a narrowed survey cannot pass
+            // through a cached entry, a shared board code or a rebuilt map.
+            var lastShape=RidgeMap.Generate(RidgeMap.ShelfVariants-1);
+            var firstShape=RidgeMap.Generate(615,true);
+            var bank=relief.WithHeadlands();
+            foreach(var (map,extension) in new[]{
+                (bank,bank[RidgeMap.Fields-1]),
+                (lastShape.WithFrontier(false,true).WithCoast().WithGullies(),(int)byte.MaxValue),
+                (firstShape.WithFrontier(true,false).WithCoast().WithGullies(),byte.MaxValue+1),
+                (lastShape.WithFrontier(true,true).WithCoast().WithGullies(),265),
+                (firstShape.WithFrontier(false,false).WithCoast().WithOutcrops(),266),
+                (lastShape.WithFrontier(true,true).WithCoast().WithOutcrops(),285),
+                (firstShape.WithFrontier(false,false).WithCoast().WithForeland(),286),
+                (lastShape.WithFrontier(true,true).WithCoast().WithForeland(),305) })
+            {
+                var test=ScenarioCommand.RecordCombat(Original(map).Encode(),transit);
+                var item=library.Store("Transit "+map.Code,test);
+                var reload=new MatchLibrary(library.Folder).Read(item.Id);
+                reload.Verify();
+                var restored=reload.Fork(reload.EndTick);
+                SeatPacket(restored.View(0),out var packet);
+                Require(item.Board==map.Code && reload.Encode().SequenceEqual(test.Encode()) &&
+                    restored.CombatRules==transit && restored.BoardVersion==map.BoardVersion &&
+                    packet.CombatRules==transit && packet.Layout.SameSurvey(map.AtScale()) &&
+                    packet.Layout.Headlands && packet.Layout.Gullies==(map!=bank) &&
+                    packet.Layout.Outcrops==(map.BoardVersion is RidgeMap.OutcropVersion or RidgeMap.ForelandVersion) &&
+                    packet.Layout.Foreland==(map.BoardVersion==RidgeMap.ForelandVersion) &&
+                    packet.Layout[RidgeMap.Fields-1]==extension,
+                    $"Lost Transit survey {map.Code} at extension {extension}");
+            }
 
             // Corrupt inner data while regenerating the outer digests. The
             // alternate valid speed must also fail on a skipped mark or edit.

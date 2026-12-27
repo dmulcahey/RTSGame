@@ -16,12 +16,17 @@ Shader "Crossing/ValleySurface"
         _Soil("Sediment", 2D) = "grey" {}
         _BranchMap("Broadleaf and pine", 2D) = "white" {}
         [Normal] _BranchBump("Leaf relief", 2D) = "bump" {}
+        _FrondMap("Fern and fir", 2D) = "white" {}
+        [Normal] _FrondBump("Fern and fir relief", 2D) = "bump" {}
         _Bark("Bark", 2D) = "grey" {}
         [Normal] _BarkBump("Bark relief", 2D) = "bump" {}
         _RouteMap("Surveyed road distance", 2D) = "white" {}
         _Parcels("Field edges and loading marks", 2D) = "black" {}
         [HideInInspector] _Habitat("Water, drainage, stone and roots", 2D) = "black" {}
         [HideInInspector] _BankFloor("Bank hollows and old stands", 2D) = "black" {}
+        [HideInInspector] _Litter("Forest pigment and relief", 2D) = "black" {}
+        [HideInInspector] _LitterResponse("Forest cavities, normal Y, roughness, normal X", 2D) = "gray" {}
+        [HideInInspector] _LitterMetres("Public woodland repeat (m)", Float) = 0
         [HideInInspector] _StoneHeight("Rock Face 03 height", 2D) = "gray" {}
         [HideInInspector] _SoilHeight("Rocky Terrain 02 height", 2D) = "gray" {}
         [HideInInspector] _AsphaltHeight("Worn Asphalt height", 2D) = "gray" {}
@@ -122,7 +127,7 @@ Shader "Crossing/ValleySurface"
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
                 float4 _HighBank, _LowBanks, _LandscapeRim;
                 float4 _BankArea, _BankAxes;
-                float _StoneMetres, _SoilMetres, _AsphaltMetres;
+                float _StoneMetres, _SoilMetres, _AsphaltMetres, _LitterMetres;
                 float4 _FieldCuts, _Drill;
                 float _PlantingPhase, _ParcelLod;
                 float4 _FootingGrid, _FootingShape;
@@ -142,8 +147,18 @@ Shader "Crossing/ValleySurface"
             float _ValleyQuality, _ValleySeconds, _ValleyCollapse;
             TEXTURE2D(_BranchMap); SAMPLER(sampler_BranchMap);
             TEXTURE2D(_BranchBump);
+            TEXTURE2D(_FrondMap);
+            TEXTURE2D(_FrondBump);
 
-            Varying ValleyVertex(Input v, bool animate)
+            // Fir and FirWide alone opt in at native transfer. Kind 0
+            // includes ordinary foliage. Cutouts use 1/2 (leaf and pine)
+            // or 4/5 (fern and fir). Kind 3 is rigid conifer bark.
+            bool FirBark(float kind)
+            {
+                return _Surface == 3 && _FlushDeck > .5 && abs(kind - 3) < .001;
+            }
+
+            Varying ValleyVertex(Input v, bool animate, bool forward)
             {
                 Varying o;
                 #if defined(CROSSING_PLANT_INDIRECT)
@@ -173,6 +188,24 @@ Shader "Crossing/ValleySurface"
                 #endif
                 o.color = v.color;
                 o.edges = v.edges;
+                if (forward && FirBark(v.edges.w))
+                {
+                    // No wind, UV or emission payload on wood. Rigid tree
+                    // meshes occupy a unit frame. Carry the three planted
+                    // axis lengths in these spare lanes for grain in metres.
+                    if (any(v.edges.xyz != 0) || v.color.a != 0 || v.edges.w != 3)
+                        o.edges.w = 0;
+                    else
+                    {
+                        #if defined(CROSSING_PLANT_INDIRECT)
+                            PlantPose axes = _PlantPoses[plantIndex];
+                            o.edges.xyz = float3(length(axes.right.xyz),length(axes.up.xyz),length(axes.forward.xyz));
+                        #else
+                            float4x4 axes = GetObjectToWorldMatrix();
+                            o.edges.xyz = float3(length(axes._m00_m10_m20),length(axes._m01_m11_m21),length(axes._m02_m12_m22));
+                        #endif
+                    }
+                }
                 #if defined(UNITY_DOTS_INSTANCING_ENABLED) && !defined(CROSSING_PLANT_INDIRECT)
                     UNITY_TRANSFER_INSTANCE_ID(v,o);
                 #endif
@@ -182,7 +215,7 @@ Shader "Crossing/ValleySurface"
             Varying DepthVertex(Input v)
             {
                 // The rescue exercise retains its original static depth and shadows.
-                return ValleyVertex(v, _FlushDeck > .5);
+                return ValleyVertex(v, _FlushDeck > .5, false);
             }
 
             // RidgeGrove stores wind, UV and kind in one channel. Stock Lit
@@ -190,17 +223,24 @@ Shader "Crossing/ValleySurface"
             bool HasSpray(float4 edges)
             {
                 return _Surface == 3 && _FlushDeck > .5 &&
-                    (abs(edges.w - 1) < .001 || abs(edges.w - 2) < .001);
+                    (abs(edges.w - 1) < .001 || abs(edges.w - 2) < .001 ||
+                     abs(edges.w - 4) < .001 || abs(edges.w - 5) < .001);
             }
 
             float2 SprayUV(float4 edges)
             {
-                return float2((edges.y + round(edges.w) - 1) * .5, edges.z);
+                float column = round(edges.w) - (edges.w > 3.5 ? 4 : 1);
+                return float2((edges.y + column) * .5, edges.z);
             }
 
             half3 SprayColor(float4 edges)
             {
-                half4 texel = SAMPLE_TEXTURE2D(_BranchMap, sampler_BranchMap, SprayUV(edges));
+                float2 uv = SprayUV(edges);
+                half4 texel;
+                UNITY_BRANCH if (edges.w > 3.5)
+                    texel = SAMPLE_TEXTURE2D(_FrondMap, sampler_BranchMap, uv);
+                else
+                    texel = SAMPLE_TEXTURE2D(_BranchMap, sampler_BranchMap, uv);
                 clip(texel.a - .45h);
                 return texel.rgb;
             }
@@ -217,10 +257,17 @@ Shader "Crossing/ValleySurface"
                 return normalize(n + (tangent * tangentNormal.x + bitangent * tangentNormal.y) * gain * amount);
             }
 
-            float3 SprayNormal(Varying i, float3 n)
+            // The active GTAO raster pass reads camera normals. Keep the
+            // same folded lamina and relief in that pass and in forward.
+            float3 SprayNormal(Varying i)
             {
+                float3 n = normalize(normalize(i.normal) + float3(0,.18,0));
                 float2 uv = SprayUV(i.edges);
-                float3 bump = UnpackNormal(SAMPLE_TEXTURE2D(_BranchBump, sampler_BranchMap, uv));
+                float3 bump;
+                UNITY_BRANCH if (i.edges.w > 3.5)
+                    bump = UnpackNormal(SAMPLE_TEXTURE2D(_FrondBump, sampler_BranchMap, uv));
+                else
+                    bump = UnpackNormal(SAMPLE_TEXTURE2D(_BranchBump, sampler_BranchMap, uv));
                 return Relief(i.world, i.edges.yz, n, bump, .52);
             }
             // Shared by the live surface and the public colour pass.
@@ -240,6 +287,7 @@ Shader "Crossing/ValleySurface"
             TEXTURE2D(_Parcels); SAMPLER(sampler_Parcels);
             TEXTURE2D(_Habitat);
             TEXTURE2D(_BankFloor);
+            TEXTURE2D(_Litter); TEXTURE2D(_LitterResponse);
             TEXTURE2D(_ParcelTint);
             TEXTURE2D(_ParcelRelief);
             TEXTURE2D(_Canopy); SAMPLER(sampler_Canopy);
@@ -502,11 +550,67 @@ Shader "Crossing/ValleySurface"
             // The three edge directions of the triangular grid advance by
             // one, two or minus one quarter turns. Two neighbouring cells
             // cannot stamp the same stone cluster in the same orientation.
-            float3 TurfPatch(float2 cell, float2 uv, float2 dx, float2 dy, out float2 slope)
+            float2x2 PatchRotation(float2 cell)
             {
                 float quarter = 4*frac(dot(cell,float2(.25,.5)));
                 float2 axis = float2(abs(quarter-2)-1,1-abs(quarter-1));
-                float2x2 turn = float2x2(axis.x,-axis.y,axis.y,axis.x);
+                return float2x2(axis.x,-axis.y,axis.y,axis.x);
+            }
+
+            float3 PatchWeights(float2 p,float scale,out float2 baseCell,out float upper)
+            {
+                float2 grid = float2(p.x-.57735*p.y,1.1547*p.y)*scale;
+                baseCell = floor(grid);
+                float2 f = frac(grid);
+                upper = step(1,f.x+f.y);
+                float2 opposite = lerp(f,1-f,upper);
+                float3 weight = float3(abs(1-f.x-f.y),opposite.x,opposite.y);
+                weight *= weight;
+                weight *= rcp(weight.x+weight.y+weight.z);
+                return weight;
+            }
+
+            // Two maps share a registered footprint. Red and blue in the
+            // linear response hold cavity visibility and dry roughness.
+            // Turn each normal back into world XZ before blending it.
+            void ForestPatch(float2 cell,float2 uv,float2 dx,float2 dy,
+                             out float4 colour,out float4 response)
+            {
+                float2x2 turn = PatchRotation(cell);
+                float2 tile = mul(turn,uv)+RainColumn(cell).xy;
+                float2 gx = mul(turn,dx), gy = mul(turn,dy);
+                colour = SAMPLE_TEXTURE2D_GRAD(_Litter,sampler_Stone,tile,gx,gy);
+                float4 data = SAMPLE_TEXTURE2D_GRAD(_LitterResponse,sampler_Stone,tile,gx,gy);
+                response = float4(mul(data.ag*2-1,turn),data.rb);
+            }
+
+            void ForestFloor(float2 p,float2 dx,float2 dy,out float4 colour,out float4 response)
+            {
+                float2 baseCell;
+                float upper;
+                float scale = rcp(_LitterMetres);
+                float3 w = PatchWeights(p,scale,baseCell,upper);
+                float2 uv = p*scale;
+                dx *= scale;
+                dy *= scale;
+                float4 a,b,c,r,s,t;
+                ForestPatch(baseCell+upper,uv,dx,dy,a,r);
+                ForestPatch(baseCell+float2(1-upper,upper),uv,dx,dy,b,s);
+                ForestPatch(baseCell+float2(upper,1-upper),uv,dx,dy,c,t);
+                // Keep a twig over lower moss at a tile change. Increasing
+                // the transition width at distance avoids a sharp mip switch.
+                float3 pile = w*float3(.5+a.a,.5+b.a,.5+c.a);
+                float peak = max(pile.x,max(pile.y,pile.z));
+                float soft = .17+saturate(3*max(length(dx),length(dy)));
+                w *= max(0,pile+soft-peak);
+                w *= rcp(w.x+w.y+w.z);
+                colour = a*w.x+b*w.y+c*w.z;
+                response = r*w.x+s*w.y+t*w.z;
+            }
+
+            float3 TurfPatch(float2 cell, float2 uv, float2 dx, float2 dy, out float2 slope)
+            {
+                float2x2 turn = PatchRotation(cell);
                 float2 sampleUV = mul(turn,uv) + RainColumn(cell).xy;
                 float2 gx = mul(turn,dx), gy = mul(turn,dy);
                 // Transform the filter footprint with the scan and bring
@@ -528,14 +632,9 @@ Shader "Crossing/ValleySurface"
                 UNITY_BRANCH
                 if (detail > 0)
                 {
-                    float2 grid = float2(p.x-.57735*p.y,1.1547*p.y)*.326;
-                    float2 baseCell = floor(grid);
-                    float2 f = frac(grid);
-                    float upper = step(1,f.x+f.y);
-                    float2 opposite = lerp(f,1-f,upper);
-                    float3 weight = float3(abs(1-f.x-f.y),opposite.x,opposite.y);
-                    weight *= weight;
-                    weight *= rcp(weight.x+weight.y+weight.z);
+                    float2 baseCell;
+                    float upper;
+                    float3 weight = PatchWeights(p,.326,baseCell,upper);
                     float2 da, db, dc;
                     float3 a = TurfPatch(baseCell+upper,uv,dx,dy,da);
                     float3 b = TurfPatch(baseCell+float2(1-upper,upper),uv,dx,dy,db);
@@ -1369,7 +1468,7 @@ Shader "Crossing/ValleySurface"
 
             Varying Vertex(Input v)
             {
-                Varying o = ValleyVertex(v, true);
+                Varying o = ValleyVertex(v, true, true);
                 // Only a tagged field-works vertex denotes a limb. Equipment
                 // reuses byte 3 and interpolated lights cross it between vertices.
                 // Limbs have no panel edge distances. Mark their spare lane here.
@@ -1585,6 +1684,14 @@ Shader "Crossing/ValleySurface"
                 return immersed;
             }
 
+            float3 ValleyAmbient(float3 n)
+            {
+                float3 ambient = lerp(float3(.10,.091,.078),float3(.205,.294,.382),.5+.5*n.y);
+                ambient = lerp(ambient, clamp(SampleSH(n),.045,.89), .35);
+                ambient *= lerp(1,float3(.50,.58,.72),_RidgeClimate.z);
+                return ambient;
+            }
+
             half4 Fragment(Varying i) : SV_Target
             {
                 #if defined(UNITY_DOTS_INSTANCING_ENABLED) && !defined(CROSSING_PLANT_INDIRECT)
@@ -1597,7 +1704,7 @@ Shader "Crossing/ValleySurface"
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
                 float3 albedo = i.color.rgb;
                 float roughness = .78, metal = 0, wetness = 0;
-                bool naturalSurface = _Surface < 1.5 || _Surface > 2.5;
+                float terrainOpen = 1;
                 float tidalImmersion = 0;
                 float dryGround = 0;
                 float courtExposure = -1;
@@ -1871,7 +1978,7 @@ Shader "Crossing/ValleySurface"
                     float upperSoil = (dryShelf-dryStrand)*refuge*(1-shoal)*terrace*inland;
                     float backshore = shoulder*terrace*inland+upperSoil;
                     float2 bankDx = ddx(i.world.xz), bankDy = ddy(i.world.xz);
-                    float peatFilm = 0;
+                    float4 stand = float4(.5,0,0,.5);
                     UNITY_BRANCH if (backshore > 0)
                     {
                         float bedSignal = .63*seamStone+.37*strata+.19*(shale.g-.23);
@@ -1895,35 +2002,18 @@ Shader "Crossing/ValleySurface"
                         UNITY_BRANCH if (refuge > 0)
                         {
                             float2 texel = rcp(_BankArea.zw);
-                            float2 stand = SAMPLE_TEXTURE2D_GRAD(_BankFloor,sampler_Parcels,
-                                substrate*texel,bankDx*texel,bankDy*texel).rg;
+                            stand = SAMPLE_TEXTURE2D_GRAD(_BankFloor,sampler_Parcels,
+                                substrate*texel,bankDx*texel,bankDy*texel);
+                            // A former woodlot may retain organic earth, but
+                            // only the surveyed horizon can close this sky.
+                            float influence = saturate(backshore*refuge);
+                            terrainOpen = 1-influence*stand.b;
                             float gradeLoss = 1-smoothstep(.83,.993,i.normal.y);
-                            float water = saturate(.64*stand.r+.36*drainage-.31*gradeLoss);
-                            float cover = stand.g*(1-.63*gradeLoss);
-                            // The survey retains cool water under the old stands.
-                            // Raised cushions shed it into peat. Follow the scan's
-                            // own bright, low-chroma chips through both deposits.
-                            float mineralGrain = smoothstep(.019,.059,chips)*samples.scan.a;
-                            float cushion = smoothstep(.46,.82,water+.19*cover-.33*spine
-                                +2.2*(sod.g-sod.r)+.42*(strata-.23));
-                            float mossBed = cushion*(1-.78*litter);
-                            float3 peat = sod*float3(1.14,.43,.81)+float3(.061,.022,.014);
-                            float3 mossTurf = sod*float3(1.57,1.49,.42)+float3(.028,.045,.002);
-                            float3 carpet = lerp(peat,mossTurf,mossBed);
-                            float3 straw = sod*float3(1.68,.92,.49)+float3(.108,.043,.006);
-                            carpet = lerp(carpet,straw,litter*(.37+.51*spine)*(1-mineralGrain));
-                            float3 clasts = sod*float3(.92,.79,.61)+float3(.144,.063,.044);
-                            carpet = lerp(carpet,clasts,mineralGrain*(.56+.44*spine));
-                            carpet *= (.86+.31*spine+.21*litter)*(1-.30*cover);
-                            // Saturated interstices reflect the storm. Keep
-                            // raised turf, loose grains and steep grades porous.
-                            float low = smoothstep(.49,.79,water+.27*(1-spine)-.28*gradeLoss
-                                -.42*mossBed-.50*mineralGrain-4.2*(sod.r-.078));
-                            peatFilm = low*backshore*refuge*_RidgeClimate.y;
-                            mat = lerp(mat,carpet,refuge);
+                            float catchment = stand.a-.5;
+                            float water = saturate(.62*stand.r+.38*drainage+.41*catchment-.32*gradeLoss);
                             poreWater = lerp(poreWater,water,refuge);
-                            bank = lerp(bank,saturate(bank+.56*gradeLoss-.47*mossBed),refuge);
-                            turfSlope *= 1+backshore*refuge*(.47*mossBed+.41*mineralGrain+.27*cover);
+                            bank = lerp(bank,saturate(.27*bank+.68*gradeLoss
+                                +.42*spine-.45*catchment-.14*water),refuge);
                         }
                         grass = lerp(grass,mat,backshore);
                         crown = lerp(crown,mat,backshore);
@@ -1961,8 +2051,6 @@ Shader "Crossing/ValleySurface"
                     float wetCushion = saturate(.72*roots+.48*drainage*(1-fibre));
                     float exposed = (dryStrand+upperSoil)*(1-smoothstep(0,.04,scour));
                     roughness = lerp(roughness,.79-.05*fibre-.24*wetCushion,exposed);
-                    albedo *= 1-.30*peatFilm;
-                    roughness = lerp(roughness,.32,peatFilm);
                     // ValleyCoast supplies signed freeboard in metres. Keep
                     // the saturated soil colour below the mean waterline.
                     tidalImmersion = SubmergedStone(-i.edges.z,roughness);
@@ -2029,16 +2117,88 @@ Shader "Crossing/ValleySurface"
                         shoulderSoil = lerp(shoulderSoil,grains.binder*float3(1.08,1.11,1.17),mineral);
                         float loose = grains.chips*(.24+.76*mineral);
                         shoulderSoil = lerp(shoulderSoil,grains.flint,loose);
+                        // At a surveyed shoulder, blend by relative height
+                        // as in Terrain Lit. The metre-scale hollows hold
+                        // peat and sedge. The registered ground scans break
+                        // that cover on crowns and pack stone into the lee.
+                        float contactBed = saturate(backshore*refuge);
+                        float leaf = 0, forest = 0;
+                        float4 floorResponse = 0;
+                        UNITY_BRANCH if (contactBed > 0)
+                        {
+                            float slopeLoss = 1-smoothstep(.79,.998,grade.y);
+                            float foot = stand.a-.5;
+                            float groundWater = saturate(.64*drainage+.36*stand.r+.21*foot);
+                            float cushion = smoothstep(.18,.72,groundWater+.17*roots-.26*slopeLoss);
+                            float historic = stand.g;
+                            float litterBed = saturate(.22+.47*historic+.34*litter+.17*(1-groundWater));
+                            float bankStone = saturate(.11+.48*deposit+.19*sediment+.71*slopeLoss-.52*foot);
+                            float living = saturate(.19+.63*cushion+.14*fold-.45*slopeLoss-.22*historic);
+                            float3 masses = float3(litterBed,living,bankStone);
+                            float blade = saturate(.54+3.7*(sod.g-sod.r)+2.1*(sod.g-.078));
+                            float3 pile = masses * float3(.49+.43*grains.basin+.19*litter,
+                                .45+.42*blade+.19*grains.rise,.23+.87*grains.rise+.41*grains.chips);
+                            // Widen the transition with the world footprint,
+                            // without taking derivatives inside the branch.
+                            float soften = .14+min(.21,.93*max(length(bankDx),length(bankDy)));
+                            float summit = max(pile.x,max(pile.y,pile.z));
+                            float3 mass = masses*max(0,pile+soften-summit);
+                            mass /= max(.0001,mass.x+mass.y+mass.z);
+                            // Ochre dead leaves, moss over raised grass and
+                            // exposed gray aggregate keep separate material
+                            // responses down to the scale of a single flake.
+                            float3 fibres = sod*float3(1.66,1.13,.71)+float3(.126,.052,.014);
+                            float3 duff = grains.binder*float3(.48,.34,.29)+float3(.037,.015,.006);
+                            duff = lerp(duff,fibres,litter*(.31+.52*blade));
+                            float dryTips = smoothstep(.34,.82,.58*grains.rise+.55*blade-.37*groundWater);
+                            float3 growth = sod*float3(.68,1.18,.59)+float3(.016,.021,.006);
+                            growth = lerp(growth,fibres*float3(.98,1.14,.71),dryTips);
+                            float3 outwash = grains.binder*float3(.94,1.01,1.05);
+                            float3 soilBed = duff*mass.x+growth*mass.y+outwash*mass.z;
+                            float fragment = grains.chips*(.41+.59*mass.z);
+                            soilBed = lerp(soilBed,grains.flint,fragment);
+                            // The historic stand and catchment are public
+                            // substrate. They never depend on live occupants,
+                            // a hidden harvest or which seat sees this bend.
+                            UNITY_BRANCH if (_LitterMetres>0)
+                            {
+                                float catchLeaf = saturate(.58*historic+.42*groundWater+.34*mass.x+.24*cushion
+                                    -.52*mass.z-.37*slopeLoss-.64*lip);
+                                float spread = smoothstep(.13,.62,catchLeaf);
+                                UNITY_BRANCH if (spread>0)
+                                {
+                                    float4 colour;
+                                    ForestFloor(i.world.xz,bankDx,bankDy,colour,floorResponse);
+                                    float veil = smoothstep(.16,.50,colour.a+.32*spread-.23*grains.rise);
+                                    forest = spread*veil*(1-fragment);
+                                    float damp = saturate(.74*groundWater+.48*_RidgeClimate.y);
+                                    float3 mulch = colour.rgb*lerp(1.,.55,damp);
+                                    mulch *= lerp(.56,1.,floorResponse.z);
+                                    soilBed = lerp(soilBed,mulch,forest);
+                                    forest *= contactBed;
+                                }
+                            }
+                            // Material contact follows measured depressions
+                            // and scanned relief, never a removed tree.
+                            float cavity = grains.basin*(1-grains.rise)*(1-fragment);
+                            shoulderSoil = lerp(shoulderSoil,soilBed*(1-.23*cavity),contactBed);
+                            pocket = lerp(pocket,mass.y,contactBed);
+                            loose = lerp(loose,fragment,contactBed);
+                            leaf = contactBed*(1-fragment)*(mass.y+.49*mass.x);
+                        }
                         float hollow = smoothstep(.47,.82,grains.basin+.42*(drainage-.5));
                         float film = _RidgeClimate.y*hollow*(1-loose)*(1-.78*pocket)*smoothstep(.79,.96,grade.y);
-                        float field = dryShelf*(1-.76*shoal)*(.72+.26*lip);
+                        float field = dryShelf*(1-.76*shoal)*lerp(.72+.26*lip,.96,contactBed);
                         albedo = lerp(albedo,shoulderSoil*(1-.29*film),field);
                         float porous = clamp(.83*grains.roughness+.11*pocket,.53,.87);
+                        porous = lerp(porous,floorResponse.w,forest);
                         roughness = lerp(roughness,lerp(porous,.276,film),field);
-                        float3 bias = float3(grains.slope.x,0,grains.slope.y)*(1-.78*film);
+                        float2 relief = lerp(grains.slope,.61*grains.slope+1.14*turfSlope,leaf);
+                        relief = lerp(relief,floorResponse.xy,forest);
+                        float3 bias = float3(relief.x,0,relief.y)*(1-.78*film);
                         float3 stones = normalize(grade+bias-grade*dot(grade,bias));
                         n = normalize(lerp(n,stones,field));
-                        terraceTurf *= 1-field*(1-.58*pocket);
+                        terraceTurf *= 1-field*(1-.58*pocket*(1-contactBed));
                     }
 
                     // Gate intact rock by the public dry exposure. Geometric
@@ -2064,6 +2224,13 @@ Shader "Crossing/ValleySurface"
                         float3 scree = lerp(grains.binder,grains.flint,grains.chips);
                         float3 plate = lerp(scree,bed.pigment,intact);
                         plate *= (1-.36*scour)*lerp(1,float3(.56,.74,.48),weed);
+                        // Only the high rock crowns carry the three-way
+                        // crease, face and edge tint of the split geometry.
+                        if (i.edges.y<.5 && i.edges.x<-.5)
+                        {
+                            float crownDry = smoothstep(.45,.75,i.edges.z);
+                            plate *= lerp(1,clamp(.36+1.64*i.color.rgb,.61,1.19),crownDry);
+                        }
                         albedo = lerp(albedo,plate,outcrop);
                         roughness = lerp(roughness,lerp(.75,bed.roughness-.064*scour,intact),outcrop);
                         n = normalize(lerp(n,normalize(grade+bed.tilt),outcrop));
@@ -2190,17 +2357,22 @@ Shader "Crossing/ValleySurface"
                         }
                     }
                 }
-                else if (BarkBand(i.color.a))
+                else if (BarkBand(i.color.a) || FirBark(i.edges.w))
                 {
-                    naturalSurface = true;
+                    bool pine = FirBark(i.edges.w);
+                    if (pine)
+                    {
+                        float3 axes = max(i.edges.xyz,1e-5);
+                        uv = DominantUV(i.local*axes, i.localNormal/axes);
+                    }
                     // DominantUV puts local height on V and XZ on end grain.
                     float2 grain = uv * float2(1.17,.61);
                     float3 bark = SAMPLE_TEXTURE2D(_Bark, sampler_Bark, grain).rgb;
-                    // RidgeGrove.Limb authors the fissures and ridges in linear RGB.
-                    // Use the grain relative to pine_tree_01_bark_diff_1k's linear
-                    // mean on limbs only. Preserve the shared works response.
+                    // Preserve age, new tips and branch ridges painted in
+                    // linear RGB. Modulate these by the scan relative to
+                    // pine_tree_01_bark_diff_1k's linear mean.
                     const float3 barkMean = float3(.050548,.040781,.032322);
-                    albedo = bark * (i.edges.z < -.5 ? i.color.rgb / barkMean : .52 + 4.6 * i.color.rgb);
+                    albedo = bark * (pine || i.edges.z < -.5 ? i.color.rgb / barkMean : .52 + 4.6 * i.color.rgb);
                     n = Relief(i.world,uv,n,UnpackNormal(SAMPLE_TEXTURE2D(_BarkBump,sampler_Bark,grain)),.91);
                     roughness = .88;
                     emission = 0;
@@ -2542,32 +2714,8 @@ Shader "Crossing/ValleySurface"
                         UNITY_BRANCH if (_TerminalFinish > 1.5)
                         {
                             guideLight += diffuser*paint*float3(8.9,3.88,1.39);
-                            // Recess the amber disc around the centre pin,
-                            // continuing beneath the nickel lip. No floating
-                            // lens when the inshore pair drops at LOD2.
-                            float cap = nickel*step(1.159,p.y)*(1-step(1.251,p.y))
-                                      * (1-smoothstep(.24,.26,radius));
-                            float2 pixel = clamp(fwidth(float2(radius,p.y)),.003,.12);
-                            float lens = Stripe(radius-.142,.053,pixel.x)*top;
-                            float collar = Stripe(p.y-1.204,.028,pixel.y)*smoothstep(.166,.202,radius);
-                            float3 amber = float3(1,.338,.069);
-                            guideLight += amber*(8.1*cap*max(lens,collar));
-
-                            // Restrict the short throw to this walk only.
-                            // Inshore light requires a plated walk. Far
-                            // solid decks retain just the two outer pairs.
-                            float receiver = p.z<11 ? plateTop : deckTop;
-                            UNITY_BRANCH if (receiver>0 && radius<1.46)
-                            {
-                                float3 fromDeck = float3(sign(p.x)*mount.x-p.x,1.204-p.y,mount.y-p.z);
-                                float3 incident = TransformObjectToWorldDir(fromDeck);
-                                float flash = saturate(dot(reflect(-v,n),incident));
-                                flash = Pow4(Pow4(flash));
-                                float cone = (1-smoothstep(.57,1.46,radius))/(1+5.5*radius*radius);
-                                float spill = (.195+.18*sheen)*(.54+.74*wash);
-                                spill += flash*(.34+1.31*_RidgeClimate.y);
-                                guideLight += amber*receiver*cone*spill*(1-.63*seal);
-                            }
+                            // Physical rail lenses share the diffuser stream.
+                            // Their actual short spots own deck and river spill.
                         }
 
                         // An uneven mineral fringe just above the fouled
@@ -2600,14 +2748,24 @@ Shader "Crossing/ValleySurface"
                 }
                 else
                 {
-                    // Backlit narrow leaves.
-                    n = normalize(n + float3(0, 1.21, 0));
+                    // Keep the folded spray normal. Pulling every leaf
+                    // above the horizon erases its lit and backlit faces.
                     if (HasSpray(i.edges))
                     {
                         float3 leaves = SprayColor(i.edges) * (.70 + 3.5*i.color.rgb);
-                        albedo = lerp(leaves,i.color.rgb,.15);
-                        n = SprayNormal(i,n);
+                        // Retain the branch scan and age variation. A warmer
+                        // golden-hour source already supplies yellow light.
+                        float3 pigment = lerp(leaves,i.color.rgb,.15);
+                        // Do not apply the older sheet's colour correction
+                        // to the independent, unrotated frond photographs.
+                        albedo = i.edges.w > 3.5 ? pigment :
+                            pigment * (i.edges.w > 1.5 ? float3(.83,1.04,1) : float3(.69,.96,.91));
+                        n = SprayNormal(i);
+                        // A wet lamina has a broader highlight than a
+                        // polished plate. Keep the stem matte.
+                        roughness = lerp(.72,.55,RidgeLeafSpan(i.edges.z,i.edges.w)*_RidgeClimate.y);
                     }
+                    else n = normalize(n + float3(0, 1.21, 0));
                     albedo *= .88 + .25 * saturate(i.world.y);
                 }
 
@@ -2673,7 +2831,12 @@ Shader "Crossing/ValleySurface"
                     float film = coat * lerp(.12,.82,paved);
                     float stillWet = wetness;
                     albedo *= 1-.22*film*(1-stillWet);
-                    roughness = lerp(roughness,min(roughness,.195),film);
+                    // A slanted or pitted substrate breaks up a water film.
+                    // The sheltered and submerged fractions are unchanged.
+                    float tilt = saturate(4*(1-dot(n,normalize(i.normal))));
+                    float width = lerp(.13,.43,saturate(roughness*roughness+tilt));
+                    float wetWidth = lerp(.195,width,RidgeTransport().z);
+                    roughness = lerp(roughness,min(roughness,wetWidth),film);
                     wetness = max(wetness,film);
                     UNITY_BRANCH if (_RainDetail > 0 && _RidgeClimate.x > 0 && paved > .1)
                     {
@@ -2689,9 +2852,7 @@ Shader "Crossing/ValleySurface"
                 float keyFade = GetMainLightShadowFade(i.world);
                 float shadow = lerp(sun.shadowAttenuation, 1, keyFade);
                 float skyVisibility = _FlushDeck > .5 ? RidgeLocalSky(i.world,SafeNormalize(i.normal),sun.direction,keyFade) : 1;
-                float3 ambient = lerp(float3(.10,.091,.078),float3(.205,.294,.382),.5+.5*n.y);
-                ambient = lerp(ambient, clamp(SampleSH(n),.045,.89), .35);
-                ambient *= lerp(1,float3(.50,.58,.72),_RidgeClimate.z);
+                float3 ambient = ValleyAmbient(n);
                 if (_FlushDeck > .5 && _Surface < 1.5)
                 {
                     // Fade inside the playable rectangle so the outlying hills
@@ -2705,39 +2866,49 @@ Shader "Crossing/ValleySurface"
                     float earthLight = dryGround*(1-shadow)*(1-smoothstep(.05,.37,wetness));
                     ambient *= 1+float3(.58,.29,.09)*earthLight*saturate(sun.color.r);
                 }
-                // Return overcast sky to the diffuse response of exposed
-                // ground and foliage. Project the upper hemisphere onto the
-                // shading normal. On upward terrain, scatter the cloudy share
-                // of the sunward half equally between lit and shaded ground.
-                // This preserves the pair's mean without casting the full
-                // sharp shadow twice. Direct light and roof cover stay separate.
-                if (_FlushDeck > .5 && naturalSurface)
+                if (_ValleySun.w > .5)
                 {
-                    float dome = saturate(.5 + .5*n.y);
-                    float cloudShare = RidgeCloudReturn();
-                    float groundUp = _Surface < 1.5 ? saturate(i.normal.y) : 0;
-                    float sunward = lerp(shadow,.5,cloudShare*groundUp);
-                    float visibleSky = .5 + .5*sunward;
-                    ambient += sun.color * (cloudShare * dome * visibleSky * (1-tidalImmersion));
+                    ambient = RidgeDome(ambient,n,sun.color,sun.direction,shadow,1-tidalImmersion);
+                    if (HasSpray(i.edges))
+                    {
+                        float3 opposite = RidgeDome(ValleyAmbient(-n),-n,sun.color,sun.direction,shadow,1);
+                        ambient += RidgeLeafDiffuse(opposite,i.edges.z,i.edges.w);
+                    }
+                    // Static relief closes only the terrestrial sky. The
+                    // current seat's shadow map supplies all canopy cover.
+                    skyVisibility *= terrainOpen;
                 }
                 // Cool reflected sky under the span, warm indirect road light
                 // on the structure above. Both use the animated surface normal.
                 float openSky = RidgeSkyFill(i.world,n);
                 ambient *= openSky;
-                ambient *= skyVisibility;
+                ambient *= RidgeDiffuseAccess(skyVisibility,albedo,metal);
                 float facingGround = saturate(.52-.52*n.y);
                 float pool = (1-smoothstep(7,12,abs(i.world.x)))*(1-smoothstep(-1.7,2.5,i.world.y));
                 ambient += facingGround * lerp(float3(.115,.077,.039),float3(.049,.154,.164),pool);
-                float2 cloud = i.world.xz * .0032 + float2(_ValleySeconds * .00085, 0);
-                float shade = SAMPLE_TEXTURE2D(_Stone, sampler_Stone, cloud).r;
-                float lightWell = smoothstep(.074,.20,shade+.078*exp(-.0018*dot(i.world.xz,i.world.xz)));
-                sun.shadowAttenuation = shadow * lerp(.55,1,lightWell);
+                // The old stone lookup dimmed stationary geometry but
+                // left moving units in full sun. Keep the rescue rig only.
+                if (_ValleySun.w > .5)
+                {
+                    sun.shadowAttenuation = shadow;
+                    sun.color *= RidgeBeam();
+                }
+                else
+                {
+                    float2 cloud = i.world.xz * .0032 + float2(_ValleySeconds * .00085, 0);
+                    float shade = SAMPLE_TEXTURE2D(_Stone, sampler_Stone, cloud).r;
+                    float lightWell = smoothstep(.074,.20,shade+.078*exp(-.0018*dot(i.world.xz,i.world.xz)));
+                    sun.shadowAttenuation = shadow * lerp(.55,1,lightWell);
+                }
                 float3 dx = ddx(n), dy = ddy(n);
                 roughness = sqrt(saturate(roughness * roughness + min(.091,.145*(dot(dx,dx)+dot(dy,dy)))));
                 BRDFData finish = InitializeBRDFData(albedo, metal, 0, 1-roughness, 1, false, false);
-                float fresnel = Pow4(1 - saturate(dot(n,v)));
+                float nv = dot(n,v);
+                float fresnel = HasSpray(i.edges) ? RidgeLeafFresnel(nv) : Pow4(1 - saturate(nv));
                 float3 ray = reflect(-v,n);
                 float3 env = Dusk(ray, 7 * roughness * (1.7 - .7 * roughness));
+                if (_ValleySun.w > .5)
+                    env *= RidgeSkySpecular(skyVisibility * openSky,roughness,ray.y);
                 // Match the neighbouring panes only on tagged paving and
                 // smooth wet road or deck films. Leave turf and dry grit alone.
                 bool slab = _Surface == 2 && i.color.a > .006 && i.color.a < .010;
@@ -2784,7 +2955,9 @@ Shader "Crossing/ValleySurface"
                         lit += LightingPhysicallyBased(finish, lamp, n, v, true, false);
                 LIGHT_LOOP_END
                 #endif
-                if (_Surface > 2.5)
+                if (HasSpray(i.edges))
+                    lit += RidgeLeafLight(albedo,n,v,sun.direction,sun.color,shadow,i.edges.z,i.edges.w);
+                else if (_Surface > 2.5 && _ValleySun.w <= .5)
                     lit += albedo * sun.color * (.09 + .51 * pow(saturate(dot(-v,sun.direction)), 5)) * shadow;
                 float red = saturate((i.color.r - i.color.g - .91) * 16);
                 float signal = 5.3 + red * (.86 * sin(8 * _ValleySeconds) - .42);
@@ -2896,7 +3069,7 @@ Shader "Crossing/ValleySurface"
                 if (HasSpray(i.edges))
                 {
                     SprayColor(i.edges);
-                    n = SprayNormal(i,normalize(n + float3(0,1.21,0)));
+                    n = SprayNormal(i);
                 }
                 normalWS = half4(PackNormalWSToTexture(n),0);
                 #ifdef _WRITE_RENDERING_LAYERS

@@ -32,6 +32,13 @@ The Quays branch sheets use the 1K CC0 texture maps from [Island Tree 02](https:
 * `pine_tree_01_bark_diff_1k.jpg` and `pine_tree_01_bark_nor_gl_1k.jpg` are unmodified maps on the curved tree limbs.
 * The source files matched the eight published file sizes and MD5 values. Unity preserves mip coverage at a 0.45 cutoff on the two branch tiles.
 
+The 2K [Fern 02](https://polyhaven.com/a/fern_02) and [Fir Tree 01](https://polyhaven.com/a/fir_tree_01) assets are by Rico Cilliers and Rob Tuytel. Both use the [Poly Haven CC0 terms](https://polyhaven.com/license). Fern 02 also supplied measured frond geometry for the editable NurseryGreen master. Fir and FirWide use original local branching and the photographed twig sheet.
+
+* The left half of each 4096 × 2048 Understory texture holds Fern 02 and the right half holds Fir Tree 01 twigs. The unrotated diffuse RGB and corresponding alpha red channels form `Understory.png`. The two GL normal maps form `Understory_nor_gl.png`. Each 16-bit channel is rounded to eight bits without a colour transform.
+* Sources matched provider sizes and MD5 values before processing. The diffuse texture uses sRGB and preserves 0.45 cutout coverage in its mips. Normals are linear. The native leaf roles use separate UV islands, leaving the guard strips out of the visible sheets.
+
+The Foreland survey (v19) uses Rob Tuytel’s [Forest Leaves 02](https://polyhaven.com/a/forest_leaves_02) from Poly Haven ([CC0](https://polyhaven.com/license)). The two 2K maps share a 3.001 m repeat. `BankLitter` carries sRGB diffuse colour with linear relative height in alpha. `BankLitterResponse` packs occlusion, OpenGL normal Y, roughness and OpenGL normal X in linear RGBA order. The blend follows public ground and woodland history and does not displace the playable surface.
+
 The Ridge skyline and water share the unmodified 2K [Wasteland Clouds PureSky](https://polyhaven.com/a/wasteland_clouds_puresky) panorama under the same Poly Haven CC0 terms. The original file is 4,614,016 bytes. Its verified SHA-256 is `c9be5b722797528f2deae5969d6af061e75fca912675bcb11d467de5eea427c6`. The rescue sky and the existing steel environment retain Rocky Ridge.
 
 ## Ridge market and quay workers

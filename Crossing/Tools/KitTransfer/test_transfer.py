@@ -665,10 +665,12 @@ class ConiferStudy(unittest.TestCase):
         with replace('FirSlim_LOD0', 'Larch_LOD0'):
             with self.assertRaisesRegex(ValueError, 'Needle study changed: FirSlim_LOD0'):
                 conifers.current()
-        for tree in conifers.REBUILT:
+        # Same bark role, wrong master. A material failure would leave
+        # the independent proof check untested.
+        for tree, other in (('Fir', 'FirWide'), ('FirWide', 'Fir')):
             key = tree+'_LOD0'
-            with replace(key, 'Larch_LOD0'):
-                with self.assertRaisesRegex(ValueError, 'Unverified conifer replacement: '+tree):
+            with replace(key, other+'_LOD0'):
+                with self.assertRaisesRegex(ValueError, 'Unverified conifer replacement: '+tree+'$'):
                     conifers.current()
         with patch.dict(conifers.REBUILT, {'Unrelated': 'invalid'}):
             with self.assertRaisesRegex(ValueError, 'Unknown conifer replacement'):
@@ -681,12 +683,51 @@ class ConiferStudy(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Fir companion is stale'):
                     conifers.current()
 
+    def test_bark_and_needle_channels_by_family(self):
+        buffers = t.blend.kit_buffers
+        policies = t.lod.read()
+        for tree in conifers.TREES:
+            bark, needle = (3, 5) if tree in ('Fir', 'FirWide') else (0, 2)
+            for key in policies.keys(tree):
+                vertices, faces = buffers.decode(buffers.native(conifers.KITS/(key+'.asset')), key)
+                kinds = [v for v, in struct.iter_unpack('<40xf', vertices)]
+                self.assertEqual(set(kinds), {bark, needle}, key)
+                conifers.foliage(key, vertices, faces)
+                root = kinds.index(bark)*buffers.stride(key)
+                # Legacy bark must stay untagged. The scanned bark cannot
+                # inherit wind, needle UVs or a field-works alpha selector.
+                for offset, value in ((27, 3), (28, .5), (32, .5), (36, .5), (40, 3-bark)):
+                    with self.subTest(key=key, offset=offset):
+                        bad = bytearray(vertices)
+                        struct.pack_into('B' if offset == 27 else '<f', bad, root+offset, value)
+                        with self.assertRaisesRegex(ValueError, 'Invalid packed'):
+                            conifers.foliage(key, bad, faces)
+                # Opposite signs and swapping the two foliage samplers
+                # must fail even when the four packed values are finite.
+                leaf = kinds.index(needle)*buffers.stride(key)
+                for value in (-needle, 2 if needle == 5 else 5):
+                    bad = bytearray(vertices)
+                    struct.pack_into('<f', bad, leaf+40, value)
+                    with self.assertRaisesRegex(ValueError, 'Invalid packed'):
+                        conifers.foliage(key, bad, faces)
+                if needle == 5:
+                    # One texel beyond each actual chart extremum still
+                    # lies inside [0,1]. Test both axes at every level.
+                    for lane in (32, 36):
+                        values = [struct.unpack_from('<f', vertices, i*buffers.stride(key)+lane)[0]
+                                  for i, kind in enumerate(kinds) if kind == needle]
+                        for value in (min(values)-1/2048, max(values)+1/2048):
+                            bad = bytearray(vertices)
+                            struct.pack_into('<f', bad, leaf+lane, value)
+                            with self.assertRaisesRegex(ValueError, 'Outside native twig UV'):
+                                conifers.foliage(key, bad, faces)
+
     def test_packed_needle_controls(self):
         key = 'Fir_LOD0'
         buffers = t.blend.kit_buffers
         vertices, faces = buffers.decode(buffers.native(conifers.KITS/(key+'.asset')), key)
         conifers.foliage(key, vertices, faces)
-        first = next(i for i, (kind,) in enumerate(struct.iter_unpack('<40xf', vertices)) if kind == 2)
+        first = next(i for i, (kind,) in enumerate(struct.iter_unpack('<40xf', vertices)) if kind == 5)
         for offset, value in [(28, float('nan')), (32, -1), (36, 2), (40, 1)]:
             bad = bytearray(vertices)
             struct.pack_into('<f', bad, first*buffers.stride(key)+offset, value)
@@ -696,9 +737,14 @@ class ConiferStudy(unittest.TestCase):
             conifers.foliage(key, vertices, b'\xff'*6)
         with self.assertRaisesRegex(ValueError, 'Collapsed needle UV'):
             conifers.foliage(key, vertices, struct.pack('<3H', first, first, first))
-        bark = next(i for i, (kind,) in enumerate(struct.iter_unpack('<40xf', vertices)) if kind == 0)
+        bark = next(i for i, (kind,) in enumerate(struct.iter_unpack('<40xf', vertices)) if kind == 3)
         with self.assertRaisesRegex(ValueError, 'Mixed bark and needle'):
             conifers.foliage(key, vertices, struct.pack('<3H', first, first, bark))
+        still = bytearray(vertices)
+        for offset in range(28, len(still), buffers.stride(key)):
+            struct.pack_into('<f', still, offset, 0)
+        with self.assertRaisesRegex(ValueError, 'Missing bark, needles or wind'):
+            conifers.foliage(key, still, faces)
 
 
 class MasterExchange(unittest.TestCase):

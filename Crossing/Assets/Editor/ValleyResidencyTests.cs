@@ -157,12 +157,37 @@ namespace Crossing.Editor
             }
         }
 
+        // An inclined plane must not cast a fictitious hill on itself.
+        // The inverse features below separate blocked sky from deposition.
+        private static void CheckBankProfile()
+        {
+            const int n=17, c=n/2, mid=c*n+c, lift=2000;
+            var grade=new int[n*n];
+            (byte Occlusion,byte Fines) Centre() => ValleyTerrain.BankRelief(grade,n,n,c,c,2,2);
+            for (int j=0;j<n;j++)
+            for (int i=0;i<n;i++) grade[j*n+i]=(i-c)*250;
+            Check(Centre()==(0,128),"The local plane occluded its own sky.");
+            Array.Clear(grade,0,grade.Length);
+            grade[mid]=lift;
+            Check(Centre()==(0,0),"Exposed crest collected a deposit.");
+            grade[mid]=-lift;
+            var basin=Centre();
+            // Four neighbours at 45 degrees. Corner neighbours are at
+            // atan(1/sqrt(2)). The equal-weight sine average is analytic.
+            double hidden=.5*(1/Math.Sqrt(2)+1/Math.Sqrt(3));
+            Check(Math.Abs(basin.Occlusion/255.0-hidden)<.003 && basin.Fines==255,
+                "Concave survey lost its horizon.");
+            grade[mid]=RidgeCoast.Water;
+            Check(Centre()==(0,128),"Submerged receiver inherited terrestrial shade.");
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
         [NUnit.Framework.Explicit("Requires offscreen Metal texture readback.")]
 #endif
         public void BankFloorFollowsSurvey()
         {
+            CheckBankProfile();
             // This public strip must reach past the last inland texel.
             // Exercise both widths, a non-coastal return and reconstruction.
             var stone=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
@@ -171,12 +196,22 @@ namespace Crossing.Editor
             void Bind(RidgeMap map) => ValleyTerrain.BindBankFloor(map,stone,ref strip,owned);
             try
             {
-                foreach(bool compact in new[]{false,true})
+                (Vector4 Area,int Width,int[] Level,byte[] Raw)? apron=null;
+                foreach(int version in new[]{RidgeMap.CapeVersion,RidgeMap.HeadlandVersion,
+                    RidgeMap.OutcropVersion,RidgeMap.ForelandVersion})
                 {
+                    bool compact=version==RidgeMap.HeadlandVersion;
                     var original=RidgeMap.Generate(compact ? 615 : 68231,compact).WithFrontier(!compact,true)
                         .WithWilds().WithCoast().WithRelief().AtScale().WithSites(Array.Empty<RidgeSite>());
                     var capes=original.WithCapes().WithSites(Array.Empty<RidgeSite>());
-                    var map=compact ? capes.WithHeadlands().WithSites(Array.Empty<RidgeSite>()) : capes;
+                    var map=(version switch
+                    {
+                        RidgeMap.HeadlandVersion=>capes.WithHeadlands(),
+                        RidgeMap.OutcropVersion=>capes.WithOutcrops(),
+                        RidgeMap.ForelandVersion=>capes.WithForeland(),
+                        _=>capes
+                    }).WithSites(Array.Empty<RidgeSite>());
+                    Check(map.BoardVersion==version,"Wrong coastal profile in bank readback.");
                     Bind(map);
                     var axes=stone.GetVector("_BankAxes");
                     Check(axes.y>0 && Mathf.Abs(axes.x-RidgeCoast.RockStrike*axes.y)<1e-6f &&
@@ -185,7 +220,7 @@ namespace Crossing.Editor
                     var area=stone.GetVector("_BankArea");
                     var coast=map.Coast!;
                     Check(strip!=null && stone.GetTexture("_BankFloor")==strip && owned.Count==1 &&
-                        !strip.isReadable && strip.format==TextureFormat.RG16 &&
+                        !strip.isReadable && strip.format==TextureFormat.RGBA32 && !strip.isDataSRGB &&
                         strip.width*2>=area.z-.001f && strip.height*2>=area.w-.001f &&
                         Mathf.Abs(area.x-(coast.Left-RidgeLayout.OriginX)*.001f)<.001f &&
                         Mathf.Abs(area.x+area.z-(coast.Right-RidgeLayout.OriginX)*.001f)<.001f &&
@@ -205,7 +240,7 @@ namespace Crossing.Editor
                         ValleyTerrain.BankColumnX(middle+1,width,dx)>0,"Bank column missed its meridian.");
                     var chain=Read(strip);
                     var data=chain[0];
-                    Check(data.Length==2*strip!.width*strip.height,"Unexpected bank floor format.");
+                    Check(data.Length==4*strip!.width*strip.height,"Unexpected bank floor format.");
                     // Evaluate the planting field independently from survey
                     // millimetres and the bound Z interval. Compare every
                     // raw linear RG pair, including both outer rows and the
@@ -213,13 +248,15 @@ namespace Crossing.Editor
                     float Moisture(int bank,float x,float z) => Mathf.Clamp01(
                         default(ValleyTerrain.Habitat).Growth(map.Dress(bank),x,z));
                     bool Matches(byte value,float wet) => Mathf.Abs(value/255f-wet)<.005f;
-                    int woods=0, wrongBank=0;
+                    int woods=0, wrongBank=0, shaded=0, deposits=0, water=0;
+                    int skyPeak=0;
+                    var grades=new int[width*height];
                     for(int j=0;j<height;j++)
                     for(int i=0;i<width;i++)
                     {
                         double mm=coast.Left-RidgeLayout.OriginX+(i+.5)*(coast.Right-coast.Left)/width;
                         float x=(float)(mm/1000), z=area.y+(j+.5f)*dz;
-                        int k=2*(j*width+i), bank=mm<0 ? 0 : 1;
+                        int k=4*(j*width+i), bank=mm<0 ? 0 : 1;
                         float wet=Moisture(bank,x,z);
                         if (!Matches(data[k],wet))
                             throw new InvalidOperationException($"Changed planting moisture {map.Code} {strip.graphicsFormat} " +
@@ -238,9 +275,93 @@ namespace Crossing.Editor
                             }
                         }
                         if (data[k+1]>0) woods++;
+                        int value=coast.Grade(RidgeLayout.OriginX+(int)Math.Round(mm),
+                            map.MainY-Mathf.RoundToInt(1000*z));
+                        grades[k/4]=value;
+                        if (value==RidgeCoast.Water)
+                        {
+                            Check(data[k+2]==0 && data[k+3]==128,"Horizon crossed the waterline.");
+                            water++;
+                        }
+                        if (data[k+2]>0) shaded++;
+                        if (data[k+2]>data[4*skyPeak+2]) skyPeak=k/4;
+                        if (data[k+3]>128) deposits++;
                     }
                     Check(wrongBank>0,"Moisture control could not distinguish the two dress fields.");
                     Check(woods>0 && woods<strip.width*strip.height,"Constant woodland coverage.");
+                    Check(water>0 && shaded>0 && deposits>0,"Unexercised bank relief.");
+                    // Independently reconstruct the most occluded texel and
+                    // regular samples with angular rays from survey heights.
+                    bool Registered(int at,byte shadow,byte fine)
+                    {
+                        int col=at%width, row=at/width, level=grades[at];
+                        if (level<=RidgeCoast.Water) return shadow==0 && fine==128;
+                        double loss=0, bowl=0;
+                        for (int u=-1;u<=1;u++)
+                        for (int v=-1;v<=1;v++)
+                        {
+                            if (u==0 && v==0) continue;
+                            double reach=1000*Math.Sqrt(u*u*dx*dx+v*v*dz*dz);
+                            double high=0,baseLine=0;
+                            bool In(int radius) => col+u*radius>=0 && col+u*radius<width &&
+                                row+v*radius>=0 && row+v*radius<height;
+                            int Height(int radius) => grades[(row+v*radius)*width+col+u*radius];
+                            if (In(1) && In(-1))
+                                baseLine=Math.Max(0,Math.Atan2(Height(1)-Height(-1),2*reach));
+                            for (int ring=0;ring<4;ring++)
+                            {
+                                int radius=1<<ring;
+                                if (!In(radius)) break;
+                                int rise=Height(radius)-level;
+                                high=Math.Max(high,Math.Atan2(rise,reach*radius));
+                                bowl+=rise/(reach*radius);
+                            }
+                            loss+=Math.Max(0,Math.Sin(high)-Math.Sin(baseLine));
+                        }
+                        return Math.Abs(shadow/255.0-loss/8)<.003 &&
+                            Math.Abs(fine/255.0-Math.Clamp(.5+bowl/8,0,1))<.003;
+                    }
+                    for (int n=0;n<grades.Length;n+=31)
+                        if (!Registered(n,data[4*n+2],data[4*n+3]))
+                            throw new InvalidOperationException($"Changed bank relief {map.Code} [{n%width},{n/width}] BA={data[4*n+2]},{data[4*n+3]}");
+                    // The V18 and V19 districts share weather, historic
+                    // grove footprints and texture registration. Only the
+                    // two raised shoulders across the relay are sampled
+                    // here. A correct peak elsewhere can hide a stale bake.
+                    if (version==RidgeMap.OutcropVersion) apron=(area,width,grades,data);
+                    if (version==RidgeMap.ForelandVersion)
+                    {
+                        var old=apron ?? throw new InvalidOperationException("Missing V18 relief control.");
+                        Check(old.Area==area && old.Width==width && old.Level.Length==grades.Length,
+                            "The foreland moved the public bank texture.");
+                        const int relayX=-215000, relayY=-400000;
+                        int left=0,right=0,deposited=0;
+                        for (int i=0;i<grades.Length;i++)
+                        {
+                            int k=4*i;
+                            if (old.Raw[k]!=data[k] || old.Raw[k+1]!=data[k+1])
+                                throw new InvalidOperationException($"Foreland changed moisture or copse at {i%width},{i/width}.");
+                            if (grades[i]<=old.Level[i]) continue;
+                            int x=coast.Left+(int)Math.Round((i%width+.5)*(coast.Right-coast.Left)/width);
+                            int y=map.MainY-Mathf.RoundToInt(1000*(area.y+(i/width+.5f)*dz));
+                            if (Math.Abs(x-relayX)>RidgeCoast.DockHalf || Math.Abs(y-relayY)>RidgeCoast.DryLength) continue;
+                            byte shadow=data[k+2],fine=data[k+3];
+                            if (!Registered(i,shadow,fine))
+                                throw new InvalidOperationException($"Foreland shade or fines at {x},{y} BA={shadow},{fine}.");
+                            if (!Registered(i,old.Raw[k+2],fine))
+                            {
+                                if (x<relayX) left++;
+                                if (x>relayX) right++;
+                            }
+                            if (!Registered(i,shadow,old.Raw[k+3])) deposited++;
+                        }
+                        Check(left>0 && right>0 && deposited>0,"Stale outcrop shade or fines passed the relay.");
+                        Debug.Log($"Foreland relief {map.Code} stale shadow rejected={left}/{right} fines={deposited}");
+                    }
+                    byte peak=data[4*skyPeak+2], deposit=data[4*skyPeak+3];
+                    Check(Registered(skyPeak,peak,deposit) && !Registered(skyPeak,0,deposit) &&
+                        !Registered(skyPeak,peak,(byte)(deposit^128)),"Invalid sky or sediment accepted.");
+                    Debug.Log($"Bank relief {map.Code} peak={peak} shaded={shaded} deposits={deposits} water={water}");
                     int centres=0;
                     for (int bank=0;bank<RidgeMap.Banks;bank++)
                     for (int i=0;i<map.GroveCount;i++)
@@ -249,7 +370,7 @@ namespace Crossing.Editor
                         int x=(int)((long)(lot.X-coast.Left)*strip.width/(coast.Right-coast.Left));
                         int y=Mathf.FloorToInt((coast.ShelfTop-lot.Y)*.001f*strip.height/area.w);
                         if (y<0 || y>=strip.height) continue;
-                        Check(data[2*(y*strip.width+x)+1]>240,"Grove misplaced on public bank.");
+                        Check(data[4*(y*strip.width+x)+1]>240,"Grove misplaced on public bank.");
                         centres++;
                     }
                     Check(centres>0,"Missing coastal grove control.");
@@ -299,6 +420,64 @@ namespace Crossing.Editor
                 CheckMap("Stone","rock_face_03",2.7f,147,(14,7,55),(12,3,128),(9,13,212));
                 CheckMap("Soil","rocky_terrain_02",90,102,(5,12,48),(6,15,128),(7,14,138));
                 CheckMap("Asphalt","worn_asphalt",2,84,(1,3,67),(8,0,98));
+                // A switch must clear both samplers, even on a bank of
+                // identical dimensions. A missing or exchanged channel
+                // must fail independently of the shader's default values.
+                var coast=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast().AtScale();
+                var woods=coast.WithForeland();
+                bool ForestBound()=>Mathf.Abs(stone.GetFloat("_LitterMetres")-3.001f)<.0001f &&
+                    stone.GetTexture("_Litter")==Resources.Load<Texture2D>("Valley/BankLitter") &&
+                    stone.GetTexture("_LitterResponse")==Resources.Load<Texture2D>("Valley/BankLitterResponse");
+                ValleyScene.BindBankLitter(woods,stone);
+                Check(ForestBound(),"Forest floor not bound on the new approach.");
+                foreach(string slot in new[]{"_Litter","_LitterResponse"})
+                {
+                    var image=stone.GetTexture(slot) as Texture2D ??
+                        throw new InvalidOperationException("Missing scan "+slot);
+                    var profile=(TextureImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(image));
+                    Check(profile.sRGBTexture==(slot=="_Litter") && !profile.alphaIsTransparency &&
+                        image.width==2048 && image.height==2048 && image.mipmapCount==12 &&
+                        !image.isReadable && image.filterMode==FilterMode.Trilinear &&
+                        image.wrapMode==TextureWrapMode.Repeat,"Invalid texture import "+slot);
+                    // Metal cannot read compressed BC3 blocks directly. Sample
+                    // the 2K chain at 16x16 to select mip 7, leaving the
+                    // production texture compressed and CPU-inaccessible.
+                    const int side=16;
+                    var prior=RenderTexture.active;
+                    var sampled=RenderTexture.GetTemporary(side,side,0,RenderTextureFormat.ARGB32,
+                        RenderTextureReadWrite.Linear);
+                    try
+                    {
+                        Graphics.Blit(image,sampled);
+                        var request=AsyncGPUReadback.Request(sampled,0,
+                            UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm);
+                        request.WaitForCompletion();
+                        Check(!request.hasError,"Forest floor readback failed "+slot);
+                        var block=request.GetData<Color32>();
+                        // Independent source-block means, bottom row first. Alpha
+                        // is registered height or normal X, never transparency.
+                        int high=block[13*side+12].a,low=block[5*side+8].a,rough=block[4*side+1].b;
+                        if(slot=="_Litter")
+                            Check(Math.Abs(high-135)<16 && Math.Abs(low-58)<16,
+                                $"Litter height expected 135/58, got {high}/{low}.");
+                        else
+                            Check(Math.Abs(high-131)<16 && Math.Abs(low-115)<16 && rough>200,
+                                $"Forest X/roughness expected 131/115/>200, got {high}/{low}/{rough}.");
+                    }
+                    finally
+                    {
+                        RenderTexture.active=prior;
+                        RenderTexture.ReleaseTemporary(sampled);
+                    }
+                }
+                stone.SetTexture("_Litter",stone.GetTexture("_LitterResponse"));
+                Check(!ForestBound(),"The forest controls accepted exchanged surface maps.");
+                ValleyScene.BindBankLitter(coast.WithOutcrops(),stone);
+                Check(stone.GetFloat("_LitterMetres")==0 && stone.GetTexture("_Litter")==null &&
+                    stone.GetTexture("_LitterResponse")==null,"A previous survey retained forest detail.");
+                ValleyScene.BindBankLitter(woods,stone);
+                Check(ForestBound(),"Returning to the approach lost its surface maps.");
+
                 void CheckMap(string role,string scan,float repeat,int mean,params (int x,int y,int expected)[] anchors)
                 {
                     string property="_"+role+"Metres";

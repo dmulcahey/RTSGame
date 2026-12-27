@@ -845,6 +845,10 @@ namespace Crossing
         {
             internal readonly Rect Emblem,Title,Currency,Terms,Limit;
             internal readonly string Amount;
+            // The seal stays within the icon lane. No command text, fee
+            // or focus pixels are exchanged for the availability cue.
+            internal Rect Lock(bool enabled)=>enabled ? default :
+                new Rect(Emblem.xMax-12,Emblem.yMax-15,16,16);
             internal OrderFace(FieldHud hud,Rect area,string price,int used,int maximum,bool alloy=false)
             {
                 const float gap=6;
@@ -911,11 +915,17 @@ namespace Crossing
         {
             var face=new OrderFace(ui,box,quote.Text,used,limit,quote.Alloy);
             var metal=enabled ? FactionInk(company) : Steel;
-            // A solid foot below the emblem marks an available order, even
-            // in monochrome. Focus and armed cues occupy the side rail.
+            // A solid foot and a closed lock distinguish the two states
+            // without relying on colour, hover or knowledge of prices.
             if(enabled)
                 ui.Fill(new Rect(face.Emblem.x+3,face.Emblem.yMax-2,face.Emblem.width-6,3),metal);
             SignAt(Insignia(kind),face.Emblem.center,face.Emblem.width,metal);
+            var seal=face.Lock(enabled);
+            if(seal.width>0)
+            {
+                ui.Fill(seal,Ink);
+                SignAt(Sign.Lock,seal.center,seal.width,Snow);
+            }
             var pair=CommandPair(ui,face.Title,verb,label,16,20,false);
             if(pair.Value.width>0)
             {
@@ -923,8 +933,8 @@ namespace Crossing
                 ui.Fit(pair.Value,label,20,enabled ? title : CaptionInk,true,minimum:14);
             }
             else ui.Fit(face.Title,verb+" "+label,19,enabled ? title : CaptionInk,true,minimum:12);
-            if(face.Currency.width>0) SignAt(Sign.Alloy,face.Currency.center,face.Currency.width,Steel);
-            ui.Fit(face.Terms,quote.Text,16,enabled ? Snow : CaptionInk,minimum:12);
+            if(face.Currency.width>0) SignAt(Sign.Alloy,face.Currency.center,face.Currency.width,CaptionInk);
+            ui.Fit(face.Terms,quote.Text,16,Snow,minimum:12);
             if(limit>0)
                 ui.Fit(face.Limit,face.Amount,15,used>=limit ? Amber : enabled ? CaptionInk : Steel,
                     align:TextAnchor.MiddleRight,minimum:12);
@@ -1098,6 +1108,9 @@ namespace Crossing
                         else if (kind==Hull.Scout) advice=$"Unarmed   ·   {RidgeAdvance.Sight(v,kind)/1000f:0.#} m sight   ·   Send scouts to find enemy positions.";
                         else if (rare>0 && !building) advice=$"Train {label} for {price} alloy and {rare} rare.";
                     }
+                    // A worker can have money reserved against another
+                    // foundation. Do not infer availability from stock.
+                    bool live=enabled && !studying;
                     Color tint=ui.Cell(button,
                         ()=>{
                             var now=view;
@@ -1111,11 +1124,10 @@ namespace Crossing
                             }
                             if (train) Train(kind,training); else StartBuild(kind);
                         },
-                        enabled:enabled && !studying,current:placement==kind,stacked:true,
+                        enabled:live,current:placement==kind,stacked:true,
                         binding:new HudTarget(training?.Unit ?? t.First?.Id ?? 0,(int)kind,
                             train ? donor : foundation,(int)(train ? Maneuver.Train : Maneuver.Build),v.ConfigRevision));
                     string verb=launching ? "Launch" : train ? "Train" : "Build";
-                    bool live=enabled && !studying;
                     var quote=OfferPrice(price,rare,cost,limit>0 && CompactStrip(ui,showFieldKeys));
                     DrawProductionOffer(button,kind,v.Own,verb,label,quote,used,limit,live,tint);
                 }
@@ -1341,7 +1353,7 @@ namespace Crossing
             }
 
             internal bool Fits(Rect box)=>Fits(box,0);
-            private bool Fits(Rect box,int attached,bool foot=false)
+            private bool Fits(Rect box,int attached,bool foot=false,int adjacent=-1)
             {
                 if(!OnField(box)) return false;
                 var padded=Rect.MinMaxRect(box.x-clearance,box.y-clearance,box.xMax+clearance,box.yMax+clearance);
@@ -1351,6 +1363,7 @@ namespace Crossing
                     for(int i=heads[y*columns+x];i>=0;i=links[i].Next)
                     {
                         int pin=links[i].Pin;
+                        if(pin==adjacent) continue;
                         if(attached>0 && bodies[pin]==attached) continue;
                         if(!padded.Overlaps(pins[pin])) continue;
                         if(foot && dockDiagonals.TryGetValue(pin,out var dock) &&
@@ -1359,6 +1372,30 @@ namespace Crossing
                         return false;
                     }
                 return true;
+            }
+
+            // A site's width along the ground is not its height on screen.
+            // Join the existing label at the edge away from its anchor. Only
+            // that exact label may share a seam. Do not move another pin,
+            // the directional tick, the ownership glyph or the hit target.
+            internal Rect SiteMeter(Rect badge,Vector2 anchor,int attached)
+            {
+                int slot=pins.Count-1;
+                if(slot<controls || bodies[slot]!=0 || pins[slot]!=badge) return default;
+                bool above=anchor.y>=badge.center.y;
+                float width=Mathf.Min(LandmarkMeter,badge.width-8);
+                var frame=new Rect(badge.center.x-width*.5f,above ? badge.y-6 : badge.yMax,width,6);
+                if(Fits(frame,attached,adjacent:slot))
+                {
+                    Add(frame);
+                    return frame;
+                }
+                // A close neighbour or control owns the outside edge. The
+                // far inset is already reserved by the label. Keep its
+                // selected outline and a thin condition track.
+                frame.height=3;
+                frame.y=above ? badge.y+1 : badge.yMax-4;
+                return frame;
             }
 
             // A role mark can touch its own hull. It can never be moved
@@ -1458,7 +1495,8 @@ namespace Crossing
 
         private void RidgeTag(List<(Rect Box,int Id)>? labels,int id,Vector2 anchor,float gap,
             string caption,float width,Color color,bool compact,bool chosen=false,float flank=0,Rect? silhouette=null,
-            bool? own=null,string? secondary=null,int attached=0,(Vector2 A,Vector2 B)? apron=null)
+            bool? own=null,string? secondary=null,int attached=0,(Vector2 A,Vector2 B)? apron=null,
+            Contact? structure=null)
         {
             if(!ridgePins.OnField(Center(anchor,1))) return;
             var (face,scaled,height)=MarkerType(ui,compact);
@@ -1471,14 +1509,34 @@ namespace Crossing
             {
                 box=front;
                 anchor=new Vector2(front.center.x,Mathf.Max(edge.A.y,edge.B.y));
+                attached=id;
             }
             else if(ridgePins.Place(anchor,gap,width,height,flank,silhouette,attached) is Rect local) box=local;
-            else return;
+            else
+            {
+                // Preserve visible damage when a long production caption
+                // cannot fit. The reduced mark is passive, just like a
+                // mobile meter, and follows the same local placement rules.
+                if(structure!=null && Damaged(structure) && own.HasValue &&
+                    ridgePins.Place(anchor,gap,LandmarkMeter+20,14,flank,silhouette,attached) is Rect strip)
+                {
+                    ui.Fill(strip,Ink);
+                    if(chosen) ui.Edge(strip,White,1);
+                    OwnerMark(new Vector2(strip.x+9,strip.center.y),own.Value,color,9);
+                    DamageMeter(new Rect(strip.x+17,strip.y+4,LandmarkMeter,6),structure);
+                }
+                return;
+            }
 
             // Keep the directional tick inside the caption nearest its owner.
             // Detached dots used to run right through a neighbouring symbol.
             ui.Fill(box,Ink);
             if(chosen) ui.Edge(box,White,1);
+            if(structure!=null && Damaged(structure))
+            {
+                var meter=ridgePins.SiteMeter(box,anchor,attached);
+                if(meter.width>0) DamageMeter(meter,structure);
+            }
             float x=Mathf.Clamp(anchor.x,box.x+7,box.xMax-7);
             float y=Mathf.Clamp(anchor.y,box.y+7,box.yMax-7);
             if(anchor.y<box.y || anchor.y>box.yMax)
@@ -1747,7 +1805,7 @@ namespace Crossing
                         }
                     }
                 }
-                if (inField && u.Maximum>0 && u.Health<u.Maximum) RidgeHealth(u,p,r,lead || !mobile,scale,meterBounds);
+                if (mobile && inField && Damaged(u)) RidgeHealth(u,p,r,lead,scale,meterBounds);
                 if(mobile && scene.CameraPath.Covered(v,u.Id))
                     CoveredContact(v,u,p,chosen);
             }
@@ -1866,7 +1924,7 @@ namespace Crossing
                 }
                 RidgeTag(ridgeContacts,u.Id,point,gap,name,17+name.Length*(shortTag ? 8 : 9),
                     ReportTint(v,u.Seat),shortTag,chosen,flank,silhouette,own,health,dock ? u.Id : 0,
-                    u.Kind==Hull.Base && silhouette.HasValue ? BaseApron(v,u,ground,scene) : null);
+                    u.Kind==Hull.Base && silhouette.HasValue ? BaseApron(v,u,ground,scene) : null,structure:u);
             }
             foreach(var w in v.Wrecks)
             {
@@ -2139,6 +2197,9 @@ namespace Crossing
             }
         }
 
+        private const float LandmarkMeter=50;
+        internal static bool Damaged(Contact u)=>u.Maximum>0 && u.Health<u.Maximum;
+
         // Only the occupied rectangles are sorted. Earlier contacts keep their
         // place and draw order. Visit from bottom to top so shifting above one
         // frame can never hit a frame already checked, including the ink edge.
@@ -2147,7 +2208,7 @@ namespace Crossing
         internal static Rect? PlaceHealth(FieldHud hud,float scale,List<Rect> frames,Rect pixelBounds,
             Vector2 p,float radius,bool landmark)
         {
-            float width=landmark ? 48 : Mathf.Clamp(2*radius,13,31);
+            float width=landmark ? LandmarkMeter-2 : Mathf.Clamp(2*radius,13,31);
             var frame=new Rect(p.x-width*.5f-1,p.y-radius-13,width+2,6);
             var pixels=hud.Actual(frame);
             if(pixels.width>pixelBounds.width || pixels.y<pixelBounds.y) return null;
@@ -2171,8 +2232,10 @@ namespace Crossing
             if(PlaceHealth(ui,scale,healthBars,pixelBounds,p,radius,landmark) is not Rect frame) return;
             if(!ridgePins.OnField(frame)) return;
             ridgePins.Add(frame);
-            Meter(frame,u,u.Health*3<=u.Maximum ? Coral : White);
+            DamageMeter(frame,u);
         }
+
+        private void DamageMeter(Rect frame,Contact u)=>Meter(frame,u,u.Health*3<=u.Maximum ? Coral : White);
 
         // Clusters are rebuilt from this report only. A cluster describes
         // nearby symbols, never a team selection or an occlusion verdict.

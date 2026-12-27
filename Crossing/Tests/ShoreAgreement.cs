@@ -311,6 +311,273 @@ namespace Crossing
             }
         }
 
+        // An eroded ledge can pass the old crest and quay controls even
+        // when rays still bound the uncut plane. Check the two channels
+        // against the preceding survey and sample actual site and ray uses.
+        private static void GullyColumns(RidgeMap prior,RidgeMap map,bool district)
+        {
+            var sea=map.Coast!;
+            var old=prior.Coast!;
+            const int pitch=RidgeMap.ReliefPitch,step=pitch/8;
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                var p=sea.SpurPeak(bank);
+                string label=$"{map.Code} bank {bank}";
+                Require(p==old.SpurPeak(bank) && sea.Grade(p.X,p.Y)==old.Grade(p.X,p.Y),
+                    "Gully moved the summit "+label);
+                int inner=0,outer=0,slope=0;
+                for(int x=p.X-4*pitch;x<=p.X+4*pitch;x+=step)
+                for(int y=p.Y;y>=p.Y-7*pitch;y-=step)
+                {
+                    int h=sea.DryGrade(x,y);
+                    int cut=old.DryGrade(x,y)-h;
+                    if(cut==0) continue;
+                    int dx=Math.Abs(h-sea.DryGrade(x+step,y));
+                    int dy=Math.Abs(h-sea.DryGrade(x,y-step));
+                    slope=Math.Max(slope,Math.Max(dx,dy));
+                    if(Math.Abs(x-OriginX)<Math.Abs(p.X-OriginX))inner=Math.Max(inner,cut);
+                    else outer=Math.Max(outer,cut);
+                    var range=sea.DryBounds(x-step,y-step,x+step,y+step);
+                    if(cut<0 || h<=RidgeCoast.BankHeight || y==p.Y || sea.Wet(x,y) ||
+                        h!=RidgeCoast.BankHeight+sea.RockRise(x,y) || sea.DryBounds(x,y,x,y)!=(h,h) ||
+                        sea.DryGrade(x,y-1)>h || sea.DryGrade(x,y+1)<h ||
+                        range.Low>h || range.High<h || slope>step+1)
+                        throw new InvalidOperationException(
+                            $"Gully {label} at {x},{y} h={h} cut={cut} range={range} step={slope}/{step}");
+                }
+                Require(Math.Min(inner,outer)>RidgeTactics.SensorHeight/2,
+                    $"Missing continuous cuts {label}: inner={inner} outer={outer}");
+
+                // Each forward column still drains to the sea. Walk both
+                // ends of every enclosed wire column independently, even
+                // when neither low point is at a foundation corner.
+                var plate=new RidgeSite(-2,bank,Hull.Depot,p.X,p.Y-3*pitch,2*pitch,pitch/2,0,true);
+                int lo=int.MaxValue,hi=int.MinValue;
+                for(int x=plate.X-2*pitch;x<=plate.X+2*pitch;x++)
+                {
+                    lo=Math.Min(lo,sea.Grade(x,plate.Y-pitch/2));
+                    hi=Math.Max(hi,sea.Grade(x,plate.Y+pitch/2));
+                }
+                var actual=plate.Grade(map);
+                Require(actual==(lo,hi),$"Gully foundation {label} expected {lo}..{hi} got {actual}");
+                Console.WriteLine($"GULLIES {label} cuts={inner}/{outer}mm step={slope}/{step}mm");
+            }
+            if(!district)return;
+
+            // A west-to-east chord on the recorded district has identical
+            // endpoints. Erosion opens it below the old bench. Walk each
+            // public mm to prove the sign, independent of the interval code.
+            var west=sea.SpurPeak(0);
+            int left=west.X-3*pitch/4,right=west.X+3*pitch,row=west.Y-3*pitch/2;
+            foreach(int x in new[]{left,right})
+                Require(old.Grade(x,row)==sea.Grade(x,row),"Gully shot endpoint moved");
+            foreach(var chart in new[]{prior,map})
+            {
+                var field=chart.WithSites(Array.Empty<RidgeSite>());
+                long a=field.Grade(left,row)+RidgeTactics.SensorHeight;
+                long b=field.Grade(right,row)+RidgeTactics.SensorHeight;
+                long gap=long.MaxValue;
+                for(int x=left+1;x<right;x++)
+                    gap=Math.Min(gap,a*(right-x)+b*(x-left)-(long)field.Grade(x,row)*(right-left));
+                bool clear=gap>0;
+                Require(gap!=0 && clear==chart.Gullies,$"{chart.Code} bank ray margin {gap}/{right-left}");
+                foreach(var (x,tx) in new[]{(left,right),(right,left)})
+                {
+                    var rays=new RidgeMap.SurveyRays();
+                    rays.Begin(field,x,row,right-left);
+                    Require(field.Clear(x,row,tx,row) && field.FireLine(x,row,tx,row)==clear &&
+                        rays.FireLine(tx,row)==clear,$"{chart.Code} gully shot {x} to {tx} clear={clear}");
+                }
+            }
+        }
+
+        // True relief on the former apron. Its peaks are separate from
+        // the return. A site may enclose either peak or only cut across
+        // a sloping face with both vertical edge endpoints on flat soil.
+        private static void OutcropSurvey(RidgeMap prior,RidgeMap map,bool district)
+        {
+            var sea=map.Coast!;
+            var old=prior.Coast!;
+            var field=map.WithSites(Array.Empty<RidgeSite>());
+            var before=prior.WithSites(Array.Empty<RidgeSite>());
+            const int pitch=RidgeMap.ReliefPitch,step=pitch/8,floor=RidgeCoast.BankHeight;
+            Require(old.OutcropPeaks.IsEmpty && old.Land.SequenceEqual(sea.Land) &&
+                old.Cuts.ToArray().SequenceEqual(sea.Cuts.ToArray()) && old.Seams.SequenceEqual(sea.Seams) &&
+                old.Shoals.SequenceEqual(sea.Shoals),map.Code+" displaced public shore");
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int sign=bank==0 ? -1 : 1;
+                int corner=OriginX+sign*sea.SideStart;
+                int saddle=(RidgeCoast.ServiceDistance+3*RidgeCoast.DryLength)/2;
+                int across=corner-sign*pitch/2;
+                int inside=corner-sign*(map.Foreland ? saddle : RidgeCoast.ServiceDistance-pitch/2);
+                int start=sea.ShelfTop-RidgeCoast.Slope;
+                int peaks=0,maximum=0,change=0,accessible=0;
+                string label=$"{map.Code} bank {bank}";
+                foreach(var p in sea.OutcropPeaks)
+                {
+                    if((p.X-OriginX)*sign<=0) continue;
+                    int rise=sea.RockRise(p.X,p.Y);
+                    Require(rise>RidgeTactics.SensorHeight && old.Grade(p.X,p.Y)==floor &&
+                        sea.Grade(p.X,p.Y)==floor+rise && sea.Dry(p.X,p.Y,pitch,pitch) &&
+                        start>=p.Y && p.Y>=sea.ShelfTop-sea.MaximumNorthSlope,
+                        $"Outcrop summit {label} {p} height {rise}");
+                    peaks++;
+                    maximum=Math.Max(maximum,rise);
+                    var plate=new RidgeSite(-2,bank,Hull.Depot,p.X+step,p.Y,pitch/2,pitch/2,450,true);
+                    Require(plate.Grade(prior)==(floor,floor) && plate.Grade(map).High==floor+rise,
+                        $"Enclosed outcrop {label} at {p}");
+                    // Distinguish a forest that already covers a crest
+                    // from a change to movement or the new grade itself.
+                    int left=p.X-pitch,right=p.X+pitch;
+                    bool open=before.Clear(left,p.Y,right,p.Y);
+                    Require(field.Clear(left,p.Y,right,p.Y)==open && field.Blocked(p.X,p.Y)==before.Blocked(p.X,p.Y),
+                        $"Changed crest access {label} at {p}");
+                    if(open && rise>=FirstRise)
+                    {
+                        Require(field.Route(left,p.Y,p.X,p.Y)!=null && field.Route(p.X,p.Y,left,p.Y)!=null &&
+                            field.Route(right,p.Y,p.X,p.Y)!=null && field.Route(p.X,p.Y,right,p.Y)!=null,
+                            $"Lost high ground {label} at {p}");
+                        accessible++;
+                    }
+                    if(Math.Abs(corner-p.X)>RidgeCoast.ServiceDistance) continue;
+                    // Two level endpoints still bracket the whole face.
+                    foreach(var (x,tx) in new[]{(across,inside),(inside,across)})
+                    {
+                        var rays=new RidgeMap.SurveyRays();
+                        rays.Begin(field,x,p.Y,Math.Abs(x-tx));
+                        bool passed=before.Clear(x,p.Y,tx,p.Y);
+                        Require(sea.Grade(x,p.Y)==floor && sea.Grade(tx,p.Y)==floor &&
+                            field.Clear(x,p.Y,tx,p.Y)==passed && (!passed || field.Route(x,p.Y,tx,p.Y)!=null) &&
+                            before.FireLine(x,p.Y,tx,p.Y)==before.Visible(x,p.Y,tx,p.Y) &&
+                            !field.FireLine(x,p.Y,tx,p.Y) &&
+                            !rays.FireLine(tx,p.Y),$"Outcrop traversal or sight {label} at {p}");
+                    }
+                }
+                Require(peaks>=2 && accessible>0 && maximum>3*RidgeTactics.SensorHeight,"Missing accessible outcrop "+label);
+
+                // Check sloped interiors and the gap independently of the
+                // crest list. Use both axial pitches of the renderer normal.
+                int samples=0;
+                for(int d=0;d<=3*RidgeCoast.DryLength+RidgeCoast.DockHalf;d+=step)
+                {
+                    int x=corner-sign*d;
+                    for(int y=start;y>=sea.ShelfTop-sea.MaximumNorthSlope;y-=step)
+                    {
+                        int rise=sea.RockRise(x,y);
+                        if(rise==0)continue;
+                        int h=sea.DryGrade(x,y);
+                        var range=sea.DryBounds(x-step,y-step,x+step,y+step);
+                        change=Math.Max(change,Math.Max(Math.Abs(h-sea.DryGrade(x+step,y)),
+                            Math.Abs(h-sea.DryGrade(x,y+step))));
+                        if(h!=floor+rise || old.DryGrade(x,y)!=floor || sea.Wet(x,y) ||
+                            sea.DryBounds(x,y,x,y)!=(h,h) || range.Low>h || range.High<h ||
+                            (map.Foreland ? Math.Abs(d-saddle)<=pitch :
+                                d>=RidgeCoast.ServiceDistance && d<=3*RidgeCoast.DryLength) || change>step+1)
+                            throw new InvalidOperationException(
+                                $"Outcrop support {label} at {x},{y} h={h} rise={rise} range={range} step={change}/{step}");
+                        samples++;
+                    }
+                }
+                // A vertical, off-axis face crosses the first bed. Neither
+                // the centre nor the four corners attain its true high point.
+                var summit=sea.OutcropPeaks.ToArray().First(p=>(p.X-OriginX)*sign>0);
+                int edge=summit.X-sign*pitch/2;
+                var strip=new RidgeSite(-2,bank,Hull.Depot,edge-sign*step,summit.Y-pitch,
+                    step,2*pitch,0,true);
+                int low=int.MaxValue,high=int.MinValue;
+                void Sample(int x,int y)
+                {
+                    int h=sea.Grade(x,y);
+                    low=Math.Min(low,h); high=Math.Max(high,h);
+                }
+                for(int y=strip.Y-2*pitch;y<=strip.Y+2*pitch;y++)
+                {
+                    Sample(edge,y);
+                    Sample(edge-sign*2*step,y);
+                }
+                for(int x=strip.X-step;x<=strip.X+step;x++)
+                {
+                    Sample(x,strip.Y-2*pitch);
+                    Sample(x,strip.Y+2*pitch);
+                }
+                var actual=strip.Grade(map);
+                Require(actual==(low,high),$"Vertical bed {label} expected {low}..{high} got {actual}");
+                int lane=corner-sign*saddle;
+                // Keep the old lane plate even where an existing woodlot
+                // prevents building. Require an actual full-size depot on
+                // each bank, with an open work face and a clear service run.
+                var pad=new RidgeSite(true,0,bank,Hull.Depot,lane,start-4*pitch,scale:map.Scale);
+                var tilted=new RidgeSite(true,0,bank,Hull.Depot,summit.X,summit.Y,scale:map.Scale);
+                Require(pad.Grade(prior)==(floor,floor) && pad.Grade(map)==(floor,floor) &&
+                    before.Fits(pad)==field.Fits(pad) &&
+                    before.FireLine(lane,start-pitch,lane,start-6*pitch)==field.FireLine(lane,start-pitch,lane,start-6*pitch),
+                    $"Changed build plate or lane {label} at {pad.X},{pad.Y}");
+                bool WorkSite()
+                {
+                    // Sample the shared approach within half a dock width
+                    // of its axis, stopping before the edge of the apron.
+                    for(int offset=0;offset<=RidgeCoast.DockHalf/2;offset+=pitch)
+                    for(int direction=-1;direction<=1;direction+=2)
+                    for(int d=4*pitch;d<=RidgeCoast.Apron-RidgeCoast.Slope+RidgeCoast.DryLength;d+=pitch)
+                    {
+                        if(offset==0 && direction>0) break;
+                        int x=lane+direction*offset,y=start-d;
+                        var lot=new RidgeSite(true,0,bank,Hull.Depot,x,y,scale:map.Scale);
+                        if(!before.Fits(lot) || !field.Fits(lot) || lot.Grade(prior)!=(floor,floor) ||
+                            lot.Grade(map)!=(floor,floor) || !lot.WorkFrontage(field).Any()) continue;
+                        if(field.FireLine(x,y+3*pitch,x,y-2*pitch)) return true;
+                    }
+                    return false;
+                }
+                Require(WorkSite(),"Missing full depot, frontage or clear lane "+label);
+                Require(tilted.Foundation(prior).Supported && !tilted.Foundation(map).Supported &&
+                    !field.Fits(tilted),$"Outcrop missed by depot foundation {label} at {summit}");
+                Console.WriteLine($"OUTCROPS {label} peaks={peaks} rise={maximum}mm samples={samples} step={change}/{step}mm accessible={accessible}");
+            }
+
+            if(!district)return;
+            if(map.Foreland)
+            {
+                // The long lateral shot shows both sides of the relay.
+                // Two rocks rising only near the frame edge used to pass
+                // a summit count while leaving this entire crossing bare.
+                var apron=prior.WithOutcrops();
+                foreach(int side in new[]{-1,1})
+                {
+                    int sx=-215000+side*4*pitch;
+                    Require(apron.Grade(sx,-400000)==floor &&
+                        sea.Grade(sx,-400000)>floor+2*RidgeTactics.SensorHeight &&
+                        field.Route(-215000,-400000,sx,-400000)!=null,
+                        $"Missing accessible relay shoulder {map.Code} at {sx}");
+                }
+            }
+            // Staged simultaneous siting on the recorded district. Keep
+            // the actual worker run open beside a full-size depot. The
+            // terrain resolves a sight line independently of mobility.
+            foreach(var survey in new[]{before,field})
+            {
+                var dock=RidgeSiting.Site(survey,21,0,Hull.Dock,-218950,-439000);
+                var store=RidgeSiting.Site(survey,22,0,Hull.Depot,-208000,-418000);
+                var landing=survey.WithSites(new[]{dock});
+                var loaded=survey.WithSites(new[]{dock,store});
+                Require(survey.Fits(dock) && landing.Fits(store) &&
+                    store.Grade(survey)==(floor,floor) && loaded.Blocked(store.X,store.Y) &&
+                    loaded.Clear(-211000,-381000,-215000,-400000) &&
+                    loaded.Clear(-215000,-400000,-218950,-428000) &&
+                    store.WorkFrontage(landing).Any(p=>loaded.Route(-218950,-428000,p.X,p.Y)!=null),
+                    $"Depot interrupted work on {survey.Code}");
+            }
+            // Exact public worker stations from the 31-order district.
+            foreach(var (x,y) in new[]{(-211000,-381000),(-215000,-400000),(-218950,-428000)})
+                for(int side=-1;side<=1;side++)
+                {
+                    int sx=x+side*LaneHalfWidth;
+                    Require(old.Grade(sx,y)==sea.Grade(sx,y) && !sea.Wet(sx,y),
+                        $"Recorded service shoulder moved at {sx},{y}");
+                }
+        }
+
         // Survey construction, independent of the movement and rendering
         // readers. An axis-only implementation mislabels the two half-cells
         // of every cut. Exercise the real chart in both scale directions.
@@ -319,15 +586,21 @@ namespace Crossing
             foreach(int seed in new[]{68231,615,972,25619})
             foreach(bool compact in new[]{false,true})
             foreach(bool expanded in new[]{false,true})
-            foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion})
+            foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion,
+                RidgeMap.GullyVersion,RidgeMap.OutcropVersion,RidgeMap.ForelandVersion})
             {
                 var old=RidgeMap.Generate(seed,compact).WithFrontier(expanded,true).WithCoast().WithBights();
                 var prior=old.WithRelief().AtScale();
-                var map=version==RidgeMap.HeadlandVersion ? prior.WithHeadlands() :
+                var map=version==RidgeMap.ForelandVersion ? prior.WithForeland() :
+                    version==RidgeMap.OutcropVersion ? prior.WithOutcrops() :
+                    version==RidgeMap.GullyVersion ? prior.WithGullies() :
+                    version==RidgeMap.HeadlandVersion ? prior.WithHeadlands() :
                     version==RidgeMap.CapeVersion ? prior.WithCapes() : prior;
                 var sea=map.Coast!;
                 if(map.Capes) CapeContours(prior.Coast!,sea,map.Code);
                 if(map.Headlands) RaisedBanks(prior.WithCapes(),map);
+                if(map.Gullies) GullyColumns(prior.WithHeadlands(),map,seed==68231 && !compact && expanded);
+                if(map.Outcrops) OutcropSurvey(prior.WithGullies(),map,seed==68231 && !compact && expanded);
                 Require(old.Coast!.Cuts.IsEmpty && !sea.Cuts.IsEmpty && old.Code!=map.Code,
                     map.Code+" coast profile identity");
                 if(seed==68231 && expanded)

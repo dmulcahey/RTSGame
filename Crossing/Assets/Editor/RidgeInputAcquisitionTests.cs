@@ -463,6 +463,13 @@ namespace Crossing.Editor
             counts.Include(new Contact { Kind=Hull.Worker,Health=30,State=Work.Gather });
             counts.Include(new Contact { Kind=Hull.Worker,Health=30,State=Work.Gather });
             Require(counts.Summary(2)=="Gathering","empty cargo does not imply idle");
+            Require(DuelDesk.GatherTask(true,false,true)=="Right-click an alloy deposit" &&
+                DuelDesk.GatherTask(false,true,true)=="Select an idle worker to gather" &&
+                DuelDesk.GatherTask(false,false,true)=="Select a worker to gather" &&
+                DuelDesk.GatherTask(false,true,false)=="Select a worker to gather",
+                "opening advice confused a field deposit with the balance or assumed a worker");
+            Require(DuelDesk.SupplyGap(37)=="Works · Civic 0 alloy · Plant needs 37 more",
+                "plant shortfall read as income or the full cost");
 
             Require(DuelDesk.OfferPrice(260,0,null,true)==("260",true) &&
                 DuelDesk.OfferPrice(260,0,null,false)==("260 alloy",false) &&
@@ -477,6 +484,27 @@ namespace Crossing.Editor
             foreach(int type in new[]{100,115,130,150})
             {
                 hud.TextSize=type;
+                hud.BeginLayout(width,height,default);
+                var advice=new DuelDesk.HeaderControls(hud.W,false,hud.PixelScale).Advisory;
+                Require(hud.LabelWidth(DuelDesk.SupplyGap(RidgeConfig.MaxPriceQuote),12,false)<=advice.width-222 &&
+                    hud.LabelWidth(DuelDesk.GatherTask(true,false,true),13,true)<=advice.width-222,
+                    $"opening supply advice clipped at {width}/{type}");
+                // The availability mark is paint over a single command.
+                // A press while locked must never carry into an enabled frame.
+                var probe=DuelDesk.OfferArea(320,400,4,0);
+                var denied=new DuelDesk.OrderFace(hud,probe,"260",0,RidgeCapacity.Sites,true);
+                var pointer=hud.Actual(denied.Lock(false)).center;
+                int accepted=0;
+                var submitted=new List<FieldHud.HitKey>();
+                var target=new FieldHud.HudTarget(1,2);
+                void Accept()=>accepted++;
+                hud.Cell(probe,Accept,enabled:false,stacked:true,binding:target);
+                hud.SaveHits(submitted);
+                Require(hud.Hit(pointer,true) && accepted==0 && !hud.Traverse(1),"locked offer took input or clicked through");
+                hud.BeginLayout(width,height,default);
+                hud.Cell(probe,Accept,stacked:true,binding:target);
+                Require(!hud.SameHit(submitted,pointer) && hud.Hit(pointer,true) && accepted==1,
+                    "stale offer press survived unlock or new press missed");
                 hud.BeginLayout(width,height,default);
                 // The old exit target directly below Stop and the gutters
                 // between lookup, selection and research must release input.
@@ -548,6 +576,13 @@ namespace Crossing.Editor
                         Require(Fits(sign) && Fits(name) && Fits(fee) && !sign.Overlaps(name) &&
                             !sign.Overlaps(fee) && !name.Overlaps(fee),$"order face {width}/{type}");
                         var mark=hud.Actual(row.Currency);
+                        var seal=hud.Actual(row.Lock(false));
+                        bool Clear(Rect box)=>Fits(box) && box.Overlaps(sign) && box.xMax<=name.x &&
+                            box.yMax<=fee.y && !box.Overlaps(mark) && !box.Overlaps(hud.Actual(row.Limit));
+                        var shifted=seal;
+                        shifted.x=name.x;
+                        Require(row.Lock(true)==default && seal.width>=9 && seal.height>=9 &&
+                            Clear(seal) && !Clear(shifted),$"availability cue {width}/{type} slot {slot}/{count}");
                         Require(alloy ? Fits(mark) && mark.x>=button.x+pad && mark.xMax<fee.x &&
                             !mark.Overlaps(sign) && !mark.Overlaps(name) : row.Currency==default,
                             $"currency mark {width}/{type} slot {slot}/{count}");

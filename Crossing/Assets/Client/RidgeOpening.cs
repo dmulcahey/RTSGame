@@ -18,7 +18,7 @@ namespace Crossing
 
         private static string OpeningBrief(RidgeConfig rules,Side team,bool works)
         {
-            if (!works) return "Right-click Alloy with a worker to gather.";
+            if (!works) return "Select a worker and right-click an alloy deposit.";
             return team==Side.FarShore
                 ? "Anchor on open ground to refine alloy."
                 : $"Civic uses {rules.WorksReserve} MW or build for {rules.WorksBuildPrice} alloy.";
@@ -118,6 +118,16 @@ namespace Crossing
             return (id,title,$"{detail} · {target.Health}/{target.Maximum} HP");
         }
 
+        // Name the field target, not the identically named treasury balance.
+        // Finding a deposit never supplies or expands a selection.
+        internal static string GatherTask(bool workerSelected,bool emptySelection,bool idle)=>
+            workerSelected ? "Right-click an alloy deposit" :
+            emptySelection && idle ? "Select an idle worker to gather" : "Select a worker to gather";
+
+        // The civic connection costs no alloy, but still draws grid power.
+        // Show the independent plant's remaining cost, never a predicted gain.
+        internal static string SupplyGap(int due)=>$"Works · Civic 0 alloy · Plant needs {due} more";
+
         private (FirstFocus Focus,int Id,string Title,string Detail,string Link) FirstOrder(DuelView v)
         {
             if (firstOrdersDismissed || !CanCommand || clean || planning || placement.HasValue ||
@@ -187,11 +197,10 @@ namespace Crossing
                 return (FirstFocus.Build,0,receipt,CompactCommands ? $"Depot {price} · Pick a site." : $"Depot {price} alloy · left-click open ground.","Place depot");
             int node=OpeningAlloy(v);
             if (node<0) return default;
-            string detail=works.Phase==SitePhase.Cold ? $"Works · Civic free or +{due} for plant" :
+            string task=GatherTask(selected.Count!=0 && HasSelectedWorker(v),selected.Count==0,free);
+            string detail=works.Phase==SitePhase.Cold ? SupplyGap(due) :
                 alloy ? $"Depot {price} · {price-v.Stock} alloy short" :
-                paid ? "Worker · Right-click Alloy." : "Send idle workers to haul.";
-            string task=selected.Count==0 ? free ? "Select idle workers to gather" : "Select a worker to gather" :
-                HasSelectedWorker(v) ? "Right-click Alloy to gather" : "Select a worker to gather";
+                paid ? task : "Send idle workers to haul.";
             return (FirstFocus.Alloy,node,paid?receipt:task,detail,"Find alloy");
         }
 
@@ -409,7 +418,8 @@ namespace Crossing
                 var current=FirstOrder(now);
                 if (current.Focus!=cue.Focus || current.Id!=cue.Id) return;
                 FocusFirstOrder(now,current.Focus,current.Id);
-            },binding:new HudTarget(cue.Id,(int)cue.Focus,revision:v.ConfigRevision));
+            },binding:new HudTarget(cue.Id,(int)cue.Focus,revision:v.ConfigRevision),
+                glyph:cue.Focus==FirstFocus.Alloy ? Sign.Focus : null);
             CommandKey(dismiss,"Dismiss","",()=>firstOrdersDismissed=true);
         }
 

@@ -24,21 +24,36 @@ float3 SeaSwell(float2 p, float4 channel)
     return waves * (.26 + .74*fetch) * shoaling * SeaMix(p) * (1-_Still);
 }
 
-// A wind front crosses the inlet independently of the advected current.
-// Filter short facets in the mip chain rather than driving extra vertices.
-float2 SeaChop(float2 p, float2 curl, float4 ripples, float4 groups,
-               float blend, float fetch, float depth)
+// The three-metre grid carries only the long swell. Between its
+// crests, two shorter gravity waves cross in packets. Shade their
+// slopes, leaving both the displaced tide and the sounding intact.
+float2 SeaChop(float2 p, float2 curl, float4 groups, float blend,
+               float fetch, float depth, float pixel)
 {
     float2 wind = _Estuary.zw;
     float2 along = float2(wind.y,-wind.x);
-    float2 reach = float2(dot(p,along),dot(p,wind));
+    float2 reach = float2(dot(p,along),dot(p,wind)) + .22*curl;
     float t = _ValleySeconds * (1-_Still);
+    // Filter the capillary slopes in their own frames. Turn the second
+    // gradient back through the same angle before adding the two.
     float4 chop = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
-        (reach + float2(.043,.73)*t + .23*curl) * float2(.067,.259));
-    float spread = saturate(.35 + .75*groups.b + .35*(chop.b-.5));
-    float2 rough = float2(.073,.19)*(chop.rg-.5) + .26*ripples.xy;
+        (reach + float2(.05,.79)*t) * float2(.081,.201));
+    float2 skew = float2(.8*reach.x-.6*reach.y,.6*reach.x+.8*reach.y);
+    float2 shortWave = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
+        (skew + float2(-.03,.52)*t) * float2(.146,.328)).rg;
+    float2 a = (chop.rg-.5)*float2(.086,.184);
+    float2 b = (shortWave-.5)*float2(.070,.137);
+    float2 rough = a + float2(.8*b.x+.6*b.y,.8*b.y-.6*b.x);
+    float2 fine = along*rough.x + wind*rough.y;
+    float packet = smoothstep(.34,.66,.55*groups.b+.45*chop.b);
+    float2 run = Wave(p,.936*wind-.352*along,1.57,.0063,1.43).yz;
+    float2 crossSea = Wave(p,.697*wind+.717*along,.79,.0029,.57).yz;
+    // Withdraw each train before its crests occupy only a few pixels.
+    run *= 1-smoothstep(.17,.49,pixel);
+    crossSea *= 1-smoothstep(.085,.245,pixel);
+    float2 crests = run*(.48+.52*packet) + crossSea*(1.41-packet);
     float scale = blend * (.24+.76*fetch) * (.42+.58*smoothstep(.18,2.4,depth));
-    return (along*rough.x + wind*rough.y) * spread * scale;
+    return (.91*fine+crests) * ((.36+.84*packet)*scale);
 }
 
 // Four closest columns. At the neighbour switch, an omitted drop is

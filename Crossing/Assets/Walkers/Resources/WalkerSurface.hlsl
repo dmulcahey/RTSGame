@@ -505,7 +505,12 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     if (i.local.w > 1.5 && _HeavyFinish < .5)
     {
         RidgeScar(i.local.xyz,_RidgeScar,i.identity.z,f.paint,f.metal,f.roughness);
-        ambient *= skyVisibility;
+        if (_ValleySun.w > .5)
+        {
+            ambient = RidgeDome(ambient,n,sun.color,sun.direction,shadow,1);
+            sun.color *= RidgeBeam();
+        }
+        ambient *= RidgeDiffuseAccess(skyVisibility,f.paint,f.metal);
         float3 returnSky = RidgeEquipmentSky(f.paint,n.y,f.emission,skyVisibility*f.visibility);
         ambient = RidgeEquipmentDiffuse(ambient,returnSky,f.metal);
         float3 tactical = f.paint * (ambient * RidgeSkyFill(i.world,n) + sun.color * saturate(dot(n, sun.direction)) * shadow);
@@ -547,9 +552,16 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     float3 bounce = lerp(float3(.204,.158,.109),float3(.08,.17,.188),onBridge);
     // The diffuse cube is the global sky. Both detail paths must
     // lose its covered lobe before the separate ground return.
+    if (_ValleySun.w > .5)
+    {
+        ambient = RidgeDome(ambient,f.normal,sun.color,sun.direction,shadow,1);
+        sun.color *= RidgeBeam();
+    }
     float openSky = RidgeSkyFill(i.world,f.normal);
     ambient *= openSky;
-    ambient *= skyVisibility;
+    ambient *= RidgeDiffuseAccess(skyVisibility,f.paint,f.metal);
+    if (_ValleySun.w > .5)
+        reflection *= RidgeSkySpecular(skyVisibility * openSky,f.roughness,reflected.y);
     ambient += bounce * saturate(.65-.65*f.normal.y);
     reflection = lerp(reflection, bounce, .46*smoothstep(.07,.79,-reflected.y));
     float3 equipmentSky = RidgeEquipmentSky(f.paint,f.normal.y,f.emission,openSky*skyVisibility);
@@ -569,7 +581,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
         CLUSTER_LIGHT_LOOP_SUBTRACTIVE_LIGHT_CHECK
         Light lamp = GetAdditionalLight(lightIndex, i.world, half4(1,1,1,1), true);
         lamp.color *= skyVisibility;
-        color += LightingPhysicallyBased(brdf, lamp, f.normal, v, true, false);
+        color += LightingPhysicallyBased(brdf, lamp, f.normal, v, _ValleySun.w < .5, false);
     }
     #endif
     uint lights = GetAdditionalLightsCount();

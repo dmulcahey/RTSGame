@@ -19,6 +19,86 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void TerminalLampsFollowTheObservedPier()
+        {
+            // Read the native lenses independently of the renderer positions.
+            // Include a non-uniform pier, pooling and the dark survey pass.
+            void Inspect(int seat,bool far)
+            {
+                var (report,unit,_)=ValleyMeshDataTests.TidalFixture(seat,seat==0 ? 73 : 3527,true,false);
+                if (far) report=report.PairedView(Side.FarShore,Side.Custodians);
+                var owner=new GameObject("Terminal light witness");
+                try
+                {
+                    using var motion=new RidgeMotion();
+                    using var fleet=new RidgeFleetView(owner.transform,new RidgeLocalSettings(new[]{"-batchmode"}));
+                    void Present()
+                    {
+                        motion.Advance(report,null!,0,0,true);
+                        fleet.Present(report,motion);
+                    }
+
+                    unit.BuildTicks=1;
+                    Present();
+                    Check(owner.GetComponentsInChildren<Light>().Length==0,"An unfinished pier threw light.");
+                    unit.BuildTicks=0;
+                    Present();
+                    var lamps=owner.GetComponentsInChildren<Light>(true);
+                    Check(lamps.Length==(far ? 3 : 10),"Missing or duplicated terminal fittings.");
+                    var stations=new HashSet<Vector3>();
+                    foreach (var lamp in lamps)
+                    {
+                        Check(lamp.isActiveAndEnabled,"Dark fitting on completed pier.");
+                        if(lamp.name!="Rail light") continue;
+                        var t=lamp.transform;
+                        var lens=t.localPosition;
+                        var fall=t.parent.InverseTransformDirection(t.forward);
+                        Check(!far && stations.Add(lens) && lamp.type==LightType.Spot &&
+                            fall.y<0 && fall.x*lens.x<0 && Mathf.Abs(fall.z)<.001f &&
+                            lamp.range>0 && lamp.range<lens.y*t.parent.localScale.y-.057f,
+                            "Rail lamp missed its walk or reached the sea.");
+                        var levels=t.parent.GetComponent<LODGroup>().GetLODs();
+                        Check(levels.Length==3,"Missing pier level.");
+                        foreach (var lod in levels)
+                        {
+                            var mesh=lod.renderers[0].GetComponent<MeshFilter>().sharedMesh;
+                            var points=mesh.vertices;
+                            var colours=mesh.colors32;
+                            var sum=Vector3.zero;
+                            int count=0;
+                            for (int i=0;i<points.Length;i++)
+                            {
+                                if (colours[i].a!=190 || (points[i]-lens).sqrMagnitude>.04f) continue;
+                                sum+=points[i];
+                                count++;
+                            }
+                            Check(count>=10 && Vector3.Distance(sum/count,lens)<.0001f,
+                                "Rail light separated from the amber drum in "+mesh.name);
+                        }
+                    }
+                    Check(stations.Count==(far ? 0 : 4),"Incorrect rail lighting for faction.");
+                    var survey=new RidgeField.ObserverLights();
+                    fleet.CollectLights(survey);
+                    survey.Set(false);
+                    foreach(var lamp in lamps) Check(!lamp.enabled,"A terminal lit the public survey.");
+                    survey.Set(true);
+                    foreach(var lamp in lamps) Check(lamp.isActiveAndEnabled,"Lamp lost after the survey.");
+                    fleet.Clear();
+                    foreach(var lamp in lamps) Check(!lamp.enabled,"A retired pier threw light.");
+                    Present();
+                    foreach(var lamp in lamps) Check(lamp.isActiveAndEnabled,"Pooled pier lost its fittings.");
+                    Check(owner.GetComponentsInChildren<Light>(true).Length==lamps.Length,"Leaked pooled lights.");
+                }
+                finally { UnityEngine.Object.DestroyImmediate(owner); }
+            }
+            Inspect(0,false);
+            Inspect(0,true);
+            Inspect(1,false);
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void LandingFollowsInstalledDock()
         {
             // Use the production bank-cut fixture. Decode the surface record

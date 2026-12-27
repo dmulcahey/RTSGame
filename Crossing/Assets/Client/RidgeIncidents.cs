@@ -31,8 +31,8 @@ namespace Crossing
         {
             internal readonly int X, Y;
             internal RidgeIncident Item;
-            internal Impact LastZero, LastDamage;
-            internal int ZeroTail;
+            internal Impact LastZero, LastDamage, LastHigh;
+            internal int ZeroTail, LastLossTick;
             internal bool Pending;
             internal Front? Next;
 
@@ -92,7 +92,7 @@ namespace Crossing
         }
 
         private static IncidentUrgency Danger(in Impact hit) =>
-            // Only a validated District ZeroHull can reach here without damage.
+            // Only a validated ZeroHull can reach here without damage.
             hit.Damage == 0 ? IncidentUrgency.Information :
             hit.Kind == Hull.Base ? IncidentUrgency.Critical :
             hit.Lost || hit.Kind == Hull.Worker || RidgeDesigns.Building(hit.Kind) || RidgeDesigns.Industrial(hit.Kind)
@@ -110,7 +110,11 @@ namespace Crossing
             ref var item = ref front.Item;
             var danger = Danger(hit);
             bool escalated = danger > item.Urgency;
-            if (escalated || hit.Lost && item.Losses == 0)
+            // Losses counts the whole front. Only a recent loss can coalesce
+            // this warning, even if ordinary hits keep the front alive.
+            bool newLoss = hit.Lost && (item.Losses == 0 ||
+                hit.Tick - front.LastLossTick > BattleEvent.PresentationTicks);
+            if (escalated || newLoss)
             {
                 item.AlertSerial = hit.Serial;
                 item.Acknowledged = false;
@@ -128,13 +132,18 @@ namespace Crossing
             else
             {
                 front.LastDamage = hit;
+                if (danger >= IncidentUrgency.High) front.LastHigh = hit;
                 if (front.ZeroTail != 0) front.LastZero = default;
                 front.ZeroTail = 0;
             }
             item.Tick = hit.Tick;
             item.Serial = hit.Serial;
             item.Hits++;
-            if (hit.Lost) item.Losses++;
+            if (hit.Lost)
+            {
+                front.LastLossTick = hit.Tick;
+                item.Losses++;
+            }
             item.Damage += hit.Damage;
             oldest = Math.Min(oldest, hit.Tick);
         }
@@ -158,7 +167,20 @@ namespace Crossing
                     // damage alarm alive. Keep the same front for navigation.
                     if (item.Damage == 0) item.Impact = front.LastZero;
                     else if (tick - front.LastDamage.Tick <= BattleEvent.PresentationTicks)
-                        item.Impact = front.LastDamage;
+                    {
+                        // A continuing skirmish must not pin an expired HQ
+                        // or casualty priority and suppress the next attack.
+                        item.Impact = front.LastHigh.Serial > 0 &&
+                            tick - front.LastHigh.Tick <= BattleEvent.PresentationTicks
+                            ? front.LastHigh : front.LastDamage;
+                        var current = Danger(item.Impact);
+                        if (current != item.Urgency)
+                        {
+                            item.Urgency = current;
+                            item.AlertSerial = item.Serial;
+                            front.Pending = false;
+                        }
+                    }
                     else
                     {
                         item = new RidgeIncident
@@ -167,7 +189,7 @@ namespace Crossing
                             Serial = item.Serial, AlertSerial = item.Serial, Tick = item.Tick,
                             Impact = front.LastZero, Hits = front.ZeroTail, Urgency = IncidentUrgency.Information
                         };
-                        front.LastDamage = default;
+                        front.LastHigh = front.LastDamage = default;
                         front.Pending = false;
                     }
                 }

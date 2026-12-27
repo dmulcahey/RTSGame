@@ -1058,6 +1058,55 @@ esac
             state['jobs'].insert(0, isolation._request('measure', None, None, None))
             self.assertEqual(admit(queued), 'exclusive request ahead')
 
+    def test_wait_accounting_separates_project_hold_and_pressure(self):
+        # A queued root once masked pressure on descendant Watch output
+        # for minutes. No live leases or sensor calls are needed for replay.
+        root = self.project('private-root')
+        child = self.project('private-root/frames')
+        peer = isolation._request('light', root, None, None)
+        job = isolation._request('player', child, None, None)
+        receipt = {}
+        state = dict(jobs=[peer, job])
+        with tempfile.TemporaryFile() as lease, mock.patch.object(isolation, '_observe') as observe:
+            def check(reason, pressure, duration):
+                observe.return_value = dict(self.quiet, pressure_level=pressure)
+                result = isolation._admit(state, job, lease, receipt)
+                self.assertEqual(result, reason)
+                self.assertFalse(job['active'])
+                receipt['reason'] = result
+                with mock.patch.object(time, 'sleep'), mock.patch.object(
+                        time, 'monotonic', side_effect=[0., duration]):
+                    isolation._pause(receipt, duration)
+            check('project in use', 2, .25)
+            peer['active'] = True
+            check('project in use', 1, .125)
+            state['jobs'] = [job]
+            check('memory pressure', 2, .5)
+            self.assertEqual(receipt['blocked_s'], {'project in use': .375, 'memory pressure': .5})
+            self.assertEqual(receipt['reservation_s'], {'queued light ancestor / memory pressure': .25,
+                                                        'active light ancestor / no pressure reason': .125})
+            self.assertEqual(observe.call_count, 3)
+            self.assertNotIn('private-root', json.dumps(receipt))
+            self.assertNotIn(peer['ticket'], json.dumps(receipt))
+            observe.return_value = self.quiet
+            self.assertIsNone(isolation._admit(state, job, lease, receipt))
+            self.assertTrue(job['active'])
+
+    def test_wait_accounting_keeps_fifo_and_exclusive_precedence(self):
+        peer = isolation._request('player', self.project('earlier'), None, None)
+        job = isolation._request('player', self.project('later'), None, None)
+        state = dict(jobs=[peer, job])
+        receipt = {}
+        with tempfile.TemporaryFile() as lease, mock.patch.object(
+                isolation, '_observe', return_value=dict(self.quiet, pressure_level=2)) as observe:
+            self.assertEqual(isolation._admit(state, job, lease, receipt), 'earlier request for this class')
+            self.assertEqual(receipt['waiting_on'], 'queued player class / memory pressure')
+            state['jobs'].insert(0, isolation._request('measure', None, None, None))
+            self.assertEqual(isolation._admit(state, job, lease, receipt), 'exclusive request ahead')
+            self.assertNotIn('waiting_on', receipt)
+            self.assertEqual(observe.call_count, 1)
+            self.assertFalse(job['active'])
+
     def test_mixed_budget_and_adaptive_feedback(self):
         def fits(rows, extra, host=self.host):
             return isolation._fit([{'cost': row} for row in rows], [], extra, host, 0)

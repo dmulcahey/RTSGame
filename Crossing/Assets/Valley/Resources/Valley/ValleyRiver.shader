@@ -310,6 +310,7 @@ Shader "Crossing/ValleyRiver"
                 float inclination = 1;
                 float wallDrop = 0;
                 float optical = 0;
+                float2 bedPlane = 0;
                 if (_Sheltered > .5)
                 {
                     // Project the air-to-water ray to the first bed estimate.
@@ -348,6 +349,15 @@ Shader "Crossing/ValleyRiver"
                     // Keep closer hulls, steep faces and river paths intact.
                     float bedDrop = lerp(drop,min(drop,sea.z),sea.x);
                     optical = (bedDrop+wallDrop)/inclination;
+                    // On a grade the shorter vertical drop underestimates
+                    // extinction. Reuse the ray/plane hit for the return leg
+                    // only where the visible plane reaches the charted floor.
+                    // Allow centimetres of heave, then lose confidence over a
+                    // broken face, a hull or a neighbouring bed triangle.
+                    float miss = abs(shorePath*abs(incoming) - sea.z*abs(face.y));
+                    float bedFit = weight * (1-steep) * smoothstep(.06,.20,abs(incoming))
+                                  * smoothstep(.5,1.1,min(drop,sea.z)) * (1-smoothstep(.06,.24,miss));
+                    bedPlane = float2(min(travel,max(drop,sea.z)/inclination),bedFit);
                     float3 target = world + bent * min(6,optical);
                     float2 shift = ComputeNormalizedDeviceCoordinates(target, UNITY_MATRIX_VP) - uv;
                     float2 edge = min(uv,1-uv);
@@ -369,7 +379,7 @@ Shader "Crossing/ValleyRiver"
                 // the deep offset. Keep it from cloning the rim offshore.
                 float front = _Sheltered > .5 ? max(.025, min(6.,thickness) * .40) : .025;
                 float offsetWeight = 1;
-                if (through <= depth + front) { query = uv; through = bottom; }
+                if (through <= depth + front) { query = uv; through = bottom; bedPlane.y = 0; }
                 else if (_Sheltered > .5 && sea.x > 0 && through <= depth + 2*front)
                 {
                     // Keep the foreground veto. Just inside its valid side,
@@ -446,7 +456,11 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (sea.x > 0)
                     {
-                        float3 estuary = SeaBed(world.xz, bed, path, inclination, min(sea.z,shelfDepth),
+                        // Keep the displaced receiver as an upper bound. A
+                        // foreground fallback retains its original path.
+                        float extra = max(0,min(12,min(bedPlane.x,(through-depth)*rayScale)) - path);
+                        float returnPath = path + bedPlane.y*offsetWeight*extra;
+                        float3 estuary = SeaBed(world.xz, bed, returnPath, inclination, min(sea.z,shelfDepth),
                                                 sea.y, shadow, daylight, caustic, light, sky);
                         result = lerp(result,estuary,sea.x);
                     }
@@ -472,6 +486,12 @@ Shader "Crossing/ValleyRiver"
                 spray += direct * (.19 + .42*saturate(dot(n,lamp.direction)));
             }
 
+            float WaveFootprint(float3 n)
+            {
+                float3 dx = ddx(n), dz = ddy(n);
+                return saturate(7.5 * sqrt(dot(dx,dx)+dot(dz,dz)));
+            }
+
             half4 Fragment(Varying i) : SV_Target
             {
                 float2 p = i.world.xz;
@@ -491,6 +511,7 @@ Shader "Crossing/ValleyRiver"
                 float4 wake = SAMPLE_TEXTURE2D_LOD(_ValleyWake,sampler_ValleyWake,i.uv,0) * _ValleyWakeOn;
                 wake *= smoothstep(0,.04,min(i.uv.y,1-i.uv.y));
                 float4 meander, fine, rafts, silk, swirl;
+                float pixel = max(length(ddx(p)),length(ddy(p)));
                 float2 slope = i.gradient + wake.gb;
                 float2 facets = 0;
                 float pressure = 0;
@@ -519,6 +540,8 @@ Shader "Crossing/ValleyRiver"
                     silk = lerp(foamB,foamA,weight);
                     float transit = smoothstep(.07,1.47,length(flow));
                     facets = fine.xy * (.39+.54*transit+.51*shear+.84*rapid);
+                    // Let the wind spectrum take over from the river strands.
+                    facets *= 1-.24*sea.x;
                     slope += facets;
                     // Blend sampled coverage so the outer edges do not
                     // sweep sideways as the two traces exchange weight.
@@ -534,7 +557,7 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (i.channel.w < 0)
                     {
-                        float2 chop = SeaChop(p,curl,fine,swirl,sea.x,sea.y,sea.z);
+                        float2 chop = SeaChop(p,curl,swirl,sea.x,sea.y,sea.z,pixel);
                         slope += chop;
                         facets += chop;
                     }
@@ -575,7 +598,6 @@ Shader "Crossing/ValleyRiver"
                 float3 ring = 0;
                 UNITY_BRANCH if (_RidgeClimate.x > 0 && _RainDetail > 0 && _Still < .5)
                 {
-                    float pixel = max(length(ddx(i.world.xz)),length(ddy(i.world.xz)));
                     float3 contact = RidgeRainContact(i.world,_ValleySeconds,pixel) * RidgeOpenSky(i.world);
                     slope += contact.xy * .095;
                     rainTip = contact.z;
@@ -585,10 +607,9 @@ Shader "Crossing/ValleyRiver"
                         ring = sea.x * SeaRain(i.world,flow,pixel,_ValleySeconds);
                 }
                 float3 n = normalize(float3(-slope.x,1,-slope.y));
-                // Normal variance over the pixel footprint broadens the
-                // specular lobe and filters the mipmapped mirror together.
-                float3 dx = ddx(n), dz = ddy(n);
-                float footprint = saturate(7.5 * sqrt(dot(dx,dx)+dot(dz,dz)));
+                // Filter the unresolved short waves before adding the
+                // separate mirror and solar responses.
+                float footprint = WaveFootprint(n);
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
                 float4 coord = TransformWorldToShadowCoord(i.world, true);
                 Light sun = GetMainLight(coord, true, true);
@@ -643,20 +664,22 @@ Shader "Crossing/ValleyRiver"
                     if (i.channel.w < 0)
                     {
                         SeaWash(sea.x,sea.y,sea.z,shelfDepth,washPath,patches,i.gradient,
-                                swirl.b,fine,shadow*daylight,water,foam);
+                                swirl.b,float4(facets,fine.zw),shadow*daylight,water,foam);
                         // Let the advected cross-waves interrupt long rows
                         // of wind glints. The wet wall shelters the wind but
                         // only actual overhead cover shelters falling rain.
-                        float2 ripple = (6*facets + 4.5*fine.xy) * (sea.x*(1-.8*lee)*(1-_Still));
+                        float2 ripple = (6.1*facets + 3.8*fine.xy) * (sea.x*(1-.8*lee)*(1-_Still));
                         ripple *= 1-smoothstep(.32,.8,footprint);
                         ripple *= rsqrt(1+10*dot(ripple,ripple));
                         // Wind steers the narrow solar return. Short rings
                         // turn the broad sky return and the anchored mirror
                         // without scattering the sun into subpixel sparks.
                         film = normalize(n - n.y*float3(ripple.x,0,ripple.y));
-                        sunFacet = normalize(lerp(n,film,.20));
+                        sunFacet = normalize(lerp(n,film,.235));
                         float3 tilt = n.y*float3(ring.x,0,ring.y);
-                        mirror = normalize(n-.075*tilt);
+                        // Resolve the low side of the same capillary field
+                        // in the planar return. Its existing foot stays fixed.
+                        mirror = normalize(n - n.y*float3(ripple.x,0,ripple.y)*.095 - .075*tilt);
                         film = normalize(n - n.y*float3(ripple.x,0,ripple.y) - tilt);
                         grazing = 1-saturate(dot(film,v));
                     }
@@ -680,7 +703,9 @@ Shader "Crossing/ValleyRiver"
                 }
                 foam *= (1-_Still);
                 float anchor = smoothstep(.025,.85,min(washPath,metres));
-                float3 reflection = Reflected(i.world,mirror,v,max(wake.a,foam*_Sheltered),footprint,anchor,facets*(.5*lee));
+                // The reflected scene now sees more of the capillary
+                // slope than the bed. Filter its own angular variation.
+                float3 reflection = Reflected(i.world,mirror,v,max(wake.a,foam*_Sheltered),WaveFootprint(mirror),anchor,facets*(.5*lee));
                 float3 light = sun.color * shadow;
                 float3 h = SafeNormalize(sun.direction+v);
                 float spread = 1 + _Sheltered*footprint*footprint*4;
@@ -701,7 +726,12 @@ Shader "Crossing/ValleyRiver"
                 {
                     // The canopy of fine wavelets reflects a larger patch
                     // of the same sky where a resolved crest faces the eye.
-                    float spreadSky = ring.z * (.47+.50*abs(dot(v.xz,ring.xy)));
+                    // Only the leaning face of the expanding wave can
+                    // catch the bright sky. Crossing crests interrupt the
+                    // arc without moving the impact or resetting its age.
+                    float facing = dot(v.xz,ring.xy)*rsqrt(.014+dot(ring.xy,ring.xy));
+                    float arc = smoothstep(-.18,.74,facing+2*dot(n.xz,v.xz));
+                    float spreadSky = ring.z * (.12+.85*arc);
                     color = lerp(color,RidgeRainLight(reflect(-v,film)),spreadSky);
                 }
                 color += light*glint;
@@ -730,7 +760,7 @@ Shader "Crossing/ValleyRiver"
                 #endif
                 uint count = GetAdditionalLightsCount();
                 LIGHT_LOOP_BEGIN(count)
-                    RiverLamp(GetAdditionalLight(lightIndex,i.world,half4(1,1,1,1),true), n, v, color, spray);
+                    RiverLamp(GetAdditionalLight(lightIndex,i.world,half4(1,1,1,1),true), mirror, v, color, spray);
                 LIGHT_LOOP_END
                 #endif
                 color = lerp(color,spray,foam*.93);

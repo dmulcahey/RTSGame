@@ -111,16 +111,17 @@ namespace Crossing
             // are relative to the previous clear key. Keep night and dawn
             // at their original absolute intensities, including on a seek.
             internal const float ClearGain = 2f;
-            private const float NightReturn = .82f;
+            // The secondary bank is unshadowed. Its contribution must
+            // stay below the .7144 night key, even on the leeward bank.
+            private const float NightReturn = .32f;
             internal const float ClearReturn = NightReturn * .25f;
             internal readonly float Strength, BankReturn, Exposure, Saturation, GradeWeight;
             internal readonly Color Key, Filter;
             internal readonly Vector4 Conditions;
             internal readonly int SettledPhase;
 
-            // Rain already returns most of the low beam to the cloud dome
-            // on natural surfaces. Keep its grade cool, with a near-neutral
-            // opening in the cloud and a weaker opposite unshadowed bank.
+            // The same public phase redistributes the beam on all land
+            // receivers. Retain the lens grade and neutral rain opening.
             private static (float strength,Color key,float bank,float exposure,float saturation,Color filter)
                 Look(int phase,Color day) => phase switch
             {

@@ -406,6 +406,65 @@ namespace Crossing.Editor
             finally { Object.DestroyImmediate(owner); }
         }
 
+        // An oblique dock's long open slip used to place its HP bar over
+        // empty fog. Stage the two separate projections from that command
+        // view. Check the live label reservation without consulting a camera
+        // cache or making the meter into another selectable entity.
+        private static void SiteCondition()
+        {
+            var hud=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
+            var grid=new DuelDesk.MarkerLayout();
+            var dock=new Contact { Id=21,Kind=Hull.Dock,Health=590,Maximum=600 };
+            Check(!RidgeStats.Mobile(dock.Kind) && DuelDesk.Damaged(dock) &&
+                !DuelDesk.Damaged(new Contact { Health=600,Maximum=600 }) &&
+                !DuelDesk.Damaged(new Contact()),"unavailable or repaired site acquired a damage cue");
+            hud.BeginLayout(1920,1080,default);
+            float s=hud.PixelScale;
+            var field=Rect.MinMaxRect(5,74,hud.W-5,hud.H-160);
+            // The projected half-length was 140 HUD units before the
+            // four-unit ring allowance, far above the shed roof.
+            var old=DuelDesk.PlaceHealth(hud,s,new List<Rect>(),hud.Actual(field),
+                new Vector2(593.15f,461.60f)/s,144,true);
+            var observed=new Rect(600,472,84,30);
+            Check(old.HasValue && hud.Actual(old.Value).yMax<observed.y-180,
+                "the old point and radius did not reproduce the detached meter");
+            var anchor=new Vector2(observed.center.x,observed.yMax)/s+Vector2.up*4;
+            grid.Begin(field,s);
+            grid.EndControls();
+            grid.Body(new Rect(340,323,325,170),dock.Id);
+            var tag=grid.Place(anchor,4,70,25,attached:dock.Id)!.Value;
+            var frame=grid.SiteMeter(tag,anchor,dock.Id);
+            var ink=hud.Actual(frame);
+            var fill=hud.Actual(DuelDesk.MeterFill(frame,dock.Health/(float)dock.Maximum));
+            Check(hud.Actual(tag)==observed && ink.center.x==observed.center.x && ink.yMax==observed.y &&
+                ink.width==60 && ink.height>=6 && fill.x>ink.x && fill.xMax<ink.xMax &&
+                grid.SiteMeter(tag,anchor,dock.Id)==default,"dock bar moved its tag, overfilled or duplicated");
+
+            // A building edge can be on either side of the caption. Leave
+            // the direction tick free. Keep the original body and hit box
+            // authoritative even when a control forces the thinner inset.
+            foreach(var (w,h) in new[]{(960,540),(1440,900),(1920,1080),(3440,1440)})
+            foreach(bool below in new[]{false,true})
+            foreach(bool blocked in new[]{false,true})
+            {
+                hud.BeginLayout(w,h,default);
+                var label=new Rect(440,244,70,25);
+                var pin=new Vector2(label.center.x,below ? label.y-4 : label.yMax+4);
+                var other=new Rect(label.x,below ? label.yMax+1 : label.y-7,70,6);
+                grid.Begin(new Rect(0,0,hud.W,hud.H),hud.PixelScale);
+                if(blocked) grid.Control(hud,other);
+                grid.EndControls();
+                Check(grid.SiteMeter(label,pin,0)==default,"absent label left a stray meter");
+                grid.Add(label);
+                var pixels=hud.Actual(grid.SiteMeter(label,pin,0));
+                var box=hud.Actual(label);
+                Check(pixels.width>0 && pixels.height>0 && pixels.x>box.x && pixels.xMax<box.xMax &&
+                    (!blocked || !pixels.Overlaps(hud.Actual(other))) && (blocked ? box.Contains(pixels.center) :
+                        below ? pixels.y==box.yMax : pixels.yMax==box.y),
+                    $"site meter crossed a target or left its label at {w}/{below}/{blocked}");
+            }
+        }
+
         // Compare the final painter at every dot pixel with a direct report
         // scan. Unscaled, fractional and large layouts cross mask word edges.
         // Synthetic marker controls. Keep relation colours separate from the
@@ -414,6 +473,7 @@ namespace Crossing.Editor
         {
             FieldCardBounds();
             FootprintStrokes();
+            SiteCondition();
             var roster=new RidgeRoster(
                 new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,neutral:1<<3),
                 new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
@@ -624,6 +684,13 @@ namespace Crossing.Editor
                 var field=new Rect(0,0,hud.W,hud.H);
                 var grid=new DuelDesk.MarkerLayout();
                 void Dock()=>grid.DockBody(lens,hud,Vector3.zero,turn,size,21);
+                grid.Begin(field,hud.PixelScale);
+                grid.EndControls();
+                Dock();
+                var face=grid.Place(apron.center,4,70,25,attached:21)!.Value;
+                var bar=grid.SiteMeter(face,apron.center,21);
+                Check(hud.Actual(bar).yMax==hud.Actual(face).y && !grid.Fits(bar),
+                    "oblique dock meter detached from the badge or lost its reservation");
                 foreach(var (width,height) in new[]{(30,20),(12,5)})
                 foreach(float x in new[]{apron.x+apron.width/16,apron.xMax-apron.width/16})
                 {

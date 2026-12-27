@@ -690,6 +690,56 @@ namespace Crossing.Editor
             }
         }
 
+        // Compare the actual uploaded surface to the public survey at the
+        // independent crests, including the old cell-centre approximation.
+        // No units, player reports or memory belong in this texture.
+        private static void SurveyCrests()
+        {
+            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
+            Check(RidgeShroud.BankHeights(survey,out var empty)==null && empty==Vector4.zero,
+                "An unraised coast allocated a second height map.");
+            var map=survey.WithForeland().AtScale().WithSites(Array.Empty<RidgeSite>());
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            var bank=RidgeShroud.BankHeights(map,out var bounds) ?? throw new InvalidOperationException("Missing public bank elevations.");
+            timer.Stop();
+            try
+            {
+                var read=AsyncGPUReadback.Request(bank,0);
+                read.WaitForCompletion();
+                Check(!read.hasError,"Bank readback failed.");
+                var data=read.GetData<float>();
+                int w=bank.width/2,h=bank.height,sides=0;
+                float Sample(float a,float b,int offset)
+                {
+                    int i=(int)a,j=(int)b,at=offset+i+j*2*w;
+                    Check(i>=0 && i<w-1 && j>=0 && j<h-1,"Crest outside its own half of the bank atlas.");
+                    return Mathf.Lerp(Mathf.Lerp(data[at],data[at+1],a-i),
+                        Mathf.Lerp(data[at+2*w],data[at+2*w+1],a-i),b-j);
+                }
+
+                float worst=0,cut=0;
+                const int cell=RidgeShroud.Cell;
+                int first=RidgeLayout.OriginX-map.Margin+cell/2,back=map.Bottom-cell/2;
+                foreach(var (x,y) in map.Coast!.OutcropPeaks)
+                {
+                    int dx=x-RidgeLayout.OriginX;
+                    sides|=dx<0 ? 1 : 2;
+                    float a=(Mathf.Abs(dx)*.001f-bounds.x)*(w-1)/bounds.z;
+                    float b=((map.MainY-y)*.001f-bounds.y)*(h-1)/bounds.w;
+                    float truth=map.Grade(x,y)*.001f;
+                    worst=Mathf.Max(worst,Mathf.Abs(truth-Sample(a,b,dx<0 ? 0 : w)));
+                    int i=first+(x-first)/cell*cell,j=back-(back-y)/cell*cell;
+                    float Row(int v)=>Mathf.Lerp(map.Grade(i,v),map.Grade(i+cell,v),(x-i)/(float)cell);
+                    cut=Mathf.Max(cut,truth-.001f*Mathf.Lerp(Row(j),Row(j-cell),(j-y)/(float)cell));
+                }
+                Debug.Log($"Bank heights {bank.width}x{h} built {timer.Elapsed.TotalMilliseconds:F2} ms, " +
+                    $"worst crest error {worst:F4} m, coarse shortfall {cut:F4} m");
+                Check(sides==3 && cut>.18f && worst<.015f,
+                    "The folded bank must resolve both sides below the shoulder threshold and reject the coarse map.");
+            }
+            finally { Object.DestroyImmediate(bank); }
+        }
+
         // Exercise the real shroud, independently of the minimap. Behind an
         // unknown cell, a different opaque silhouette and an opposite colour
         // must leave exactly the same pixel. Move the camera across opposite
@@ -720,7 +770,7 @@ namespace Crossing.Editor
 
                 using var commands=new CommandBuffer { name="Shroud hidden depth and return" };
                 Color32[] Draw(bool reverse,float z,Color bottom,int detail,bool recalled=false,
-                               bool opening=false,Texture2D? sky=null,float? strategicHeight=null)
+                               bool opening=false,Texture2D? sky=null,float? strategicHeight=null,float? commandHeight=null)
                 {
                     var mask=sight.GetPixelData<byte>(0);
                     var depth=opaque.GetPixelData<float>(0);
@@ -742,7 +792,8 @@ namespace Crossing.Editor
                     // and x=+1.3125 for z=.75 in the west-facing control.
                     // The strategic control holds the same XZ rays at z=.75,
                     // with a 130 m vertical drop to the ground or a raised part.
-                    float eyeY=strategicHeight.HasValue ? 130+strategicHeight.Value : opening ? 10 : 18;
+                    float eyeY=strategicHeight.HasValue ? 130+strategicHeight.Value :
+                        commandHeight.HasValue ? 10+commandHeight.Value : opening ? 10 : 18;
                     var eye=new Vector4(reverse ? -6 : 6,eyeY,0,1);
                     var inv=Matrix4x4.zero;
                     inv.m00=inv.m21=1;
@@ -847,6 +898,60 @@ namespace Crossing.Editor
                         "Strategic blend opened the unknown bank or veiled clear ground.");
                 }
 
+                // The identical 1 m receiver can be ground on a crest.
+                // A public crest keeps its feather. A part another metre
+                // above it stays clear, while closed cells remain opaque.
+                mist.SetVector("_BankBounds",new Vector4(-extent/2,-extent/2,extent,extent));
+                mist.SetTexture("_BankHeight",Texture2D.whiteTexture);
+                var crestLight=Draw(false,.75f,Color.white,0,strategicHeight:1);
+                var crestDark=Draw(false,.75f,Color.black,0,strategicHeight:1);
+                var partLight=Draw(false,.75f,Color.white,0,strategicHeight:2);
+                var partDark=Draw(false,.75f,Color.black,0,strategicHeight:2);
+                mist.SetVector("_BankBounds",Vector4.zero);
+                for(int y=0;y<size;y++)
+                {
+                    int edge=y*size+8,hidden=y*size+5;
+                    int crest=crestLight[edge].g-crestDark[edge].g,part=partLight[edge].g-partDark[edge].g;
+                    Check(crest>0 && 2*crest<part && part>byte.MaxValue/6 &&
+                        crestLight[hidden].Equals(crestDark[hidden]) && partLight[hidden].Equals(partDark[hidden]),
+                        "A public crest was classified as a contact, hid a raised contact, or exposed the closed side.");
+                }
+
+                // In the command view one bank is a metre higher than
+                // the other. The same height must feather on the east
+                // slope but keep a raised contact clear on the west.
+                var banks=new Texture2D(4,2,TextureFormat.RFloat,false,true);
+                try
+                {
+                    banks.SetPixelData(new float[]{0,0,1,1,0,0,1,1},0);
+                    banks.Apply(false,true);
+                    mist.SetTexture("_BankHeight",banks);
+                    mist.SetVector("_BankBounds",new Vector4(-extent/2,-extent/2,extent,extent));
+                    int Transmission(bool west,float rise)
+                    {
+                        var white=Draw(west,.75f,Color.white,0,commandHeight:rise);
+                        var black=Draw(west,.75f,Color.black,0,commandHeight:rise);
+                        int total=0;
+                        for(int y=0;y<size;y++)
+                        {
+                            int edge=y*size+(west ? size-9 : 8),closed=y*size+(west ? size-6 : 5);
+                            Check(white[closed].Equals(black[closed]),"A close bank opened the hidden side.");
+                            total+=white[edge].g-black[edge].g;
+                        }
+                        return total;
+                    }
+                    int eastGround=Transmission(false,1),eastPart=Transmission(false,2);
+                    int westGround=Transmission(true,0),westPart=Transmission(true,1);
+                    Check(eastGround<eastPart && eastGround<westPart && westGround<westPart,
+                        $"Close crest/part transmission east {eastGround}/{eastPart} west {westGround}/{westPart}.");
+                }
+                finally
+                {
+                    mist.SetTexture("_BankHeight",null);
+                    mist.SetVector("_BankBounds",Vector4.zero);
+                    Object.DestroyImmediate(banks);
+                }
+
                 // These steep rays never see the horizon blend. Only the
                 // broad incident light can change the fully closed bank.
                 var low=Draw(false,.25f,Color.magenta,2,sky:Texture2D.blackTexture);
@@ -878,6 +983,7 @@ namespace Crossing.Editor
         public void SurveyMaterialPreservesColorsClampedEdgesAndTint()
         {
             Check(SystemInfo.supportsAsyncGPUReadback,"Requires GPU readback.");
+            SurveyCrests();
             ClosedBankRejectsHiddenDepth();
             var material=RidgeShroud.CreateOverlay();
             Check(material!=null,"Missing survey overlay shader.");

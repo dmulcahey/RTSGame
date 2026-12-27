@@ -152,7 +152,7 @@ namespace Crossing
         {
             display.Hide();
             if(idle.Count<RidgeCapacity.Render.Contacts) idle.Add(display);
-            else Object.Destroy(display.Root.gameObject);
+            else Release(display.Root.gameObject);
         }
 
         internal void Clear()
@@ -175,7 +175,7 @@ namespace Crossing
             if (scale.PhysicalRevision!=v.Layout.Scale.PhysicalRevision)
             {
                 Clear();
-                foreach (var retired in idle) Object.Destroy(retired.Root.gameObject);
+                foreach (var retired in idle) Release(retired.Root.gameObject);
                 idle.Clear();
                 dockSockets.Clear();
                 scale = v.Layout.Scale;
@@ -373,12 +373,20 @@ namespace Crossing
             return ground+rotation*(Vector3.up*(Height(c.Kind)*factor.y)+(t>.0001f ? a*(.92f/t) : Vector3.zero));
         }
 
+        private static void Release(Object item)
+        {
+#if UNITY_EDITOR
+            if (!Application.isPlaying) { Object.DestroyImmediate(item); return; }
+#endif
+            Object.Destroy(item);
+        }
+
         public void Dispose()
         {
-            if (litTerminal != null) Object.Destroy(litTerminal);
-            if (terminal != null) Object.Destroy(terminal);
-            Object.Destroy(spray);
-            Object.Destroy(root.gameObject);
+            if (litTerminal != null) Release(litTerminal);
+            if (terminal != null) Release(terminal);
+            Release(spray);
+            Release(root.gameObject);
         }
     }
 }

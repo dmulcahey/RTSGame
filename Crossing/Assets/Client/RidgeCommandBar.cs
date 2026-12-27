@@ -147,8 +147,8 @@ namespace Crossing
         // gameplay state, and sample one shared mipmapped texture per sign.
         // The slab faces have different coverage, so they also read in mono.
         private enum Sign { Arcade, Vane, Alloy, Rare, Force, Queue, Group, Worker,
-            Guard, Scout, Heavy, Depot, Tower, Base, Dock, Skimmer, Cutter, Ferry, Halt, Focus }
-        private const int SignColumns=5, SignRows=4, SignPixels=96;
+            Guard, Scout, Heavy, Depot, Tower, Base, Dock, Skimmer, Cutter, Ferry, Halt, Focus, Lock }
+        private const int SignColumns=7, SignRows=(int)Sign.Lock/SignColumns+1, SignPixels=96;
         private Texture2D? signs;
         private static Texture2D MakeSigns()
         {
@@ -287,6 +287,12 @@ namespace Crossing
             Path(2.5f,lit,28,20,28,28,20,28);
             Path(2.5f,lit,12,28,4,28,4,20);
             Bar(13,13,6,6);
+            // A closed shackle must read at half the ordinary emblem size.
+            // Leave a clear slot through the body on monochrome displays.
+            Begin(Sign.Lock);
+            Path(4,lit,9,15,9,9,12,5,20,5,23,9,23,15);
+            Bar(4,13,24,16);
+            Bar(14,17,4,8,0);
             var texture=new Texture2D(width,height,TextureFormat.RGBA32,true,true)
             {
                 name="Command marks", filterMode=FilterMode.Trilinear, wrapMode=TextureWrapMode.Clamp

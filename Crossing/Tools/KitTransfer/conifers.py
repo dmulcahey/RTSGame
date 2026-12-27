@@ -16,8 +16,8 @@ TREES = ("Fir", "FirSlim", "FirWide", "Larch", "LarchSlim", "LarchWide")
 # A refreshed companion alone cannot supersede a needle stream.
 STUDY = "083fd09065af88c4ff2523e3a348ae4938ef21d2a40db0b8a12399d5e17ba4ff"
 REBUILT = {
-    "Fir": "d7e1e2be768ee50ad98cbb00a28bc15635d522405ae871dc76bcb7327f6fe95e",
-    "FirWide": "bcd6f929a520c41e426a89f9f1847d488885cf72b7f41519880d7323a61fa500"
+    "Fir": "50d39141f17d7fa16eda4f3b02cda1c8dde0f6868d68f5da88e7c0475aec8cab",
+    "FirWide": "216dfcc8ac60080710947de8d2d158971f0daffb4a9104b3ddf19964e25613c8"
 }
 
 
@@ -95,15 +95,31 @@ def study(kits, reference):
     return meshes
 
 
+# Pixel-centre bounds (min U, max U, min V, max V) of the authored twig
+# charts on the 2048-square photo. Levels 1 and 2 share a reduced outline.
+# A newly registered master does not inherit either optical role.
+TWIG_BOUNDS = {
+    f"{tree}_LOD{level}": tuple(v/2048 for v in box)
+    for tree in ("Fir", "FirWide")
+    for level, box in enumerate(((360.5, 2011.5, 349.5, 2006.5),
+                                 (371.5, 2010.5, 349.5, 2012.5),
+                                 (371.5, 2010.5, 349.5, 2012.5)))
+}
+
+
 def foliage(key, vertices, faces):
-    """RidgeGrove.Spray and ValleySurface.HasSpray read wind, UV and kind."""
+    """ValleySurface distinguishes opaque bark from cutout needle sprays."""
     # The checked native rigid stride stores alpha just before TEXCOORD0.
+    box = TWIG_BOUNDS.get(key)
+    bark, needle = (3, 5) if box else (0, 2)
     points = []
     moving = False
     for alpha, wind, u, v, kind in struct.iter_unpack("<27xB4f", vertices):
         if (alpha or not 0 <= wind <= 1 or not 0 <= u <= 1 or not 0 <= v <= 1
-                or kind not in (0, 2) or kind == 0 and (wind or u or v)):
+                or kind not in (bark, needle) or kind == bark and (wind or u or v)):
             raise ValueError("Invalid packed conifer channel: " + key)
+        if box and kind == needle and not (box[0] <= u <= box[1] and box[2] <= v <= box[3]):
+            raise ValueError("Outside native twig UV bounds: " + key)
         moving |= wind > 0
         points.append((u, v, kind))
     seen = set()
@@ -114,9 +130,9 @@ def foliage(key, vertices, faces):
         if not kind == second == third:
             raise ValueError("Mixed bark and needle face: " + key)
         seen.add(kind)
-        if kind == 2 and (s-u)*(y-v) == (x-u)*(t-v):
+        if kind == needle and (s-u)*(y-v) == (x-u)*(t-v):
             raise ValueError("Collapsed needle UV: " + key)
-    if seen != {0, 2} or not moving:
+    if seen != {bark, needle} or not moving:
         raise ValueError("Missing bark, needles or wind: " + key)
 
 

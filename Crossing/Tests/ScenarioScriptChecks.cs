@@ -128,8 +128,18 @@ namespace Crossing
                 "Opening or branch cut missing from control");
             var coast=ScenarioCommand.RecordRelief(bytes,script,1,2,RidgeMap.CapeVersion);
             var raised=ScenarioCommand.RecordRelief(coast.Encode(),script,1,2,RidgeMap.HeadlandVersion);
+            var control=raised.Encode();
+            var bank=raised.Fork(2);
+            var gullies=ScenarioCommand.RecordRelief(control,script,1,2,RidgeMap.GullyVersion);
+            var v17=gullies.Encode();
+            var transit=ScenarioCommand.RecordCombat(v17,RidgeCombatRules.Transit);
+            var outcrops=ScenarioCommand.RecordRelief(v17,script,1,2,RidgeMap.OutcropVersion);
+            var v18=outcrops.Encode();
+            var outcropTransit=ScenarioCommand.RecordCombat(v18,RidgeCombatRules.Transit);
+            var foreland=ScenarioCommand.RecordRelief(v18,script,1,2,RidgeMap.ForelandVersion);
+            var forelandTransit=ScenarioCommand.RecordCombat(foreland.Encode(),RidgeCombatRules.Transit);
             var district=ScenarioCommand.RecordCombat(bytes,RidgeCombatRules.District);
-            foreach(var replay in new[]{coast,raised,district})
+            foreach(var replay in new[]{coast,raised,gullies,transit,outcrops,outcropTransit,foreland,forelandTransit,district})
             {
                 replay.Verify();
                 Require(replay.Marks.Select(m=>(m.Tick,m.Applied)).SequenceEqual(expected) &&
@@ -137,8 +147,78 @@ namespace Crossing
                     "Lost branch cut or reused the source fingerprint");
             }
             Require(coast.Fork(2).View(0).Layout.BoardVersion==RidgeMap.CapeVersion &&
-                raised.Fork(2).View(0).Layout.Headlands && district.CombatRules==RidgeCombatRules.District,
-                "Comparison did not activate the requested change");
+                bank.BoardVersion==RidgeMap.HeadlandVersion && bank.View(0).Layout.Headlands && !bank.View(0).Layout.Gullies &&
+                gullies.CombatRules==RidgeCombatRules.Original && transit.CombatRules==RidgeCombatRules.Transit &&
+                outcrops.CombatRules==RidgeCombatRules.Original && outcropTransit.CombatRules==RidgeCombatRules.Transit &&
+                district.CombatRules==RidgeCombatRules.District && control.SequenceEqual(raised.Encode()) &&
+                foreland.CombatRules==RidgeCombatRules.Original && forelandTransit.CombatRules==RidgeCombatRules.Transit &&
+                v17.SequenceEqual(gullies.Encode()) && v18.SequenceEqual(outcrops.Encode()),
+                "Comparison changed its source or failed to activate");
+            foreach(var (replay,previous,version) in new[]{
+                (gullies,raised,RidgeMap.GullyVersion),(transit,raised,RidgeMap.GullyVersion),
+                (outcrops,gullies,RidgeMap.OutcropVersion),(outcropTransit,gullies,RidgeMap.OutcropVersion),
+                (foreland,outcrops,RidgeMap.ForelandVersion),(forelandTransit,outcrops,RidgeMap.ForelandVersion) })
+            {
+                bool slopes=version==RidgeMap.ForelandVersion;
+                bool beds=version==RidgeMap.OutcropVersion || slopes;
+                var expectedMap=(slopes ? board.WithForeland() : beds ? board.WithOutcrops() : board.WithGullies()).AtScale();
+                var end=RecordedMatch.Read(replay.Encode()).Fork(2);
+                Require(end.BoardVersion==version && end.BoardCode==expectedMap.Code &&
+                    end.CombatRules==replay.CombatRules && !replay.Staged &&
+                    !replay.Marks[1].Hash.SequenceEqual(previous.Marks[1].Hash),"Survey or combat identity reused");
+                foreach(int seat in new[]{0,1})
+                {
+                    SeatPacket(end.View(seat),out var packet);
+                    Require(packet.Seat==seat && packet.Layout.Headlands && packet.Layout.Gullies &&
+                        packet.Layout.Outcrops==beds && packet.Layout.Foreland==slopes && packet.Layout.SameSurvey(expectedMap) &&
+                        packet.CombatRules==replay.CombatRules,
+                        $"Lost v{version} in a private seat packet");
+                }
+            }
+            // A straight playthrough reaches the same command count and
+            // final state without either extra mark. The script inserts a
+            // new cut at tick one. It must fail the byte preimage check.
+            var straight=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:board.WithHeadlands());
+            using(var recorder=Scenario.Record(straight,watch:true,seed:seed))
+            {
+                Require(straight.Apply(0,Ready) && straight.Apply(1,Ready),"Straight control deployment");
+                straight.Step();
+                straight.Step();
+                var uninterrupted=recorder.Capture();
+                Require(uninterrupted.FinalFingerprint==raised.FinalFingerprint &&
+                    uninterrupted.InputCount==raised.InputCount && uninterrupted.Marks.Length<raised.Marks.Length,
+                    "Straight control failed to isolate the extra cut");
+                try
+                {
+                    ScenarioCommand.RecordRelief(uninterrupted.Encode(),script,1,2,RidgeMap.GullyVersion);
+                    throw new Exception("Accepted a changed source archive");
+                }
+                catch(InvalidDataException e) when(e.Message.StartsWith($"Fresh v{RidgeMap.HeadlandVersion} control changed archive",StringComparison.Ordinal)) { }
+            }
+            RejectRecording(()=>ScenarioCommand.RecordRelief(coast.Encode(),script,1,2,RidgeMap.GullyVersion),
+                "v15 skipped the v16 control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(gullies.Encode(),script,1,2,RidgeMap.GullyVersion),
+                "v17 as its own control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(control,script,1,2,RidgeMap.OutcropVersion),
+                "v16 skipped the v17 control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(outcrops.Encode(),script,1,2,RidgeMap.OutcropVersion),
+                "v18 as its own control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(v17,script,1,2,RidgeMap.ForelandVersion),
+                "v17 skipped the v18 control");
+            RejectRecording(()=>ScenarioCommand.RecordRelief(foreland.Encode(),script,1,2,RidgeMap.ForelandVersion),
+                "v19 as its own control");
+            foreach(var ruleset in new[]{RidgeCombatRules.District,RidgeCombatRules.Transit})
+            {
+                var other=ScenarioCommand.RecordCombat(control,ruleset);
+                RejectRecording(()=>ScenarioCommand.RecordRelief(other.Encode(),script,1,2,RidgeMap.GullyVersion),
+                    $"{ruleset} as an Original survey control");
+                var alternative=ruleset==RidgeCombatRules.Transit ? transit : ScenarioCommand.RecordCombat(v17,ruleset);
+                RejectRecording(()=>ScenarioCommand.RecordRelief(alternative.Encode(),script,1,2,RidgeMap.OutcropVersion),
+                    $"{ruleset} as the v17 Original control");
+                var apron=ruleset==RidgeCombatRules.Transit ? outcropTransit : ScenarioCommand.RecordCombat(v18,ruleset);
+                RejectRecording(()=>ScenarioCommand.RecordRelief(apron.Encode(),script,1,2,RidgeMap.ForelandVersion),
+                    $"{ruleset} as the v18 Original control");
+            }
             RejectRecording(()=>ScenarioCommand.RecordRelief(bytes,script,1,2,RidgeMap.HeadlandVersion),
                 "v14 cannot stand in for the v15 headland control");
             RejectRecording(()=>ScenarioCommand.RecordRelief(bytes,script,1,1,RidgeMap.CapeVersion),

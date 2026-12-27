@@ -4,6 +4,8 @@ Shader "Crossing/RidgeShroud"
     {
         _Sight("Current and unknown coverage", 2D) = "black" {}
         _Ground("Elevation", 2D) = "black" {}
+        _BankHeight("Bank elevations", 2D) = "black" {}
+        _BankBounds("Bank radius, south and extents", Vector) = (0,0,0,0)
         _Top("Ceiling", Float) = 0
         _Eddies("Mist turbulence", 2D) = "gray" {}
         _Survey("Southwest origin and size", Vector) = (0,0,1,1)
@@ -30,9 +32,11 @@ Shader "Crossing/RidgeShroud"
 
             TEXTURE2D(_Sight); SAMPLER(sampler_Sight);
             TEXTURE2D(_Ground); SAMPLER(sampler_Ground);
+            TEXTURE2D(_BankHeight);
             TEXTURE2D(_Eddies); SAMPLER(sampler_Eddies);
             CBUFFER_START(UnityPerMaterial)
                 float4 _Survey;
+                float4 _BankBounds;
                 float4 _SightGrid; // active UV extent, unpadded dimensions
                 float _WaterLevel;
                 float _MistDetail;
@@ -67,7 +71,30 @@ Shader "Crossing/RidgeShroud"
                               max(max(east.g,west.g),max(north.g,south.g)));
             }
 
-            half2 Coverage(float2 uv, float surfaceY, float localView, float farView, float commandView, bool surveyWater)
+            // The optional feather must follow ground even when a fold
+            // rises faster than the exploration lattice can represent.
+            // Sample from knot centre to knot centre within one bank.
+            float SilhouetteGrade(float2 uv, float2 xz)
+            {
+                float grade = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv,0).r;
+                float2 p = float2(abs(xz.x),xz.y)-_BankBounds.xy;
+                float2 edge = min(p,_BankBounds.zw-p);
+                UNITY_BRANCH if(all(edge>0.))
+                {
+                    uint w,h;
+                    _BankHeight.GetDimensions(w,h);
+                    float2 n = float2(w/2,h);
+                    float2 sampleUV = (.5+(p/_BankBounds.zw)*(n-1.))/float2(w,h);
+                    sampleUV.x += xz.x>=0. ? .5 : 0.;
+                    float preciseGrade = SAMPLE_TEXTURE2D_LOD(_BankHeight,sampler_Ground,sampleUV,0).r;
+                    float2 inset = edge*_SightGrid.zw/_Survey.zw;
+                    grade = lerp(grade,preciseGrade,smoothstep(0.,1.,min(inset.x,inset.y)));
+                }
+                return grade;
+            }
+
+            half2 Coverage(float2 uv, float surfaceY, float localView, float farView,
+                           float surveyInset, float commandView, bool surveyWater)
             {
                 float2 tile = uv*_SightGrid.xy;
                 float2 cell = SAMPLE_TEXTURE2D_LOD(_Sight,sampler_Sight,tile,0).rg;
@@ -93,7 +120,7 @@ Shader "Crossing/RidgeShroud"
                 bool farBank = farView>0. && !surveyWater && required.y<1. && wide.x>.5*fullShoulder;
                 float grade = 0.;
                 UNITY_BRANCH if(closeBank || farBank)
-                    grade = SAMPLE_TEXTURE2D_LOD(_Ground,sampler_Ground,uv,0).r;
+                    grade = SilhouetteGrade(uv,xz);
                 float2 axes = -1.;
                 UNITY_BRANCH if(closeBank)
                 {
@@ -206,7 +233,11 @@ Shader "Crossing/RidgeShroud"
                     // memory visible even at the crest of the broad shoulder.
                     float memory = smoothstep(.75,1.,cell.x);
                     float bank = smoothstep(.5*ShoulderLimit,ShoulderLimit,shoulder.y);
-                    shoulder.y += (1.-shoulder.y)*ShoulderLimit*memory*bank*localView*commandView;
+                    // At a shallow pitch the strategic edge fades out. Let
+                    // the remembered bank carry the remaining weight there
+                    // instead of exposing the last straight row of cells.
+                    float memoryView = surveyInset-farView;
+                    shoulder.y += (1.-shoulder.y)*ShoulderLimit*memory*bank*memoryView;
                 }
                 float2 cover = lerp(shoulder,1.,required)+fringe;
                 // At strategic scale a broad shoulder alone leaves a bright
@@ -280,7 +311,15 @@ Shader "Crossing/RidgeShroud"
                 radiance = lerp(radiance,grey.xxx,scatter);
                 half low = 1.-smoothstep(.32,.80,-ray.y);
                 half path = low*smoothstep(8.,56.,reach);
-                radiance = lerp(radiance,crown,.34h*path);
+                // At canopy height a uniform sky return washes the lee side
+                // into a flat wall. Use the public density gradient to shade
+                // the broad fold, then the integrated rolls for its lit rim.
+                // Both are anchored to the full ray, including on a seat cut.
+                half facing = dot(sheet.rg-.5h,_ValleySun.xz);
+                half exposure = smoothstep(.10h,.90h,light+.72h*rolls-.55h*facing);
+                half shelter = low*(1.-exposure);
+                radiance *= 1.-.48h*shelter;
+                radiance = lerp(radiance,crown,.34h*path*lerp(.28h,1.15h,exposure));
                 return lerp(radiance,air,level*(.91h-.32h*column.a));
             }
 
@@ -335,7 +374,8 @@ Shader "Crossing/RidgeShroud"
                 float localView=surveyInset*(1.-farWeight);
                 float farView=surveyInset*farWeight*commandView;
                 half2 cover=backdrop ? half2(0,0) :
-                    max(Coverage(p/_Survey.zw,world.y,localView,farView,commandView,surveyWater),smoothstep(0.,12.,edge));
+                    max(Coverage(p/_Survey.zw,world.y,localView,farView,surveyInset,commandView,surveyWater),
+                        smoothstep(0.,12.,edge));
                 half level=1.-smoothstep(.015,.365,abs(ray.y));
                 // An observed distant roof still has air between it and the
                 // eye. Keep the near field and steep command rays clear.

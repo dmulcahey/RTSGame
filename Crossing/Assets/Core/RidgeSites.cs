@@ -272,16 +272,20 @@ namespace Crossing
             int low=map.Grade(X,Y),high=low;
             void Include(int z) { low=Math.Min(low,z); high=Math.Max(high,z); }
 
-            // V16 adds one interior height maximum per natural return.
-            // A rotated footprint may enclose it without crossing it.
+            // A rotated footprint can enclose a maximum without
+            // crossing it. The dry beds drain to either side, and their
+            // only interior maxima are the surveyed crest stations.
             if(coast!=null && map.Headlands && Y-HalfY<north)
-                for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                void Peak((int X,int Y) peak)
                 {
-                    var peak=coast.SpurPeak(bank);
-                    var p=ToLocal(peak.X,peak.Y);
-                    if(Math.Abs(p.X)<=LocalHalfX+Epsilon && Math.Abs(p.Y)<=LocalHalfY+Epsilon)
+                    var p=site.ToLocal(peak.X,peak.Y);
+                    if(Math.Abs(p.X)<=site.LocalHalfX+Epsilon && Math.Abs(p.Y)<=site.LocalHalfY+Epsilon)
                         Include(coast.DryGrade(peak.X,peak.Y));
                 }
+                for(int bank=0;bank<RidgeMap.Banks;bank++) Peak(coast.SpurPeak(bank));
+                foreach(var peak in coast.OutcropPeaks) Peak(peak);
+            }
 
             // The grid's guard nodes repeat the grade at the seam. Clamp
             // them to the playable edge, including both rear crest junctions.
@@ -352,7 +356,8 @@ namespace Crossing
                     if(l>=left && r<=right && u>=north) return;
                     bool side=r<=left || l>=right;
                     bool top=v<=north && l>=left && r<=right;
-                    if(side && u==v && (!map.Headlands || u>=north) || top && l==r) return;
+                    if(side && u==v && (!map.Headlands || u>=north) ||
+                        top && l==r && !sea.CrossesOutcrop(l,u,r,v)) return;
                     if(side || top)
                     {
                         var range=sea.DryBounds(l,u,r,v);

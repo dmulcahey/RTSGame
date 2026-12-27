@@ -84,6 +84,10 @@ Use `span_s` for the interval from the earliest inferred queue entry to the last
 
 When present, `blocked_s` in a raw reservation attributes deliberate pauses to the last observed refusal. Other admission costs include locks and sensor reads. On macOS the first eligible functional waiter can wake early when a same-class slot opens. It rechecks pressure, capacity and queue order under the original deadline.
 
+A `project in use` pause can mean either an active reservation or an earlier queued request. The scheduler checks both before pressure. For those pauses and `earlier request for this class`, `reservation_s` breaks down the same seconds by the first matching reservation. Each entry records its state, resource class and relationship to the requesting project (`same`, `ancestor`, `descendant`, or `class` for class order). The suffix describes the requesting job’s pressure check from the same sample. For example, `queued light ancestor / memory pressure` means an earlier light request covered the parent tree while memory pressure would also have blocked this job. The peer’s reason can differ. Count these seconds once in `blocked_s`. Older receipts may lack this detail.
+
+Scope each job to the project it uses. A checkout-wide reservation also covers nested capture directories. Independent private scratch operations can use their own directories when they have no shared mutable inputs or outputs.
+
 ## Compare a complete runner
 
 [Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.

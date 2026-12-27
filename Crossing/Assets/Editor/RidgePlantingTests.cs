@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Cause=Crossing.RidgePlanting.Cause;
@@ -58,6 +59,71 @@ namespace Crossing.Editor
             RidgeGrove.LayerWoodlot(row,"Fir",ValleyTerrain.PlantRadius("Fir"));
             Check(Layered() && Height(0)==1 && Height(2)==1 && Height(5)==1,
                 "Lost sheltered growth, isolated leader or fixed crown.");
+        }
+
+        // Real growth under the two new shoulders. Place a known dock
+        // and depot only in the supplied view. The same rooted matrices
+        // must survive a change of viewer without phantom shadow casters.
+        private static void RelayCover(RidgeMap chart,ValleyMesh growth,Material surface,Plane[] box)
+        {
+            var (report,dock,_)=ValleyMeshDataTests.TidalFixture(0,0);
+            report.Layout=chart;
+            dock.X=-218950; dock.Y=-439000;
+            var depot=new Contact { Id=22,Seat=0,Kind=Hull.Depot,Health=1,WorldScale=true,X=-208000,Y=-418000 };
+            var quay=RidgeSiting.Site(chart,dock.Id,dock.Seat,Hull.Dock,dock.X,dock.Y,dock.Heading);
+            var pad=new RidgeSite(depot);
+            Check(chart.Fits(quay) && chart.WithSites(new[]{quay}).Fits(pad),
+                "The loading pair is no longer legal on the relay shelf.");
+            Check(ValleyScene.InstalledApron(report,dock,out var site),"Missing relay apron.");
+            Check(RidgeFootingCuts.TryService(chart,site,out float reach,out float bend),"Missing relay drive.");
+            var sill=site.At(-site.Pier.DryLength);
+            var start=RidgeField.World(sill.X,sill.Y,chart.Station);
+            bool Lane(Vector3 p)
+            {
+                float d=start.z-p.z;
+                float margin=2*RidgePlanting.WindMargin;
+                float half=RidgeSettlements.DriveHalfWidth;
+                if (d<half || d>reach) return false;
+                float t=Mathf.InverseLerp(half,reach,d);
+                return Mathf.Abs(p.x-start.x-bend*t*t*(3-2*t))<=half-margin;
+            }
+            var centre=RidgeField.World(pad.X,pad.Y,chart.Station);
+            bool Inside(Vector3 p)=>Mathf.Abs(p.x-centre.x)<pad.HalfX*.001f &&
+                Mathf.Abs(p.z-centre.z)<pad.HalfY*.001f;
+            var root=new GameObject("Foreland relay cover");
+            try
+            {
+                var waterfront=root.AddComponent<RidgeWaterfront>();
+                var field=new RidgePlanting(surface,8);
+                field.Add(growth,root.transform);
+                var eye=centre+Vector3.up*20;
+                HashSet<Vector3> Read(bool close)
+                {
+                    var spots=new HashSet<Vector3>();
+                    field.Inspect(eye,close ? 100 : .0001f,box,(settings,mesh,poses,first,count)=>{
+                        Check(settings.receiveShadows &&
+                            settings.shadowCastingMode==(close ? ShadowCastingMode.On : ShadowCastingMode.Off),
+                            "A low relay bed lost its close caster or cast from the distant tier.");
+                        for (int i=first;i<first+count;i++) spots.Add(poses[i].GetColumn(3));
+                    });
+                    return spots;
+                }
+                var open=Read(true);
+                Check(open.Any(Lane) && open.Any(Inside),"Missing public plants in the relay control.");
+                waterfront.ObserveStrand(chart,report,field);
+                var approach=Read(true);
+                Check(!approach.Any(Lane) && approach.Any(Inside) && approach.IsProperSubsetOf(open),
+                    "Dock missed the drive or hid the unreported depot.");
+                report.Units=new[]{dock,depot};
+                waterfront.ObserveStrand(chart,report,field);
+                var built=Read(true);
+                Check(!built.Any(Inside) && built.Count>0 && built.IsProperSubsetOf(approach) &&
+                    built.SetEquals(Read(false)),"The occupied shelf leaked or lost plants at a tier change.");
+                waterfront.ObserveStrand(chart,null,field);
+                Check(open.SetEquals(Read(true)),"Hidden construction persisted in the public shoulder.");
+                Debug.Log($"Relay cover {chart.Code} public={open.Count} dock={approach.Count} depot={built.Count}");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(root); }
         }
 
         // The concrete edge used to receive low plants beyond the dry
@@ -515,9 +581,267 @@ namespace Crossing.Editor
                 var head=survey.WithHeadlands().AtScale().WithSites(Array.Empty<RidgeSite>());
                 CheckLoadingEdge(head,surface,"NurseryGreen");
                 CheckLoadingEdge(head,surface,"FieldBarley");
+                CheckLoadingEdge(head,surface,"BeachcombOre");
                 var coast=head.Coast!;
                 var heath=new ValleyMesh();
                 ValleyTerrain.Riparian(head,coast,heath);
+                // Check that both the long and the short survey actually
+                // submit low cover. A bare clipping reserve can otherwise
+                // pass every ray. Sample the production plants after all
+                // reserve and slope checks, without introducing a new view.
+                var starts=new HashSet<(string,int,int)>();
+                int apron=RidgePier.For(head.WorldScale,head.Scale).ServiceDistance+
+                    Mathf.CeilToInt(1000*ValleyTerrain.StrandRadius);
+                RidgeGrove.WindwardBelt(head,coast,apron,(name,x,y,yaw,size,summit,pocket)=>
+                    starts.Add((name,x,y)));
+                // A full cargo mound used at its ordinary depth leaves
+                // floating clasts. Exercise the actual low, public material
+                // and the existing observer-specific loading-edge test.
+                // Revisit with the native clast bounds, pivot or strand sink.
+                int chips=0,lipChips=0;
+                var stones=Native("BeachcombOre");
+                bool Embedded(Matrix4x4 pose)
+                {
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(pose.m03*1000);
+                    int y=head.MainY-Mathf.RoundToInt(pose.m23*1000);
+                    float sink=head.Grade(x,y)*.001f-pose.m13;
+                    var axis=RidgePlanting.PlantPose(pose,stones.factor).GetColumn(1);
+                    foreach (var b in stones.boxes)
+                        if (axis.y*b.max.y<=sink || axis.y*b.max.y-sink>stock*.1f) return false;
+                    // The highest detached stone foot over native LOD0-2
+                    // is below 0.387 local metres above its unscaled pivot.
+                    return axis.magnitude*.387f<sink && coast.Dry(x,y,apron,apron);
+                }
+                foreach (var (name,m) in heath.Plants!)
+                {
+                    if (name!="BeachcombOre") continue;
+                    Check(Embedded(m),"Gravel above its bed or sunk beneath the survey.");
+                    if (chips++==0)
+                    {
+                        var raisedStone=m;
+                        raisedStone.SetColumn(1,raisedStone.GetColumn(1)*2);
+                        Check(!Embedded(raisedStone),"An elevated pile passed as ground gravel.");
+                    }
+                    if (m.m03> -215 && m.m03< -213 && m.m23>389.3f && m.m23<392.3f) lipChips++;
+                }
+                Check(chips>0 && lipChips>0,"No settled gravel at the recorded woodland corner.");
+                Debug.Log($"Woodland gravel {head.Code} sites={chips} corner={lipChips}.");
+                bool westBelt=false,eastBelt=false;
+                foreach (var (name,m) in heath.Plants!)
+                {
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*m.m03);
+                    int y=head.MainY-Mathf.RoundToInt(1000*m.m23);
+                    if (!starts.Contains((name,x,y))) continue;
+                    Check(coast.Dry(x,y,apron,apron) && Height(name,m.m11)<=stock+.001f &&
+                        Mathf.RoundToInt(1000*m.m13)==head.Grade(x,y)-44,
+                        "Uprooted woodland fringe or a new obstacle in the approach.");
+                    if (x<RidgeLayout.OriginX) westBelt=true;
+                    else eastBelt=true;
+                }
+                Check(westBelt && eastBelt,"Missing long or short woodland return.");
+                // The open shelf previously excluded a full unbuilt pier
+                // even for meadow heads. These are actual low poses beyond
+                // that cut, not an invented candidate list. Old tidal drifts
+                // never carry barley. Check against all native LOD corners.
+                void CheckLowShore(RidgeMap chart,ValleyMesh strand)
+                {
+                    var bank=chart.Coast!;
+                    bool FitsFringe(string key,Matrix4x4 rootPose)
+                    {
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(rootPose.m03*1000);
+                        int y=chart.MainY-Mathf.RoundToInt(rootPose.m23*1000);
+                        if (Mathf.RoundToInt(rootPose.m13*1000)!=chart.Grade(x,y)-44) return false;
+                        var (bounds,factor)=Native(key);
+                        var pose=RidgePlanting.PlantPose(rootPose,factor);
+                        float radius=0;
+                        foreach (var b in bounds)
+                        for (int j=0;j<8;j++)
+                        {
+                            var p=pose.MultiplyVector(new Vector3(
+                                (j&1)==0 ? b.min.x : b.max.x,
+                                (j&2)==0 ? b.min.y : b.max.y,
+                                (j&4)==0 ? b.min.z : b.max.z));
+                            if (p.y>stock*.5f+.001f) return false;
+                            radius=Mathf.Max(radius,new Vector2(p.x,p.z).magnitude+RidgePlanting.WindMargin);
+                        }
+                        int dry=Mathf.FloorToInt((radius+ValleyTerrain.StrandRadius)*1000);
+                        return radius<=RidgeSettlements.DriveHalfWidth*.5f+.001f && bank.Dry(x,y,dry,dry);
+                    }
+                    int fans=0;
+                    foreach (var (key,m) in strand.Plants!)
+                    {
+                        if (key!="FieldBarley" || m.m03< -239 || m.m03> -199 || m.m23<396 || m.m23>444)
+                            continue;
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                        int y=chart.MainY-Mathf.RoundToInt(m.m23*1000);
+                        if (bank.Dry(x,y,apron,apron)) continue;
+                        Check(FitsFringe(key,m),$"{chart.Code} exposed head at {x},{y} left its dry verge.");
+                        if (fans++==0)
+                        {
+                            var raised=m;
+                            raised.m13+=stock;
+                            Check(!FitsFringe(key,raised),"A detached seed head passed contact.");
+                            Check(!FitsFringe(key,Matrix4x4.TRS(m.GetColumn(3),Quaternion.identity,Vector3.one*10)),
+                                "Oversized grass passed the service shoulders.");
+                        }
+                    }
+                    Check(fans>0,$"{chart.Code} lost the dry pockets along the working shelf.");
+                    Debug.Log($"Low working shore {chart.Code} freed heads={fans}");
+                }
+                CheckLowShore(head,heath);
+                // An opening can gain a real grade while both the
+                // service route and sight rules stay fixed. Check the
+                // actual native bounds of every surviving rooted pose,
+                // including windward groups and the older drifting seeds.
+                var apronChart=head.WithOutcrops().WithSites(Array.Empty<RidgeSite>());
+                var foreland=head.WithForeland().WithSites(Array.Empty<RidgeSite>());
+                Check(apronChart.BoardVersion==RidgeMap.OutcropVersion &&
+                    foreland.BoardVersion==RidgeMap.ForelandVersion,"Foreland must be opt-in.");
+                void CheckForeshore(RidgeMap section)
+                {
+                    var sea=section.Coast!;
+                    // The two versions both have peaks. Check the actual
+                    // shoulders across the relay used by the crossing run.
+                    const int relayX=-215000,relayY=-400000;
+                    if (section.Foreland)
+                    {
+                        foreach (int sign in new[]{-1,1})
+                        {
+                            int outer=relayX+sign*4*RidgeMap.ReliefPitch;
+                            int lane=relayX+sign*RidgeLayout.LaneHalfWidth;
+                            Check(!ValleyTerrain.ForeshoreSlate(apronChart,apronChart.Coast!,outer,relayY,out _) &&
+                                ValleyTerrain.ForeshoreSlate(section,sea,outer,relayY,out _) &&
+                                !ValleyTerrain.ForeshoreSlate(section,sea,lane,relayY,out _) &&
+                                sea.Grade(lane,relayY)==RidgeCoast.BankHeight,
+                                $"Foreland shoulder missed the crossing or entered its lane at {outer},{relayY}.");
+                        }
+                    }
+                    var opening=new ValleyMesh();
+                    var saplings=new ValleyMesh();
+                    int[] leadersByBank=new int[RidgeMap.Banks];
+                    // Only rooted shoots on the new, positive shoulders
+                    // can exceed the herb envelope. Sample the collar and
+                    // check the actual nursery bounds at every detail level.
+                    bool Young(string species,Matrix4x4 placement)
+                    {
+                        if (!section.Foreland || species is not ("FirWide" or "LarchWide")) return false;
+                        int u=RidgeLayout.OriginX+Mathf.RoundToInt(placement.m03*1000);
+                        int v=section.MainY-Mathf.RoundToInt(placement.m23*1000);
+                        int level=section.Grade(u,v);
+                        if (Mathf.RoundToInt(placement.m13*1000)!=level-290 ||
+                            !sea.Dry(u,v,apron,apron) ||
+                            !ValleyTerrain.ForeshoreSlate(section,sea,u,v,out float deposit) ||
+                            deposit>=ValleyTerrain.CapeSlate) return false;
+                        var (all,factor)=Native(species);
+                        var native=RidgePlanting.PlantPose(placement,factor);
+                        if (native.MultiplyVector(Vector3.up).normalized.y<.9999f) return false;
+                        float reach=0,tip=0;
+                        foreach (var b in all)
+                        for (int i=0;i<8;i++)
+                        {
+                            var p=native.MultiplyVector(new Vector3((i&1)==0 ? b.min.x : b.max.x,
+                                (i&2)==0 ? b.min.y : b.max.y,(i&4)==0 ? b.min.z : b.max.z));
+                            reach=Mathf.Max(reach,new Vector2(p.x,p.z).magnitude);
+                            tip=Mathf.Max(tip,p.y);
+                        }
+                        int radius=Mathf.RoundToInt(1000*(reach+RidgePlanting.WindMargin));
+                        if (tip>4*stock+.001f || radius>1000*ValleyTerrain.StrandRadius+1) return false;
+                        int socket=Mathf.CeilToInt(30*placement.lossyScale.x);
+                        int soil=Mathf.RoundToInt(1000*RidgePlanting.WindMargin);
+                        for (int i=-1;i<=1;i++)
+                        for (int j=-1;j<=1;j++)
+                        {
+                            int dx=u+i*socket,dy=v+j*socket;
+                            if (Mathf.Abs(section.Grade(dx,dy)-level)>290 ||
+                                !ValleyTerrain.ForeshoreSlate(section,sea,dx,dy,out float collar) ||
+                                collar>=ValleyTerrain.CapeSlate) return false;
+                            if ((i==0 || j==0) && sea.RockRise(dx+i*soil,dy+j*soil)<=0) return false;
+                        }
+                        for (int bank=0;bank<RidgeMap.Banks;bank++)
+                        for (int i=0;i<section.Survey.GroveCount;i++)
+                        {
+                            var lot=section.Survey.Grove(bank,i);
+                            if (Mathf.Abs(u-lot.X)<lot.Width+radius &&
+                                Mathf.Abs(v-lot.Y)<lot.Depth+radius) return false;
+                        }
+                        return true;
+                    }
+                    bool west=false,east=false;
+                    var growth=new ValleyMesh();
+                    ValleyTerrain.Riparian(section,sea,growth);
+                    CheckLowShore(section,growth);
+                    int clear=0,kept=0;
+                    foreach (var peak in sea.OutcropPeaks)
+                    {
+                        Check(!ValleyTerrain.ForeshoreSlate(head,coast,peak.X,peak.Y,out _) &&
+                            ValleyTerrain.ForeshoreSlate(section,sea,peak.X,peak.Y,out float strength) &&
+                            strength>ValleyTerrain.CapeSlate,"New summit lost its exposed stone or reached an older chart.");
+                        clear++;
+                    }
+                    foreach (var (key,m) in growth.Plants!)
+                    {
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                        int y=section.MainY-Mathf.RoundToInt(m.m23*1000);
+                        if (section.Foreland && m.m03>= -239 && m.m03<= -199 && m.m23>=396 && m.m23<=444 &&
+                            key is "FieldBarley" or "StrandSedge" or "NurseryGreen" or "NurseryBloom")
+                            opening.AddStand(key,m);
+                        if (Mathf.Abs(x-RidgeLayout.OriginX)>=sea.SideStart ||
+                            y>sea.ShelfTop-RidgeCoast.Slope || sea.RockRise(x,y)<=0) continue;
+                        Check(key!="BeachcombOre" && ValleyTerrain.ForeshoreSlate(section,sea,x,y,out float exposure) &&
+                            exposure<ValleyTerrain.CapeSlate,$"{key} on an exposed ledge at {x},{y}.");
+                        if ((key is "FirWide" or "LarchWide") && Height(key,m.m11)>stock)
+                        {
+                            Check(Young(key,m),$"{key} missed its foreland pocket at {x},{y}.");
+                            int bank=x<RidgeLayout.OriginX ? 0 : 1;
+                            if (leadersByBank[bank]++==0)
+                            {
+                                var raised=m;
+                                raised.m13+=stock;
+                                var lane=m;
+                                lane.m03=(relayX-RidgeLayout.OriginX)*.001f;
+                                lane.m23=(section.MainY-relayY)*.001f;
+                                lane.m13=(section.Grade(relayX,relayY)-290)*.001f;
+                                Check(!Young(key,raised) && !Young(key,lane) &&
+                                    !Young(key,m*Matrix4x4.Scale(Vector3.one*10)),
+                                    "Floating, obstructive or oversized leader accepted.");
+                            }
+                            saplings.AddStand(key,m);
+                            if (bank==0) opening.AddStand(key,m);
+                            continue;
+                        }
+                        Check(Mathf.RoundToInt(1000*m.m13)==section.Grade(x,y)-44,
+                            $"{key} lost ground contact at {x},{y}.");
+                        var (bounds,factor)=Native(key);
+                        var pose=RidgePlanting.PlantPose(m,factor);
+                        foreach (var b in bounds)
+                        for (int corner=0;corner<8;corner++)
+                        {
+                            var p=pose.MultiplyVector(b.center+Vector3.Scale(b.extents,new Vector3(
+                                (corner&1)==0 ? -1 : 1,(corner&2)==0 ? -1 : 1,(corner&4)==0 ? -1 : 1)));
+                            Check(p.y<=stock+.001f && new Vector2(p.x,p.z).magnitude+RidgePlanting.WindMargin
+                                <=ValleyTerrain.StrandRadius+.001f,$"{key} rose beyond its envelope at {x},{y}.");
+                        }
+                        if (Mathf.Abs(y-relayY)<=RidgeCoast.DryLength &&
+                            Mathf.Abs(x-relayX)<=RidgeCoast.DockHalf)
+                        {
+                            west|=x<relayX;
+                            east|=x>relayX;
+                        }
+                        kept++;
+                    }
+                    if (section.Foreland)
+                    {
+                        Check(leadersByBank.All(n=>n>0),"A bare bank lost its foreland leaders.");
+                        Sight(saplings,worker,-221,414,new Vector3(-208.301f,5.126f,416.011f),section);
+                        Check(west && east,"Lost rooted pockets on one side of the foreland relay.");
+                        RelayCover(section,opening,surface,box);
+                    }
+                    Check(clear>0 && kept>0,$"No paired open stone and rooted pocket on {section.Code}.");
+                    Debug.Log($"Foreshore {section.Code} exposed={clear} rooted={kept} "+
+                        $"leaders={string.Join(",",leadersByBank)}");
+                }
+                CheckForeshore(apronChart);
+                CheckForeshore(foreland);
                 // The projecting lip and exposed worker side are a
                 // single view. Check the complete public verge even
                 // without the private service lane removing its plants.
@@ -620,6 +944,9 @@ namespace Crossing.Editor
                     field.Add(stems,root.transform);
                     field.Damage(.73f);
                     bool turned=false,crossed=false;
+                    float mainTop=0;
+                    foreach (var (name,pose) in mature)
+                        mainTop=Math.Max(mainTop,Height(name,pose.m11));
                     for (int j=0;j<mature.Count;j++)
                     {
                         var (key,pose)=mature[j];
@@ -638,6 +965,23 @@ namespace Crossing.Editor
                         crossed|=!Fits(leaf,excessive,0,id,head,out _);
                     }
                     Check(turned && crossed,"Missing outward crown or invalid growth control.");
+                    // Young firs previously overtopped both sides of the
+                    // opening. Compare their actual native height at the
+                    // projecting rim against the broadleaf leaders. A
+                    // deliberately overgrown candidate must fail as well.
+                    var lot=head.Grove(0,id);
+                    float lightEdge=(head.MainY-lot.Y+lot.Depth*.25f)*.001f;
+                    bool sheltered=false;
+                    foreach (var (name,pose) in stand.Plants!)
+                    {
+                        if (name!=rawHead.Pine || pose.m23<lightEdge ||
+                            pose.m11<.8f*pose.GetColumn(1).magnitude) continue;
+                        bool Lower(float scale)=>Height(name,scale)<mainTop;
+                        Check(Lower(pose.m11) && !Lower(2*mainTop/Height(name,1)),
+                            "A young windbreak rose through the leading canopy.");
+                        sheltered=true;
+                    }
+                    Check(sheltered,"A bare shoulder passed as an open canopy.");
                     int Linked(ValleyMesh leaves)
                     {
                         int n=0;

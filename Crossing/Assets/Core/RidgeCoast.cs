@@ -9,7 +9,11 @@ namespace Crossing
     public sealed partial class RidgeMap
     {
         public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14, CapeVersion=15, HeadlandVersion=16;
-        public bool Headlands=>ProfileOffset==HeadlandOffset;
+        public const int GullyVersion=17, OutcropVersion=18, ForelandVersion=19;
+        public bool Foreland=>ProfileOffset==ForelandOffset;
+        public bool Outcrops=>ProfileOffset==OutcropOffset || Foreland;
+        public bool Gullies=>ProfileOffset==GullyOffset || Outcrops;
+        public bool Headlands=>ProfileOffset==HeadlandOffset || Gullies;
         public bool Capes=>ProfileOffset==CapeOffset || Headlands;
         public bool Relief=>ProfileOffset is ReliefInlandOffset or ReliefCoastOffset || Capes;
         public bool Bights=>ProfileOffset is BightOffset or ReliefCoastOffset || Capes;
@@ -45,6 +49,9 @@ namespace Crossing
         public RidgeMap WithBights()=>ShoreProfile(BightOffset);
         public RidgeMap WithCapes()=>ShoreProfile(CapeOffset);
         public RidgeMap WithHeadlands()=>ShoreProfile(HeadlandOffset);
+        public RidgeMap WithGullies()=>ShoreProfile(GullyOffset);
+        public RidgeMap WithOutcrops()=>ShoreProfile(OutcropOffset);
+        public RidgeMap WithForeland()=>ShoreProfile(ForelandOffset);
         private RidgeMap ShoreProfile(int offset)
         {
             if(!Coastal) throw new InvalidOperationException("Choose a coastal survey first.");
@@ -458,7 +465,8 @@ namespace Crossing
                             Arc(lane+8,point,lip,hollow,along+depth,Across);
                             Arc(lane+11,hollow,along+depth,v,b,Across);
                             if(spurs!=null)
-                                spurs[bank]=new Spur(along,tilt,(point+hollow)/2-radius,Math.Min(v-radius,SideRun));
+                                spurs[bank]=new Spur(along,tilt,(point+hollow)/2-radius,
+                                    Math.Min(v-radius,SideRun),map.Gullies);
                         }
                         else
                         {
@@ -902,6 +910,7 @@ namespace Crossing
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
             sailingIndex=Battlefield.WallIndex.Build(sailing);
+            if(map.Outcrops) (beds,outcropPeaks)=CompileBeds(wind,map.Foreland);
         }
 
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>
@@ -1094,6 +1103,11 @@ namespace Crossing
                 {
                     var spur=spurs[x<OriginX ? 0 : 1];
                     if(r<0 && y>ShelfTop-Slope) north=Lift(north,spur.Woodland(-r,ShelfTop-y));
+                    if(r<0 && y<=ShelfTop-Slope && beds!=null)
+                    {
+                        int rise=OutcropRise(x,y);
+                        if(rise>0)return BankHeight+rise;
+                    }
                     if(r>0 && north==0) return BankHeight+spur.Rise(r,y,ShelfTop-northern.At(x));
                 }
                 if(north==0 || east==0) return BankHeight;

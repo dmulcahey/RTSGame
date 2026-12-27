@@ -483,7 +483,17 @@ def require_counter_access(resource):
             _missing_counters(resource, data)
 
 
+def _reservation_context(peer, relation, resource, data, active):
+    # Record the waiter's simultaneous pressure check, never the peer's identity.
+    # A queued peer has priority but may itself be waiting on a different gate.
+    status = 'active' if peer['active'] else 'queued'
+    peers = [item for item in active if item['resource'] != 'maintenance']
+    pressure = _pressure(data, resource, peers) or 'no pressure reason'
+    return f"{status} {peer['resource']} {relation} / {pressure}"
+
+
 def _admit(state, job, lease, receipt):
+    receipt.pop('waiting_on', None)
     jobs = state['jobs']
     prior = [item for item in jobs[:jobs.index(job)] if not item['active']]
     active = [item for item in jobs if item['active']]
@@ -509,8 +519,12 @@ def _admit(state, job, lease, receipt):
         if active or prior:
             return 'draining earlier work'
     else:
-        if any(_overlap(job['project'], item['project']) for item in active + prior):
-            return 'project in use'
+        for item in active + prior:
+            if _overlap(job['project'], item['project']):
+                relation = ('same' if item['project'][0] == job['project'][0] else
+                            'ancestor' if item['project'][0] in job['project'] else 'descendant')
+                receipt['waiting_on'] = _reservation_context(item, relation, resource, data, active)
+                return 'project in use'
         active = [item for item in active if item['resource'] != 'maintenance']
         # Respect the first eligible peer. A waiter that cannot enter its
         # project (e.g. preflight behind its Editor) must not occupy every
@@ -521,6 +535,7 @@ def _admit(state, job, lease, receipt):
                 continue
             if trial or not any(_overlap(item['project'], earlier['project'])
                                 for earlier in active + prior[:i]):
+                receipt['waiting_on'] = _reservation_context(item, 'class', resource, data, active)
                 return 'earlier request for this class'
         reduction = state.get('reduction', 0)
         slower = 0 if trial else state.get('rates', {}).get(resource, {}).get('reduction', 0)
@@ -700,8 +715,13 @@ def _pause(receipt, delay, peers=()):
             delay = max(0, start + delay - time.monotonic())
         time.sleep(delay)
     finally:
+        elapsed = time.monotonic() - start
         totals = receipt.setdefault('blocked_s', {})
-        totals[reason] = totals.get(reason, 0) + (time.monotonic() - start)
+        totals[reason] = totals.get(reason, 0) + elapsed
+        context = receipt.pop('waiting_on', None)
+        if context:
+            detail = receipt.setdefault('reservation_s', {})
+            detail[context] = detail.get(context, 0) + elapsed
 
 
 @contextmanager
@@ -827,8 +847,9 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                 finally:
                     pin.close()
             if started is not None:
-                if 'blocked_s' in receipt:
-                    receipt['blocked_s'] = {k: round(v, 4) for k, v in receipt['blocked_s'].items()}
+                for field in ('blocked_s', 'reservation_s'):
+                    if field in receipt:
+                        receipt[field] = {k: round(v, 4) for k, v in receipt[field].items()}
                 print('MERIDIAN_JOB ' + json.dumps(receipt, separators=(',', ':')), file=sys.stderr)
 
 
