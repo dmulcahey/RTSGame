@@ -872,15 +872,18 @@ namespace Crossing
         // Reflow against native type metrics. No auxiliary click targets.
         internal readonly struct OrderFace
         {
-            internal readonly Rect Emblem,Verb,Title,Currency,Terms,Limit;
+            internal readonly Rect Emblem,Verb,Title,Currency,Terms,Limit,SiteHeading;
+            internal readonly bool Grouped;
             internal readonly string Amount;
             // Separate the lock from the silhouette wherever we can. It
             // remains part of the same hit target, even while unavailable.
             private readonly Rect seal;
             internal Rect Lock(bool enabled)=>enabled ? default : seal;
             internal OrderFace(FieldHud hud,Rect area,string verb,string price,int used,int maximum,
-                bool alloy=false,bool shortcuts=false,string label="")
+                bool alloy=false,bool shortcuts=false,string label="",int buildColumn=-1)
             {
+                SiteHeading=default;
+                Grouped=false;
                 const float gap=6;
                 var clear=ClearSideRule(area,area,hud.PixelScale);
                 float left=Mathf.Max(area.x+gap,clear.x),right=Mathf.Min(area.xMax-gap,clear.xMax);
@@ -898,6 +901,42 @@ namespace Crossing
                     return Mathf.Ceil(pixels/hud.PixelScale);
                 }
                 string quantity=maximum>0 ? $"{used}/{maximum}" : "";
+                // The ordinary crew reads across one works ledger. Keep
+                // each silhouette above its own site count, with the name
+                // above the actual fee. Both row headings live in the
+                // first button. Never omit them if that button falls back.
+                if(buildColumn>=0 && alloy && maximum>0 && !CompactAt(hud.PixelScale) &&
+                    CompactStrip(hud,shortcuts))
+                {
+                    bool first=buildColumn==0;
+                    const float heading=35,sites=38,stamp=25,latch=15;
+                    float column=left+(first ? heading+2 : 10);
+                    float text=column+sites+(first ? 3 : 10);
+                    var top=Rect.MinMaxRect(left,area.y+2,right,split);
+                    var lower=Rect.MinMaxRect(left,split,right,area.yMax-3);
+                    var role=Rect.MinMaxRect(text,top.y,right-latch-2,split);
+                    var fee=Rect.MinMaxRect(text+21,split,right,lower.yMax);
+                    var slots=new Rect(column,split,sites,lower.height);
+                    var action=new Rect(left,top.y,heading,top.height);
+                    var sitesKey=new Rect(left,split,heading,lower.height);
+                    bool Fits(Rect rect,string word,int size,bool bold=false)=>
+                        hud.LabelWidth(word,size,bold)*hud.PixelScale<=hud.Actual(rect).width;
+                    if(top.height>=stamp && Fits(role,label,16,true) && Fits(fee,price,16,true) &&
+                        Fits(slots,quantity,13) && (!first || Fits(action,verb,13) && Fits(sitesKey,"Sites",13)))
+                    {
+                        Grouped=true;
+                        Verb=first ? action : default;
+                        SiteHeading=first ? sitesKey : default;
+                        Emblem=Center(new Vector2(slots.center.x,top.center.y),stamp);
+                        Title=role;
+                        seal=Center(new Vector2(right-latch*.5f,top.center.y),latch);
+                        Currency=Center(new Vector2(text+9,lower.center.y),18);
+                        Terms=fee;
+                        Amount=quantity;
+                        Limit=slots;
+                        return;
+                    }
+                }
                 string caption=maximum>0 ? "Sites "+quantity : "";
                 const float mark=30,coin=15,coinGap=2;
                 float lane=0;
@@ -991,14 +1030,13 @@ namespace Crossing
             return compact ? (price.ToString(),true) : ($"{price} alloy",false);
         }
 
-        private void DrawProductionOffer(Rect box,Hull kind,Side company,string verb,string label,
+        private void DrawProductionOffer(OrderFace face,Hull kind,Side company,string verb,string label,
             (string Text,bool Alloy) quote,int used,int limit,bool enabled,Color title)
         {
-            var face=new OrderFace(ui,box,verb,quote.Text,used,limit,quote.Alloy,showFieldKeys,label);
             var metal=enabled ? FactionInk(company) : Steel;
             // A stamped mark (an underline in tight spaces) and a closed
             // lock distinguish the states without colour or hover.
-            if(enabled && face.Verb.width>0)
+            if(enabled && (face.Grouped || face.Verb.width>0))
                 CommandStamp(face.Emblem,Insignia(kind),metal);
             else
             {
@@ -1009,8 +1047,21 @@ namespace Crossing
             var seal=face.Lock(enabled);
             if(seal.width>0)
             {
-                if(face.Verb.width==0) ui.Fill(seal,Enamel);
-                SignAt(Sign.Lock,seal.center,seal.width,Snow);
+                if(!face.Grouped && face.Verb.width==0) ui.Fill(seal,Enamel);
+                SignAt(Sign.Lock,seal.center,seal.width,face.Grouped ? Steel : Snow);
+            }
+            if(face.Grouped)
+            {
+                if(face.Verb.width>0)
+                {
+                    ui.Fit(face.Verb,verb,14,FactionInk(company));
+                    ui.Fit(face.SiteHeading,"Sites",14,Steel);
+                }
+                ui.Fit(face.Title,label,19,enabled ? title : CaptionInk,true);
+                ui.Fit(face.Limit,face.Amount,15,used>=limit ? Amber : Steel,align:TextAnchor.MiddleCenter);
+                SignAt(Sign.Alloy,face.Currency.center,face.Currency.width,CaptionInk);
+                ui.Fit(face.Terms,quote.Text,17,Snow,true);
+                return;
             }
             if(face.Verb.width>0)
             {
@@ -1119,6 +1170,7 @@ namespace Crossing
             else if (t.Group.Allied>0) title="Right-click a destination or a visible enemy.";
             else if (t.Count>0) title="Right-click a visible enemy to attack.";
             else title="Destroy the opposing HQs, depots and towers.";
+            bool worksLedger=false;
             // A live build, resume or paid order always keeps its normal
             // button. An unavailable construction row can describe the team.
             if (t.Count==1 && t.First?.Kind==Hull.Ferry)
@@ -1142,6 +1194,7 @@ namespace Crossing
             else if (train || building)
             {
                 int count=launching ? 3 : train || v.Layout.Coastal ? 4 : 3;
+                bool group=building && v.Layout.FreePlacement;
                 for (int i=0;i<count;i++)
                 {
                     Hull kind=launching ? (i==0 ? Hull.Skimmer : i==1 ? Hull.Cutter : Hull.Ferry) :
@@ -1223,7 +1276,10 @@ namespace Crossing
                             train ? donor : foundation,(int)(train ? Maneuver.Train : Maneuver.Build),v.ConfigRevision));
                     string verb=launching ? "Launch" : train ? "Train" : "Build";
                     var quote=OfferPrice(price,rare,cost,limit>0 && CompactStrip(ui,showFieldKeys));
-                    DrawProductionOffer(button,kind,v.Own,verb,label,quote,used,limit,live,tint);
+                    var face=new OrderFace(ui,button,verb,quote.Text,used,limit,quote.Alloy,showFieldKeys,label,group ? i : -1);
+                    if(i==0) worksLedger=face.Grouped;
+                    group=face.Grouped;
+                    DrawProductionOffer(face,kind,v.Own,verb,label,quote,used,limit,live,tint);
                 }
             }
             else if (!placement.HasValue && t.Count==1 && t.First is Contact active && active.BuildTicks==0 &&
@@ -1252,9 +1308,14 @@ namespace Crossing
             {
                 if (train && stop.Contains(Pointer/Scale))
                     advice="Stop clears rally and targeting orders. Paid training continues.";
+                // Stop interrupts the selection, even when every build is
+                // locked. Separate that command from the four site quotes.
+                if(worksLedger && t.CanStop)
+                    ui.Fill(new Rect(stop.x+1,stop.y+2,stop.width-3,stop.height-4),ui.Tint(Caution,HudSurface.Command));
                 var stopInk=ui.Cell(stop,StopSelection,t.CanStop);
-                SignAt(Sign.Halt,new Vector2(stop.x+37,stop.center.y),26,t.CanStop ? Amber : Steel);
-                ui.Fit(new Rect(stop.x+57,stop.y,stop.width-60,stop.height),"Stop",19,stopInk,true);
+                float inset=worksLedger ? 45 : 37;
+                SignAt(Sign.Halt,new Vector2(stop.x+inset,stop.center.y),26,t.CanStop ? Amber : Steel);
+                ui.Fit(new Rect(stop.x+inset+20,stop.y,stop.width-inset-23,stop.height),"Stop",19,stopInk,true);
             }
             return advice;
         }

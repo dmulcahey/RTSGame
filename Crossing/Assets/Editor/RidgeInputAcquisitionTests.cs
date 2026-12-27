@@ -493,7 +493,9 @@ namespace Crossing.Editor
                 // A press while locked must never carry into an enabled frame.
                 var probe=DuelDesk.OfferArea(320,400,4,0);
                 var denied=new DuelDesk.OrderFace(hud,probe,"Build","260",0,RidgeCapacity.Sites,true);
-                var pointer=hud.Actual(denied.Lock(false)).center;
+                var depot=new DuelDesk.OrderFace(hud,probe,"Build","260",0,RidgeCapacity.Sites,true,
+                    label:"Depot",buildColumn:0);
+                var pointer=hud.Actual(depot.Lock(false)).center;
                 int accepted=0;
                 var submitted=new List<FieldHud.HitKey>();
                 var target=new FieldHud.HudTarget(1,2);
@@ -615,6 +617,44 @@ namespace Crossing.Editor
                             sites<=row.Limit.width && sites<=occupied.width/hud.PixelScale,
                             $"site count {width}/{type} slot {slot}/{count} {amount} '{row.Amount}' needs {sites:R} of {row.Limit.width:R} ({occupied.width}px)");
                     }
+                    // The compact row may share headings only when the
+                    // building, price, occupied sites and lock fit the same
+                    // old hit. Exercise every native edge, including the
+                    // maximum quote, full site count and a forced overflow.
+                    string role=slot switch { 0=>"Depot",1=>"Tower",2=>"HQ",_=>"Dock" };
+                    var entry=new DuelDesk.OrderFace(hud,cell,"Build","500",RidgeCapacity.Sites,RidgeCapacity.Sites,
+                        true,label:role,buildColumn:slot);
+                    if(type>100 || width==960) Require(!entry.Grouped,"compact works replaced large type");
+                    if(type==100 && width==1920) Require(entry.Grouped && depot.Grouped,
+                        $"normal works ledger missing in slot {slot}/{count}");
+                    if(entry.Grouped)
+                    {
+                        var bounds=new List<Rect>();
+                        void CheckPart(Rect part,string word="",int size=13,bool bold=false)
+                        {
+                            var pixels=hud.Actual(part);
+                            Require(pixels.x>=area.x+pad && pixels.xMax<=area.xMax-pad &&
+                                pixels.y>=area.y && pixels.yMax<=area.yMax && pixels.height>0 && pixels.width>0 &&
+                                !bounds.Exists(other=>pixels.Overlaps(other)) &&
+                                (word.Length==0 || pixels.width>=hud.LabelWidth(word,size,bold)*hud.PixelScale),
+                                $"works '{word}' {width}/{type} slot {slot}/{count} {pixels} in {area}");
+                            bounds.Add(pixels);
+                        }
+                        if(slot==0)
+                        {
+                            CheckPart(entry.Verb,"Build");
+                            CheckPart(entry.SiteHeading,"Sites");
+                        }
+                        else Require(entry.Verb==default && entry.SiteHeading==default,"repeated works key");
+                        CheckPart(entry.Emblem);
+                        CheckPart(entry.Title,role,16,true);
+                        CheckPart(entry.Currency);
+                        CheckPart(entry.Terms,"500",16,true);
+                        CheckPart(entry.Limit,entry.Amount);
+                        CheckPart(entry.Lock(false));
+                        Require(entry.Lock(true)==default &&
+                            entry.Amount==$"{RidgeCapacity.Sites}/{RidgeCapacity.Sites}","wrong works lock or capacity");
+                    }
                     Check("260 alloy",0,64);
                     Check("140 alloy",1,64);
                     Check("500 alloy",RidgeCapacity.Sites,RidgeCapacity.Sites);
@@ -638,6 +678,10 @@ namespace Crossing.Editor
                         room.Limit.width>=hud.LabelWidth("Sites 0/64",15,false) &&
                         overflow.Currency.x>overflow.Emblem.xMax && overflow.Verb.y>=overflow.Emblem.yMax,
                         "compact caption squeezed the cost or displaced a long name");
+                    Require(!new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,true,"Depot",0).Grouped &&
+                        !new DuelDesk.OrderFace(hud,probe,"Build","120 A + 8 R",0,64,label:"Depot",buildColumn:0).Grouped &&
+                        !new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,label:"Long structure name",buildColumn:0).Grouped,
+                        "works grouping sacrificed shortcuts, a rare quote or the name");
                     var withKeys=new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,true);
                     var crowdedOffer=new DuelDesk.OrderFace(hud,probe,"Build","260 alloy",64,64);
                     Require(denied.Verb.width>0 && withKeys.Verb==default && crowdedOffer.Verb==default &&

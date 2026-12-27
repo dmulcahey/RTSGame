@@ -895,6 +895,67 @@ namespace Crossing.Editor
                     var growth=new ValleyMesh();
                     ValleyTerrain.Riparian(section,sea,growth);
                     CheckLowShore(section,growth);
+                    // The foreland used to stop at both edges of a bare
+                    // strip. Count actual all-LOD canopies straddling that
+                    // line, with grounded young growth in the same cluster.
+                    // The preceding apron chart is the negative control.
+                    int[] crossing=new int[RidgeMap.Banks];
+                    int[] layers=new int[RidgeMap.Banks];
+                    int lip=sea.ShelfTop-RidgeCoast.Slope;
+                    var sheltered=new ValleyMesh();
+                    foreach (var (key,m) in growth.Plants!)
+                    {
+                        if (key is not ("FirWide" or "LarchWide")) continue;
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
+                        int y=section.MainY-Mathf.RoundToInt(m.m23*1000);
+                        int edge=Mathf.Abs(x-RidgeLayout.OriginX)-sea.SideStart;
+                        if (Mathf.Abs(edge)>RidgeCoast.DockHalf || Mathf.Abs(y-lip)>RidgeCoast.Slope ||
+                            Mathf.RoundToInt(m.m13*1000)!=section.Grade(x,y)-290) continue;
+                        if (section.Foreland) sheltered.AddStand(key,m);
+                        if (Mathf.Abs(edge)>1000*ValleyTerrain.StrandRadius || Height(key,m.m11)<=4*stock)
+                            continue;
+                        var (all,factor)=Native(key);
+                        var pose=RidgePlanting.PlantPose(m,factor);
+                        float radius=0;
+                        bool inside=false,outside=false;
+                        foreach (var b in all)
+                        for (int j=0;j<8;j++)
+                        {
+                            var p=pose.MultiplyVector(new Vector3((j&1)==0 ? b.min.x : b.max.x,
+                                (j&2)==0 ? b.min.y : b.max.y,(j&4)==0 ? b.min.z : b.max.z));
+                            radius=Mathf.Max(radius,new Vector2(p.x,p.z).magnitude+RidgePlanting.WindMargin);
+                            inside|=Mathf.Abs(m.m03+p.x)*1000<sea.SideStart;
+                            outside|=Mathf.Abs(m.m03+p.x)*1000>sea.SideStart;
+                        }
+                        if (!inside || !outside) continue;
+                        int dry=RidgePier.For(section.WorldScale,section.Scale).ServiceDistance+
+                            Mathf.RoundToInt(1000*radius);
+                        Check(radius<=ValleyTerrain.ReturnCrown+.001f && sea.Dry(x,y,dry,dry) &&
+                            Height(key,m.m11)<=section.Scale.Get(key).HeightM+.001f,
+                            $"An exposed or oversize shelter tree reached the apron at {x},{y}.");
+                        int bank=x<RidgeLayout.OriginX ? 0 : 1;
+                        crossing[bank]++;
+                        if (!HasBed(m,growth.Plants!)) continue;
+                        foreach (var (other,next) in growth.Plants!)
+                        {
+                            if (other is not ("FirWide" or "LarchWide")) continue;
+                            float dx=next.m03-m.m03,dz=next.m23-m.m23;
+                            if (dx*dx+dz*dz>ValleyTerrain.ReturnCrown*ValleyTerrain.ReturnCrown ||
+                                Height(other,next.m11)>4*stock) continue;
+                            layers[bank]++;
+                            break;
+                        }
+                    }
+                    Check(section.Foreland ? crossing.All(n=>n>0) && layers.All(n=>n>0) : crossing.All(n=>n==0),
+                        $"Unbroken survey seam or changed apron on {section.Code}. " +
+                        $"Crossings {string.Join(",",crossing)}, mixed beds {string.Join(",",layers)}.");
+                    if (section.Foreland)
+                    {
+                        Sight(sheltered,worker,-221,414,new Vector3(-208.301f,5.126f,416.011f),section);
+                        Sight(sheltered,worker,-255.5f,428.964f,new Vector3(-239.266f,5.881f,426.136f),section);
+                        Sight(sheltered,worker,-249.749f,429.862f,new Vector3(-256.677f,24.049f,488.310f),section);
+                        Debug.Log($"Foreland crossings={string.Join(",",crossing)} mixed beds={string.Join(",",layers)}");
+                    }
                     int clear=0,kept=0;
                     foreach (var peak in sea.OutcropPeaks)
                     {
