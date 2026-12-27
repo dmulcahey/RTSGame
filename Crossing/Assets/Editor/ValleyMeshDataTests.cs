@@ -1999,10 +1999,12 @@ namespace Crossing.Editor
         // A visible stratum pierced the starboard paving about eight
         // metres from the centre of DockCU. Stage small detached chips,
         // including controls on either side of the rated wing and rear.
-        private static void CheckPaving(RidgeMap map,ShoreSite site,ValleyMesh.Apron cut,ValleyMesh.Apron narrow)
+        private static void CheckPaving(RidgeMap map,ShoreSite site,ValleyMesh.Apron cut,ValleyMesh.Apron narrow,
+            bool shoe=true)
         {
             var source=new ValleyMesh();
-            var probes=new List<(Vector3 point,bool lowered)>();
+            var probes=new List<(Vector3 point,bool removed,bool lowered)>();
+            bool clearSlip=map.Estuary || !shoe;
             void Chip(int x,int z,bool lower,float material=-1,float top=0)
             {
                 const float height=RidgeCoast.BankHeight*.001f+.12f;
@@ -2011,13 +2013,17 @@ namespace Crossing.Editor
                     var p=site.At(v,u);
                     var world=RidgeField.World(p.X,p.Y,map.Station);
                     world.y=height;
-                    probes.Add((world,lower));
+                    probes.Add((world,lower,lower && (material!=-1 || !clearSlip)));
                     return source.Add(world,Vector3.up,new Color32(91,97,99,0),
                         new Vector4(material,top,height-ValleyFall.Water,21));
                 }
                 source.Face(Add(x,z),Add(x,z+35),Add(x+35,z));
             }
             var pier=site.Pier;
+            // A detached course erupted through the port plate in DockFS.
+            // Probe its centre plus the unbroken dry bearing at the loading toe.
+            Chip(-7900,-3500,true);
+            Chip(0,-430,shoe,0,1);
             foreach(int side in new[]{-1,1})
             {
                 Chip(side*7800,-1000,true);
@@ -2027,7 +2033,7 @@ namespace Crossing.Editor
                 Chip(side*7800,-pier.DryLength-100,false);
                 Chip(side*7100,-1000,false,0);
                 Chip(side*6800,-1000,false,0,1);
-                if(map.Estuary)
+                if(clearSlip)
                 {
                     // A high detached course would pierce the installed
                     // slip beyond the old 560 mm cutoff. The dry bearing
@@ -2046,9 +2052,9 @@ namespace Crossing.Editor
                     var vertices=mesh.vertices;
                     var indexed=new HashSet<Vector3>();
                     foreach(int i in mesh.triangles) indexed.Add(vertices[i]);
-                    foreach(var (point,lowered) in probes)
-                        if (indexed.Contains(point)==lowered ||
-                            indexed.Contains(point-Vector3.up*.94f)!=(lowered && !map.Estuary)) return false;
+                    foreach(var (point,removed,lowered) in probes)
+                        if (indexed.Contains(point)==removed ||
+                            indexed.Contains(point-Vector3.up*.94f)!=lowered) return false;
                     return true;
                 }
                 finally { Object.DestroyImmediate(mesh); }
@@ -2150,7 +2156,9 @@ namespace Crossing.Editor
                 unit.BuildTicks=0;
                 Expect(1);
                 unit.Seat=1-seat;
-                Expect(0);
+                Expect(1);
+                Check(!cuts[0].Same(installed) && !cuts[0].CutShoe,"Far Shore loaded a Custodian excavation.");
+                CheckPaving(map,site,cuts[0],narrow,shoe:false);
                 unit.Seat=seat;
                 unit.Health=0;
                 Expect(0);
@@ -2167,12 +2175,18 @@ namespace Crossing.Editor
             Verify(1,3527,wide:true,deep:true);
             foreach(int bearing in new[]{0,73})
             {
-                var (report,_,site)=TidalFixture(0,bearing,estuary:true);
+                var (report,unit,site)=TidalFixture(0,bearing,estuary:true);
                 var observed=new List<ValleyMesh.Apron>();
                 ValleyScene.ObserveAprons(report,observed);
                 var pier=observed.Single();
                 Check(pier.FullPier && pier.Oriented==(bearing!=0),"Missing full estuary slip.");
                 CheckPaving(report.Layout,site,pier,new ValleyMesh.Apron(pier.Area,pier.Area));
+                unit.Seat=1;
+                ValleyScene.ObserveAprons(report,observed);
+                var flush=observed.Single();
+                Check(!flush.Same(pier) && flush.FullPier && !flush.CutShoe,
+                    "Reusing the same berth retained the wrong ground cut.");
+                CheckPaving(report.Layout,site,flush,pier,shoe:false);
             }
             Debug.Log("Tidal dock cuts passed legacy, cardinal, both bearings, scaled, hidden and inverted controls.");
         }

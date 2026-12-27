@@ -77,7 +77,8 @@ namespace Crossing
         // road and service masks, with no access to the selected start.
         // A changed crop patch replaces its rows, never these wild beds.
         private static void Mantle(RidgeMap map,int bank,ValleyMesh leaves,FieldPlan plan,
-            System.Func<int,int,bool> inland,Vector2[] bays,float bayWidth,float bayDepth)
+            System.Func<int,int,bool> inland,System.Func<int,int,float> road,
+            Vector2[] bays,float bayWidth,float bayDepth)
         {
             int climate=map.Dress(bank);
             void Skirt(int x,int y,float width,float depth,bool approach)
@@ -87,14 +88,16 @@ namespace Crossing
                 float Pick(float a,float b)=>Mathf.Lerp(a,b,(float)draw.NextDouble());
                 float bearing=down.sqrMagnitude>.0001f ? Mathf.Atan2(down.y,down.x) : Pick(-Mathf.PI,Mathf.PI);
                 float shade=Mathf.Clamp01(.31f+.72f*wet-.28f*exposure);
-                int arms=approach ? 4 : 2;
+                // Wider stands need a broken mantle on both the downhill
+                // toe and the upper face. Narrow joined lobes share theirs.
+                int arms=approach || Mathf.Min(width,depth)>HoldingPitch ? 4 : 2;
                 for (int arm=0;arm<arms;arm++)
                 {
                     // The toe of a hollow carries the deepest patch.
                     // Smaller offshoots spill around its exposed side.
                     float start=bearing+arm*2.399963f+Pick(-.47f,.47f);
                     float arc=Pick(.37f,.8f)/(1+.45f*arm);
-                    float reach=Pick(1.8f,5.4f)*(1.2f-.43f*exposure);
+                    float reach=Pick(1.5f,6.7f)*(1.2f-.43f*exposure);
                     int beds=1+Mathf.CeilToInt(arc*(width+depth)*.00045f);
                     for (int i=0;i<beds;i++)
                     {
@@ -119,13 +122,15 @@ namespace Crossing
             foreach (var bay in bays)
                 Skirt(RidgeLayout.OriginX+Mathf.RoundToInt(bay.x*1000),
                     map.MainY-Mathf.RoundToInt(bay.y*1000),bayWidth,bayDepth,true);
+            RoadShoulders(map,bank,leaves,plan,inland,road);
 
             void Plant(string key,int x,int y,int yaw,Vector3 size)
             {
                 if (!inland(x-RidgeLayout.OriginX,map.MainY-y)) return;
                 var root=RidgeField.World(x,y,map.Station);
                 plan.Sample(root.x,root.z,out _,out float depth);
-                if (depth>DrilledDepth) return;
+                if (depth>DrilledDepth && road(x-RidgeLayout.OriginX,map.MainY-y)-
+                    ServiceRoadHalfWidth(map,root.x,root.z)>DrilledDepth) return;
                 root.y=(map.Grade(x,y)-RiparianSink)*.001f;
                 float wet=Mathf.Clamp01(plan.Growth(root.x,root.z));
                 // Flowers occupy the open, drier seam of a colony. Preserve
@@ -139,6 +144,64 @@ namespace Crossing
                         blade.Rise/flower.Rise,blade.Radius/flower.Radius));
                 }
                 GroundCover(map,leaves,key,root,x,y,yaw,size*(1+.52f*wet),wet);
+            }
+        }
+
+        // A separate wild margin follows the worn lane itself. Sample the
+        // shared centre-line field once per holding rather than resolving
+        // every public route again. Junctions share a bed even where the same
+        // path was used by several terminals. Reseeding a crop cannot move it.
+        private static void RoadShoulders(RidgeMap map,int bank,ValleyMesh leaves,FieldPlan plan,
+            System.Func<int,int,bool> inland,System.Func<int,int,float> road)
+        {
+            int sign=bank==0 ? -1 : 1,climate=map.Dress(bank);
+            const int half=HoldingPitch/2;
+            for (int n=RidgeLayout.SouthY-map.Bottom+half;n<map.NorthEnd;n+=HoldingPitch)
+            for (int r=RidgeLayout.Neck+half;r<map.LandMargin;r+=HoldingPitch)
+            {
+                int x=sign*r,z=n-map.Station;
+                float centre=road(x,z);
+                if (centre<=0 || centre>=8) continue;
+                float edge=centre-ServiceRoadHalfWidth(map,x*.001f,z*.001f);
+                if (edge<0 || edge>HoldingPitch*.001f) continue;
+                // Follow the true bend, not an axis-aligned road reserve.
+                // A saddle between crossing lanes has no stable normal.
+                var across=new Vector2(road(x+500,z)-road(x-500,z),road(x,z+500)-road(x,z-500));
+                if (across.sqrMagnitude<.12f) continue;
+                across.Normalize();
+                var along=new Vector2(-across.y,across.x);
+                var draw=new System.Random(unchecked(climate*1571+x*137+z*307));
+                float Pick(float lo,float hi)=>Mathf.Lerp(lo,hi,(float)draw.NextDouble());
+                var source=new Vector2(x,z)*.001f+across*(Pick(1.38f,2.13f)-edge)+along*Pick(-1.28f,1.28f);
+                float wet=plan.Growth(source.x,source.y);
+                float vigor=Smooth(.26f,.77f,.61f*wet+.39f*Hollow(climate,source.x,source.y));
+                if (Pick(0,1)>.35f+.59f*vigor) continue;
+                float length=Pick(1.75f,3.72f),bow=Pick(.34f,1.78f);
+                float bloom=Pick(-.75f,.75f);
+                bool flowers=Pick(0,1)<.31f+.46f*vigor;
+                int heads=Mathf.CeilToInt(length*(3.2f+4.4f*vigor));
+                for (int i=0;i<heads;i++)
+                {
+                    float t=2*(i+Pick(.07f,.93f))/heads-1;
+                    float fan=Pick(-.46f,.93f)+t*t*bow;
+                    var p=source+along*(length*t)+across*fan;
+                    int u=Mathf.RoundToInt(p.x*1000),v=Mathf.RoundToInt(p.y*1000);
+                    if (sign*u<RidgeLayout.Neck || !inland(u,v)) continue;
+                    float windward=road(u,v)-ServiceRoadHalfWidth(map,p.x,p.y);
+                    if (windward>HoldingPitch*.001f) continue;
+                    float growth=Mathf.Clamp01(.29f+.73f*vigor-.51f*t*t+Pick(-.18f,.19f));
+                    bool bright=flowers && Mathf.Abs(t-bloom)<.34f && Pick(0,1)<.74f;
+                    string key=bright ? "NurseryBloom" : fan>.39f && wet>.43f ? "NurseryGreen" :
+                        wet<.39f && fan>.08f ? "FieldBarley" : "StrandSedge";
+                    var native=PlantEnvelope(key,map.Scale);
+                    float radius=(.24f+.28f*growth)*Pick(.69f,1.12f);
+                    float height=(.24f+.42f*growth)*Pick(.7f,1.17f);
+                    float width=radius/native.Radius;
+                    var size=new Vector3(width,height/native.Rise,width*Pick(.58f,.93f));
+                    int wx=RidgeLayout.OriginX+u,wy=map.MainY-v;
+                    var root=new Vector3(u,map.Grade(wx,wy)-RiparianSink,v)*.001f;
+                    GroundCover(map,leaves,key,root,wx,wy,draw.Next(360),size,growth);
+                }
             }
         }
 
@@ -758,6 +821,33 @@ namespace Crossing
             {
                 ForelandThickets(map,coast,apron,YoungCover,YoungTree);
                 ForelandShelter(map,coast,plants,YoungCover,YoungTree);
+            }
+            // The inland R8 mask stops before the outer return. Let short
+            // seed beds trail down the landward side of the working strip.
+            // No installed berth or observer enters their seed. Use the same
+            // occupancy and service clearing as the rest of the strand.
+            if (map.Estuary)
+            {
+                void Shoulder(string key,int x,int y,int yaw,Vector3 size)
+                {
+                    if (Mathf.Abs(x-RidgeLayout.OriginX)<coast.SideStart+GroveApron ||
+                        y<coast.ShelfTop || !coast.Dry(x,y,apron,apron)) return;
+                    RootOnSlope(key,x,y,yaw,size,null,false,MeadowRise*.66f,meadow:true);
+                }
+                foreach (var edge in coast.Shores)
+                {
+                    if (Mathf.Abs(edge.X-RidgeLayout.OriginX)<coast.SideStart &&
+                        Mathf.Abs(edge.At(edge.Length).X-RidgeLayout.OriginX)<coast.SideStart) continue;
+                    var fringe=new System.Random(unchecked(edge.X*4177+edge.Y*1327+map.Dress(0)));
+                    for (int at=fringe.Next(HoldingPitch);at<edge.Length;at+=fringe.Next(HoldingPitch/2,HoldingPitch))
+                    {
+                        var (u,v)=edge.At(at).At(-apron-fringe.Next(2*HoldingPitch));
+                        if (v<coast.ShelfTop || !coast.Dry(u,v,apron,apron)) continue;
+                        float wet=Hollow(map.Dress(u<RidgeLayout.OriginX ? 0 : 1),
+                            (u-RidgeLayout.OriginX)*.001f,(map.MainY-v)*.001f);
+                        if (fringe.NextDouble()<wet+.19f) Copse(map,u,v,wet,false,Shoulder);
+                    }
+                }
             }
 
             // Fit the whole low spray to the soil remaining in a joint.

@@ -673,6 +673,16 @@ namespace Crossing
                 float stone=Mathf.Max(1-Smooth(.10f,.50f+.24f*point,fines),seam*(1-.38f*fines));
                 float end=Smooth(0,TalusShoulder,z-Z(coast.Bottom));
                 float span=Mathf.Lerp(TalusShoulder,OutcropDepth,point*(.44f+.56f*seam));
+                // The cover sample includes the inland rise. Compensate
+                // for the land behind a straight beach before deciding
+                // where a projecting point's bedding disappears. Keep
+                // the broken beds separate with pockets of drifted sand.
+                float radius=ValleySea.Shoal.Radius*.001f;
+                float projection=Smooth(0,.21f,Smooth(-radius,radius,gap)-deposit.g/255f);
+                float spine=Smooth(.26f,.64f,fold+.19f*projection-.12f*fines);
+                float ridge=spine*Smooth(.15f,.59f,projection+.43f*point);
+                span=Mathf.Max(span,Mathf.Lerp(TalusShoulder,OutcropDepth,ridge));
+                stone=Mathf.Max(stone,ridge*(1-.46f*fines));
                 return (byte)Mathf.RoundToInt(255*stone*end*(1-Smooth(.58f,span,gap)));
             }
             int GroundPoint(ValleyMesh tile,float x,float z,float h,float gap,Color32 deposit=default,byte scour=0)
@@ -1102,18 +1112,9 @@ namespace Crossing
                             CourseHeight(wing-.04f,.53f),i==0 ? -.37f : .24f,.36f+.21f*i,0,1,false,true,normal);
                     }
                 }
-                // Chords around a real cove can be only a few metres
-                // long. Sampling either end alone collapses their entire
-                // triangular shelf. Inset both stations into its body.
-                float inset=working ? .025f : Mathf.Min(.53f,.19f*length);
-                for(float at=inset;at<length-LastSpall;)
+                void Fracture(Vector3 a,Vector3 b,float joint)
                 {
-                    var a=start+tangent*at;
-                    float joint=Mathf.PerlinNoise(71+a.z*.32f,13+a.x*.31f);
-                    float width=Mathf.Min(length-at-inset,2.49f+5.73f*joint);
-                    at+=width*(.71f+.38f*joint);
-                    if(width<LastSpall)break;
-                    var b=a+tangent*width;
+                    float width=Vector3.Dot(b-a,tangent);
                     var centre=(a+b)*.5f;
                     float fines=ValleySea.Sediment(centre.x,centre.z,true);
                     float strength=1-Smooth(.18f,.83f,fines);
@@ -1121,7 +1122,7 @@ namespace Crossing
                     float mass=Mathf.Max(.23f+.47f*bed,strength*(.56f+.44f*bed));
                     float limit=Mathf.Min(support-.06f,1.05f+3.66f*mass);
                     float left=Mathf.Min(limit,Room(a)),right=Mathf.Min(limit,Room(b));
-                    if(Mathf.Max(left,right)<.26f)continue;
+                    if(Mathf.Max(left,right)<.26f)return;
                     left=Mathf.Max(0,left);
                     right=Mathf.Max(0,right);
                     // Only the free shoulder can stand above the landing
@@ -1148,6 +1149,37 @@ namespace Crossing
                     if(reach>1 && clear)
                         wash.FaultBed(a+normal*(left*.62f),b+normal*(right*.62f),
                             left*.38f,right*.38f,.10f+.45f*bed,-dip,1-seam,0,1,true,false,normal);
+                }
+                // An eroded shoulder can be several metres thick halfway
+                // along a short cut but almost disappear at both ends.
+                // The outer corner projected onto the actual shore is
+                // the break between its two limiting planes. Seat two
+                // interlocking facets there instead of bridging the bay
+                // with the thinner of the two ends. Each still has its
+                // own ramp, turning and surveyed wet-triangle checks.
+                float apex=Vector3.Dot(corner-start,tangent);
+                float inset=working ? .025f : Mathf.Min(.53f,.19f*length);
+                for(float at=inset;at<length-LastSpall;)
+                {
+                    var a=start+tangent*at;
+                    float joint=Mathf.PerlinNoise(71+a.z*.32f,13+a.x*.31f);
+                    float width=Mathf.Min(length-at-inset,2.49f+5.73f*joint);
+                    if(width<LastSpall)break;
+                    float along=apex-at;
+                    at+=width*(.71f+.38f*joint);
+                    var b=a+tangent*width;
+                    if(!working && along>LastSpall && width-along>LastSpall)
+                    {
+                        var knuckle=start+tangent*apex;
+                        float depth=Mathf.Min(support-.06f,Room(knuckle));
+                        if(depth>Mathf.Max(Room(a),Room(b))+LastSpall)
+                        {
+                            Fracture(a,knuckle,joint);
+                            Fracture(knuckle,b,1-joint);
+                            continue;
+                        }
+                    }
+                    Fracture(a,b,joint);
                 }
             }
 
@@ -1422,6 +1454,25 @@ namespace Crossing
                         V(washLine,spray,.91f+.13f*sand,
                             1.1f,deposit:.40f+.41f*pocket);
                         toe=.89f-.36f*pocket;
+                    }
+                    else if(estuarine)
+                    {
+                        // A worn rib and its undercut carry the exposed
+                        // mineral down into shingle at the side slips too.
+                        // No crown rises above the true dry edge and no
+                        // part of the wall projects beyond the talus.
+                        float shear=Mathf.PerlinNoise(29+.74f*p.z,18+.74f*p.x);
+                        float bed=Smooth(.28f,.67f,.67f*fault+.33f*shear-.19f*sand);
+                        float rake=.28f+.23f*shear+.41f*bed;
+                        float brow=p.y-cut.Fall*(1-.72f*bed);
+                        float seam=water+.15f+.16f*bay+.09f*bed;
+                        float fines=1-.87f*bed;
+                        top=V(0,p.y,.87f,5);
+                        V(rake,brow,.95f+.24f*bed,2.9f,deposit:fines);
+                        V(.88f*rake,Mathf.Lerp(brow,seam,.34f),.76f,-.63f,deposit:fines);
+                        V(.46f*rake,seam,.49f,-1.4f,deposit:fines);
+                        V(.58f+.39f*bed,water+.027f+.09f*shear,.93f,3.8f,deposit:.58f+.33f*sand);
+                        toe=1-.34f*bay;
                     }
                     else
                     {

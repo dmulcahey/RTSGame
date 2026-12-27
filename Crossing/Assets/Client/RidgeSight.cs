@@ -78,15 +78,12 @@ namespace Crossing
             var pixel=lens.WorldToScreenPoint(centre);
             if(pixel.z<=lens.nearClipPlane || pixel.z>=lens.farClipPlane || !lens.pixelRect.Contains(pixel))
                 return default;
-            // Grow from an ordinary command marker to an inspection-sized
-            // subject. Use projected diameter relative to the lens height so
-            // zoom, FOV and resolution changes don't switch whole trees.
+            // The physical silhouette already shrinks with depth. Fading its
+            // radius again left only the centre clear at command distance.
+            // No minimum screen size that would widen holes at overview.
             float size=Mathf.Max(pose.Radius,pose.Height)/pixel.z;
-            float diameter=size*Mathf.Abs(lens.projectionMatrix.m11);
-            float strength=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.04f,.12f,diameter));
-            if(strength<=0) return default;
             var point=lens.transform.InverseTransformPoint(centre);
-            return new Vector4(point.x/point.z,point.y/point.z,point.z,1.25f*size*strength);
+            return new Vector4(point.x/point.z,point.y/point.z,point.z,1.25f*size);
         }
 
         // The list is rebuilt after presentation, on the seat's real camera.

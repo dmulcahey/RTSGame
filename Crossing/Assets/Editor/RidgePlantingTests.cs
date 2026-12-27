@@ -323,7 +323,7 @@ namespace Crossing.Editor
                 dock.BuildTicks=0;
                 Expect(report,firm);
                 dock.Seat=1;
-                Expect(report,boat);
+                Expect(report,firm);
                 dock.Seat=0;
                 dock.Health=0;
                 Expect(report,all);
@@ -368,6 +368,40 @@ namespace Crossing.Editor
                 Check(checkedPoints>0,"No closed feeder bed sampled.");
             }
             finally { UnityEngine.Object.DestroyImmediate(mesh); }
+        }
+
+        // A pre-cut escarpment trunk can be high above the water and
+        // still have no face beneath it. Check both generated batches in
+        // survey mm, before camera culling. Genuine return planting south
+        // of the cut remains part of the hillside, even outside the margin.
+        private static void CheckTidalHillside(RidgeMap chart)
+        {
+            bool Supported(int across,int y) => y>=chart.ShelfTop &&
+                (y>=chart.Bottom || across<=chart.LandMargin);
+            int outside=chart.LandMargin+RidgeMap.ReliefPitch;
+            Check(chart.Flanks && !Supported(outside,chart.MainY) &&
+                Supported(outside,chart.Bottom+RidgeMap.ReliefPitch) &&
+                !Supported(chart.LandMargin,chart.ShelfTop-RidgeMap.ReliefPitch),
+                "Missing tidal cut and dry return controls.");
+            int rear=0;
+            void Inspect(ValleyMesh batch)
+            {
+                if (batch.Plants==null) return;
+                foreach (var (key,pose) in batch.Plants)
+                {
+                    int across=Mathf.RoundToInt(Mathf.Abs(pose.m03)*1000);
+                    int y=chart.MainY-Mathf.RoundToInt(pose.m23*1000);
+                    if (!Supported(across,y))
+                        throw new InvalidOperationException($"Unsupported hillside {key} on {chart.Code} at {pose.GetColumn(3)}.");
+                    if (across>chart.LandMargin) rear++;
+                }
+            }
+            foreach (var tile in ValleyTerrain.Hinterland(false,true,chart))
+            {
+                Inspect(tile.Canopy);
+                Inspect(tile.Stone);
+            }
+            Check(rear>0,"Tidal clipping erased the dry rear planting on "+chart.Code);
         }
 
         // A root in a gap between connected bodies used to pass the outer
@@ -433,7 +467,9 @@ namespace Crossing.Editor
                         int y=chart.MainY-Mathf.RoundToInt(m.m23*1000);
                         Check(m.determinant>0 && Mathf.RoundToInt(m.m13*1000)==chart.Grade(x,y)-65 &&
                             Fits(key,m,bank,id),$"Estuary {chart.Code} unsupported {key} at {x},{y}.");
-                        if (key is "LarchWide" or "FirWide" or "Fir" or "Larch" or "LarchSlim" or "FirSlim")
+                        Check(key is not ("Larch" or "LarchSlim" or "FirSlim"),
+                            "Coarse conifer returned to a playable Estuary clearing.");
+                        if (key is "LarchWide" or "FirWide" or "Fir")
                         {
                             forms.Add(key);
                             saplings++;
@@ -491,9 +527,22 @@ namespace Crossing.Editor
             var mask=new byte[width*rows];
             for (int row=0;row<rows;row++)
                 if ((row&8)!=0) Array.Fill(mask,byte.MaxValue,row*width,width);
+            // Cross both banks with one additional straight distance field.
+            // Its northern reach is beyond the old shelf on a wide board,
+            // where a blanket radial exclusion once lost the whole verge.
+            float lane=(chart.LandMargin-RidgeCoast.DockHalf-RidgeCoast.DryLength)*.001f;
+            for (int col=0;col<width;col++)
+            {
+                float d=Math.Abs(Math.Abs((col+.5f-width/2)*.5f)-lane);
+                if (d>=8) continue;
+                for (int row=0;row<rows;row++)
+                    mask[row*width+col]=(byte)Mathf.RoundToInt(255*d/8);
+            }
             var floor=ValleyTerrain.Verges(chart,mask,width,south,default);
             var counts=new int[RidgeMap.Banks];
             var sedges=new int[RidgeMap.Banks];
+            var shoulders=new int[RidgeMap.Banks];
+            int flowers=0;
             foreach (var (key,m) in floor.Plants!)
             {
                 int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
@@ -502,9 +551,17 @@ namespace Crossing.Editor
                 if (sink!=44 && sink!=26) continue;
                 int bank=x<RidgeLayout.OriginX ? 0 : 1;
                 int strip=south+Mathf.FloorToInt((chart.MainY-y)*.002f);
-                if ((strip&8)==0 || m.determinant<=0 ||
+                float distance=Math.Abs(Math.Abs(m.m03)-lane);
+                int column=width/2+Mathf.FloorToInt((x-RidgeLayout.OriginX)*.002f);
+                if (mask[strip*width+column]==0 || m.determinant<=0 ||
                     key is not ("NurseryGreen" or "NurseryBloom" or "FieldBarley" or "StrandSedge"))
                     throw new InvalidOperationException($"Invalid mantle {key} over the reserve at {x},{y}.");
+                float edge=distance-ValleyTerrain.ServiceRoadHalfWidth(chart,m.m03,m.m23);
+                if (sink==44 && edge<3 && RidgeLayout.SouthY-y>RidgeMap.ShelfEntry)
+                {
+                    shoulders[bank]++;
+                    if (key=="NurseryBloom") flowers++;
+                }
                 int gap=int.MaxValue;
                 for (int id=0;id<chart.GroveCount;id++)
                 foreach (var body in chart.GroveBodies(bank,id))
@@ -517,7 +574,10 @@ namespace Crossing.Editor
                     var p=pose.MultiplyVector(b.center+Vector3.Scale(b.extents,
                         new Vector3((j&1)==0 ? -1:1,(j&2)==0 ? -1:1,(j&4)==0 ? -1:1)));
                     float radius=new Vector2(p.x,p.z).magnitude+RidgePlanting.WindMargin;
-                    if (radius>gap*.001f+.001f || p.y>ceiling+.001f)
+                    // Allow half an R8 step in the independently measured
+                    // analytic lane distance. Include tilt and wind.
+                    if (radius>gap*.001f+.001f || p.y>ceiling+.001f ||
+                        edge-radius<.5f-4f/255-.001f)
                         throw new InvalidOperationException($"Mantle {key} entered a clearing or overtopped a patrol at {x},{y}.");
                 }
                 if (sink==26 && key=="StrandSedge") sedges[bank]++;
@@ -529,8 +589,10 @@ namespace Crossing.Editor
             }
             foreach (var n in counts) Check(n>0,"Missing public mantle on "+chart.Code);
             foreach (var n in sedges) Check(n>0,"All inland field runs lost their sedge on "+chart.Code);
+            foreach (var n in shoulders) Check(n>0,"Empty public road shoulder on "+chart.Code);
+            Check(flowers>0,"No flowering margin on either bank of "+chart.Code);
             Debug.Log($"Field mantle {chart.Code} on alternate strips west={counts[0]} east={counts[1]} "+
-                $"field sedges={sedges[0]}/{sedges[1]}.");
+                $"field sedges={sedges[0]}/{sedges[1]} shoulders={shoulders[0]}/{shoulders[1]} blooms={flowers}.");
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -1788,6 +1850,7 @@ namespace Crossing.Editor
                         && fresh.Estuary,"Fresh boards lost the Estuary woods.");
                     var estuary=fresh.AtScale().WithSites(Array.Empty<RidgeSite>());
                     CheckFeederBed(estuary);
+                    CheckTidalHillside(estuary);
                     CheckEstuaryWoods(estuary,surface,root.transform,Native);
                     var mantle=new ValleyMesh();
                     CheckEstuaryMantle(estuary,mantle,stock,Native);
@@ -1797,6 +1860,7 @@ namespace Crossing.Editor
                     Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,historical,out var roll)
                         && roll.BoardVersion==RidgeMap.BightVersion,"Missing explicit bight control.");
                     var plain=roll.AtScale().WithSites(Array.Empty<RidgeSite>());
+                    if (!compact) CheckTidalHillside(plain);
                     var extras=new ValleyMesh();
                     int casters=0,noncasters=0,runners=0;
                     for (int bank=0;bank<RidgeMap.Banks;bank++)
@@ -2405,6 +2469,31 @@ namespace Crossing.Editor
                 var point=new Vector3(2,0,2);
                 tile.AddStand("QuayTierWood",Matrix4x4.Translate(point));
                 tile.AddStand("QuayTierLeaf",Matrix4x4.Translate(point));
+                // A crown-only shadow left a gap across the road as the
+                // camera pulled back. Check the real paired kits between
+                // transitions, then the single distant silhouette.
+                var lit=new RidgePlanting(surface,8);
+                lit.Add(tile,root.transform);
+                var prefab=RidgeKit.RequirePrefab("QuayTierLeaf");
+                var group=prefab.GetComponent<LODGroup>();
+                var tiers=group.GetLODs();
+                var factor=RidgePlanting.PlantFactor("QuayTierLeaf",prefab.transform.localScale);
+                var centre=point+Vector3.Scale(group.localReferencePoint,factor);
+                float extent=group.size*Mathf.Max(factor.x,Mathf.Max(factor.y,factor.z));
+                void Pair(float fraction,bool distantProxy)
+                {
+                    var expected=distantProxy ? new HashSet<Mesh>{MeshAt("QuayTierLeaf",2)} :
+                        new HashSet<Mesh>{MeshAt("QuayTierLeaf",1),MeshAt("QuayTierWood",1)};
+                    lit.Inspect(eye,fraction*Vector3.Distance(eye,centre)/extent,planes,
+                        (settings,mesh,_,_,count)=>{
+                            Check(count==1 && expected.Remove(mesh) && settings.shadowCastingMode==
+                                (distantProxy ? ShadowCastingMode.Off : ShadowCastingMode.On),
+                                "Detached middle crown shadow or duplicate distant caster.");
+                        });
+                    Check(expected.Count==0,"Missing wood or leaf tier at a camera transition.");
+                }
+                Pair(.5f*(tiers[0].screenRelativeTransitionHeight+tiers[1].screenRelativeTransitionHeight),false);
+                Pair(.5f*tiers[1].screenRelativeTransitionHeight,true);
                 grove.Add(tile,root.transform);
                 void Crown(Mesh? expected)
                 {

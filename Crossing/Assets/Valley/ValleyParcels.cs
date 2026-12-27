@@ -174,7 +174,13 @@ namespace Crossing
                     float pool=Mathf.Clamp01(basin+.31f*toe);
                     float outcrop=Mathf.Clamp01(.18f+.49f*eroded-.21f*toe-.17f*pool
                         -.21f*humus+.07f*Smooth(0,5,rise)-.32f*hollow+.21f*bend);
-                    float water=Mathf.Clamp01(.39f+.52f*pool+.56f*hollow+.18f*humus-.17f*outcrop);
+                    // A graded road sheds water into its soft shoulders.
+                    // Carry the same damp verge into rooted low growth and
+                    // the material. Neither uses live traffic or occupants.
+                    float bank=road-ServiceRoadHalfWidth(survey,x,z);
+                    float ditch=Smooth(.08f,.89f,bank)*(1-Smooth(1.42f,4.12f,bank))
+                        *(1-rut)*(1-.53f*outcrop);
+                    float water=Mathf.Clamp01(.39f+.52f*pool+.56f*hollow+.18f*humus-.17f*outcrop+.23f*ditch);
                     float growth=Mathf.Clamp01(.21f+.95f*water+.12f*humus-.20f*outcrop)
                         *(.62f+.38f*Smooth(2,6,road))*(1-.56f*rut);
                     return new Color(water,pool,outcrop,growth);
@@ -421,6 +427,18 @@ namespace Crossing
         private static float TraceWeight(float radius,float distance) =>
             1-Smooth(radius-.65f,radius+CopseFalloff,distance);
 
+        // Visual service ribbon in metres from the public road centre.
+        // Inland roots and the shore share these dimensions. Reserved
+        // bridge mouths, landings and actual clearance stay independent.
+        private static readonly Vector4 ServiceWidths = new Vector4(2.73f,2.14f,55,106);
+        private const float ServiceTaper=.51f;
+        internal static float ServiceRoadHalfWidth(RidgeMap map,float x,float z)
+        {
+            var width=ServiceWidths;
+            return (z<map.MiddleZ ? width.x : width.y)
+                -ServiceTaper*Smooth(width.z,width.w,Mathf.Abs(x));
+        }
+
         // Reuse the road texture's extent, pitch and lifetime. Red
         // describes the crop, green is the headland distance, blue is wear
         // (below 128 for a copse floor) and alpha blends out at the watershed.
@@ -429,6 +447,8 @@ namespace Crossing
         {
             stone.SetFloat("_Cultivated", map.Wilds ? 1 : 0);
             stone.SetFloat("_EstuarySoil",map.Estuary ? 1 : 0);
+            stone.SetVector("_ServiceWidths",ServiceWidths);
+            stone.SetFloat("_ServiceTaper",ServiceTaper);
             if (!map.Wilds) return default;
             // BindStreets already supplied an empty, public map in the
             // selected placement mode. Survey alone drops that mode.
@@ -492,7 +512,8 @@ namespace Crossing
                             blend=Smooth(0,5+12*wet,outer)*Smooth(0,3+5*wet,rim);
                         }
                         (x<0 ? west : east).Sample(x,z,out byte seed,out float depth);
-                        depth=Mathf.Min(depth,Mathf.Min(rim-3,roads[k]*(8f/255)-1.65f));
+                        float verge=roads[k]*(8f/255)-ServiceRoadHalfWidth(map,x,z);
+                        depth=Mathf.Min(depth,Mathf.Min(rim-3,verge));
                         paint[k]=new Color32(seed,(byte)(255*Mathf.Clamp01(depth*.20f)),128,(byte)(255*blend));
                         continue;
                     }

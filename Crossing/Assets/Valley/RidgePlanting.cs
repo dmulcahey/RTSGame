@@ -768,7 +768,12 @@ namespace Crossing
                 for (int i=0;i<levels.Length;i++)
                 {
                     Mesh mesh = lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh;
-                    bool casts = i==0 || (i<lods.Length-1 && !low);
+                    // A broadleaf's last separate wood tier is still the
+                    // middle crown tier. Only the leaf kit has the distant,
+                    // combined proxy. Keep the branch shadow attached to its
+                    // trunk until both switch to that proxy.
+                    bool casts = i==0 || !low && (i<lods.Length-1 ||
+                        Trunk && lods[i].screenRelativeTransitionHeight>0);
                     if (i == buffers.Count) buffers.Add(new int[Capacity]);
                     levels[i] = new Level(this,mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i],settings,earlier);
                     earlier=Mathf.Min(earlier,levels[i].threshold);
@@ -859,8 +864,9 @@ namespace Crossing
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                 owner.decisions?.Begin(this,sites.Count);
 #endif
-                // Only a single-level trunk can be forced into a casting LOD.
-                bool forceCaster=Trunk && Shed>0 && levels.Length==1;
+                // Stripping can retain the last wood tier beyond the normal
+                // transition. The coarse bounds must include its shadow.
+                bool forceCaster=Trunk && Shed>0 && levels[levels.Length-1].Casts;
                 bool spans=foliage>=1 && planes!=null && Shed==0;
                 bool grouped=spans && blocks.Count>1;
                 if (grouped && dirty) RebuildSections();

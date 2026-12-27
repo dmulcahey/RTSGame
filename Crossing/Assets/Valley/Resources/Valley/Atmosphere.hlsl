@@ -81,8 +81,13 @@ float3 RidgeDome(float3 ambient, float3 n, float3 key, float3 direction, float s
         const float zenithResponse = .3325;
         float3 registered = diffuse * (dot(clear,float3(.2126,.7152,.0722)) / zenithResponse);
         float3 dry = lerp(clear,registered,up);
-        float3 returned = lerp(diffuse*((.20+.53*up)*air), dry*(.38*air), RidgeClearDay());
-        float3 sky = clear*.62 + cloud*.82 + returned;
+        // Clear air has a stronger key. Return the sky-facing share of
+        // the measured dome as diffuse fill too, before roof, canopy and
+        // contact occlusion. A cast shadow still removes the entire beam.
+        const float skyShare = .38;
+        float3 day = (dry + up*diffuse)*(skyShare*air);
+        float3 returned = lerp(diffuse*((.20+.53*up)*air), day, RidgeClearDay());
+        float3 sky = clear*(1-skyShare) + cloud*.82 + returned;
         result = lerp(result,sky,skyWeight);
     }
     return result;

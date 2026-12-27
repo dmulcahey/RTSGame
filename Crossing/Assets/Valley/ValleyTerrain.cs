@@ -252,14 +252,37 @@ namespace Crossing
                 int GateDistance(int r) => Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB));
                 int climate = map.Dress(bank);
                 var plan = new FieldPlan(map,bank,habitat);
-                float Road(int x,int z) => roads[width*(south+Mathf.FloorToInt(z*.002f))
-                    + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
+                float Road(int x,int z)
+                {
+                    if (!map.Estuary) return roads[width*(south+Mathf.FloorToInt(z*.002f))
+                        + width/2 + Mathf.FloorToInt(x*.002f)] * (8f/255);
+                    // Match the bilinear R8 survey at the actual stem, including
+                    // bends and junctions. A nearest-cell lookup jumps by .5 m.
+                    float u=width*.5f+x*.002f-.5f,v=south+z*.002f-.5f;
+                    int col=Mathf.FloorToInt(u),row=Mathf.FloorToInt(v);
+                    if ((uint)col>=width-1 || (uint)row>=roads.Length/width-1) return 0;
+                    int k=row*width+col;
+                    // A completely reserved texel remains closed even on
+                    // the edge of an abrupt no-plant mask.
+                    if (roads[width*(south+Mathf.FloorToInt(z*.002f))+
+                        width/2+Mathf.FloorToInt(x*.002f)]==0) return 0;
+                    return Mathf.Lerp(Mathf.Lerp(roads[k],roads[k+1],u-col),
+                        Mathf.Lerp(roads[k+width],roads[k+width+1],u-col),v-row)*(8f/255);
+                }
+                float RoadReserve(int x,int z,float original)
+                {
+                    if (!map.Estuary || Mathf.Abs(x)<RidgeLayout.Neck) return original;
+                    return ServiceRoadHalfWidth(map,x*.001f,z*.001f)+GroveApron*.001f+.5f;
+                }
 
                 if (headlands && !patch.HasValue)
                 {
-                    bool Available(int x,int y) =>
-                        OpenField(sign*(x-RidgeLayout.OriginX),RidgeLayout.SouthY-y,false) &&
-                        Road(x-RidgeLayout.OriginX,map.MainY-y)>=4 && !WorkFace(x,y);
+                    bool Available(int x,int y)
+                    {
+                        int dx=x-RidgeLayout.OriginX,z=map.MainY-y;
+                        return OpenField(sign*dx,RidgeLayout.SouthY-y,false) &&
+                            Road(dx,z)>=RoadReserve(dx,z,4) && !WorkFace(x,y);
+                    }
                     PlantHeadlands(map,bank,leaves,plan,Available);
                     PlantThickets(map,bank,leaves,plan,Available,Road);
                 }
@@ -306,6 +329,15 @@ namespace Crossing
                         return r < map.LandMargin-1000 && (r >= RidgeLayout.Neck ||
                             (r > map.NearEdge+500 && !map.Blocked(RidgeLayout.OriginX+sign*r,RidgeLayout.SouthY-n)));
                     if (n < RidgeMap.ShelfEntry) return GateDistance(r) <= RidgeMap.GateHalf-1000;
+                    // The old shelf edge is a service waypoint. On estuary
+                    // boards the surveyed roads and woods continue to the
+                    // lateral return. Retain the dock and working aprons.
+                    if (map.Estuary && r>map.FarEdge-1000)
+                    {
+                        const int apron=RidgeCoast.ServiceDistance+2*RidgeLayout.Clearance;
+                        return r<map.LandMargin-1000 &&
+                            map.Coast!.Dry(RidgeLayout.OriginX+sign*r,RidgeLayout.SouthY-n,apron,apron);
+                    }
                     return r >= map.NearEdge+1000 && r <= map.FarEdge-1000 &&
                         (map.FreePlacement || (Mathf.Abs(n-map.Spine) >= RidgeMap.BayWidth/2+2000 &&
                         Mathf.Abs(n-RidgeMap.Street) >= RidgeMap.StreetWidth/2+2000));
@@ -337,7 +369,7 @@ namespace Crossing
                     if (!OpenField(centre,north,descent)) continue;
                     int x=sign*centre, z=north-map.Station;
                     float road=Road(x,z);
-                    if (road<3.45f) continue;
+                    if (road<RoadReserve(x,z,3.45f)) continue;
                     var p=new Vector2(x,z)*.001f;
                     float rim=plan.Sample(p.x,p.y,out byte crop,out float cultivated);
                     bool verge=road<5.5f, hedge=verge || (!descent && rim<1.95f);
@@ -429,7 +461,8 @@ namespace Crossing
                             offset=axis*along+across*side;
                         }
                         int px=x+Mathf.RoundToInt(offset.x), pz=z+Mathf.RoundToInt(offset.y);
-                        if (!OpenField(sign*px,pz+map.Station,descent) || Road(px,pz)<3.65f) continue;
+                        if (!OpenField(sign*px,pz+map.Station,descent) ||
+                            Road(px,pz)<RoadReserve(px,pz,3.65f)) continue;
                         int wx=RidgeLayout.OriginX+px, wy=map.MainY-pz;
                         if (WorkFace(wx,wy)) continue;
                         if (drilled)
@@ -751,7 +784,7 @@ namespace Crossing
                         new Vector2(flank*.4f,-back).normalized,border,false);
                 Drift(centre+new Vector2(border.Next(-5,6),back*(lot.Depth*.001f+5)),Vector2.right,border,true);
             }
-            if (map.Estuary) Mantle(map,seat,leaves,plan,Inland,bays,bayWidth,bayDepth);
+            if (map.Estuary) Mantle(map,seat,leaves,plan,Inland,road,bays,bayWidth,bayDepth);
         }
 
         // The survey leaves a bare band around every working face. Retain
@@ -2481,6 +2514,10 @@ namespace Crossing
                 float limit=(shelfMap?.LandMargin ?? RidgeLayout.FieldHalfWidth)*.001f;
                 float south=(RidgeLayout.SouthY-RidgeLayout.MaxY)*.001f-stationMetres;
                 float mouth=tidal ? (shelfMap!.MainY-shelfMap.ShelfTop)*.001f : float.PositiveInfinity;
+                // The tidal return replaces the outer hillside, including any
+                // dry bank within that cut. Only the coast can plant it.
+                float rear=shelfMap?.Flanks==true ? (shelfMap.MainY-shelfMap.Bottom)*.001f : float.PositiveInfinity;
+                bool Hillside(float x,float z) => z<=mouth && (z<=rear+.001f || Mathf.Abs(x)<=limit+.001f);
                 int gateToe = RidgeMap.OldNorth / 1000 - stationMetres;
                 int crest = RidgeMap.ShelfEntry / 1000 - stationMetres;
                 float entryA = (shelfMap?.GateRadius(0) ?? RidgeMap.InnerGate)*.001f;
@@ -2802,9 +2839,7 @@ namespace Crossing
                     // keeps its stone tag and the surveyed lip carries the bond.
                     int p = Rock.Add(point, n, Color.Lerp(new Color(.5f,.5f,.5f,0), ground, fade),
                         new Vector4(lanes.x, lanes.y, farm, surveyed ? -2 : -1));
-                    if (i == 0 || j == 0 || z>mouth) continue;
-                    if (shelfMap?.Flanks==true && Mathf.Abs(point.x)>shelfMap.LandMargin*.001f+.001f &&
-                        z>(shelfMap.MainY-shelfMap.Bottom)*.001f+.001f) continue;
+                    if (i == 0 || j == 0 || !Hillside(point.x,z)) continue;
                     int a = p - Depth - 2;
                     // X increases east and wire Y south. The west bank
                     // already splits NW–SE, the east bank runs in reverse.
@@ -3276,6 +3311,18 @@ namespace Crossing
                         leaves.AddStand(species,Matrix4x4.TRS(p-Up((crown ? .08f : .17f)*size),
                             Quaternion.Euler(0,360*Draw(),0),size*Vector3.one));
                     }
+                }
+                if (tidal)
+                {
+                    // Escarpment seeds the original slopes before the side
+                    // returns are cut. Clip the actual jittered roots at the
+                    // same boundary as their supporting faces. Finish both
+                    // batches here so dry neighbours keep every seeded draw
+                    // and split wood/leaf stands disappear together.
+                    bool Clipped((string key, Matrix4x4 pose) plant) =>
+                        !Hillside(plant.pose.m03,plant.pose.m23);
+                    leaves.Plants?.RemoveAll(Clipped);
+                    Rock.Plants?.RemoveAll(Clipped);
                 }
                 return new Outcrop($"Watershed {side} {column} {row}", Rock, leaves);
             }

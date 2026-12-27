@@ -171,7 +171,10 @@ namespace Crossing.Editor
                 unit.BuildTicks=0;
                 Expect(true);
                 unit.Seat=1-seat;
-                Expect(false);
+                Expect(true);
+                var flush=new Color[index.Texels];
+                index.Write(flush);
+                Check(flush[0]==axis && flush[1]==shape,"The flush landing lost its working lane.");
                 unit.Seat=seat;
                 unit.Health=0;
                 Expect(false);
@@ -230,6 +233,48 @@ namespace Crossing.Editor
             Check(grid.Observe(v) && grid.Grid.w==2,"A complete public installation lost its bend.");
             v.Units=Array.Empty<Contact>();
             Check(grid.Observe(v) && grid.Grid.w==0 && grid.Texels==0,"Retired lane remained bound.");
+
+            // Staged contacts on the two recorded Estuary working faces.
+            // The older rectangle misses both. Bound the run by the first
+            // real obstruction and check both crews receive the same lane.
+            Check(RidgeMap.TryRollBoard(-1241888511,false,RidgeConfig.Standard.CoverCount,null,out var roll) &&
+                roll.Estuary,"Missing working coast.");
+            var survey=roll.AtScale().Survey;
+            void Lane(int x,int y,int bearing,int expected)
+            {
+                Check(survey.Coast!.TryDock(x,y,out var site,heading:bearing),"Missing working pier.");
+                var pier=site.Pier;
+                const int half=(int)(RidgeSettlements.DriveHalfWidth*1000);
+                bool Clear(int distance)
+                {
+                    for(int j=-1;j<=1;j++)
+                    {
+                        var p=site.At(-pier.DryLength-distance,j*half);
+                        if(survey.Blocked(p.X,p.Y) || survey.Grade(p.X,p.Y)<=RidgeCoast.Water) return false;
+                    }
+                    return true;
+                }
+                for(int d=pier.ServiceDistance-pier.DryLength;d<=expected;d+=250)
+                    Check(Clear(d),$"Service lane crossed an obstruction at {bearing}/{d}.");
+                Check(!Clear(expected+500),"Missing obstructed service control.");
+                var contact=new Contact { Id=1,Kind=Hull.Dock,Seat=0,Health=1,WorldScale=true,
+                    X=x,Y=y,Heading=bearing };
+                var view=new DuelView { Seat=0,Map=Arena.Ridge,Layout=survey,Units=new[]{contact} }
+                    .PairedView(Side.FarShore,Side.Custodians);
+                foreach(int seat in new[]{0,1})
+                {
+                    contact.Seat=seat;
+                    var receiver=new RidgeFootingCuts.Index();
+                    Check(receiver.Observe(view) && receiver.Grid.w==2,"Missing installed service track.");
+                    var rows=new Color[receiver.Texels];
+                    receiver.Write(rows);
+                    Check(rows[3].r==-RidgeSettlements.DriveHalfWidth && rows[3].b==0 &&
+                        Mathf.Abs(rows[3].g*1000-expected)<1,$"Wrong service track at {bearing}: {rows[3]}");
+                    Check(receiver.Observe(null) && receiver.Texels==0,"Dock wear survived its report.");
+                }
+            }
+            Lane(-215500,-437600,0,34500);
+            Lane(-307050,-9500,2700,32000);
         }
 
 

@@ -151,6 +151,41 @@ namespace Crossing.Editor
                 contour[faces[0]]=255;
                 Check(!Unworked(),"Accepted a worked strip cutting across the steep face.");
                 Debug.Log($"Ground contours {estuary.Code} steep faces clear={faces.Count}");
+                // Signed 212999A1 at 35 m showed the dry inland road.
+                // Match the two banks and the GPU binding, with the
+                // untapered north street as a deliberately wrong control.
+                Vector4 ribbon=stone.GetVector("_ServiceWidths");
+                float taper=stone.GetFloat("_ServiceTaper");
+                float Half(float x,float z) => ValleyTerrain.ServiceRoadHalfWidth(estuary,x,z);
+                bool Fits(float widthMetres) => Mathf.Approximately(widthMetres,1.63f);
+                Check(ribbon.z>0 && ribbon.w>ribbon.z && Half(ribbon.z,0)==ribbon.x &&
+                    Half(-ribbon.z,estuary.BypassZ)==ribbon.y &&
+                    Mathf.Approximately(Half(-ribbon.w,0),ribbon.x-taper) &&
+                    Fits(Half(-203.908f,290.3f)) && Fits(Half(203.908f,290.3f)) &&
+                    Fits(ribbon.y-taper) && !Fits(ribbon.y),"Service ribbon taper disagrees with its terrain.");
+                // Stage a straight public R8 road in the unpaved control.
+                // Read the GPU's soil moisture, including the no-road case.
+                var unpaved=Read(soil!)[0];
+                const int roadX=112;
+                for(int k=0;k<roads.Length;k++)
+                {
+                    float distance=Mathf.Abs((k%width+.5f-width*.5f)*.5f-roadX);
+                    roads[k]=(byte)Mathf.RoundToInt(byte.MaxValue*Mathf.Clamp01(distance/8));
+                }
+                Bind(estuary);
+                bool DampShoulder(byte[] result)
+                {
+                    for(int i=0;i<result.Length;i+=4)
+                    {
+                        float x=((i/4)%soil!.width+.5f)*2-width*.25f;
+                        float offset=Mathf.Abs(x-roadX);
+                        if (offset>2 && offset<5 && result[i]>unpaved[i]) return true;
+                    }
+                    return false;
+                }
+                Check(DampShoulder(Read(soil!)[0]) && !DampShoulder(unpaved),
+                    "Missing or spurious road runoff at the planted verge.");
+                Array.Fill(roads,byte.MaxValue);
                 // The pre-Bights survey has the same inland holdings. Its
                 // full-depth rows give a control independent of the new soil
                 // response. Check G on the GPU, excluding cut edges, loading

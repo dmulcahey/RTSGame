@@ -461,7 +461,7 @@ namespace Crossing
         {
             site=default;
             return c.Kind==Hull.Dock && c.Health>0 && v.Player(c.Seat) &&
-                v.FactionOf(c.Seat)==Side.Custodians && RidgeFleetView.Assembled(v,c) &&
+                RidgeFleetView.Assembled(v,c) &&
                 v.Layout.Coast is { } coast && coast.TryDock(c.X,c.Y,out site,
                     heading:v.Layout.WorldScale ? c.Heading : null);
         }
@@ -475,12 +475,15 @@ namespace Crossing
             {
                 if(!InstalledApron(v,c,out var site))continue;
 
-                // BluewayApron in DockCU. Only the tapered shoe and
-                // 4.03 m cheeks replace the ground. Detached strata can
-                // also rise through the paving and estuary's wet slip.
+                // Both installations occupy the paving and clear its rock.
+                // Only DockCU has BluewayApron's tapered shoe and 4.03 m
+                // cheeks. DockFS sits flush on an uninterrupted bearing.
+                var faction=v.FactionOf(c.Seat);
+                bool shoe=faction==Side.Custodians;
+                bool clearSlip=map.Estuary || !shoe;
                 const int rear=-1450, half=4050, front=ValleyTerrain.TalusReach;
                 var pier=site.Pier;
-                var factor=map.WorldScale ? RidgeKit.Factor(map.Scale.For(Side.Custodians,Hull.Dock)) : Vector3.one;
+                var factor=map.WorldScale ? RidgeKit.Factor(map.Scale.For(faction,Hull.Dock)) : Vector3.one;
                 if(site.Heading%900==0 && factor.x==1 && factor.z==1)
                 {
                     // Preserve the original millimetre boundaries exactly.
@@ -492,7 +495,7 @@ namespace Crossing
                         return Rect.MinMaxRect(a.x,a.z,b.x,b.z);
                     }
                     cuts.Add(new ValleyMesh.Apron(Footprint(rear,half,front),
-                        Footprint(-pier.DryLength,pier.DockHalf,map.Estuary ? pier.WetLength : front),map.Estuary));
+                        Footprint(-pier.DryLength,pier.DockHalf,clearSlip ? pier.WetLength : front),clearSlip,shoe));
                     continue;
                 }
 
@@ -506,7 +509,7 @@ namespace Crossing
                 var normal=new Vector3(site.DX,0,-site.DY);
                 cuts.Add(new ValleyMesh.Apron(half*.001f*factor.x,rear*.001f*factor.z,
                     pier.DockHalf*.001f,-pier.DryLength*.001f,lip,bearing,normal,toe,
-                    map.Estuary ? pier.WetLength*.001f : null));
+                    clearSlip ? pier.WetLength*.001f : null,shoe));
             }
         }
 

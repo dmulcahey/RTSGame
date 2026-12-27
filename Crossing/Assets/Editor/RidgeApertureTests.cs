@@ -307,6 +307,22 @@ namespace Crossing.Editor
                 Draw(lens,lone,front,false,0,false);
             }
             finally { Object.DestroyImmediate(limb); }
+
+            // A Guard at ordinary command zoom spans about 6% of the frame
+            // height. A centre sample alone passed even with its legs hidden.
+            float projectedRadius=.03f*Size;
+            reach=extent*RidgeSelection.FocalPixels(lens)/projectedRadius;
+            lens.transform.position=centre-Vector3.forward*reach;
+            mirror.transform.position=lens.transform.position;
+            middle=Mathf.FloorToInt(lens.WorldToScreenPoint(centre).x);
+            inside=middle+Mathf.FloorToInt(projectedRadius);
+            outside=middle+Mathf.CeilToInt(3*projectedRadius);
+            front=reach*.5f;
+            surface.SetFloat("_Surface",3);
+            camera.Cutaway(lone,selection);
+            Draw(lens,lone,front,true,0,false);
+            Draw(lens,lone,reach+extent,false,0,false);
+            Draw(mirror,lone,front,false,0,false);
             camera.Cutaway(lone,new HashSet<int>());
             Check(rig.PlantAperture==Vector4.zero,"Deselection kept a plant opening.");
             camera.Cutaway(lone,selection,watch:true);
@@ -315,6 +331,7 @@ namespace Crossing.Editor
             camera.Focus(actor.Id);
             camera.Cutaway(lone,null,watch:true);
             Check(rig.PlantAperture.w>0,"Explicit Watch follow lost a visible actor.");
+            Draw(lens,lone,front,true,0,false);
             var rival=lone.WithEvents(Array.Empty<BattleEvent>());
             rival.SwitchPairedViewer(1);
             Observe(rival);

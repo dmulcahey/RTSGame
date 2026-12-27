@@ -123,19 +123,28 @@ namespace Crossing
                     var foot=Root(x,y);
                     var ground=new Vector2(foot.x,foot.z);
                     float shade=Shade(ground,out float gap);
-                    if (gap<.62f) continue;
+                    // Leave a genuine opening between boles. Share light
+                    // laterally rather than filling a dark floor with tiny,
+                    // expensive copies of a mature crown.
+                    if (gap<.91f || shade>.69f) continue;
                     // Recruit full spires where a first canopy has left
                     // space overhead. A stem at the drip line can still
                     // share the sky with the tree next to it.
                     float light=Mathf.Clamp01(.48f+.22f*gap-.8f*shade);
                     float vigor=Mathf.Clamp01((.49f+.66f*age+.32f*light-.48f*r*r)*Pick(.67f,1.25f));
                     bool fir=Pick(0,1)<.18f+.63f*wet;
-                    bool slender=gap<1.14f || exposed>.61f;
-                    string key=slender ? (fir ? "FirSlim" : "LarchSlim") :
-                        vigor>.68f ? (fir ? "FirWide" : "LarchWide") : (fir ? "Fir" : "Larch");
+                    // These three native kits carry branched sprays all the
+                    // way to command distance. Keep the wind-shaped profile
+                    // by narrowing the same tree, not the old tiered cones.
+                    bool slender=gap<1.42f || exposed>.61f;
+                    string key=fir ? (slender || vigor<.68f ? "Fir" : "FirWide") : "LarchWide";
                     var tree=ValleyTerrain.PlantEnvelope(key,map.Scale);
-                    float height=map.Scale.Get(key).HeightM*(.26f+1.35f*vigor)*light;
-                    float width=Mathf.Min(room,Mathf.Min(height*Pick(.24f,.42f),gap*1.23f));
+                    // A lower, uneven fringe follows the open side of each
+                    // lobe. Internal seams use the room of the deeper body.
+                    float shelter=Mathf.InverseLerp(.96f,3.85f,room);
+                    float height=map.Scale.Get(key).HeightM*(.26f+1.35f*vigor)*light*
+                        Mathf.Lerp(.54f+.24f*wet,1,shelter);
+                    float width=Mathf.Min(room,Mathf.Min(height*Pick(.24f,slender ? .32f : .42f),gap*1.23f));
                     height=Mathf.Min(height,(slender ? 5.1f : 4.3f)*width);
                     if (height<.79f) continue;
                     float spread=width/tree.Radius;
@@ -173,7 +182,17 @@ namespace Crossing
                 var foot=Root(x,y);
                 float shade=Shade(new Vector2(foot.x,foot.z),out float gap);
                 if (gap<.23f) return;
-                if (shade>.42f && key=="NurseryGreen") size*=1.27f;
+                if (key=="NurseryGreen") size*=1.18f+.48f*shade;
+                else if (shade<.22f && key=="FieldBarley" && yaw%3!=0)
+                {
+                    // Flowering fans reach into the light between mature
+                    // forks. Preserve the sampled height and rooted width.
+                    var grass=ValleyTerrain.PlantEnvelope(key,map.Scale);
+                    key="NurseryBloom";
+                    var flower=ValleyTerrain.PlantEnvelope(key,map.Scale);
+                    size=Vector3.Scale(size,new Vector3(grass.Radius/flower.Radius,
+                        grass.Rise/flower.Rise,grass.Radius/flower.Radius));
+                }
                 var native=ValleyTerrain.PlantEnvelope(key,map.Scale);
                 float width=native.Radius*size.x,rise=native.Rise*size.y;
                 var up=ValleyTerrain.StandUp(map,x,y,Mathf.Max(1,Mathf.RoundToInt(500*width)));

@@ -414,28 +414,30 @@ namespace Crossing
         internal readonly struct Apron
         {
             internal readonly Rect Bounds, Area, Paving;
-            internal readonly bool Oriented,FullPier;
+            internal readonly bool Oriented,FullPier,CutShoe;
             private readonly Vector3 lip, across, forward, normal;
             internal int FrontAxis => Oriented ? 1 : 2;
             internal readonly float Front;
 
-            internal Apron(Rect world,Rect paving,bool fullPier=false)
+            internal Apron(Rect world,Rect paving,bool fullPier=false,bool cutShoe=true)
             {
                 Bounds=Paving=paving;
                 Area=world;
                 Oriented=false;
                 FullPier=fullPier;
+                CutShoe=cutShoe;
                 lip=across=forward=normal=default;
                 Front=world.yMax;
             }
 
             internal Apron(float half,float rear,float deckHalf,float deckRear,
-                Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe,float? wetLength)
+                Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe,float? wetLength,bool cutShoe=true)
             {
                 this.lip=lip;
                 this.normal=normal;
                 Oriented=true;
                 FullPier=wetLength.HasValue;
+                CutShoe=cutShoe;
                 across=bearing*Vector3.right;
                 forward=bearing*Vector3.forward;
                 Front=Vector3.Dot(toe,normal);
@@ -457,7 +459,7 @@ namespace Crossing
 
             internal bool Same(in Apron other) => Area.Equals(other.Area) && Paving.Equals(other.Paving) && Oriented==other.Oriented &&
                 lip.Equals(other.lip) && across.Equals(other.across) && forward.Equals(other.forward) &&
-                normal.Equals(other.normal) && Front==other.Front && FullPier==other.FullPier;
+                normal.Equals(other.normal) && Front==other.Front && FullPier==other.FullPier && CutShoe==other.CutShoe;
         }
 
         // Only when a visible loading apron replaces bank and strata.
@@ -533,6 +535,10 @@ namespace Crossing
                         return uv.w==21 && uv.y==0 && uv.x==-1;
                     }
                     bool rock=Slab(a) && Slab(b) && Slab(c);
+                    if(!rock && !apron.CutShoe)
+                    {
+                        result.Add(a);result.Add(b);result.Add(c);continue;
+                    }
                     var site=rock ? apron.Paving : apron.Area;
                     // Detached strata under an installed estuary pier yield
                     // to the whole pier in its own bearing. The underlying

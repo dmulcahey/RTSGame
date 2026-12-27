@@ -27,54 +27,94 @@ namespace Crossing
             return site.Bounds(-pier.ServiceDistance-200,0,pier.DockHalf+2600);
         }
 
-        // A short wheel run can turn from the actual service stand towards
-        // the sheltered inboard half of a facing woodlot. Consult only the
+        // A short wheel run starts on the actual service stand and can
+        // turn towards a facing woodlot. Consult only the
         // public survey. Occupants, felling, orders and remembered buildings
         // can neither open the run nor reveal themselves by closing it.
         internal static bool TryService(RidgeMap map,ShoreSite site,out float reach,out float bend)
         {
             reach=bend=0;
             var chart=map.Survey;
-            if (!site.WorldScale || !chart.Capes || site.DY!=-1 || chart.Coast is not { } sea) return false;
+            if (!site.WorldScale || !chart.Capes || !chart.Estuary && site.DY!=-1 || chart.Coast is not { } sea)
+                return false;
             int bank=site.X<RidgeLayout.OriginX ? 0 : 1;
             var pier=site.Pier;
             const int half=(int)(1000*RidgeSettlements.DriveHalfWidth);
             // As on the settlement drives, check both shoulders and centre
             // at half-metre pitch. Include the final contact on uneven runs.
-            bool Open(float run,float offset)
+            const float step=.5f, limit=RidgeCoast.Slope*.001f;
+            float Open(float run,float offset)
             {
-                int count=Mathf.CeilToInt(2*(run-RidgeSettlements.DriveHalfWidth));
+                int count=Mathf.CeilToInt((run-RidgeSettlements.DriveHalfWidth)/step);
+                float clear=0;
                 for (int i=0;i<=count;i++)
                 {
-                    float d=Mathf.Min(run,RidgeSettlements.DriveHalfWidth+.5f*i);
+                    float d=Mathf.Min(run,RidgeSettlements.DriveHalfWidth+step*i);
                     int along=-pier.DryLength-Mathf.RoundToInt(1000*d);
                     int across=Mathf.RoundToInt(1000*RidgeSettlements.DriveOffset(d,run,offset));
                     var centre=site.At(along,across);
-                    if (!sea.Dry(centre.X,centre.Y,half,half)) return false;
+                    if (!sea.Dry(centre.X,centre.Y,half,half)) return clear;
                     for (int edge=-1;edge<=1;edge++)
                     {
                         var p=site.At(along,across+edge*half);
-                        if (chart.Blocked(p.X,p.Y) || chart.Grade(p.X,p.Y)<=RidgeCoast.Water) return false;
+                        if (chart.Blocked(p.X,p.Y) || chart.Grade(p.X,p.Y)<=RidgeCoast.Water) return clear;
                     }
+                    clear=d;
                 }
-                return true;
+                return clear;
             }
-            for (int i=0;i<chart.GroveCount;i++)
+            const float minimum=2*RidgeSettlements.DriveReach;
+            if(chart.Estuary)
             {
-                var lot=chart.Grove(bank,i);
-                if (ValleyTerrain.WindwardReach(chart,lot)==0) continue;
-                int x=lot.X+(bank==0 ? 1 : -1)*(lot.Width/2);
-                int y=lot.Y-lot.Depth-half-RidgeLayout.Clearance;
+                // Compound groves can wrap the work face or leave a
+                // channel through their bounds. Prefer the actual clear
+                // approach. Fade the wheel marks before its first blocked
+                // shoulder, never at an arbitrary point in an open field.
+                float straight=Open(limit,0);
+                if(straight>=minimum && straight<limit)
+                {
+                    reach=straight;
+                    return true;
+                }
+            }
+            float best=0,turn=0;
+            void Approach(int x,int y)
+            {
                 float run=(float)(-site.Along(x,y)-pier.DryLength)*.001f;
                 float offset=(float)site.Across(x,y)*.001f;
                 // Only a nearby facing edge with a shallow turn. Stop on
                 // the open side of the public reservation, never inside it.
-                if (run<2*RidgeSettlements.DriveReach || run>RidgeCoast.Slope*.001f ||
-                    3*Mathf.Abs(offset)>run || reach>0 && run*run+offset*offset>=reach*reach+bend*bend ||
-                    !Open(run,offset)) continue;
-                reach=run;
-                bend=offset;
+                if (run<minimum || run>limit ||
+                    3*Mathf.Abs(offset)>run || best>0 && run*run+offset*offset>=best*best+turn*turn ||
+                    Open(run,offset)<run) return;
+                best=run;
+                turn=offset;
             }
+            const int setback=half+RidgeLayout.Clearance;
+            for (int i=0;i<chart.GroveCount;i++)
+            {
+                if(!chart.Estuary)
+                {
+                    var lot=chart.Grove(bank,i);
+                    if (ValleyTerrain.WindwardReach(chart,lot)>0)
+                        Approach(lot.X+(bank==0 ? 1 : -1)*(lot.Width/2),lot.Y-lot.Depth-setback);
+                    continue;
+                }
+                // An estuary lot can wrap around the landing. Use its
+                // exposed survey faces, never the enclosing rectangle.
+                // Project the installed centreline onto each facing run.
+                foreach(var edge in chart.GroveLips(RidgeFeature.Grove(bank,i)))
+                {
+                    if(site.DX==0 ? edge.T!=edge.B : edge.L!=edge.R) continue;
+                    int x=edge.L+site.DX*setback,y=edge.T+site.DY*setback;
+                    int dx=edge.R-edge.L,dy=edge.B-edge.T;
+                    double a=site.Across(x,y),b=site.Across(x+dx,y+dy);
+                    double t=a==b ? 0 : Math.Clamp(a/(a-b),0,1);
+                    Approach(x+(int)Math.Round(t*dx),y+(int)Math.Round(t*dy));
+                }
+            }
+            reach=best;
+            bend=turn;
             return reach>0;
         }
 
@@ -174,7 +214,9 @@ namespace Crossing
                 // Match the installed kit, including the rounded fleet centre
                 // and the unscaled pivot offset. The origin lies on the sill.
                 var centre=RidgeExploration.BuildingCentre(layout,Hull.Dock,site.X,site.Y,site.Heading);
-                var scale=layout.Scale.For(Crossing.Side.Custodians,Hull.Dock);
+                // Both factions share the five-metre opening and surveyed
+                // footprint. The loading shoe affects only bank excavation.
+                var scale=layout.Scale.Site(Hull.Dock);
                 float half=RidgeCoast.DockHalf*.001f*scale.ScaleX;
                 float dry=RidgeCoast.DryLength*.001f*scale.ScaleZ;
                 var right=turn*Vector3.right;
