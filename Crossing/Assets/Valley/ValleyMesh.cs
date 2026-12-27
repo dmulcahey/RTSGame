@@ -670,11 +670,43 @@ namespace Crossing
             return m;
         }
 
+#if UNITY_EDITOR
+        [System.ThreadStatic] internal static System.Action<Mesh,GameObject?>? BeforeTransfer;
+#endif
+
+        // A scene can only retire objects it actually received. A MeshFilter
+        // does not own its shared mesh, so discard the two allocations separately.
+        internal static void DiscardFailed(Mesh mesh, GameObject? host = null)
+        {
+            if (Application.isPlaying)
+            {
+                if (host != null) Object.Destroy(host);
+                Object.Destroy(mesh);
+            }
+            else
+            {
+                if (host != null) Object.DestroyImmediate(host);
+                Object.DestroyImmediate(mesh);
+            }
+        }
+
         public Mesh Bake(string label, bool keepReadable = false)
         {
-            var mesh = new Mesh { name = label };
-            Upload(mesh, keepReadable);
-            return mesh;
+            var mesh = new Mesh();
+            try
+            {
+                mesh.name = label;
+                Upload(mesh, keepReadable);
+#if UNITY_EDITOR
+                BeforeTransfer?.Invoke(mesh,null);
+#endif
+                return mesh;
+            }
+            catch
+            {
+                DiscardFailed(mesh);
+                throw;
+            }
         }
 
         // The caller owns the fresh output during upload, including on failure.

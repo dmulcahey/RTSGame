@@ -202,8 +202,11 @@ namespace Crossing
             Notice(shownWarning);
         }
 
+        partial void DisposeWatch();
+
         private void OnDestroy()
         {
+            DisposeWatch();
             RenderPipelineManager.endCameraRendering-=CameraSubmitted;
             display?.Dispose();
             Leave();

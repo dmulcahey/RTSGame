@@ -514,23 +514,37 @@ namespace Crossing
                 flow.x=0;
                 current[grid+k]=flow;
             }
-            var mesh = new Mesh { name = "Estuary", indexFormat = positions.Length > ushort.MaxValue
-                ? IndexFormat.UInt32 : IndexFormat.UInt16 };
-            mesh.vertices = positions;
-            mesh.SetUVs(0, current);
-            mesh.SetTriangles(indices, 0);
-            if (RiverMirror.Lit) mesh.RecalculateNormals();
-            Bounds bounds = mesh.bounds;
-            bounds.Expand(new Vector3(0, 1, 0));
-            mesh.bounds = bounds;
-            mesh.UploadMeshData(true);
-            var water = new GameObject(mesh.name) { layer = 4 };
-            water.transform.SetParent(parent, false);
-            water.AddComponent<MeshFilter>().sharedMesh = mesh;
-            var renderer = water.AddComponent<MeshRenderer>();
-            renderer.shadowCastingMode = ShadowCastingMode.Off;
-            renderer.sharedMaterial = river;
-            return water.transform;
+            GameObject? water = null;
+            var mesh = new Mesh();
+            try
+            {
+                mesh.name = "Estuary";
+                mesh.indexFormat = positions.Length > ushort.MaxValue ? IndexFormat.UInt32 : IndexFormat.UInt16;
+                mesh.vertices = positions;
+                mesh.SetUVs(0, current);
+                mesh.SetTriangles(indices, 0);
+                if (RiverMirror.Lit) mesh.RecalculateNormals();
+                Bounds bounds = mesh.bounds;
+                bounds.Expand(new Vector3(0, 1, 0));
+                mesh.bounds = bounds;
+                mesh.UploadMeshData(true);
+                water = new GameObject(mesh.name);
+                water.layer = 4;
+                water.transform.SetParent(parent, false);
+                water.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var renderer = water.AddComponent<MeshRenderer>();
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.sharedMaterial = river;
+#if UNITY_EDITOR
+                ValleyMesh.BeforeTransfer?.Invoke(mesh,water);
+#endif
+                return water.transform;
+            }
+            catch
+            {
+                ValleyMesh.DiscardFailed(mesh,water);
+                throw;
+            }
         }
     }
 }

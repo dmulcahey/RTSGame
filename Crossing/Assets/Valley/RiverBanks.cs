@@ -169,11 +169,12 @@ namespace Crossing
             return Mathf.Min(2.7f, reach);
         }
 
+#if UNITY_EDITOR
+        internal Action<Texture2D>? BeforeBankUpload;
+#endif
+
         internal Texture2D Bake(bool ridge, Texture2D? bankMap = null)
         {
-            bankMap ??= new Texture2D(Width, Height, TextureFormat.RGBA32, false, true)
-                { name = "Waterline, shore distance and current", wrapMode = TextureWrapMode.Clamp,
-                    filterMode = FilterMode.Bilinear };
             var edge = new float[Width * Height];
             var pixels = new Color32[edge.Length];
             float[] left = Smooth(west), right = Smooth(east);
@@ -252,9 +253,32 @@ namespace Crossing
                 Divert(pixels);
                 FollowRims(pixels, edge);
             }
-            bankMap.SetPixels32(pixels);
-            bankMap.Apply(false, !ridge);
-            return bankMap;
+            // Allocate only once the pixels are ready. A reused map stays with its caller.
+            var target = bankMap ?? new Texture2D(Width, Height, TextureFormat.RGBA32, false, true);
+            try
+            {
+                if (bankMap is null)
+                {
+                    target.name = "Waterline, shore distance and current";
+                    target.wrapMode = TextureWrapMode.Clamp;
+                    target.filterMode = FilterMode.Bilinear;
+                }
+#if UNITY_EDITOR
+                BeforeBankUpload?.Invoke(target);
+#endif
+                target.SetPixels32(pixels);
+                target.Apply(false, !ridge);
+                return target;
+            }
+            catch
+            {
+                if (bankMap is null)
+                {
+                    if (Application.isPlaying) UnityEngine.Object.Destroy(target);
+                    else UnityEngine.Object.DestroyImmediate(target);
+                }
+                throw;
+            }
         }
 
         private static float Falloff(float distance) =>
@@ -504,17 +528,30 @@ namespace Crossing
                     }
                 }
             }
-            var mesh = new Mesh { name = "Current", indexFormat = points.Length > ushort.MaxValue
-                ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16 };
-            mesh.vertices = points;
-            mesh.SetUVs(0, current);
-            mesh.triangles = indices;
-            if (RiverMirror.Lit) mesh.RecalculateNormals();
-            Bounds bounds = mesh.bounds;
-            bounds.Expand(new Vector3(1, 4, 0));
-            mesh.bounds = bounds;
-            mesh.UploadMeshData(true);
-            return mesh;
+            var mesh = new Mesh();
+            try
+            {
+                mesh.name = "Current";
+                mesh.indexFormat = points.Length > ushort.MaxValue
+                    ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
+                mesh.vertices = points;
+                mesh.SetUVs(0, current);
+                mesh.triangles = indices;
+                if (RiverMirror.Lit) mesh.RecalculateNormals();
+                Bounds bounds = mesh.bounds;
+                bounds.Expand(new Vector3(1, 4, 0));
+                mesh.bounds = bounds;
+                mesh.UploadMeshData(true);
+#if UNITY_EDITOR
+                ValleyMesh.BeforeTransfer?.Invoke(mesh,null);
+#endif
+                return mesh;
+            }
+            catch
+            {
+                ValleyMesh.DiscardFailed(mesh);
+                throw;
+            }
         }
 
         internal static ValleyMesh Bottom(bool ridge = false,float mouth=float.PositiveInfinity,

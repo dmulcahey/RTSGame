@@ -46,6 +46,9 @@ namespace Crossing
             }
         }
 
+        private WatchReadbackOwner? watchRecording;
+        partial void DisposeWatch() => watchRecording?.Dispose();
+
         // Unity stops a throwing coroutine without necessarily exiting the batch player.
         private IEnumerator CheckedWatch()
         {
@@ -54,17 +57,18 @@ namespace Crossing
             {
                 if (type is LogType.Error or LogType.Exception or LogType.Assert) fault ??= message;
             }
-            Application.logMessageReceived += OnLog;
-            var run = RecordWatch();
+            var owner = watchRecording = new WatchReadbackOwner(RecordWatch, Debug.LogException);
             try
             {
+                Application.logMessageReceived += OnLog;
+                owner.RemoveLog = () => Application.logMessageReceived -= OnLog;
                 while (true)
                 {
                     try
                     {
-                        bool more = run.MoveNext();
+                        bool more = owner.MoveNext();
                         if (fault != null) throw new InvalidOperationException(fault);
-                        if (!more) break;
+                        if (!more) { Application.Quit(0); break; }
                     }
                     catch (Exception failure)
                     {
@@ -74,13 +78,13 @@ namespace Crossing
                         Application.Quit(2);
                         break;
                     }
-                    yield return run.Current;
+                    yield return owner.Current;
                 }
             }
             finally
             {
-                Application.logMessageReceived -= OnLog;
-                (run as IDisposable)?.Dispose();
+                owner.Dispose();
+                watchRecording = null;
             }
         }
 

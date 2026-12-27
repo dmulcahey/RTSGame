@@ -1184,7 +1184,13 @@ namespace Crossing
             // first frame. Bind them before the first local cube.
             weather.BindCourts(valley.PublicCourts);
             // Capture before enabling any destructible site or combat light.
-            PresentReflections(capture);
+            // A blocked public plant pass cannot seed a new cube. Release
+            // stale survey bindings and retry acquisition after retirement.
+            if(acquire && plants.Deferred)
+            {
+                if(surveyReflections.Attempted!=0) surveyReflections.Clear(probes);
+            }
+            else PresentReflections(capture);
             // A capture owns viewer dispatch in its finally, even on failure.
             if(!acquire) plants.Submit();
             wear.Present(match);

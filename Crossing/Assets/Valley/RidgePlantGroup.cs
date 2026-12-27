@@ -29,8 +29,9 @@ namespace Crossing
             }
         }
 
+        private static long GroupBytes(int sites)=>(PackedPose.Header+2L*sites)*PackedPose.Bytes;
         internal static bool FitsGroup(int sites,long bytes) => sites>0 &&
-            (PackedPose.Header+2L*sites)*PackedPose.Bytes<=Math.Min(int.MaxValue,bytes);
+            GroupBytes(sites)<=Math.Min(int.MaxValue,bytes);
 
         private struct GroupSite
         {
@@ -124,6 +125,8 @@ namespace Crossing
         // selection and appends newly discovered poses without replacing rows.
         private sealed class PlantGroup
         {
+            internal static readonly RidgePlantSubmission.StorageBudget Budget=new("BRG");
+            private readonly RidgePlantSubmission.StorageBudget.Reservation reservation;
             private readonly object gate=new();
             private readonly Dictionary<Mesh,BatchMeshID> meshes=new();
             private readonly Dictionary<Material,BatchMaterialID> materials=new();
@@ -161,12 +164,22 @@ namespace Crossing
                 array=new NativeArray<T>(length,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             }
 
-            internal PlantGroup(int rows)
+            internal static PlantGroup Create(int rows)
             {
-                slots=new int[rows];
+                long bytes=GroupBytes(rows);
+                var grant=Budget.Reserve(bytes,Math.Min(int.MaxValue,SystemInfo.maxGraphicsBufferSize));
+                bool owned=false;
+                try { return new PlantGroup(rows,(int)bytes,grant,ref owned); }
+                catch { if(!owned) grant.Dispose(); throw; }
+            }
+
+            private PlantGroup(int rows,int size,RidgePlantSubmission.StorageBudget.Reservation grant,ref bool owned)
+            {
+                reservation=grant;
+                owned=true;
                 try
                 {
-                    int size=checked((PackedPose.Header+2*rows)*PackedPose.Bytes);
+                    slots=new int[rows];
                     raw=new GraphicsBuffer(GraphicsBuffer.Target.Raw,size/sizeof(float),sizeof(float));
                     if(!raw.IsValid()) throw new InvalidOperationException("Invalid plant buffer.");
                     raw.SetData(forward,0,0,PackedPose.Header);
@@ -191,8 +204,10 @@ namespace Crossing
                 }
                 catch
                 {
-                    renderer?.Dispose();
-                    raw?.Dispose();
+                    RenderPipelineManager.beginContextRendering-=BeginContext;
+                    RenderPipelineManager.endContextRendering-=EndContext;
+                    new RidgePlantSubmission.Cleanup(reservation.Dispose,
+                        renderer==null ? null : renderer.Dispose,raw==null ? null : raw.Dispose).Run();
                     throw;
                 }
             }
@@ -370,26 +385,37 @@ namespace Crossing
             {
                 RenderPipelineManager.beginContextRendering-=BeginContext;
                 RenderPipelineManager.endContextRendering-=EndContext;
-                lock(gate) active=false;
-                if(sites.IsCreated) sites.Dispose();
-                if(chosen.IsCreated) chosen.Dispose();
-                if(visible.IsCreated) visible.Dispose();
-                if(buckets.IsCreated) buckets.Dispose();
-                if(commands.IsCreated) commands.Dispose();
-                if(ranges.IsCreated) ranges.Dispose();
-                void Release()
+                bool sameFrame,queued;
+                lock(gate)
                 {
-                    renderer.Dispose();
-                    raw.Dispose();
+                    active=false;
+                    queued=submitted.HasValue;
+                    sameFrame=submitted==Time.frameCount;
+                    submitted=null;
+                }
+                static Action? Take<T>(ref NativeArray<T> data) where T:struct
+                {
+                    if(!data.IsCreated) return null;
+                    var owned=data;
+                    data=default;
+                    return owned.Dispose;
+                }
+                new RidgePlantSubmission.Cleanup(null,Take(ref sites),Take(ref chosen),
+                    Take(ref visible),Take(ref buckets),Take(ref commands),Take(ref ranges)).Run();
+                var charge=reservation;
+                void Released()
+                {
+                    charge.Dispose();
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                     RidgePlantSubmission.GroupReleased();
 #endif
                 }
+                var cleanup=new RidgePlantSubmission.Cleanup(Released,renderer.Dispose,raw.Dispose);
 #if UNITY_EDITOR
-                if(DelayRelease!=null) { DelayRelease(Release); return; }
+                if(DelayRelease!=null) { DelayRelease(cleanup.Run); return; }
 #endif
-                if(!submitted.HasValue) Release();
-                else new RidgePlantSubmission.Consumption().Retire(raw,submitted==Time.frameCount,Release);
+                if(!queued) cleanup.Run();
+                else new RidgePlantSubmission.Consumption().Retire(raw,sameFrame,cleanup.Run);
             }
 #if UNITY_EDITOR
             internal void Inspect(Plane[] planes,uint layers,Action<float[],int[],int,int,Bounds> visit)

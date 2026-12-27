@@ -19,6 +19,82 @@ namespace Crossing
             surface==3 || (surface==2 && bronze<=1.5f);
         internal const string Keyword="CROSSING_PLANT_INDIRECT";
         internal const int MatrixBytes=16*sizeof(float), NormalBytes=12*sizeof(float);
+        // Two queued observer cuts and the current presentation. A retired
+        // owner still consumes a generation until the last GPU reader exits.
+        internal const int Depth=3;
+
+        // One process-wide budget per resident backend. Share the space of
+        // one maximum catalogue across its active and detached generations.
+        // The budgets own only counters. Consumption owns the actual buffers.
+        internal sealed class StorageUnavailable : Exception
+        {
+            internal StorageUnavailable(string issue) : base(issue) {}
+            internal StorageUnavailable(string backend,int count,long held,long requested) :
+                base($"Plant {backend} waiting for GPU completion. Generations={count}, retainedBytes={held}, requestedBytes={requested}.") {}
+        }
+
+        internal sealed class StorageBudget
+        {
+            private readonly string backend;
+            private bool refused;
+            internal long Bytes { get; private set; }
+            internal int Count { get; private set; }
+            internal bool Blocked { get { lock(this) return refused; } }
+
+            internal StorageBudget(string backend) { this.backend=backend; }
+
+            // A direct fallback has no completion tracking. A stalled device
+            // must not turn retirement pressure into repeated untracked draws.
+            internal void Check(bool direct)
+            {
+                lock(this)
+                {
+                    if(direct && Count>=Depth) refused=true;
+                    if(refused) throw new StorageUnavailable(backend,Count,Bytes,0);
+                }
+            }
+
+            internal Reservation Reserve(long bytes,long limit)
+            {
+                lock(this)
+                {
+                    if(bytes<=0 || bytes>limit) throw new ArgumentOutOfRangeException(nameof(bytes));
+                    if(refused || Bytes>limit-bytes || Count>=Depth)
+                    {
+                        refused=true;
+                        throw new StorageUnavailable(backend,Count,Bytes,bytes);
+                    }
+                    var grant=new Reservation(this,bytes);
+                    Bytes+=bytes;
+                    Count++;
+                    return grant;
+                }
+            }
+
+            internal sealed class Reservation : IDisposable
+            {
+                private readonly StorageBudget owner;
+                private long bytes;
+
+                internal Reservation(StorageBudget owner,long bytes)
+                {
+                    this.owner=owner;
+                    this.bytes=bytes;
+                }
+
+                public void Dispose()
+                {
+                    lock(owner)
+                    {
+                        if(bytes==0) return;
+                        owner.Bytes-=bytes;
+                        owner.Count--;
+                        owner.refused=false;
+                        bytes=0;
+                    }
+                }
+            }
+        }
 
         // Match the shader's three float4 rows. The affine inverse retains
         // the exact normalization inputs from the Unity instancing path.
@@ -47,6 +123,61 @@ namespace Crossing
 #endif
         }
         internal enum Completion { Unsupported, Fence, Readback }
+
+        // Run only after completion is proven, or for unsubmitted resources.
+        // Attempt every sibling even if one native disposer fails. Keep just
+        // the failed handles and the generation's charge for one later retry.
+        internal sealed class Cleanup
+        {
+            private static readonly HashSet<Cleanup> failed=new();
+            private static List<Cleanup>? retry;
+            private readonly Action?[] handles;
+            private Action? complete;
+            internal static bool Blocked=>failed.Count!=0;
+
+            internal Cleanup(Action? complete,params Action?[] handles)
+            {
+                this.complete=complete;
+                this.handles=handles;
+            }
+
+            private void Keep(Exception issue)
+            {
+                if(!failed.Add(this)) return;
+                (retry??=new List<Cleanup>()).Add(this);
+                Debug.LogWarning("Plant cleanup retained a failed disposer. "+issue.Message);
+            }
+
+            internal void Run()
+            {
+                Exception? issue=null;
+                for(int i=0;i<handles.Length;i++)
+                {
+                    try { handles[i]?.Invoke(); handles[i]=null; }
+                    catch(Exception error) { issue??=error; }
+                }
+                if(issue==null)
+                {
+                    try { complete?.Invoke(); complete=null; }
+                    catch(Exception error) { issue=error; }
+                }
+                if(issue!=null) Keep(issue);
+                else failed.Remove(this);
+            }
+
+            internal static void Finish(Action release)
+            {
+                try { release(); }
+                catch(Exception error) { new Cleanup(null,release).Keep(error); }
+            }
+
+            internal static void Retry()
+            {
+                var pending=retry;
+                retry=null;
+                if(pending!=null) foreach(var entry in pending) entry.Run();
+            }
+        }
 
         // GraphicsFence.passed checks both capabilities for the only
         // supported Unity 6.7 fence type. Metal can report just the first.
@@ -86,9 +217,8 @@ namespace Crossing
             }
             private void Finish()
             {
-                var finish=release!;
+                Cleanup.Finish(release!);
                 release=null;
-                finish();
             }
         }
 
@@ -207,6 +337,14 @@ namespace Crossing
             private static void Quit()
             {
                 quitting=true;
+                Cleanup.Retry();
+                // No synchronous wait has a timeout. If a catalogue is already
+                // blocked, preserve the unresolved owners through GPU shutdown.
+                if(RidgePlanting.StorageBlocked)
+                {
+                    Debug.LogWarning("Plant retirement blocked. Keeping unconfirmed buffers through graphics shutdown.");
+                    return;
+                }
                 Readback.FinishOwned();
                 // Includes cuts awaiting end-of-frame and generations for
                 // which even the independent recovery marker was rejected.
@@ -371,11 +509,10 @@ namespace Crossing
                     Debug.LogWarning("GPU completion failed twice. Retaining the detached page until shutdown.");
                     return;
                 }
-                retiring.Remove(this);
                 last=null;
-                var dispose=release!;
+                markers.Close(release!);
                 release=null;
-                markers.Close(dispose);
+                retiring.Remove(this);
             }
 
             // Only the explicit Editor probe and application shutdown may
@@ -403,6 +540,7 @@ namespace Crossing
             private void FinishAtExit()
             {
                 if(last==null) return;
+                if(RidgePlanting.StorageBlocked && (quitting || Application.exitCancellationToken.IsCancellationRequested)) return;
                 try { Confirm(last); }
                 catch(Exception error) when(SignalError(error))
                 {
@@ -446,7 +584,7 @@ namespace Crossing
         // uses 2 MiB slabs. An 80 KiB argument page covers the measured
         // paired survey bound (2,954 indexed draws) with room for a switch.
 
-        internal const int Depth=3, BlockRows=2*1024*1024/MatrixBytes;
+        internal const int BlockRows=2*1024*1024/MatrixBytes;
         internal const long BufferBudget=104L*1024*1024;
         internal const long RowBytes=MatrixBytes+NormalBytes+MatrixBytes;
         // Include the shared Metal identity map in the maximum reservation.
@@ -656,7 +794,7 @@ namespace Crossing
             }
         }
 
-        private sealed class Block : IDisposable
+        private sealed class Block
         {
             internal readonly NativeArray<Matrix4x4> Prior;
             internal readonly GraphicsBuffer Poses, NormalsBuffer;
@@ -671,11 +809,11 @@ namespace Crossing
                     gpu ? GraphicsBuffer.UsageFlags.None : usage,BlockRows,NormalBytes);
             }
 
-            public void Dispose()
+            internal void ReleaseWith(List<Action?> handles)
             {
-                Prior.Dispose();
-                Poses.Dispose();
-                NormalsBuffer.Dispose();
+                handles.Add(Prior.Dispose);
+                handles.Add(Poses.Dispose);
+                handles.Add(NormalsBuffer.Dispose);
             }
         }
 
@@ -759,17 +897,24 @@ namespace Crossing
 
             private void Release()
             {
-                foreach (var block in Storage) block?.Dispose();
-                Args.Dispose();
+                var handles=new List<Action?>();
+                foreach (var block in Storage) block?.ReleaseWith(handles);
+                handles.Add(Args.Dispose);
                 foreach (var copy in copies)
                     if (copy!=null)
-                    {
-                        if (Application.isPlaying) UnityEngine.Object.Destroy(copy);
-                        else UnityEngine.Object.DestroyImmediate(copy);
-                    }
+                        handles.Add(()=>{
+                            if (Application.isPlaying) UnityEngine.Object.Destroy(copy);
+                            else UnityEngine.Object.DestroyImmediate(copy);
+                        });
+                var cleanup=new Cleanup(ReleasedPage,handles.ToArray());
                 Array.Clear(Storage,0,Acquired);
                 Array.Clear(originals,0,materials);
                 Array.Clear(copies,0,copies.Length);
+                cleanup.Run();
+            }
+
+            private void ReleasedPage()
+            {
                 Released=true;
                 if (owner!=null)
                 {
@@ -1077,10 +1222,14 @@ namespace Crossing
         {
             if (pending!=0) throw new InvalidOperationException("Unfinished plant submission.");
             foreach (var p in pages) p?.Dispose();
-            while (idle.Count>0)
+            if(idle.Count>0)
             {
-                idle.Pop().Dispose();
-                resident--;
+                int count=idle.Count;
+                var handles=new List<Action?>();
+                foreach(var block in idle) block.ReleaseWith(handles);
+                var cleanup=new Cleanup(()=>resident-=count,handles.ToArray());
+                idle.Clear();
+                cleanup.Run();
             }
             page=null;
             frame=-1;

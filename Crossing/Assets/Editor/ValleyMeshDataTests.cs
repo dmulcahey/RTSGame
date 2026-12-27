@@ -235,6 +235,105 @@ namespace Crossing.Editor
             Debug.Log($"M18 rebuild generations=6 hits={hits} leaked=0");
         }
 
+        // The builder owns native allocations up to handoff. Exercise each
+        // boundary on the null device, including the sea's attached child.
+        // Keep a prior result alive to catch destruction of a shared owner.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void FailedMeshTransfersRetireNativeOwners()
+        {
+            static void Verify(Func<Mesh> create, bool sea = false)
+            {
+                var live = create();
+                Mesh? failed = null, unexpected = null;
+                GameObject? child = null;
+                var fault = new InvalidOperationException("Injected mesh transfer failure");
+                var prior = ValleyMesh.BeforeTransfer;
+                try
+                {
+                    ValleyMesh.BeforeTransfer = (mesh,host) =>
+                    {
+                        failed = mesh;
+                        child = host;
+                        throw fault;
+                    };
+                    bool propagated = false;
+                    try { unexpected = create(); }
+                    catch (InvalidOperationException error) when (ReferenceEquals(error,fault)) { propagated = true; }
+                    Check(propagated && !ReferenceEquals(failed,null) && failed == null,
+                        "Failed transfer must release the native mesh and propagate the original exception");
+                    Check(sea == !ReferenceEquals(child,null) && child == null,
+                        "Failed transfer must retire only its own sea object");
+                    Check(live != null && live.vertexCount > 0, "A failed rebuild destroyed the previous mesh");
+                }
+                finally
+                {
+                    ValleyMesh.BeforeTransfer = prior;
+                    if (child != null) Object.DestroyImmediate(child);
+                    if (failed != null) Object.DestroyImmediate(failed);
+                    if (unexpected != null) Object.DestroyImmediate(unexpected);
+                    if (live != null) Object.DestroyImmediate(live);
+                }
+            }
+
+            var floor = TidalFloor(Vector3.zero);
+            Verify(() => floor.Bake("Transfer control",true));
+            Verify(() => RiverBanks.UpperSurface());
+            var map = RidgeMap.Generate(68231,false).WithFrontier(true,true).WithCoast().WithBights();
+            var chart = new ValleySea.Chart(map,map.Coast!);
+            // No surface sampling is needed for an ownership test. Run it
+            // even in an empty batch-mode project with the null device.
+            var water = new Material(Shader.Find("Hidden/InternalErrorShader"));
+            var parent = new GameObject("Sea transfer control");
+            try
+            {
+                Verify(() => ValleySea.Build(parent.transform,map,water,chart).GetComponent<MeshFilter>().sharedMesh,true);
+                Check(parent.transform.childCount == 1 && water != null, "Sea transfer changed the caller's owners");
+            }
+            finally
+            {
+                Object.DestroyImmediate(parent);
+                Object.DestroyImmediate(water);
+            }
+        }
+
+        // The null device can verify ownership before transfer without rendering.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void FailedBankMapUploadsPreserveBorrowedTextures()
+        {
+            var banks = new RiverBanks();
+            var live = banks.Bake(true);
+            var fault = new InvalidOperationException("Injected bank texture upload failure");
+            Texture2D? failed = null, result = null;
+            try
+            {
+                banks.BeforeBankUpload = target => { failed = target; throw fault; };
+                void Reject(Texture2D? supplied)
+                {
+                    failed = null;
+                    try { result = banks.Bake(true, supplied); }
+                    catch (InvalidOperationException error) when (ReferenceEquals(error, fault)) { return; }
+                    throw new InvalidOperationException("Bank upload lost the original exception");
+                }
+                Reject(null);
+                Check(!ReferenceEquals(failed, null) && failed == null, "Failed bank upload leaked its new texture");
+                Reject(live);
+                Check(ReferenceEquals(failed, live) && live != null, "Failed bank upload destroyed the caller's texture");
+                banks.BeforeBankUpload = null;
+                result = banks.Bake(true, live);
+                Check(ReferenceEquals(result, live) && result.isReadable, "Bank texture could not be reused after failure");
+            }
+            finally
+            {
+                if (failed != null) Object.DestroyImmediate(failed);
+                if (result != null) Object.DestroyImmediate(result);
+                if (live != null) Object.DestroyImmediate(live);
+            }
+        }
+
         // Crossed shoreline faces can land on the same depth sample. Compare
         // the expanded triangles, since clipping the combined stream can
         // assign different vertex addresses to the same intersections.

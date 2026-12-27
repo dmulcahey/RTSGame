@@ -17,39 +17,66 @@ namespace Crossing
         // target may be rendered again as soon as its blit has been submitted.
         private sealed class WatchReadbacks : IDisposable
         {
-            private sealed class Slot
+            private sealed class Slot : WatchReadbackSlot
             {
                 internal NativeArray<Color32> pixels;
                 internal RenderTexture? display;
-                internal AsyncGPUReadbackRequest request;
-                internal bool submitted, ready, failed, bgra;
+                internal bool ready, failed, bgra;
                 internal int width, height;
                 internal object? row;
                 internal Source source;
                 internal Action<byte[], string>? publish;
                 internal string? reference, referencePixels;
 
+                internal Slot() : base(Debug.LogException) { }
+
+                internal void Submit(int frame)
+                {
+                    // The order requires strictly increasing frame numbers.
+                    // Only this slot and a scalar ticket survive cancellation.
+                    Begin(frame);
+                    AsyncGPUReadbackRequest request;
+                    try
+                    {
+                        request = AsyncGPUReadback.RequestIntoNativeArray(ref pixels, display!, 0,
+                            result => Complete(frame, result));
+                    }
+                    catch { Finish(frame); throw; }
+                    if (!request.hasError) return;
+                    if (request.done) Finish(frame);
+                    throw new InvalidDataException("Rejected Watch readback " + source.Label);
+                }
+
                 // Request status expires in the next player frame. Retain the
                 // result here, but perform all publication from the coroutine.
-                internal void Complete(Source ticket, AsyncGPUReadbackRequest result)
+                private void Complete(int frame, AsyncGPUReadbackRequest result)
                 {
-                    // A delayed callback must never mark a reused buffer ready.
-                    if (ready || !source.Equals(ticket)) { failed = true; return; }
-                    failed |= !result.done || result.hasError || result.layerCount != 1 ||
+                    if (!result.done || !Finish(frame)) { failed = true; return; }
+                    failed |= result.hasError || result.layerCount != 1 ||
                         result.layerDataSize != pixels.Length * 4;
                     if (!failed) { width = result.width; height = result.height; }
                     ready = true;
                 }
 
-                internal void Release()
+                protected override void ReleaseDisplay()
                 {
-                    if (submitted && !ready) request.WaitForCompletion();
-                    if (display != null) RenderTexture.ReleaseTemporary(display);
+                    var owned = display;
                     display = null;
+                    if (owned != null) RenderTexture.ReleaseTemporary(owned);
+                }
+
+                protected override void DisposePixels()
+                {
+                    if (pixels.IsCreated) pixels.Dispose();
+                }
+
+                protected override void ForgetPublication()
+                {
                     row = null;
                     publish = null;
+                    reference = referencePixels = null;
                     source = default;
-                    submitted = ready = failed = false;
+                    ready = failed = false;
                 }
             }
 
@@ -57,7 +84,7 @@ namespace Crossing
                 (SystemInfo.supportsAsyncGPUReadback ? "async" : "sync");
             private readonly WatchReadbackOrder order = new();
             private readonly Slot[] slots = new Slot[WatchReadbackOrder.Capacity];
-            private readonly StreamWriter? audit;
+            private StreamWriter? audit;
             private byte[] rgb = Array.Empty<byte>();
             private Color32[] colors = Array.Empty<Color32>();
 
@@ -84,12 +111,7 @@ namespace Crossing
                 }
 
                 while (order.Pending && slots[order.Head].ready) Publish();
-                if (order.Full)
-                {
-                    // Apply backpressure only to this queue's oldest request.
-                    slots[order.Head].request.WaitForCompletion();
-                    Publish();
-                }
+                order.RequireRoom(frame, label);
 
                 var display = ViewRig.DisplayCopy(target);
                 try
@@ -122,10 +144,7 @@ namespace Crossing
                         GraphicsFormat.B8G8R8A8_SRGB or GraphicsFormat.B8G8R8A8_UNorm => true,
                         _ => throw new NotSupportedException("Unsupported Watch format " + source.Format)
                     };
-                    slot.request = AsyncGPUReadback.RequestIntoNativeArray(ref slot.pixels, slot.display, 0,
-                        result => slot.Complete(source, result));
-                    slot.submitted = true;
-                    if (slot.request.hasError) throw new InvalidDataException("Rejected Watch readback " + label);
+                    slot.Submit(source.Frame);
                 }
                 finally { if (display != null) RenderTexture.ReleaseTemporary(display); }
             }
@@ -167,7 +186,7 @@ namespace Crossing
                     }
                     finally { Destroy(frame); }
                 });
-                slot.Release();
+                slot.Published();
             }
 
             [Serializable] private sealed class Readback
@@ -192,13 +211,10 @@ namespace Crossing
 
             public void Dispose()
             {
-                if (audit == null) return;
-                foreach (var slot in slots)
-                {
-                    slot.Release();
-                    if (slot.pixels.IsCreated) slot.pixels.Dispose();
-                }
-                audit.Dispose();
+                var writer = audit;
+                if (writer == null) return;
+                audit = null;
+                WatchReadbackSlot.Close(slots, writer, Debug.LogException);
             }
         }
     }

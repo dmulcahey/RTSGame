@@ -16,6 +16,13 @@ namespace Crossing.Editor
             if (!pass) throw new InvalidOperationException(issue);
         }
 
+        private static void ExpectStorageRefusal(Action attempt)
+        {
+            try { attempt(); }
+            catch(Stream.StorageUnavailable) { return; }
+            throw new InvalidOperationException("A stalled plant catalogue admitted a replacement or untracked fallback.");
+        }
+
         private static Plane[] Box(float left,float right,float bottom=-3,float top=24) => new[] {
             new Plane(Vector3.right,-left),new Plane(Vector3.left,right),
             new Plane(Vector3.up,-bottom),new Plane(Vector3.down,top),
@@ -91,6 +98,51 @@ namespace Crossing.Editor
 #endif
         public void CompletionRequiresTheDeviceCapabilities()
         {
+            // Detached resident buffers must stay charged until proven idle.
+            // Exercise the aggregate byte boundary independently of generation
+            // count, including overflow and a duplicate late completion.
+            var budget=new Stream.StorageBudget("test");
+            var first=budget.Reserve(long.MaxValue-1,long.MaxValue);
+            var final=budget.Reserve(1,long.MaxValue);
+            ExpectStorageRefusal(()=>budget.Reserve(1,long.MaxValue));
+            ExpectStorageRefusal(()=>budget.Check(true));
+            Check(budget.Bytes==long.MaxValue && budget.Count==2,"Failed reservation changed the live charge.");
+            first.Dispose();
+            first.Dispose();
+            budget.Check(false);
+            var next=budget.Reserve(long.MaxValue-1,long.MaxValue);
+            final.Dispose();
+            next.Dispose();
+            Check(budget.Bytes==0 && budget.Count==0,"Retirement left a charge or released twice.");
+            // Simulate delayed completion without creating native buffers or
+            // waiting on a device. A busy generation cannot switch to direct
+            // draws to get around a refusal. Only proof of release reopens it.
+            var queue=new Stream.StorageBudget.Reservation[Stream.Depth];
+            for(int i=0;i<queue.Length;i++) queue[i]=budget.Reserve(1,long.MaxValue);
+            budget.Check(false);
+            ExpectStorageRefusal(()=>budget.Reserve(1,long.MaxValue));
+            ExpectStorageRefusal(()=>budget.Check(true));
+            Check(budget.Blocked && budget.Count==Stream.Depth,"Unconfirmed catalogue lost its charge.");
+            queue[0].Dispose();
+            budget.Check(true);
+            queue[0]=budget.Reserve(1,long.MaxValue);
+            ExpectStorageRefusal(()=>budget.Check(true));
+            foreach(var entry in queue) entry.Dispose();
+            Check(!budget.Blocked && budget.Bytes==0 && budget.Count==0,"Released catalogues remain blocked.");
+            // Once work is safe to dispose, a failed handle must neither
+            // release its generation nor prevent the other handles retiring.
+            var partial=budget.Reserve(7,7);
+            int attempts=0,siblings=0;
+            var cleanup=new Stream.Cleanup(partial.Dispose,
+                ()=>siblings++,()=>{ if(++attempts==1) throw new InvalidOperationException("Injected disposer failure."); },
+                ()=>siblings++);
+            cleanup.Run();
+            Check(Stream.Cleanup.Blocked && attempts==1 && siblings==2 && budget.Bytes==7 && budget.Count==1,
+                "Throwing disposer orphaned a handle, a sibling or the storage charge.");
+            Stream.Cleanup.Retry();
+            Stream.Cleanup.Retry();
+            Check(!Stream.Cleanup.Blocked && attempts==2 && siblings==2 && budget.Bytes==0 && budget.Count==0,
+                "Cleanup retried a successful handle or never returned the charge.");
             for (int flags=0;flags<8;flags++)
             {
                 bool fences=(flags&1)!=0, asyncCompute=(flags&2)!=0, readback=(flags&4)!=0;
@@ -540,6 +592,46 @@ namespace Crossing.Editor
                     "A retired field retained BRG draws or released storage too early.");
                 finish!();
                 Check(!current.IsValid(),"A completed BRG buffer remained live.");
+
+                // Real Metal generations on the existing tiny fixture. A
+                // missing completion must block replacement across owners.
+                var heldGroups=new List<GraphicsBuffer>();
+                var completedGroups=new List<Action>();
+                void OpenGroup()
+                {
+                    table.Begin(lens,false,false);
+                    table.Add(bank);
+                    table.InspectGroup(all,uint.MaxValue,(_,rows,_,_,_)=>Check(rows.Length==1,"Lost test plant."));
+                }
+                try
+                {
+                    for(int i=0;i<Stream.Depth;i++)
+                    {
+                        OpenGroup();
+                        heldGroups.Add(table.DeferGroupRelease(completedGroups.Add));
+                        if(i<Stream.Depth-1) table.Clear();
+                    }
+                    // Queue the third generation. A second Submit in this
+                    // frame retires it before the direct path checks capacity.
+                    table.Submit();
+                    Check(!table.Deferred && table.GroupRows==1,"Third generation failed before the camera cut.");
+                    table.Submit();
+                    Check(table.Deferred && RidgePlanting.StorageBlocked && completedGroups.Count==Stream.Depth && heldGroups.TrueForAll(b=>b.IsValid()) &&
+                        table.GroupRows==0 && table.DirectRows.Count==0,"BRG backpressure crossed a queued observer.");
+                    table.Begin(lens,true,false);
+                    table.Add(bank);
+                    table.Submit();
+                    Check(table.Deferred && table.GroupRows==0,"Pressure bypassed a refused same-frame submission.");
+                }
+                finally
+                {
+                    table.Clear();
+                    foreach(var done in completedGroups) done();
+                }
+                Check(!RidgePlanting.StorageBlocked && heldGroups.TrueForAll(b=>!b.IsValid()),"A delayed BRG release failed.");
+                OpenGroup();
+                Check(!table.Deferred && table.GroupRows==1,"An unchanged camera reused retired BRG flags.");
+                table.Clear();
                 var first=new RidgePlanting(leaves,8,false);
                 var next=new RidgePlanting(leaves,8,false);
                 var last=new RidgePlanting(leaves,8,false);
@@ -605,23 +697,51 @@ namespace Crossing.Editor
                     generations.Add(buffer);
                     return buffer;
                 };
-                var releases=new List<Action>();
-                CheckRows(1,next);
-                table.DeferResidentRelease(releases.Add);
-                CheckRows(1,last);
-                Check(releases.Count==1 && generations.Count==6 && generations.TrueForAll(b=>b.IsValid()),
-                    "Equal-size viewer replacement reused or freed queued storage.");
-                table.DeferResidentRelease(releases.Add);
-                table.Begin(lens,true,false);
-                Check(releases.Count==2 && table.Retained==0 && generations.TrueForAll(b=>b.IsValid()),
-                    "Pressure freed a queued table or retained its selection.");
-                CheckRows(1,next);
-                releases[1]();
-                releases[0]();
-                for(int i=0;i<generations.Count;i++)
-                    Check(generations[i].IsValid()==(i>=6),"A late callback crossed into the replacement table.");
-                CheckRows(1,next);
-                table.Clear();
+                var releases=new List<Action?>();
+                void Complete(int slot)
+                {
+                    var done=releases[slot];
+                    releases[slot]=null;
+                    done?.Invoke();
+                }
+                try
+                {
+                    CheckRows(1,next);
+                    table.DeferResidentRelease(releases.Add);
+                    CheckRows(1,last);
+                    Check(releases.Count==1 && generations.Count==6 && generations.TrueForAll(b=>b.IsValid()),
+                        "Equal-size viewer replacement reused or freed queued storage.");
+                    table.DeferResidentRelease(releases.Add);
+                    table.Begin(lens,true,false);
+                    Check(releases.Count==2 && table.Retained==0 && generations.TrueForAll(b=>b.IsValid()),
+                        "Pressure freed a queued table or retained its selection.");
+                    CheckRows(1,next);
+                    table.DeferResidentRelease(releases.Add);
+                    ExpectStorageRefusal(()=>CheckRows(1,last));
+                    // A new owner cannot evade a stalled device by using the
+                    // unsupported renderer path or by opening a public cube.
+                    var alternate=new RidgePlanting.Submissions(works,leaves,false);
+                    alternate.Begin(lens,false,false);
+                    alternate.Add(last);
+                    alternate.Submit();
+                    table.Begin(lens,false,true);
+                    Check(alternate.Deferred && table.Deferred && RidgePlanting.StorageBlocked &&
+                        releases.Count==Stream.Depth && generations.Count==3*Stream.Depth &&
+                        generations.TrueForAll(b=>b.IsValid()) && table.DirectRows.Count==0,
+                        "A fourth generation allocated, bypassed the guard or freed queued storage.");
+                    Complete(1);
+                    CheckRows(1,last);
+                    Complete(0);
+                    Complete(2);
+                    for(int i=0;i<generations.Count;i++)
+                        Check(generations[i].IsValid()==(i>=3*Stream.Depth),"A late callback crossed into the replacement table.");
+                    CheckRows(1,last);
+                }
+                finally
+                {
+                    table.Clear();
+                    for(int i=0;i<releases.Count;i++) Complete(i);
+                }
                 Check(generations.TrueForAll(b=>!b.IsValid()),"A submitted or idle table survived disposal.");
                 Debug.Log("Resident plant slots, partial writes, allocation fallback, substitutions, cuts and pressure passed.");
             }
@@ -769,14 +889,27 @@ namespace Crossing.Editor
                 // A failed callback and a rejected retry leave the generation
                 // quarantined, even after its last unrelated observer finishes.
                 var held=new Stream.Consumption(_=>{},()=>errors++);
+                var storage=new Stream.StorageBudget("failed proof");
+                var charge=storage.Reserve(sizeof(uint),sizeof(uint));
                 var older=held.Hold();
                 held.InspectFinal=complete=>complete(true);
-                held.Retire(source,false,()=>released++);
+                held.Retire(source,false,()=>{ charge.Dispose(); released++; });
                 older(false);
                 Check(released==1 && errors==3 && held.Pending==0 && held.Retired && !held.Complete,
                     "A failed recovery released GPU storage without proof.");
+                ExpectStorageRefusal(()=>storage.Reserve(sizeof(uint),sizeof(uint)));
                 held.FinishInspection();
-                Check(released==2 && !held.Complete,"A scoped final read did not release the quarantined generation.");
+                Check(released==2 && !held.Complete && storage.Bytes==0 && storage.Count==0,
+                    "A scoped final read did not release the quarantined generation.");
+                int disposalAttempts=0;
+                var broken=new Stream.Consumption();
+                broken.InspectFinal=done=>done(false);
+                broken.Retire(source,false,()=>{
+                    if(++disposalAttempts==1) throw new InvalidOperationException("Injected confirmed retirement failure.");
+                });
+                Check(Stream.Cleanup.Blocked && disposalAttempts==1,"A confirmed disposer was forgotten.");
+                Stream.Cleanup.Retry();
+                Check(!Stream.Cleanup.Blocked && disposalAttempts==2,"Failed retirement did not retain its release handle.");
 
                 var poll=new Stream.Consumption(_=>{},()=>errors++);
                 poll.InspectFencePassed=()=>false;

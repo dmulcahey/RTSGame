@@ -237,7 +237,7 @@ namespace Crossing
             Debug.Log(FormattableString.Invariant($"Watch device phase={phase} configuration={configuration} width={texture.width} height={texture.height} scale={RidgeOutput.Scale:R} fps={Application.targetFrameRate} vsync={QualitySettings.vSyncCount} high={high} aa={aa} dynamic={dynamicScale} profile=isolated input={input} presentation=offscreen capture=linearFP16 settings={values} locked={locked}"));
         }
 
-        private IEnumerator RecordWatch()
+        private System.Collections.Generic.IEnumerator<object?> RecordWatch(WatchReadbackOwner owner)
         {
             string folder = Setting("OUTPUT");
             int cycles = int.Parse(Setting("CYCLES")), ticks = int.Parse(Setting("TICKS"));
@@ -288,11 +288,28 @@ namespace Crossing
             int width = int.Parse(Setting("WIDTH")), height = int.Parse(Setting("HEIGHT"));
             if (width < 1 || height < 1 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
                 throw new InvalidDataException("Watch surface exceeds the device texture dimensions.");
+            var priorTarget = lens.targetTexture;
+            var priorActive = RenderTexture.active;
+            var priorAspect = lens.aspect;
+            var priorDelta = Time.captureDeltaTime;
             var texture = new RenderTexture(width, height, 24, ViewRig.SceneFormat);
+            owner.DestroyTarget = () => Destroy(texture);
+            owner.ReleaseTarget = texture.Release;
             if (!texture.Create() || texture.graphicsFormat != ViewRig.SceneFormat || texture.sRGB ||
                 texture.width != width || texture.height != height)
                 throw new InvalidOperationException("Could not allocate the requested linear FP16 Watch frame.");
             Debug.Log($"Watch camera target {texture.graphicsFormat}, {QualitySettings.activeColorSpace} space");
+            owner.RestoreCamera = () =>
+            {
+                if (replay != null) Time.captureDeltaTime = priorDelta;
+                if (RenderTexture.active == texture) RenderTexture.active = priorActive;
+                if (!lens || lens.targetTexture != texture) return;
+                lens.targetTexture = priorTarget;
+                // Watch starts with the ordinary command lens in automatic
+                // aspect mode. Do not pin it to the last offscreen shape.
+                if (priorTarget) lens.aspect = priorAspect;
+                else lens.ResetAspect();
+            };
             lens.targetTexture = texture;
             lens.aspect = (float)texture.width / texture.height;
             var cameras = GetComponentsInChildren<Camera>(true).OrderBy(c => c.depth).ToArray();
@@ -317,6 +334,7 @@ namespace Crossing
                 if (camera == lens && camera.targetTexture == texture) rendered++;
             }
             RenderPipelineManager.endCameraRendering += Rendered;
+            owner.RemoveObserver = () => RenderPipelineManager.endCameraRendering -= Rendered;
             int pov = Setting("VIEW") switch
             {
                 "west" => 0, "east" => 1, "all" => RidgeWatch.All,
@@ -500,11 +518,6 @@ namespace Crossing
                 DescribeDevice("end", texture);
                 if (checkCuts) listenerProbe!.CheckShutdown();
             }
-            RenderPipelineManager.endCameraRendering -= Rendered;
-            lens.targetTexture = null;
-            texture.Release();
-            Destroy(texture);
-            Application.Quit(0);
         }
     }
 }
