@@ -357,27 +357,37 @@ namespace Crossing
             ui.Button(new Rect(x+995,y+627,240,48),"Close   /   Esc",ToggleHistory,true);
         }
 
-        private string? OrderLine(DuelView v,Contact? selectedActor,out string remedy)
+        private string? OrderLine(DuelView v,Contact? blocked,Contact? selectedActor,out string remedy)
         {
             var line=journal.OrderLine(v,Time.unscaledTime,marchIntent.Pending,marchIntent.Adjusted,
                 out remedy,out var displayed,out bool preview);
             if (preview) marchIntent.PaintedSummary(Clock.GetTimestamp());
             if (displayed is OrderReceipt receipt) OrderDisplayed(receipt,Clock.GetTimestamp());
             if (line!=null || v.PublicAudience) return line;
-            if(selectedActor!=null && selectedActor.Seat==v.Seat)
+            return LiveOrderLine(v,blocked,selectedActor,out remedy) ??
+                (issued.Count>0 ? $"{issued.Count} awaiting a decision" : null);
+        }
+
+        // A seat-wide hold can outlive the selection. Keep the producer
+        // attached to its job, even while another unit receives orders.
+        internal static string? LiveOrderLine(DuelView v,Contact? blocked,Contact? selectedActor,out string remedy)
+        {
+            remedy="";
+            var subject=blocked??selectedActor;
+            if(!v.PublicAudience && subject!=null && subject.Seat==v.Seat)
             {
-                var live=RidgeOrderResult.Current(v,selectedActor.Id);
+                var live=RidgeOrderResult.Current(v,subject.Id);
                 if(live.Stage is RidgeOrderStage.Blocked or RidgeOrderStage.Interrupted ||
                     live.Ticket>0 || live.Pending>0 || live.Alloy>0 || live.Rare>0)
                 {
                     remedy=Explain(live.Reason);
-                    string paid=live.Ticket>0 ? $"  ·  job #{live.Ticket}" : "";
+                    string paid=live.Ticket>0 ? $" · job #{live.Ticket}" : "";
                     if(live.Ticket>0 || live.Alloy>0 || live.Rare>0)
-                        paid+=$"  ·  paid {live.Alloy} alloy, {live.Rare} rare";
-                    return $"{live.Pending} queued{paid}  ·  {live.Stage}";
+                        paid+=$" · paid {live.Alloy} alloy, {live.Rare} rare";
+                    return $"{RidgeTitle(subject.Kind,v.Own)} #{live.Unit} · {live.Stage} · {live.Pending} queued{paid}";
                 }
             }
-            return issued.Count>0 ? $"{issued.Count} awaiting a decision" : null;
+            return null;
         }
     }
 }

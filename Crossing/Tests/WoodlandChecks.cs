@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -29,6 +31,55 @@ namespace Crossing
             }
         }
 
+        // One connected, branch-only public network per bank. A failed
+        // endpoint graph catches both the detached street stubs and the old
+        // double-painted switchback without prescribing a reference shape.
+        private static void HaulNetwork(RidgeMap map,int seat,(int X,int Y,int U,int V)[] roads)
+        {
+            var graph=new Dictionary<(int X,int Y),List<(int X,int Y)>>();
+            void Link((int X,int Y) a,(int X,int Y) b)
+            {
+                if(!graph.TryGetValue(a,out var row)) graph.Add(a,row=new List<(int,int)>());
+                Require(a!=b && !row.Contains(b),$"Duplicate service road {map.Code} {a} {b}");
+                row.Add(b);
+            }
+            foreach(var (x,y,u,v) in roads)
+            {
+                Link((x,y),(u,v));
+                Link((u,v),(x,y));
+            }
+            var visits=new HashSet<(int X,int Y)>();
+            var pending=new Stack<(int X,int Y)>();
+            int bank=seat==0 ? -1 : 1;
+            var end=new HashSet<(int X,int Y)>();
+            foreach(int y in new[]{map.MainY,map.BypassY}) end.Add(RidgeMap.RoadMouth(seat,y));
+            for(int i=0;i<map.WorkyardCount;i++) end.Add(map.WorkyardEntrance(seat,i));
+            for(int i=0;i<RidgeMap.StartsPerBank;i++) end.Add(map.PickupAt(HomeNode(Candidate(seat,i)),SlotCount/2));
+            for(int i=SiteCount;i<map.DrySites;i++)
+                if(map.Site(i).Seat==seat) end.Add(map.PickupAt(i,SlotCount/2));
+            pending.Push((roads[0].X,roads[0].Y));
+            while(pending.Count>0)
+            {
+                var p=pending.Pop();
+                if(!visits.Add(p)) continue;
+                Require(bank*(p.X-OriginX)>0,$"Road left its bank {map.Code} {p}");
+                if(graph[p].Count==1)
+                    Require(end.Contains(p) || p==map.PickupAt(Mine(seat),SlotCount/2) ||
+                        p==map.PickupAt(Mine(seat)+1,SlotCount/2),$"Unserved road end {map.Code} {p}");
+                foreach(var next in graph[p]) pending.Push(next);
+            }
+            Require(visits.Count==graph.Count && roads.Length==graph.Count-1 && end.IsSubsetOf(visits),
+                $"Disconnected or cyclic haul routes {map.Code} seat {seat}");
+            for(int i=0;i<2;i++)
+                Require(visits.Contains(map.SurveyPoint(seat,map.GateRadius(i),RidgeMap.ShelfEntry)),
+                    $"Missed public shelf pass {map.Code} seat {seat} gate {i}");
+            var edge=roads[0];
+            var changed=map.WithClearings(1UL<<RidgeFeature.Grove(seat,0)).WithPassages(0)
+                .WithSites(new[]{new RidgeSite(809,seat,Hull.Tower,(edge.X+edge.U)/2,(edge.Y+edge.V)/2)});
+            Require(changed.Fingerprint==map.Fingerprint && changed.Roads(seat).SequenceEqual(roads),
+                $"Private works changed public roads {map.Code} seat {seat}");
+        }
+
         // Public road terminals need real routes even if the grove never
         // touches the junction itself. Cover the player and inset route
         // consumers with the same generated geometry, before any clearing.
@@ -36,17 +87,17 @@ namespace Crossing
         {
             for(int seat=0;seat<RidgeMap.Banks;seat++)
             {
-                int links=0;
+                var roads=map.Roads(seat).ToArray();
                 var connected=new bool[map.DrySites];
-                foreach(var segment in map.Roads(seat))
+                foreach(var segment in roads)
                 {
                     Require(map.Clear(segment.X,segment.Y,segment.U,segment.V),
                         $"Forest crossed public road {map.Code} {seat} {segment}");
                     for(int i=SiteCount;i<map.DrySites;i++)
                         if((segment.U,segment.V)==map.PickupAt(i,SlotCount/2)) connected[i]=true;
-                    links++;
                 }
-                Require(links>0,"No public routes on "+map.Code);
+                Require(roads.Length>0,"No public routes on "+map.Code);
+                HaulNetwork(map,seat,roads);
                 for(int i=SiteCount;i<map.DrySites;i++)
                     if(map.Site(i).Seat==seat) Require(connected[i],$"Lost public pickup {i} on {map.Code}");
             }

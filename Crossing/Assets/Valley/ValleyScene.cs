@@ -483,6 +483,11 @@ namespace Crossing
                 bool clearSlip=map.Estuary || !shoe;
                 const int rear=-1450, half=4050, front=ValleyTerrain.TalusReach;
                 var pier=site.Pier;
+                // RidgeLanding wraps a load-bearing skirt and drain around
+                // the dry sill. Clear that same reported surface as foliage.
+                // Never extend its extra width along the wet slip.
+                bool landing=map.Estuary && map.WorldScale && c.WorldScale;
+                var firm=RidgeFootingCuts.FirmExtent(pier);
                 var factor=map.WorldScale ? RidgeKit.Factor(map.Scale.For(faction,Hull.Dock)) : Vector3.one;
                 if(site.Heading%900==0 && factor.x==1 && factor.z==1)
                 {
@@ -495,7 +500,8 @@ namespace Crossing
                         return Rect.MinMaxRect(a.x,a.z,b.x,b.z);
                     }
                     cuts.Add(new ValleyMesh.Apron(Footprint(rear,half,front),
-                        Footprint(-pier.DryLength,pier.DockHalf,clearSlip ? pier.WetLength : front),clearSlip,shoe));
+                        Footprint(-pier.DryLength,pier.DockHalf,clearSlip ? pier.WetLength : front),clearSlip,shoe,
+                        landing ? Footprint(firm.Rear,firm.Half,0) : null));
                     continue;
                 }
 
@@ -509,7 +515,8 @@ namespace Crossing
                 var normal=new Vector3(site.DX,0,-site.DY);
                 cuts.Add(new ValleyMesh.Apron(half*.001f*factor.x,rear*.001f*factor.z,
                     pier.DockHalf*.001f,-pier.DryLength*.001f,lip,bearing,normal,toe,
-                    clearSlip ? pier.WetLength*.001f : null,shoe));
+                    clearSlip ? pier.WetLength*.001f : null,shoe,
+                    landing ? Rect.MinMaxRect(-firm.Half*.001f,firm.Rear*.001f,firm.Half*.001f,0) : null));
             }
         }
 
@@ -1357,7 +1364,7 @@ namespace Crossing
         {
             if (chart==null || !RidgeFeature.IsGrove(id) || !RidgeFeature.Exists(chart,id)) return false;
             var wood=new ValleyMesh();
-            var group=new RidgePlanting(fieldTrees,8);
+            var group=RidgePlanting.StandingGrove(fieldTrees,chart);
             group.Add(ValleyTerrain.Woodlot(chart.Survey,RidgeFeature.Bank(id),
                 RidgeFeature.GroveIndex(id),wood,variant),basin);
             group.Add(wood,basin,fieldWorks);

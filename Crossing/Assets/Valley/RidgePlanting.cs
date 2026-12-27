@@ -27,7 +27,7 @@ namespace Crossing
         private bool directReady;
         private int planted, used;
         private readonly Material canopy;
-        private readonly bool shadows;
+        private readonly bool shadows,combinedCrowns;
         private readonly int layer;
         private readonly Views previous = new();
 #if UNITY_EDITOR
@@ -106,12 +106,16 @@ namespace Crossing
         private (Vector4 west,Vector4 east,Vector4 ends,Vector4 bends) drives;
         internal float Loss { get; private set; }
 
-        public RidgePlanting(Material foliage, int layer, bool shadows=true)
+        internal static RidgePlanting StandingGrove(Material foliage,RidgeMap chart) =>
+            new RidgePlanting(foliage,8,combinedCrowns:chart.Estuary);
+
+        public RidgePlanting(Material foliage, int layer, bool shadows=true,bool combinedCrowns=false)
         {
             if((uint)layer>=32 || layer==SurveyLayer)
                 throw new System.ArgumentOutOfRangeException(nameof(layer));
             canopy = foliage;
             this.shadows=shadows;
+            this.combinedCrowns=combinedCrowns;
             this.layer = layer;
         }
 
@@ -136,7 +140,8 @@ namespace Crossing
                 var key = (name,material,sector);
                 if (!stands.TryGetValue(key,out var stand))
                 {
-                    stands.Add(key,stand = new Stand(name,material,layer,buffers,RidgeSceneClock.ScaleOf(site),shadows));
+                    stands.Add(key,stand = new Stand(name,material,layer,buffers,
+                        RidgeSceneClock.ScaleOf(site),shadows,combinedCrowns));
                     stand.Shed=Shedding(name,stand.Trunk);
                 }
                 stand.Add(origin * matrix,this);
@@ -684,7 +689,7 @@ namespace Crossing
                         break;
                     }
                 }
-                return level==null || level.Casts || Contained(planes);
+                return level==null || level.RetainOffscreen || Contained(planes);
             }
 
             internal bool Contained(Views planes)
@@ -747,7 +752,8 @@ namespace Crossing
             internal readonly bool Trunk;
             internal float Shed;
 
-            internal Stand(string name, Material material, int layer, List<int[]> buffers,RidgeScaleSnapshot scale,bool shadows)
+            internal Stand(string name, Material material, int layer, List<int[]> buffers,
+                RidgeScaleSnapshot scale,bool shadows,bool combinedCrowns)
             {
                 var settings = new RenderParams(material) {
                     layer = layer, shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off,
@@ -772,12 +778,21 @@ namespace Crossing
                     // middle crown tier. Only the leaf kit has the distant,
                     // combined proxy. Keep the branch shadow attached to its
                     // trunk until both switch to that proxy.
-                    bool casts = i==0 || !low && (i<lods.Length-1 ||
+                    bool retain = i==0 || !low && (i<lods.Length-1 ||
                         Trunk && lods[i].screenRelativeTransitionHeight>0);
                     if (i == buffers.Count) buffers.Add(new int[Capacity]);
-                    levels[i] = new Level(this,mesh,lods[i].screenRelativeTransitionHeight,casts,buffers[i],settings,earlier);
+                    // A standing Estuary broadleaf already carries the bole and
+                    // crown in one distant mesh. Let that visible proxy shade
+                    // its own ground. Do not retain remote offscreen sectors
+                    // or submit a second tree just to obtain its shadow.
+                    var tier=settings;
+                    bool combined=combinedCrowns && i==lods.Length-1 &&
+                        name.EndsWith("Leaf",System.StringComparison.Ordinal);
+                    if (!retain && !combined) tier.shadowCastingMode=ShadowCastingMode.Off;
+                    levels[i] = new Level(this,mesh,lods[i].screenRelativeTransitionHeight,
+                        retain,buffers[i],tier,earlier);
                     earlier=Mathf.Min(earlier,levels[i].threshold);
-                    if (casts) casterThreshold=Mathf.Min(casterThreshold,levels[i].threshold);
+                    if (retain) casterThreshold=Mathf.Min(casterThreshold,levels[i].threshold);
                 }
             }
 
@@ -866,7 +881,7 @@ namespace Crossing
 #endif
                 // Stripping can retain the last wood tier beyond the normal
                 // transition. The coarse bounds must include its shadow.
-                bool forceCaster=Trunk && Shed>0 && levels[levels.Length-1].Casts;
+                bool forceCaster=Trunk && Shed>0 && levels[levels.Length-1].RetainOffscreen;
                 bool spans=foliage>=1 && planes!=null && Shed==0;
                 bool grouped=spans && blocks.Count>1;
                 if (grouped && dirty) RebuildSections();
@@ -948,18 +963,17 @@ namespace Crossing
             internal readonly float threshold;
             private int count;
             private Bounds bounds;
-            internal readonly bool Casts;
+            internal readonly bool RetainOffscreen;
             internal readonly float Earlier;
             private readonly List<Bounds> boxes = new();
 
-            internal Level(Stand source,Mesh mesh,float ratio,bool casts,int[] indices,RenderParams settings,float earlier)
+            internal Level(Stand source,Mesh mesh,float ratio,bool retain,int[] indices,RenderParams settings,float earlier)
             {
                 Mesh = mesh;
-                Casts = casts;
+                RetainOffscreen = retain;
                 Earlier=earlier;
                 Source=source;
                 this.indices = indices;
-                if (!casts) settings.shadowCastingMode=ShadowCastingMode.Off;
                 this.settings=settings;
                 threshold = ratio * ratio;
             }
@@ -992,7 +1006,7 @@ namespace Crossing
             internal void Add(RidgePlanting owner,int index,Views? planes)
             {
                 var area = boxes[index];
-                if (!Casts && planes!=null && !InView(planes,area)) return;
+                if (!RetainOffscreen && planes!=null && !InView(planes,area)) return;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                 owner.decisions?.Through(owner,index);
                 owner.decisions?.Through(owner,index+1,this);

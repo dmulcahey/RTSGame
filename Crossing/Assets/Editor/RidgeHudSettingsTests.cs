@@ -34,6 +34,7 @@ namespace Crossing.Editor
             {
                 HeaderTargets();
                 Ledger();
+                BlockedJob();
                 Exercise(dir.FullName);
                 desk.AddComponent<DuelDesk>().CheckSoloPilot(dir.FullName,Check);
             }
@@ -150,6 +151,42 @@ namespace Crossing.Editor
                     Check(hud.LabelWidth(DuelDesk.QueueIssue(hud,120,blocked),10,true)<=120,"queue issue");
             }
             Check(dropped && wrapped && shared,"ledger negative and wrap controls");
+        }
+
+        // Staged owner report. A paid dock hold used to read like the
+        // moving guard's result after reselection. Exercise the same seat
+        // reduction, job lookup and snapped plate used on the command desk.
+        private static void BlockedJob()
+        {
+            var guard=new Contact { Seat=0,Id=7,Kind=Hull.Patrol,Health=1,State=Work.Move };
+            var dock=new Contact { Seat=0,Id=9,Kind=Hull.Dock,Health=1,State=Work.Blocked,Queued=1,
+                Jobs=new[]{new Job { Id=12,Kind=Hull.Skimmer,Alloy=100,Rare=6 }} };
+            var view=new DuelView { Seat=0,Config=RidgeConfig.Standard,Units=new[]{guard,dock} };
+            var hold=new RidgeSeatOverview(view).Blocked;
+            var line=DuelDesk.LiveOrderLine(view,hold,guard,out string remedy);
+            Check(line!=null && line.StartsWith("Dock #9") && line.Contains("Blocked") &&
+                line.Contains("1 queued") && line.Contains("job #12") && line.Contains("paid 100 alloy, 6 rare") &&
+                !line.Contains("#7") && remedy.Contains("Departure held") && remedy.Contains("cancel the job"),
+                "blocked job lost owner, cost or recovery");
+            Check(DuelDesk.LiveOrderLine(view,null,guard,out _)==null,"moving guard claimed a job");
+            var foreign=new DuelView { Seat=1,Config=RidgeConfig.Standard,Units=new[]{guard,dock} };
+            Check(DuelDesk.LiveOrderLine(foreign,hold,guard,out var why)==null && why=="","foreign job shown");
+            var ui=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
+            ui.Begin(default);
+            foreach(var (width,height,type) in new[]{(1920,1080,100),(1440,900,150),(720,405,100)})
+            {
+                ui.TextSize=type;
+                ui.BeginLayout(width,height,default);
+                var tasks=new DuelDesk.ActionPalette(ui,0,0,null,"",false);
+                var area=new Rect(0,0,tasks.Band.width,tasks.Band.y);
+                var warning=DuelDesk.WarningBand(ui,area,line!,remedy);
+                var pixels=ui.Actual(warning);
+                var row=ui.Actual(tasks.Band);
+                ui.Block(warning);
+                Check(pixels.x>=row.x && pixels.xMax<=row.xMax && pixels.yMax<row.y &&
+                    ui.Hit(pixels.center,false) && !ui.Hit(new Vector2(pixels.center.x,pixels.yMax),false),
+                    "hold backing crossed into a task or blocked its gutter");
+            }
         }
 
         // A field click left over from the narrower strip must never

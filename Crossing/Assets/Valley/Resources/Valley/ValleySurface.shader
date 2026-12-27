@@ -384,6 +384,11 @@ Shader "Crossing/ValleySurface"
 
             // A single public R8 survey covers the shelf and the dry coastal
             // approaches. It has no mip chain, even on the longest board.
+            float RoadNorth(float z)
+            {
+                return _EstuarySoil>.5 ? smoothstep(0,max(.001,_BypassZ),z) : step(.5*_BypassZ,z);
+            }
+
             float ServiceRoadHalfWidth(float2 p,float north)
             {
                 return lerp(_ServiceWidths.x,_ServiceWidths.y,north)
@@ -574,7 +579,7 @@ Shader "Crossing/ValleySurface"
                 float x = abs(p.x);
                 float middle = _BypassZ*.5;
                 float end = abs(p.y - middle);
-                float north = step(middle,p.y);
+                float north = RoadNorth(p.y);
                 float halfWidth;
                 distanceToRoad = SurveyRoad(p,north,halfWidth);
                 float road = z - lerp(4.85,halfWidth,smoothstep(12.45,22,x));
@@ -907,7 +912,7 @@ Shader "Crossing/ValleySurface"
             // The public survey describes whole holdings. Reuse the same
             // scans as the surrounding banks for soil, leaves and road wear.
             void Cultivation(float2 p, float road, float hardstand, float edge, float margin, float fine, float gravel,
-                float3 sediment, float moisture, float silt, float pockets, float seam, float drying, float paved, float3 turf, TurfSamples samples, inout float2 turfSlope,
+                float3 sediment, float moisture, float silt, float pockets, float seam, float drying, inout float paved, float3 turf, TurfSamples samples, inout float2 turfSlope,
                 inout float3 color, inout float wetness,
                 inout float meadow, out float2 ridges, inout float2 finish, bool survey)
             {
@@ -995,6 +1000,19 @@ Shader "Crossing/ValleySurface"
                 float sod = smoothstep(.22,.72,habitat.a+.27*drift-.24*coarse+.13*tuft);
                 verge *= lerp(float3(.94,.74,.64),float3(.57,.91,.72),sod);
                 float3 land = lerp(verge,harvest*grain,field);
+                // One public ribbon, graded once. An exposed shoulder keeps
+                // gravel. On a sheltered bend the root mat creeps in, leaving
+                // both wheels open. Do this before the other mineral layers.
+                float bankDistance = road-ServiceRoadHalfWidth(p,RoadNorth(p.y));
+                float publicRun = _EstuarySoil*smoothstep(20,31,abs(p.x))*(1-hardstand)
+                    *(1-smoothstep(3.3,4.55,bankDistance))*(1-smoothstep(.12,.74,wear));
+                float abrasion = smoothstep(.12,.86,.53+.38*coarse+.35*drying
+                    -.45*habitat.a-.19*shade+.47*drift-.19*washed);
+                float edgeDrift = clamp(.38*rubble+.46*drift+.47*(.55-abrasion),-.43,.58);
+                float looseEdge = bankDistance+edgeDrift;
+                float ribbon = 1-smoothstep(-.57,.53,looseEdge);
+                ribbon = max(ribbon,1-smoothstep(WheelOffset+.18,WheelOffset+.52,road));
+                paved = lerp(paved,ribbon,publicRun);
                 float bare = plot.a*(1-paved);
                 float opening = 0;
                 UNITY_BRANCH
@@ -1046,6 +1064,21 @@ Shader "Crossing/ValleySurface"
                 float3 duff = lerp(earth*grain,turf,.37*habitat.a)*(.98-.26*shade);
                 land = lerp(land,duff,.81*humus);
                 land = WornGround(land,scan.rgb,loam,fines,mineral);
+
+                // The same viable roots that feed low cover form connected
+                // mats. Keep scan-scale fibre, dark humus in the depressions
+                // and broken straw on the drained crests between tufts.
+                float rootedPatch = smoothstep(.28,.79,.75*habitat.a+.25*tuft
+                    +.16*seams+.23*shade-.33*coarse-.22*clast);
+                float bottom = saturate(.61*washed+.35*habitat.r+.39*shade-.22*drying);
+                float fibre = saturate(.39+3.6*(scan.g-scan.r)+2.4*scan.g+.39*rubble);
+                float3 thatch = lerp(float3(.183,.117,.042),float3(.068,.101,.022),rootedPatch);
+                thatch = lerp(thatch,float3(.024,.059,.018),bottom);
+                thatch *= clamp(.26+.74*fibre+.38*grain,.49,1.54);
+                float3 rootMat = lerp(duff*float3(.64,.56,.47),thatch,.26+.72*fibre);
+                float bedRoots = _EstuarySoil*(1-wear)*(1-field)*(1-.83*mineral)
+                    *(.15+.66*rootedPatch)*(1-.45*exposed);
+                land = lerp(land,rootMat,bedRoots);
 
                 // Graded loose shoulders bleed into the verge. Long traces
                 // come from actual pickup, return, deployment and service
@@ -1107,6 +1140,9 @@ Shader "Crossing/ValleySurface"
                     rut = max(rut,roll*WheelWear(axle,rubble,drift,edge));
                     imprint = max(imprint,roll*WheelWear(axle,0,0,edge));
                 }
+                // The conventional graded verge ran 1.85 m beyond each edge
+                // even through damp cover. Keep loading traces independent.
+                shoulder *= lerp(1,(.24+.56*abrasion)*(1-.71*rootedPatch),publicRun);
                 float grooves = max(rut,shoulder*.19);
                 float traffic = max(compact,shoulder);
                 // Sample the same metre-registered stone and windfall as the
@@ -1127,6 +1163,11 @@ Shader "Crossing/ValleySurface"
                     GroundBed(_Litter,_LitterResponse,_LitterMetres,p,bedDx,bedDy,duffScan,response);
                     float cover = fallen*smoothstep(.11,.58,duffScan.a+.28*mould-.21*clast);
                     float3 mulch = duffScan.rgb*(.40+.57*response.z)*(1-.36*loam);
+                    // A trapped leaf sits above the root mat. Its high edges
+                    // catch light while the lower fibres return to moss.
+                    float tip = smoothstep(.31,.64,duffScan.a+.24*response.z-.11*bottom);
+                    mulch = lerp(mulch,lerp(rootMat,mulch*(.79+.53*tip),.42+.57*tip),
+                        _EstuarySoil*rootedPatch);
                     mulch *= 1-rootedBed*(.13+.26*habitat.r);
                     land = lerp(land,mulch,cover);
                     bedSlope = response.xy*cover*.76;
@@ -1190,12 +1231,6 @@ Shader "Crossing/ValleySurface"
                 // Loose service roads have no landing record or active
                 // vehicle dependency. Follow only the public R8 distance.
                 // Keep the paved mouths, fitted yards and ward entrances.
-                float roadHalf = ServiceRoadHalfWidth(p,step(.5*_BypassZ,p.y));
-                float bankDistance = road-roadHalf;
-                float publicRun = _EstuarySoil*smoothstep(20,31,x)*(1-hardstand)
-                    *(1-smoothstep(3.3,4.55,bankDistance))*(1-.84*compact);
-                float edgeDrift = clamp(.55*rubble+.57*drift+.29*(clast-.5),-.55,.51);
-                float looseEdge = bankDistance+edgeDrift;
                 float rootedVerge = publicRun*smoothstep(-.15,.94,looseEdge)
                     *(1-smoothstep(1.36,3.95,looseEdge+.63*drift))
                     *smoothstep(.12,.78,.54*habitat.a+.39*habitat.r+.31*tuft-.39*clast+.18*seams);
@@ -1234,30 +1269,32 @@ Shader "Crossing/ValleySurface"
                 // compress darker damp fines under both wheels. The road
                 // mask is unsigned, so retain its surveyed centreline.
                 // Only the independent grain breaks the shoulder and tread.
-                float serviceLane = publicRun*(1-smoothstep(-.27,.68,looseEdge));
+                float serviceLane = publicRun*ribbon;
                 UNITY_BRANCH if (serviceLane > 0)
                 {
-                    float wheelGap = abs(road-WheelOffset);
+                    float wheelGap = abs(road-WheelOffset+.067*drift+.029*rubble);
                     float laneBlur = min(.17,.53*edge);
-                    float trackWidth = .84+.34*voids+.20*drift;
-                    float wheelSeat = 1-smoothstep(.048*trackWidth,.237*trackWidth+laneBlur,wheelGap);
-                    float wheelBank = 1-smoothstep(.019,.13+laneBlur,abs(wheelGap-.245*trackWidth));
-                    float laneHold = saturate(.69+.48*voids+.28*habitat.r-.56*pebble+.29*drift);
+                    float trackWidth = .71+.27*abrasion+.17*voids+.16*drift;
+                    float wheelSeat = 1-smoothstep(.057*trackWidth,.226*trackWidth+laneBlur,wheelGap);
+                    float wheelBank = 1-smoothstep(.019,.14+laneBlur,abs(wheelGap-.23*trackWidth));
+                    float laneHold = saturate(.74+.27*voids+.21*habitat.r-.27*pebble+.17*drift);
                     float laneSeal = wheelSeat*laneHold;
                     float laneRaised = wheelBank*(1-.61*wheelSeat)*laneHold;
-                    float scatterEdge = smoothstep(-.81,.29,looseEdge);
-                    float3 laneGravel = float3(.096,.081,.067)+grit*float3(.94,.95,.96);
-                    float3 laneChips = lerp(laneGravel,grit*1.41+.073,pebble);
-                    float3 laneSurface = lerp(laneChips,ballast,.29+.38*scatterEdge);
-                    float3 laneClay = lerp(earth*float3(.54,.57,.61),ballast*.67,.37+.24*voids);
-                    float3 courseBed = lerp(laneSurface*(1+.19*laneRaised),laneClay,laneSeal);
-                    // Blend the same loose laneChips into turf beyond the
-                    // continuous ribbon without widening the travel lane.
-                    color = lerp(color,courseBed,serviceLane*bare*(1-.71*rootedVerge));
+                    // Open grain at exposed bends, mixed fines in hollows.
+                    // A living crown breaks the ribbon between the two ruts.
+                    float3 laneGravel = lerp(earth*grain,grit,.39+.57*abrasion);
+                    float3 laneChips = lerp(laneGravel,grit*1.19+.048,.17+.64*pebble);
+                    float3 laneSurface = laneChips*(.73+.17*abrasion)+float3(.013,.011,.009);
+                    float crownCover = 1-smoothstep(.025,.48,road+.16*drift+.10*rubble);
+                    crownCover *= (.18+.76*rootedPatch)*(1-.73*abrasion);
+                    laneSurface = lerp(laneSurface,rootMat,crownCover);
+                    float3 laneClay = lerp(earth*float3(.39,.41,.42),ballast*.47,.33+.26*voids);
+                    float3 courseBed = lerp(laneSurface*(1+.23*laneRaised),laneClay,laneSeal);
                     path = lerp(path,courseBed,serviceLane);
-                    film = lerp(film,saturate(.064+.12*loam+.25*laneSeal+.09*voids-.053*laneRaised),serviceLane);
-                    float wheelLip = 1-smoothstep(.025,.146+laneBlur,abs(wheelGap-.245));
-                    rutDepth = lerp(rutDepth,.032*WheelWear(road,0,0,edge)-.009*wheelLip,serviceLane);
+                    film = lerp(film,saturate(.04+.11*loam+.21*laneSeal+.09*voids-.05*laneRaised),serviceLane);
+                    float wheelLip = 1-smoothstep(.025,.146+laneBlur,abs(abs(road-WheelOffset)-.23));
+                    rutDepth = lerp(rutDepth,(.011+.010*bottom)*WheelWear(road,0,0,edge)
+                        -.004*wheelLip,serviceLane);
                 }
 
                 UNITY_BRANCH
@@ -1414,7 +1451,7 @@ Shader "Crossing/ValleySurface"
                     // CU-W01 rain-polished stone, CW-W01 repair slabs and
                     // compacted tracks. Keep the centre quiet at command scale.
                     float east = step(0,p.x);
-                    float north = step(_BypassZ*.5,p.y);
+                    float north = RoadNorth(p.y);
                     float mouth = 1-smoothstep(12.45,17,x);
                     float hill = smoothstep(51,87,x);
                     float service = saturate(1-through + north*.63 + hill)*(1-mouth);

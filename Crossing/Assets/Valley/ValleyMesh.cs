@@ -414,14 +414,20 @@ namespace Crossing
         internal readonly struct Apron
         {
             internal readonly Rect Bounds, Area, Paving;
+            internal readonly Rect? Firm;
             internal readonly bool Oriented,FullPier,CutShoe;
             private readonly Vector3 lip, across, forward, normal;
             internal int FrontAxis => Oriented ? 1 : 2;
             internal readonly float Front;
 
-            internal Apron(Rect world,Rect paving,bool fullPier=false,bool cutShoe=true)
+            internal Apron(Rect world,Rect paving,bool fullPier=false,bool cutShoe=true,Rect? firm=null)
             {
-                Bounds=Paving=paving;
+                Firm=firm;
+                Paving=paving;
+                Bounds=firm is Rect dry
+                    ? Rect.MinMaxRect(Mathf.Min(dry.xMin,paving.xMin),Mathf.Min(dry.yMin,paving.yMin),
+                        Mathf.Max(dry.xMax,paving.xMax),Mathf.Max(dry.yMax,paving.yMax))
+                    : paving;
                 Area=world;
                 Oriented=false;
                 FullPier=fullPier;
@@ -431,8 +437,10 @@ namespace Crossing
             }
 
             internal Apron(float half,float rear,float deckHalf,float deckRear,
-                Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe,float? wetLength,bool cutShoe=true)
+                Vector3 lip,Quaternion bearing,Vector3 normal,Vector3 toe,float? wetLength,bool cutShoe=true,
+                Rect? firm=null)
             {
+                Firm=firm;
                 this.lip=lip;
                 this.normal=normal;
                 Oriented=true;
@@ -449,6 +457,7 @@ namespace Crossing
                 Area=Rect.MinMaxRect(-half,rear,half,(distance+half*drift)/lead);
                 Paving=Rect.MinMaxRect(-deckHalf,deckRear,deckHalf,wetLength ?? (distance+deckHalf*drift)/lead);
                 float r=deckHalf+Mathf.Max(Mathf.Abs(deckRear),Mathf.Abs(Paving.yMax));
+                if(firm is Rect dry)r=Mathf.Max(r,dry.xMax-dry.yMin);
                 Bounds=Rect.MinMaxRect(lip.x-r,lip.z-r,lip.x+r,lip.z+r);
             }
 
@@ -457,7 +466,8 @@ namespace Crossing
             internal Vector3 Local(Vector3 p) => Oriented ? new Vector3(Vector3.Dot(p-lip,across),
                 Vector3.Dot(p,normal),Vector3.Dot(p-lip,forward)) : p;
 
-            internal bool Same(in Apron other) => Area.Equals(other.Area) && Paving.Equals(other.Paving) && Oriented==other.Oriented &&
+            internal bool Same(in Apron other) => Area.Equals(other.Area) && Paving.Equals(other.Paving) &&
+                System.Nullable.Equals(Firm,other.Firm) && Oriented==other.Oriented &&
                 lip.Equals(other.lip) && across.Equals(other.across) && forward.Equals(other.forward) &&
                 normal.Equals(other.normal) && Front==other.Front && FullPier==other.FullPier && CutShoe==other.CutShoe;
         }
@@ -478,14 +488,16 @@ namespace Crossing
             var outside=new List<(int index,Vector3 point)>(8);
             var inside=new List<(int index,Vector3 point)>(8);
             var result=new List<int>();
-            void Emit(List<(int index,Vector3 point)> face)
+            var fragments=new List<int>();
+            void Emit(List<(int index,Vector3 point)> face,List<int>? output=null)
             {
+                output??=result;
                 for(int j=2;j<face.Count;j++)
                 {
-                    result.Add(face[0].index);result.Add(face[j-1].index);result.Add(face[j].index);
+                    output.Add(face[0].index);output.Add(face[j-1].index);output.Add(face[j].index);
                 }
             }
-            void Trim(int axis,float boundary,float sign,bool oriented)
+            void Trim(int axis,float boundary,float sign,bool oriented,List<int>? output=null)
             {
                 if(polygon.Count<3)return;
                 outside.Clear();inside.Clear();
@@ -510,8 +522,13 @@ namespace Crossing
                     if(sb>=0) inside.Add(b);
                     a=b;sa=sb;
                 }
-                Emit(outside);
+                Emit(outside,output);
                 (polygon,inside)=(inside,polygon);
+            }
+            void TrimPaving(Rect area,bool oriented,List<int> output)
+            {
+                Trim(0,area.xMin,1,oriented,output);Trim(0,area.xMax,-1,oriented,output);
+                Trim(2,area.yMin,1,oriented,output);Trim(2,area.yMax,-1,oriented,output);
             }
             foreach(var apron in sites)
             {
@@ -554,6 +571,40 @@ namespace Crossing
                     var pa=apron.Local(m.positions[a]);
                     var pb=apron.Local(m.positions[b]);
                     var pc=apron.Local(m.positions[c]);
+                    if(pier && apron.Firm is Rect firm)
+                    {
+                        // Two rectangles in the same bearing. Only fragments
+                        // straddling both need a second trim. Do not scan the
+                        // entire terrain twice or widen the offshore opening.
+                        var lower=Vector3.Min(pa,Vector3.Min(pb,pc));
+                        var upper=Vector3.Max(pa,Vector3.Max(pb,pc));
+                        bool Touch(Rect r)=>upper.x>r.xMin && lower.x<r.xMax && upper.z>r.yMin && lower.z<r.yMax;
+                        bool yard=Touch(firm),deck=Touch(site);
+                        if(!yard && !deck)
+                        {
+                            result.Add(a);result.Add(b);result.Add(c);continue;
+                        }
+                        polygon.Clear();
+                        polygon.Add((a,pa));polygon.Add((b,pb));polygon.Add((c,pc));
+                        if(!yard || !deck)
+                        {
+                            TrimPaving(yard ? firm : site,apron.Oriented,result);
+                            continue;
+                        }
+                        fragments.Clear();
+                        TrimPaving(firm,apron.Oriented,fragments);
+                        for(int k=0;k<fragments.Count;k+=3)
+                        {
+                            polygon.Clear();
+                            for(int t=0;t<3;t++)
+                            {
+                                int index=fragments[k+t];
+                                polygon.Add((index,apron.Local(m.positions[index])));
+                            }
+                            TrimPaving(site,apron.Oriented,result);
+                        }
+                        continue;
+                    }
                     if(apron.Oriented)
                     {
                         var lower=Vector3.Min(pa,Vector3.Min(pb,pc));

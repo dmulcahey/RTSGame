@@ -256,7 +256,7 @@ namespace Crossing
             var bottom=new Rect(strip.x,top.yMax,strip.width,strip.height-top.height);
             if (field && preview==null && ChoosingOperationTarget) preview=OperationHint(v,true);
             string? site=field || fixedPoint.HasValue ? preview : null;
-            string? decision=OrderLine(v,t.Blocked ?? (t.Count==1 ? t.First : null),out string remedy);
+            string? decision=OrderLine(v,t.Blocked,t.Count==1 ? t.First : null,out string remedy);
             // A modifier changes what the next click means. Even the most
             // compact layout must explain the actual resolved action.
             bool armed=v.Layout.WorldScale && !targeting && !placement.HasValue &&
@@ -293,7 +293,11 @@ namespace Crossing
             }
             else if(decision!=null || armed || stickyQueue || keyboardAim || showFieldKeys && !notice && !targeting &&
                 !placement.HasValue && advice==null)
-                PanelFace(new Rect(actions.x,actions.y,actions.width,OrderHeight),HudSurface.Help,Enamel,true);
+            {
+                // Warnings get a fitted backing once both rows are known.
+                if(decision==null || remedy.Length==0)
+                    PanelFace(new Rect(actions.x,actions.y,actions.width,OrderHeight),HudSurface.Help,Enamel,true);
+            }
             else if(!string.IsNullOrEmpty(hint)) strip=HelpLine(actions,hint,19,notice);
             else return;
             if (site!=null && decision==null)
@@ -319,8 +323,16 @@ namespace Crossing
                 bool split=warning && ui.LabelWidth(summary+"  ·  "+remedy,20,true)>top.width;
                 var rows=OrderRows(summary,remedy,site,notice ? message : null,hint,split);
                 if(armed && split) rows=(summary+" · "+remedy,hint);
+                var face=new Rect(actions.x,actions.y,actions.width,OrderHeight);
+                if(warning)
+                {
+                    face=WarningBand(ui,actions,rows.Top,rows.Bottom);
+                    PanelFace(face,HudSurface.Warning,Enamel,true);
+                    top=new Rect(face.x+16,face.y+2,face.width-32,face.height*.5f);
+                    bottom=Rect.MinMaxRect(top.x,top.yMax,top.xMax,face.yMax-2);
+                }
                 var signal=warning ? Amber : Mint;
-                ui.Fill(new Rect(actions.x,actions.y+6,4,OrderHeight-12),signal);
+                ui.Fill(new Rect(face.x,face.y+6,4,face.height-12),signal);
                 ui.Fit(top,rows.Top,20,signal,true);
                 ui.Fit(bottom,rows.Bottom,17,site!=null ? previewTint : split || notice || targeting ? Amber : Snow);
             }
@@ -367,6 +379,18 @@ namespace Crossing
             ui.Fill(line,ink);
             ui.Block(line);
             return new Rect(line.x+12,line.y,line.width-24,line.height);
+        }
+
+        // Share the measured face with pointer blocking. Leave a gutter
+        // above the command targets and let the field receive the margins.
+        internal static Rect WarningBand(FieldHud hud,Rect actions,string summary,string detail)
+        {
+            int panel=hud.Display?.ScalePercent??100;
+            float Width(string text,int size,bool bold)=>hud.LabelWidth(text,
+                Mathf.Max(size,FieldHud.RequestedSize(size,hud.TextSize,panel)),bold);
+            float need=Mathf.Max(Width(summary,20,true),Width(detail,17,false));
+            float width=Mathf.Min(actions.width,Mathf.Ceil(need+1/hud.PixelScale)+32);
+            return new Rect(actions.center.x-width*.5f,actions.y,width,OrderHeight-4);
         }
 
         // Reserve the upper row for the actual outcome even while choosing

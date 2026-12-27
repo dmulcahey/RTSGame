@@ -19,12 +19,14 @@ namespace Crossing
         private readonly Index index = new();
         private Texture2D? map;
 
-        // Receiver and strand share the installed dry footprint. Use the
+        // Receiver, strand and fractured stone share the installed dry footprint. Use the
         // real service stand and keep the shoulder in world millimetres.
+        internal static (int Rear,int Half) FirmExtent(RidgePier pier)=>
+            (-pier.ServiceDistance-200,pier.DockHalf+2600);
         internal static (int L,int T,int R,int B) FirmBounds(ShoreSite site)
         {
-            var pier=site.Pier;
-            return site.Bounds(-pier.ServiceDistance-200,0,pier.DockHalf+2600);
+            var firm=FirmExtent(site.Pier);
+            return site.Bounds(firm.Rear,0,firm.Half);
         }
 
         // A short wheel run starts on the actual service stand and can

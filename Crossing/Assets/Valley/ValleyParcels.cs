@@ -348,15 +348,17 @@ namespace Crossing
             stone.SetVector("_BankAxes",new Vector4(strike*basis,basis,basis,-strike*basis));
             if (!BankSurface(survey) || survey.Coast is not { } coast) return;
 
-            // Include the full return width and both straight and oblique
-            // mainland shorelines. Keep offshore islands outside the survey.
+            // The estuary wraps the public bank material down both flanks.
+            // Starting at ShelfTop dropped their moisture, fines and roots.
+            // Keep one rectangle and its existing two-metre sampling pitch.
+            int south=survey.Estuary ? coast.Bottom : coast.ShelfTop;
             int tip=coast.BaseY;
             foreach (var cut in coast.Cuts)
                 if (cut.Region<RidgeMap.Banks) tip=Mathf.Min(tip,cut.Bounds.T);
             foreach (var edge in coast.Shores)
                 if (edge.Region<RidgeMap.Banks) tip=Mathf.Min(tip,Mathf.Min(edge.Y,edge.At(edge.Length).Y));
             const int pitch=2000; // Maximum millimetres per texel, as in Habitat.
-            int width=coast.Right-coast.Left, depth=coast.ShelfTop-tip;
+            int width=coast.Right-coast.Left, depth=south-tip;
             int columns=(width+pitch-1)/pitch, rows=(depth+pitch-1)/pitch;
             floor=new Texture2D(columns,rows,TextureFormat.RGBA32,true,true)
             {
@@ -364,7 +366,7 @@ namespace Crossing
                 filterMode=FilterMode.Trilinear
             };
             owned.Add(floor);
-            float x0=(coast.Left-RidgeLayout.OriginX)*.001f, z0=(survey.MainY-coast.ShelfTop)*.001f;
+            float x0=(coast.Left-RidgeLayout.OriginX)*.001f, z0=(survey.MainY-south)*.001f;
             float stepX=width*.001f/columns, stepZ=depth*.001f/rows;
             int west=survey.Dress(0), east=survey.Dress(1);
             var pixels=floor.GetPixelData<byte>(0);
@@ -395,7 +397,7 @@ namespace Crossing
             void Understory((int X,int Y,int Width,int Depth) g,bool grove)
             {
                 float radius=Copse(g,grove,out int dx,out int dy);
-                float cx=(g.X-coast.Left)*.001f, cz=(coast.ShelfTop-g.Y)*.001f;
+                float cx=(g.X-coast.Left)*.001f, cz=(south-g.Y)*.001f;
                 float halfX=dx*.001f, halfZ=dy*.001f;
                 float spanX=halfX+radius+CopseFalloff, spanZ=halfZ+radius+CopseFalloff;
                 int left=Mathf.Max(0,Mathf.FloorToInt((cx-spanX)/stepX));
@@ -435,8 +437,9 @@ namespace Crossing
         internal static float ServiceRoadHalfWidth(RidgeMap map,float x,float z)
         {
             var width=ServiceWidths;
-            return (z<map.MiddleZ ? width.x : width.y)
-                -ServiceTaper*Smooth(width.z,width.w,Mathf.Abs(x));
+            // A diagonal service leg crosses the gap without a square jog.
+            float north=map.Estuary ? Smooth(0,map.BypassZ,z) : z<map.MiddleZ ? 0 : 1;
+            return Mathf.Lerp(width.x,width.y,north)-ServiceTaper*Smooth(width.z,width.w,Mathf.Abs(x));
         }
 
         // Reuse the road texture's extent, pitch and lifetime. Red

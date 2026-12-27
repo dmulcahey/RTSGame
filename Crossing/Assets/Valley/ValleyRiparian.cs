@@ -795,16 +795,24 @@ namespace Crossing
         // growth onto bare silt. The trees and windfalls belong to the
         // standing lot. These low plants are independent, occupy only dry
         // public land and use the strand's observed building suppression.
+        // Only the swept lane and the full moving plant envelope must stay
+        // clear. A diagonal's bounding rectangle can span a whole hillside.
+        internal static bool OnServiceLane(RidgeMap map,(int X,int Y,int U,int V) road,int x,int y,int gap)
+        {
+            float r=gap+1000*ServiceRoadHalfWidth(map,(x-RidgeLayout.OriginX)*.001f,(map.MainY-y)*.001f);
+            return RidgeFleet.SegmentDistanceSquared(x,y,road.X,road.Y,road.U,road.V)<r*r;
+        }
+
         private static void WoodlandFringe(RidgeMap map,RidgeCoast coast,ValleyMesh plants,
-            List<(int X,int Y,int Width,int Depth)> reserve,int apron)
+            List<(int X,int Y,int Width,int Depth)> reserve,int apron,System.Func<int,int,int,bool> lane)
         {
             var survey=map.Survey;
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 for (int i=0;i<survey.GroveCount;i++)
                     foreach (var body in survey.GroveBodies(bank,i)) reserve.Add(body);
-                // A broad reserve around each surveyed road segment also
-                // protects its bends. Ignore inland routes far from the shelf.
+                if (map.Estuary) continue;
+                // Older charts retain the rectangular clearing.
                 foreach (var road in map.Roads(bank))
                 {
                     if (Mathf.Min(road.Y,road.V)>coast.ShelfTop+apron) continue;
@@ -833,6 +841,30 @@ namespace Crossing
                     if (Mathf.Abs(x-RidgeLayout.OriginX)<coast.SideStart+GroveApron ||
                         y<coast.ShelfTop || !coast.Dry(x,y,apron,apron)) return;
                     RootOnSlope(key,x,y,yaw,size,null,false,MeadowRise*.66f,meadow:true);
+                }
+                // Grow from the actual public canopy on the side slopes.
+                // The detached tips face downhill and trail beyond the drip
+                // line. Use a fixed prefix so the low growth cannot reseed
+                // itself. Harvestable timber and surveyed openings stay free.
+                if (plants.Plants is { } trees)
+                {
+                    int count=trees.Count;
+                    for (int i=0;i<count;i++)
+                    {
+                        var (key,pose)=trees[i];
+                        if (key is not ("FirWide" or "LarchWide")) continue;
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(pose.m03*1000);
+                        int y=map.MainY-Mathf.RoundToInt(pose.m23*1000);
+                        if (y<coast.ShelfTop || Mathf.Abs(x-RidgeLayout.OriginX)<coast.SideStart ||
+                            !coast.Dry(x,y,apron,apron)) continue;
+                        int bank=x<RidgeLayout.OriginX ? 0 : 1;
+                        var (wet,wind,fall)=WoodClimate(map,bank,x,y);
+                        float shade=Mathf.Clamp01(.48f+.63f*wet-.38f*wind);
+                        Copse(map,x,y,shade,false,Shoulder);
+                        if (shade<.45f || fall.sqrMagnitude<.0001f) continue;
+                        var drip=fall.normalized*(1000*PlantRadius(key,map.Scale)*pose.lossyScale.x);
+                        Copse(map,x+Mathf.RoundToInt(drip.x),y-Mathf.RoundToInt(drip.y),shade,false,Shoulder);
+                    }
                 }
                 foreach (var edge in coast.Shores)
                 {
@@ -864,7 +896,7 @@ namespace Crossing
             {
                 foreach (var area in reserve)
                     if (Mathf.Abs(x-area.X)<area.Width+gap && Mathf.Abs(y-area.Y)<area.Depth+gap) return true;
-                return false;
+                return lane(x,y,gap);
             }
             bool YoungTree(string key,int x,int y,int yaw,Vector3 size,int gap)
             {
@@ -1616,9 +1648,32 @@ namespace Crossing
         // broken shore. Only the surveyed woodlots carry a continuous canopy.
         internal static void Riparian(RidgeMap map,RidgeCoast coast,ValleyMesh plants)
         {
+            var lanes=new List<(int X,int Y,int U,int V)>();
+            if (map.Estuary)
+                for (int bank=0;bank<RidgeMap.Banks;bank++)
+                    lanes.AddRange(map.Roads(bank));
+            PlantShore(map,coast,plants,lanes);
+        }
+
+        internal static void PlantShore(RidgeMap map,RidgeCoast coast,ValleyMesh plants,
+            List<(int X,int Y,int U,int V)> lanes)
+        {
             int gap=Mathf.CeilToInt(StrandRadius*1000);
             int apron=RidgePier.For(map.WorldScale,map.Scale).ServiceDistance+gap;
             int dune=Dune(coast,apron);
+            // Share the public lanes between all three passes. Clip to
+            // their common reach before testing individual plant crowns.
+            bool Lane(int x,int y,int radius)
+            {
+                int extent=radius+Mathf.CeilToInt(1000*Mathf.Max(ServiceWidths.x,ServiceWidths.y));
+                foreach (var r in lanes)
+                {
+                    if (x+extent<Mathf.Min(r.X,r.U) || x-extent>Mathf.Max(r.X,r.U) ||
+                        y+extent<Mathf.Min(r.Y,r.V) || y-extent>Mathf.Max(r.Y,r.V)) continue;
+                    if (OnServiceLane(map,r,x,y,radius)) return true;
+                }
+                return false;
+            }
 
             // Reserve the whole public lot, including where a clearing can
             // open later. Stay seaward of the seams and their approach roads.
@@ -1700,6 +1755,8 @@ namespace Crossing
                         root.y=(map.Grade(u,v)-RiparianSink)*.001f;
                         var turnY=Quaternion.Euler(0,draw.Next(360),0);
                         var size=new Vector3(width,height,width*Range(.72f,1));
+                        // Pruning a lane must not resample the rest of the drift.
+                        if (Lane(u,v,gap)) continue;
                         if (meadow && !sapling) size=MeadowCrown(key,size,heart);
                         Vector3? bearing=null;
                         if (!FitsOutcrop(map,coast,key,u,v,gap,ref size,ref bearing)) continue;
@@ -1757,10 +1814,14 @@ namespace Crossing
                         float radius=(ReturnCrown-RidgePlanting.WindMargin)/PlantRadius(tree,map.Scale);
                         float height=(7.6f+Cone(2.6f))*scale*open;
                         float width=Mathf.Min(radius,height*(1.33f+Cone(.32f)));
+                        // Keep the two banks' established seed stream. Test
+                        // clearance after consuming this tree's own draws.
+                        var yaw=Quaternion.Euler(0,timber.Next(360),0);
+                        var size=new Vector3(width,height,width*(.9f+Cone(.10f)));
+                        if (Lane(x,v,cover)) continue;
                         var root=RidgeField.World(x,v,map.Station);
                         root.y=map.Grade(x,v)*.001f-ReturnSink/1000f;
-                        plants.AddStand(tree,Matrix4x4.TRS(root,Quaternion.Euler(0,timber.Next(360),0),
-                            new Vector3(width,height,width*(.9f+Cone(.10f)))));
+                        plants.AddStand(tree,Matrix4x4.TRS(root,yaw,size));
                     }
                 }
             }
@@ -1775,7 +1836,7 @@ namespace Crossing
                 var across=new Vector2(-edge.DY,edge.DX);
                 Drift(x,y,(inward+across*Skew(1.62f)).normalized,false);
             }
-            if (StrandWoods(map)) WoodlandFringe(map,coast,plants,reserve,apron);
+            if (StrandWoods(map)) WoodlandFringe(map,coast,plants,reserve,apron,Lane);
         }
     }
 }

@@ -18,7 +18,7 @@ namespace Crossing
         internal static bool Obstructs(double x,double y,double ax,double ay,double bx,double by,int separation) =>
             SegmentDistanceSquared(x,y,ax,ay,bx,by)<(long)separation*separation;
 
-        internal static double SegmentDistanceSquared(double x,double y,double ax,double ay,double bx,double by)
+        public static double SegmentDistanceSquared(double x,double y,double ax,double ay,double bx,double by)
         {
             double dx=bx-ax,dy=by-ay;
             x-=ax; y-=ay;

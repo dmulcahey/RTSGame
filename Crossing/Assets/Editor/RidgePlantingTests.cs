@@ -476,7 +476,7 @@ namespace Crossing.Editor
                         }
                         if (key=="NurseryGreen") ferns++;
                     }
-                    var field=new RidgePlanting(foliage,8);
+                    var field=RidgePlanting.StandingGrove(foliage,chart);
                     field.Add(wood,root);
                     var first=trunks[0];
                     Check(field.TryTrunk(first.Item2.GetColumn(3),true,out var cut,out float height) &&
@@ -485,12 +485,29 @@ namespace Crossing.Editor
                     // trunk and leaves. Verify every actual planted pose still
                     // submits. This is not a claim about pixel coverage.
                     field.Add(leaves,root);
-                    int submitted=0;
-                    field.Inspect(Vector3.up*span,.0001f,box,(settings,_,_,_,count)=>{
-                        Check(settings.shadowCastingMode==ShadowCastingMode.Off,"Far canopy cast a shadow.");
+                    var proxies=new HashSet<Mesh>();
+                    foreach (var (key,_) in trunks)
+                    {
+                        var prefab=RidgeKit.RequirePrefab(key.Replace("Wood","Leaf"));
+                        var levels=prefab.GetComponent<LODGroup>().GetLODs();
+                        proxies.Add(levels[levels.Length-1].renderers[0].GetComponent<MeshFilter>().sharedMesh);
+                    }
+                    int submitted=0,casting=0;
+                    field.Inspect(Vector3.up*span,.0001f,box,(settings,mesh,_,_,count)=>{
+                        bool paired=proxies.Contains(mesh);
+                        Check(settings.shadowCastingMode==(paired ? ShadowCastingMode.On : ShadowCastingMode.Off),
+                            "Lost mature shade or promoted distant ground cover.");
+                        if (paired) casting+=count;
                         submitted+=count;
                     });
-                    Check(submitted==plants.Count,"Terminal tier lost or duplicated a woodlot crown.");
+                    Check(submitted==plants.Count && casting==trunks.Count,
+                        "Terminal tier lost or duplicated a woodlot crown or caster.");
+                    // Moving the complete stand outside both frusta must
+                    // still avoid every distant submission, including shade.
+                    var away=(Plane[])box.Clone();
+                    away[0]=new Plane(Vector3.right,-span*3);
+                    field.Inspect(Vector3.up*span,.0001f,away,(_,_,_,_,count)=>
+                        Check(count==0,"A remote grove stayed resident as a distant caster."));
                     terminal+=submitted;
                     // Deliberately put a stem inside the enclosing rectangle
                     // at a corner that misses the union of the true bodies.
@@ -519,6 +536,64 @@ namespace Crossing.Editor
         // Stage alternating reserved and open strips in the same two-texel
         // road mask used for seeded-field tests. Identify the verge's deeper
         // woodland sockets separately from the crop and garden rows.
+        private static void CheckReturnGrowth(RidgeMap chart)
+        {
+            // A bend must protect both ends and the moving crown, while
+            // leaving the unused corners of the old road rectangle free.
+            int span=RidgeCoast.DockHalf,x=RidgeLayout.OriginX+chart.LandMargin,y=chart.MainY;
+            var diagonal=(x-span,y-span,x+span,y+span);
+            int gap=Mathf.CeilToInt(ValleyTerrain.StrandRadius*1000);
+            int edge=Mathf.CeilToInt(1000*ValleyTerrain.ServiceRoadHalfWidth(chart,chart.LandMargin*.001f,0));
+            Check(ValleyTerrain.OnServiceLane(chart,diagonal,x,y,0) &&
+                ValleyTerrain.OnServiceLane(chart,diagonal,x+span,y+span,gap) &&
+                !ValleyTerrain.OnServiceLane(chart,diagonal,x+span,y-span,gap) &&
+                !ValleyTerrain.OnServiceLane(chart,(x-span,y,x+span,y),x,y+edge+gap/2,0) &&
+                ValleyTerrain.OnServiceLane(chart,(x-span,y,x+span,y),x,y+edge+gap/2,gap),
+                "Return lane retained its bounding box or lost crown clearance.");
+            var coast=chart.Coast!;
+            var cover=new ValleyMesh();
+            ValleyTerrain.Riparian(chart,coast,cover);
+            int[] herbs=new int[RidgeMap.Banks];
+            foreach (var (key,pose) in cover.Plants!)
+            {
+                int u=RidgeLayout.OriginX+Mathf.RoundToInt(pose.m03*1000);
+                int v=chart.MainY-Mathf.RoundToInt(pose.m23*1000);
+                if (v<coast.ShelfTop || Mathf.Abs(u-RidgeLayout.OriginX)<coast.SideStart ||
+                    key is not ("NurseryGreen" or "NurseryBloom" or "StrandSedge" or "FieldBarley")) continue;
+                Check(coast.Dry(u,v,0,0) && pose.m13<=chart.Grade(u,v)*.001f,
+                    $"Detached return growth {key} at {u},{v}.");
+                herbs[u<RidgeLayout.OriginX ? 0 : 1]++;
+            }
+            Check(herbs[0]>0 && herbs[1]>0,"Lost the return ground cover.");
+            // Put a single short lane through a known return tree. Pruning
+            // one group must not reseed the later roots on either bank.
+            var baseLine=new ValleyMesh();
+            var lanes=new List<(int X,int Y,int U,int V)>();
+            ValleyTerrain.PlantShore(chart,coast,baseLine,lanes);
+            var canopy=baseLine.Plants!.Where(tree=>tree.Item1 is "FirWide" or "LarchWide")
+                .Where(tree=>chart.MainY-tree.Item2.m23*1000>coast.ShelfTop+RidgeCoast.Slope)
+                .Where(tree=>Mathf.Abs(tree.Item2.m03*1000)>coast.SideStart).ToList();
+            Check(canopy.Count>1,"Missing seeded return controls.");
+            var witness=canopy[0].Item2;
+            int sx=RidgeLayout.OriginX+Mathf.RoundToInt(witness.m03*1000);
+            int sy=chart.MainY-Mathf.RoundToInt(witness.m23*1000);
+            lanes.Add((sx-gap,sy-gap,sx+gap,sy+gap));
+            var pruned=new ValleyMesh();
+            ValleyTerrain.PlantShore(chart,coast,pruned,lanes);
+            var seen=pruned.Plants!.ToHashSet();
+            Check(!seen.Contains(canopy[0]),"A mature tree remained on the drive.");
+            int clear=0;
+            foreach (var tree in canopy)
+            {
+                var pose=tree.Item2;
+                if (Mathf.Abs(pose.m03-witness.m03)<span*.001f && Mathf.Abs(pose.m23-witness.m23)<span*.001f) continue;
+                Check(seen.Contains(tree),"Ground variation outside a service clearing changed a later tree.");
+                clear++;
+            }
+            Check(clear>0,"The road control covered the whole wood.");
+            Debug.Log($"Return growth {chart.Code} west={herbs[0]} east={herbs[1]}");
+        }
+
         private static void CheckEstuaryMantle(RidgeMap chart,ValleyMesh extras,float ceiling,
             Func<string,(Bounds[] boxes,Vector3 factor)> native)
         {
@@ -1851,6 +1926,7 @@ namespace Crossing.Editor
                     var estuary=fresh.AtScale().WithSites(Array.Empty<RidgeSite>());
                     CheckFeederBed(estuary);
                     CheckTidalHillside(estuary);
+                    CheckReturnGrowth(estuary);
                     CheckEstuaryWoods(estuary,surface,root.transform,Native);
                     var mantle=new ValleyMesh();
                     CheckEstuaryMantle(estuary,mantle,stock,Native);

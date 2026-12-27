@@ -80,6 +80,12 @@ namespace Crossing
                 yield break;
             }
 
+            if(Estuary)
+            {
+                foreach(var road in EstuaryRoads(seat)) yield return road;
+                yield break;
+            }
+
             foreach(var (start,end) in RoadLinks(seat,reserve:false))
             {
                 var a=start;
@@ -93,6 +99,196 @@ namespace Crossing
             }
         }
 
+        // The old rectangular perimeter is still part of the v22 woodland
+        // survey. Paint the public haul tree *after* that survey is complete.
+        // All leaves serve real work, regardless of the occupied starting pads.
+        private List<(int X,int Y,int U,int V)> EstuaryRoads(int seat)
+        {
+            var edges=new List<(int X,int Y,int U,int V)>();
+            var branch=new List<(int X,int Y)>();
+            int sign=BankSign(seat);
+            int centre=RidgeLayout.SlotCount/2;
+            var mouth=RoadMouth(seat,MainY);
+
+            // Find the nearest point on a built lane, not the nearest
+            // intersection. Split at the actual junction so the inset,
+            // road mask and verge all see the same connected centreline.
+            ((int X,int Y) Point,int Edge) Nearest((int X,int Y) target,bool lowland)
+            {
+                var point=mouth;
+                int edge=-1;
+                long best=long.MaxValue;
+                for(int i=0;i<edges.Count;i++)
+                {
+                    var (x,y,u,v)=edges[i];
+                    if(lowland && Math.Min(y,v)<RidgeLayout.MinY) continue;
+                    long dx=u-x,dy=v-y;
+                    double t=Math.Clamp(((target.X-x)*dx+(target.Y-y)*dy)/(double)(dx*dx+dy*dy),0,1);
+                    int px=x+(int)Math.Round(t*dx),py=y+(int)Math.Round(t*dy);
+                    long a=target.X-px,b=target.Y-py;
+                    long distance=a*a+b*b;
+                    if(distance>=best) continue;
+                    // A projected corner can round into a closed wall.
+                    if(t>0 && t<1 && (!Clear(x,y,px,py) || !Clear(px,py,u,v))) continue;
+                    best=distance;
+                    point=(px,py);
+                    edge=i;
+                }
+                return (point,edge);
+            }
+
+            void Trace((int X,int Y) a,(int X,int Y) b)
+            {
+                if(a==b) return;
+                var chain=Route(a.X,a.Y,b.X,b.Y);
+                if(chain==null) throw new InvalidOperationException($"Unreachable public apron {a} to {b}");
+                branch.AddRange(chain);
+            }
+
+            void Join((int X,int Y) target,int gate=-1)
+            {
+                // Keep each narrow pass on its own route up from the
+                // valley. Continue past its crest to a real loading face.
+                var foot=gate<0 ? target : At(seat,GateRadius(gate),OldNorth);
+                var (start,edge)=Nearest(foot,gate>=0);
+                branch.Clear();
+                Trace(start,foot);
+                // A detour around a rock or stand may have come back
+                // alongside the road. Join there instead of doubling back.
+                for(int j=branch.Count-1;j>=0;j--)
+                {
+                    var turn=branch[j];
+                    var (q,k)=Nearest(turn,gate>=0);
+                    if(!Clear(q.X,q.Y,turn.X,turn.Y)) continue;
+                    start=q;
+                    edge=k;
+                    branch.RemoveRange(0,j);
+                    break;
+                }
+                if(gate>=0)
+                {
+                    var crest=At(seat,GateRadius(gate),ShelfEntry);
+                    Trace(foot,crest);
+                    Trace(crest,target);
+                }
+                if(edge>=0)
+                {
+                    var (x,y,u,v)=edges[edge];
+                    if(start!=(x,y) && start!=(u,v))
+                    {
+                        edges[edge]=(x,y,start.X,start.Y);
+                        edges.Add((start.X,start.Y,u,v));
+                    }
+                }
+                foreach(var p in branch)
+                {
+                    if(start!=p) HaulGrade(start,p,edges,sign);
+                    start=p;
+                }
+            }
+
+            Join(RoadYard(seat));
+            Join(RoadMouth(seat,BypassY));
+            for(int i=0;i<StartsPerBank;i++)
+            {
+                int pad=RidgeLayout.Candidate(seat,i);
+                Join(FreePlacement ? PickupAt(RidgeLayout.HomeNode(pad),centre) : ExitAt(pad,0));
+            }
+            if(!FreePlacement) Join(ExitAt(3*seat+1,0));
+            for(int i=0;i<WorkyardCount && i<2;i++) Join(WorkyardEntrance(seat,i));
+
+            var north=new List<(int X,int Y)>();
+            for(int i=RidgeLayout.SiteCount;i<DrySites;i++)
+                if(Site(i).Seat==seat) north.Add(PickupAt(i,centre));
+            if(Expanded) north.Add(WorkyardEntrance(seat,2));
+            // Even the smallest estuary has two dry coastal seams per
+            // bank. Serve opposite sides through different shelf passes.
+            north.Sort((a,b)=>a.X!=b.X ? sign*a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
+            Join(north[0],0);
+            Join(north[north.Count-1],1);
+            for(int i=1;i<north.Count-1;i++) Join(north[i]);
+            return edges;
+        }
+
+        // Estimate earthwork from longitudinal grade and crossfall over
+        // the travelled width. Compare one straight line with broad bows
+        // on either side. Flat ground stays straight. A cheap alignment
+        // can never excuse clipping a bend across water, rock or timber.
+        private void HaulGrade((int X,int Y) a,(int X,int Y) b,
+            List<(int X,int Y,int U,int V)> edges,int bank)
+        {
+            int dx=b.X-a.X,dy=b.Y-a.Y;
+            double run=Battlefield.Length(dx,dy);
+            const int width=RidgeLayout.LaneHalfWidth*2;
+            if(run<4*width)
+            {
+                edges.Add((a.X,a.Y,b.X,b.Y));
+                return;
+            }
+            int steps=(int)Math.Ceiling(run/(2*width));
+            (int X,int Y) Station(int i,double offset)
+            {
+                double t=i/(double)steps;
+                double bend=4*t*(1-t)*offset/run;
+                return (a.X+(int)Math.Round(t*dx-bend*dy),a.Y+(int)Math.Round(t*dy+bend*dx));
+            }
+            double Cost(double offset)
+            {
+                var p=a;
+                int h=Grade(p.X,p.Y);
+                double value=0;
+                for(int i=1;i<=steps;i++)
+                {
+                    var q=Station(i,offset);
+                    if(offset!=0 && (bank*(q.X-RidgeLayout.OriginX)<RidgeLayout.Bank ||
+                        !Contains(q.X,q.Y) || !Clear(p.X,p.Y,q.X,q.Y))) return double.MaxValue;
+                    double x=q.X-p.X,y=q.Y-p.Y;
+                    double length=Battlefield.Length(x,y);
+                    int sideX=(int)Math.Round(-y*width/(2*length)),sideY=(int)Math.Round(x*width/(2*length));
+                    int samples=(int)Math.Ceiling(length/ReliefPitch);
+                    double step=length/samples;
+                    for(int j=1;j<=samples;j++)
+                    {
+                        int u=p.X+(int)Math.Round(x*j/samples),v=p.Y+(int)Math.Round(y*j/samples);
+                        int height=Grade(u,v);
+                        double grade=(height-h)/step;
+                        double tilt=(Grade(u+sideX,v+sideY)-Grade(u-sideX,v-sideY))/(double)width;
+                        value+=step*(1+12*grade*grade+4*tilt*tilt);
+                        h=height;
+                    }
+                    p=q;
+                }
+                return value;
+            }
+            double best=Cost(0),bow=0;
+            for(int side=-2;side<=2;side++)
+            {
+                if(side==0) continue;
+                double candidate=side*Math.Min(run/12,width);
+                double cost=Cost(candidate);
+                if(cost<best) { best=cost; bow=candidate; }
+            }
+            if(bow==0)
+            {
+                edges.Add((a.X,a.Y,b.X,b.Y));
+                return;
+            }
+            var prev=a;
+            for(int i=1;i<=steps;i++)
+            {
+                var next=Station(i,bow);
+                edges.Add((prev.X,prev.Y,next.X,next.Y));
+                prev=next;
+            }
+        }
+
+        private (int X,int Y) RoadYard(int seat) => FreePlacement ?
+            PickupAt(RidgeLayout.Mine(seat)+(D(seat,7)&1),RidgeLayout.SlotCount/2) :
+            ExitAt(RidgeLayout.Yard(seat),0);
+
+        internal static (int X,int Y) RoadMouth(int seat,int centre) =>
+            (RidgeLayout.OriginX+BankSign(seat)*13000,centre);
+
         // Share the public terminals with forest succession. Resolve actual
         // paths only after the standing woodland and all walls are complete.
         private IEnumerable<((int X,int Y) Start,(int X,int Y) End)> RoadLinks(int seat,bool reserve)
@@ -102,8 +298,7 @@ namespace Crossing
             // Leave the unoccupied house plots alone. Both possible bends are on
             // the public survey, chosen without consulting a player's buildings.
             int centreSlot=RidgeLayout.SlotCount/2;
-            var yard=FreePlacement ? PickupAt(RidgeLayout.Mine(seat)+(D(seat,7)&1),centreSlot)
-                                   : ExitAt(RidgeLayout.Yard(seat),0);
+            var yard=RoadYard(seat);
             if(Extended)
             {
                 foreach (int gate in new[]{GateRadius(0),GateRadius(1)})
@@ -149,7 +344,7 @@ namespace Crossing
             for(int lane=0;lane<2;lane++)
             {
                 int centre=lane==0?MainY:BypassY;
-                var mouth=(RidgeLayout.OriginX+direction*13000,centre);
+                var mouth=RoadMouth(seat,centre);
                 var junction=(RidgeLayout.OriginX+direction*69000,centre+(lane==0? -2200:0)+D(seat,7)*320);
                 yield return (mouth,junction);
                 yield return (junction,yard);

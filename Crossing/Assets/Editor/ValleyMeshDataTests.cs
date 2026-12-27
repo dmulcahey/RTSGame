@@ -671,6 +671,7 @@ namespace Crossing.Editor
                 const int origin=RidgeLayout.OriginX;
                 const float water=ValleyFall.Water,lip=RidgeCoast.BankHeight*.001f;
                 int changed=0,cuts=0,mineral=0,mass=0,contact=0,depth=0;
+                int flank=0,fracture=0;
                 // Exercise the actual menu's longest north-facing working
                 // station on each bank. A tall course on a remote cape
                 // cannot rescue a blank loading beach at command range.
@@ -732,6 +733,11 @@ namespace Crossing.Editor
                     if(i>=top)
                     {
                         if(a.y==lip && colors[i].a>=255*ValleyTerrain.CapeSlate && uv[i].x<1) mineral|=side;
+                        // The old renderer stops at level tide flats except
+                        // on named northern summits. Inspect both rising
+                        // outer returns well inland of any surf contact.
+                        if(a.y>lip+.25f && uv[i].x>ValleyTerrain.OutcropSetback &&
+                            colors[i].a>=255*ValleyTerrain.CapeSlate) flank|=side;
                         continue;
                     }
                     if(uv[i].x!=-1)continue;
@@ -742,6 +748,20 @@ namespace Crossing.Editor
                     float low=Mathf.Min(a.y,Mathf.Min(b.y,c.y)),high=Mathf.Max(a.y,Mathf.Max(b.y,c.y));
                     if(low<water && high>water) contact|=side;
                     if(low<water-RidgeCoast.Draft*.001f)depth|=side;
+                    // A mineral tint alone cannot stand in for a fracture.
+                    // Compare a real exposed plate on each side against the
+                    // picking triangle. Permit 1 mm for collider precision
+                    // on the existing 70 mm maximum surface separation.
+                    if((fracture&side)==0 && low>lip+.25f && Vector3.Cross(b-a,c-a).y>.01f &&
+                        sea.Grade(x,y)>RidgeCoast.BankHeight)
+                    {
+                        var ray=new Ray(centre+Vector3.up,Vector3.down);
+                        if(dry.Raycast(ray,out var ground,2))
+                        {
+                            float proud=centre.y-ground.point.y;
+                            if(proud>.002f && proud<=.071f)fracture|=side;
+                        }
+                    }
                     if(low<=lip+.12f || !sea.Wet(x,y))continue;
                     // A visible crown on an oblique parcel must remain
                     // inside its wet half and protected from turning hulls.
@@ -758,10 +778,12 @@ namespace Crossing.Editor
                     }
                 }
                 const int both=(1<<RidgeMap.Banks)-1;
+                Check(flank==both && fracture==both,
+                    $"{map.Code} rising dry returns need mineral and grounded plates on both banks, got {flank}/{fracture}");
                 Check(map.Estuary && map.BoardVersion==RidgeMap.EstuaryVersion && changed==both &&
                     mineral==both && mass==both && contact==both && depth==both && turns==(1<<(2*RidgeMap.Banks))-1,
                     $"{map.Code} estuary changed={changed} rock={mineral} ledges={mass} wet={contact} depth={depth} turns={turns}");
-                Debug.Log($"Estuary {map.Code} cuts={cuts} v21Rejected={changed} ledges={mass} turns={turns} triangles={faces.Length/3}");
+                Debug.Log($"Estuary {map.Code} cuts={cuts} v21Rejected={changed} ledges={mass} turns={turns} slopes={flank}/{fracture} triangles={faces.Length/3}");
             }
             finally
             {
@@ -2005,18 +2027,19 @@ namespace Crossing.Editor
             var source=new ValleyMesh();
             var probes=new List<(Vector3 point,bool removed,bool lowered)>();
             bool clearSlip=map.Estuary || !shoe;
-            void Chip(int x,int z,bool lower,float material=-1,float top=0)
+            int Corner(int u,int v,bool lower,float material=-1,float top=0)
             {
                 const float height=RidgeCoast.BankHeight*.001f+.12f;
-                int Add(int u,int v)
-                {
-                    var p=site.At(v,u);
-                    var world=RidgeField.World(p.X,p.Y,map.Station);
-                    world.y=height;
-                    probes.Add((world,lower,lower && (material!=-1 || !clearSlip)));
-                    return source.Add(world,Vector3.up,new Color32(91,97,99,0),
-                        new Vector4(material,top,height-ValleyFall.Water,21));
-                }
+                var p=site.At(v,u);
+                var world=RidgeField.World(p.X,p.Y,map.Station);
+                world.y=height;
+                probes.Add((world,lower,lower && (material!=-1 || !clearSlip)));
+                return source.Add(world,Vector3.up,new Color32(91,97,99,0),
+                    new Vector4(material,top,height-ValleyFall.Water,21));
+            }
+            void Chip(int x,int z,bool lower,float material=-1,float top=0)
+            {
+                int Add(int u,int v)=>Corner(u,v,lower,material,top);
                 source.Face(Add(x,z),Add(x,z+35),Add(x+35,z));
             }
             var pier=site.Pier;
@@ -2024,13 +2047,34 @@ namespace Crossing.Editor
             // Probe its centre plus the unbroken dry bearing at the loading toe.
             Chip(-7900,-3500,true);
             Chip(0,-430,shoe,0,1);
+            bool firm=map.Estuary && map.WorldScale;
             foreach(int side in new[]{-1,1})
             {
                 Chip(side*7800,-1000,true);
                 Chip(side*(pier.DockHalf-100),-pier.DryLength/3,true);
-                Chip(side*(pier.DockHalf+100),-pier.DryLength/3,false);
+                Chip(side*(pier.DockHalf+100),-pier.DryLength/3,firm);
                 Chip(side*7800,-pier.DryLength+100,true);
-                Chip(side*7800,-pier.DryLength-100,false);
+                Chip(side*7800,-pier.DryLength-100,firm);
+                if(firm)
+                {
+                    // The Cullane drive exposed the gap between the hull
+                    // and the galvanised channel 425 mm beyond the sill.
+                    // Check rear and side drains, their underlying receiver,
+                    // both outside edges and the unaffected offshore width.
+                    Chip(side*6800,-pier.DryLength-425,true);
+                    Chip(side*7000,-pier.DryLength-425,false,0,1);
+                    Chip(side*(pier.DockHalf+425),-pier.DryLength/2,true);
+                    Chip(side*(pier.DockHalf+2500),-pier.DryLength/2,true);
+                    Chip(side*(pier.DockHalf+2700),-pier.DryLength/2,false);
+                    Chip(side*8200,-pier.DryLength-2100,true);
+                    Chip(side*8200,-pier.DryLength-2300,false);
+                    Chip(side*(pier.DockHalf+425),pier.WetLength/2,false);
+                    // One fragment crosses both cuts. Preserve only its
+                    // unoccupied wet corner, even at an oblique bearing.
+                    source.Face(Corner(side*(pier.DockHalf+425),-540,true),
+                        Corner(side*(pier.DockHalf-310),480,true),
+                        Corner(side*(pier.DockHalf+425),480,false));
+                }
                 Chip(side*7100,-1000,false,0);
                 Chip(side*6800,-1000,false,0,1);
                 if(clearSlip)
@@ -2180,7 +2224,10 @@ namespace Crossing.Editor
                 ValleyScene.ObserveAprons(report,observed);
                 var pier=observed.Single();
                 Check(pier.FullPier && pier.Oriented==(bearing!=0),"Missing full estuary slip.");
-                CheckPaving(report.Layout,site,pier,new ValleyMesh.Apron(pier.Area,pier.Area));
+                Check(pier.Firm.HasValue,"Missing dry service clearance.");
+                var old=new ValleyMesh.Apron(pier.Area,bearing==0 ? pier.Paving : pier.Area,true);
+                Check(!pier.Same(old),"Paved landing change retained the old hull-only cut.");
+                CheckPaving(report.Layout,site,pier,old);
                 unit.Seat=1;
                 ValleyScene.ObserveAprons(report,observed);
                 var flush=observed.Single();

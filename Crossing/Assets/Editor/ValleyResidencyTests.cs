@@ -160,6 +160,7 @@ namespace Crossing.Editor
                 bool Fits(float widthMetres) => Mathf.Approximately(widthMetres,1.63f);
                 Check(ribbon.z>0 && ribbon.w>ribbon.z && Half(ribbon.z,0)==ribbon.x &&
                     Half(-ribbon.z,estuary.BypassZ)==ribbon.y &&
+                    Mathf.Approximately(Half(0,estuary.MiddleZ),(ribbon.x+ribbon.y)*.5f) &&
                     Mathf.Approximately(Half(-ribbon.w,0),ribbon.x-taper) &&
                     Fits(Half(-203.908f,290.3f)) && Fits(Half(203.908f,290.3f)) &&
                     Fits(ribbon.y-taper) && !Fits(ribbon.y),"Service ribbon taper disagrees with its terrain.");
@@ -331,13 +332,25 @@ namespace Crossing.Editor
                         axes.z==axes.y && axes.w == -axes.x,"Ground grain left the surveyed strike.");
                     var area=stone.GetVector("_BankArea");
                     var coast=map.Coast!;
+                    int south=map.Estuary ? map.Bottom : map.ShelfTop;
                     Check(strip!=null && stone.GetTexture("_BankFloor")==strip && owned.Count==1 &&
                         !strip.isReadable && strip.format==TextureFormat.RGBA32 && !strip.isDataSRGB &&
                         strip.width*2>=area.z-.001f && strip.height*2>=area.w-.001f &&
                         Mathf.Abs(area.x-(coast.Left-RidgeLayout.OriginX)*.001f)<.001f &&
                         Mathf.Abs(area.x+area.z-(coast.Right-RidgeLayout.OriginX)*.001f)<.001f &&
-                        Mathf.Abs(area.y-(map.MainY-coast.ShelfTop)*.001f)<.001f,
+                        Mathf.Abs(area.y-(map.MainY-south)*.001f)<.001f,
                         "Missing or misregistered coastal strip.");
+                    if (map.Estuary)
+                    {
+                        // A north-only texture used to pass every northern
+                        // check while dropping both mainland returns.
+                        bool CoversReturns(float start) =>
+                            start<=(map.MainY-map.Bottom)*.001f+.001f &&
+                            start+area.w>=(map.MainY-map.ShelfTop)*.001f &&
+                            area.x < -map.LandMargin*.001f && area.x+area.z > map.LandMargin*.001f;
+                        Check(CoversReturns(area.y) && !CoversReturns((map.MainY-map.ShelfTop)*.001f),
+                            "Bank floor accepted a missing estuary return.");
+                    }
                     foreach (var cut in coast.Cuts)
                         if (cut.Region<RidgeMap.Banks)
                             Check(area.y+area.w+.001f>=(map.MainY-Math.Min(cut.Y,cut.EndY))*.001f,
@@ -387,7 +400,7 @@ namespace Crossing.Editor
                             }
                         }
                         if (data[k+1]>0) woods++;
-                        int value=coast.Grade(RidgeLayout.OriginX+(int)Math.Round(mm),
+                        int value=map.Grade(RidgeLayout.OriginX+(int)Math.Round(mm),
                             map.MainY-Mathf.RoundToInt(1000*z));
                         grades[k/4]=value;
                         if (value==RidgeCoast.Water)
@@ -480,7 +493,7 @@ namespace Crossing.Editor
                     foreach (var lot in map.GroveBodies(bank,i))
                     {
                         int x=(int)((long)(lot.X-coast.Left)*strip.width/(coast.Right-coast.Left));
-                        int y=Mathf.FloorToInt((coast.ShelfTop-lot.Y)*.001f*strip.height/area.w);
+                        int y=Mathf.FloorToInt((south-lot.Y)*.001f*strip.height/area.w);
                         if (y<0 || y>=strip.height) continue;
                         Check(data[4*(y*strip.width+x)+1]>240,"Grove misplaced on public bank.");
                         centres++;
