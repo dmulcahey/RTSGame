@@ -140,9 +140,9 @@ namespace Crossing
             }).ToArray();
             return new {
                 revision = RecordedMatch.GameRevision, simulation = (int)match.CombatRules, state = match.StateVersion,
-                game.BoardVersion, aimRevision=match.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.AimRevision : 0,
+                game.BoardVersion, aimRevision=match.CombatRules.Travels() ? RidgeMountGeometry.AimRevision : 0,
                 guardSpeedMmPerSecond=match.GuardSpeedMmPerSecond,
-                patrolGeometry=match.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.Identity : null,
+                patrolGeometry=match.CombatRules.Travels() ? RidgeMountGeometry.Identity : null,
                 archive = match.SourceVersion, rate = Duel.Rate, arena = game.Map.ToString(), game.BoardCode,
                 game.FreeSites, match.WorldScale, StartDraw = paired ? game.StartDraw : (int?)null,
                 paired, game.SeatCount, participants, match.Seed, rulesVersion = RidgeConfig.Version,
@@ -175,8 +175,8 @@ namespace Crossing
             }).ToArray();
             return new { game.Tick, game.Paused, game.Winner, game.ActiveMask, game.ConfigRevision,
                 simulation = (int)game.CombatRules, guardSpeedMmPerSecond=game.GuardSpeedMmPerSecond,
-                game.BoardCode, game.BoardVersion, aimRevision=game.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.AimRevision : 0,
-                patrolGeometry=game.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.Identity : null,
+                game.BoardCode, game.BoardVersion, aimRevision=game.CombatRules.Travels() ? RidgeMountGeometry.AimRevision : 0,
+                patrolGeometry=game.CombatRules.Travels() ? RidgeMountGeometry.Identity : null,
                 rules = game.Config.Encode(), inputs, seats };
         }
 

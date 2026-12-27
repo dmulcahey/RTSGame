@@ -34,6 +34,8 @@ namespace Crossing
         private int adminGroup, adminSlot, adminLast, adminEpoch, adminId = -1;
         private bool adminMenu, adminClosing, soloPilotPage;
         private int? soloGuardSpeed;
+        private bool soloBraced;
+        private string PilotLabel => soloBraced ? "Solo • Braced" : "Solo • Transit";
         private int adminEdit = -1, adminRevision;
         private enum EditScope { Type, Actor, Future }
         private EditScope adminScope, entryScope;
@@ -91,7 +93,7 @@ namespace Crossing
         }
 
         private string AdminSummary() => adminError.Length != 0 ? "Check default" :
-            soloGuardSpeed is int speed ? $"Solo • Transit {Duel.GuardProjectileSpeed.Format(speed)}" :
+            soloGuardSpeed is int speed ? $"{PilotLabel} {Duel.GuardProjectileSpeed.Format(speed)}" :
             $"{adminNext.Name}   {adminNext.Digest}";
 
         private RidgeConfig HostOptions()
@@ -795,10 +797,11 @@ namespace Crossing
             ++adminEpoch;
         }
 
-        private void PilotSpeed(int? speed)
+        private void PilotSpeed(int? speed,bool? braced=null)
         {
             if (speed is int value && (!DuelSession.ValidTransit(true,board,value) || adminError.Length!=0)) return;
             soloGuardSpeed=speed;
+            soloBraced=speed.HasValue && (braced ?? soloBraced);
             ++adminEpoch;
         }
 
@@ -813,14 +816,17 @@ namespace Crossing
             AdminButton(new Rect(x+431,y+8,170,38),"Back to rules",()=>SetSoloPilot(false),enabled:!adminNaming);
             ui.Text(new Rect(x,y+64,600,46),"Guard projectile travel",26,White,true);
             ui.Text(new Rect(x,y+117,600,72),
-                "Transit uses District damage and real Guard travel.\n" +
+                "Braced adds breakable Guard supports to Transit fire.\n" +
                 "It applies once at Solo launch. You cannot change it in play.",18,Quiet);
             string map=board==null ? "No map selected" : $"Map {board.Code}   ·   v{board.BoardVersion}";
             ui.Text(new Rect(x,y+205,600,34),map+(board?.Relief==true ? "    /    Relief ready" : "    /    Relief required"),19,White,true);
             AdminButton(new Rect(x,y+251,296,43),"Prepare relief map",PilotMap,enabled:free && board?.Relief!=true);
             ui.Text(new Rect(x+310,y+243,290,60),"Changes the map draft.\nSaved maps stay intact.",16,Quiet);
-            AdminButton(new Rect(x,y+327,296,45),"Original",()=>PilotSpeed(null),!active,free);
-            AdminButton(new Rect(x+306,y+327,296,45),"Transit",()=>PilotSpeed(rule.Initial),active,ready && !active);
+            AdminButton(new Rect(x,y+327,194,45),"Original",()=>PilotSpeed(null),!active,free);
+            AdminButton(new Rect(x+204,y+327,194,45),"Transit",()=>PilotSpeed(speed,false),
+                active && !soloBraced,ready && (!active || soloBraced));
+            AdminButton(new Rect(x+408,y+327,194,45),"Braced",()=>PilotSpeed(speed,true),
+                soloBraced,ready && !soloBraced);
             ui.Text(new Rect(x,y+400,600,30),rule.Label,19,White,true);
             AdminButton(new Rect(x,y+445,90,45),"−",()=>PilotSpeed(speed-rule.Step),
                 enabled:ready && active && speed>rule.Min,size:22,value:speed);
@@ -873,8 +879,12 @@ namespace Crossing
             check(!soloGuardSpeed.HasValue,"historical board admitted");
             Click(170,267);
             check(board?.Relief==true && !starting.Relief,"relief draft or old survey changed");
-            Click(450,350);
-            check(soloGuardSpeed==rule.Initial,"Guard speed default");
+            Click(334,350);
+            check(soloGuardSpeed==rule.Initial && !soloBraced,"Guard speed default");
+            Click(546,350);
+            check(soloBraced && soloGuardSpeed==rule.Initial,"Braced Solo pilot");
+            Click(334,350);
+            check(!soloBraced && soloGuardSpeed==rule.Initial,"return to Transit");
             Click(592,464);
             check(soloGuardSpeed==rule.Initial+rule.Step,"Guard speed step");
             PilotSpeed(rule.Max);
@@ -885,12 +895,12 @@ namespace Crossing
             check(soloGuardSpeed==rule.Min,"Guard speed lower bound or off-step value");
             Click(166,350);
             Click(540,27);
-            check(!soloPilotPage && !soloGuardSpeed.HasValue && adminNext.Encode()==unchanged,
+            check(!soloPilotPage && !soloBraced && !soloGuardSpeed.HasValue && adminNext.Encode()==unchanged,
                 "Original control or preset drift");
             if (launch)
             {
                 Click(540,62);
-                Click(450,350);
+                Click(334,350);
                 Click(92,465);
                 check(soloGuardSpeed==rule.Initial-rule.Step,"Solo launch adjustment");
             }
@@ -922,14 +932,14 @@ namespace Crossing
                 AdminButton(new Rect(x + slot % 2 * 305, y + 90 + slot / 2 * IndexPitch, 297, IndexPitch - 5), caption,
                     () => AdminPage(page, live), g == adminGroup, !adminNaming,control:page);
             }
-            bool transit=v?.CombatRules==RidgeCombatRules.Transit;
+            bool transit=v!=null && v.CombatRules.Travels();
             ui.Fit(new Rect(x,y+43,v==null || transit ? 388 : 600,38),
                 $"{RidgeConfig.Count} preset settings   /   {changed} changed",20,White);
             if (v==null)
-                AdminButton(new Rect(x+398,y+47,203,36),soloGuardSpeed.HasValue ? "Solo • Transit" : "Solo pilot",
+                AdminButton(new Rect(x+398,y+47,203,36),soloGuardSpeed.HasValue ? PilotLabel : "Solo pilot",
                     ()=>SetSoloPilot(true),enabled:!adminNaming && adminSaved==null && adminSlot==0);
             else if (transit)
-                ui.Fit(new Rect(x+396,y+47,205,36),"Guard "+Duel.GuardProjectileSpeed.Format(v.GuardSpeedMmPerSecond),17,Mint);
+                ui.Fit(new Rect(x+396,y+47,205,36),v.CombatRules+" "+Duel.GuardProjectileSpeed.Format(v.GuardSpeedMmPerSecond),17,Mint);
             if (v == null)
             {
                 bool free = adminSaved == null && adminSlot == 0;

@@ -92,7 +92,7 @@ namespace Crossing
     // Only a resolved actor contact has an outcome. Zero hull loss can
     // follow from integer rounding alone. It proves neither a deflection
     // nor a damaged component. Original events keep their original shape.
-    public enum RidgeImpactOutcome : byte { None, ZeroHull, Hull }
+    public enum RidgeImpactOutcome : byte { None, ZeroHull, Hull, BraceHit, BraceRepair }
 
     internal readonly struct RidgeImpactResult
     {
@@ -106,7 +106,7 @@ namespace Crossing
         }
 
         internal static bool Known(RidgeCombatRules rules) =>
-            rules is RidgeCombatRules.Original or RidgeCombatRules.District or RidgeCombatRules.Transit;
+            rules is RidgeCombatRules.Original or RidgeCombatRules.District || rules.Travels();
 
         internal static void Validate(RidgeCombatRules rules)
         {

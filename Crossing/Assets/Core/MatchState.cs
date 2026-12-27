@@ -7,6 +7,40 @@ using System.IO;
 
 namespace Crossing
 {
+    // The two high bits of a typed outcome carry the affected side(s).
+    // Check the independent fields before packing. On read ValidPayload
+    // binds both to the profile and phase, including old reserved bits.
+    // A launch remains the widest row in every flight profile.
+    internal static class BattleOutcomeCode
+    {
+        private const int Shift=6, Mask=(1<<Shift)-1;
+        internal static byte Encode(in BattleEvent item)
+        {
+            MatchStream.Check((byte)item.Outcome<=Mask && (item.Brace & ~GuardBrace.Both)==0,
+                "Invalid combat outcome flags.");
+            return (byte)((byte)item.Outcome | ((int)item.Brace<<Shift));
+        }
+
+        internal static void Decode(byte code,ref BattleEvent item)
+        {
+            item.Outcome=(RidgeImpactOutcome)(code & Mask);
+            item.Brace=(GuardBrace)(code>>Shift);
+        }
+
+        // A historical event can outlive either endpoint. Check the
+        // immutable facts still known to this reader. A repair belongs to
+        // the serviced seat and the local Full audience only.
+        internal static bool BraceEndpoints(in BattleEvent item,int viewer,Hull? patient,int? seat,
+            Hull? provider,int? owner)
+        {
+            if(patient.HasValue && patient!=Hull.Patrol) return false;
+            if(!item.IsRepair) return true;
+            return item.Source!=item.Target && (!provider.HasValue || RidgeCombatProfile.BraceService(provider.Value)) &&
+                (!seat.HasValue || !owner.HasValue || seat==owner) &&
+                (viewer<0 || (!seat.HasValue || seat==viewer) && (!owner.HasValue || owner==viewer));
+        }
+    }
+
     public sealed partial class Duel
     {
         // Changing the field contract and changing the simulation have separate
@@ -23,7 +57,7 @@ namespace Crossing
             return (RidgeCombatRules)value;
         }
 
-        // Only Transit carries these fixed-width values. The physical
+        // Flight profiles carry these fixed-width values. The physical
         // catalogue still binds fitted dimensions separately from bore data.
         internal static int TransitProfile(MatchStream io, RidgeScaleSnapshot scale, int speed=0)
         {
@@ -76,7 +110,7 @@ namespace Crossing
             MatchStream.Check(version == RosterStateFormat || version == StateFor(io.WorldRules, scale),
                 "Incompatible checkpoint physical profile.");
             if (HasPhysical(version)) io.Physical(scale);
-            speed=combatRules==RidgeCombatRules.Transit ? TransitProfile(io,scale,source?.GuardSpeedMmPerSecond??0) : 0;
+            speed=combatRules.Travels() ? TransitProfile(io,scale,source?.GuardSpeedMmPerSecond??0) : 0;
             // Check every checkpoint, even when seeking from a later mark.
             // The arena keeps its original position ahead of the seat data.
             arena = source?.map ?? default;
@@ -102,7 +136,7 @@ namespace Crossing
         }
 
         private static void CheckTransitSurvey(RidgeMap survey) =>
-            MatchStream.Check(SupportsTransitSurvey(survey),"Transit requires a scaled relief survey.");
+            MatchStream.Check(SupportsTransitSurvey(survey),"Projectile travel requires a scaled relief survey.");
 
         // A seek may bypass all earlier marks. Bind every checkpoint and fixture
         // to the opening roster, grants, starts and survey before allowing a seek.
@@ -116,7 +150,7 @@ namespace Crossing
                 "Combat profile changed during replay.");
             opening.Combat=combat;
             opening.Speed=speed;
-            bool transit=combat==RidgeCombatRules.Transit;
+            bool transit=combat.Travels();
             if (HasPhysical(version) || expectedRules != null || transit)
             {
                 var rules = Setup(io, null, version, out var roster, out var starts, out _);
@@ -326,8 +360,8 @@ namespace Crossing
             var rules = Setup(io, source, version, out var roster, out var starts, out bool solo);
             bool scaled = io.WorldRules;
             var layers = new RidgeMap.Layers(io, source?.layout, scaled, scale, roster);
-            if(combat==RidgeCombatRules.Transit) CheckTransitSurvey(layers.Survey);
-            int? launchSpeed=combat==RidgeCombatRules.Transit ? speed : null;
+            if(combat.Travels()) CheckTransitSurvey(layers.Survey);
+            int? launchSpeed=combat.Travels() ? speed : null;
             var board = roster.Paired ? layers.Transfer(source?.layout) ??
                 throw new InvalidDataException("Missing match layout.") : layers.Survey;
             var game = source ?? (roster.Paired ?
@@ -475,7 +509,7 @@ namespace Crossing
                 }
             }
             // Launch links are local to the restored seat and Full cursors.
-            if(CombatRules==RidgeCombatRules.Transit) FlightState(io);
+            if(CombatRules.Travels()) FlightState(io);
         }
 
         private void IndustryState(MatchStream io, int seat)
@@ -519,7 +553,7 @@ namespace Crossing
         // to make it fit an older checkpoint, clip or replay fingerprint.
         private long EventCursor(MatchStream io,long cursor)
         {
-            if(CombatRules==RidgeCombatRules.Transit)
+            if(CombatRules.Travels())
             {
                 ulong wide=io.Bits(unchecked((ulong)cursor));
                 MatchStream.Check(wide<=long.MaxValue,"Negative event cursor.");
@@ -540,13 +574,28 @@ namespace Crossing
             }
         }
 
+        private bool ValidBraceEvent(in BattleEvent item,BattleHistory queue)
+        {
+            bool Issued(int id) => id>0 && id<nextId[(id-1)%nextId.Length];
+            if(!Issued(item.Target) || item.IsRepair && !Issued(item.Source)) return false;
+            var patient=Find(item.Target);
+            var provider=item.IsRepair ? Find(item.Source) : null;
+            int viewer=-1;
+            if(item.IsRepair)
+            {
+                viewer=Array.IndexOf(recentShots,queue);
+                if(viewer<0 && audience!=null) viewer=Array.IndexOf(audience,queue)-1;
+            }
+            return BattleOutcomeCode.BraceEndpoints(item,viewer,patient?.Kind,patient?.Seat,provider?.Kind,provider?.Seat);
+        }
+
         // The simulation clock owns expiry. A stale item here is a broken
         // checkpoint, even when no client requested an observation.
         private void EventState(MatchStream io, BattleHistory queue, int limit)
         {
             int size=io.Count(queue.Count,limit);
             if(io.Reading) queue.Clear();
-            bool transit=CombatRules==RidgeCombatRules.Transit;
+            bool transit=CombatRules.Travels();
             using var slots=new RidgeCapacity.Scratch<byte>(transit ? size : 0);
             var links=new BattleEvent.FlightLinks(slots.Items);
             long prior=0;
@@ -559,7 +608,10 @@ namespace Crossing
                 io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.TX); io.Field(ref item.TY);
                 io.Field(ref item.Damage); io.Field(ref item.Repaired); io.Field(ref item.Lethal);
                 if (CombatRules!=RidgeCombatRules.Original)
-                    item.Outcome=(RidgeImpactOutcome)io.Byte((byte)item.Outcome);
+                {
+                    if(io.Reading) BattleOutcomeCode.Decode(io.Byte(),ref item);
+                    else io.Byte(BattleOutcomeCode.Encode(item));
+                }
                 if(transit)
                 {
                     item.Phase=(RidgeEventPhase)io.Byte((byte)item.Phase);
@@ -572,6 +624,8 @@ namespace Crossing
                 }
                 MatchStream.Check(item.LaunchSerial>=0 && item.LaunchSerial<=item.Serial &&
                     item.ValidPayload(CombatRules),"Invalid event consequence.");
+                if(item.Brace!=GuardBrace.None)
+                    MatchStream.Check(ValidBraceEvent(item,queue),"Invalid brace event endpoints.");
                 MatchStream.Check(item.Tick <= Tick && item.Tick >= 0 && Tick - item.Tick < BattleEvent.RetentionTicks,
                     "Invalid event window.");
                 MatchStream.Check(item.Serial>0 && (i==0 || item.Serial-1==prior) && item.Tick>=when,

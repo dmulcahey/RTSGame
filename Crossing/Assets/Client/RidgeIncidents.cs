@@ -31,7 +31,7 @@ namespace Crossing
         {
             internal readonly int X, Y;
             internal RidgeIncident Item;
-            internal Impact LastZero, LastDamage, LastHigh;
+            internal Impact LastZero, LastThreat, LastHigh;
             internal int ZeroTail, LastLossTick;
             internal bool Pending;
             internal Front? Next;
@@ -93,10 +93,10 @@ namespace Crossing
         }
 
         private static IncidentUrgency Danger(in Impact hit) =>
-            // Only a validated ZeroHull can reach here without damage.
-            hit.Damage == 0 ? IncidentUrgency.Information :
+            hit.Harmless ? IncidentUrgency.Information :
             hit.Kind == Hull.Base ? IncidentUrgency.Critical :
-            hit.Lost || hit.Kind == Hull.Worker || RidgeDesigns.Building(hit.Kind) || RidgeDesigns.Industrial(hit.Kind)
+            hit.Lost || hit.Brace != GuardBrace.None || hit.Kind == Hull.Worker ||
+                RidgeDesigns.Building(hit.Kind) || RidgeDesigns.Industrial(hit.Kind)
                 ? IncidentUrgency.High : IncidentUrgency.Moderate;
 
         // The cursor admits only fresh, ordered rows. A casualty can vanish
@@ -109,12 +109,13 @@ namespace Crossing
             else if (previous != null && !view.PublicAudience && (uint)row < (uint)view.Events.Length)
             {
                 var shot = view.Events[row];
-                if (!shot.Lethal && shot.Repaired == 0 &&
+                if (!shot.Lethal && !shot.IsRepair &&
                     shot.Phase is RidgeEventPhase.Instant or RidgeEventPhase.Impact &&
                     shot.Serial > lastSerial && shot.Serial > previous.EventSerial &&
                     previous.Tick <= shot.Tick && RidgeSelection.Find(view, shot.Target) == null &&
                     RidgeSelection.Find(previous, shot.Target) is { } prior &&
                     Impact.Owned(view, prior.Seat) && prior.InSighting(shot) &&
+                    view.CombatRules.ValidBraces(prior.Kind, shot.Brace) &&
                     RidgeSelection.SameSession(previous, view))
                 {
                     lastSerial = shot.Serial;
@@ -152,14 +153,14 @@ namespace Crossing
             if (escalated || danger == item.Urgency && (!item.Impact.Lost || hit.Lost))
                 item.Impact = hit;
             if (escalated) item.Urgency = danger;
-            if (hit.Damage == 0)
+            if (hit.Harmless)
             {
                 front.LastZero = hit;
                 front.ZeroTail++;
             }
             else
             {
-                front.LastDamage = hit;
+                front.LastThreat = hit;
                 if (danger >= IncidentUrgency.High) front.LastHigh = hit;
                 if (front.ZeroTail != 0) front.LastZero = default;
                 front.ZeroTail = 0;
@@ -198,15 +199,16 @@ namespace Crossing
                 if (tick - item.Impact.Tick > BattleEvent.PresentationTicks)
                 {
                     // A harmless follow-up cannot inherit a loss or keep a
-                    // damage alarm alive. Keep the same front for navigation.
-                    if (item.Damage == 0) item.Impact = front.LastZero;
-                    else if (tick - front.LastDamage.Tick <= BattleEvent.PresentationTicks)
+                    // threat alive. A brace failure may be the only threat
+                    // on the front even when the hull total is still zero.
+                    if (item.Impact.Harmless) item.Impact = front.LastZero;
+                    else if (tick - front.LastThreat.Tick <= BattleEvent.PresentationTicks)
                     {
                         // A continuing skirmish must not pin an expired HQ
                         // or casualty priority and suppress the next attack.
                         item.Impact = front.LastHigh.Serial > 0 &&
                             tick - front.LastHigh.Tick <= BattleEvent.PresentationTicks
-                            ? front.LastHigh : front.LastDamage;
+                            ? front.LastHigh : front.LastThreat;
                         var current = Danger(item.Impact);
                         if (current != item.Urgency)
                         {
@@ -223,7 +225,7 @@ namespace Crossing
                             Serial = item.Serial, AlertSerial = item.Serial, Tick = item.Tick,
                             Impact = front.LastZero, Hits = front.ZeroTail, Urgency = IncidentUrgency.Information
                         };
-                        front.LastHigh = front.LastDamage = default;
+                        front.LastHigh = front.LastThreat = default;
                         front.Pending = false;
                     }
                 }

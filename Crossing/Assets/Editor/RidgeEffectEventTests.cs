@@ -261,6 +261,25 @@ namespace Crossing.Editor
                     default(RidgeEffects.OwnImpact).Observe(view,cue).Damage==arrival.Damage,
                     "receiver disclosure, elevation or consequence");
             }
+            foreach(bool linked in new[]{false,true})
+            {
+                var failed=hit;
+                failed.Damage=0;
+                failed.Brace=GuardBrace.Starboard;
+                failed.Outcome=RidgeImpactOutcome.BraceHit;
+                if(!linked) failed.LaunchSerial=0;
+                var recipient=Frame(null,failed);
+                recipient.CombatRules=RidgeCombatRules.Braced;
+                Check(!RidgeEffects.ListenerEvent.Hit(recipient,null,0).Allows(recipient),
+                    "worker acquired a guard brace");
+                var guard=new Contact { Id=2, Seat=0, Kind=Hull.Patrol, Health=8, Sighting=1 };
+                recipient.Units=new[]{guard};
+                var heard=RidgeEffects.ListenerEvent.Hit(recipient,null,0);
+                Check(heard.Allows(recipient) && !heard.Allows(recipient,true) && !heard.ContactOnly &&
+                    heard.RedactedBrace!=linked &&
+                    default(RidgeEffects.OwnImpact).Observe(recipient,heard).Brace==GuardBrace.Starboard,
+                    "neutral point became a socket or a real failure was suppressed");
+            }
             var wrong=move;
             wrong.Z++;
             var skipped=move;

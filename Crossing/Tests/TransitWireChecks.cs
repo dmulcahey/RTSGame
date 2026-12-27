@@ -212,6 +212,163 @@ namespace Crossing
                     c.SeenAfter=cut;
                 }
             TransitDelivery(staged,rows,map,speed);
+            BracedWire(survey,config,quiet,map,speed);
+        }
+
+        // Stage just the condition and two detached cue rows. Check a
+        // production publication and incremental send as well as raw bytes.
+        // These tests do not establish physical exposure or legal recovery.
+        private static void BracedWire(RidgeMap survey,RidgeConfig config,byte[] transit,int map,int speed)
+        {
+            const RidgeCombatRules profile=RidgeCombatRules.Braced;
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey,combatRules:profile);
+            var ready=new Directive(Maneuver.Commit,1);
+            Require(game.Apply(0,ready) && game.Apply(1,ready),"Braced deployment");
+            game.Step();
+            var publish=game.NetworkPublisher();
+            using var body=new DuelTransport.ReportBody();
+            using var receiver=new DuelTransport.Receiver();
+            DuelView? previous=null;
+            DuelView Deliver(Duel.WorldGeneration cut)
+            {
+                var view=cut.View(0);
+                using var buffer=new MemoryStream();
+                body.Build(1,cut.Number,view,Array.Empty<BattleEvent>(),0,
+                    Array.Empty<(long,RidgeOrderResult)>(),cut.Number).WriteTo(buffer);
+                buffer.Position=0;
+                using var reader=new BinaryReader(buffer);
+                Require(reader.ReadByte()==DuelTransport.Report,"Braced delivery marker");
+                previous=receiver.Read(reader,previous,out _,bounded:true);
+                return previous;
+            }
+            var first=Deliver(publish(game.Participants.All));
+            var quiet=SeatPacket(first);
+            var expected=(byte[])transit.Clone();
+            expected[map]=(byte)(0x80|0x10|(byte)Arena.Ridge);
+            Require(first.CombatRules==profile && quiet.SequenceEqual(expected),"Quiet Braced report changed legacy layout");
+            static void Refuse(byte[] bad,DuelView? prior=null)
+            {
+                using var input=new BinaryReader(new MemoryStream(bad,false));
+                Require(input.ReadByte()==DuelWire.Playing,"Braced control marker");
+                RejectRecording(()=>DuelWire.ReadView(input,prior),"invalid brace report or rules change");
+            }
+            Refuse(transit,first);
+            var mixed=(byte[])quiet.Clone();
+            mixed[map]|=0x20;
+            Refuse(mixed);
+            var actor=first.Units.First(c=>c.Kind==Hull.Patrol && c.Seat==0);
+            int id=actor.Id;
+            game.StageArchivedBraces(id,GuardBrace.Port);
+            var cut=publish(game.Participants.All);
+            var current=Deliver(cut);
+            var packed=SeatPacket(current,out var staged);
+            int posture=Enumerable.Range(0,quiet.Length).Single(i=>packed[i]!=quiet[i]);
+            var rival=cut.View(1);
+            SeatPacket(rival,out var visible);
+            Require(quiet.Length==packed.Length && (packed[posture]^quiet[posture])==0x40 &&
+                actor.Detail.DamagedBraces==GuardBrace.None &&
+                current.ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Port &&
+                visible.ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Port &&
+                visible.ReportedContact(id)!.Detail.Target==0 && visible.Events.Length==0,
+                "Lost brace-only update, changed frozen row or disclosed service");
+            NetworkChecks.PrivateView(visible);
+            var old=(byte[])packed.Clone();
+            old[map]=transit[map];
+            Refuse(old);
+            var worker=staged.Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
+            void BadPosture(Contact unit,GuardBrace value)
+            {
+                var saved=unit.Detail;
+                var invalid=saved;
+                invalid.DamagedBraces=value;
+                unit.Detail=invalid;
+                RejectRecording(()=>SeatPacket(staged),"brace on wrong hull or unassigned bit");
+                unit.Detail=saved;
+            }
+            BadPosture(worker,GuardBrace.Port);
+            BadPosture(staged.ReportedContact(id)!,(GuardBrace)4);
+
+            const long retired=(long)uint.MaxValue+1;
+            var hit=new BattleEvent { Source=-1,Target=id,Serial=retired+2,Tick=game.Tick,
+                X=actor.X,Y=actor.Y,TX=actor.X,TY=actor.Y,Phase=RidgeEventPhase.Impact,
+                Outcome=RidgeImpactOutcome.BraceHit,Brace=GuardBrace.Port };
+            var repair=new BattleEvent { Source=worker.Id,Target=id,Serial=retired+1,Tick=game.Tick,
+                X=worker.X,Y=worker.Y,TX=actor.X,TY=actor.Y,Outcome=RidgeImpactOutcome.BraceRepair,Brace=GuardBrace.Starboard };
+            // Starboard repair followed by a fresh port strike. Only the
+            // resulting port failure belongs in the resumed condition.
+            var rows=new[]{repair,hit};
+            staged.Events=rows;
+            staged.EventSerial=hit.Serial;
+            staged.EffectsThrough=retired;
+            var packet=SeatPacket(staged,out var received);
+            const int row=2*sizeof(long)+11*sizeof(int)+3*sizeof(byte);
+            const int code=sizeof(long)+9*sizeof(int)+sizeof(byte);
+            Require(packet.Length==quiet.Length+2*row && packet[quiet.Length+code]==0x84 &&
+                packet[quiet.Length+row+code]==0x43 && received.Events.SequenceEqual(rows),
+                "Braced cue layout or side changed");
+            NetworkChecks.PrivateView(received);
+            foreach(var item in rows)
+            {
+                var bytes=game.WriteArchiveEvents(item);
+                int offset=sizeof(int)+code;
+                Require(bytes.Length==sizeof(int)+row && bytes[offset]==(item.IsRepair ? 0x84 : 0x43) &&
+                    game.ReadArchiveEvent(bytes).Equals(item),"Braced checkpoint lost event flags");
+                var damaged=(byte[])packet.Clone();
+                bytes[offset]&=0x3f;
+                damaged[quiet.Length+code+(item.IsRepair ? 0 : row)]&=0x3f;
+                RejectRecording(()=>game.ReadArchiveEvent(bytes),"missing archived brace side");
+                Refuse(damaged);
+
+                // Both flags are valid on a Guard, never on one event.
+                // Set only the two side bits in otherwise legal bytes.
+                bytes[offset]|=0xc0;
+                damaged[quiet.Length+code+(item.IsRepair ? 0 : row)]|=0xc0;
+                RejectRecording(()=>game.ReadArchiveEvent(bytes),"both archived brace sides in one event");
+                Refuse(damaged);
+            }
+            void Reject(BattleEvent invalid)
+            {
+                invalid.Serial=hit.Serial;
+                RejectRecording(()=>game.WriteArchiveEvents(invalid),"malformed archived brace consequence");
+                RejectRecording(()=>SeatPacket(staged.WithEvents(new[]{invalid})),"malformed private brace consequence");
+            }
+            var bad=hit; bad.Brace=GuardBrace.Both; Reject(bad);
+            bad=hit; bad.Brace=(GuardBrace)4; Reject(bad);
+            bad=hit; bad.Target=worker.Id; Reject(bad);
+            bad=hit; bad.Damage=1; Reject(bad);
+            bad=repair; bad.Brace=GuardBrace.Both; Reject(bad);
+            bad=repair; bad.Repaired=1; Reject(bad);
+            bad=repair; bad.Source=id; Reject(bad);
+            bad=repair; bad.Source=staged.Units.First(c=>c.Seat!=0 && c.Kind==Hull.Worker).Id; Reject(bad);
+            bad=repair; bad.Source=staged.Units.First(c=>c.Seat==0 && c.Kind==Hull.Base).Id; Reject(bad);
+
+            foreach(var c in staged.Units)
+                if(!staged.Reports(c))
+                {
+                    c.Sighting=current.ReportedContact(c.Id)!.Sighting;
+                    c.SeenFrom=game.Tick;
+                    c.SeenAfter=retired;
+                }
+            TransitDelivery(staged,rows,map,speed);
+            // A resumed loopback seat retains condition without receiving
+            // events from the checkpoint a second time.
+            using var stream=new MemoryStream();
+            var resumed=new DuelHost.ViewWriter();
+            resumed.Resume(staged.EventSerial);
+            resumed.Start(stream);
+            try { Require(resumed.Send(staged),"Resume refused Braced report"); }
+            finally { resumed.Complete(); }
+            using var restart=new DuelTransport.Receiver();
+            using var input=new BinaryReader(new MemoryStream(stream.ToArray(),false));
+            Require(input.ReadByte()==DuelTransport.Report,"Braced resume marker");
+            var restored=restart.Read(input,null,out _,bounded:true);
+            Require(restored.Events.Length==0 && restored.EventSerial==staged.EventSerial &&
+                restored.ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Port,
+                "Resume lost Braced condition or replayed retired cues");
+            game.StageArchivedBraces(id,GuardBrace.None);
+            var cleared=Deliver(publish(game.Participants.All));
+            Require(SeatPacket(cleared).SequenceEqual(quiet) && current.ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Port,
+                "Repair did not clear the current posture or changed retained damage");
         }
 
         private static void TransitDelivery(DuelView staged,BattleEvent[] rows,int map,int speed)
@@ -254,7 +411,7 @@ namespace Crossing
             retry.GuardSpeedMmPerSecond=alternate;
             RejectRecording(()=>body.Build(writer.Epoch,2,retry,Array.Empty<BattleEvent>(),0,none,0),
                 "sender changed projectile speed");
-            Console.WriteLine($"PASS {NetworkChecks.WireLabel} Transit stages, launch-only bore, hidden endpoints, wide seat and sighting cursors, stable profile");
+            Console.WriteLine($"PASS {NetworkChecks.WireLabel} {staged.CombatRules} stages, launch-only bore, hidden endpoints, wide seat and sighting cursors, stable profile");
         }
     }
 }

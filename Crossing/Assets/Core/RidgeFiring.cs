@@ -219,7 +219,7 @@ namespace Crossing
         // exact visible support. It does not replace the obstacle footprint.
         internal static RidgeFlightPlate? AimPlate(RidgeCombatRules rules,Hull gun,Hull kind,
             Side side,bool building,in RidgeBody target) =>
-            rules==RidgeCombatRules.Transit && gun==Hull.Patrol && kind==Hull.Dock
+            rules.Travels() && gun==Hull.Patrol && kind==Hull.Dock
                 ? target.Core.Scale.DockPlate(side,building) : null;
 
         internal static RidgeShotLine PlateLine(RidgeFlightPlate plate,in RidgeBody target,

@@ -200,6 +200,26 @@ namespace Crossing
                        Axis(-a.Y,-b.Y,p.Rear,p.Nose,ref first,ref last))
                         Take(ref hit,first,i);
                 }
+                // The same relative interval and timing govern every part.
+                // Ordinals follow the fixed body, then port, then starboard.
+                if(plate.Braces is { } braces)
+                {
+                    int part=sections.Length;
+                    for(int side=-1;side<=1;side+=2)
+                    {
+                        var v0=braces.Native(a.X,-a.Y,(double)shot.Z-baseZ,side);
+                        var v1=braces.Native(b.X,-b.Y,relativeZ,side);
+                        foreach(ref readonly var p in braces.Sections)
+                        {
+                            double first=0,last=limit;
+                            if(Axis(v0.R,v1.R,p.Left,p.Right,ref first,ref last) &&
+                               Axis(v0.F,v1.F,p.Rear,p.Nose,ref first,ref last) &&
+                               Axis(v0.U-v0.R*p.Slope,v1.U-v1.R*p.Slope,p.Low,p.High,ref first,ref last))
+                                Take(ref hit,first,part);
+                            part++;
+                        }
+                    }
+                }
             }
             double leave=limit;
             if(plate==null && !Axis((double)shot.Z-baseZ,relativeZ,0,height,ref enter,ref leave)) return false;

@@ -6,11 +6,41 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        private static bool NeedsService(Unit u) =>
+            u.Health<u.Maximum || u.Detail.DamagedBraces!=GuardBrace.None;
+
+        // One completed mechanical interval pays for one support or one
+        // ordinary hull patch. Port precedes starboard when both are down.
+        // Treatment can restore health and crew, never a structural brace.
+        private void FinishService(Unit worker,Unit target,RidgeConfig terms,bool mechanical,bool credit)
+        {
+            var detail=target.Detail;
+            var brace=GuardBrace.None;
+            int restored=0;
+            if(mechanical && detail.DamagedBraces!=GuardBrace.None)
+            {
+                if(!RidgeCombatProfile.BraceService(worker.Kind))
+                    throw new InvalidOperationException("This service cannot refit a Guard.");
+                brace=(detail.DamagedBraces&GuardBrace.Port)!=0 ? GuardBrace.Port : GuardBrace.Starboard;
+                detail.DamagedBraces&=~brace;
+                target.Detail=detail;
+            }
+            else
+            {
+                restored=Math.Min(terms.RepairAmount,target.Maximum-target.Health);
+                if(restored<=0) throw new InvalidOperationException("Empty repair interval.");
+                target.Health+=restored;
+                if(RidgeStats.Mobile(target.Kind)) CrewRepair(target);
+            }
+            if(credit) RidgeCredit(worker);
+            RidgeServiceEvent(worker,target,restored,brace);
+        }
+
         // Idle hulls can defend themselves. Explicit orders take precedence
         // over a repair. A completed works can keep producing throughout.
         private static bool Repairable(Unit worker, Unit target) =>
             worker != target && worker.Seat == target.Seat && target.BuildTicks == 0 &&
-            target.Health > 0 && target.Health < target.Maximum &&
+            target.Health > 0 && NeedsService(target) &&
             (!RidgeStats.Mobile(target.Kind) ||
                 (target.State == Work.Idle && !(target.Path?.Count > 0)));
 
@@ -65,7 +95,7 @@ namespace Crossing
                     game.CountServiceRow(true);
                     Claim(u);
                     if (u.Health <= 0) continue;
-                    if (u.BuildTicks == 0 && u.Health < u.Maximum) Damaged.Add(u);
+                    if (u.BuildTicks == 0 && NeedsService(u)) Damaged.Add(u);
                     if (u.Kind == Hull.Heavy && u.Rounds * 2 <= game.Config.Magazine) Guns.Add(u);
                 }
             }
@@ -505,17 +535,10 @@ namespace Crossing
                             worker.WorkTicks = FasterCycle(worker.WorkTicks,terms.NetworkPercent);
                     }
                     if (--worker.WorkTicks > 0) return;
-                    int restored = Math.Min(terms.RepairAmount, target.Maximum - target.Health);
-                    if (restored > 0)
-                    {
-                        stock[worker.Seat] -= terms.RepairCost;
-                        target.Health += restored;
-                        if(restored>0 && RidgeStats.Mobile(target.Kind)) CrewRepair(target);
-                        RidgeCredit(worker);
-                        RidgeServiceEvent(worker, target, restored);
-                        worker.RepairTerms = null;
-                        if (target.Health < target.Maximum && stock[worker.Seat] >= Config.RepairCost) return;
-                    }
+                    stock[worker.Seat] -= terms.RepairCost;
+                    FinishService(worker,target,terms,mechanical:true,credit:true);
+                    worker.RepairTerms = null;
+                    if (NeedsService(target) && stock[worker.Seat] >= Config.RepairCost) return;
                 }
             }
             RidgeStop(worker);

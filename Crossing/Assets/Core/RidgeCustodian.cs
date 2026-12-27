@@ -122,7 +122,7 @@ namespace Crossing
             {
                 case FieldOp.Recover:
                     if (!RescueHull(other.Kind) || other.State != Work.Idle || other.Detail.Mode != FieldOp.None ||
-                        other.Health >= other.Maximum) return "Select a stopped, damaged vehicle";
+                        !NeedsService(other)) return "Select a stopped, damaged vehicle";
                     if (v.Stock < v.Config.RepairCost) return "Need repair alloy";
                     break;
                 case FieldOp.Evacuate:
@@ -390,10 +390,11 @@ namespace Crossing
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
                 var p=units[i];
-                if (p.Seat != site.Seat || p == site || p.Health <= 0 || p.Health >= p.Maximum ||
+                if (p.Seat != site.Seat || p == site || p.Health <= 0 || !NeedsService(p) ||
                     p.BuildTicks != 0 || RidgeStats.Marine(p.Kind) || p.Kind == Hull.Dock ||
                     RidgeStats.Mobile(p.Kind) && !Stationary(p)) continue;
-                if (mode == FieldOp.Treat && CrewStatus(p).Members >= CrewInfo.Complement(p.Kind)) continue;
+                if (mode == FieldOp.Treat && (p.Health>=p.Maximum ||
+                    CrewStatus(p).Members >= CrewInfo.Complement(p.Kind))) continue;
                 // Stable best two in roster order. A tie never displaces
                 // an earlier patient with the same remaining health ratio.
                 bool first=choice==null || (long)p.Health*choice.Maximum < (long)choice.Health*p.Maximum;
@@ -415,8 +416,8 @@ namespace Crossing
         // recovery has an explicit target and can spend the reserve.
         private bool CivicPatch(Unit operatorUnit, Unit patient, RidgeConfig terms, Unit? automaticSite = null)
         {
-            int restored = Math.Min(terms.RepairAmount, patient.Maximum - patient.Health);
-            if (restored <= 0 || patient.Health <= 0) return false;
+            bool mechanical=automaticSite==null || automaticSite.Detail.Mode==FieldOp.Repair;
+            if (patient.Health<=0 || !(mechanical ? NeedsService(patient) : patient.Health<patient.Maximum)) return false;
             int reserve = automaticSite == null ? 0 : keepAlloy[operatorUnit.Seat];
             if (stock[operatorUnit.Seat] - terms.RepairCost < reserve)
             {
@@ -425,10 +426,7 @@ namespace Crossing
             }
             if (automaticSite != null) automaticSite.Standby = Standby.Ready;
             stock[operatorUnit.Seat] -= terms.RepairCost;
-            patient.Health += restored;
-            CrewRepair(patient);
-            RidgeCredit(operatorUnit);
-            RidgeServiceEvent(operatorUnit, patient, restored);
+            FinishService(operatorUnit,patient,terms,mechanical,credit:true);
             return true;
         }
 
@@ -559,7 +557,7 @@ namespace Crossing
                 case FieldOp.Recover:
                     var terms = u.RepairTerms ?? Config;
                     if (!Stationary(other) || other.Detail.Mode != FieldOp.None ||
-                        other.Health >= other.Maximum) return true;
+                        !NeedsService(other)) return true;
                     if (stock[u.Seat] < terms.RepairCost || !RampMove(other, u, true)) return false;
                     CivicPatch(u, other, terms);
                     return true;

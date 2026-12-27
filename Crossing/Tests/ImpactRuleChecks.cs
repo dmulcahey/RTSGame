@@ -258,8 +258,49 @@ namespace Crossing
             Console.WriteLine($"PASS staged progression on, zeroFirst={zeroFirst}, credits={zeroCredit}/{killCredit}");
         }
 
+        // Deliberately staged protocol controls. A lamp, deck or hull
+        // identifier cannot be passed off as a broken hold or a paid patch.
+        private static void BraceProtocol()
+        {
+            const RidgeCombatRules profile=RidgeCombatRules.Braced;
+            var hit=new BattleEvent { Phase=RidgeEventPhase.Impact, Source=-1, Target=19, Serial=3,
+                Outcome=RidgeImpactOutcome.BraceHit, Brace=GuardBrace.Port };
+            var mend=new BattleEvent { Source=13, Target=19, Serial=4,
+                Outcome=RidgeImpactOutcome.BraceRepair, Brace=GuardBrace.Port };
+            Require(hit.ValidPayload(profile) && !hit.IsRepair && mend.ValidPayload(profile) && mend.IsRepair,
+                "Refused an exposed contact or real structural repair");
+            foreach(var old in new[]{RidgeCombatRules.Original,RidgeCombatRules.District,RidgeCombatRules.Transit})
+                Require(!hit.ValidPayload(old) && !mend.ValidPayload(old) &&
+                    !old.ValidBraces(Hull.Patrol,GuardBrace.Port),"Component evidence in historical profile");
+            var wrong=hit; wrong.Brace=GuardBrace.Both;
+            Require(!wrong.ValidPayload(profile),"One shot broke both supports");
+            wrong=hit; wrong.Outcome=RidgeImpactOutcome.ZeroHull;
+            Require(!wrong.ValidPayload(profile),"Stopped impact disabled a support");
+            wrong=mend; wrong.Brace=GuardBrace.Both;
+            Require(!wrong.ValidPayload(profile),"One paid cycle repaired both supports");
+            wrong=mend; wrong.Repaired=1;
+            Require(!wrong.ValidPayload(profile),"A refit also restored health");
+            wrong=mend; wrong.Brace=(GuardBrace)4;
+            Require(!wrong.ValidPayload(profile) && !profile.ValidBraces(Hull.Heavy,GuardBrace.Port),
+                "Invalid support or wrong frame");
+            foreach(var side in new[]{GuardBrace.Port,GuardBrace.Starboard,GuardBrace.Both})
+            {
+                var d=new FieldDetail { Deployed=true, DamagedBraces=side };
+                Require(!RidgeActions.HoldingCover(Hull.Patrol,d) &&
+                    RidgeActions.CrewNeed(true,Hull.Patrol,d,Work.Idle,FieldOp.Pack,0)=="",
+                    "Disabled paired hold still effective or trapped a Guard");
+                d.Deployed=false;
+                Require(RidgeActions.CrewNeed(true,Hull.Patrol,d,Work.Idle,FieldOp.Deploy,0)!="",
+                    "Packed support redeployed without service");
+            }
+            Require(RidgeActions.HoldingCover(Hull.Patrol,new FieldDetail { Deployed=true }) &&
+                RidgeActions.HoldingCover(Hull.Heavy,new FieldDetail { Deployed=true }),
+                "Independent intact hold lost");
+        }
+
         internal static void ImpactPilot()
         {
+            BraceProtocol();
             const RidgeCombatRules district=RidgeCombatRules.District, prior=RidgeCombatRules.Original;
             Require(!RuntimeHelpers.IsReferenceOrContainsReferences<RidgeLaunchContext>(),"Payload retained a reference");
             var c=RidgeConfig.Standard;
@@ -270,7 +311,7 @@ namespace Crossing
                 foreach(Hull target in Enum.GetValues<Hull>())
                     Require(payload.Counter(target)==c.Shot(gun,target,n),"Copied counter mismatch "+gun+"/"+target);
             }
-            foreach(var rule in new[]{prior,district,RidgeCombatRules.Transit})
+            foreach(var rule in new[]{prior,district,RidgeCombatRules.Transit,RidgeCombatRules.Braced})
                 Require(RidgeConfig.PositiveHitFloor(rule)==(rule==prior ? 1 : 0) &&
                     RidgeImpactResult.Resolve(9,0,0,rule).HullDamage==RidgeConfig.PositiveHitFloor(rule),
                     $"Tactical floor differs from protected hit under {rule}");
@@ -284,7 +325,7 @@ namespace Crossing
                 try { c.CaptureLaunch(Hull.Patrol,amount,district); throw new Exception("Nonpositive launch accepted"); }
                 catch(ArgumentOutOfRangeException) {}
             }
-            foreach(var invalid in new[]{(RidgeCombatRules)0,(RidgeCombatRules)4})
+            foreach(var invalid in new[]{(RidgeCombatRules)0,(RidgeCombatRules)5})
             {
                 try { c.Shot(Hull.Cutter,Hull.Base,1,invalid); throw new Exception("Invalid direct rule accepted"); }
                 catch(ArgumentOutOfRangeException) {}

@@ -107,8 +107,8 @@ namespace Crossing
             var rules=HostOptions();
             var survey=BoardOptions();
             var created=new DuelSession(executable, side, Arena.Ridge, ai, addresses[address],
-                rules, survey, library, reports:reports, guardProjectileSpeed:ai ? soloGuardSpeed : null);
-            if (ai) soloGuardSpeed=null;
+                rules, survey, library, reports:reports, guardProjectileSpeed:ai ? soloGuardSpeed : null,braced:ai && soloBraced);
+            if (ai) { soloGuardSpeed=null; soloBraced=false; }
             return created;
         }
 

@@ -1271,7 +1271,7 @@ namespace Crossing
                     BeginningPick(i);
                     var job=jobs[i];
                     int x=xs[job.Slot],y=ys[job.Slot];
-                    var transit=combatRules==RidgeCombatRules.Transit && pose[job.Slot].Kind==Hull.Patrol
+                    var transit=combatRules.Travels() && pose[job.Slot].Kind==Hull.Patrol
                         ? terrain!.Scale : null;
                     if(job.Focus>=0)
                     {
@@ -1424,7 +1424,8 @@ namespace Crossing
             // its selection separate so a failed detection cannot lose a hit.
             var grid=Config.Fog && index?.Sensors==true ? index : null;
             var eyes = new MapSight(grid,stackalloc uint[grid?.Words ?? 0]);
-            int flightCredits=flights is { count: >0 } ? ResolveFlights(index,eyes,ref oldestWreck) : 0;
+            int changes=0;
+            int flightCredits=flights is { count: >0 } ? ResolveFlights(index,eyes,ref oldestWreck,out changes) : 0;
             for (int i=0;i<count;i++)
             {
                 int slot=index==null ? i : active[i];
@@ -1435,7 +1436,7 @@ namespace Crossing
                 var target=VolleyTarget(u,slot,eyes,prepared);
                 u.FiringAt=target?.Id ?? -1;
                 if(target==null || u.Cooldown!=0) continue;
-                if(CombatRules==RidgeCombatRules.Transit && u.Kind==Hull.Patrol)
+                if(CombatRules.Travels() && u.Kind==Hull.Patrol)
                 {
                     if(LaunchGuard(u,target,eyes,out var launch))
                     {
@@ -1482,6 +1483,7 @@ namespace Crossing
             // rounds' credit only after this volley has frozen its shots,
             // while every firing crew is still present for casualty review.
             if(flightCredits!=0) CommitFlightCredits(flightCredits);
+            if(changes!=0) CommitBraceFailures(changes);
 
             // Every actor alive at the start of the volley can fire. One lethal
             // cue per victim, even when multiple shots land on that same tick.
@@ -1571,14 +1573,15 @@ namespace Crossing
 
         // Keep paid service on the same ordered channel as impacts. A complete
         // three-tick job can fall between two ordinary state snapshots.
-        private void RidgeServiceEvent(Unit worker, Unit target, int restored)
+        private void RidgeServiceEvent(Unit worker, Unit target, int restored, GuardBrace brace=GuardBrace.None)
         {
             int owner=1<<worker.Seat;
             new Impact(new BattleEvent
             {
                 Source = worker.Id, Target = target.Id,
                 X = worker.MapX, Y = worker.MapY,
-                TX = target.MapX, TY = target.MapY, Repaired = restored
+                TX = target.MapX, TY = target.MapY, Repaired = restored, Brace = brace,
+                Outcome = brace==GuardBrace.None ? RidgeImpactOutcome.None : RidgeImpactOutcome.BraceRepair
             },owner,owner,target.MapX,target.MapY).Publish(this);
         }
 

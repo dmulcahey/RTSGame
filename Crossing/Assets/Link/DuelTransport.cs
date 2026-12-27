@@ -139,7 +139,7 @@ namespace Crossing
             ValidateSighting(view,actor);
             BinaryPrimitives.WriteInt64LittleEndian(mark, actor.Sighting);
             BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(sizeof(long)), actor.SeenFrom);
-            if (view.CombatRules == RidgeCombatRules.Transit)
+            if (view.CombatRules.Travels())
                 BinaryPrimitives.WriteInt64LittleEndian(mark.Slice(MarkPrefix), actor.SeenAfter);
             else BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(MarkPrefix), checked((int)actor.SeenAfter));
         }
@@ -163,7 +163,7 @@ namespace Crossing
                 case Section.Detail: DuelWire.WriteActorOperations(writer,view,actor); break;
                 case Section.Sighting:
                     if(view.Reports(actor)) break;
-                    int width=view.CombatRules==RidgeCombatRules.Transit ? TransitMarkBytes : MarkBytes;
+                    int width=view.CombatRules.Travels() ? TransitMarkBytes : MarkBytes;
                     if(writer.BaseStream is IBufferWriter<byte> target)
                     {
                         WriteMark(target.GetSpan(width),view,actor);
@@ -414,7 +414,7 @@ namespace Crossing
         {
             if (actor.Sighting <= 0 || (uint)actor.SeenFrom > view.Tick ||
                 actor.SeenAfter < 0 || actor.SeenAfter > view.EventSerial ||
-                view.CombatRules != RidgeCombatRules.Transit && actor.SeenAfter > int.MaxValue)
+                !view.CombatRules.Travels() && actor.SeenAfter > int.MaxValue)
                 throw new InvalidDataException("Invalid rival sighting.");
         }
 
@@ -577,7 +577,7 @@ namespace Crossing
                     {
                         actor.Sighting = r.ReadInt64();
                         actor.SeenFrom = r.ReadInt32();
-                        actor.SeenAfter = view.CombatRules == RidgeCombatRules.Transit ? r.ReadInt64() : r.ReadInt32();
+                        actor.SeenAfter = view.CombatRules.Travels() ? r.ReadInt64() : r.ReadInt32();
                         ValidateSighting(view,actor);
                     }
                 outcomes = count == 0 ? Array.Empty<(long, RidgeOrderResult)>() :

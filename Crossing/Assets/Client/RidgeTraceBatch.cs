@@ -93,7 +93,7 @@ namespace Crossing
             internal int Add(in BattleEvent shot, RidgeCombatRules rules, Vector3 start, Vector3 end,
                 float depth, float now, in Gun gun)
             {
-                if (shot.Phase != RidgeEventPhase.Instant || shot.Source <= 0 || shot.Serial <= 0 || shot.Repaired != 0 ||
+                if (shot.Phase != RidgeEventPhase.Instant || shot.Source <= 0 || shot.Serial <= 0 || shot.IsRepair ||
                     !shot.ValidPayload(rules) || (start - end).sqrMagnitude <= .001f) return -1;
                 if (Count == rows.Length) { Dropped++; return -1; }
                 int i = 0;

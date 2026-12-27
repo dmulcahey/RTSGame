@@ -141,8 +141,8 @@ namespace Crossing
                 int fallen=YoungGrowth(growth,map,lot,pine,belt,tree.Radius,tree.Rise);
                 RootBeds(growth,map,lot,pine,paired,belt);
                 if (map.Headlands) Shoulder(growth,map,lot);
-                if (pairedRim) UnderCrown(growth,paired,pine,map,lot);
                 if (map.Foreland && pairedRim && fallen>=0) Windfall(growth,map,lot,fallen);
+                if (pairedRim) UnderCrown(growth,paired,pine,map,lot,fallen);
             }
         }
 
@@ -150,7 +150,7 @@ namespace Crossing
         // Let a few established spires at the inland side break above the
         // branches. Preserve each existing foot, lean and root proportions.
         private static void UnderCrown(ValleyMesh leaves,int paired,string pine,RidgeMap map,
-            (int X,int Y,int Width,int Depth) lot)
+            (int X,int Y,int Width,int Depth) lot,int fallen)
         {
             var plants=leaves.Plants!;
             float lip=(map.MainY-lot.Y+lot.Depth)*.001f;
@@ -182,7 +182,110 @@ namespace Crossing
                 float gain=Mathf.Min(1,Mathf.Max(tip/m.m11,1/min));
                 if (gain<1) plants[i]=(key,m*Matrix4x4.Scale(Vector3.one*gain));
             }
+            if (map.Foreland) ForestFloor(leaves,map,lot,pine,paired,fallen,shadeTrees);
         }
+
+        // Real drip lines, bare root plates and windfall form distinct
+        // growing sites. Keep every older cutting socket and all live
+        // timing intact. A cleared lot retires its own understory too.
+        private static void ForestFloor(ValleyMesh leaves,RidgeMap map,
+            (int X,int Y,int Width,int Depth) lot,string pine,int paired,int fallen,
+            (Vector3 Centre,float Reach)[] cover)
+        {
+            var plants=leaves.Plants!;
+            int count=plants.Count;
+            int climate=map.Dress(lot.X<RidgeLayout.OriginX ? 0 : 1);
+            // Expose the actual grounded bole through the leaf litter.
+            // Suppress only the centre. Keep shelter on its uphill side.
+            Vector2 heel=default,branch=default;
+            if (fallen>=0)
+            {
+                var tree=plants[fallen].Item2;
+                heel=new Vector2(tree.m03,tree.m23);
+                branch=new Vector2(tree.m01,tree.m21);
+            }
+            for (int i=paired;i<count;i++)
+            {
+                var (name,m)=plants[i];
+                if (name is not ("NurseryGreen" or "StrandSedge" or "NurseryBloom")) continue;
+                var point=new Vector2(m.m03,m.m23);
+                float shade=0;
+                foreach (var (centre,reach) in cover)
+                    shade=Mathf.Max(shade,Mathf.Clamp01(1-(point-new Vector2(centre.x,centre.z)).sqrMagnitude/(reach*reach)));
+                float slope=1-m.GetColumn(1).normalized.y;
+                float gain=ValleyTerrain.CoastalGrowth(climate,m.GetColumn(3),name,shade,slope);
+                if (branch.sqrMagnitude>0)
+                {
+                    float t=Mathf.Clamp01(Vector2.Dot(point-heel,branch)/branch.sqrMagnitude);
+                    float distance=(point-heel-branch*t).magnitude;
+                    gain*=Mathf.SmoothStep(.38f,1,Mathf.InverseLerp(.13f,.78f,distance));
+                }
+                // The old ground fans inherited the size of the orchard
+                // stock. Leave the largest in shade and reduce exposed tips.
+                var herb=ValleyTerrain.PlantEnvelope(name,map.Scale);
+                float width=herb.Radius*Mathf.Max(m.GetColumn(0).magnitude,m.GetColumn(2).magnitude);
+                float height=herb.Rise*m.GetColumn(1).magnitude;
+                // A tiny shoot already close to the soil should still
+                // emerge above the buried socket at its final height.
+                gain=Mathf.Max(gain,Mathf.Min(1,.16f/height));
+                gain=Mathf.Min(gain,(.84f+.49f*shade)/width);
+                gain=Mathf.Min(gain,(.68f+.34f*shade)/height);
+                plants[i]=(name,m*Matrix4x4.Scale(Vector3.one*gain));
+            }
+
+            // The mature bole pass skips young trees. Grow patchy collars
+            // under isolated shoots, spreading into the adjoining hollow.
+            // Separate streams keep every older root and its yaw stable.
+            for (int i=paired;i<count;i++)
+            {
+                var (name,stem)=plants[i];
+                if (name!=pine || i==fallen || stem.m11<.8f*stem.GetColumn(1).magnitude) continue;
+                float width=stem.GetColumn(0).magnitude*ValleyTerrain.PlantRadius(pine,map.Scale);
+                float shelter=Mathf.Clamp(width,.35f,.88f);
+                int rooted=0;
+                foreach (var (key,m) in plants)
+                {
+                    if (key is not ("NurseryGreen" or "StrandSedge")) continue;
+                    float dx=m.m03-stem.m03,dz=m.m23-stem.m23;
+                    if (dx*dx+dz*dz<shelter*shelter && ++rooted>=2) break;
+                }
+                if (rooted>=2) continue;
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*stem.m03),y=map.MainY-Mathf.RoundToInt(1000*stem.m23);
+                var seed=new System.Random(unchecked(x*193+y*547+climate));
+                float Pick(float a,float b)=>Mathf.Lerp(a,b,(float)seed.NextDouble());
+                int step=RidgeMap.ReliefPitch/2;
+                var fall=new Vector2(map.Grade(x-step,y)-map.Grade(x+step,y),
+                    map.Grade(x,y+step)-map.Grade(x,y-step));
+                float angle=fall.sqrMagnitude>0 ? Mathf.Atan2(fall.y,fall.x) : Pick(-Mathf.PI,Mathf.PI);
+                var down=new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
+                var across=new Vector2(-down.y,down.x)*(seed.Next(2)==0 ? -1 : 1);
+                int fans=4+Mathf.CeilToInt(6*shelter);
+                for (int j=0;j<fans;j++)
+                {
+                    float t=(j+Pick(.16f,.84f))/fans;
+                    float along=t*(j%3==0 ? -.81f : 1.66f);
+                    var d=shelter*(across*along+down*(Pick(-.48f,.41f)+.37f*along*along));
+                    int u=x+Mathf.RoundToInt(1000*d.x),v=y-Mathf.RoundToInt(1000*d.y);
+                    float room=ValleyTerrain.GrowingRoom(lot,u-lot.X,lot.Y-v);
+                    float age=(1-.62f*t)*Pick(.71f,1.19f);
+                    string key=j==0 || Pick(0,1)<.62f-.29f*t ? "NurseryGreen" : "StrandSedge";
+                    float broad=age*Pick(.58f,1.08f);
+                    var size=new Vector3(broad,age*Pick(.26f,.59f),broad*Pick(.52f,.94f));
+                    int yaw=seed.Next(360);
+                    if (room<=0) continue;
+                    var herb=ValleyTerrain.PlantEnvelope(key,map.Scale);
+                    int r=Mathf.Max(1,Mathf.RoundToInt(500*size.x*herb.Radius));
+                    var up=new Vector3(map.Grade(u-r,v)-map.Grade(u+r,v),2*r,
+                        map.Grade(u,v+r)-map.Grade(u,v-r)).normalized;
+                    float extent=herb.Radius*size.x+herb.Rise*size.y*new Vector2(up.x,up.z).magnitude;
+                    if (room<extent*.43f) continue;
+                    var foot=new Vector3(u-RidgeLayout.OriginX,map.Grade(u,v)-65,map.MainY-v)*.001f;
+                    var turn=Quaternion.FromToRotation(Vector3.up,up)*Quaternion.Euler(0,yaw,0);
+                    leaves.AddStand(key,Matrix4x4.TRS(foot,turn,size*Mathf.Min(1,room/extent)));
+                }
+            }
+        }
+
 
         // A projecting root plate has two very different growing sites.
         // Short sedges run back into the cut, taller ferns

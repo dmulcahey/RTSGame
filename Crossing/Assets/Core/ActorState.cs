@@ -157,8 +157,11 @@ namespace Crossing
                 s.Field(ref u.BasisHealth); s.Field(ref u.BasisMax); s.Field(ref u.LastScaledHealth); s.Field(ref u.LastScaledMax);
                 s.Field(ref row.Health); s.Field(ref row.Pending); s.Field(ref row.Cooldown); s.Field(ref row.TargetX); s.Field(ref row.TargetY);
                 s.Field(ref row.FiringAt);
-                // Ridge actor records have one reserved zero flag byte.
-                MatchStream.Check(!s.Flag(), "Unknown actor movement flag.");
+                // Only the Braced pilot assigns the reserved actor byte.
+                // A packed Patrol retains damage just like a deployed one.
+                var braces=(GuardBrace)s.Byte((byte)cold.Detail.DamagedBraces);
+                MatchStream.Check(game.CombatRules.ValidBraces(u.Kind,braces),"Invalid actor brace condition.");
+                if(s.Reading) cold.Detail.DamagedBraces=braces;
                 s.Field(ref row.X); s.Field(ref row.Y);
                 Unit.Route.Transfer(s,u,ref cold);
 
@@ -257,6 +260,7 @@ namespace Crossing
                 var lot = Actor(lift?.Lot);
                 MatchStream.Check(mover.Kind == Hull.Mover && mover != lot && mover.Seat == lot.Seat, "Invalid lift actors.");
                 var before = lift?.Before ?? default;
+                MatchStream.Check(before.DamagedBraces==GuardBrace.None,"Invalid brace condition on a lifted structure.");
                 Detail(ref before);
                 return s.Reading ? new HouseLift(mover, lot, before) : lift!;
             }

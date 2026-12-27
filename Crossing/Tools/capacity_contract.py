@@ -32,7 +32,7 @@ BINDINGS = {
                                         'seat*Stride/duel.SeatCount'),
     'Crossing/Server/DuelHost.cs': (
         'bySeat=newPeer?[game.SeatCount];',
-        'int limit=rules==RidgeCombatRules.Transit ? BattleEvent.HistoryLimit(scaled,rules) : BattleEvent.Limit;',
+        'int limit=rules.Travels() ? BattleEvent.HistoryLimit(scaled,rules) : BattleEvent.Limit;',
         'events.Length>limit', 'int backlog=BattleEvent.NetworkLimit(rules);',
         'if(pending.Count==backlog) expired=pending.Dequeue().Event.Serial;'),
     'Crossing/Tests/ActiveRosterChecks.cs': (

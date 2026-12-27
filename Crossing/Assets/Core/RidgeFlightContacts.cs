@@ -11,9 +11,9 @@ namespace Crossing
     {
         internal readonly struct Plate
         {
-            internal readonly double Left,Rear,Low,Right,Nose,High;
-            internal Plate(double left,double rear,double low,double right,double nose,double high)
-            { Left=left; Rear=rear; Low=low; Right=right; Nose=nose; High=high; }
+            internal readonly double Left,Rear,Low,Right,Nose,High,Slope;
+            internal Plate(double left,double rear,double low,double right,double nose,double high,int risePerMetre=0)
+            { Left=left; Rear=rear; Low=low; Right=right; Nose=nose; High=high; Slope=risePerMetre*.001; }
 
             internal Plate Fit(in RidgeSize size,int stock)
             {
@@ -69,11 +69,112 @@ namespace Crossing
             new Plate(6410,-4505,1160,7030,-3495,1910)
         };
 
+        // Separate deployed parts, in each native mesh's own millimetres.
+        // SweepShinFS has two rails and two bearings. Never fill the truss.
+        // WardWingCU folds across native R: clip U - slope*R in each strip.
+        // The last column is rise in mm per metre. test_flight_plates checks
+        // these inner volumes against a single closed receiver at every LOD.
+        private static readonly Plate[] SweepShinFS =
+        {
+            new Plate(-61,1,-67,61,612,-29),
+            new Plate(-61,1,29,61,612,67),
+            new Plate(-85,-47,-49,85,47,49),
+            new Plate(-76,576,-37,76,650,37)
+        };
+        private static readonly Plate[] WardWingCU =
+        {
+            new Plate(4,-1350,24,324,1350,98,600),
+            new Plate(312,-1350,174,676,1350,226,170),
+            new Plate(669,-1350,570,977,1350,602,-420),
+            new Plate(968,-1350,922,1162,1350,935,-780),
+            new Plate(1153,-1350,1136,1288,1350,1141,-960)
+        };
+
+        // Invert the deployed RidgeRoles.Support pose once per scale. Work
+        // in the starboard half-frame and restore the native handedness on
+        // port. Placement and bearing do not follow the moving weapon deck.
+        internal sealed class BraceFit
+        {
+            private readonly bool shin;
+            private readonly double anchor,depth,height,cos,sin,radial,axial;
+            internal readonly int Radius;
+            internal ReadOnlySpan<Plate> Sections => shin ? SweepShinFS : WardWingCU;
+
+            internal BraceFit(in RidgeSize size)
+            {
+                const double stock=RidgeScaleData.PatrolStock*.001;
+                double right=stock*size.Width/size.SourceWidth,forward=stock*size.Depth/size.SourceDepth;
+                double up=stock*size.Height/size.SourceHeight;
+                shin=size.Faction==Side.FarShore;
+                double reach;
+                if(shin)
+                {
+                    // Rotate native +F down from pin to ankle. Stretch only
+                    // along that run. Heel, pin and cross section keep gauge.
+                    double gauge=Math.Min(right,forward);
+                    anchor=322*right; height=440*up;
+                    double dr=665*right-anchor,du=70*gauge-height;
+                    double run=Math.Sqrt(dr*dr+du*du);
+                    cos=dr/run; sin=du/run;
+                    radial=1/gauge; axial=613/run;
+                    reach=anchor;
+                    foreach(ref readonly var p in Sections)
+                    {
+                        double r=anchor+Math.Max(Math.Abs(p.Rear),Math.Abs(p.Nose))*cos/axial+
+                            Math.Max(Math.Abs(p.Low),Math.Abs(p.High))*Math.Abs(sin)/radial;
+                        double f=Math.Max(Math.Abs(p.Left),Math.Abs(p.Right))/radial;
+                        reach=Math.Max(reach,Math.Sqrt(r*r+f*f));
+                    }
+                }
+                else
+                {
+                    // WardWingCU sits 68 forward and 360 up from the screen
+                    // pivot, after its 27 degree turn. It is not a flat wall.
+                    double span=stock*(size.Width+320.0)/1176.19;
+                    ref readonly var turn=ref RidgeHeading.At(270);
+                    cos=turn.Cos; sin=turn.Sin;
+                    anchor=380*span;
+                    depth=433*forward-(anchor-300*right)*sin/cos;
+                    anchor+=68*span*sin; depth+=68*span*cos;
+                    height=(875+360)*up;
+                    radial=1/(.254*span); axial=1/(.254*up);
+                    // Project the anchor onto the wing's horizontal F/U
+                    // axes. Extremes of each folded strip occur at corners.
+                    double across=Math.Abs(depth*sin-anchor*cos),along=anchor*sin+depth*cos;
+                    reach=0;
+                    foreach(ref readonly var p in Sections)
+                    {
+                        double f=across+Math.Max(Math.Abs(p.Rear),Math.Abs(p.Nose))/radial;
+                        double low=p.Low+Math.Min(p.Left*p.Slope,p.Right*p.Slope);
+                        double high=p.High+Math.Max(p.Left*p.Slope,p.Right*p.Slope);
+                        double u=Math.Max(Math.Abs(along+low/radial),Math.Abs(along+high/radial));
+                        reach=Math.Max(reach,Math.Sqrt(f*f+u*u));
+                    }
+                }
+                Radius=checked((int)Math.Ceiling(reach)+2);
+            }
+
+            internal (double R,double F,double U) Native(double r,double f,double u,int side)
+            {
+                r=r*side-anchor; f-=depth; u-=height;
+                if(shin) return (-f*radial,(r*cos+u*sin)*axial,side*(u*cos-r*sin)*radial);
+                return (-u*axial,side*(f*sin-r*cos)*radial,(r*sin+f*cos)*radial);
+            }
+        }
+
         private readonly Plate[] fitted;
         internal ReadOnlySpan<Plate> Sections => fitted;
         internal readonly int Radius;
+        internal readonly BraceFit? Braces;
+        internal int Count => fitted.Length+2*(Braces?.Sections.Length??0);
+        internal GuardBrace BraceAt(int ordinal)
+        {
+            if((uint)ordinal>=(uint)Count) throw new ArgumentOutOfRangeException(nameof(ordinal));
+            if(ordinal<fitted.Length) return GuardBrace.None;
+            return ordinal-fitted.Length<Braces!.Sections.Length ? GuardBrace.Port : GuardBrace.Starboard;
+        }
 
-        internal RidgeFlightPlate(in RidgeSize size,bool building=false)
+        internal RidgeFlightPlate(in RidgeSize size,bool building=false,bool deployed=false)
         {
             bool fs=size.Faction==Side.FarShore;
             var material=size.Kind switch
@@ -94,6 +195,12 @@ namespace Crossing
             }
             // Same rotation and integer broad-phase allowance as RidgeBody.
             Radius=checked((int)Math.Ceiling(Math.Sqrt(radius2))+2);
+            if(deployed)
+            {
+                if(size.Kind!=Hull.Patrol) throw new ArgumentException("Only Guards have braces.",nameof(size));
+                Braces=new BraceFit(size);
+                Radius=Math.Max(Radius,Braces.Radius);
+            }
         }
 
         // Choose a real target for a point gun. Keep the local nearest point
@@ -159,12 +266,21 @@ namespace Crossing
             internal FlightSection(RidgeFlightPlate fit,int ordinal)
             { Fit=fit; Ordinal=ordinal; }
 
+            internal GuardBrace Brace => Fit?.BraceAt(Ordinal)??GuardBrace.None;
+
             internal void Validate(RidgeFlightPlate? expected)
             {
-                if(Fit!=expected || Fit!=null && (uint)Ordinal>=(uint)Fit.Sections.Length)
+                if(Fit!=expected || Fit!=null && (uint)Ordinal>=(uint)Fit.Count)
                     throw new InvalidOperationException("Stale or invalid swept flight section.");
             }
         }
+
+        // Damage may remove the function, never the occupied receiver.
+        private bool BracesExposed(Unit u) => CombatRules==RidgeCombatRules.Braced &&
+            u.Kind==Hull.Patrol && u.Detail.Deployed;
+
+        private void ValidateFlightSection(Unit victim,in FlightSection section) =>
+            section.Validate(Scale.FlightPlate(sides[victim.Seat],victim.Kind,victim.BuildTicks!=0,BracesExposed(victim)));
 
         private bool FirstFlightContact(in Segment shot,int sourceId,out Hit hit,out int targetId,
             out FlightSection section,double duration=1)
@@ -181,7 +297,7 @@ namespace Crossing
             internal int Id,X,Y,DX,DY,Z,TZ,Height,Heading,FaceX,FaceY;
             internal Hull Kind;
             internal Side Faction;
-            internal bool Building;
+            internal bool Building,Braced;
 
             // CommitTravel accepts one hull axis per tick, including reverse
             // travel. There is no angular velocity or intervening turn pose.
@@ -262,7 +378,7 @@ namespace Crossing
                 {
                     ref readonly var pose=ref poses[i];
                     if(pose.Id==sourceId) continue;
-                    var fit=game.Scale.FlightPlate(pose.Faction,pose.Kind,pose.Building);
+                    var fit=game.Scale.FlightPlate(pose.Faction,pose.Kind,pose.Building,pose.Braced);
                     if(!Actor(shot,pose.Shape(game.Scale),pose.DX,pose.DY,pose.Z,pose.TZ,pose.Height,out var at,
                         duration,fit) || !at.Before(hit,i,bestRank)) continue;
                     section=fit==null ? default : new FlightSection(fit,at.Part);
@@ -298,6 +414,7 @@ namespace Crossing
                     p.DX=x-p.X; p.DY=y-p.Y;
                     p.Height=scale.For(p.Faction,p.Kind).Height;
                     p.Building=p.Kind==Hull.Dock && u.BuildTicks!=0;
+                    p.Braced=game.BracesExposed(u);
                     if(p.Kind==Hull.Dock || RidgeStats.Marine(p.Kind)) p.Z=p.TZ=RidgeCoast.Water;
                     else
                     {
@@ -307,7 +424,7 @@ namespace Crossing
                     // Same two rounds as RidgeBody.Bound for integer half
                     // extents and rotated endpoints. Include both tick ends.
                     int r=RidgeBody.IsPoint(p.Kind) ? scale.Sweep(p.Kind)+2 : RidgeBody.Bound(p.Kind,scale);
-                    if(scale.FlightPlate(p.Faction,p.Kind,p.Building) is { } plate) r=Math.Max(r,plate.Radius);
+                    if(scale.FlightPlate(p.Faction,p.Kind,p.Building,p.Braced) is { } plate) r=Math.Max(r,plate.Radius);
                     Mark(i,Column(Math.Min(x,p.X)-r),Row(Math.Min(y,p.Y)-r),
                         Column(Math.Max(x,p.X)+r),Row(Math.Max(y,p.Y)+r),ref entries,ref fine);
                 }

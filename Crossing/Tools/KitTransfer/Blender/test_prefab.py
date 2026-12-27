@@ -232,12 +232,37 @@ class PrefabTests(unittest.TestCase):
         table, = code.split('classRidgeFlightPlate')[1:]
         def plates(name, count):
             rows, = re.findall(r'privatestaticreadonlyPlate\[\]'+name+r'=\{([^{}]+)\};', table)
-            values = re.findall(r'newPlate\((-?\d+(?:,-?\d+){5})\)', rows)
+            terms = 7 if name == 'WardWingCU' else 6
+            values = re.findall(r'newPlate\((-?\d+(?:,-?\d+){'+str(terms-1)+r'})\)', rows)
             self.assertEqual(rows.removesuffix(','), ','.join('newPlate('+v+')' for v in values), name)
             self.assertEqual((len(values), len(set(values))), (count, count), name)
-            boxes = np.array([v.split(',') for v in values], dtype=float).reshape(count, 2, 3)
+            records = np.array([v.split(',') for v in values], dtype=float)
+            boxes = records[:, :6].reshape(count, 2, 3)
             self.assertTrue((boxes[:, 0] < boxes[:, 1]).all(), name)
-            return boxes
+            return boxes, records[:, 6]*.001 if terms == 7 else np.zeros(count)
+
+        # Planted Guard receivers have independent frames. A replacement
+        # mesh, socket, rig, turn or scale needs new swept pose witnesses.
+        def compact(name):
+            return re.sub(r'\s+', '', (assets/('Client/'+name+'.cs')).read_text())
+        self.assertIn('Shank="SweepShinFS"', compact('RidgeKilnModel'))
+        self.assertIn('Wing="WardWingCU"', compact('RidgeCivicModel'))
+        self.assertIn('Stock*(size.WidthM+.32f)/1.17619f', compact('RidgeWalkerFit'))
+        roles = compact('RidgeRoles')
+        for pose in ('support.SetPositionAndRotation(position,heading)',
+                     'newVector3(side*.322f,.440f,0)', 'newVector3(side*.665f,.07f,end*.338f)',
+                     'Quaternion.LookRotation(run,Vector3.Cross(Vector3.forward,run))',
+                     'run.magnitude/link.Find("Ankle").localPosition.z',
+                     'newVector3(gauge,gauge,length)', 'newVector3(Fit.Support.x,Fit.Support.y,Fit.Support.x)',
+                     'constfloatangle=27;', '.38f*post.localScale.x-.30f*Fit.Body.x',
+                     '.433f*Fit.Body.z-offset*Mathf.Tan(angle*Mathf.Deg2Rad)',
+                     'newVector3(s*.38f,.875f,depth/post.localScale.z)',
+                     'Quaternion.Euler(0,s*angle,0)', 'anchor+turn*newVector3(0,.36f,.068f)',
+                     'cheek.localRotation=turn*Quaternion.Euler(0,-90,-90);',
+                     'cheek.localScale=Vector3.one*.254f;'):
+            self.assertIn(pose, roles)
+        ankle, = [n for n in hierarchy(KITS, 'SweepShinFS')['nodes'] if n['name'] == 'Ankle']
+        self.assertEqual(ankle['position'], [0., 0., .613])
 
         # Both racks inherit commissioning scale and touch the bank at the
         # minimum Y of the native frame. Leave the centre loading lane empty.
@@ -254,8 +279,9 @@ class PrefabTests(unittest.TestCase):
         catalogue = policies.read()
         for name, kit, count in (('PatrolFS', 'HeavyFS', 5), ('PatrolCU', 'PatrolCU', 3),
                                  ('DockCU', 'DockCU', 6), ('DockFS', 'DockFS', 6),
-                                 ('DockRacks', 'FreightRack', 6)):
-            rows = plates(name, count)
+                                 ('DockRacks', 'FreightRack', 6),
+                                 ('SweepShinFS', 'SweepShinFS', 4), ('WardWingCU', 'WardWingCU', 5)):
+            rows, slopes = plates(name, count)
             master = folder/('Heavy' if kit == 'HeavyFS' else 'Masters/'+kit)
             receipt = json.loads(master.with_suffix('.json').read_text())
             self.assertEqual(kit_buffers.digest(master.with_suffix('.blend').read_bytes()), receipt['blend_sha256'])
@@ -291,6 +317,12 @@ class PrefabTests(unittest.TestCase):
                     self.assertTrue(np.isfinite(points).all())
                     parts = plate_components(points, faces)
                     for i, box in enumerate(boxes):
+                        # Shearing preserves connectedness and containment.
+                        # Compare each folded strip in its own native frame.
+                        if slopes[i]:
+                            levelled = points.copy()
+                            levelled[:, 2] -= slopes[i]*points[:, 0]
+                            parts = plate_components(levelled, faces)
                         arch = kit == 'DockCU' and i < 4
                         # CU tactical silhouette retains the saddle only.
                         omitted = kit == 'PatrolCU' and level == 2 and i < 2
@@ -298,6 +330,10 @@ class PrefabTests(unittest.TestCase):
                     bad = boxes[-1].copy()
                     if patrol:
                         bad[0, 2] = 0  # Extend the plate through the leg gap.
+                    elif kit == 'SweepShinFS':
+                        bad[0, 1] = boxes[2, 0, 1]  # Bridge ankle and pin.
+                    elif kit == 'WardWingCU':
+                        bad[0, 0] = boxes[0, 0, 0]  # Flatten the folded cheek.
                     elif kit == 'FreightRack':
                         bad[0, 0] = boxes[3, 0, 0]  # Merge neighbouring bins.
                     else:

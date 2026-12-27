@@ -221,6 +221,23 @@ namespace Crossing
             var centre=ScaleLot(fitted,Hull.Tower,spacing);
             fitted.CheckGuardSections(centre.X,centre.Y,spacing);
 
+            // The same parked positions and accepted posture orders must
+            // expose the separate receivers only under the opt-in profile.
+            void Braces(RidgeCombatRules profile,bool resized=false)
+            {
+                var b=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,
+                    survey:resized ? board.WithScale(changed) : board,combatRules:profile);
+                Scenario.Order(b,0,Ready);
+                Scenario.Order(b,1,Ready);
+                b.StageScaleDuel();
+                int fs=b.StageScaleActor(0,Hull.Patrol,(centre.X,centre.Y),hold:true);
+                int cu=b.StageScaleActor(1,Hull.Patrol,(centre.X-spacing,centre.Y),hold:true);
+                b.CheckBraceSections(fs,cu,resized);
+            }
+            Braces(RidgeCombatRules.Transit);
+            Braces(RidgeCombatRules.Braced);
+            Braces(RidgeCombatRules.Braced,true);
+
             var compact=RidgeMap.Generate(615,true).WithFrontier(true,true).WithCoast().WithBights().WithRelief();
             ScaleBattle(rules,map:compact).CheckFlightCut();
             for(int seat=0;seat<2;seat++) GuardSetup(rules).CheckDockSections(seat,rules);
@@ -508,6 +525,112 @@ namespace Crossing
             }
             finally { EnterPhase(RidgePhase.Idle); }
             Console.WriteLine("PASS staged fitted Guard sections, part ties, nose, saddle and empty gaps");
+        }
+
+        // Deliberately staged straight rays through exposed solid material.
+        // These are independent fitted-mm section measurements (stock and
+        // the anisotropic edit above), not launches or damage claims. Recut
+        // with the native flight-plate controls after any fit or rig change.
+        internal void CheckBraceSections(int fsId,int cuId,bool resized)
+        {
+            var fs=Find(fsId)!;
+            var cu=Find(cuId)!;
+            bool enabled=CombatRules==RidgeCombatRules.Braced;
+            FlightSection prior=default;
+            void Posture(FieldOp op)
+            {
+                Scenario.Order(this,fs.Seat,new Directive(Maneuver.Operate,fs.Id,(int)op));
+                Scenario.Order(this,cu.Seat,new Directive(Maneuver.Operate,cu.Id,(int)op));
+            }
+
+            void Cut(bool deployed,bool rotated=false)
+            {
+                using var staged=new Scenario.Edit(this);
+                foreach(var unit in new[]{fs,cu})
+                {
+                    if(unit.Detail.Deployed!=deployed) throw new InvalidOperationException("Missing Guard posture");
+                    unit.SetFacing(rotated ? 707 : 0,rotated ? -707 : -1000);
+                    if(rotated && enabled && deployed)
+                    {
+                        var d=unit.Detail;
+                        d.DamagedBraces=GuardBrace.Both;
+                        unit.Detail=d;
+                    }
+                }
+                EnterPhase(RidgePhase.Travel);
+                try
+                {
+                    BeginFlightContacts();
+                    EndFlightContacts();
+                    bool exposed=deployed && enabled;
+                    void Probe(Unit u,int side,(int R,int F,int U) a,(int R,int F,int U) b,
+                        int distance,bool forward=false,bool empty=false,bool hull=false)
+                    {
+                        int floor=CurrentPassages.Grade(u.MapX,u.MapY);
+                        (int X,int Y,int Z) World((int R,int F,int U) v)
+                        {
+                            int r=side*v.R,f=v.F;
+                            int dx=rotated ? (int)Math.Round((r+f)/Math.Sqrt(2)) : r;
+                            int dy=rotated ? (int)Math.Round((r-f)/Math.Sqrt(2)) : -f;
+                            return (u.MapX+dx,u.MapY+dy,floor+v.U);
+                        }
+                        var p=World(a);
+                        var q=World(b);
+                        var ray=new RidgeFlightSweep.Segment(p.X,p.Y,p.Z,q.X,q.Y,q.Z);
+                        bool found=FirstFlightContact(ray,int.MaxValue,out var hit,out int id,out var section,.5);
+                        string sample=$"{CombatRules} Guard {u.Id} {side} deployed={deployed} rotated={rotated} {a} to {b}";
+                        if(empty || !exposed && !hull)
+                        {
+                            if(found || hit.Found || id!=0 || section.Fit!=null || section.Brace!=GuardBrace.None)
+                                throw new InvalidOperationException($"Phantom {sample} hit {id}/{hit.Part}");
+                            return;
+                        }
+                        if(!found || id!=u.Id || section.Ordinal!=hit.Part || hit.Elapsed!=hit.Time*.5)
+                            throw new InvalidOperationException($"Missing {sample} hit {id}/{hit.Part}");
+                        ValidateFlightSection(u,section);
+                        GuardBrace expected=hull ? GuardBrace.None : side<0 ? GuardBrace.Port : GuardBrace.Starboard;
+                        double at=forward ? a.F+(b.F-a.F)*hit.Time : a.R+(b.R-a.R)*hit.Time;
+                        if(section.Brace!=expected || Math.Abs(at-distance)>(rotated ? 3 : 1))
+                            throw new InvalidOperationException($"{sample} expected {expected}/{distance}, got {section.Brace}/{at}");
+                        if(hull) return;
+                        if(u==cu) prior=section;
+                        var packed=Scale.FlightPlate(sides[u.Seat],Hull.Patrol,false)!;
+                        RejectFlightProbe(()=>section.Validate(packed),"deployed support as chassis");
+                        if(section.Fit!.Radius<Math.Sqrt((a.R+(b.R-a.R)*hit.Time)*(a.R+(b.R-a.R)*hit.Time)+
+                            (a.F+(b.F-a.F)*hit.Time)*(a.F+(b.F-a.F)*hit.Time)))
+                            throw new InvalidOperationException("Support outside the flight grid radius");
+                    }
+
+                    for(int side=-1;side<=1;side+=2)
+                    {
+                        // Each transverse cut crosses both sides. The nearer
+                        // one wins even when its ordinal follows the other.
+                        Probe(fs,side,(1200,0,235),(-1200,0,235),resized ? 394 : 405);
+                        Probe(cu,side,(1200,444,720),(-1200,444,720),resized ? 537 : 489);
+                        Probe(cu,side,(480,1200,720),(480,0,720),resized ? 473 : 448,forward:true);
+                        Probe(fs,side,(1200,100,235),(0,100,235),0,empty:true);
+                        Probe(cu,side,(1200,0,720),(0,0,720),0,empty:true);
+                        if(!exposed) continue;
+                        Probe(fs,side,(1200,100,198),(-1200,-100,302),resized ? 395 : 407);
+                        // Reverse the same oblique cut. Starting in the
+                        // chassis must never attribute damage to a brace.
+                        Probe(fs,side,(700,0,130),(0,0,450),resized ? 353 : 361);
+                        Probe(fs,side,(0,0,450),(700,0,130),0,hull:true);
+                        Probe(cu,side,(600,560,730),(0,0,631),resized ? 495 : 482);
+                        Probe(cu,side,(0,0,631),(600,560,730),0,hull:true);
+                    }
+                }
+                finally { EnterPhase(RidgePhase.Idle); }
+            }
+
+            Cut(false);
+            Posture(FieldOp.Deploy);
+            Cut(true);
+            Cut(true,rotated:true);
+            Posture(FieldOp.Pack);
+            Cut(false,rotated:true);
+            if(enabled) RejectFlightProbe(()=>ValidateFlightSection(cu,prior),"stale brace after packing");
+            Console.WriteLine($"PASS staged {CombatRules} Guard supports, both sides, first contact, pack, scaled={resized}");
         }
 
         private static void RejectFlightProbe(Action operation,string why)

@@ -617,7 +617,7 @@ namespace Crossing
             var receipt = cursor.Unread(view, window);
             while (receipt.Read(out var action, out int row))
             {
-                if (action.Repaired != 0)
+                if (action.IsRepair)
                 {
                     if (level > 0) PaidRepair(view, action);
                 }
@@ -718,6 +718,18 @@ namespace Crossing
 
         // Retire hidden, healed and destroyed actors before issuing a plume.
         // Rebuilding at the very same point must start with a clean emitter.
+        // A brace takes the next paid interval even if the hull also
+        // needs service. Until payment there is no awarded support socket.
+        // A coalesced refit must not leave a hull weld on its last frame.
+        internal static bool HullInterval(DuelView before, Contact target)
+        {
+            if (target.Health <= 0 || target.BuildTicks != 0 || target.Health >= target.Maximum ||
+                target.Detail.DamagedBraces != GuardBrace.None) return false;
+            if (target.Kind != Hull.Patrol || before.CombatRules != RidgeCombatRules.Braced) return true;
+            var old = RidgeSelection.Find(before, target.Id);
+            return old != null && target.SameSighting(old) && old.Detail.DamagedBraces == GuardBrace.None;
+        }
+
         private void Maintenance(DuelView view, WorkSet work)
         {
             expired.Clear();
@@ -757,9 +769,8 @@ namespace Crossing
                 var crew = RidgeSelection.Find(view, worker.Id);
                 var target = RidgeSelection.Find(view, worker.RepairId);
                 if (crew == null || target == null || target.Seat != worker.Seat ||
-                    target.Health <= 0 || target.BuildTicks != 0 || target.Health >= target.Maximum ||
                     crew.State != Work.Repair || crew.RepairId != target.Id ||
-                    crew.WorkTicks <= 0 || crew.WorkTicks >= worker.WorkTicks) continue;
+                    crew.WorkTicks <= 0 || crew.WorkTicks >= worker.WorkTicks || !HullInterval(before, target)) continue;
                 int period = level == 2 ? 4 : 8;
                 if ((view.Tick + crew.Id) / period == (before.Tick + crew.Id) / period) continue;
                 Repair(view, field.Member(crew), field.Member(target), target, false);
@@ -769,9 +780,27 @@ namespace Crossing
         // A short repair can start and finish between snapshots. The owner-only
         // payment record survives a new order, a retune and either unit's loss.
         // Look up shape only. Never move the weld to a later position.
+        internal static bool PaidBrace(DuelView view, in BattleEvent action, Contact? provider, Contact? guard) =>
+            action.Outcome == RidgeImpactOutcome.BraceRepair && action.ValidPayload(view.CombatRules) &&
+            provider != null && provider.Id == action.Source && RidgeCombatProfile.BraceService(provider.Kind) &&
+            guard != null && guard.Id == action.Target && guard.Kind == Hull.Patrol &&
+            provider.Seat == guard.Seat && view.Reports(guard) && guard.InSighting(action) &&
+            guard.X == action.TX && guard.Y == action.TY && guard.Detail.Deployed &&
+            (guard.Detail.DamagedBraces & action.Brace) == 0;
+
         private void PaidRepair(DuelView view, BattleEvent action)
         {
             var worker = Body(view, action.Source);
+            if (action.Outcome == RidgeImpactOutcome.BraceRepair)
+            {
+                // The receipt awards a specific fitting. Do not spark on the
+                // hull or the opposite brace if the reported pose has gone.
+                var guard = RidgeSelection.Find(view, action.Target);
+                if (PaidBrace(view, action, worker, guard) &&
+                    field.GuardServicePoint(guard!, action.Brace) is Vector3 socket)
+                    Service(view.FactionOf(guard!.Seat), socket, Vector3.up, ActionCue.Paid);
+                return;
+            }
             var target = Body(view, action.Target);
             if (worker != null && (!view.Reports(worker) || worker.Kind != Hull.Worker)) return;
             if (target != null && !view.Reports(target)) return;
@@ -955,9 +984,10 @@ namespace Crossing
                 if ((uint)row >= (uint)view.Events.Length) return default;
                 var shot = view.Events[row];
                 if (shot.Phase is not (RidgeEventPhase.Instant or RidgeEventPhase.Impact) ||
-                    shot.Serial <= 0 || shot.Repaired != 0 || !shot.ValidPayload(view.CombatRules)) return default;
+                    shot.Serial <= 0 || shot.IsRepair || !shot.ValidPayload(view.CombatRules)) return default;
                 var victim = RidgeSelection.ImpactTarget(view, previous, shot);
-                if (victim == null && !shot.Lethal) return default;
+                if (victim == null ? !shot.Lethal : !view.CombatRules.ValidBraces(victim.Kind, shot.Brace))
+                    return default;
                 return new ListenerEvent(view, shot, Shooter(view, shot), victim, -1);
             }
 
@@ -981,6 +1011,7 @@ namespace Crossing
                 (launch ? Source != null : Shot.Phase != RidgeEventPhase.Launch);
 
             internal bool ContactOnly => Shot.Outcome == RidgeImpactOutcome.ZeroHull;
+            internal bool RedactedBrace => Shot.Outcome == RidgeImpactOutcome.BraceHit && Shot.LaunchSerial == 0;
             internal int Kind(bool launch) => launch ? 0 : Shot.Lethal ? 2 : 1;
 
             internal enum Timbre { Silent, Light, Rail, Heavy }
@@ -1001,7 +1032,8 @@ namespace Crossing
             internal readonly long Serial;
             internal readonly int Seat, Id, Tick, X, Y, Damage;
             internal readonly Hull Kind;
-            internal readonly bool Lost;
+            internal readonly bool Lost, Harmless;
+            internal readonly GuardBrace Brace;
 
             private OwnImpact(Contact body, in BattleEvent hit)
             {
@@ -1014,6 +1046,10 @@ namespace Crossing
                 Kind = body.Kind;
                 Damage = hit.Damage;
                 Lost = hit.Lethal;
+                // Zero hull cost is shared by stopped rounds and real
+                // support failures. Keep only the authorized consequence.
+                Harmless = hit.Outcome == RidgeImpactOutcome.ZeroHull;
+                Brace = hit.Brace;
             }
 
             internal static bool Owned(DuelView view, int seat) =>
@@ -1028,6 +1064,7 @@ namespace Crossing
             {
                 var body = cue.Target;
                 if (!cue.Allows(view) || body == null || !Owned(view, body.Seat) ||
+                    !view.CombatRules.ValidBraces(body.Kind, cue.Shot.Brace) ||
                     (Lost && !cue.Shot.Lethal && Visible(view))) return this;
                 return new OwnImpact(body, cue.Shot);
             }
@@ -1163,6 +1200,14 @@ namespace Crossing
             var victim = disclosed.Target;
             float height = victim == null ? .5f : RidgeField.Height(view, victim);
             Vector3 target = At(view,victim,shot.TX,shot.TY);
+            // Without a disclosed flight the packet supplies the target's
+            // ground position, not a point on the failed assembly. Preserve
+            // its legitimate sound, persistent condition and owner warning.
+            if (disclosed.RedactedBrace)
+            {
+                Sound(view, disclosed, target);
+                return;
+            }
             bool arrival = shot.Phase == RidgeEventPhase.Impact;
             Vector3 hit = arrival ? FlightPoint(view, shot) : target + Vector3.up * height;
             Vector3 normal = Vector3.up;

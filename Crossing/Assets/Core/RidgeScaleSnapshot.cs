@@ -91,10 +91,11 @@ namespace Crossing
         public RidgeCapacityProfile Profile { get; }
         public RidgeMarine Marine { get; }
         internal readonly RidgeMountGeometry PatrolCU, PatrolFS;
-        private readonly RidgeFlightPlate guardCU,guardFS,dockCU,dockFS,racksCU,racksFS;
+        private readonly RidgeFlightPlate guardCU,guardFS,bracedCU,bracedFS,dockCU,dockFS,racksCU,racksFS;
 
-        internal RidgeFlightPlate? FlightPlate(Side side,Hull kind,bool building) => kind switch
+        internal RidgeFlightPlate? FlightPlate(Side side,Hull kind,bool building,bool braced=false) => kind switch
         {
+            Hull.Patrol when braced => side==Side.FarShore ? bracedFS : bracedCU,
             Hull.Patrol => side==Side.FarShore ? guardFS : guardCU,
             Hull.Dock => DockPlate(side,building),
             _ => null
@@ -142,6 +143,8 @@ namespace Crossing
             PatrolFS = new RidgeMountGeometry(roles[(int)Side.FarShore,(int)Hull.Patrol]);
             guardCU = new RidgeFlightPlate(For(Side.Custodians,Hull.Patrol));
             guardFS = new RidgeFlightPlate(For(Side.FarShore,Hull.Patrol));
+            bracedCU = new RidgeFlightPlate(For(Side.Custodians,Hull.Patrol),deployed:true);
+            bracedFS = new RidgeFlightPlate(For(Side.FarShore,Hull.Patrol),deployed:true);
             dockCU = new RidgeFlightPlate(For(Side.Custodians,Hull.Dock));
             dockFS = new RidgeFlightPlate(For(Side.FarShore,Hull.Dock));
             racksCU = new RidgeFlightPlate(For(Side.Custodians,Hull.Dock),true);

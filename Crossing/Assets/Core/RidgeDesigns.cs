@@ -14,6 +14,7 @@ namespace Crossing
     public struct FieldDetail
     {
         public FieldOp Mode;
+        public GuardBrace DamagedBraces;
         public int Target, Left, Total, Charge, Partner, Load, OriginX, OriginY, Destination, Health, Maximum;
         public Hull Payload;
         public bool Deployed, Fitted, Offline, Returning;
@@ -24,6 +25,7 @@ namespace Crossing
         public readonly FieldDetail Observed(Hull kind) => new FieldDetail
         {
             Deployed = kind!=Hull.Base && Deployed, Fitted = Fitted, Offline = Offline,
+            DamagedBraces = kind==Hull.Patrol ? DamagedBraces : GuardBrace.None,
             Mode = kind == Hull.Base ? FieldOp.None : Mode, Payload = Payload,
             Load = kind==Hull.Mover && Load>0 ? 1 : 0,
             Charge = kind==Hull.Eccentric && Charge>0 ? 1 : 0

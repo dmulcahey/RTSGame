@@ -1123,6 +1123,7 @@ namespace Crossing
             Detail.OriginX==other.OriginX && Detail.OriginY==other.OriginY &&
             Detail.Destination==other.Destination && Detail.Health==other.Health &&
             Detail.Maximum==other.Maximum && Detail.Payload==other.Payload &&
+            Detail.DamagedBraces==other.DamagedBraces &&
             Detail.Deployed==other.Deployed && Detail.Fitted==other.Fitted &&
             Detail.Offline==other.Offline && Detail.Returning==other.Returning &&
             Detail.SurveyX==other.SurveyX && Detail.SurveyY==other.SurveyY;
@@ -1360,7 +1361,21 @@ namespace Crossing
 
     // This match identity is independent of survey and field format.
     // Rules are immutable for the lifetime of the host and its recording.
-    public enum RidgeCombatRules : byte { Original=1, District=2, Transit=3 }
+    public enum RidgeCombatRules : byte { Original=1, District=2, Transit=3, Braced=4 }
+
+    // A brace belongs to the vehicle. Port and starboard are its own
+    // sides, independent of either seat, heading on screen or camera.
+    [Flags] public enum GuardBrace : byte { None=0, Port=1, Starboard=2, Both=Port|Starboard }
+
+    public static class RidgeCombatProfile
+    {
+        public static bool Travels(this RidgeCombatRules rules) =>
+            rules is RidgeCombatRules.Transit or RidgeCombatRules.Braced;
+        public static bool BraceService(Hull kind) => kind is Hull.Worker or Hull.Cradle or Hull.Workshop;
+        public static bool ValidBraces(this RidgeCombatRules rules,Hull kind,GuardBrace value) =>
+            value==GuardBrace.None || rules==RidgeCombatRules.Braced && kind==Hull.Patrol &&
+            (value&~GuardBrace.Both)==0;
+    }
 
     public enum RidgeEventPhase : byte { Instant, Launch, Segment, Impact, Expire }
 
@@ -1394,7 +1409,7 @@ namespace Crossing
         // actor plus one segment and one terminal per earlier round. Reserve
         // against the installed roster, never the concealed current count.
         private static int Reserve(int actors, RidgeCombatRules rules) =>
-            rules==RidgeCombatRules.Transit ? checked(2*actors+2*Duel.FlightLimit) : actors;
+            rules.Travels() ? checked(2*actors+2*Duel.FlightLimit) : actors;
         public static int HistoryLimit(bool worldScale, RidgeCombatRules rules) =>
             Reserve(HistoryLimit(worldScale),rules);
         public static int NetworkLimit(RidgeCombatRules rules) => Reserve(Backlog,rules);
@@ -1496,15 +1511,32 @@ namespace Crossing
         public int Tick, Source, Target, X, Y, Z, TX, TY, TZ, Damage, Repaired;
         public RidgeEventPhase Phase;
         public RidgeImpactOutcome Outcome;
+        public GuardBrace Brace;
+        public readonly bool IsRepair => Repaired>0 || Outcome==RidgeImpactOutcome.BraceRepair;
 
         // Packet readers own time, map and serial validation. In particular,
         // zero health loss alone never establishes an intercepted shot.
         public readonly bool ValidPayload(RidgeCombatRules rules)
         {
             if(!RidgeImpactResult.Known(rules) || !ValidBore()) return false;
+            // A non-hull consequence cannot masquerade as a stopped
+            // impact, a health delta or a directed shot from a repairer.
+            if(Brace!=GuardBrace.None || Outcome is RidgeImpactOutcome.BraceHit or RidgeImpactOutcome.BraceRepair)
+            {
+                // A persistent contact can lose both supports, but each
+                // swept contact or paid cycle acts on just one side.
+                if(Brace is GuardBrace.None or GuardBrace.Both || !rules.ValidBraces(Hull.Patrol,Brace) ||
+                    Damage!=0 || Repaired!=0 || Lethal || Target<=0) return false;
+                if(Outcome==RidgeImpactOutcome.BraceRepair)
+                    return Phase==RidgeEventPhase.Instant && Source>0 && Source!=Target &&
+                        Z==0 && TZ==0 && LaunchSerial==0;
+                return Outcome==RidgeImpactOutcome.BraceHit && Phase==RidgeEventPhase.Impact &&
+                    Source==-1 && Serial>0 && LaunchSerial>=0 && LaunchSerial<Serial &&
+                    X==TX && Y==TY && Z==TZ;
+            }
             if(Phase!=RidgeEventPhase.Instant)
             {
-                if(rules!=RidgeCombatRules.Transit || Repaired!=0 || Serial<=0 ||
+                if(!rules.Travels() || Repaired!=0 || Serial<=0 ||
                     LaunchSerial<0 || LaunchSerial>Serial) return false;
                 bool point=X==TX && Y==TY && Z==TZ;
                 bool empty=Damage==0 && !Lethal && Outcome==RidgeImpactOutcome.None;

@@ -32,9 +32,10 @@ namespace Crossing
                 board=specified;
             }
             int? guardSpeed=null;
+            var pilot=RidgeCombatRules.Original;
             if (args.Length==8)
             {
-                if (!DuelSession.ReadTransit(bot,board,args[7],out int speed)) return 2;
+                if (!DuelSession.ReadTransit(bot,board,args[7],out int speed,out pilot)) return 2;
                 guardSpeed=speed;
             }
             using var listener = new TcpListener(address, port);
@@ -66,7 +67,7 @@ namespace Crossing
                         RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank * 2));
                     int starts = Draw(0) + RidgeMap.StartsPerBank * Draw(1);
                     game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts, worldScale:true,
-                        combatRules:guardSpeed.HasValue ? RidgeCombatRules.Transit : RidgeCombatRules.Original,
+                        combatRules:pilot,
                         guardProjectileSpeed:guardSpeed);
                 }
                 // Only the public paired lobby assigns seats by invitation order.
@@ -722,7 +723,7 @@ namespace Crossing
                 bool scaled, RidgeCombatRules rules)
             {
                 // Legacy synthetic pressure batches may span more than a small map's local history.
-                int limit = rules == RidgeCombatRules.Transit ? BattleEvent.HistoryLimit(scaled, rules) : BattleEvent.Limit;
+                int limit = rules.Travels() ? BattleEvent.HistoryLimit(scaled, rules) : BattleEvent.Limit;
                 if (through < queuedSerial || cut < 0 || cut > through || events.Length > limit ||
                     (events.Length != 0 && events[^1].Serial != through)) return false;
                 // A lost sight grant retires cues even if this peer skipped the

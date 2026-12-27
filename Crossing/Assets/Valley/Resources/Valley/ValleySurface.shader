@@ -9,6 +9,7 @@ Shader "Crossing/ValleySurface"
         [HideInInspector] _RareCargo("Rare ore", Float) = 0
         [HideInInspector] _RidgeScar("Skin area", Vector) = (0,0,0,0)
         [HideInInspector] _RidgeLoss("Missing health", Float) = 0
+        [HideInInspector] _BrokenSupport("Exposed support failure", Float) = 0
         [PerRendererData] [HideInInspector] _RidgeRoleHistory("Rigid role history", Float) = 0
         _Stone("River rock", 2D) = "gray" {}
         _Asphalt("Asphalt", 2D) = "gray" {}
@@ -139,6 +140,7 @@ Shader "Crossing/ValleySurface"
                 float4 _SpanBay;
                 float4 _ApronSize, _ApronBanks, _ApronEdge;
                 float _RidgeLoss;
+                float _BrokenSupport;
                 float _TerminalFinish;
             CBUFFER_END
             #include "RidgeAperture.hlsl"
@@ -2233,9 +2235,10 @@ Shader "Crossing/ValleySurface"
                         float3 scree = lerp(grains.binder,grains.flint,grains.chips);
                         float3 plate = lerp(scree,bed.pigment,intact);
                         plate *= (1-.36*scour)*lerp(1,float3(.56,.74,.48),weed);
-                        // Only the high rock crowns carry the three-way
-                        // crease, face and edge tint of the split geometry.
-                        if (i.edges.y<.5 && i.edges.x<-.5)
+                        // Both the high crowns and the fitted tidal courses
+                        // carry authored cleavage. A zero sediment fraction
+                        // alone can also mean an unbroken bank.
+                        if (i.edges.y<.5 && i.edges.x<=0)
                         {
                             float crownDry = smoothstep(.45,.75,i.edges.z);
                             // Preserve the cut faces at command distance. The
@@ -2248,7 +2251,12 @@ Shader "Crossing/ValleySurface"
                             float3 slate = lerp(float3(.32,.39,.46),float3(.81,.96,1.08),face);
                             float3 tint = clamp((i.color.rgb+.09)/(mineral+.09),.69,1.16);
                             float3 plane = lerp(slate,float3(1.55,1.57,1.48),breakEdge)*tint;
-                            plate *= lerp(1,plane,crownDry);
+                            // Strand uses neutral RGB and dry top owns alpha.
+                            // Ramp the new ledges over one stored colour step.
+                            // The older explicitly tagged rock stays unchanged.
+                            float chroma = max(abs(i.color.r-i.color.g),abs(i.color.b-i.color.g));
+                            float fracture = i.edges.x<-.5 ? 1 : saturate(255*chroma);
+                            plate *= lerp(1,plane,crownDry*fracture);
                         }
                         float stoneRough = lerp(.75,bed.roughness-.064*scour,intact);
                         float3 bedTilt = bed.tilt;
@@ -2909,6 +2917,30 @@ Shader "Crossing/ValleySurface"
                     }
                 }
                 RidgeScar(i.local,_RidgeScar,_RidgeLoss,albedo,metal,roughness);
+                // Stripped cladding wraps the failed fitting in rest space.
+                // The private report awards a side, never a fracture origin.
+                // Keep its collision shape and let the fine tears fade first.
+                UNITY_BRANCH if (_BrokenSupport>.5)
+                {
+                    float run=i.local.x+.61*i.local.y;
+                    float seam=i.local.z-.22+.28*run-.37*abs(run-.51);
+                    float span=clamp(length(fwidth(i.local)),.003,.25);
+                    float fine=1-smoothstep(.012,.063,span);
+                    float tooth=abs(frac(8.2*run+1.5*seam)-.5);
+                    float bend=seam+.078*abs(frac(2.7*run)-.5)+.042*tooth*fine;
+                    float split=min(abs(bend),abs(bend+.56*abs(run-.84)+.018));
+                    float rip=1-smoothstep(.008,.018+span,split);
+                    float lip=1-smoothstep(.026,.066+span,split);
+                    float peel=1-smoothstep(.085,.21+span,split+fine*(tooth-.25)*.17);
+                    float3 axis=abs(SafeNormalize(i.localNormal));
+                    float bevel=smoothstep(.08,.29,1-max(max(axis.x,axis.y),axis.z));
+                    float bright=saturate(lip*fine+.39*bevel);
+                    float3 bed=lerp(float3(.032,.027,.022),float3(.40,.137,.038),peel);
+                    float3 raw=lerp(bed,float3(.71,.574,.40),bright);
+                    albedo=lerp(raw,albedo,.22*(1-peel))*(1-.94*rip*fine);
+                    roughness=lerp(.79,.37,bright);
+                    metal=lerp(.16,.71,bright);
+                }
                 float4 coord = TransformWorldToShadowCoord(i.world, false);
                 Light sun = GetMainLight(coord, true, false);
                 float keyFade = GetMainLightShadowFade(i.world);

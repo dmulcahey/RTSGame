@@ -113,6 +113,9 @@ namespace Crossing
         internal static bool CanOperate(Side own,Hull kind,int health,int buildTicks) =>
             health>0 && buildTicks==0 && RidgeDesigns.Supports(own,kind);
 
+        public static bool NeedsService(Contact u) =>
+            u.Health<u.Maximum || u.Detail.DamagedBraces!=GuardBrace.None;
+
         internal static bool FieldCrew(Hull kind) => kind is Hull.Patrol or Hull.Heavy or Hull.Scout;
 
         private static FieldOp[] CrewOptions(Hull kind,bool deployed) =>
@@ -186,11 +189,13 @@ namespace Crossing
             return (Targeted(op,kind) ? target<=0 : target!=0) ? "Choose a valid target." : "";
         }
 
-        internal static string CrewNeed(bool eligible,Hull kind,bool deployed,Work state,FieldOp op,int target)
+        internal static string CrewNeed(bool eligible,Hull kind,in FieldDetail detail,Work state,FieldOp op,int target)
         {
+            bool deployed=detail.Deployed;
             bool offered=eligible && Array.IndexOf(CrewOptions(kind,deployed),op)>=0;
             string shape=OperationShape(offered,kind,op,target);
             if(shape.Length!=0) return shape;
+            if(!deployed && detail.DamagedBraces!=GuardBrace.None) return "Repair the Guard’s braces before deploying.";
             return deployed || state==Work.Idle ? "" : "Stop before deploying.";
         }
 
@@ -203,7 +208,7 @@ namespace Crossing
         internal static string Need(RuleQuery v,Contact actor,FieldOp op,int target=0)
         {
             if(FieldCrew(actor.Kind)) return CrewNeed(CanOperate(v.Seat,v.Own,actor),actor.Kind,
-                actor.Detail.Deployed,actor.State,op,target);
+                actor.Detail,actor.State,op,target);
             if(Handling(actor.Kind,op)) return CargoOperation(v.HarvestFacts(target),actor,op,target,out _);
             string shape=OperationShape(Array.IndexOf(Options(v,actor),op)>=0,actor.Kind,op,target);
             if(shape.Length!=0) return shape;
@@ -280,7 +285,7 @@ namespace Crossing
             if(RidgeActions.FieldCrew(u.Kind))
             {
                 bool eligible=RidgeActions.CanOperate(sides[u.Seat],u.Kind,u.Health,u.BuildTicks);
-                if(RidgeActions.CrewNeed(eligible,u.Kind,u.Detail.Deployed,u.State,op,target)!="" ||
+                if(RidgeActions.CrewNeed(eligible,u.Kind,u.Detail,u.State,op,target)!="" ||
                     layout.WorldScale && RidgeActions.InvalidExact(u.Kind,op,order.Flags)) return false;
                 // Only a scout changes its optics. Keep confirmed contacts
                 // across unrelated posture orders issued at the same tick.
@@ -289,7 +294,7 @@ namespace Crossing
                     if(u.Detail.Deployed) decision.LocalSight=true;
                     else RedirectSight(u,ref decision);
                 }
-                if(u.Detail.Deployed) u.Detail=default;
+                if(u.Detail.Deployed) u.Detail=new FieldDetail { DamagedBraces=u.Detail.DamagedBraces };
                 else
                 {
                     RidgeStop(u);

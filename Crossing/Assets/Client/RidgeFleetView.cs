@@ -49,7 +49,7 @@ namespace Crossing
         internal static float Height(Hull kind) => kind==Hull.Dock ? 1.65f : .60f;
         private static Vector3 Rack(int sign) => new Vector3(sign*6,Deck,-4);
         internal static bool Assembled(DuelView v,Contact c) =>
-            c.BuildTicks==0 || (v.CombatRules!=RidgeCombatRules.Transit &&
+            c.BuildTicks==0 || (!v.CombatRules.Travels() &&
                 v.Reports(c) && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
 
         // Extents of the authored waterlines, in local metres. Keep the

@@ -37,10 +37,10 @@ namespace Crossing
                     Reproduce a scaled v18 coastal Original exactly before replaying its orders on v19.
                   record MATCH --output FILE --district 1
                     Same survey and player orders with District combat. Requires an exact Original rerun.
-                  record MATCH --output FILE --transit 1 [--guard-projectile-speed N]
+                  record MATCH --output FILE (--transit 1 | --braced 1) [--guard-projectile-speed N]
                     Same controls on a scaled relief Original. Set the Guard round speed in mm/s at launch.
                   rules --key guardProjectileSpeed
-                    Show the Transit playtest setting. It is separate from the live preset.
+                    Show the Guard speed for Transit and Braced. It is separate from the live preset.
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1 | --maneuvers 1]
                   record --output FILE --movement-roster TOTAL --participants N
@@ -159,7 +159,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         string? input = a.Flag("rules"), key = a.Flag("key"), output = a.Flag("output");
                         a.End();
                         if(key==Duel.GuardProjectileSpeed.Key && input!=null)
-                            throw new ArgumentException("Inspect the Transit setting without --rules.");
+                            throw new ArgumentException("Inspect Guard projectile speed without --rules.");
                         Console.Write(ScenarioRules.Describe(ScenarioRules.Load(input), key, output));
                         break;
                     }
@@ -174,13 +174,15 @@ All artifacts are private. Exports require new files. Successful migrations and 
                     case "record":
                     {
                         string destination = Output(a);
-                        bool transit=a.Number("transit",0,1)==1;
+                        bool braced=a.Requested("braced");
+                        bool transit=braced || a.Number("transit",0,1)==1;
                         if(transit || a.Number("district",0,1)==1)
                         {
                             string path=a.Word();
                             int? speed=transit ? a.Number("guard-projectile-speed",Duel.GuardProjectileSpeed.Initial) : null;
                             a.End();
                             Export(destination,RecordCombat(Read(path),
+                                braced ? RidgeCombatRules.Braced :
                                 transit ? RidgeCombatRules.Transit : RidgeCombatRules.District,speed));
                             break;
                         }
@@ -652,10 +654,10 @@ All artifacts are private. Exports require new files. Successful migrations and 
 
         internal static RecordedMatch RecordCombat(byte[] bytes,RidgeCombatRules combat,int? guardProjectileSpeed=null)
         {
-            if(combat is not (RidgeCombatRules.District or RidgeCombatRules.Transit) ||
-                guardProjectileSpeed.HasValue && (combat!=RidgeCombatRules.Transit ||
+            if(combat!=RidgeCombatRules.District && !combat.Travels() ||
+                guardProjectileSpeed.HasValue && (!combat.Travels() ||
                 !Duel.GuardProjectileSpeed.Accepts(guardProjectileSpeed.Value)))
-                throw new ArgumentException("Choose District or Transit. Inspect the Transit range with rules --key guardProjectileSpeed.");
+                throw new ArgumentException("Choose District, Transit or Braced. Inspect the Guard range with rules --key guardProjectileSpeed.");
             var source=OpenArchive(bytes,true);
             if(source.Staged || source.StartTick!=0 || source.InputCount==0 ||
                 source.CombatRules!=RidgeCombatRules.Original || source.Seed==null ||
@@ -664,8 +666,8 @@ All artifacts are private. Exports require new files. Successful migrations and 
             var opening=source.Fork(0,0);
             if(!opening.Participants.Paired)
                 throw new InvalidDataException("Combat comparisons require paired Original player orders.");
-            if(combat==RidgeCombatRules.Transit && !Duel.SupportsTransitSurvey(opening.View(0).Layout))
-                throw new InvalidDataException("Transit needs an Original recording on a scaled relief survey.");
+            if(combat.Travels() && !Duel.SupportsTransitSurvey(opening.View(0).Layout))
+                throw new InvalidDataException("Guard travel needs an Original recording on a scaled relief survey.");
             var baseline=DuelChecks.RerecordImpact(source,RidgeCombatRules.Original);
             if(!baseline.Encode().AsSpan().SequenceEqual(bytes))
                 throw new InvalidDataException("Fresh Original control changed. Keep the source and check its setup.");

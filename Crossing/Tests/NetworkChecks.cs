@@ -28,12 +28,12 @@ internal static partial class NetworkChecks
     {
         // Independent protocol assertion. A new peer requires a deliberate
         // update here and an old-peer refusal in StalledReader.
-        const uint expected = 0x32334C44u;
+        const uint expected = 0x33334C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x31334C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x32334C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -103,6 +103,10 @@ internal static partial class NetworkChecks
         {
             Require(c.Id > 0 && ids.Add(c.Id) && c.Health > 0 && c.Health <= c.Maximum,
                 $"duplicate or dead contact {c.Id}");
+            var braces=c.Detail.DamagedBraces;
+            Require(braces==GuardBrace.None || view.CombatRules==RidgeCombatRules.Braced &&
+                c.Kind==Hull.Patrol && braces is GuardBrace.Port or GuardBrace.Starboard or GuardBrace.Both,
+                $"invalid brace condition for {c.Id}");
             if (c.Seat == view.Seat) continue;
             Require(c.TargetX == c.X && c.TargetY == c.Y && c.Cargo == 0 && c.Queued == 0 &&
                 c.QueueTicks == 0 && c.NodeId == -1 && c.AttackId == -1 && c.RepairId == -1 &&
@@ -128,6 +132,15 @@ internal static partial class NetworkChecks
             Require(hit.Phase == RidgeEventPhase.Launch ?
                 Math.Abs(Math.Sqrt(square)-short.MaxValue) <= Math.Sqrt(3)/2 : square == 0,
                 "missing, malformed or undisclosed launch bore");
+            bool braceHit=hit.Outcome==RidgeImpactOutcome.BraceHit, fixedBrace=hit.Outcome==RidgeImpactOutcome.BraceRepair;
+            Require((hit.Brace!=GuardBrace.None)==(braceHit || fixedBrace) && hit.IsRepair==(fixedBrace || hit.Repaired>0),
+                "wrong brace or repair classification");
+            if(braceHit || fixedBrace)
+                Require(view.CombatRules==RidgeCombatRules.Braced && !hit.Lethal && hit.Damage==0 && hit.Repaired==0 &&
+                    (braceHit ? hit.Phase==RidgeEventPhase.Impact && hit.Brace is GuardBrace.Port or GuardBrace.Starboard :
+                        hit.Phase==RidgeEventPhase.Instant && hit.Brace is GuardBrace.Port or GuardBrace.Starboard) &&
+                    (view.ReportedContact(hit.Target) is not { } target || target.Kind==Hull.Patrol),
+                    "invalid brace consequence");
             if (hit.Phase == RidgeEventPhase.Instant)
                 Require(hit.LaunchSerial == 0 && hit.Z == 0 && hit.TZ == 0, "instant event acquired a flight");
             else
@@ -135,7 +148,7 @@ internal static partial class NetworkChecks
                 bool launch = hit.Phase == RidgeEventPhase.Launch;
                 bool contact = hit.Phase == RidgeEventPhase.Impact;
                 bool point = (hit.X,hit.Y,hit.Z) == (hit.TX,hit.TY,hit.TZ);
-                Require(view.CombatRules == RidgeCombatRules.Transit && hit.Repaired == 0 &&
+                Require(view.CombatRules is RidgeCombatRules.Transit or RidgeCombatRules.Braced && hit.Repaired == 0 &&
                     (launch ? hit.Source > 0 && hit.LaunchSerial == serial :
                         hit.Source == -1 && hit.LaunchSerial >= 0 && hit.LaunchSerial < serial) &&
                     (contact ? hit.Target > 0 : hit.Target == -1) &&
@@ -149,7 +162,8 @@ internal static partial class NetworkChecks
                 }
             }
             Require(hit.Target > 0, "missing target");
-            if (hit.Repaired == 0)
+            if (braceHit) continue;
+            if (!fixedBrace && hit.Repaired == 0)
                 Require((view.CombatRules==RidgeCombatRules.Original ?
                         hit.Damage>0 && hit.Outcome==RidgeImpactOutcome.None :
                         hit.Damage==0 ? hit.Outcome==RidgeImpactOutcome.ZeroHull && !hit.Lethal :
@@ -157,14 +171,15 @@ internal static partial class NetworkChecks
                     hit.Source == -1 && hit.X == hit.TX && hit.Y == hit.TY), "invalid impact or hidden muzzle leak");
             else
             {
-                Require(hit.Repaired is >= 1 and <= 100 && hit.Source > 0 &&
-                    (hit.Source != hit.Target || (hit.X, hit.Y) == (hit.TX, hit.TY)) &&
-                    hit.Damage == 0 && !hit.Lethal && hit.Outcome==RidgeImpactOutcome.None, "mixed attack and repair payload");
+                Require((fixedBrace || hit.Repaired is >= 1 and <= 100 && hit.Outcome==RidgeImpactOutcome.None) &&
+                    hit.Source > 0 && (hit.Source != hit.Target || !fixedBrace && (hit.X, hit.Y) == (hit.TX, hit.TY)) &&
+                    hit.Damage == 0 && !hit.Lethal, "mixed attack and repair payload");
                 // Queued events can outlive either actor. IDs are never reused.
                 foreach (var c in view.Units)
                 {
                     if (c.Id == hit.Source) Require(c.Seat == view.Seat &&
-                        c.Kind is Hull.Worker or Hull.Thimble or Hull.Workshop or Hull.Ward or Hull.Cradle,
+                        (fixedBrace ? c.Kind is Hull.Worker or Hull.Workshop or Hull.Cradle :
+                            c.Kind is Hull.Worker or Hull.Thimble or Hull.Workshop or Hull.Ward or Hull.Cradle),
                         "repair was disclosed to a rival or came from an invalid operator");
                     if (c.Id == hit.Target) Require(c.Seat == view.Seat, "foreign patient in repair event");
                 }
@@ -189,7 +204,8 @@ internal static partial class NetworkChecks
             var other = east.Units.Find(u => u.Id == c.Id);
             if (other == null) continue;
             Require(c.Seat == other.Seat && c.Kind == other.Kind && c.X == other.X && c.Y == other.Y &&
-                c.Maximum == other.Maximum && c.Health == other.Health, $"physical disagreement on {c.Id}");
+                c.Maximum == other.Maximum && c.Health == other.Health && c.Detail.DamagedBraces==other.Detail.DamagedBraces,
+                $"physical disagreement on {c.Id}");
         }
     }
 
@@ -1031,7 +1047,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {

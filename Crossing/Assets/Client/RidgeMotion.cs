@@ -483,7 +483,7 @@ namespace Crossing
         // A Transit Guard's fitted armor uses this axis even at rest and in
         // reverse. Its turret, order and travel displacement are independent.
         private static bool TransitGuard(DuelView view,Contact unit) =>
-            unit.Kind==Hull.Patrol && unit.WorldScale && view.CombatRules==RidgeCombatRules.Transit;
+            unit.Kind==Hull.Patrol && unit.WorldScale && view.CombatRules.Travels();
 
         private struct Track
         {

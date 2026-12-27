@@ -90,7 +90,7 @@ namespace Crossing
             kind is Hull.Sifter or Hull.Parasol or Hull.Shuttle or Hull.Eccentric or Hull.Mover;
 
         internal static bool HoldingCover(Hull kind,FieldDetail d) =>
-            kind is Hull.Patrol or Hull.Heavy && d.Deployed;
+            kind is Hull.Patrol or Hull.Heavy && d.Deployed && d.DamagedBraces==GuardBrace.None;
         internal static bool CoveringCrew(Hull kind,FieldDetail d) =>
             kind==Hull.Parasol && d.Deployed && !d.Fitted && d.Mode==FieldOp.None;
 
@@ -189,7 +189,7 @@ namespace Crossing
                 return "Choose an available friendly target.";
             if(op==FieldOp.Service)
             {
-                if(!RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind) || other.Health>=other.Maximum ||
+                if(!RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind) || !NeedsService(other) ||
                     other.State!=Work.Idle || other.BoardingId>0 || other.Detail.Mode!=FieldOp.None)
                     return "Choose a damaged stationary ground crew.";
                 if(!AtFarSite(v.Layout,actor.Kind,actor.X,actor.Y,other.Kind,other.X,other.Y))
@@ -453,17 +453,14 @@ namespace Crossing
                     RidgeActions.AtColdWorkshop(CurrentPassages,seat,shop,u.MapX,u.MapY) :
                 target!=null && target.Detail.Mode==FieldOp.None && stock[seat]>=terms.RepairCost &&
                     RidgeActions.AtFarSite(CurrentPassages,u.Kind,u.MapX,u.MapY,target.Kind,target.MapX,target.MapY);
-            if(valid && target!=null && target.Health>0 && target.Health<target.Maximum && Stationary(target))
+            if(valid && target!=null && target.Health>0 && NeedsService(target) && Stationary(target))
             {
                 if(--u.FieldLeft>0) return;
                 if(!FarContested(target))
                 {
-                    int restored=Math.Min(target.Maximum-target.Health,terms.RepairAmount);
                     if(!self) stock[seat]-=terms.RepairCost;
-                    target.Health+=restored;
-                    CrewRepair(target);
-                    RidgeServiceEvent(u,target,restored);
-                    if(target.Health<target.Maximum && (self || stock[seat]>=Config.RepairCost))
+                    FinishService(u,target,terms,mechanical:!self,credit:false);
+                    if(NeedsService(target) && (self || stock[seat]>=Config.RepairCost))
                     {
                         u.RepairTerms=Config;
                         u.FieldLeft=u.FieldTotal=Config.RepairTicks;

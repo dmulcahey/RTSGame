@@ -29,6 +29,7 @@ namespace Crossing.Editor
             PicksUseTheDisplayedWalkerAndRampOverride();
             InputUsesOnlyTheSubmittedFrame();
             DensePicksPreserveDepthOrderAndRevocation();
+            DeployedSweepPicksSurviveRetirement();
             SelectionAndGroupsRetireWithTheirIdentity();
             KeyboardGroupsRespectDelegationAndCarriers();
             ReassignedAndRevealedWalkersLoseTheirStride(1,Hull.Worker,0,false);
@@ -594,19 +595,22 @@ namespace Crossing.Editor
             return field;
         }
 
-        private static void Project(RidgeField field,RidgeMotion motion)
+        private static void Project(RidgeField field,RidgeMotion motion,RidgeRoles? fittings=null)
         {
             var company=field.Company;
             // The disabled mirror is ignored. Observe the real primary
             // commands through the Company's editor inspection hook.
+            fittings?.Begin(motion.Frame.Report,motion.Groups);
             company.Begin(field.Lens,field.Lens,motion.Frame);
             foreach(var actor in motion.Groups.Company)
             {
                 var pose=motion[actor.Id];
+                var deck=fittings?.Add(actor,pose.Faction,pose.Position,pose.Rotation,pose.Travel,pose.Weight) ?? Vector4.zero;
                 company.Add(new RidgeActorKey(motion.Frame.Report,actor),pose.Position,pose.Rotation,
-                    pose.Travel,pose.Weight,Vector4.zero,false,worldScale:true,snapshot:Map.Scale);
+                    pose.Travel,pose.Weight,deck,RidgeCompany.Armoured(actor.Kind,pose.Faction),worldScale:true,snapshot:Map.Scale);
             }
             company.Draw();
+            fittings?.Draw();
         }
 
         private static void OutputPass(RidgeField field,int frame)
@@ -795,6 +799,66 @@ namespace Crossing.Editor
                 field.RevokeInput();
                 Check(!field.AcceptsInput(next,edge,4) && !field.SubmitInput(lens,4,4) && Pick(next)==-1,
                     "An explicit cut kept the last pick.");
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
+        // Deliberate maintenance-height shot through the outer shoe, beyond
+        // the 510 mm body and every stock Sweep shin. All three native LODs
+        // contain this pixel. Pack it before dispatching the submitted edge.
+        private static void DeployedSweepPicksSurviveRetirement()
+        {
+            var owner=new GameObject("Sweep fitting picks");
+            try
+            {
+                using var motion=new RidgeMotion();
+                var valley=Empty<ValleyScene>();
+                var lens=new GameObject("Sweep lens").AddComponent<Camera>();
+                lens.transform.SetParent(owner.transform,false);
+                lens.fieldOfView=39;
+                using var company=new RidgeCompany((draw,mesh,n)=>{});
+                using var fittings=new RidgeRoles(owner.transform);
+                var field=PickField(lens,motion,valley,company);
+                typeof(RidgeField).GetField("roles",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(field,fittings);
+                DuelView Sample(int tick,bool deployed,long sight=1)
+                {
+                    var guard=Actor(kind:Hull.Patrol,sighting:sight);
+                    guard.FaceY=-1000;
+                    guard.Detail=new FieldDetail { Deployed=deployed };
+                    return new DuelView { Tick=tick,Map=Arena.Ridge,Layout=Map,Units=new[]{guard},
+                        CombatRules=RidgeCombatRules.Braced }.PairedView(Side.FarShore,Side.Custodians);
+                }
+                void Show(DuelView sample,int frame)
+                {
+                    motion.Advance(sample,valley,0,0,true);
+                    lens.transform.SetPositionAndRotation(motion[1].Position+new Vector3(.56f,.035f,3),Quaternion.Euler(0,180,0));
+                    Project(field,motion,fittings);
+                    field.PrepareInput(frame);
+                    OutputPass(field,frame);
+                    Check(field.SubmitInput(lens,frame,frame),"Sweep pick lacks submitted pose.");
+                }
+                var up=Sample(Tick,true);
+                Show(up,1);
+                Vector2 Pixel(float x,float y) => lens.WorldToScreenPoint(motion[1].Position+new Vector3(x,y,0));
+                var toe=Pixel(.56f,.035f);
+                var outside=Pixel(.60f,.035f);
+                var head=Pixel(.34f,.88f);
+                var body=Pixel(0,.30f);
+                Check(RidgeSelection.Pick(field,up,toe)==1 && RidgeSelection.Pick(field,up,outside)==-1 &&
+                    RidgeSelection.Pick(field,up,head)==1 && RidgeSelection.Pick(field,up,body)==1,"Missed a deployed shoe, filled a gap or lost the head.");
+                var edge=new RidgeInputAcquisition.Edge(1,1.5,toe,lens.targetDisplay,1,
+                    RidgeInputAcquisition.Button.None,RidgeInputAcquisition.Button.Left,
+                    RidgeInputAcquisition.Chord.None,field.SubmittedSequence);
+                var down=Sample(Tick+1,false);
+                Check(field.RetireInput(down)!=null,"No outgoing shoe pose.");
+                Show(down,2);
+                Check(RidgeSelection.Pick(field,down,toe)==-1 && RidgeSelection.Pick(field,down,head)==1 &&
+                    field.BeginInput(down,edge,2),"Packed shoe stayed selectable or retired input was lost.");
+                Check(RidgeSelection.Pick(field,down,toe)==1 && RidgeSelection.Pick(field,down,outside)==-1 &&
+                    RidgeSelection.Pick(field,down,head)==1 && RidgeSelection.Pick(field,down,body)==1 &&
+                    RidgeSelection.TargetAt(field,Sample(Tick+2,true,2),toe).What==RidgeSelection.Subject.Lost,
+                    "Stale fitting missed its original surface or selected a replacement.");
+                field.EndInput();
             }
             finally { Object.DestroyImmediate(owner); }
         }

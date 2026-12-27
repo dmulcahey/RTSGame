@@ -15,17 +15,17 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL32 adds the Transit profile and 64-bit event cursors only on
-    // Transit reports. The Original and District packet layouts stay exact.
+    // DL33 admits the Braced opt-in report. Original, District and Transit
+    // retain their exact layouts. Only flight profiles use 64-bit cursors.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x32334C44;
+        public const uint Version = 0x33334C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
-        private const byte ScaledArena = 0x80, DistrictArena = 0x40, TransitArena = 0x20;
-        private const byte CombatMask = DistrictArena | TransitArena;
+        private const byte ScaledArena = 0x80, DistrictArena = 0x40, TransitArena = 0x20, BracedArena = 0x10;
+        private const byte CombatMask = DistrictArena | TransitArena | BracedArena;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
 
         public static bool ValidToken(string token)
@@ -140,6 +140,7 @@ namespace Crossing
             RidgeCombatRules.Original => 0,
             RidgeCombatRules.District => DistrictArena,
             RidgeCombatRules.Transit => TransitArena,
+            RidgeCombatRules.Braced => BracedArena,
             _ => throw new InvalidDataException("Unknown combat rules.")
         };
 
@@ -147,18 +148,18 @@ namespace Crossing
         {
             if (view.CombatRules != RidgeCombatRules.Original && !view.Layout.WorldScale)
                 throw new InvalidDataException("Invalid combat rules for this map.");
-            if (view.CombatRules == RidgeCombatRules.Transit)
+            if (view.CombatRules.Travels())
             {
                 if (!Duel.SupportsTransitSurvey(view.Layout) || !Duel.TransitMounts(view.Layout.Scale) ||
                     !Duel.GuardProjectileSpeed.Accepts(view.GuardSpeedMmPerSecond))
-                    throw new InvalidDataException("Incomplete Transit profile.");
+                    throw new InvalidDataException("Incomplete projectile profile.");
             }
             else if (view.GuardSpeedMmPerSecond != 0)
                 throw new InvalidDataException("Inactive projectile speed.");
         }
 
         // A field outside the older encoding must never wrap into a valid
-        // earlier event. The signed 64-bit path is exclusive to Transit.
+        // earlier event. Only flight profiles use signed 64-bit cursors.
         private static void WriteCursor(BinaryWriter w, long value, bool transit)
         {
             if (value < 0 || !transit && value > int.MaxValue)
@@ -175,7 +176,7 @@ namespace Crossing
             if(v.PublicAudience) throw new InvalidDataException("A local spectator report is not a player packet");
             if (v.Map != Arena.Ridge) throw new InvalidDataException("Unknown match map.");
             byte combat = CombatTag(v.CombatRules);
-            bool transit = v.CombatRules == RidgeCombatRules.Transit;
+            bool transit = v.CombatRules.Travels();
             CheckCombatProfile(v);
             CheckViewer(v.SeatCount,v.Seat,v.Layout.WorldScale,v.Paired);
             CheckParticipants(v,null);
@@ -256,7 +257,7 @@ namespace Crossing
                 WriteCursor(w, e.Serial, transit); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
                 w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                 w.Write(e.Damage); w.Write(e.Lethal); w.Write(e.Repaired);
-                if (v.CombatRules != RidgeCombatRules.Original) w.Write((byte)e.Outcome);
+                if (v.CombatRules != RidgeCombatRules.Original) w.Write(BattleOutcomeCode.Encode(e));
                 if (transit)
                 {
                     w.Write((byte)e.Phase); w.Write(e.LaunchSerial);
@@ -703,7 +704,7 @@ namespace Crossing
         internal static void WriteActorOperations(BinaryWriter w,DuelView v,Contact u)
         {
             w.Write(u.FaceX); w.Write(u.FaceY);
-            WriteDetail(w,u,u.Seat==v.Seat);
+            WriteDetail(w,u,u.Seat==v.Seat,v.CombatRules);
             if(u.Seat!=v.Seat) return;
             w.Write(u.Speed); w.Write(u.Reach); w.Write(u.Damage); w.Write(u.Period);
             if(v.Solo) WriteProfile(w,v.Config,u.ActorStats);
@@ -844,7 +845,7 @@ namespace Crossing
             foreach(var u in v.Units)
             {
                 u.FaceX=r.ReadInt32(); u.FaceY=r.ReadInt32();
-                u.Detail=ReadDetail(r,u.Kind,u.Seat==v.Seat);
+                u.Detail=ReadDetail(r,u.Kind,u.Seat==v.Seat,v.CombatRules);
                 if(Math.Abs((long)u.FaceX)>1000000 || Math.Abs((long)u.FaceY)>1000000)
                     throw new InvalidDataException();
                 if(u.Seat!=v.Seat) continue;
@@ -946,6 +947,7 @@ namespace Crossing
                 0 => RidgeCombatRules.Original,
                 DistrictArena => RidgeCombatRules.District,
                 TransitArena => RidgeCombatRules.Transit,
+                BracedArena => RidgeCombatRules.Braced,
                 _ => throw new InvalidDataException("Mixed combat tags.")
             };
             v.Map = (Arena)((byte)v.Map & ~(ScaledArena | CombatMask));
@@ -958,7 +960,7 @@ namespace Crossing
                 ContactLimit(false,scale,RidgeCapacity.PairedSeats);
             if ((uint)count > limit || !scaled && v.CombatRules != RidgeCombatRules.Original)
                 throw new InvalidDataException();
-            if (v.CombatRules == RidgeCombatRules.Transit)
+            if (v.CombatRules.Travels())
             {
                 if (r.ReadInt32() != RidgeMountGeometry.AimRevision)
                     throw new InvalidDataException("Incompatible Patrol aim revision.");
@@ -1024,14 +1026,17 @@ namespace Crossing
         // A one-byte zero is the common case. Only the owning seat gets
         // identities, progress, cargo condition or a destination. Filter again
         // at serialization, even if the caller supplied an observer report.
-        private static void WriteDetail(BinaryWriter w,Contact c,bool own)
+        private const int BraceShift=6;
+        private static void WriteDetail(BinaryWriter w,Contact c,bool own,RidgeCombatRules rules)
         {
-            var d=own ? c.Detail : c.Detail.Observed(c.Kind);
+            var d=c.Detail;
+            if(!rules.ValidBraces(c.Kind,d.DamagedBraces)) throw new InvalidDataException("Invalid brace condition.");
+            if(!own) d=d.Observed(c.Kind);
             bool extra=d.Target!=0 || d.Left!=0 || d.Total!=0 || d.Charge!=0 || d.Partner!=0 || d.Load!=0 ||
                 d.OriginX!=0 || d.OriginY!=0 || d.Destination!=0 || d.Health!=0 || d.Maximum!=0 ||
                 d.SurveyX!=0 || d.SurveyY!=0 || d.Payload!=default;
             int flags=(d.Deployed?1:0)|(d.Fitted?2:0)|(d.Offline?4:0)|(d.Returning?8:0)|
-                (d.Mode!=FieldOp.None?16:0)|(extra?32:0);
+                (d.Mode!=FieldOp.None?16:0)|(extra?32:0)|((int)d.DamagedBraces<<BraceShift);
             w.Write((byte)flags);
             if(d.Mode!=FieldOp.None) w.Write((byte)d.Mode);
             if(!extra) return;
@@ -1047,13 +1052,15 @@ namespace Crossing
             w.Write(d.SurveyX); w.Write(d.SurveyY);
         }
 
-        private static FieldDetail ReadDetail(BinaryReader r,Hull kind,bool own)
+        private static FieldDetail ReadDetail(BinaryReader r,Hull kind,bool own,RidgeCombatRules rules)
         {
             int bits=r.ReadByte();
             if(bits==0) return default;
-            if(bits>63 || !own && (bits&8)!=0) throw new InvalidDataException("Invalid field posture");
+            var braces=(GuardBrace)(bits>>BraceShift);
+            if(!rules.ValidBraces(kind,braces) || !own && (bits&8)!=0)
+                throw new InvalidDataException("Invalid field posture");
             var d=new FieldDetail { Deployed=(bits&1)!=0,Fitted=(bits&2)!=0,Offline=(bits&4)!=0,
-                Returning=(bits&8)!=0 };
+                Returning=(bits&8)!=0,DamagedBraces=braces };
             if((bits&16)!=0)
             {
                 d.Mode=(FieldOp)r.ReadByte();
@@ -1095,7 +1102,15 @@ namespace Crossing
         // event tick. A repair has a visible worker, never a hidden muzzle.
         private static bool ValidEvent(DuelView v, BattleEvent e) =>
             e.ValidPayload(v.CombatRules) && OnMap(e.X, e.Y) && OnMap(e.TX, e.TY) &&
-            e.Y >= v.Layout.Top && e.TY >= v.Layout.Top;
+            e.Y >= v.Layout.Top && e.TY >= v.Layout.Top &&
+            (e.Brace==GuardBrace.None || ValidBraceEvent(v,e));
+
+        private static bool ValidBraceEvent(DuelView view,in BattleEvent item)
+        {
+            var patient=view.ReportedContact(item.Target);
+            var provider=item.IsRepair ? view.ReportedContact(item.Source) : null;
+            return BattleOutcomeCode.BraceEndpoints(item,view.Seat,patient?.Kind,patient?.Seat,provider?.Kind,provider?.Seat);
+        }
 
         private static void ReadRidgeContact(BinaryReader r, Contact c, bool own)
         {
@@ -1281,7 +1296,7 @@ namespace Crossing
             ReadOperations(r,v,occupied);
             if (scaled && RidgeCapacity.SiteCount(v)>scale.Profile.Sites)
                 throw new InvalidDataException("Too many occupied or reserved sites.");
-            bool transit = v.CombatRules == RidgeCombatRules.Transit;
+            bool transit = v.CombatRules.Travels();
             v.EventSerial = ReadCursor(r, transit);
             v.EffectsThrough = ReadCursor(r, transit);
             if (v.EffectsThrough < 0 || v.EffectsThrough > v.EventSerial ||
@@ -1305,7 +1320,7 @@ namespace Crossing
                     X = r.ReadInt32(), Y = r.ReadInt32(), TX = r.ReadInt32(), TY = r.ReadInt32(),
                     Damage = r.ReadInt32(), Lethal = Flag(r), Repaired = r.ReadInt32()
                 };
-                if (v.CombatRules != RidgeCombatRules.Original) e.Outcome = (RidgeImpactOutcome)r.ReadByte();
+                if (v.CombatRules != RidgeCombatRules.Original) BattleOutcomeCode.Decode(r.ReadByte(),ref e);
                 if (transit)
                 {
                     e.Phase = (RidgeEventPhase)r.ReadByte(); e.LaunchSerial = r.ReadInt64();

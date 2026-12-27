@@ -134,6 +134,7 @@ namespace Crossing
         [Serializable] public struct Observation
         {
             public int id, seat, x, y, health;
+            public byte damagedBraces;
             public string kind;
         }
         [Serializable] public struct Impact
@@ -143,6 +144,7 @@ namespace Crossing
             public short boreX, boreY, boreZ;
             public bool lethal;
             public string outcome, phase;
+            public byte brace;
         }
         [Serializable] public struct Action
         {
@@ -225,7 +227,7 @@ namespace Crossing
             revision = view.ConfigRevision;
             simulation = (int)view.CombatRules;
             guardSpeedMmPerSecond=view.GuardSpeedMmPerSecond;
-            if(view.CombatRules==RidgeCombatRules.Transit)
+            if(view.CombatRules.Travels())
             {
                 aimRevision=RidgeMountGeometry.AimRevision;
                 patrolGeometry=RidgeMountGeometry.Identity;
@@ -264,8 +266,8 @@ namespace Crossing
             if (v.Map != Arena.Ridge || v.Layout.Code != board || v.Layout.BoardVersion!=boardVersion || v.ConfigRevision != revision ||
                 (int)v.CombatRules != simulation || v.CombatRules != source.CombatRules ||
                 v.GuardSpeedMmPerSecond!=guardSpeedMmPerSecond || guardSpeedMmPerSecond!=source.GuardSpeedMmPerSecond ||
-                aimRevision!=(source.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.AimRevision : 0) ||
-                patrolGeometry!=(source.CombatRules==RidgeCombatRules.Transit ? RidgeMountGeometry.Identity : "") ||
+                aimRevision!=(source.CombatRules.Travels() ? RidgeMountGeometry.AimRevision : 0) ||
+                patrolGeometry!=(source.CombatRules.Travels() ? RidgeMountGeometry.Identity : "") ||
                 v.Config.Encode() != settings || v.Paused != paused || v.Stock != stock || v.Rare != rare ||
                 v.EventSerial != eventSerial)
                 throw new InvalidDataException("The displayed report no longer matches the recording.");
@@ -278,14 +280,14 @@ namespace Crossing
             subject = v.Units.Find(c => c.Id == inspected);
             inspected = subject?.Id ?? 0;
             contacts = v.Units.Select(c => new Observation { id=c.Id, seat=c.Seat, kind=c.Kind.ToString(),
-                x=c.X, y=c.Y, health=c.Health }).ToArray();
+                x=c.X, y=c.Y, health=c.Health, damagedBraces=(byte)c.Detail.DamagedBraces }).ToArray();
             // A seek suppresses playback of historic cues, but the seat's
             // authorized event journal remains inspectable. Respect the
             // authority's separate retirement boundary for narrowed sight.
             events = v.Events.Where(e => e.Serial > v.EffectsThrough && e.Serial <= eventSerial).Select(e =>
                 new Impact { tick=e.Tick, serial=e.Serial, source=e.Source, target=e.Target, x=e.X, y=e.Y, z=e.Z,
                     tx=e.TX, ty=e.TY, tz=e.TZ, damage=e.Damage, repaired=e.Repaired, lethal=e.Lethal,
-                    boreX=e.BoreX, boreY=e.BoreY, boreZ=e.BoreZ,
+                    boreX=e.BoreX, boreY=e.BoreY, boreZ=e.BoreZ, brace=(byte)e.Brace,
                     outcome=e.Outcome.ToString(), phase=e.Phase.ToString(), launchSerial=e.LaunchSerial }).ToArray();
             var edits = new List<Action>();
             var recent = new Queue<Action>();

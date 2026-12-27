@@ -981,15 +981,48 @@ namespace Crossing.Editor
                                         return span>1 && face.y>.23f && face.normalized.y>.70f &&
                                             Mathf.Abs(face.x)+Mathf.Abs(face.z)>.022f;
                                     }
-                                    int caps=0,planes=0;
+                                    // Tall ledges alone can leave a smooth wall at the
+                                    // quay. On the first quarter of the shortest return,
+                                    // require opposing facets across mid-freeboard. Use
+                                    // existing indexed rock faces in this same mesh pass.
+                                    const float middle=.5f*(lip+ValleyFall.Water);
+                                    float turn=sea.SideStart*.001f;
+                                    float outer=turn+RidgeCoast.DryLength*.001f/4;
+                                    bool Working(Vector3 p)=>Mathf.Abs(p.x)>turn && Mathf.Abs(p.x)<outer &&
+                                        p.z>(profile.MainY-sea.BaseY)*.001f;
+                                    int Facing(Vector3 a,Vector3 b,Vector3 c)
+                                    {
+                                        if(Mathf.Min(a.y,Mathf.Min(b.y,c.y))>=middle ||
+                                            Mathf.Max(a.y,Mathf.Max(b.y,c.y))<=middle)return 0;
+                                        var face=Vector3.Cross(b-a,c-a);
+                                        if(face.z<=.01f || RidgeCoast.RockStrike*Mathf.Abs(face.x)<=face.z)return 0;
+                                        return face.x<0 ? -1 : 1;
+                                    }
+                                    var rockColors=visual.colors32;
+                                    bool Tinted(Color32 tone)=>tone.r!=tone.g || tone.b!=tone.g;
+                                    int caps=0,planes=0,left=0,right=0,minerals=0;
                                     for(int j=0;j<indices.Length;j+=3)
                                     {
                                         int a=indices[j],b=indices[j+1],c=indices[j+2];
-                                        if(uv[a].w!=21 || uv[a].x<0 || uv[a].y!=0 ||
-                                            !Crown(vertices[a],vertices[b],vertices[c]))continue;
-                                        caps|=vertices[a].x<0 ? 1 : 2;
+                                        if(uv[a].w!=21 || uv[a].x<0 || uv[a].y!=0)continue;
+                                        int bank=vertices[a].x<0 ? 1 : 2;
+                                        if(Working(vertices[a]) && Working(vertices[b]) && Working(vertices[c]))
+                                        {
+                                            int facing=Facing(vertices[a],vertices[b],vertices[c]);
+                                            if(facing<0)left|=bank;
+                                            if(facing>0)right|=bank;
+                                        }
+                                        if(!Crown(vertices[a],vertices[b],vertices[c]))continue;
+                                        if(Tinted(rockColors[a]) || Tinted(rockColors[b]) || Tinted(rockColors[c])) minerals|=bank;
+                                        caps|=bank;
                                         planes++;
                                     }
+                                    var tide=Vector3.up*ValleyFall.Water;
+                                    var rimPoint=Vector3.up*lip;
+                                    Check(Facing(tide,tide+Vector3.right,rimPoint)==0 &&
+                                        Facing(tide,tide+Vector3.right+Vector3.forward,rimPoint)<0 &&
+                                        left==ridges && right==ridges && minerals==ridges,
+                                        $"{profile.Code} missing working rock faces on banks {left}/{right}");
                                     var root=new Vector3(0,lip+.67f,0);
                                     var end=root+new Vector3(2,.27f,0);
                                     var nose=root+Vector3.forward;

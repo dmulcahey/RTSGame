@@ -175,6 +175,17 @@ namespace Crossing.Editor
             var done=DuelDesk.RepairAdvice(finished,selected,0);
             Check(done?.Id==21 && done?.Title=="Dock #21 repaired" && done?.Detail=="+8 HP · 600/600 HP",
                 "owner lost the final partial repair at the presentation boundary");
+            var refit=new BattleEvent { Serial=1,Tick=Tick,Source=7,Target=19,
+                Brace=GuardBrace.Port,Outcome=RidgeImpactOutcome.BraceRepair };
+            var guard=Body(19);
+            guard.Health=guard.Maximum=75;
+            var frame=Frame(Tick,1,new[]{refit},Body(7,Hull.Worker),guard);
+            frame.CombatRules=RidgeCombatRules.Braced;
+            frame.GuardSpeedMmPerSecond=Duel.GuardProjectileSpeed.Initial;
+            Check(DuelDesk.RepairAdvice(frame,selected,0)?.Detail=="Port brace restored · 75/75 HP",
+                "component repair lost or reported as health");
+            frame.CombatRules=RidgeCombatRules.Transit;
+            Check(!DuelDesk.RepairAdvice(frame,selected,0).HasValue,"old pilot reported a brace");
             var mixed=paid; mixed.Damage=1;
             var future=paid; future.Tick++;
             foreach(var sample in new[] {
@@ -360,6 +371,142 @@ namespace Crossing.Editor
                 "original, untyped, lethal or foreign zero hull disclosed an incident");
         }
 
+        // Ordered, staged Braced receipts through the real listener and
+        // front reader. Full HP alone proves neither failure nor recovery.
+        private static void BraceFailures()
+        {
+            Contact Guard(GuardBrace failed, int damage = 0)
+            {
+                var body = Body(19);
+                body.Maximum = body.Health + damage;
+                body.Detail = new FieldDetail { Deployed = true, DamagedBraces = failed };
+                return body;
+            }
+            DuelView Report(int tick, long serial, BattleEvent[] events, params Contact[] actors)
+            {
+                var view = Frame(tick, serial, events, actors);
+                view.CombatRules = RidgeCombatRules.Braced;
+                view.GuardSpeedMmPerSecond = Duel.GuardProjectileSpeed.Initial;
+                return view;
+            }
+            BattleEvent Strike(int serial, int tick, GuardBrace side)
+            {
+                var hit = Hit(serial, 19, North, tick);
+                hit.Phase = RidgeEventPhase.Impact;
+                hit.Damage = 0;
+                hit.Brace = side;
+                hit.Outcome = side == GuardBrace.None ? RidgeImpactOutcome.ZeroHull : RidgeImpactOutcome.BraceHit;
+                return hit;
+            }
+            var broken = Guard(GuardBrace.Port);
+            var port = Strike(1, Tick, GuardBrace.Port);
+            var reader = new Reader();
+            var first = Report(Tick, 1, new[] { port }, broken);
+            var alarm = reader.Show(first);
+            Check(alarm.TryTop(out var fault) && fault.Impact.Brace == GuardBrace.Port &&
+                !fault.Impact.Harmless && fault.Urgency == IncidentUrgency.High &&
+                fault.Damage == 0 && fault.Losses == 0 && fault.Hits == 1 &&
+                DuelDesk.IncidentText(fault, first.Own, first) == ("Guard #19 · Port brace", "Broken · Send a worker") &&
+                DuelDesk.IncidentText(fault, first.Own).Detail == "Failed" &&
+                DuelDesk.AttackWindow.TakeHighest(alarm) == IncidentUrgency.High && !alarm.TakeAlert(out _) &&
+                alarm.Acknowledge(1, 1), "intact hull silenced a real support failure");
+            var stopped = Strike(2, Tick + 1, GuardBrace.None);
+            var follow = reader.Show(Report(Tick + 1, 2, new[] { stopped }, broken));
+            Check(follow.TryGet(1, out var kept) && kept.Hits == 2 && kept.Acknowledged &&
+                kept.Impact.Serial == 1 && !follow.TakeAlert(out _), "stopped round displaced the brace");
+            int end = Tick + BattleEvent.PresentationTicks;
+            var tail = reader.Show(Report(end + 1, 2, Array.Empty<BattleEvent>(), broken));
+            Check(tail.TryGet(1, out var quiet) && quiet.Hits == 1 && quiet.Impact.Harmless &&
+                quiet.Urgency == IncidentUrgency.Information && quiet.AlertSerial == 2 && !tail.TakeAlert(out _),
+                "harmless tail kept the failure active");
+            var renewed = reader.Show(Report(end + 1, 3, new[] { Strike(3, end + 1, GuardBrace.Starboard) },
+                Guard(GuardBrace.Both)));
+            Check(renewed.TryTop(out var second) && second.Key == 1 && second.AlertSerial == 3 &&
+                second.Impact.Brace == GuardBrace.Starboard && renewed.TakeAlert(out _) &&
+                !renewed.Acknowledge(1, 1), "fresh support failure inherited its predecessor's acknowledgement");
+
+            var volley = new Reader();
+            var hit = Hit(3, 19, North);
+            hit.Outcome = RidgeImpactOutcome.Hull;
+            var mixed = Report(Tick, 4, new[] { port, Strike(2, Tick, GuardBrace.Starboard), hit,
+                Strike(4, Tick, GuardBrace.None) }, Guard(GuardBrace.Both, 1));
+            var front = volley.Show(mixed);
+            Check(front.Count == 1 && front.TryTop(out var batch) && batch.Impact.Brace == GuardBrace.Starboard &&
+                batch.Damage == 1 && batch.Hits == 4 && batch.Losses == 0 &&
+                DuelDesk.IncidentText(batch, mixed.Own, mixed).Detail == "Repair · 4 hits · 1 hull dmg" &&
+                DuelDesk.IncidentText(batch, mixed.Own, mixed, true).Detail == "Repair starboard brace" &&
+                front.TakeAlert(out _) && !front.TakeAlert(out _), "mixed volley invented hull damage or duplicate alerts");
+            var lost = Hit(5, 19, North, Tick + 1, true);
+            lost.Outcome = RidgeImpactOutcome.Hull;
+            Check(front.Acknowledge(1, 1), "failed to acknowledge support loss");
+            var casualty = volley.Show(Report(Tick + 1, 5, new[] { lost }));
+            Check(casualty.TryTop(out var dead) && dead.AlertSerial == 5 && dead.Impact.Lost &&
+                dead.Hits == 5 && dead.Losses == 1 && dead.Damage == 2 && casualty.TakeAlert(out _),
+                "component failure swallowed a fresh casualty");
+            var service = new BattleEvent { Serial = 2, Tick = Tick + 1, Source = 7, Target = 19,
+                Brace = GuardBrace.Port, Outcome = RidgeImpactOutcome.BraceRepair };
+            var repaired = Report(Tick + 1, 2, new[] { service }, Guard(GuardBrace.None), Body(7, Hull.Worker));
+            var history = new Reader();
+            Check(history.Show(first).TakeAlert(out _), "missing prior support loss");
+            var restored = history.Show(repaired);
+            Check(restored.TryGet(1, out var past) && past.Damage == 0 && past.Hits == 1 && !restored.TakeAlert(out _) &&
+                DuelDesk.IncidentText(past, repaired.Own, repaired) == ("Guard #19 · Port brace", "Now intact") &&
+                DuelDesk.IncidentText(past, repaired.Own, repaired, true).Detail == "Port brace intact",
+                "service became a hit or retained a stale repair instruction");
+
+            string? Selected(DuelView v) => DuelDesk.BraceStatus(v,RidgeSelection.Find(v,19)!);
+            var packed = Guard(GuardBrace.Starboard);
+            packed.Detail = new FieldDetail { DamagedBraces = GuardBrace.Starboard };
+            var cut = Report(Tick + 1, 2, new[] { service }, Guard(GuardBrace.None));
+            cut.EffectsThrough = service.Serial;
+            var ally = Guard(GuardBrace.None);
+            ally.Seat = 1;
+            var shared = Report(Tick + 1, 2, new[] { service }, ally);
+            Check(Selected(first) == "Port broken · No brace cover" &&
+                Selected(repaired) == "Port restored · Deployed" &&
+                Selected(Report(Tick + 1, 2, new[] { service }, Guard(GuardBrace.Starboard))) ==
+                    "Starboard broken · No brace cover" &&
+                Selected(Report(Tick + 1, 2, new[] { service }, packed)) == "Starboard broken · Repair to deploy" &&
+                Selected(Report(end + 1, 2, new[] { service }, Guard(GuardBrace.None))) != null &&
+                Selected(Report(end + 2, 2, new[] { service }, Guard(GuardBrace.None))) == null &&
+                Selected(cut) == null && Selected(shared) == null,
+                "wrong deployed or packed instruction, stale restoration or private status");
+            foreach (var kind in new[] { Hull.Worker, Hull.Cradle, Hull.Workshop, Hull.Patrol })
+            {
+                var provider = Body(7, kind);
+                Check(RidgeEffects.PaidBrace(repaired, service, provider, Guard(GuardBrace.None)) ==
+                        (kind != Hull.Patrol) &&
+                    !RidgeEffects.PaidBrace(repaired, service, provider, broken) &&
+                    !RidgeEffects.PaidBrace(repaired, service, provider, packed) &&
+                    !RidgeEffects.PaidBrace(repaired, service, Body(7, kind, 1), Guard(GuardBrace.None)),
+                    "structural service ignored provider, seat, pose or later condition");
+            }
+            var mixedDamage = Guard(GuardBrace.Port, 1);
+            var hullDamage = Guard(GuardBrace.None, 1);
+            var mixedWork = Report(Tick, 1, new[] { port }, mixedDamage);
+            var hullWork = Report(Tick + 1, 2, new[] { service }, hullDamage);
+            Check(!RidgeEffects.HullInterval(mixedWork, mixedDamage) &&
+                !RidgeEffects.HullInterval(mixedWork, hullDamage) &&
+                !RidgeEffects.HullInterval(hullWork, mixedDamage) &&
+                !RidgeEffects.HullInterval(hullWork, Guard(GuardBrace.None)) &&
+                RidgeEffects.HullInterval(hullWork, Guard(GuardBrace.None, 1)),
+                "hull weld replaced support work, crossed a refit or missed a real hull interval");
+            var wrongTarget = service;
+            wrongTarget.Target = 21;
+            Check(Selected(Report(Tick + 1, 2, new[] { wrongTarget }, Guard(GuardBrace.None))) == null,
+                "another guard's refit claimed");
+
+            var invalid = Strike(1, Tick, GuardBrace.Both);
+            var disguised = port;
+            disguised.Outcome = RidgeImpactOutcome.ZeroHull;
+            var old = Report(Tick, 1, new[] { port }, broken);
+            old.CombatRules = RidgeCombatRules.Transit;
+            foreach (var rejected in new[] { old, Report(Tick, 1, new[] { invalid }, broken),
+                Report(Tick, 1, new[] { disguised }, broken), Report(Tick, 1, new[] { port }, Body(19, Hull.Worker)),
+                Report(Tick, 1, new[] { port }, Body(19, seat: 1)) })
+                Check(new Reader().Show(rejected).Count == 0, "wrong rule, side, payload, role or audience gained a brace");
+        }
+
         // Staged Transit impacts. One casualty is acknowledged, then
         // ordinary strikes keep that same front alive across its expiry.
         // Exercise both a falling priority and continuing industrial danger.
@@ -483,6 +630,7 @@ namespace Crossing.Editor
             WideAlerts();
             LossVolley();
             ZeroHull();
+            BraceFailures();
             TransitRecovery();
             RepairFeedback();
             var reader=new Reader();

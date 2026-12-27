@@ -146,6 +146,7 @@ namespace Crossing
             internal Segment Span;
             internal FlightSection Section;
             internal bool Terminal;
+            internal GuardBrace Failure;
             internal int CreditSource;
             public readonly int CompareTo(FlightStep other)
             {
@@ -154,18 +155,18 @@ namespace Crossing
             }
         }
 
-        // Check the sweep against the struck body before changing health.
-        // Keep the section private. This fit identifies occupied geometry,
-        // not armor, penetration, a failed system or a seat disclosure.
+        // Validate the fitted moving body at the same authoritative travel
+        // cut. Only labelled, exposed deployed supports can lose function.
+        // No persistent system identity is derived from a hull ordinal.
         private RidgeImpactResult ResolveImpact(in GuardRound round,Unit victim,in FlightSection section)
         {
-            section.Validate(Scale.FlightPlate(sides[victim.Seat],victim.Kind,victim.BuildTicks!=0));
+            ValidateFlightSection(victim,section);
             var ray=round.Path.Ray;
             var line=new RidgeShotLine(ray.X,ray.Y,ray.TX,ray.TY);
             return ResolveImpact(round.Launch,victim,line,round.Fringe);
         }
 
-        private int ResolveFlights(CandidateGrid? index,MapSight eyes,ref int oldestWreck)
+        private int ResolveFlights(CandidateGrid? index,MapSight eyes,ref int oldestWreck,out int changes)
         {
             var ledger=flights!;
             int count=ledger.count;
@@ -198,6 +199,7 @@ namespace Crossing
             // the visited prefix in impact order before retiring the rounds.
             // The step scratch survives compaction and this tick's launches.
             int keep=0,credits=0;
+            changes=0;
             for(int i=0;i<count;i++)
             {
                 ref var step=ref order[i];
@@ -213,7 +215,24 @@ namespace Crossing
                     end.Target=victim.Id;
                     end.Damage=result.HullDamage;
                     end.Outcome=result.Outcome;
-                    if(end.Damage>0)
+                    if(step.Section.Brace!=GuardBrace.None)
+                    {
+                        // A support intercepts the round before the hull. A
+                        // stopped hit never creates a failure or service bill.
+                        // Every simultaneous hit sees the same intact posture.
+                        var side=step.Section.Brace;
+                        if(!CombatRules.ValidBraces(victim.Kind,side) || side==GuardBrace.Both || !victim.Detail.Deployed)
+                            throw new InvalidOperationException("Guard contact does not match its posture.");
+                        end.Outcome=RidgeImpactOutcome.ZeroHull;
+                        if(end.Damage>0 && (victim.Detail.DamagedBraces&side)==0)
+                        {
+                            step.Failure=end.Brace=side;
+                            changes=i+1;
+                            end.Outcome=RidgeImpactOutcome.BraceHit;
+                        }
+                        end.Damage=0;
+                    }
+                    else if(end.Damage>0)
                     {
                         end.Lethal=victim.Pending<victim.Health && victim.Pending+end.Damage>=victim.Health;
                         victim.Pending+=end.Damage;
@@ -237,6 +256,24 @@ namespace Crossing
             }
             ledger.count=keep;
             return credits;
+        }
+
+        // The swept rows survive until every firing decision has used the
+        // old posture. Commit the ordered prefix before health and service.
+        // Multiple strikes on one support cost one repair, including ties.
+        private void CommitBraceFailures(int through)
+        {
+            var order=flightContacts!.steps;
+            for(int i=0;i<through;i++)
+            {
+                ref readonly var step=ref order[i];
+                if(step.Failure==GuardBrace.None) continue;
+                var target=Find(step.Target)??throw new InvalidOperationException("Missing struck Guard.");
+                var d=target.Detail;
+                if((d.DamagedBraces&step.Failure)!=0) continue;
+                d.DamagedBraces|=step.Failure;
+                target.Detail=d;
+            }
         }
 
         private void CommitFlightCredits(int count)

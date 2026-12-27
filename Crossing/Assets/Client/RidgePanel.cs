@@ -505,8 +505,31 @@ namespace Crossing
         private static string RidgeFee(Contact u) => u.PaidRare>0
             ? $"{u.PaidAlloy} alloy and {u.PaidRare} rare" : $"{u.PaidAlloy} alloy";
 
+        internal static string? BraceStatus(DuelView v,Contact u)
+        {
+            if(v.CombatRules!=RidgeCombatRules.Braced || u.Kind!=Hull.Patrol ||
+                v.PublicAudience || u.Seat!=v.Seat || !v.Player(v.Seat)) return null;
+            // Other sources of cover remain valid. Packing cannot restore
+            // a failed part and a single refit cannot clear two failures.
+            if(u.Detail.DamagedBraces!=GuardBrace.None)
+            {
+                string part=u.Detail.DamagedBraces switch
+                {
+                    GuardBrace.Port=>"Port broken",
+                    GuardBrace.Starboard=>"Starboard broken",
+                    _=>"Both broken"
+                };
+                return part+(u.Detail.Deployed ? " · No brace cover" : " · Repair to deploy");
+            }
+            if(!u.Detail.Deployed) return null;
+            var last=LatestRepair(v);
+            return last.Outcome==RidgeImpactOutcome.BraceRepair && last.Target==u.Id
+                ? $"{last.Brace} restored · Deployed" : null;
+        }
+
         private string RidgeStatus(DuelView v,Contact u)
         {
+            if(BraceStatus(v,u) is string status) return status;
             if (u.GridHeld!=0 && u.GridMode==RidgeGrid.Suspended) return "Suspended by order   ·   U";
             var lab=RidgeAdvance.StudyAt(v,u);
             if (lab.Id>0) return RidgeAdvance.Name(v.Own,lab.Id)+"   ·   "+StudyPercent(lab)+"%";
@@ -632,7 +655,8 @@ namespace Crossing
             string activity=t.Crew.Summary(t.Count);
             if(activity.Length>0) detail=activity+"  ·  "+detail;
             ui.Fit(new Rect(x,y+65,width,24),detail,17,
-                t.HeldGuard!=null ? Amber : t.Linked>0 ? Mint : CaptionInk);
+                t.HeldGuard!=null || t.Count==1 && t.First.Detail.DamagedBraces!=GuardBrace.None ?
+                    Amber : t.Linked>0 ? Mint : CaptionInk);
             if (t.Count==1 && (t.First.BuildTicks>0 || t.First.Queued>0))
             {
                 ui.Fill(new Rect(x,y+InformationHeight-4,width,4),Hair);

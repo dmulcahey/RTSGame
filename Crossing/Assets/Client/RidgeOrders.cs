@@ -218,7 +218,9 @@ namespace Crossing
             foreach (var u in v.Units)
                 if (u.Seat==v.Seat && u.State==Work.Repair && u.RepairId==target.Id && u.Id!=worker.Id)
                     return new Order($"Worker #{u.Id} is already repairing this target.");
-            string hint=$"Repair {Name(target.Kind)} #{target.Id}   ·   {v.Config.RepairCost} alloy per patch of up to {v.Config.RepairAmount} HP";
+            string hint=target.Detail.DamagedBraces!=GuardBrace.None ?
+                $"Repair Guard #{target.Id}   ·   {v.Config.RepairCost} alloy per brace before hull patches" :
+                $"Repair {Name(target.Kind)} #{target.Id}   ·   {v.Config.RepairCost} alloy per patch of up to {v.Config.RepairAmount} HP";
             return new Order(new Target(Subject.Unit,target.Id),Maneuver.Repair,target.Id,0,1,hint,worker.Id);
         }
 
@@ -394,7 +396,7 @@ namespace Crossing
                     if (!Includes(ids,picked.Id)) return new Order(RidgeShelter.Available(v,picked)==0 ?
                         "No open bunks or unsafe to board. Check Services   U." : "Select a crew that can board.");
                 }
-                if (picked.Seat==v.Seat && picked.Health<picked.Maximum) return Repair(v,ids,picked);
+                if (picked.Seat==v.Seat && RidgeActions.NeedsService(picked)) return Repair(v,ids,picked);
                 if (picked.Seat==v.Seat)
                     return new Order($"Left-click to select {Name(picked.Kind)}   ·   {picked.Health} / {picked.Maximum} HP");
                 if (!v.Hostile(picked.Seat)) return new Order("Choose a hostile target.");

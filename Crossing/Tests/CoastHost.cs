@@ -130,25 +130,33 @@ internal static partial class NetworkChecks
             !DuelSession.ValidTransit(true,original,rule.Initial) &&
             !DuelSession.ValidTransit(true,null,rule.Initial) &&
             !DuelSession.ValidTransit(true,chart,rule.Min+1) &&
-            !DuelSession.ReadTransit(true,chart,Option(rule.Max+rule.Step),out _) &&
-            !DuelSession.ReadTransit(true,chart,Option(rule.Min-rule.Step),out _) &&
-            !DuelSession.ReadTransit(true,chart,Option(rule.Min)+" ",out _) &&
-            !DuelSession.ReadTransit(true,chart,"speed=1",out _) &&
-            !DuelSession.ReadTransit(false,chart,Option(rule.Min),out _) &&
-            DuelSession.ReadTransit(true,chart,Option(rule.Max),out int hi) &&
-            hi==rule.Max,"Solo pilot boundary");
-        using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,chart,
-            guardProjectileSpeed:rule.Min);
-        Wait(()=>{solo.Poll();return solo.Link?.Latest!=null;},"Solo Transit launch");
-        var lobby=solo.Link!.Latest!;
-        Require(lobby.Solo && lobby.Layout.Blueprint()==chart.Blueprint() && lobby.Layout.WorldScale &&
-            lobby.CombatRules==RidgeCombatRules.Transit && lobby.GuardSpeedMmPerSecond==rule.Min &&
-            lobby.Config.Equals(config) && lobby.ConfigRevision==0 && solo.Invite=="" &&
-            solo.Link.Send(new Directive(Maneuver.Commit,1)),"Solo pilot startup rule missing");
-        Wait(()=>{solo.Poll();return solo.Link?.Latest?.Tick>2;},"Solo Transit start");
-        var running=solo.Link.Latest!;
-        Require(running.GuardSpeedMmPerSecond==rule.Min && running.CombatRules==RidgeCombatRules.Transit &&
-            running.Config.Equals(config),"Solo pilot setting changed on commit");
+            !DuelSession.ReadTransit(true,chart,Option(rule.Max+rule.Step),out _,out _) &&
+            !DuelSession.ReadTransit(true,chart,Option(rule.Min-rule.Step),out _,out _) &&
+            !DuelSession.ReadTransit(true,chart,Option(rule.Min)+" ",out _,out _) &&
+            !DuelSession.ReadTransit(true,chart,"speed=1",out _,out _) &&
+            !DuelSession.ReadTransit(false,chart,Option(rule.Min),out _,out _) &&
+            DuelSession.ReadTransit(true,chart,Option(rule.Max),out int hi,out var pilot) &&
+            hi==rule.Max && pilot==RidgeCombatRules.Transit &&
+            !DuelSession.ReadTransit(false,chart,"braced."+Option(rule.Max),out _,out _) &&
+            !DuelSession.ReadTransit(true,chart,"braced.braced."+Option(rule.Max),out _,out _) &&
+            !DuelSession.ReadTransit(true,original,"braced."+Option(rule.Max),out _,out _) &&
+            DuelSession.ReadTransit(true,chart,"braced."+Option(rule.Min),out var lo,out pilot) &&
+            lo==rule.Min && pilot==RidgeCombatRules.Braced,"Solo pilot boundary");
+        foreach(var profile in new[]{RidgeCombatRules.Transit,RidgeCombatRules.Braced})
+        {
+            using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,chart,
+                guardProjectileSpeed:rule.Min,braced:profile==RidgeCombatRules.Braced);
+            Wait(()=>{solo.Poll();return solo.Link?.Latest!=null;},"Solo Transit launch");
+            var lobby=solo.Link!.Latest!;
+            Require(lobby.Solo && lobby.Layout.Blueprint()==chart.Blueprint() && lobby.Layout.WorldScale &&
+                lobby.CombatRules==profile && lobby.GuardSpeedMmPerSecond==rule.Min &&
+                lobby.Config.Equals(config) && lobby.ConfigRevision==0 && solo.Invite=="" &&
+                solo.Link.Send(new Directive(Maneuver.Commit,1)),"Solo pilot startup rule missing");
+            Wait(()=>{solo.Poll();return solo.Link?.Latest?.Tick>2;},"Solo Transit start");
+            var running=solo.Link.Latest!;
+            Require(running.GuardSpeedMmPerSecond==rule.Min && running.CombatRules==profile &&
+                running.Config.Equals(config),"Solo pilot setting changed on commit");
+        }
         Console.WriteLine("PASS native Solo Guard launch, relief map, saved preset boundaries and actual progress");
     }
 

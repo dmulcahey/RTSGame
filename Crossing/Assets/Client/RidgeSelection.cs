@@ -559,8 +559,7 @@ namespace Crossing
                     else if(row.Mounted)
                     {
                         if(RidgeDesigns.Qualifies(row.Kind)) field.CameraPath.StructureHit(shown,actor,ground,default,out _,this);
-                        else if(row.Kind==Hull.Patrol && shown.FactionOf(row.Seat)==Side.Custodians &&
-                            field.GuardParts(shown,actor) is { } fitting)
+                        else if(GuardFittings(field,shown,actor) is { } fitting)
                         {
                             row.Guard=true;
                             field.CameraPath.FittingHit(fitting,default,out _,this);
@@ -902,6 +901,12 @@ namespace Crossing
         private static Vector3 Footprint(in Body actor) =>
             new(actor.Width,Mathf.Max(.12f,2*actor.Height),actor.Depth);
 
+        // Deployed Sweep shoes extend beyond the Far Shore walker box.
+        // Use the same mounted surfaces on the live and retired input paths.
+        private static RidgeIndustry.PickKit? GuardFittings(RidgeField field,DuelView view,Contact? actor) =>
+            actor is { Kind: Hull.Patrol } && (actor.Detail.Deployed || view.FactionOf(actor.Seat)==Side.Custodians)
+                ? field.GuardParts(view,actor) : null;
+
         private static bool WalkerHit(RidgeField field,DuelView view,in Body actor,Contact? live,RidgeSize size,
             Ray ray,out float depth)
         {
@@ -915,7 +920,7 @@ namespace Crossing
             {
                 if(prior.Hit(actor,ray,out float fitting) && (!hit || fitting<depth)) { depth=fitting; hit=true; }
             }
-            else if(actor.Kind==Hull.Patrol && size.Faction==Side.Custodians && field.GuardParts(view,live!) is { } parts)
+            else if(GuardFittings(field,view,live) is { } parts)
             {
                 guard=true;
                 if(field.CameraPath.FittingHit(parts,ray,out float fitting) && (!hit || fitting<depth))
@@ -930,7 +935,8 @@ namespace Crossing
                     if(lens.IntersectRay(ray,out float t) && (!hit || t<depth)) { depth=t; hit=true; }
                 }
             }
-            if(guard) return hit;
+            // Only the Custodian mount replaces the upper chassis box.
+            if(guard && size.Faction==Side.Custodians) return hit;
             var top=new Bounds(Vector3.up*(scale.y*.84f),new Vector3(scale.x*.78f,scale.y*.32f,scale.z*.78f));
             if(top.IntersectRay(local,out var at) && (!hit || at<depth)) { depth=at; hit=true; }
             return hit;

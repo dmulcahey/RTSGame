@@ -592,6 +592,9 @@ namespace Crossing
 
         internal RidgeIndustry.PickKit? GuardParts(DuelView view,Contact unit) => roles.GuardParts(view,unit);
 
+        internal Vector3? GuardServicePoint(Contact unit,GuardBrace side) =>
+            motion.Visible(unit) ? roles.GuardServicePoint(unit,side,Lens) : null;
+
         internal RidgeCombatMount? PatrolLeaf(Contact unit) => roles.PatrolLeaf(unit);
 
         internal Vector3? SiteMuzzle(Contact unit, long serial, Vector3 aim) =>

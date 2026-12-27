@@ -171,7 +171,9 @@ namespace Crossing
             var deck = fitting.Pose(position, heading, distance, weight, time);
             if (unit.Kind==Hull.Worker && reports && fitting.Ready(time)) receipts++;
             if (clamped) fitting.Reset();
-            fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface);
+            int? bearing=unit.Kind==Hull.Patrol && unit.WorldScale && unit.Detail.Deployed &&
+                report.CombatRules==RidgeCombatRules.Braced ? Duel.FlightBearing(unit.FaceX,unit.FaceY) : (int?)null;
+            fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface,unit.Detail.DamagedBraces,bearing);
             fitting.Weapon?.Track(position, aim,
                 reports ? unit.Rounds : 0, time);
             return deck;
@@ -184,7 +186,7 @@ namespace Crossing
             // stowed until the server returns a field contact on disembarkation.
             var fitting = Bind(passenger,worldScale);
             var deck = fitting.Pose(position, heading, distance, weight, time);
-            fitting.Posture(false,position,heading,time,surface);
+            fitting.Posture(false,position,heading,time,surface,GuardBrace.None,null);
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
             return deck;
         }
@@ -260,6 +262,14 @@ namespace Crossing
             var item=CurrentFitting(view,unit);
             if(item==null) return null;
             return item.Picking ??= new RidgeIndustry.PickKit(item.Deck,mountedMeshes);
+        }
+
+        internal Vector3? GuardServicePoint(Contact unit,GuardBrace side,Camera lens)
+        {
+            if(report==null || report.CombatRules!=RidgeCombatRules.Braced ||
+                unit.Kind!=Hull.Patrol || !unit.WorldScale || !unit.Detail.Deployed || unit.Health<=0 ||
+                !ReferenceEquals(report.ReportedContact(unit.Id),unit)) return null;
+            return CurrentFitting(report,unit)?.ServicePoint(side,lens,mountedMeshes);
         }
 
         // Reuse the mounted deck's actual sway, pitch and bounce. Deck is
@@ -552,7 +562,138 @@ namespace Crossing
 
             // These are field fittings on the current walkers. Keep the
             // tracking head, ammunition sockets and muzzle clear of the hold.
-            internal void Posture(bool deployed,Vector3 position,Quaternion heading,float seconds,Material surface)
+            // The support is pooled with this fitting, never shared between
+            // live identities. Bind its native LOD renderers on first loss.
+            private sealed class SupportFinish
+            {
+                private static readonly int Broken=Shader.PropertyToID("_BrokenSupport");
+                private static readonly MaterialPropertyBlock block=new();
+                private Transform? port,starboard;
+                private Renderer[]? left,right;
+                private GuardBrace shown;
+
+                internal void Bind(int side,Transform part)
+                {
+                    if(side<0) port=part;
+                    else starboard=part;
+                }
+
+                internal void Show(GuardBrace damaged)
+                {
+                    var change=shown^damaged;
+                    if(change==GuardBrace.None) return;
+                    if((change&GuardBrace.Port)!=0)
+                        Apply(left??=port!.GetComponentsInChildren<Renderer>(true),(damaged&GuardBrace.Port)!=0);
+                    if((change&GuardBrace.Starboard)!=0)
+                        Apply(right??=starboard!.GetComponentsInChildren<Renderer>(true),(damaged&GuardBrace.Starboard)!=0);
+                    shown=damaged;
+                }
+
+                private static void Apply(Renderer[] levels,bool broken)
+                {
+                    // These two dedicated native parts do not carry the
+                    // shell's health block. Keep their intact mesh and bounds.
+                    if(broken) block.SetFloat(Broken,1);
+                    foreach(var part in levels) part.SetPropertyBlock(broken ? block : null);
+                }
+            }
+            private SupportFinish? finish;
+
+            // The swept inner sections use yaw alone. The chassis and soles
+            // still follow the sampled slope. Join their two frames with the
+            // existing Ward actuator or Sweep links, outside the weapon rig.
+            private sealed class HoldMount
+            {
+                private readonly Vector3 socket,receiver,foot;
+                private readonly Transform? shoe;
+                private readonly Transform plate;
+                private RidgeIndustry.PickKit? service;
+                private readonly float gauge;
+                private Transform? shoulder,ankle;
+
+                internal HoldMount(Vector3 socket,Vector3 receiver,Transform plate,Transform? shoe=null)
+                {
+                    this.socket=socket;
+                    this.receiver=receiver;
+                    this.shoe=shoe;
+                    this.plate=plate;
+                    if(shoe!=null) { foot=shoe.localPosition; gauge=shoe.localScale.x; }
+                }
+
+                // A paid refit services the outer wing fold or the forward
+                // face of one shin rail. The local probe selects the feature.
+                // Only the active native LOD's solid mesh supplies a point.
+                internal Vector3? ServicePoint(Camera lens,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes)
+                {
+                    if(!plate.gameObject.activeInHierarchy) return null;
+                    service??=new RidgeIndustry.PickKit(plate,meshes);
+                    service.Invalidate();
+                    var from=shoe==null
+                        ? new Vector3(.48f,1,socket.x<0 ? .72f : -.72f)
+                        : new Vector3(-1,.047f,.306f);
+                    var ray=new Ray(plate.TransformPoint(from),plate.TransformVector(shoe==null ? Vector3.down : Vector3.right).normalized);
+                    return service.Hit(lens,Time.frameCount,ray,out float at,solidOnly:true) ? ray.GetPoint(at) : (Vector3?)null;
+                }
+
+                internal void FollowDeck()
+                {
+                    if(shoulder!=null) shoulder.gameObject.SetActive(false);
+                    if(ankle!=null) ankle.gameObject.SetActive(false);
+                    if(shoe!=null) shoe.SetLocalPositionAndRotation(foot,Quaternion.identity);
+                }
+
+                // Report new renderers so picking snapshots the complete mount.
+                internal bool Level(Transform post,Quaternion slope,Material surface)
+                {
+                    bool created=shoulder==null;
+                    var start=RidgeKit.BeforeFit(slope*socket,post.localScale);
+                    if(shoe==null)
+                    {
+                        shoulder??=RidgeKit.Place(post,RidgeCivicModel.Brace,start,surface);
+                        var run=receiver-start;
+                        shoulder.SetLocalPositionAndRotation(start,Quaternion.FromToRotation(Vector3.up,run));
+                        // The native Ward jack ends at +850 mm along its ram.
+                        shoulder.localScale=new Vector3(.16f,run.magnitude/.85f,.16f);
+                    }
+                    else
+                    {
+                        shoulder??=RidgeKit.Place(post,RidgeKilnModel.Hip,start,surface);
+                        Link(shoulder,start,receiver,.5f*gauge);
+                        var planted=slope*foot;
+                        shoe.SetLocalPositionAndRotation(planted,slope);
+                        // The native shoe's centre boss extends 24.5 mm above
+                        // its pin. Inside it no extension is needed.
+                        bool extend=(planted-foot).magnitude>.0245f*gauge;
+                        if(extend)
+                        {
+                            created|=ankle==null;
+                            ankle??=RidgeKit.Place(post,RidgeKilnModel.Hip,foot,surface);
+                            Link(ankle,foot,planted,.38f*gauge);
+                        }
+                        if(ankle!=null) ankle.gameObject.SetActive(extend);
+                    }
+                    shoulder.gameObject.SetActive(true);
+                    return created;
+                }
+
+                private static void Link(Transform arm,Vector3 start,Vector3 end,float radius)
+                {
+                    var run=end-start;
+                    arm.SetLocalPositionAndRotation(start,Quaternion.FromToRotation(Vector3.forward,run));
+                    arm.localScale=new Vector3(radius,radius,run.magnitude/arm.Find("Knee").localPosition.z);
+                }
+            }
+
+            private HoldMount? port,starboard;
+            private Quaternion? supportSlope;
+            internal Vector3? ServicePoint(GuardBrace side,Camera lens,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes)
+            {
+                var mount=side==GuardBrace.Port ? port : side==GuardBrace.Starboard ? starboard : null;
+                return mount?.ServicePoint(lens,meshes);
+            }
+
+            internal void Posture(bool deployed,Vector3 position,Quaternion heading,float seconds,Material surface,
+                GuardBrace failures,int? holdBearing)
             {
                 if (survey != null)
                 {
@@ -580,18 +721,37 @@ namespace Crossing
                 {
                     support=Support(surface);
                     // The picker snapshots the attached renderers, including
-                    // inactive ones. Only the first deployment adds children.
+                    // inactive ones. New shoulder links also invalidate it.
                     Picking=null;
                 }
                 if (support == null) return;
+                finish?.Show(deployed ? failures : GuardBrace.None);
                 if (support.gameObject.activeSelf != deployed) support.gameObject.SetActive(deployed);
                 // Planted supports stay on their feet through deck vibration.
-                if (deployed) support.SetPositionAndRotation(position,heading);
+                if (!deployed) return;
+                if(!holdBearing.HasValue)
+                {
+                    if(supportSlope.HasValue)
+                    {
+                        port!.FollowDeck();
+                        starboard!.FollowDeck();
+                        supportSlope=null;
+                    }
+                    support.SetPositionAndRotation(position,heading);
+                    return;
+                }
+                var yaw=Quaternion.Euler(0,holdBearing.Value*.1f,0);
+                support.SetPositionAndRotation(position,yaw);
+                var slope=Quaternion.Inverse(yaw)*heading;
+                if(supportSlope.HasValue && supportSlope.Value.Equals(slope)) return;
+                if(port!.Level(support,slope,surface) | starboard!.Level(support,slope,surface)) Picking=null;
+                supportSlope=slope;
             }
 
             private Transform Support(Material surface)
             {
                 var post = new GameObject("Field hold") { layer = MovingLayer }.transform;
+                if(Kind==Hull.Patrol) finish=new SupportFinish();
                 post.SetParent(Deck,false);
                 // Place a leg's bearings separately. The shoe must remain
                 // round and seated even if the hip is made taller or wider.
@@ -622,6 +782,12 @@ namespace Crossing
                                 anchor + turn * new Vector3(0,.36f,.068f),surface);
                             cheek.localRotation = turn * Quaternion.Euler(0,-90,-90);
                             cheek.localScale = Vector3.one * .254f;
+                            finish!.Bind(s,cheek);
+                            // Seat the ram inside the fixed saddle and the
+                            // folded wing, crossing the matching screen.
+                            var saddle=Vector3.Scale(new Vector3(s*.16f,.94f,.18f),Fit.Body);
+                            var end=cheek.localPosition+cheek.localRotation*(new Vector3(.48f,.285f,0)*.254f);
+                            Mount(s,new HoldMount(saddle,end,cheek));
                         }
                         else
                         {
@@ -634,6 +800,12 @@ namespace Crossing
                     else { Brace(s,-1); Brace(s,1); }
                 }
                 return post;
+
+                void Mount(int side,HoldMount mount)
+                {
+                    if(side<0) port=mount;
+                    else starboard=mount;
+                }
 
                 void Brace(int side,int end)
                 {
@@ -648,6 +820,7 @@ namespace Crossing
                         foot = Vector3.Scale(foot,new Vector3(Fit.Body.x,gauge,Fit.Body.z));
                     }
                     var link = RidgeKit.Place(post,RidgeKilnModel.Shank,pin,surface);
+                    if(end==0) finish!.Bind(side,link);
                     // The long four-strut shin has a deeper heel. Pin it
                     // inside the shoe's upper course instead of below grade.
                     var ankle = foot + (struts && end!=0 ? .020f*gauge*Vector3.up : Vector3.zero);
@@ -657,6 +830,8 @@ namespace Crossing
                     link.localScale = struts ? new Vector3(gauge,gauge,length) : Vector3.one*length;
                     var shoe = RidgeKit.Place(post,end == 0 ? RidgeKilnModel.Pad : RidgeKilnModel.Shoe,foot,surface);
                     shoe.localScale = Vector3.one*gauge;
+                    if(end==0) Mount(side,new HoldMount(
+                        Vector3.Scale(new Vector3(side*.155f,.575f,0),Fit.Body),pin,link,shoe));
                 }
             }
 

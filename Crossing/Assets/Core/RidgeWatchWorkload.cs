@@ -573,13 +573,13 @@ namespace Crossing
         internal static string ObservationHash(DuelView full)
         {
             Check(full.PublicAudience,"Expected a Full Watch observation.");
-            // Preserve both prior digests. Even a quiet Transit view must
+            // Preserve prior digests. Even a quiet flight profile must
             // identify the launch speed and mounted geometry in effect.
             RidgeImpactResult.Validate(full.CombatRules);
             bool typed=full.CombatRules!=RidgeCombatRules.Original;
-            bool transit=full.CombatRules==RidgeCombatRules.Transit;
+            bool transit=full.CombatRules.Travels();
             Check(transit ? Duel.SupportsTransitSurvey(full.Layout) && Duel.GuardProjectileSpeed.Accepts(full.GuardSpeedMmPerSecond) :
-                full.GuardSpeedMmPerSecond==0,"Wrong Transit profile in Full observation.");
+                full.GuardSpeedMmPerSecond==0,"Wrong projectile profile in Full observation.");
             return Digest(w=>{
                 if(typed) w.Write((byte)full.CombatRules);
                 if(transit)
@@ -601,6 +601,8 @@ namespace Crossing
                     w.Write(a.Id); w.Write(a.Seat); w.Write((int)a.Kind); w.Write((int)a.Detail.Mode);
                     w.Write(a.Detail.Target); w.Write(a.Detail.Left); w.Write(a.Detail.Total);
                     w.Write(a.Detail.Deployed); w.Write(a.Detail.Fitted); w.Write(a.Detail.Offline);
+                    if(full.CombatRules==RidgeCombatRules.Braced && a.Kind==Hull.Patrol)
+                        w.Write((byte)a.Detail.DamagedBraces);
                     w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write(a.FaceX); w.Write(a.FaceY);
                     w.Write(a.Health); w.Write(a.Maximum); w.Write(a.TargetX); w.Write(a.TargetY);
                     w.Write(a.FiringAt); w.Write(a.AttackId); w.Write((int)a.State); w.Write((int)a.Duty);
@@ -621,6 +623,7 @@ namespace Crossing
                     w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                     w.Write(e.Damage); w.Write(e.Repaired); w.Write(e.Lethal);
                     if(typed) w.Write((byte)e.Outcome);
+                    if(full.CombatRules==RidgeCombatRules.Braced) w.Write((byte)e.Brace);
                     if(transit)
                     {
                         w.Write((byte)e.Phase); w.Write(e.LaunchSerial);

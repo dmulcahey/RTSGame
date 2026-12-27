@@ -541,7 +541,8 @@ class PublicReflectionInputs(unittest.TestCase):
 
 
 class ValleyVariants(unittest.TestCase):
-    # ValleyCoast writes a public v15 outcrop weight in dry tag-21 alpha.
+    # Only the dry cap can carry rock exposure in tag-21 alpha.
+    # Fitted tidal facets retain chromatic RGB beside neutral shore faces.
     # Protect the receiver before a build. Mesh tests own profile isolation.
     # Revisit with the producer if survey packing or signal lighting changes.
     def test_tidal_exposure(self):
@@ -555,12 +556,17 @@ class ValleyVariants(unittest.TestCase):
             if (not head.startswith('emission=0;') or body.count('emission') != 1 or
                     'booldryTop=i.edges.y>.5&&i.edges.z>0;' not in head or
                     body.count('i.color.a') != 2 or 'floatrib=i.color.a*dryShelf;' not in rock or
+                    body.count('if(i.edges.y<.5&&i.edges.x<=0){') != 1 or
+                    'floatfracture=i.edges.x<-.5?1:saturate(255*chroma);' not in body or
+                    'plate*=lerp(1,plane,crownDry*fracture);' not in body or
                     any(key in rock for key in ('clip(', 'discard', 'wetness', 'i.color.rgb'))):
                 raise ValueError('Review tidal exposure and coverage')
         source = SHADER.read_text()
         check(source)
         for old, new in (('dryTop && i.color.a > 0', 'i.color.a > 0'),
                          ('i.color.a*dryShelf', 'i.color.g*dryShelf'),
+                         ('i.edges.y<.5 && i.edges.x<=0', 'i.edges.y<.5 && i.edges.x<-.5'),
+                         ('255*chroma', 'i.color.a'), ('crownDry*fracture', 'crownDry'),
                          ('float rib =', 'emission = i.color.a; float rib ='),
                          ('float rib =', 'clip(i.edges.x); float rib =')):
             with self.subTest(change=new), self.assertRaisesRegex(ValueError, 'tidal exposure'):

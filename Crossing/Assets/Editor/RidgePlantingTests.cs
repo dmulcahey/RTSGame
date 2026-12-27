@@ -1078,13 +1078,21 @@ namespace Crossing.Editor
                     var prior=ValleyTerrain.Woodlot(apronChart,0,id,before).Plants!;
                     var poses=ValleyTerrain.Woodlot(foreland,0,id,after).Plants!;
                     Check(before.Plants!.SequenceEqual(after.Plants!),"A windfall changed a cutting socket.");
-                    if (id==16)
-                    {
-                        Check(prior.SequenceEqual(poses),"A windfall leaked across the cut.");
-                        return;
-                    }
+                    // Forest-floor ageing can contract the low plants
+                    // only. Preserve their exact anchor, species and axes.
+                    // Every standing tree and neighbouring fall still has
+                    // to match the older chart at its original index.
                     var added=new ValleyMesh();
-                    int changed=0;
+                    int changed=0,reduced=0;
+                    bool Shortened(Matrix4x4 old,Matrix4x4 next)
+                    {
+                        if (!old.GetColumn(3).Equals(next.GetColumn(3))) return false;
+                        float ratio=next.GetColumn(1).magnitude/old.GetColumn(1).magnitude;
+                        if (ratio<=0 || ratio>1.00001f) return false;
+                        for (int j=0;j<3;j++)
+                            if ((old.GetColumn(j)*ratio-next.GetColumn(j)).sqrMagnitude>1e-9f) return false;
+                        return true;
+                    }
                     float Gap(Vector3 p)=>p.y-.001f*foreland.Grade(
                         RidgeLayout.OriginX+Mathf.RoundToInt(1000*p.x),foreland.MainY-Mathf.RoundToInt(1000*p.z));
                     for (int i=0;i<poses.Count;i++)
@@ -1094,7 +1102,19 @@ namespace Crossing.Editor
                         Inside(key,m,0,id,foreland);
                         if (i<prior.Count)
                         {
-                            Check(key==prior[i].Item1 && key=="FirWide" &&
+                            if (key is "NurseryGreen" or "NurseryBloom" or "StrandSedge")
+                            {
+                                var old=prior[i].Item2;
+                                Check(key==prior[i].Item1 && Shortened(old,m),
+                                    "Moved, enlarged or replaced an established forest-floor plant.");
+                                if (reduced++==0)
+                                    Check(!Shortened(old,Matrix4x4.Translate(Vector3.up)*m) &&
+                                        !Shortened(old,old*Matrix4x4.Scale(new Vector3(1,2,1))),
+                                        "A floating or distorted ground fan survived the ageing check.");
+                                added.AddStand(key,m);
+                                continue;
+                            }
+                            Check(id!=16 && key==prior[i].Item1 && key=="FirWide" &&
                                 Mathf.Abs(prior[i].Item2.GetColumn(1).normalized.y)<.35f,
                                 "Windthrow moved a standing tree.");
                             changed++;
@@ -1122,7 +1142,25 @@ namespace Crossing.Editor
                             Mathf.Abs(Gap(m.GetColumn(3))+.065f)<.001f,"A root fan left the soil.");
                         added.AddStand(key,m);
                     }
-                    Check(changed==1 && poses.Count>prior.Count,"Missing windfall and shelter bed.");
+                    Check(reduced>0 && changed==(id==16 ? 0 : 1) &&
+                        (id==16 ? poses.Count>=prior.Count : poses.Count>prior.Count),
+                        "Missing graded understory or windfall, or a tree moved across the cut.");
+                    int rooted=0;
+                    // Use the recorded poses, not a second run of the sampler.
+                    // A stem and its added low companion must retire together.
+                    for (int i=prior.Count;i<poses.Count;i++)
+                    {
+                        var (key,m)=poses[i];
+                        foreach (var (tree,stem) in prior)
+                        {
+                            if (tree is not ("Fir" or "FirWide") || stem.m11<.8f*stem.GetColumn(1).magnitude) continue;
+                            float dx=stem.m03-m.m03,dz=stem.m23-m.m23;
+                            if (dx*dx+dz*dz>ValleyTerrain.StrandRadius*ValleyTerrain.StrandRadius*.25f) continue;
+                            rooted++;
+                            break;
+                        }
+                    }
+                    Debug.Log($"Grove {id} contracted={reduced} close companions={rooted}");
                     var group=new RidgePlanting(surface,8);
                     group.Add(added,root.transform);
                     Check(!group.TryTrunk(bough,true,out _,out _),"Windfall became a cutting target.");

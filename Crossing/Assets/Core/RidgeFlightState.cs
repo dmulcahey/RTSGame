@@ -16,13 +16,13 @@ namespace Crossing
                 CrewInfo.TopRank*Field("veteranPercent").Max);
             internal static readonly RidgeSetting Heavy=Field("guardVsHeavy"), Building=Field("guardVsBuilding");
 
-            internal static bool Captured(int damage,int value,in RidgeSetting rule)
+            internal static bool Captured(int damage,int value,in RidgeSetting rule,RidgeCombatRules profile)
             {
                 // Counter settings are discrete. A min/max interval could
                 // admit a value no legal launch can produce.
                 for(int p=rule.Min;p<=rule.Max;p+=rule.Step)
                 {
-                    int result=RidgeImpactResult.Adjust(damage,p,RidgeCombatRules.Transit);
+                    int result=RidgeImpactResult.Adjust(damage,p,profile);
                     if(result>=value) return result==value;
                 }
                 return false;
@@ -99,12 +99,12 @@ namespace Crossing
 
                 var launch=round.Launch;
                 MatchStream.Check(io.Byte((byte)launch.Attacker)==(byte)Hull.Patrol &&
-                    io.Byte((byte)launch.Rules)==(byte)RidgeCombatRules.Transit,"Invalid launch profile.");
+                    io.Byte((byte)launch.Rules)==(byte)CombatRules,"Invalid launch profile.");
                 int damage=io.Number(launch.Damage),special=io.Number(launch.special),structure=io.Number(launch.structure);
                 MatchStream.Check(damage>0 && damage<=GuardArchive.MaxDamage &&
-                    GuardArchive.Captured(damage,special,GuardArchive.Heavy) &&
-                    GuardArchive.Captured(damage,structure,GuardArchive.Building),"Invalid launch damage.");
-                round.Launch=new RidgeLaunchContext(Hull.Patrol,damage,RidgeCombatRules.Transit,special,structure);
+                    GuardArchive.Captured(damage,special,GuardArchive.Heavy,CombatRules) &&
+                    GuardArchive.Captured(damage,structure,GuardArchive.Building,CombatRules),"Invalid launch damage.");
+                round.Launch=new RidgeLaunchContext(Hull.Patrol,damage,CombatRules,special,structure);
 
                 // The source may be lost or an old launch cue may have expired.
                 // A zero link stays absent. Never infer it from current sight.

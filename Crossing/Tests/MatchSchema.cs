@@ -205,7 +205,7 @@ namespace Crossing
         {
             int entries=Verify();
             DuelChecks.CapacityBudgets();
-            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}/v{(int)RidgeCombatRules.Transit}");
+            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}/v{(int)RidgeCombatRules.Transit}/v{(int)RidgeCombatRules.Braced}");
         }
 
         // Excluding the outer cache must not silently exempt a new
@@ -441,11 +441,14 @@ namespace Crossing
                     throw new InvalidOperationException($"Review combat state contract {key} ({actual}).");
             }
             Combat("Crossing.Duel.<CombatRules>k__BackingField","Crossing.RidgeCombatRules");
-            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2,Transit=3");
+            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2,Transit=3,Braced=4");
             Combat("Crossing.Duel.<GuardSpeedMmPerSecond>k__BackingField","System.Int32");
             Combat("Crossing.Duel.flights","Crossing.Duel+FlightLedger");
             Combat("Crossing.BattleEvent.Outcome","Crossing.RidgeImpactOutcome");
-            Combat("Crossing.RidgeImpactOutcome","System.Byte:None=0,ZeroHull=1,Hull=2");
+            Combat("Crossing.RidgeImpactOutcome","System.Byte:None=0,ZeroHull=1,Hull=2,BraceHit=3,BraceRepair=4");
+            Combat("Crossing.GuardBrace","System.Byte:None=0,Port=1,Starboard=2,Both=3");
+            Combat("Crossing.FieldDetail.DamagedBraces","Crossing.GuardBrace");
+            Combat("Crossing.BattleEvent.Brace","Crossing.GuardBrace");
             Combat("Crossing.BattleEvent.Phase","Crossing.RidgeEventPhase");
             Combat("Crossing.RidgeEventPhase","System.Byte:Instant=0,Launch=1,Segment=2,Impact=3,Expire=4");
             Combat("Crossing.BattleEvent.LaunchSerial","System.Int64");
@@ -471,7 +474,7 @@ namespace Crossing
             // queued commands, labs and the private deployment outcome. Site
             // trigonometry and preset version derive from those inputs. The
             // legacy byte sequence is checked independently in ScaleWire.
-            // Ridge retains arena 2 and its reserved zero actor flag. The
+            // Only Braced assigns the prior reserved actor byte. The
             // retired site/owner arrays never contributed bytes on Ridge.
             // Explicit rosters persist participant declarations, permissions,
             // active seats and exact surveyed starts. Restore rebuilds home

@@ -129,7 +129,7 @@ namespace Crossing
                         Group group=0;
                         bool mobile=RidgeStats.Mobile(c.Kind);
                         if(!mobile || RidgeEconomy.Trainer(c.Kind)) { group|=Group.Facility; facilities++; }
-                        if(c.Health<c.Maximum) { group|=Group.Damaged; damaged++; }
+                        if(RidgeActions.NeedsService(c)) { group|=Group.Damaged; damaged++; }
                         if(RidgeStanding.Producer(c.Kind))
                         {
                             group|=Group.Producer;

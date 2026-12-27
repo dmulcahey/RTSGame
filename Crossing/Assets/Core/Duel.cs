@@ -559,16 +559,16 @@ namespace Crossing
             RidgeImpactResult.Validate(combatRules);
             if(combatRules==RidgeCombatRules.District && !layout.WorldScale)
                 throw new ArgumentException("District combat needs a scaled battlefield.",nameof(combatRules));
-            if(combatRules==RidgeCombatRules.Transit)
+            if(combatRules.Travels())
             {
                 if(!worldScale || !SupportsTransitSurvey(layout) || !TransitMounts(layout.Scale))
-                    throw new ArgumentException("Transit requires a scaled relief survey and both Patrol mounts.",nameof(combatRules));
+                    throw new ArgumentException($"{combatRules} requires a scaled relief survey and both Patrol mounts.",nameof(combatRules));
                 GuardSpeedMmPerSecond=guardProjectileSpeed??GuardProjectileSpeed.Initial;
                 if(!GuardProjectileSpeed.Accepts(GuardSpeedMmPerSecond))
                     throw new ArgumentOutOfRangeException(nameof(guardProjectileSpeed));
             }
             else if(guardProjectileSpeed.HasValue)
-                throw new ArgumentException("Only Transit accepts a Guard projectile speed.",nameof(guardProjectileSpeed));
+                throw new ArgumentException("Guard projectile speed requires Transit or Braced.",nameof(guardProjectileSpeed));
             CombatRules=combatRules;
             ActiveMask=Participants.All;
             units=new ActorRoster(SeatCount);

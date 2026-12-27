@@ -177,6 +177,16 @@ namespace Crossing
             retiredEffects[0]=shotSerial[0]=audienceSerial=value;
         }
 
+        // Deliberate condition-only control. No projectile or service is implied.
+        internal void StageArchivedBraces(int id,GuardBrace value)
+        {
+            using var edit=new Scenario.Edit(this);
+            var actor=Find(id) ?? throw new InvalidOperationException("Missing condition control");
+            var detail=actor.Detail;
+            detail.DamagedBraces=value;
+            actor.Detail=detail;
+        }
+
         internal byte[] WriteArchiveEvents(params BattleEvent[] items)
         {
             var queue=new BattleHistory();
@@ -325,7 +335,7 @@ namespace Crossing
         // writer/reader mistake must still fail before historical replay.
         private static void ArchiveEventGrammar(Duel game)
         {
-            bool transit=game.CombatRules==RidgeCombatRules.Transit;
+            bool transit=game.CombatRules.Travels();
             var item=new BattleEvent {
                 Tick=game.Tick, Serial=transit ? (long)uint.MaxValue+2 : int.MaxValue,
                 Source=-1, Target=1, X=600, Y=-700, TX=600, TY=-700, Damage=1,
@@ -389,13 +399,13 @@ namespace Crossing
         // Replay the paid coastal opening's placement and hold orders on
         // its v15 survey. Branch before the dock order with two explicit
         // attacks. Use the minimum legal speed to observe a full travel cut.
-        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null)
+        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null,RidgeCombatRules rules=RidgeCombatRules.Transit)
         {
             const int seed=ScenarioRules.DefaultSeed,west=17,east=16;
             var map=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithCapes();
             var config=CapacityRules(("startAlloy",310),("weatherTicks",40*Duel.Rate));
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:map,
-                combatRules:RidgeCombatRules.Transit,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
+                combatRules:rules,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
             using var history=Scenario.Record(game,1,1,watch:true,seed:seed);
             PlaceBridgeCrew(game,0,5,-218950,-428000);
             PlaceBridgeCrew(game,1,east,-235150,-436900);
@@ -426,7 +436,7 @@ namespace Crossing
         // A clip made after a segment must carry both shots. Starting the
         // clip here prevents a reader silently recreating missing
         // rounds by replaying the commands or loading a later checkpoint.
-        private static void LiveFlightArchive(string folder)
+        private static void LiveFlightArchive(string folder,RidgeCombatRules rules)
         {
             var live=new List<(byte[] state,string full,byte[] west,byte[] east)>();
             int cut=-1;
@@ -442,13 +452,17 @@ namespace Crossing
                     live.Add((state,RidgeWatchWorkload.ObservationHash(full),
                         ObservationBytes(game.View(0)),ObservationBytes(game.View(1))));
                 }
-            });
-            Require(cut>0 && cut<tape.EndTick,"Missing simultaneous in-flight cut");
+            },rules);
+            Require(tape.CombatRules==rules && cut>0 && cut<tape.EndTick,"Missing simultaneous in-flight cut");
             // The last live round ends with Full and each seat's launch link.
             // A newer segment is within the cursor and still strictly ordered,
             // but it cannot stand in for that launch.
             var intact=live[0].state;
             var inFlight=Duel.RestoreState(intact);
+            var relabelled=(byte[])intact.Clone();
+            BinaryPrimitives.WriteInt32LittleEndian(relabelled.AsSpan(2*sizeof(int)),
+                (int)(rules==RidgeCombatRules.Transit ? RidgeCombatRules.Braced : RidgeCombatRules.Transit));
+            RejectRecording(()=>Duel.RestoreState(relabelled),"flight from a different ruleset");
             Require(inFlight.Tick==cut && inFlight.SaveState().SequenceEqual(intact),"Valid launch links failed restore");
             for(int pov=RidgeWatch.All;pov<inFlight.SeatCount;pov++)
             {
@@ -520,14 +534,14 @@ namespace Crossing
                     "Launch bearing did not match its flight.");
                 var bad=start;
                 bad.BoreX=bad.BoreY=bad.BoreZ=0;
-                Require(!bad.ValidPayload(RidgeCombatRules.Transit),"Zero launch bearing");
+                Require(!bad.ValidPayload(rules),"Zero launch bearing");
                 bad.BoreY=short.MinValue;
-                Require(!bad.ValidPayload(RidgeCombatRules.Transit),"Unrepresentable launch bearing");
+                Require(!bad.ValidPayload(rules),"Unrepresentable launch bearing");
                 bad.BoreX=bad.BoreY=short.MaxValue;
-                Require(!bad.ValidPayload(RidgeCombatRules.Transit),"Oversized launch bearing");
+                Require(!bad.ValidPayload(rules),"Oversized launch bearing");
                 bad=span;
                 bad.BoreX=1;
-                Require(!bad.ValidPayload(RidgeCombatRules.Transit),"Nonlaunch exposed a bearing");
+                Require(!bad.ValidPayload(rules),"Nonlaunch exposed a bearing");
             }
             var ends=events.Where(e=>e.Phase is RidgeEventPhase.Impact or RidgeEventPhase.Expire).ToArray();
             Require(starts.Length==2 && starts.Select(e=>e.Source).Distinct().Count()==2 &&
@@ -553,7 +567,7 @@ namespace Crossing
                     "missing completed Guard terminal");
                 var bad=(BattleEvent[])retained.Clone();
                 bad[index].LaunchSerial=replacement;
-                Require(bad[index].ValidPayload(RidgeCombatRules.Transit),"invalid terminal control row");
+                Require(bad[index].ValidPayload(rules),"invalid terminal control row");
                 RejectRecording(()=>settled.WriteArchiveEvents(bad),reason+" written");
                 int link=startOfBlock+position+row.Length-2*sizeof(int)-sizeof(long);
                 var changed=(byte[])completed.Clone();
@@ -565,7 +579,93 @@ namespace Crossing
             var preceding=retained.Last(e=>e.Serial<ends[0].Serial && e.Phase==RidgeEventPhase.Segment);
             Mislink(ends[0],preceding.Serial,"completed impact linked to retained segment");
             Mislink(ends[1],ends[0].LaunchSerial,"second completed impact for one launch");
-            Console.WriteLine($"PASS legal Guard solo save at {cut}, clip, seek and both seats through {tape.EndTick}, impacts {ends[0].Tick}/{ends[1].Tick}");
+            Console.WriteLine($"PASS legal {rules} Guard solo save at {cut}, clip, seek and both seats through {tape.EndTick}, impacts {ends[0].Tick}/{ends[1].Tick}");
+        }
+
+        // This tests persistence and audience scope, independently of the
+        // physical exposure and repair checks. Start at a played deployment.
+        // Stage one field only so a missing condition cannot hide behind
+        // a different posture, health, clock or event cursor.
+        private static void BracedArchive(RecordedMatch source,RecordedMatch transit,MatchLibrary library)
+        {
+            const RidgeCombatRules profile=RidgeCombatRules.Braced;
+            var candidate=ScenarioCommand.RecordCombat(source.Encode(),profile,transit.GuardSpeedMmPerSecond);
+            var saved=library.Store("Braced",candidate);
+            var loaded=new MatchLibrary(library.Folder).Read(saved.Id);
+            loaded.Verify();
+            var game=loaded.Fork(loaded.EndTick);
+            Require(!loaded.Staged && saved.CanResume && saved.CombatRules==profile && game.CombatRules==profile &&
+                loaded.Encode().SequenceEqual(candidate.Encode()) && game.GuardSpeedMmPerSecond==transit.GuardSpeedMmPerSecond &&
+                game.View(0).CombatRules==profile && game.View(1).CombatRules==profile,"Lost Braced save profile");
+            var full=game.AudienceView();
+            var note=new MatchIssue(game.View(0),0,Array.Empty<int>(),0,IssueTest.None,loaded.InputCount);
+            RejectRecording(()=>note.Bind(transit,"wrong"),"Braced issue on same-speed Transit history");
+            note.Bind(loaded,"right");
+            Require(note.simulation==(int)profile && note.aimRevision==RidgeMountGeometry.AimRevision &&
+                note.patrolGeometry==RidgeMountGeometry.Identity && note.guardSpeedMmPerSecond==game.GuardSpeedMmPerSecond &&
+                RidgeWatchWorkload.ObservationHash(full)!=RidgeWatchWorkload.ObservationHash(transit.Fork(transit.EndTick).AudienceView()),
+                "Quiet Full or issue lost flight identity");
+            ArchiveEventGrammar(game);
+
+            // Substitute an otherwise valid same-speed Transit mark. Seeking
+            // past the mark cannot excuse a different ruleset in the prefix.
+            var old=transit.Marks.Last(m=>m.State!=null && m.Tick>0);
+            int index=Array.FindLastIndex(candidate.Marks,m=>m.State!=null && m.Tick==old.Tick && m.Applied==old.Applied);
+            Require(index>0,"Missing Braced checkpoint");
+            candidate.Marks[index]=old;
+            RejectRecording(()=>RecordedMatch.Decode(candidate.Encode()),"Braced recording with Transit mark");
+            RejectRecording(()=>library.Store("Mixed",candidate),"Braced save with Transit mark");
+
+            var east=game.View(1);
+            var patient=game.View(0).Units.First(c=>c.Seat==0 && c.Kind==Hull.Patrol && east.ReportedContact(c.Id)==null);
+            int id=patient.Id;
+            var untouched=game.SaveState();
+            var hidden=ObservationBytes(east);
+            string quiet=RidgeWatchWorkload.ObservationHash(full);
+            using var record=Scenario.Record(game,1,1,watch:true);
+            game.StageArchivedBraces(id,GuardBrace.Both);
+            var damaged=game.SaveState();
+            int flag=Enumerable.Range(0,untouched.Length).Single(i=>untouched[i]!=damaged[i]);
+            Require(damaged.Length==untouched.Length && untouched[flag]==0 && damaged[flag]==3 &&
+                hidden.SequenceEqual(ObservationBytes(game.View(1))) &&
+                quiet!=RidgeWatchWorkload.ObservationHash(game.AudienceView()),
+                "One hidden condition changed other state, leaked or escaped the Full digest");
+            var opened=Duel.RestoreState(damaged);
+            Require(opened.SaveState().SequenceEqual(damaged) &&
+                opened.View(0).ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Both,"Packed Patrol lost both brace flags");
+            var bad=(byte[])damaged.Clone();
+            bad[flag]=4;
+            RejectRecording(()=>Duel.RestoreState(bad),"unassigned actor condition bit");
+            const int simulation=2*sizeof(int);
+            bad=(byte[])damaged.Clone();
+            BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(simulation),(int)RidgeCombatRules.Transit);
+            RejectRecording(()=>Duel.RestoreState(bad),"brace on legacy actor");
+            var legacy=transit.Fork(transit.EndTick);
+            legacy.StageArchivedBraces(id,GuardBrace.Port);
+            RejectRecording(()=>legacy.SaveState(),"saving Transit brace");
+            var wrong=Duel.RestoreState(untouched);
+            wrong.StageArchivedBraces(game.View(0).Units.First(u=>u.Seat==0 && u.Kind==Hull.Worker).Id,GuardBrace.Port);
+            RejectRecording(()=>wrong.SaveState(),"saving worker brace");
+
+            int damagedAt=record.InputCount;
+            game.StageArchivedBraces(id,GuardBrace.None);
+            var staged=RecordedMatch.Read(record.Capture().Encode());
+            staged.Verify();
+            Require(staged.Staged && staged.InputCount==damagedAt+1,"Missing condition-only staged control");
+            var cursor=staged.Open(game.Tick,staged.InputCount);
+            void Check(int at,GuardBrace value)
+            {
+                cursor.Seek(game.Tick,at);
+                Require(cursor.Observe(0).ReportedContact(id)!.Detail.DamagedBraces==value &&
+                    cursor.Observe(RidgeWatch.All).ReportedContact(id)!.Detail.DamagedBraces==value &&
+                    cursor.Observe(1).ReportedContact(id)==null,"Same-tick seek crossed a brace or seat boundary");
+            }
+            Check(staged.InputCount,GuardBrace.None);
+            Check(damagedAt,GuardBrace.Both);
+            Check(0,GuardBrace.None);
+            Check(damagedAt,GuardBrace.Both);
+            Check(staged.InputCount,GuardBrace.None);
+            Console.WriteLine("PASS Braced save, mixed profile refusal, staged same-tick condition, Full and hidden seat");
         }
 
         // Transit v1 aimed at Dock clearance. Its otherwise valid packets,
@@ -648,6 +748,7 @@ namespace Crossing
                 end.View(0).GuardSpeedMmPerSecond==speed.Max && end.View(1).GuardSpeedMmPerSecond==speed.Max &&
                 end.AudienceView().GuardSpeedMmPerSecond==speed.Max &&
                 match.Encode().SequenceEqual(fast.Encode()),"Resume or seek changed the launch profile");
+            BracedArchive(source,fast,library);
             var quiet=usual.Fork(0,0);
             var other=fast.Fork(0,0);
             Require(RidgeWatchWorkload.ObservationHash(quiet.AudienceView())!=
@@ -779,11 +880,12 @@ namespace Crossing
             {
                 SurveySaves(Path.Combine(temporary.FullName,"district"),ScenarioRules.DefaultSeed,RidgeCombatRules.District);
                 CombatIssues(temporary.FullName);
-                LiveFlightArchive(Path.Combine(temporary.FullName,"travelling"));
+                LiveFlightArchive(Path.Combine(temporary.FullName,"travelling"),RidgeCombatRules.Transit);
+                LiveFlightArchive(Path.Combine(temporary.FullName,"braced"),RidgeCombatRules.Braced);
                 TransitArchive(temporary.FullName);
             }
             finally { temporary.Delete(true); }
-            foreach(var mode in new[]{(RidgeCombatRules)0,(RidgeCombatRules)4,RidgeCombatRules.District,RidgeCombatRules.Transit})
+            foreach(var mode in new[]{(RidgeCombatRules)0,(RidgeCombatRules)5,RidgeCombatRules.District,RidgeCombatRules.Transit,RidgeCombatRules.Braced})
             {
                 try
                 {

@@ -90,15 +90,24 @@ namespace Crossing
             return -1;
         }
 
+        // Both selections use the same recipient, expiry and seek boundary.
+        // A later receipt takes priority, even during the two-second window.
+        private static BattleEvent LatestRepair(DuelView v)
+        {
+            if(v.Events.Length==0) return default;
+            var last=v.Events[v.Events.Length-1];
+            return last.IsRepair && last.Serial>v.EffectsThrough && last.Serial==v.EventSerial &&
+                last.Tick>=0 && last.Tick<=v.Tick && v.Tick-last.Tick<=BattleEvent.PresentationTicks &&
+                last.ValidPayload(v.CombatRules) ? last : default;
+        }
+
         // Use the existing owner-selection pass and only the latest private receipt.
         // A new report, selection, perspective or seek needs no retained contact or timer.
         internal static (int Id,string Title,string Detail)? RepairAdvice(DuelView v,HashSet<int> selection,int assigned)
         {
             if(selection.Count==0 || v.PublicAudience || !v.Player(v.Seat)) return null;
-            var last=v.Events.Length==0 ? default : v.Events[v.Events.Length-1];
-            bool paid=last.Repaired>0 && last.Serial>0 && last.Serial==v.EventSerial &&
-                last.Tick>=0 && last.Tick<=v.Tick && v.Tick-last.Tick<=BattleEvent.PresentationTicks &&
-                last.ValidPayload(v.CombatRules);
+            var last=LatestRepair(v);
+            bool paid=last.IsRepair;
             int source=assigned>0 ? assigned : paid ? last.Source : 0;
             if(source<=0 || !selection.Contains(source)) return null;
             var worker=RidgeSelection.Find(v,source);
@@ -110,11 +119,13 @@ namespace Crossing
             var target=RidgeSelection.Find(v,id);
             if(target==null || target.Seat!=v.Seat || target.BuildTicks!=0 || target.Maximum<target.Health)
                 return null;
-            paid=paid && last.Source==source && last.Target==id;
-            if(!working && (target.Health!=target.Maximum || !paid)) return null;
+            paid=paid && last.Source==source && last.Target==id &&
+                (last.Outcome!=RidgeImpactOutcome.BraceRepair || target.Kind==Hull.Patrol);
+            if(!working && (Crossing.RidgeActions.NeedsService(target) || !paid)) return null;
             string name=$"{RidgeTitle(target.Kind,v.Own)} #{id}";
             string title=!working ? name+" repaired" : worker.WorkTicks>0 || paid ? "Repairing "+name : name+" repair assigned";
-            string detail=paid ? $"+{last.Repaired} HP" : $"Worker #{source}";
+            string detail=!paid ? $"Worker #{source}" : last.Outcome==RidgeImpactOutcome.BraceRepair ?
+                $"{last.Brace} brace restored" : $"+{last.Repaired} HP";
             return (id,title,$"{detail} · {target.Health}/{target.Maximum} HP");
         }
 
@@ -322,14 +333,37 @@ namespace Crossing
             item.Urgency==IncidentUrgency.Information ? Snow :
             item.Losses!=0 || item.Urgency==IncidentUrgency.Critical ? Coral : Amber;
 
-        internal static (string Title,string Detail) IncidentText(in RidgeIncident item,Side own)
+        internal static (string Title,string Detail) IncidentText(in RidgeIncident item,Side own,
+            DuelView? report=null,bool compact=false)
         {
             var impact=item.Impact;
             string name=$"{RidgeTitle(impact.Kind,own)} #{impact.Id}";
+            if(impact.Brace!=GuardBrace.None)
+            {
+                // The incident records the struck side. Only the owner's
+                // current condition can justify a repair prompt. The other
+                // support may still be broken even after this one recovers.
+                var live=report==null || !report.CombatRules.ValidBraces(impact.Kind,impact.Brace) ?
+                    null : IncidentCondition(report,item);
+                bool broken=live!=null && (live.Detail.DamagedBraces&impact.Brace)!=0;
+                string part=impact.Brace+" brace";
+                if(compact)
+                {
+                    string shortTitle=item.Damage>0 ? $"{name} · {item.Damage} dmg" : name+" hit";
+                    return (shortTitle,live==null ? part+" failed" :
+                        broken ? "Repair "+part.ToLowerInvariant() : part+" intact");
+                }
+                string state=live==null ? "Failed" : broken ? "Repair" : "Now intact";
+                string history=item.Losses>0 ? $" · {item.Losses} lost" : "";
+                if(item.Hits>1) history+=$" · {item.Hits} hits";
+                if(item.Damage>0) history+=$" · {item.Damage} hull dmg";
+                if(broken && history.Length==0) state="Broken · Send a worker";
+                return (name+" · "+part,state+history);
+            }
             string title=impact.Lost ? name+" lost" : name+" hit";
             string detail=item.Hits==1 && item.Losses==1 ? "Destroyed in combat" :
                 item.Losses>0 ? $"{item.Losses} lost · {item.Hits} hits" :
-                item.Damage==0 ? item.Hits==1 ? "No hull damage" : $"{item.Hits} hits · no hull damage" :
+                impact.Harmless ? item.Hits==1 ? "No hull damage" : $"{item.Hits} hits · no hull damage" :
                 item.Hits==1 ? $"{item.Damage} damage taken" : $"{item.Hits} hits seen · {item.Damage} damage";
             return (title,detail);
         }
@@ -408,8 +442,11 @@ namespace Crossing
             bool elsewhere=priority.Key!=item.Key;
             Key(elsewhere ? "Top alert" : "Look",elsewhere ? 93 : 66,RidgeKey.Urgent,
                 ()=>InspectFront(priority,cut,false));
-            var (text,detail)=IncidentText(item,v.Own);
+            var (text,detail)=IncidentText(item,v.Own,v);
             float width=right-area.x-50;
+            if(impact.Brace!=GuardBrace.None && (ui.LabelWidth(text,13,true)>width ||
+                ui.LabelWidth(detail,13,false)>width))
+                (text,detail)=IncidentText(item,v.Own,v,compact:true);
             if(IncidentCondition(v,item) is Contact live)
             {
                 string health=$"{live.Health} / {live.Maximum} HP";
