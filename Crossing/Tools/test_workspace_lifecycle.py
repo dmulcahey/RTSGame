@@ -460,6 +460,9 @@ class Ownership(unittest.TestCase):
         nested = 'Builds/KitTransfer/Blender-FirWide/editor/Crossing/'
         backup = 'Builds/Stage/The Crossing_BackUpThisFolder_ButDontShipItWithYourGame/'
         hashed = 'Library/BurstCache/JIT/Hashes/' + '1'*32
+        bee = 'Library/Bee/artifacts/MacStandalonePlayerBuildProgram/'
+        bundle = 'a'*32+'.bundle'
+        symbols = 'Library/BurstCache/JIT/'+bundle+'.dSYM/Contents/Resources/DWARF/'
         retained = ('Builds/Tools/native-host.json', 'Builds/Tools/scale-verified.json',
                     'Builds/Diagnostics/paired-draws.txt', 'Builds/Preflight/Release/checks/result.json',
                     'Builds/Diagnostics/unknown.bin', 'Temp/local.cs', 'Temp/screenshot.png',
@@ -469,18 +472,24 @@ class Ownership(unittest.TestCase):
                     'Library/BurstCache/JIT/Hashes/local.bhc', hashed+'.json',
                     nested+'Assets/Edited.cs', nested+'Logs/import.log', nested+'Library/LastBuild.buildreport',
                     backup+'il2cppOutput/artist.cpp', 'Builds/Host/CrossingServer.log',
-                    'Library/ShaderCache/shader/local/00/notes.bin')
+                    'Library/ShaderCache/shader/local/00/notes.bin',
+                    bee+'il2cppOutput/cpp/local.cpp', symbols+'other.bundle')
         products = ('Library/ArtifactDB', 'Library/DataStore/UDSData_0.bin',
                     hashed+'.bhc', nested+hashed+'.bhc', nested+'Library/DataStore/UDSData_0.bin',
                     'Library/ShaderCache/shader/Foliage/00/'+'a'*32+'.bin',
-                    'Library/Bee/artifacts/MacStandalonePlayerBuildProgram/as3cq/GameAssembly.dylib.unsigned',
+                    bee+'as3cq/GameAssembly.dylib.unsigned', symbols+bundle,
+                    bee+'il2cppOutput/cpp/Assembly-CSharp__17.cpp',
+                    bee+'as3cq/Data/Metadata/global-metadata.dat',
+                    bee+'il2cppOutput/data/Metadata/global-metadata.dat',
+                    bee+'as3cq/GameAssembly.dSYM/Contents/Resources/Relocations/aarch64/GameAssembly.dylib.yml',
                     backup+'GameAssembly.dSYM/Contents/Resources/DWARF/GameAssembly.dylib',
                     backup+'il2cppOutput/Assembly-CSharp__17.cpp', 'Builds/Host/CrossingServer',
                     'Builds/Preflight/Release/checks/artifacts/Checks.dll')
         for name in retained + products:
             path = self.dest/'Crossing'/name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(name)
+            # The Bee and player copies of an output can have identical bytes.
+            path.write_text(Path(name).name if name in products else name)
         receipt = life.release(life.attach(self.dest, 'light'), 0)['retired'][0]
         restored = self.directory/'recovered'
         archive.restore(self.root/'archive', receipt['archive']['name'], restored)

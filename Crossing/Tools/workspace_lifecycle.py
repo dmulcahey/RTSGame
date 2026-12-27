@@ -668,22 +668,30 @@ _COMPILED = ('.a', '.o', '.obj', '.pdb', '.dylib', '.so', '.dll', '.exe', '.bc',
 
 
 _KIT_EDITOR = re.compile(r'Crossing/Builds/KitTransfer/Blender-[A-Za-z0-9_-]+/editor/(?=Crossing/)')
+_IL2CPP = (r'(?:Assembly-CSharp|Crossing\.(?:Core|Link|PlantCommands)|GenericMethods|Generics'
+           r'|Il2Cpp[A-Za-z0-9]+|mscorlib|(?:Mono|System|Unity|UnityEngine)(?:\.[A-Za-z0-9]+)*)'
+           r'(?:__\d+|_CodeGen)?\.(?:cpp|c)')
+_RELOCATIONS = r'GameAssembly\.dSYM/Contents/Resources/Relocations/aarch64/GameAssembly\.dylib\.yml'
+# Bee and the exported player can share an object. Both generated references
+# have to be omitted before the content-addressed archive can save space.
+_BEE_PLAYER = re.compile(
+    r'Crossing/Library/Bee/artifacts/MacStandalonePlayerBuildProgram/(?:'
+    r'il2cppOutput/cpp/' + _IL2CPP +
+    r'|il2cppOutput/data/Metadata/global-metadata\.dat'
+    r'|[a-z0-9]+/(?:Data/Metadata/global-metadata\.dat|GameAssembly\.dylib\.unsigned|' + _RELOCATIONS + '))')
 _CACHE = re.compile(
     r'Crossing/Library/(?:'
-    r'BurstCache/(?:JIT|macOS-Arm)/(?:Hashes/[a-f0-9]{32}\.bhc|[a-f0-9]{32}\.bundle|BurstCacheManifest\.cm)'
-    r'|ShaderCache/(?:shader|builtin)/[^/]+/[a-f0-9]{2}/[a-f0-9]{32}\.bin'
-    r'|Bee/(?:artifacts/MacStandalonePlayerBuildProgram/[^/]+/GameAssembly\.dylib\.unsigned'
-    r'|[A-Za-z0-9]+(?:\.dag(?:\.json|\.payloads)?|-inputdata\.json)'
+    r'BurstCache/(?:JIT|macOS-Arm)/(?:Hashes/[a-f0-9]{32}\.bhc|BurstCacheManifest\.cm'
+    r'|([a-f0-9]{32}\.bundle)(?:\.dSYM/Contents/(?:Info\.plist|Resources/DWARF/\1))?)'
+    r'|ShaderCache/(?:shader|builtin|compute)/[^/]+/[a-f0-9]{2}/[a-f0-9]{32}\.bin'
+    r'|Bee/(?:[A-Za-z0-9]+(?:\.dag(?:\.json|\.payloads)?|-inputdata\.json)'
     r'|tundra\.digestcache|TundraBuildState\.state(?:\.map)?))')
 _PLAYER_OUTPUT = re.compile(
     r'Crossing/Builds/(?:(?:Stage|Diagnostics)/The Crossing(?:'
     r'\.app/Contents/(?:Resources/Data/il2cpp_data/Metadata/global-metadata\.dat|Helpers/CrossingServer'
     r'|PlugIns/lib_burst_generated\.bundle)'
     r'|_BackUpThisFolder_ButDontShipItWithYourGame/(?:'
-    r'GameAssembly\.dSYM/Contents/Resources/Relocations/aarch64/GameAssembly\.dylib\.yml'
-    r'|il2cppOutput/(?:Assembly-CSharp|Crossing\.(?:Core|Link|PlantCommands)|GenericMethods|Generics'
-    r'|Il2Cpp[A-Za-z0-9]+|mscorlib|(?:Mono|System|Unity|UnityEngine)(?:\.[A-Za-z0-9]+)*)'
-    r'(?:__\d+|_CodeGen)?\.(?:cpp|c)))'
+    + _RELOCATIONS + r'|il2cppOutput/' + _IL2CPP + '))'
     r'|Host/CrossingServer(?:\.dSYM/Contents/Resources/(?:DWARF/CrossingServer|Relocations/aarch64/CrossingServer\.yml))?)')
 _UPM = re.compile(r'Crossing/Library/PackageCache/(com\.unity\.[a-z0-9.-]+)@[a-f0-9]{12}/(.+)')
 
@@ -695,7 +703,7 @@ def _product_key(key):
 
 def _disposable(key):
     key = _product_key(key)
-    if _CACHE.fullmatch(key) or _PLAYER_OUTPUT.fullmatch(key):
+    if _CACHE.fullmatch(key) or _PLAYER_OUTPUT.fullmatch(key) or _BEE_PLAYER.fullmatch(key):
         return True
     if key in LOCKS or key in ('Crossing/Library/ArtifactDB', 'Crossing/Library/SourceAssetDB',
                                'Crossing/Library/ShaderCache.db', 'Crossing/Library/DataStore/uds.db',
