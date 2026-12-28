@@ -53,25 +53,49 @@ namespace Crossing
             return false;
         }
 
-        // A single inspected machine, never every unit in a formation. Watch
-        // may follow a currently disclosed sighting but has no player selection.
+        // The direct lens has one foliage window. A player's selection or
+        // explicit follow takes precedence over the ordinary lead marker.
         private Vector4 PlantWindow(DuelView report,HashSet<int>? selection,bool watch)
         {
-            int id=0;
-            if(watch)
+            if(!ReferenceEquals(motion.Frame.Report,report) || !watch && (report.PublicAudience || selection==null))
+                return default;
+            if(!watch && selection!.Count>0)
             {
-                if(FocusId==0 || !focusedActor.HasValue || !System.Nullable.Equals(focusedActor,motion.Actor(FocusId))) return default;
-                id=FocusId;
+                if(selection.Count==1)
+                    foreach(int member in selection) return PlantFootprint(report,member,watch);
+                if(FocusId==0 || !selection.Contains(FocusId)) return default;
             }
-            else
+            if(FocusId!=0)
             {
-                if(report.PublicAudience || selection==null || selection.Count==0) return default;
-                if(selection.Count==1) { foreach(int member in selection) id=member; }
-                else if(FocusId!=0 && selection.Contains(FocusId)) id=FocusId;
-                else return default;
+                if(!focusedActor.HasValue || !System.Nullable.Equals(focusedActor,motion.Actor(FocusId))) return default;
+                return PlantFootprint(report,FocusId,watch);
             }
+
+            // With no explicit interest, use the same on-foot lead and
+            // current pose as the seat's named marker. Only all-seats Watch
+            // can choose between leads. Never scan a private simulation.
+            if(!report.PublicAudience)
+                return PlantFootprint(report,motion.Lead(report.Seat),watch,lead:true);
+            Vector4 best=default;
+            float nearest=float.PositiveInfinity;
+            for(int seat=0;seat<report.SeatCount;seat++)
+            {
+                var area=PlantFootprint(report,motion.Lead(seat),watch,lead:true);
+                if(area.w<=0) continue;
+                float distance=area.x*area.x+area.y*area.y;
+                if(distance>=nearest) continue;
+                best=area;
+                nearest=distance;
+            }
+            return best;
+        }
+
+        private Vector4 PlantFootprint(DuelView report,int id,bool watch,bool lead=false)
+        {
+            if(id==0) return default;
             var unit=RidgeSelection.Find(report,id);
             if(unit==null || !RidgeStats.Mobile(unit.Kind) || !motion.Visible(report,unit) ||
+                lead && (unit.Kind!=Hull.Lead || !report.Reports(unit)) ||
                 !watch && !RidgeSelection.CanSelect(report,unit)) return default;
             ref readonly var pose=ref motion[id];
             var centre=pose.Position+Vector3.up*pose.Height;

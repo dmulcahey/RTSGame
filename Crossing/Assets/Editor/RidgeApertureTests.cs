@@ -361,6 +361,62 @@ namespace Crossing.Editor
             Observe(lost);
             camera.Cutaway(lost,selection);
             Check(rig.PlantAperture==Vector4.zero,"An absent actor opened a window.");
+
+            // An idle seat still names its own lead. A foreground crown used
+            // to cover that entire machine until the viewer pressed Follow.
+            // Reuse the command-scale probe and the real per-camera passes.
+            var lead=new Contact { Id=4,Kind=Hull.Lead,Seat=0,Health=10,X=x,Y=actor.Y };
+            var yard=new DuelView { Map=Arena.Ridge,Layout=map,Units=new[]{Worker(actor.Id,2000),lead} }
+                .PairedView(Side.FarShore,Side.Custodians);
+            Observe(yard);
+            ref readonly var pose=ref motion[lead.Id];
+            centre=pose.Position+Vector3.up*pose.Height;
+            extent=Mathf.Max(pose.Height,pose.Radius);
+            reach=extent*RidgeSelection.FocalPixels(lens)/projectedRadius;
+            lens.transform.SetPositionAndRotation(centre-Vector3.forward*reach,Quaternion.identity);
+            mirror.transform.SetPositionAndRotation(lens.transform.position,lens.transform.rotation);
+            middle=Size/2;
+            inside=middle+Mathf.FloorToInt(projectedRadius);
+            outside=middle+Mathf.CeilToInt(3*projectedRadius);
+            camera.Cutaway(yard,null,watch:true);
+            var opening=rig.PlantAperture;
+            Check(opening.w>0 && rig.Apertures==0 && !camera.Cuts(yard),
+                "The visible lead lost its foliage window or gained an equipment pick.");
+            Draw(lens,yard,.5f*reach,true,0,false);
+            Draw(lens,yard,reach+extent,false,0,false);
+            Draw(mirror,yard,.5f*reach,false,0,false);
+            camera.Cutaway(yard,new HashSet<int>());
+            Check(rig.PlantAperture==opening,"An idle player lost the visible lead.");
+            camera.Cutaway(yard,selection);
+            Check(rig.PlantAperture.w>0 && rig.PlantAperture!=opening,"The lead displaced a selected worker.");
+            camera.Cutaway(yard,selection,watch:true);
+            Check(rig.PlantAperture==opening,"Watch used a private selection instead of the current lead.");
+            selection.Add(lead.Id);
+            camera.Cutaway(yard,selection);
+            Check(rig.PlantAperture==Vector4.zero,"An unfocused group inferred a single subject.");
+            lens.transform.rotation=Quaternion.Euler(0,180,0);
+            camera.Cutaway(yard,null,watch:true);
+            Check(rig.PlantAperture==Vector4.zero,"An offscreen lead cut the canopy.");
+            lens.transform.rotation=Quaternion.identity;
+            var opposite=yard.WithEvents(Array.Empty<BattleEvent>());
+            opposite.SwitchPairedViewer(1);
+            Observe(opposite);
+            camera.Cutaway(opposite,null,watch:true);
+            Check(rig.PlantAperture==Vector4.zero,"A seat inherited another seat's idle lead.");
+            camera.Cutaway(yard,null,watch:true);
+            Check(rig.PlantAperture==Vector4.zero,"A prior report reopened its window.");
+            var visitor=new Contact { Id=5,Kind=Hull.Lead,Seat=1,Health=10,X=x+2000,Y=actor.Y };
+            var all=DuelView.EditorAudience(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false),
+                0,new[]{visitor,lead});
+            Observe(all);
+            camera.Cutaway(all,null,watch:true);
+            Check(rig.PlantAperture==opening,"All-seats Watch lost the nearest named marker.");
+            lens.transform.position+=Vector3.right*2;
+            camera.Cutaway(all,null,watch:true);
+            Check(rig.PlantAperture.w>0 && rig.PlantAperture!=opening && Mathf.Abs(rig.PlantAperture.x)<.001f,
+                "All-seats Watch used a fixed seat after panning.");
+            camera.Cutaway(all,selection);
+            Check(rig.PlantAperture==Vector4.zero,"An audience report granted a player aperture.");
         }
 
 #if UNITY_INCLUDE_TESTS
