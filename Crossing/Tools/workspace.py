@@ -556,12 +556,16 @@ def editor_fixture(key, source):
     simple = rf'{ident}(?:\.{ident})*'
     alias = rf'using (?!(?:IDisposable|IReadOnlyCollection|NUnit|System|Crossing|UnityEngine)\b){ident} *= *Crossing\.{simple};'
     body = re.fullmatch(
-        rf'#nullable enable\s+(?:(?:using (?:Object = )?(?:System|UnityEngine|NUnit\.Framework)(?:\.\w+)*;|{alias})\s+)*'
+        rf'#nullable enable\s+(?:(?:using (?:Object = )?(?:System|UnityEngine|NUnit\.Framework)(?:\.\w+)*;'
+        rf'|using UnityEditor;|{alias})\s+)*'
         r'namespace Crossing\.Editor\s*\{\s*public (?:static|sealed) class ' + name +
         r'\s*\{(.*)\}\s*\}\s*', text, re.DOTALL)
     if not body:
         return None
     fixed = [bool(guarded), source[:body.start(1)]]
+    # For fixtures importing the Editor API, allow body edits only. Even
+    # private helper signatures and literal floats must remain identical.
+    editor_api = 'using UnityEditor;' in text[:body.start(1)]
     # Only array types, indexing and numeric dictionary initializers remain.
     # Attributes on locals, members and nested types must never be hidden.
     members = body[1]
@@ -591,8 +595,11 @@ def editor_fixture(key, source):
     constant = re.compile(rf'private const float {definition}(?:,\s*{definition})*;')
     # Only allow unchanged read-only references, expression helpers and
     # private collection / disposal stubs. No custom bases or import hooks.
+    string_item = rf'{ident}\s*=\s*""\s*'
     stable = re.compile(
         rf'private (?:const|static readonly) {ident} {ident}\s*=\s*{ident}\.{ident};'
+        rf'|private const int {ident}\s*=\s*\d+;'
+        rf'|private const string {string_item}(?:,\s*{string_item})*;'
         rf'|{signature}\s*=>[\w\s.,()\[\]<>#]+;'
         rf'|private sealed class {ident} : (?:IDisposable|IReadOnlyCollection<int>)\s*#')
     start = space.match(members).end()
@@ -602,6 +609,10 @@ def editor_fixture(key, source):
             return None
         offset = body.start(1)+start
         block = source[offset:body.start(1)+match.end()]
+        # Masking leaves the same two quotes for interpolation. Only plain
+        # literals are eligible, and their original text must match exactly.
+        if block.startswith('private const string ') and '$' in block:
+            return None
         if block.startswith('private sealed class') and re.search(
                 r'\b(?:static|class|struct|interface)\b', block.partition('{')[2]):
             return None
@@ -610,9 +621,10 @@ def editor_fixture(key, source):
             if not re.match(r'public (?:static )?void ', block):
                 return None
             fixed.append(marked)
-        if match.re is method and marked:
+        helper = match.re is method and block.startswith('private static void ')
+        if match.re is method and (marked or editor_api and helper):
             fixed.append(block[:len(match[0][:-1].rstrip())])
-        elif match.re is not constant and (match.re is stable or not block.startswith('private static void ')):
+        elif not helper and (match.re is not constant or editor_api):
             fixed.append(block)
         start = space.match(members, match.end()).end()
     return tuple(fixed) if not tests else None
@@ -673,7 +685,8 @@ def shader_caches(changed, donor, dest, files, editor):
     other = [k for k in changed if k not in roots]
     if (editor != SHADER_LAYOUT_EDITOR or len(roots) != 1 or
             not roots[0].startswith('Crossing/Assets/') or roots[0] not in files or
-            not all(k.endswith('.cs') or k.startswith('Crossing/Tools/') and k.endswith('.py') for k in other) or
+            not all(k.endswith('.cs') or k.startswith('Crossing/Tools/') and k.endswith(('.py', '.md'))
+                    for k in other) or
             not shader_compatible(other, donor, dest)):
         return []
     edit = roots[0]

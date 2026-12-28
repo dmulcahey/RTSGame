@@ -417,7 +417,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(ws.main(self.cmd)['files'], 4)
         self.assertFalse((self.target/'ShaderCache').exists())
 
-    def shader_fixture(self):
+    def shader_fixture(self, **companions):
         # Tiny private cache model. A blade edit used to discard the terrain
         # pass too. Keep a clean Editor build as the separate integration oracle.
         before, after = [], []
@@ -440,7 +440,7 @@ class Fixture(unittest.TestCase):
                 after.append((key, ws.sha(src), update))
         write('Crossing/Assets/Sun.hlsl', 'float sky;')
         write('Crossing/Assets/Sun.hlsl.meta', 'header')
-        self.prepare_warm(shaders=(before, after))
+        self.prepare_warm(shaders=(before, after), **companions)
         self.enterContext(mock.patch.object(ws, 'SHADER_LAYOUT_EDITOR', '6 (abc)'))
         (self.library/'ShaderCache/shader').unlink()
         for name in ('Bladeaaaa', 'Rockbbbb', 'Unknownbbbb'):
@@ -461,6 +461,34 @@ class Fixture(unittest.TestCase):
         copied = [f for f in (self.target/'ShaderCache').rglob('*') if f.is_file()]
         self.assertEqual([f.read_text() for f in copied], ['Rockbbbb'])
         self.assertFalse((self.target/'ShaderCache.db').exists())
+
+    def test_shader_program_accepts_fixed_editor_literals_and_tool_guidance(self):
+        # A probe body and a Tools guide used to discard an unrelated shader.
+        # Only the body may vary. Keep all Editor declarations byte-identical.
+        key, before, _ = self.mirror_fixture()
+        before = before.replace('using System;', 'using System;\nusing UnityEditor;').replace(
+            '#if UNITY_INCLUDE_TESTS', '''        private const int Size=257;
+        private const float Radius=1f;
+        private const string Count="_Count", Data="_Data";
+        private static T Empty<T>() where T:class => (T)Create(typeof(T));
+        private static void Exercise(int width) { Measure(width); }
+#if UNITY_INCLUDE_TESTS''')
+        after = before.replace('Measure(width);', 'Measure(width); Measure(Size);')
+        self.shader_fixture(fixture=(key, before, after), change='Crossing/Tools/dependencies/README.md')
+        result = ws.main(self.cmd)
+        self.assertEqual(result['shader_bins']['ShaderCache/shader/Rockbbbb'], 1)
+        for root, source in ((self.donor, before), (self.dest, after)):
+            for old, new in (('using UnityEditor;', ''), ('Size=257', 'Size=513'), ('Radius=1f', 'Radius=2f'),
+                             ('"_Data"', '"_Other"'), ('Create(typeof(T))', 'Other(typeof(T))'),
+                             ('Empty<T>()', 'Empty<T>(T item)'), ('Exercise(int width)', 'Exercise(float width)'),
+                             ('const int Size', 'static int Size'), ('Measure(width);', '#if UNITY_EDITOR\n#endif')):
+                with self.subTest(root=root, replacement=new):
+                    (root/key).write_text(source.replace(old, new))
+                    self.assertFalse(ws.shader_compatible([key], self.donor, self.dest))
+                    (root/key).write_text(source)
+        for token in ('Data=$"{Read()}"', 'Data=Load()', 'Data="_Data"; [InitializeOnLoadMethod] static void Run() {}'):
+            with self.subTest(token=token):
+                self.assertIsNone(ws.editor_fixture(key, before.replace('Data="_Data"', token)))
 
     def test_shader_warm_scheduler_must_not_pin_either_sealed_copy(self):
         # Rehearse the light launcher's lifecycle attachment in isolation.
@@ -493,7 +521,7 @@ class Fixture(unittest.TestCase):
         self.assertFalse(selected(editor='other'))
         for blocked in ('Assets/Rock.shader', 'Assets/Blade.shader.meta', 'Assets/Sun.hlsl', 'Assets/Import.asmdef',
                         'Assets/Editor/Import.cs', 'Assets/Settings/PC.asset', 'Packages/packages-lock.json',
-                        'Assets/Importer.py'):
+                        'Assets/Importer.py', 'Assets/README.md', 'Tools/dependencies/README.md.meta'):
             self.assertFalse(selected('Crossing/'+blocked))
         for root, key, edit in ((self.dest, self.edit, '#pragma multi_compile _ EXTRA'),
                                 (self.donor, self.edit, '#define OTHER'),
