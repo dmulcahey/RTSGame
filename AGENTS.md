@@ -25,7 +25,7 @@ Before retiring owned outputs, trace direct and indirect readers through reports
 ## World generation
 
 - **Phase A · Create the landscape first.** Compare bold, coherent alternatives rapidly in private offscreen development previews on the production path. Judge entire generated maps by their weakest views against the approved visual minimum. Replace artificial constraints at their source. Historical routes, land reserves, slope limits, construction, sight, AI and balance must not constrain the terrain or forests. Keep work recoverable and label previews clearly.
-- **Phase B · Adapt gameplay once the landscape meets that standard.** Derive traversal, cliff restrictions, elevated fire, sight, clearing, construction, resources and AI from the terrain. Test strategic fairness without mirrored geography. Verify multiplayer, saves and replay.
+- **Phase B · Adapt gameplay from the verified landscape baseline when the active plan opens this phase.** Continue visual work in parallel. Preserve the established fidelity, scale, activity and measured performance under equivalent conditions. Derive traversal, cliff restrictions, elevated fire, sight, clearing, construction, resources and AI from the terrain. Test strategic fairness without mirrored geography. Verify multiplayer, saves and replay.
 - **Phase C · Integrate and qualify.** Use one current generator across fresh games. No optional historical variants. Independently verify the actual generator and its visible results through the signed menu, reject fallback and confirm installed parity on authorized delivery. Verify current saves and recordings. Run full regression and isolated milestone measurements.
 
 ## Engineering policy
