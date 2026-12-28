@@ -148,7 +148,7 @@ namespace Crossing
             // Bound the smaller margin over the entire expanded receiver by
             // combining its minimum distance with the opposite maximum.
             // Any uncertain or large window uses the original full lens.
-            internal bool Window(Plane[] planes,ref Vector4 margins,ref int budget)
+            internal bool Window(Plane[] planes,ref Vector4 lower,ref Vector4 upper,ref int budget)
             {
                 static float Margin(float low,float opposite) => low>0 ? low/(low+opposite) : 0;
                 static float Reach(Vector3 n,Vector3 c,Vector3 e,Vector4 support,float pad,out float radius)
@@ -182,21 +182,40 @@ namespace Crossing
                             low[i]=distance-radius;
                             if (high[i]<0) { outside=true; break; }
                         }
-                        // Different vertices may pass the two sides of a
-                        // corner. An actual receiver must also pass their
-                        // sum at one point. Keep both rounding guards.
+                        // An actual point must pass any positive combination
+                        // of adjacent sides. In addition to their sum, test
+                        // the combinations aligned to the patch diagonals.
+                        // A sloping shore may miss a corner at a shallow
+                        // angle even when equal weights admit it.
                         for (int i=0;i<2 && !outside;i++)
                         for (int j=2;j<4;j++)
                         {
                             if (low[i]>0 || low[j]>0) continue;
-                            float sum=planes[i].GetDistanceToPoint(c)+planes[j].GetDistanceToPoint(c);
-                            var n=planes[i].normal+planes[j].normal;
-                            if (sum+Reach(n,c,e,patch.Support,2*Padding,out _) < 0) { outside=true; break; }
+                            var a=planes[i]; var b=planes[j];
+                            float da=a.GetDistanceToPoint(c),db=b.GetDistanceToPoint(c);
+                            bool Miss(float x,float y)
+                            {
+                                if (!(x*y<0)) return false;
+                                float t=Mathf.Abs(y)/(Mathf.Abs(x)+Mathf.Abs(y));
+                                var n=a.normal*t+b.normal*(1-t);
+                                return da*t+db*(1-t)+Reach(n,c,e,patch.Support,Padding,out _) < 0;
+                            }
+                            var u=a.normal; var v=b.normal;
+                            if (da+db+Reach(u+v,c,e,patch.Support,2*Padding,out _) < 0 ||
+                                Miss(u.x+u.z,v.x+v.z) || Miss(u.x-u.z,v.x-v.z))
+                            {
+                                outside=true;
+                                break;
+                            }
                         }
                         if (outside) continue;
-                        margins=Vector4.Min(margins,new Vector4(Margin(low.x,high.y),Margin(low.y,high.x),
-                            Margin(low.z,high.w),Margin(low.w,high.z)));
-                        if (margins.Equals(Vector4.zero)) return false;
+                        var margins=new Vector4(Margin(low.x,high.y),Margin(low.y,high.x),
+                            Margin(low.z,high.w),Margin(low.w,high.z));
+                        // Keep the whole displaced patch in one group. Only
+                        // split the proof if the two windows really separate.
+                        if (margins.z>=.5f) upper=Vector4.Min(upper,margins);
+                        else lower=Vector4.Min(lower,margins);
+                        if (lower.Equals(Vector4.zero)) return false;
                     }
                 }
                 return true;
@@ -276,12 +295,37 @@ namespace Crossing
                 if (!(p.m00>0 && p.m11>0 && p.m01==0 && p.m10==0 && p.m02==0 && p.m12==0 &&
                       p.m20==0 && p.m21==0 && p.m32==-1 && p.m33==0 &&
                       lens.worldToCameraMatrix.determinant<0)) return false;
+                int budget=Limit,hints=0;
+                count=0;
+                var lower=Vector4.one;
+                var upper=Vector4.one;
+                bool bounded=survey.Window(planes,ref lower,ref upper,ref budget) &&
+                    fixedWater.Window(planes,ref lower,ref upper,ref budget);
+                // A single rectangle spanning disjoint pieces of water
+                // also includes the intervening dry shore. Prove each
+                // piece independently, sharing the same face and ray limits.
+                bool covered;
+                if (bounded && lower.w+upper.z>1 && Bounded(lower) && Bounded(upper))
+                    covered=Covered(lens,planes,lower,crest,ref hints) &&
+                        Covered(lens,planes,upper,crest,ref hints);
+                else
+                    covered=Covered(lens,planes,bounded ? Vector4.Min(lower,upper) : Vector4.zero,crest,ref hints);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                if (!observed && count>0)
+                {
+                    Debug.Log($"River dry bank covered={covered} triangles={count} open={open} winding={winding}");
+                    observed=true;
+                }
+#endif
+                return covered;
+            }
+
+            private static bool Bounded(Vector4 m)=>m.x+m.y<1 && m.z+m.w<1;
+
+            private bool Covered(Camera lens,Plane[] planes,Vector4 margins,float crest,ref int hints)
+            {
                 var aim=new Vector3(.5f,.5f);
-                var margins=Vector4.one;
-                int budget=Limit;
-                if (survey.Window(planes,ref margins,ref budget) &&
-                    fixedWater.Window(planes,ref margins,ref budget) &&
-                    margins.x+margins.y<1 && margins.z+margins.w<1)
+                if (Bounded(margins) && !margins.Equals(Vector4.zero))
                 {
                     // The plane at fraction t between two opposite sides is
                     // (1-t)*nearSide - t*opposite. Normalize distance too.
@@ -303,15 +347,7 @@ namespace Crossing
                 // No mesh copy, GPU readback or borrowed buffer across edits.
                 using var data=Mesh.AcquireReadOnlyMeshData(ground);
                 var patch=new Patch(data[0],stride,planes,crest,lens.transform.position.y,lens.nearClipPlane);
-                bool covered=Trace(patch,hit.triangleIndex);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                if (!observed)
-                {
-                    Debug.Log($"River dry bank covered={covered} triangles={count} open={open} winding={winding}");
-                    observed=true;
-                }
-#endif
-                return covered;
+                return Trace(patch,hit.triangleIndex,ref hints);
             }
 
             private readonly struct Patch
@@ -429,13 +465,13 @@ namespace Crossing
                 return false;
             }
 
-            private bool Trace(in Patch patch,int first)
+            private bool Trace(in Patch patch,int first,ref int hints)
             {
-                count=open=winding=0;
+                open=winding=0;
                 queued.Clear(); directed.Clear();
+                int ready=count,cursor=3*count;
                 if ((uint)first>=(uint)patch.Triangles || !Enqueue(first)) return false;
                 var bounds=picker.bounds;
-                int ready=0,cursor=0,hints=0;
                 do
                 {
                     while(ready<count)

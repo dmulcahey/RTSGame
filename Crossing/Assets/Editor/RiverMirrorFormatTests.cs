@@ -207,6 +207,34 @@ namespace Crossing.Editor
                 wet.PendingCuts=true;
                 Require(!Blocked(),"A partial receiver proof crossed a pending footing change.");
 
+                // The gap in this picker lies strictly between two
+                // receivers. It must matter as soon as a wet patch or
+                // its displacement reaches it, including after a cut.
+                view.transform.position=start;
+                wet=new RiverMirror.Footprint { PendingCuts=false };
+                void Pool(RiverMirror.Footprint footprint,float z,float lift)
+                {
+                    var p=new Vector3(start.x,floor.y,z);
+                    footprint.Add(p-Vector3.right*.1f,p+Vector3.right*.1f,p+Vector3.forward*.05f,Vector3.up*lift);
+                }
+                Pool(wet,2,.1f);
+                Pool(other,-3.4f,.1f);
+                Bind(gap);
+                Require(Blocked(),"A dry gap between separated receivers forced a mirror.");
+                view.transform.SetPositionAndRotation(start+Vector3.forward*1.16f,Quaternion.Euler(105,0,0));
+                Require(!Blocked(),"A camera cut reused separated receiver coverage.");
+                view.transform.SetPositionAndRotation(start,Quaternion.Euler(90,0,0));
+                Require(Blocked(),"A camera return failed to restore separated receiver coverage.");
+                Pool(other,-2.94f,.1f);
+                Require(!Blocked(),"An exposed lower receiver was lost between banks.");
+                view.transform.rotation=Quaternion.Euler(90,180,0);
+                Require(!Blocked(),"An exposed upper receiver was lost between banks.");
+                view.transform.rotation=Quaternion.Euler(90,0,0);
+                other.Clear();
+                Pool(other,-3.4f,2);
+                Require(!Blocked(),"Displaced water escaped a separated receiver window.");
+                other.Clear();
+
                 // A diagonal shore clips an empty box corner. A second
                 // triangle may fill it without changing the box at all.
                 var corner=new RiverMirror.Footprint();
@@ -218,8 +246,9 @@ namespace Crossing.Editor
                 bool Empty()
                 {
                     int budget=1;
-                    var margins=Vector4.one;
-                    return corner.Window(clip,ref margins,ref budget) && margins.Equals(Vector4.one);
+                    var lower=Vector4.one; var upper=Vector4.one;
+                    return corner.Window(clip,ref lower,ref upper,ref budget) &&
+                        lower.Equals(Vector4.one) && upper.Equals(Vector4.one);
                 }
                 Require(corner.Intersects(clip) && Empty(),"The unfilled shore corner contributed.");
                 // X <= 3 and Z <= 3 each admit one end of the shore,
@@ -228,6 +257,10 @@ namespace Crossing.Editor
                 clip=new[]{new Plane(Vector3.left,3),new Plane(Vector3.right,20),
                     new Plane(Vector3.back,3),new Plane(Vector3.forward,20)};
                 Require(corner.Intersects(clip) && Empty(),"Separate shore tips opened a dry lens corner.");
+                // Tilt the second side. Equal weights admit the western
+                // tip, but x+z still excludes every displaced receiver.
+                clip[2]=new Plane(new Vector3(0,Mathf.Sqrt(.75f),-.5f),floor+Vector3.forward*3);
+                Require(corner.Intersects(clip) && Empty(),"Oblique shore tips opened a dry corner.");
                 corner.Add(a,b,floor+new Vector3(1,0,1),Vector3.up);
                 Require(!Empty(),"A later receiver in the same box lost the wet corner.");
                 clip=diagonal;
