@@ -64,6 +64,21 @@ namespace Crossing
         private sealed class SeatReceiver
         {
             private DuelView? previous;
+            // A local snapshot retains its recent event tail. The host sends
+            // only unread events. Exercise that stream, but compare *all* the
+            // original snapshot bytes, including the retained prefix.
+            internal byte[] ReadSnapshot(DuelView view)
+            {
+                if (previous == null || view.EventSerial - view.Events.Length >= previous.EventSerial)
+                    return Read(view);
+                long unread = view.EventSerial - previous.EventSerial;
+                Require(unread >= 0, "Seat snapshot moved backwards");
+                Read(view.WithEvents(view.Events.TakeLast(checked((int)unread)).ToArray()));
+                using var bytes = new MemoryStream();
+                using (var writer = new BinaryWriter(bytes)) DuelWire.WriteView(writer, view);
+                return bytes.ToArray();
+            }
+
             internal byte[] Read(DuelView v) => Read(v,out _);
             internal byte[] Read(DuelView v,out DuelView x)
             {

@@ -44,6 +44,17 @@ namespace Crossing
                 (GridField("fs.repairBridgeTicks"), 60), (GridField("cu.repairBridgeTicks"), 30),
                 (GridField("fs.newBridgeTicks"), 90), (GridField("cu.newBridgeTicks"), 60));
 
+        // Timing and handoff checks start at the actual stand. A Watch
+        // crew services the end plate, a fixed-pad crew the surveyed approach.
+        private static int StageBridgeWorker(Duel d,int seat,int span)
+        {
+            var view=d.View(seat);
+            var map=view.Layout;
+            int bank=view.BankOf(seat);
+            int x=RidgeBridgePermit.StandX(map,span,bank,Hull.Worker);
+            return TerrainStand(d,map,seat,Hull.Worker,x,map.BridgeAnchor(span,bank).Y);
+        }
+
         private static void EngineeringChecks()
         {
             var cfg = RiverSettings();
@@ -115,14 +126,14 @@ namespace Crossing
             d = Match(RiverSettings(false));
             d.CutBoth();
             int west = d.SpanFixture(0, Hull.Worker, 0, -13000);
-            int east = d.SpanFixture(1, Hull.Worker, 1, 11000);
+            int east = StageBridgeWorker(d,1,1);
             Require(d.View(0).Layout.OpenMask == 0, "Fixture expected complete severance");
             Order(d, 0, Maneuver.Engineer, west, 0);
             Order(d, 0, Maneuver.Engineer, west, 0);
             Advance(d, 5);
             var enRoute = d.View(0);
             Require(enRoute.Stock == 940 && enRoute.Passages[0].Left == 60 &&
-                Actor(d, 0, west).X < OriginX - 11000,
+                Actor(d, 0, west).X < enRoute.Layout.Approach(0,0).X,
                 "Repeated dispatch double charged or construction began off site");
             Order(d, 0, Maneuver.Stop, west);
             Require(d.View(0).Stock == 1000 && d.View(0).Passages[0].Builder == 0,
@@ -133,6 +144,10 @@ namespace Crossing
             Require(rival.Seen && rival.Side == 0 && rival.Builder == west && rival.Total == 0 &&
                 rival.Left == 0 && Actor(d, 1, west).Span == -1, "Sighted work leaked private timing");
             Order(d, 1, Maneuver.Engineer, east, 1);
+            var booked = d.View(1);
+            Require(booked.Passages[1].Builder == east && booked.Passages[1].Total == 30 &&
+                booked.Passages[1].Left == 30 && At(Actor(d,1,east),booked.Layout.Approach(1,1)),
+                "East-bank repair did not start at its quoted landing");
             Advance(d, 29);
             Require(d.View(1).Stock == 920 && d.View(1).Passages[1].Left == 1 &&
                 d.View(1).Layout.OpenMask == 0, "Wrong east-bank repair terms or premature route");
@@ -146,22 +161,28 @@ namespace Crossing
 
             d = Match(RiverSettings(false));
             d.CutBoth();
-            east = d.SpanFixture(1, Hull.Worker, 2, 11000);
-            Order(d, 1, Maneuver.Engineer, east, 2);
+            east = StageBridgeWorker(d,1,2);
+            int middle = d.View(1).Layout.SpanY(2);
+            // An unbuilt crossing needs a site. A broken one keeps its footings.
+            CheckPermit(d,1,new Directive(Maneuver.Engineer,east,2),false);
+            CheckPermit(d,1,new Directive(Maneuver.SiteBridge,east,2,middle),true);
             Advance(d, 59);
+            Require(d.View(1).Passages[2].Left == 1 && d.View(1).Layout.OpenMask == 0,
+                "New bridge was not one tick short of opening at interruption");
             d.StrikeSite(east);
             d.Step();
             Require(d.View(1).Stock == 850 && d.View(1).Passages[2].Builder == 0 &&
                 d.View(1).Layout.OpenMask == 0, "Dead engineer opened the crossing or refunded spent materials");
-            west = d.SpanFixture(0, Hull.Worker, 2, -11000);
-            Order(d, 0, Maneuver.Engineer, west, 2);
+            west = StageBridgeWorker(d,0,2);
+            CheckPermit(d,0,new Directive(Maneuver.SiteBridge,west,2,middle),true);
             Advance(d, 89);
             Require(d.View(0).Stock == 880 && d.View(0).Passages[2].Left == 1 &&
                 d.View(0).Layout.OpenMask == 0, "New bridge inherited old progress");
             d.Step();
             var link = ShelterPacket(d, 1).Layout;
-            Require(link.OpenMask == 4 && link.Clear(OriginX - 11000, link.SpanY(2),
-                OriginX + 11000, link.SpanY(2)), "New paid bridge did not create a real route");
+            Require(link.OpenMask == 4 && link.SpanY(2) == middle &&
+                link.Clear(link.Approach(2,0).X,middle,link.Approach(2,1).X,middle),
+                "New paid bridge did not create a real route");
             gun = d.SpanFixture(0, Hull.Heavy, 2, -11000, 2300);
             int deck = d.SpanFixture(0, Hull.Scout, 2, 9900);
             Order(d, 0, Maneuver.Breach, gun, 2);

@@ -60,11 +60,31 @@ namespace Crossing
             }
             int end = kind == Hull.Base ? 2 : 2 + cfg.ThinkTicks;
             var game = CompareDecisions(west, cfg, label, end, Stage, Attack, Check);
-            var events = game.AudienceView().Events;
+            var audience = game.AudienceView();
+            int arrival = -1;
             for (int s = 0; s < 2; s++)
-                Require(events.Count(e => e.Tick == 2 && e.Source == shooter[s] && e.Target == victim[1-s] &&
-                    e.Damage > 0 && e.Lethal == lethal) == 1 &&
+            {
+                int gun = shooter[s], target = victim[1-s];
+                BattleEvent hit;
+                if (kind == Hull.Patrol)
+                {
+                    // Both guards launch on the first decision. The hit is
+                    // identified by this audience's flight, not a shooter ID.
+                    var launch = audience.Events.Single(e => e.Phase == RidgeEventPhase.Launch &&
+                        e.Source == gun && e.Tick == 2);
+                    hit = GuardTrace(audience, gun, target, launch.Serial);
+                    Require(hit.Tick > launch.Tick && (arrival < 0 || hit.Tick == arrival),
+                        label + " guard impacts did not arrive together");
+                    arrival = hit.Tick;
+                }
+                else
+                {
+                    hit = audience.Events.Single(e => e.Phase == RidgeEventPhase.Instant && e.Tick == 2 &&
+                        e.Source == gun && e.Target == target);
+                }
+                Require(hit.Outcome == RidgeImpactOutcome.Hull && hit.Damage > 0 && hit.Lethal == lethal &&
                     game.View(s).Units.Any(u => u.Id == victim[s]) != lethal, label + " reciprocal volley");
+            }
             Require(game.Winner == (kind == Hull.Base ? RidgeOutcome.Draw : RidgeOutcome.Playing) && !game.View(0).DeadPosition,
                 label + " elimination result");
             Console.WriteLine($"PASS {label}, reciprocal attacks, both evaluation orders through tick {end}");
@@ -81,7 +101,7 @@ namespace Crossing
                 foreach (int s in new[] { first, other })
                 {
                     int side = s == 0 ? -1 : 1;
-                    workers[s] = d.SpanFixture(s, Hull.Worker, 0, side * 11000);
+                    workers[s] = StageBridgeWorker(d, s, 0);
                     d.SpanFixture(s, Hull.Scout, 1, side * 11000);
                 }
             }
@@ -135,7 +155,11 @@ namespace Crossing
                 { Duel.TrialOpponent(), Duel.TrialOpponent() }
             };
             var orders = new List<(Directive order, bool legal)>[2];
-            var copies = new[] { ba, traced[0], traced[1] };
+            // One receiver per game and seat. Cold-decode each survey once,
+            // then validate every full packet and compare the exact wire bytes.
+            var primary = new[] { new SeatReceiver(), new SeatReceiver() };
+            var copies = new[] { ba, traced[0], traced[1] }.Select(game =>
+                (Game: game, Reports: new[] { new SeatReceiver(), new SeatReceiver() })).ToArray();
             void Decide(int first, Duel game)
             {
                 var input = new[] { game.View(0), game.View(1) };
@@ -166,9 +190,9 @@ namespace Crossing
                 Require(ab.Tick == tick, label + " clock stopped");
                 for (int s = 0; s < 2; s++)
                 {
-                    var packet = SeatPacket(ab.View(s));
+                    var packet = primary[s].ReadSnapshot(ab.View(s));
                     foreach (var other in copies)
-                        Require(packet.SequenceEqual(SeatPacket(other.View(s))), $"{label} tick {tick} seat {s} report");
+                        Require(packet.SequenceEqual(other.Reports[s].ReadSnapshot(other.Game.View(s))), $"{label} tick {tick} seat {s} report");
                 }
                 if (tick == 2) handoff?.Invoke(ab);
                 if (tick == end) break;
