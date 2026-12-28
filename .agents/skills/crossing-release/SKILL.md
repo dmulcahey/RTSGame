@@ -9,7 +9,8 @@ Start at the original Git root. Check `git status -sb`, `git rev-parse HEAD` and
 
 | Request | Scope |
 | --- | --- |
-| Private landscape preview | Follow [mesh intake](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) and use offscreen development views. Skip Stage. |
+| Private landscape preview | Follow [mesh intake](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) and use offscreen development views. Skip Stage for preview selection. |
+| Integrated landscape winner | Pair the [fresh menu check](#check-the-live-menu) with [both HUD perspectives](../crossing-playtest/SKILL.md#choose-the-evidence). Leave the installed game alone. |
 | Ordinary Mac build | Build and inspect the signed Stage player. Leave the installed game alone. |
 | Authorized development installation | Verify the candidate and exact target, replace only that application and verify the installed bytes. |
 | Commissioned release | Follow [release qualification](references/qualification.md) for source, package, helper, reader, recovery and delivery checks. Publication requires explicit authority. |
@@ -39,14 +40,16 @@ On failure preserve the first diagnostic. Fix the missing prerequisite, stale in
 
 ## Check the live menu
 
-For [world redesign](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) this is Phase C, after visual selection and gameplay adaptation. `--menu` exercises only **Main Menu → Watch AI vs AI** in the signed player without map selection or scenario injection. Verify ordinary fresh Solo and hosted games separately or mark them unverified. From the verified copy root set `proof` to the `Stage evidence` directory printed by either sealed build. For a redirected build find it in the build log.
+Reuse a matching signed Stage for a fresh default check. Start offscreen without pinned draws, study inputs, map selection or scenario injection. `--menu` exercises **Main Menu → Watch AI vs AI** and captures the public world. A diagnostic lobby or replay cannot substitute for this launch.
+
+For [independent qualification](../../../AGENTS.md#world-generation) test fresh rolls, reject fallback and verify ordinary Solo and hosted games separately. Mark missing evidence unverified. From the verified copy root set `proof` to the `Stage evidence` directory printed by either sealed build. For a redirected build find it in the build log.
 
 ```sh
 menu=$(mktemp -d /private/tmp/crossing-menu.XXXXXXXX)
 Crossing/Tools/python.sh -B Crossing/Tools/stage_smoke.py --build-log "${proof:?}/sign.log" --menu --out "${menu:?}/ordinary"
 ```
 
-Require exit zero and inspect `receipt.json`, `unity.log` and `menu/` privately. Independently compare fresh rolls and their recordings with the production contract. Check generated width and depth, relief on both axes, a dry shore approach, default settings and live commands. Verify the intended terrain layers and shader are active and visible. Test a valid roll and require rejection of wrong dimensions and fallback terrain carrying the current label. Inspect the weakest unedited views and motion across both territories, woodland, shore and overview. Check the 35 m approach and 5.9 m patrol inspection, then return to overview. Check wet contact separately in actual rain.
+Require exit zero and inspect `receipt.json`, `unity.log` and `menu/` privately. Independently compare fresh rolls and their recordings with the production contract. Check generated width and depth, relief on both axes, a dry shore approach, default settings and live commands. Verify the intended terrain layers and shader are active and visible. Test a valid roll and require rejection of wrong dimensions and fallback terrain carrying the current label. Inspect the weakest unedited views and motion across both territories, woodland, shore and overview. Check the [approach and patrol views](../../../Crossing/Assets/Client/StageSmoke.cs) at about 35 m and 5.9 m, then return to overview. Check wet contact separately in actual rain.
 
 Use a fresh output for every run. To repeat a roll add `--draws MAP START` with the first receipt’s two `result.draws` integers. A failure may leave only `Stage menu draws=` in the Unity log. On the same survey match map, rules, settings, ticks, commands, replay fingerprint, camera and effective rendering. Across survey changes repeat the draws, compare comparable views and disclose changed terrain, poses and outcomes. Distinguish missing content, inactive features and shortcomings in active features.
 

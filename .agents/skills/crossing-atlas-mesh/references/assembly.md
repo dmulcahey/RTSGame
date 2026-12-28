@@ -22,11 +22,11 @@ For costs that multiply, compare prior and candidate on the same representative 
 
 ## Inspect the assembled view
 
-For [Phase A](../SKILL.md#create-the-landscape-first) compare complete alternatives in the production renderer before isolating causes. Start with the weakest command views. Inspect the whole map and both territories across fresh seeds, including starts, forest interiors, open approaches, shore, long transitions and held-out angles in motion. Include strategic and close views, neutral light and adverse weather. Reject visible grid structure, mirrored geography and quality confined to chosen locations. Label development views and missing coverage. Old routes and gameplay qualification do not control this choice.
+For [landscape comparisons](../SKILL.md#create-the-landscape-first) compare complete alternatives in the production renderer before isolating causes. Start with the weakest command views. Inspect the whole map and both territories across fresh seeds, including starts, forest interiors, open approaches, shore, long transitions and held-out angles in motion. Include strategic and close views, neutral light and adverse weather. Reject visible grid structure, mirrored geography and quality confined to chosen locations. Label development views and missing coverage.
 
-In Phase A have an independent reviewer judge the labeled development views. Record visual findings and gaps without waiting for gameplay adaptation. Preview judgments cannot establish gameplay acceptance.
+Have an independent reviewer judge the labelled development views. Use the verified playable control on the same survey. When geography changes, recreate a control on the new survey. Trace any loss at the same site from public terrain through occupied footprints, crown fitting, service access, authorized sight and normal camera framing. Identify changed inputs. A public preview cannot prove a seat’s experience.
 
-Once ordinary HUD gameplay and motion are available, conduct the full independent review in two passes using the existing record.
+Check each winner in [fresh play](../../crossing-playtest/SKILL.md#choose-the-evidence) before carrying it forward. For the full independent review use ordinary HUD gameplay and motion in two passes with the existing record.
 
 1. Give a fresh reviewer only the unedited gameplay and questions. Check prior exposure first. Withhold reference images and descriptions, scores, preferred treatments and other assessments. Include ordinary HUD play and motion through varied terrain, distances, weather, transitions and held-out views. Record first impressions before revealing references. Does this look photorealistic? Would it impress in a contemporary AAA strategy game? Does it feel naturally formed and inhabited? What looks artificial or repetitive? Does it invite exploration? Identify model impressions separately from human observations.
 2. Reveal the private hillside road and wet patrol slope gameplay references, Boards 2 and 3, the published Atlas and stronger applicable references. Require at least that gameplay quality throughout ordinary play. Judge realism, richness, light, geology, vegetation and coherence against the boards at comparable scale. They set qualitative minimums with creative freedom over composition. Preserve Atlas designs. Broad adoption requires explicit Stage 3 artistic and gameplay presentation approvals. Combat rollout needs its own approval.
@@ -40,6 +40,10 @@ For a local repair compare the same pixel rectangle at unchanged resolution, fra
 For joined modules, terrain edges and landmarks cross a representative join on an ordinary legal Unity camera path, including an angle unused during authoring. Compare geometry, seams, material scale and mapping, light and sightlines against the editable source and native readback. After a shared master edit include an intended dependent instance and an unrelated control alongside affected consumers. An isolated pass can hide a broken join.
 
 When vegetation geometry affects the decision, compare cards with selective volume. For that control match palette, seed, coverage, density, wind, visible terrain and camera paths at tactical and close range. Judge silhouette, shimmer in motion, shadows and unit readability. Reuse instances and controlled variation. At integration weigh visible gains against overdraw, pass costs, residency and valid GPU measurements where available under the [visual cost policy](../../crossing-playtest/SKILL.md#interpret-the-result).
+
+### Trace a landscape defect
+
+Trace [survey generation](../../../../Crossing/Assets/Core/RidgeLayout.cs) and [terrain layers](../../../../Crossing/Assets/Core/MatchTerrain.cs) through [parcels](../../../../Crossing/Assets/Valley/ValleyParcels.cs) into [scene assembly](../../../../Crossing/Assets/Valley/ValleyScene.cs) and [planting](../../../../Crossing/Assets/Valley/RidgePlanting.cs). For ground seams or missing materials start with the [composite tests](../../../../Crossing/Assets/Editor/ValleyCompositeTests.cs). Follow current callers and identify the failing assertion or view before changing the owner.
 
 ### Test the intended read
 

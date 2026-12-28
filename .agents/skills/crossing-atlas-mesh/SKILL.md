@@ -23,7 +23,7 @@ Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md) with one w
 
 Return the requested artifact or finding, strongest relevant views, evidence, status, unresolved limits and next correction. Identify what remains unaccepted.
 
-When successive attempts miss the same visual target, check the limits they share. Compare source quality, real consumer constraints, rendering, gameplay coupling and production method before another variation. Keep proven protections. For the environment expansion use only free sources, tools and comparisons. Verify game use, modification and distribution rights, attribution and provider hashes where available. Inspect external data privately and keep native, editable game assets.
+When successive attempts miss the same visual target, check the limits they share. Compare source quality, real consumer constraints, rendering, gameplay coupling and production method before another variation. Keep proven protections. For the environment expansion use only free sources, tools and comparisons. Reuse applicable verified grants and attribution. Check game use, modification and distribution rights for new or changed inputs and compare provider hashes where available. Inspect external data privately and keep native, editable game assets.
 
 ## Find the working assembly
 
@@ -35,9 +35,11 @@ A plate or text query covers only the indexed designs. Trace missing or stale re
 
 ## Create the landscape first
 
-In [Phase A](../../../AGENTS.md#world-generation) compare bold, cohesive alternatives in fast private offscreen development views of the real game. Shape connected mountains, cliffs and valleys, branching rivers, ponds, wetlands and irregular shores. Grow expansive forests with layered ground cover across natural transitions. Replace visible grids and symmetry. Remove superseded terrain, lot and corridor logic under the [project replacement rule](../../../AGENTS.md#replace-superseded-systems). Defer movement, construction, sight, AI and balance to gameplay adaptation. Apply [project output retention](../../../AGENTS.md#project-output-retention) to previews, transfers and assembled reviews. Protect editable masters and approved references. Keep only the evidence needed for a specific check, decision or recovery. Release temporary renders after final use.
+For [world generation](../../../AGENTS.md#world-generation), compare contrasting private offscreen previews from the production generator. Connect mountains, cliffs and valleys to branching rivers, wetlands and irregular shores. Vary forest structure and ground cover across natural transitions. Remove artificial grids, symmetry and superseded [placement rules](../../../AGENTS.md#replace-superseded-systems) at source. Apply [project output retention](../../../AGENTS.md#project-output-retention) to previews, transfers and reviews.
 
-Judge the weakest areas across fresh maps at command, close and strategic distances before expensive integration. Follow the [assembled review](references/assembly.md#inspect-the-assembled-view). When [Phase B](../../../AGENTS.md#world-generation) opens, share the verified landscape, lenses and workload with [gameplay](../crossing-simulation/SKILL.md). Continue improving the art and recheck the weakest views as systems change. In Phase C [qualify ordinary play](../crossing-release/SKILL.md#check-the-live-menu) with the result as the default.
+If terrain or planting differs between the survey and play, [trace the first divergence](references/assembly.md#trace-a-landscape-defect).
+
+Judge the weakest areas across fresh maps at command, close and strategic distances. Use the [assembled review](references/assembly.md#inspect-the-assembled-view). Match the survey, lenses and workload when checking the result in [ordinary play](../crossing-playtest/SKILL.md#choose-the-evidence).
 
 ## Locate a local defect
 
@@ -57,9 +59,9 @@ Use the [supported fit keys](references/verification.md#choose-tools-for-the-aff
 
 ## Iterate without losing work
 
-The district integrator owns the whole picture. Anchor private concepts to legal gameplay. Follow the [gameplay-first review](references/assembly.md#inspect-the-assembled-view) for the district, keeping the first reviewer unprimed. Judge quality and coherence with creative freedom over composition. Start at command distance. Keep concepts separate from unedited captures and check every applicable approved minimum before rollout.
+Judge the full assembly at command distance. Reject a weak composition even if each part passes. Anchor concepts to playable views and keep them separate from unedited captures. For district reviews use the [two-pass comparison](references/assembly.md#inspect-the-assembled-view) and leave the first reviewer unprimed. Compare quality and coherence while allowing original compositions.
 
-For a district, lock matched views, exposure and a neutral reference with representative shadows, weather, atmosphere, water and reflections. Include units and HUD where available. Block in landforms, major occluders and canopy together. Prove representative density, contact and materials across woodland, open ground and shore before [finishing light and surfaces](../crossing-atlas-surfaces/SKILL.md#recheck-the-affected-views). Keep independent masters moving under a single shared shader owner.
+For a district, lock matched views, exposure and a neutral reference with representative shadows, weather, atmosphere, water and reflections. Include units and HUD when judging playable gains. Block in landforms, major occluders and canopy together. Vary reusable woodland, exposed rock, wet margin and settlement arrangements with the terrain. Prove representative density, contact and materials across woodland, open ground and shore before [finishing light and surfaces](../crossing-atlas-surfaces/SKILL.md#recheck-the-affected-views). Keep independent masters moving under a single shared shader owner.
 
 Recheck retained evidence and the affected analyzer first. Try a supported fit in one prepared player or inspect the source. Generate only changed geometry or attributes. Follow [native KitTransfer](references/transfer.md#update-a-current-master) with declared changes and the dedicated Heavy and Cutwater routes. Reuse a verified workspace for matching intermediate imports while needed. Rebuild a diagnostic player only for changed dependencies. Independently reopen the chosen production result in a clean project and check every required level and consumer in game.
 
