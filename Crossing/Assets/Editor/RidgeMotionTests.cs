@@ -105,17 +105,33 @@ namespace Crossing.Editor
                   RidgeCamera.TerrainPitch(map,pivot,range,pitch,-90,ceiling,CameraField,WideAspect)==tilt,
                 "Leaving the ridge or returning changed the requested perspective.");
 
-            // Turn obliquely across the same slope. A square projection
-            // can clear the centre and still bury the wider lens's shoulder.
-            const float bearing=-45,requested=14;
-            float rim=.45f*Mathf.Tan(.5f*CameraField*Mathf.Deg2Rad);
-            float square=RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,1);
-            Check(Clear(square,0,0,bearing) && Clear(square,rim,rim,bearing) &&
-                !Clear(square,rim,rim*WideAspect,bearing),"Need a clear centre with a blocked wide shoulder.");
-            float wide=RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,WideAspect);
-            Check(wide>square && wide<90 && Clear(wide,rim,rim*WideAspect,bearing) &&
-                RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,1)==square,
-                "Changing the lens lost the uphill shoulder or the previous perspective.");
+            // Sweep the uphill quadrant. The first steep survey triangle
+            // can face a different way after a fresh roll. Test the actual
+            // inner half of each projection, including both shoulders.
+            const float requested=14;
+            float rim=.5f*Mathf.Tan(.5f*CameraField*Mathf.Deg2Rad);
+            bool clipped=false;
+            for(int bearing=-90;bearing<0;bearing+=5)
+            {
+                float square=RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,1);
+                float wide=RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,WideAspect);
+                Check(Clear(square,0,0,bearing) && Clear(wide,0,0,bearing),
+                    "A corrected orbit crossed the hillside.");
+                for(int side=-1;side<=1;side+=2)
+                {
+                    float edge=side*rim;
+                    Check(Clear(square,rim,edge,bearing) && Clear(wide,rim,edge*WideAspect,bearing),
+                        "The projected inner half lost a foreground corner.");
+                    if(!Clear(square,rim,edge*WideAspect,bearing))
+                    {
+                        Check(wide>square && wide<90,"A wide shoulder did not lift the view.");
+                        clipped=true;
+                    }
+                }
+                Check(RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,1)==square,
+                    "Changing aspect lost the previous camera.");
+            }
+            Check(clipped,"Need a clear square lens with a blocked wide shoulder.");
         }
 
         private static void CameraClearsPublicRelief()
@@ -130,7 +146,16 @@ namespace Crossing.Editor
             int east=RidgeLayout.OriginX-258000,south=map.MainY-1078000;
             var bank=RidgeField.World(east,south,map.Station);
             bank.y=map.Grade(east,south)*.001f+.69f;
-            VerifyReliefOrbit(map,bank,5.9f,28,-40,ceiling);
+            const float closeRange=5.9f,requested=28,towards=-40;
+            VerifyReliefOrbit(map,bank,closeRange,requested,towards,ceiling);
+            // On this grazing bank the original centre direction should
+            // still fit in the frame. A vertical fallback can pass the
+            // centre ray check while needlessly losing the player's view.
+            float corrected=RidgeCamera.TerrainPitch(map,bank,closeRange,requested,towards,ceiling,CameraField,WideAspect);
+            Check(corrected>requested && corrected<requested+CameraField*.5f,
+                "The bank needs a local lift without losing the requested direction.");
+            Check(RidgeCamera.TerrainPitch(map,bank,closeRange,requested,towards+180,ceiling,CameraField,WideAspect)==requested,
+                "A clear reverse view inherited the bank correction.");
             bool crest=false,close=false,woods=false,opening=false,fold=false,belt=false;
             for(int y=map.MainY;y>map.ShelfTop;y-=reach)
             for(int x=RidgeLayout.OriginX-map.LandMargin+reach;x<RidgeLayout.OriginX+map.LandMargin-reach;

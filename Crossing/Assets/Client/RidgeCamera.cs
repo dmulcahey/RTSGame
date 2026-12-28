@@ -843,7 +843,7 @@ namespace Crossing
             // positive wire Y pointing south. NW-SE edges have constant X-Y.
             Grid(side+pitch*.5f,shore+pitch*.5f);
             Probe(reach);
-            return ForegroundPitch(map,pivot,back,range,tilt,ceiling,fieldOfView,aspect);
+            return ForegroundPitch(map,pivot,back,range,tilt,bearing,ceiling,fieldOfView,aspect);
 
             void Grid(float west,float north)
             {
@@ -878,66 +878,113 @@ namespace Crossing
         // The ground around the target itself belongs in the picture. As with
         // the centre sweep, never react to actors, props or private clearings.
         private static float ForegroundPitch(RidgeMap map,Vector3 pivot,Vector3 back,float range,
-            float angle,float ceiling,float fieldOfView,float aspect)
+            float angle,float bearing,float ceiling,float fieldOfView,float aspect)
         {
-            // Bisect each axis's field angle. A round probe misses the
-            // uphill shoulder on an oblique bank. Halving the projected
-            // width instead overcorrects on wide screens while orbiting.
-            float vertical=.5f*fieldOfView*Mathf.Deg2Rad;
-            float slope=Mathf.Tan(.5f*vertical);
-            float lateral=Mathf.Tan(.5f*Mathf.Atan(aspect*Mathf.Tan(vertical)));
+            // Bisect the projected height. Halving the field angle leaves
+            // a strip of the protected rectangle untested on wide screens.
+            float slope=.5f*Mathf.Tan(.5f*fieldOfView*Mathf.Deg2Rad);
+            float lateral=aspect*slope;
             float depth=range*.5f;
-            var right=new Vector3(-back.z,0,back.x);
             const float step=RidgeMap.ReliefPitch*.001f*.25f;
             int count=Mathf.Max(1,Mathf.CeilToInt(depth/step));
-            bool Clear(float tilt)
+            // The 60 sectors span 6 degrees each. On the matched bank
+            // orbits, finer intervals followed individual terrain facets
+            // too abruptly. Clear views need only the direct probes.
+            const float sector=360f/60;
+            const float bracket=5;
+            float reserve=depth*slope;
+            float gap=Clearance(back,angle,true);
+            // Once even the upper edge looks down more than 45 degrees,
+            // the lens spans more height than horizontal run. Fade out
+            // anticipation over the two adjacent heading sectors. Keep
+            // the direct obstruction check at every angle.
+            float shallow=Mathf.Clamp01((45+.5f*fieldOfView-angle)/(2*sector));
+            reserve=Mathf.Max(depth*slope,reserve*shallow);
+            if(gap>=reserve) return angle;
+
+            // Only near a grazing shoulder, interpolate across adjacent
+            // bearings to anticipate a narrow ridge entering the lens.
+            // These samples can raise the temporary pitch but never turn
+            // the camera, change the range or select another actor.
+            float index=bearing/sector;
+            int first=Mathf.FloorToInt(index);
+            float core=Mathf.Max(Sweep(first),Sweep(first+1));
+            float left=Mathf.Max(core,Sweep(first-1));
+            float right=Mathf.Max(core,Sweep(first+2));
+            float guard=Mathf.Lerp(left,right,index-first);
+            if(gap>0) guard*=Mathf.SmoothStep(1,0,gap/reserve);
+            if(guard>angle && Clearance(back,guard)>0) return guard;
+            return gap>0 ? angle : Raise(back,angle);
+
+            float Sweep(int edge)
             {
+                var direction=Quaternion.Euler(0,edge*sector,0)*Vector3.back;
+                return Clearance(direction,0)>0 ? 0 : Raise(direction,0);
+            }
+
+            float Clearance(Vector3 direction,float tilt,bool observe=false)
+            {
+                var rightward=new Vector3(-direction.z,0,direction.x);
                 float sin=Mathf.Sin(tilt*Mathf.Deg2Rad),cos=Mathf.Cos(tilt*Mathf.Deg2Rad);
-                float delta=depth/count;
+                float delta=depth/count,minimum=float.PositiveInfinity;
                 for(int i=count;i>0;i--)
                 {
                     float along=i*delta,halfHeight=along*slope;
                     float height=pivot.y+(range-along)*sin;
                     float bottom=height-halfHeight*cos;
                     if(bottom>ceiling) break;
-                    var axis=pivot+back*((range-along)*cos);
-                    var lower=back*(halfHeight*sin);
-                    var side=right*(along*lateral);
+                    var axis=pivot+direction*((range-along)*cos);
+                    var lower=direction*(halfHeight*sin);
+                    var side=rightward*(along*lateral);
                     float top=height+halfHeight*cos;
-                    if(PublicGrade(map,axis+lower)>=bottom ||
-                        PublicGrade(map,axis+lower+side)>=bottom ||
-                        PublicGrade(map,axis+lower-side)>=bottom ||
-                        PublicGrade(map,axis+side)>=height ||
-                        PublicGrade(map,axis-side)>=height ||
-                        PublicGrade(map,axis-lower+side)>=top ||
-                        PublicGrade(map,axis-lower-side)>=top ||
-                        PublicGrade(map,axis-lower)>=top) return false;
+                    float front=PublicGrade(map,axis+lower);
+                    float fl=PublicGrade(map,axis+lower-side),fr=PublicGrade(map,axis+lower+side);
+                    float nearest=Mathf.Max(front,Mathf.Max(fl,fr));
+                    minimum=Mathf.Min(minimum,bottom-nearest);
+                    if(minimum<=0) return minimum;
+                    float ml=PublicGrade(map,axis-side),mr=PublicGrade(map,axis+side);
+                    minimum=Mathf.Min(minimum,height-Mathf.Max(ml,mr));
+                    float rear=PublicGrade(map,axis-lower);
+                    float rl=PublicGrade(map,axis-lower-side),rr=PublicGrade(map,axis-lower+side);
+                    float farthest=Mathf.Max(rear,Mathf.Max(rl,rr));
+                    minimum=Mathf.Min(minimum,top-farthest);
+                    if(observe)
+                    {
+                        float highest=Mathf.Max(nearest,Mathf.Max(farthest,Mathf.Max(ml,mr)));
+                        float lowest=Mathf.Min(Mathf.Min(front,rear),Mathf.Min(Mathf.Min(fl,fr),Mathf.Min(rl,rr)));
+                        lowest=Mathf.Min(lowest,Mathf.Min(ml,mr));
+                        // Allow one relief span for each side of this
+                        // section plus the central ray. Fade the reserve
+                        // before a shoulder reaches the rectangle.
+                        reserve=Mathf.Max(reserve,3*(highest-lowest));
+                    }
+                    if(minimum<=0) return minimum;
                 }
-                return true;
+                return minimum;
             }
 
-            if(Clear(angle)) return angle;
-            // Bracket only an actual obstruction. A tiny increment across a
-            // shallow crest should not cause a full step while panning.
-            float low=angle;
-            while(low<90)
+            float Raise(Vector3 direction,float low)
             {
-                float high=Mathf.Min(90,low+5);
-                if(Clear(high))
+                float start=low;
+                while(low<90)
                 {
-                    for(int i=0;i<7;i++)
+                    float high=Mathf.Min(90,low+bracket);
+                    if(Clearance(direction,high)>0)
                     {
-                        float middle=.5f*(low+high);
-                        if(Clear(middle)) high=middle;
-                        else low=middle;
+                        for(int i=0;i<7;i++)
+                        {
+                            float middle=.5f*(low+high);
+                            if(Clearance(direction,middle)>0) high=middle;
+                            else low=middle;
+                        }
+                        return high;
                     }
-                    return high;
+                    low=high;
                 }
-                low=high;
+                // A deep slot can have no open perspective. Keep the
+                // original centre-safe orbit in this case.
+                return start;
             }
-            // A deep slot can have no open perspective. Preserve the player's
-            // centre-safe orbit rather than forcing a futile vertical view.
-            return angle;
         }
 
         private float LocalGrade(Vector3 point,float fallback) =>
