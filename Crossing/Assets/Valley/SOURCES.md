@@ -32,6 +32,8 @@ The Quays branch sheets use the 1K CC0 texture maps from [Island Tree 02](https:
 * `pine_tree_01_bark_diff_1k.jpg` and `pine_tree_01_bark_nor_gl_1k.jpg` are unmodified maps on the curved tree limbs.
 * The source files matched the eight published file sizes and MD5 values. Unity preserves mip coverage at a 0.45 cutoff on the two branch tiles.
 
+The editable `QuayUprightWood` root flare uses measurements from Rob Tuytel’s [Tree Stump 01](https://polyhaven.com/a/tree_stump_01) ([Poly Haven CC0](https://polyhaven.com/license)). Both levels share the measured trunk profile. The near level carries five exposed buttresses. The original scan is unnecessary at runtime.
+
 The 2K [Fern 02](https://polyhaven.com/a/fern_02) and [Fir Tree 01](https://polyhaven.com/a/fir_tree_01) assets are by Rico Cilliers and Rob Tuytel. Both use the [Poly Haven CC0 terms](https://polyhaven.com/license). Fern 02 also supplied measured frond geometry for the editable NurseryGreen master. Fir, FirWide and LarchWide use original local branching and a sheet derived from the photographed twigs.
 
 * The left half of each 4096 × 2048 Understory texture holds Fern 02 and the right half holds Fir Tree 01 twigs. The unrotated diffuse RGB and corresponding alpha red channels form `Understory.png`. The two GL normal maps form `Understory_nor_gl.png`. The source channels are rounded from 16 to eight bits without a colour transform.
