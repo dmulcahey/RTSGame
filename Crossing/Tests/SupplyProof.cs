@@ -7,45 +7,78 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Isolate raw receipts from industrial bonuses and commissioning.
+        // Both tests use solo Admin edits, deployed structures and ordinary orders.
+        private static Duel SupplyMatch(RidgeConfig cfg,RidgeMap survey,int draw=0)
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,survey,deployments:draw);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady &&
+                game.View(0).Layout.FreePlacement,"Supply scenario did not deploy");
+            return game;
+        }
+
+        private static int SupplyDepot(Duel d,int seat,int builder,int basis)
+        {
+            int before=d.View(seat).Stock;
+            var (lot,node)=StudyDepot(d,seat,builder,basis);
+            int budget=4*RidgeHomestead.Radius*Duel.Rate/d.MarchSpeed(builder)+d.Config.Duration(Hull.Depot);
+            Until(d,budget,()=>d.View(seat).Units.Any(c=>c.Seat==seat && c.Kind==Hull.Depot &&
+                At(c,lot) && c.BuildTicks==0),"Unbuilt supply depot");
+            Require(d.View(seat).Stock==before-d.Config.Price(Hull.Depot),"Unpaid supply depot");
+            return node;
+        }
+
+        private static bool SupplyFace(Contact receiver,(int X,int Y) point)
+        {
+            var site=new RidgeSite(receiver);
+            return Enumerable.Range(0,SlotCount).Any(i=>site.Delivery(i,true)==point ||
+                site.Delivery(i,false)==point) ||
+                Enumerable.Range(0,RidgeSite.Faces).Any(i=>site.Approach(i)==point);
+        }
+
         internal static void SupplyProof()
         {
             int rate = GridField("alloyRecovery"), region = GridField("alloyRegion");
-            var cfg = Preset((GridField("startAlloy"),500), (GridField("west.yardAlloy"),200), (GridField("east.yardAlloy"),100),
+            // Use the single occupied survey. Scale the two regional budgets so
+            // the first inland alloy seams still hold 200 and 100 after division.
+            var survey=RidgeMap.Reference;
+            int shares=1+survey.Pairs;
+            var cfg = Preset((GridField("startAlloy"),500), (GridField("west.yardAlloy"),200*shares), (GridField("east.yardAlloy"),100*shares),
                 (GridField("alloyLoad"),61), (GridField("rareLoad"),5), (GridField("gatherTicks"),15),
                 (GridField("alloyFronts"),1), (region,1), (rate,95), (GridField("rareRecovery"),145),
                 (GridField("Depot.ticks"),30), (GridField("Depot.hp"),30), (GridField("Worker.hp"),30),
-                (GridField("Patrol.damage"),35), (GridField("guardVsBuilding"),100), (GridField("startingGuards"),1));
-            var d = Match(cfg,true);
-            var map = d.View(0).Layout;
+                (GridField("worksEnabled"),0),(GridField("Patrol.damage"),48), (GridField("guardVsBuilding"),100), (GridField("startingGuards"),1));
+            // Keep west near its fallback HQ. The first eastern opening is closer
+            // than a depot to the mine, so use the farthest legal eastern basin.
+            var mine=survey.Site(Mine(1));
+            int eastSlot=Enumerable.Range(0,survey.Slots(1)).OrderByDescending(i=>
+            {
+                var p=survey.Pad(Candidate(1,i));
+                long dx=p.X-mine.X,dy=p.Y-mine.Y;
+                return dx*dx+dy*dy;
+            }).First();
+            var d=SupplyMatch(cfg,survey,eastSlot*RidgeMap.StartsPerBank);
+            var map=d.View(0).Layout;
             int[] Crew(int s) => d.View(s).Units.Where(c=>c.Seat==s && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
             int[] west = Crew(0), east = Crew(1);
-            int yard = Yard(0), home = d.View(0).HomePad, a = Mine(0), b = Mine(1);
-            int westGun = Own(d,0,Hull.Patrol).Id, eastGun = Own(d,1,Hull.Patrol).Id;
-            int outer = SlotCount-1;
-            // Seed positions only. The two depots are commissioned and paid for in play.
-            d.SetObserverFixture(west[0],map.BuildAt(yard));
-            d.SetObserverFixture(east[0],map.BuildAt(Yard(1)));
-            d.SetObserverFixture(east[1],map.PickupAt(b+1,0));
-            d.SetObserverFixture(west[2],map.PickupAt(a,outer));
-            d.SetObserverFixture(west[3],map.PickupAt(a,outer-1));
-            d.SetObserverFixture(east[2],map.PickupAt(b,outer));
-            d.SetObserverFixture(east[3],map.PickupAt(b,outer-1));
-            var edge = map.PickupAt(b,outer);
-            d.SetObserverFixture(westGun,(edge.X+3500,edge.Y));
+            var home=Own(d,0,Hull.Base);
+            int westGun=Own(d,0,Hull.Patrol).Id,eastGun=Own(d,1,Hull.Patrol).Id;
             Order(d,0,Maneuver.Stance,westGun,(int)FirePolicy.Hold);
             Order(d,1,Maneuver.Stance,eastGun,(int)FirePolicy.Hold);
-            Order(d,0,Maneuver.Build,west[0],yard,(int)Hull.Depot);
-            Order(d,1,Maneuver.Build,east[0],Yard(1),(int)Hull.Depot);
-            Advance(d,cfg.Duration(Hull.Depot));
-            int depot = Own(d,0,Hull.Depot).Id, cash = cfg.StartAlloy-cfg.Price(Hull.Depot);
-            Require(Actor(d,0,depot).BuildTicks==0 && Own(d,1,Hull.Depot).BuildTicks==0,"unbuilt receiver");
-
+            int a=SupplyDepot(d,0,west[0],Mine(0));
+            int b=SupplyDepot(d,1,east[0],Mine(1));
+            var yard=Own(d,0,Hull.Depot);
+            var eastern=Own(d,1,Hull.Depot);
+            int depot=yard.Id,cash=cfg.StartAlloy-cfg.Price(Hull.Depot);
+            Require(map.Deposit(cfg,a)==200 && map.Deposit(cfg,b)==100,
+                "Depletion control requires independent 200 and 100 alloy seams");
             // Build different private balances before the edit. West has 57.95 alloy, east 7.25 rare.
-            Order(d,0,Maneuver.Gather,west[1],HomeNode(home));
+            Order(d,0,Maneuver.Gather,west[1],HomeNode(d.View(0).HomePad));
             Until(d,10*Duel.Rate,()=>d.View(0).Delivered>0,"missing home load");
             Order(d,0,Maneuver.Stop,west[1]);
+            d.StageReach(east[1],map.PickupAt(b+1,0));
             Order(d,1,Maneuver.Gather,east[1],b+1);
-            Until(d,20*Duel.Rate,()=>d.View(1).DeliveredRare>0,"missing rare load");
+            Until(d,60*Duel.Rate,()=>d.View(1).DeliveredRare>0,"missing rare load");
             Order(d,1,Maneuver.Stop,east[1]);
             void Balance(int seat,int alloy,int fraction)
             {
@@ -55,38 +88,97 @@ namespace Crossing
                     $"supply seat {seat} tick {v.Tick}: {v.Stock}+{v.AlloyFraction}/100, rare {v.Rare}+{v.RareFraction}/100");
             }
             Balance(0,57,95); Balance(1,0,0);
+            // Stagger the west extraction by exactly one pickup. Start on
+            // legal, distinct lanes, letting production choose the receiver.
+            int outer=SlotCount-1;
+            for(int i=0;i<2;i++)
+            {
+                d.StageReach(west[2+i],map.PickupAt(a,outer-i));
+                d.StageReach(east[2+i],map.PickupAt(b,outer-i));
+            }
             Order(d,0,Maneuver.Gather,west[2],a);
             Order(d,1,Maneuver.Gather,east[2],b);
             Order(d,1,Maneuver.Gather,east[3],b);
             Advance(d,cfg.GatherTicks);
             Order(d,0,Maneuver.Gather,west[3],a);
             d.Step();
-            bool Returning(int s,int id,int pad,int load)
+            bool Returning(int s,int id,Contact receiver,int load)
             {
                 var u=Actor(d,s,id);
                 return u.State==Work.Return && u.Cargo==load && u.CargoKind==0 &&
-                    Enumerable.Range(0,SlotCount).Any(i=>map.DeliveryAt(pad,i,true)==(u.TargetX,u.TargetY));
+                    d.HarvestSample(id).Receiver==receiver.Id && SupplyFace(receiver,(u.TargetX,u.TargetY));
             }
-            Require(Returning(0,west[2],yard,61) && Returning(1,east[2],Yard(1),61) &&
-                Returning(1,east[3],Yard(1),39) && Actor(d,0,west[3]).WorkTicks>0 &&
-                d.View(0).Remaining[a]==139 && d.View(1).Remaining[b]==0,"expected loaded returns and active spare");
+            string Dispatch(int seat,int id)
+            {
+                var w=Actor(d,seat,id);
+                return $"#{id} {w.State} node {w.NodeId} cargo {w.Cargo} work {w.WorkTicks} at ({w.X},{w.Y}) to ({w.TargetX},{w.TargetY}) receiver {d.HarvestSample(id).Receiver}";
+            }
+            Require(Returning(0,west[2],yard,61) && Returning(1,east[2],eastern,61) &&
+                Returning(1,east[3],eastern,39) && Actor(d,0,west[3]).WorkTicks>0 &&
+                d.View(0).Remaining[a]==139 && d.View(1).Remaining[b]==0,$"Expected loaded returns and active spare at {d.Tick}. " +
+                $"{Dispatch(0,west[2])} {Dispatch(0,west[3])} {Dispatch(1,east[2])} {Dispatch(1,east[3])} ore {d.View(0).Remaining[a]}/{d.View(1).Remaining[b]}");
             int edit=d.Tick;
-            Adjust(d,rate,135);
-            Adjust(d,region,2);
+            // Ordinary trips stop for a newly sighted patrol. Commit the partial
+            // load while its source is open and keep the same unpaid journey as
+            // a safety control. The closed source cannot take a new order.
+            var ordinary=Scenario.Staged(d.CaptureCheckpoint().Restore());
+            int carrier=east[3];
+            var direct=new Directive(Maneuver.Gather,carrier,b,flags:OrderFlags.Direct);
+            Scenario.Order(d,1,direct);
+            Require(Actor(d,1,carrier).Flags==OrderFlags.Direct && Returning(1,carrier,eastern,39),
+                "Direct commitment replaced the loaded return");
+            foreach(var game in new[]{d,ordinary})
+            {
+                Adjust(game,rate,135);
+                Adjust(game,region,2);
+            }
             Require(d.Tick==edit && !d.Paused && d.Config.RecoveryRate(true)==145 &&
                 Actor(d,0,west[3]).NodeId<0 && Actor(d,0,west[3]).WorkTicks==0 &&
                 !d.Apply(0,new Directive(Maneuver.Gather,west[3],a)) && d.View(0).Remaining[a]==0 &&
-                Returning(0,west[2],yard,61) && Returning(1,east[2],Yard(1),61) &&
-                Returning(1,east[3],Yard(1),39),"live edit disturbed cargo, left a claim or changed rare");
+                Returning(0,west[2],yard,61) && Returning(1,east[2],eastern,61) &&
+                Returning(1,east[3],eastern,39),"live edit disturbed cargo, left a claim or changed rare");
             Balance(0,57,95); Balance(1,0,0);
 
-            d.SetObserverFixture(eastGun,new RidgeSite(Actor(d,0,depot)).ExitAt(0,3500));
-            Order(d,1,Maneuver.Attack,eastGun,depot);
-            Order(d,0,Maneuver.Attack,westGun,east[2]);
+            // Place the two held patrols on open lines at the same projectile
+            // stride. Firing, movement, impacts and casualties stay authoritative.
+            int stride=d.GuardSpeedMmPerSecond/Duel.Rate;
+            var site=new RidgeSite(yard);
+            var westMap=d.View(0).Layout;
+            var stand=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>site.ExitAt(i,stride))
+                .First(p=>{
+                    var wall=site.Nearest(p.X,p.Y);
+                    return d.OpenForStage(eastGun,p.X,p.Y) && westMap.FireLine(p.X,p.Y,wall.X,wall.Y);
+                });
+            var target=Actor(d,1,east[2]);
+            var eastMap=d.View(1).Layout;
+            var ambush=new (int X,int Y)[]{(target.X+stride,target.Y),(target.X-stride,target.Y),
+                (target.X,target.Y+stride),(target.X,target.Y-stride)}
+                .First(p=>d.OpenForStage(westGun,p.X,p.Y) &&
+                    eastMap.FireLine(p.X,p.Y,target.X,target.Y));
+            foreach(var game in new[]{d,ordinary})
+            {
+                game.StageReach(eastGun,stand);
+                game.StageReach(westGun,ambush);
+                Order(game,1,Maneuver.Attack,eastGun,depot);
+                Order(game,0,Maneuver.Attack,westGun,east[2]);
+            }
+            Until(ordinary,Duel.Rate,()=>Actor(ordinary,1,carrier).RouteHeld,
+                "Ordinary return continued under an exposed patrol");
+            var held=Actor(ordinary,1,carrier);
+            Require(held.Standby==Standby.Unsafe && held.Flags==OrderFlags.None &&
+                ordinary.View(1).Units.Any(c=>c.Id==westGun) && !ordinary.Apply(1,direct),
+                "Unsafe return missed the visible threat or accepted a closed seam");
+            Advance(ordinary,Duel.Rate);
+            var parked=Actor(ordinary,1,carrier);
+            Require(parked.RouteHeld && parked.Standby==Standby.Unsafe && At(parked,(held.X,held.Y)) &&
+                parked.State==Work.Return && parked.Cargo==39 && parked.NodeId==b &&
+                ordinary.HarvestSample(carrier).Receiver==eastern.Id && ordinary.View(1).Stock==cash &&
+                ordinary.View(1).Delivered==0 && ordinary.View(1).AlloyFraction==0,
+                "Safety hold lost the reserved load, moved or paid early");
             d.Step();
             bool Launched(int s,int id)=>d.View(s).Events.Count(e=>e.Tick==edit+1 &&
                 e.Phase==RidgeEventPhase.Launch && e.Source==id)==1;
-            Require(Launched(1,eastGun) && Launched(0,westGun) && Returning(1,east[2],Yard(1),61) &&
+            Require(Launched(1,eastGun) && Launched(0,westGun) && Returning(1,east[2],eastern,61) &&
                 Returning(0,west[2],yard,61),"Cargo or receiver lost before flight");
             Until(d,RidgeFlightPath.LongestLife,()=>d.View(0).Units.All(c=>c.Id!=depot) ||
                 d.View(1).Units.All(c=>c.Id!=east[2]),"Supply strikes did not arrive");
@@ -94,28 +186,33 @@ namespace Crossing
                 d.View(s).Events.Count(e=>e.Tick==d.Tick && e.Phase==RidgeEventPhase.Impact &&
                     e.Target==id && e.Lethal)==1;
             Require(Killed(0,depot) && Killed(1,east[2]) && Returning(0,west[2],home,61) &&
-                Returning(1,east[3],Yard(1),39),"receiver loss failed to divert the physical load");
-            // Reject credit on any preceding tick and require the actual receiving face at payment.
-            bool Arrived(int s,int id,int pad)
+                Returning(1,east[3],eastern,39),"receiver loss failed to divert the physical load");
+            // The two real routes can finish in either order. On every tick,
+            // require the complete balance and witness each first payment on
+            // the receiving face. The killed carrier can never earn credit.
+            bool Arrived(int seat,int id,Contact receiver,int load)
             {
-                var u=Actor(d,s,id);
-                if(u.Cargo!=0) return false;
-                Require(u.NodeId<0 && Enumerable.Range(0,SlotCount).Any(i=>At(u,map.DeliveryAt(pad,i,true))),
-                    "remote unload or disabled seam reassigned");
+                var u=Actor(d,seat,id);
+                if(u.Cargo!=0)
+                {
+                    Require(u.Cargo==load && u.State==Work.Return &&
+                        (seat!=1 || !u.RouteHeld && u.Flags==OrderFlags.Direct) &&
+                        d.HarvestSample(id).Receiver==receiver.Id,"Cargo changed in transit");
+                    return false;
+                }
+                Require(u.NodeId<0 && SupplyFace(receiver,(u.X,u.Y)),
+                    "Remote unload or disabled seam reassigned");
                 return true;
             }
-            Until(d,10*Duel.Rate,()=>{
-                Balance(0,57,95);
-                if(Arrived(1,east[3],Yard(1))) return true;
-                Balance(1,0,0); return false;
-            },"partial load did not reach the surviving depot");
+            int westPaid=-1,eastPaid=-1;
             Until(d,100*Duel.Rate,()=>{
-                Balance(1,52,65);
-                if(Arrived(0,west[2],home)) return true;
-                Balance(0,57,95); return false;
-            },"west convoy failed to divert home");
-            // 57.95 + 61 * 1.35 = 140.30. East receives only 39 * 1.35 = 52.65.
-            Balance(0,140,30); Balance(1,52,65);
+                if(westPaid<0 && Arrived(0,west[2],home,61)) westPaid=d.Tick;
+                if(eastPaid<0 && Arrived(1,east[3],eastern,39)) eastPaid=d.Tick;
+                // 57.95 + 61 * 1.35 = 140.30. East receives only 39 * 1.35 = 52.65.
+                if(westPaid<0) Balance(0,57,95); else Balance(0,140,30);
+                if(eastPaid<0) Balance(1,0,0); else Balance(1,52,65);
+                return westPaid>=0 && eastPaid>=0;
+            },"Diverted alloy or partial delivery did not reach its receiver");
             Adjust(d,region,1);
             Advance(d,Duel.Rate);
             Balance(0,140,30); Balance(1,52,65);
@@ -130,7 +227,7 @@ namespace Crossing
             catch(System.IO.InvalidDataException) { refused=true; }
             Require(refused,"solo bot admission");
             Order(d,0,Maneuver.Gather,west[3],a);
-            Console.WriteLine($"PASS supply edit tick {edit}, two lethal hits, west HQ 140.30 alloy, east depot 52.65 alloy + 7.25 rare, raw 139/0");
+            Console.WriteLine($"PASS supply edit tick {edit}, unsafe return held, two lethal hits, west HQ 140.30 alloy at {westPaid}, east depot 52.65 alloy + 7.25 rare at {eastPaid}, raw 139/0");
         }
     }
 }

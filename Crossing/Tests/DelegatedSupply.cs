@@ -12,24 +12,27 @@ namespace Crossing
         internal static void DelegatedSupply()
         {
             int fog = GridField("fog"), region = GridField("rareRegion");
+            // Keep the entire short haul witnessed while the unworked river stays
+            // outside sight. The later public fog change must expose it to both crews.
             var cfg = Preset((GridField("startAlloy"),500), (GridField("Depot.ticks"),30),
                 (GridField("rareFronts"),1), (region,1), (GridField("rareRecovery"),100),
-                (GridField("gatherTicks"),30), (fog,1));
+                (GridField("gatherTicks"),30), (fog,1),(GridField("worksEnabled"),0),(GridField("sightPercent"),60));
             for (int seat=0;seat<2;seat++)
             {
-                var d=Match(cfg,true);
-                var map=d.View(seat).Layout;
+                var d=SupplyMatch(cfg,RidgeMap.Reference);
                 var ids=d.View(seat).Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
-                int builder=ids[0], carrier=ids[1], spare=ids[2], yard=Yard(seat), inland=Mine(seat)+1;
+                int builder=ids[0], carrier=ids[1], spare=ids[2];
+                int inland=SupplyDepot(d,seat,builder,Mine(seat)+1);
+                var map=d.View(seat).Layout;
                 int river=Enumerable.Range(0,SiteCount).Single(i=>map.Site(i).Seat==seat && map.Site(i).Type==2);
                 Contact C(int id) => Actor(d,seat,id);
-                d.SetObserverFixture(builder,map.BuildAt(yard));
-                int Slot(int i) => map.Outer(inland) ? SlotCount-1-i : i;
-                d.SetObserverFixture(carrier,map.PickupAt(inland,Slot(0)));
-                d.SetObserverFixture(spare,map.PickupAt(inland,Slot(1)));
-                Order(d,seat,Maneuver.Build,builder,yard,(int)Hull.Depot);
-                Advance(d,cfg.Duration(Hull.Depot));
-                int start=d.View(seat).Remaining[inland], load=cfg.Load(true);
+                int edge=SlotCount-1;
+                d.StageReach(carrier,map.PickupAt(inland,edge));
+                d.StageReach(spare,map.PickupAt(inland,edge-1));
+                var opening=d.View(seat);
+                Require(opening.Observed(inland) && !opening.Observed(river),
+                    "Supply scenario needs a witnessed mine and an unseen fallback");
+                int start=opening.Remaining[inland], load=cfg.Load(true);
                 Order(d,seat,Maneuver.Duty,carrier,(int)Duty.Rare);
                 Until(d,Duel.Rate,()=>C(carrier).WorkTicks>0,"Carrier never began");
                 Order(d,seat,Maneuver.Duty,spare,(int)Duty.Rare);
@@ -48,7 +51,7 @@ namespace Crossing
                 Until(d,20*Duel.Rate,()=>d.View(seat).DeliveredRare==load,"Could not return ore after closure");
                 Adjust(d,fog,0);
                 Until(d,Duel.Rate,()=>C(carrier).NodeId==river && C(spare).NodeId==river,"Visible fallback ignored");
-                Require((C(spare).TargetX,C(spare).TargetY)!=(C(carrier).TargetX,C(carrier).TargetY),
+                Require(d.View(seat).Observed(river) && (C(spare).TargetX,C(spare).TargetY)!=(C(carrier).TargetX,C(carrier).TargetY),
                     "Both workers claimed one loading place");
                 Order(d,seat,Maneuver.Stop,spare);
                 Adjust(d,region,1);
