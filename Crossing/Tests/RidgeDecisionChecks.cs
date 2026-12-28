@@ -94,7 +94,7 @@ namespace Crossing
             var size=scale.Site(a.Kind);
             for(int heading=0;heading<3600;heading++)
             {
-                var footprint=new RidgeSite(true,a.Id,a.Seat,a.Kind,0,0,heading,scale);
+                var footprint=new RidgeSite(a.Id,a.Seat,a.Kind,0,0,heading,scale);
                 var corner=footprint.ToWorld(size.HalfX,size.HalfY);
                 if((long)corner.X*corner.X+(long)corner.Y*corner.Y>radius*radius)
                     throw new Exception($"Corner outside firing radius at heading {heading}");
@@ -400,7 +400,7 @@ namespace Crossing
                     throw new Exception("A single changed gun rebuilt the whole pressure field");
                 var original=view.Config;
                 int range=RidgeConfig.IndexOf("Patrol.rangeMm");
-                var rule=RidgeConfig.WorldSetting(range);
+                var rule=RidgeConfig.Setting(range);
                 if(!original.TrySet(range,original[range]==rule.Max ? rule.Min : rule.Max,out var changed))
                     throw new Exception("Missing live range control");
                 view.Config=changed;
@@ -509,7 +509,7 @@ namespace Crossing
                 var obstructed=map.PickupAt(node,slots/2);
                 int staged=0;
                 Contact Row(Hull kind) => new Contact(map.Scale) {
-                    Id=++staged,Kind=kind,Seat=view.Seat,X=obstructed.X,Y=obstructed.Y,WorldScale=map.WorldScale,Health=1,Maximum=1 };
+                    Id=++staged,Kind=kind,Seat=view.Seat,X=obstructed.X,Y=obstructed.Y,Health=1,Maximum=1 };
                 var home=Row(Hull.Base);
                 var dock=Row(Hull.Dock);
                 var rival=Row(Hull.Depot);
@@ -541,8 +541,7 @@ namespace Crossing
                     bool Claimed(Contact worker,(int X,int Y) p,Contact other)
                     {
                         if(!RidgeStats.Mobile(other.Kind) || RidgeStats.Marine(other.Kind)) return false;
-                        long gap=map.WorldScale ? map.Scale.Gap(worker.Kind,other.Kind) :
-                            Duel.Gap(worker.Kind,other.Kind,map.Scale);
+                        long gap=map.Scale.Gap(worker.Kind,other.Kind);
                         long dx=(long)p.X-other.TargetX,dy=(long)p.Y-other.TargetY;
                         return dx*dx+dy*dy<gap*gap;
                     }
@@ -607,8 +606,7 @@ namespace Crossing
                     // Exercise the direct and indexed scans on the same report.
                     var patrol=team[^2];
                     patrol.Kind=Hull.Patrol;
-                    int edge=map.WorldScale ? map.Scale.Gap(Hull.Worker,Hull.Patrol) :
-                        Duel.Gap(Hull.Worker,Hull.Patrol,map.Scale);
+                    int edge=map.Scale.Gap(Hull.Worker,Hull.Patrol);
                     patrol.TargetX=open[^1].X;
                     patrol.TargetY=open[^1].Y+edge-1;
                     int refined=columns.Pickup.Refined;
@@ -685,7 +683,7 @@ namespace Crossing
                 bool raid=plan.Guns.Any(c=>home(c) && !RidgeStats.Marine(c.Kind) ||
                     free && plan.Producers.Any(p=>near(c,p)));
                 bool towers=plan.Team.Any(t=>t.Kind==Hull.Tower && t.BuildTicks==0 &&
-                    plan.Seen.Any(c=>free && view.Layout.WorldScale
+                    plan.Seen.Any(c=>free
                         ? RidgeTargeting.Within(view.Layout,t,c,t.Reach)
                         : Distance(t,c.X,c.Y)<=Squared(t.Reach) && view.Layout.FireLine(t.X,t.Y,c.X,c.Y)));
                 var expected=plan.Seen.Select(c=>home(c) || free && plan.Producers.Any(p=>near(p,c)));
@@ -952,7 +950,7 @@ namespace Crossing
         private static void PressureOrders()
         {
             int capacity=4*Duel.IndexedRoster;
-            var cfg=CapacityRules(("capacity",capacity),("sightPercent",RidgeConfig.WorldSetting(GridField("sightPercent")).Max));
+            var cfg=CapacityRules(("capacity",capacity),("sightPercent",RidgeConfig.Setting(GridField("sightPercent")).Max));
             var game=CapacityGame(cfg,solo:false);
             CapacityStart(game);
             game.StageWatchRoster(game.SeatCount*capacity,true);
@@ -989,7 +987,7 @@ namespace Crossing
         {
             const int seat=0,other=1;
             int roster=4*Duel.IndexedRoster;
-            int Max(string key) => RidgeConfig.WorldSetting(GridField(key)).Max;
+            int Max(string key) => RidgeConfig.Setting(GridField(key)).Max;
             // Contest every landing lane so defenders cannot win each
             // query on its first two rows, leaving support on direct scans.
             int attackers=RidgeLayout.SlotCount;
@@ -1087,9 +1085,9 @@ namespace Crossing
             const int seat=0;
             int n=Duel.IndexedRoster;
             var cfg=CapacityRules(("capacity",n+RidgeCapacity.InitialMobile*2),
-                ("thinkTicks",RidgeConfig.WorldSetting(GridField("thinkTicks")).Min),
-                ("repairTicks",RidgeConfig.WorldSetting(GridField("repairTicks")).Min),
-                ("basePower",RidgeConfig.WorldSetting(GridField("basePower")).Max));
+                ("thinkTicks",RidgeConfig.Setting(GridField("thinkTicks")).Min),
+                ("repairTicks",RidgeConfig.Setting(GridField("repairTicks")).Min),
+                ("basePower",RidgeConfig.Setting(GridField("basePower")).Max));
             var game=CapacityGame(cfg,solo:false);
             CapacityStart(game);
             var ground=game.View(seat).Layout;
@@ -1108,7 +1106,7 @@ namespace Crossing
             {
                 if(sites.Any(p=>Math.Abs(p.X-point.X)<3*cfg.RelaySight && Math.Abs(p.Y-point.Y)<3*cfg.RelaySight))
                     continue;
-                var lot=new RidgeSite(true,0,seat,Hull.Clinic,point.X,point.Y,scale:game.Scale);
+                var lot=new RidgeSite(0,seat,Hull.Clinic,point.X,point.Y,scale:game.Scale);
                 var stand=lot.Approach(0);
                 if(!terrain.Fits(lot) || !game.OpenProjectStand(Hull.Worker,stand.X,stand.Y)) continue;
                 last=game.StageScaleActor(seat,Hull.Clinic,point);

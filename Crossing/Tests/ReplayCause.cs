@@ -185,6 +185,9 @@ namespace Crossing
             Order(edge, 1, Maneuver.Stance, guard, (int)FirePolicy.Free);
             March(edge, 0, emitter, (jammer.X - 2000, jammer.Y));
             edge.Step();
+            var impact = CompleteGuardStrike(edge, 1, guard, target);
+            Require(impact.Damage > 0 && edge.View(0).Events.Any(e => e.Tick == impact.Tick &&
+                e.Target == target && e.Damage == impact.Damage), "No observed delayed Guard damage");
             var live = edge.Recording.Capture();
             var move = ReplayCause.Query(live, 0, emitter, "X", "first", paused, first, edge.Tick, -1);
             var hit = ReplayCause.Query(live, 0, target, "Health", "last", paused, first, edge.Tick, -1);

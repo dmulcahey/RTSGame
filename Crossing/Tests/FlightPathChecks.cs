@@ -12,8 +12,7 @@ namespace Crossing
         // Revisit these staged distances when the constant-speed rule changes.
         internal static void FlightPath()
         {
-            var prior=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithCoast().WithBights();
-            var map=prior.WithRelief().AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Generate(68231,false).ForDeployment();
             const int x=OriginX,y=SouthY-2000,z=3000;
             const int step=2000,speed=Duel.Rate*step;
             static void Require(bool ok,string message)
@@ -59,7 +58,7 @@ namespace Crossing
             for(int gap=1;gap<=3;gap++)
             {
                 var body=new RidgeBody(new RidgeSite(0,0,Hull.Scout,0,scout.HalfY+gap,
-                    scout.HalfX,scout.HalfY,0,true,map.Scale));
+                    scout.HalfX,scout.HalfY,0,map.Scale));
                 bool contact=RidgeFlightSweep.Actor(leg,body,0,-100,0,0,scout.Height,out var near,active);
                 Require(contact==(gap<=2) && (!contact || (near.Time==1)==(gap==2)),
                     "Scout edge at terminal motion "+gap);
@@ -78,8 +77,7 @@ namespace Crossing
             Require(RidgeFlightPath.TryPlan(map,edge-750,y,3000,speed,away,out var clipped) &&
                 clipped.Ray.TX==edge && clipped.Steps==1 &&
                 clipped.Interval(1,out _,out last) && last==.25,"Survey clipping");
-            Require(!RidgeFlightPath.TryPlan(prior,x,y,7000,speed,bore,out _) &&
-                !RidgeFlightPath.TryPlan(map,x,y,0,speed,bore,out _) &&
+            Require(!RidgeFlightPath.TryPlan(map,x,y,0,speed,bore,out _) &&
                 !RidgeFlightPath.TryPlan(map,x,y,7000,0,bore,out _) &&
                 !RidgeFlightPath.TryPlan(map,x,y,2999,speed,bore,out _) &&
                 !RidgeFlightPath.TryPlan(map,x,y,7000,speed,new RidgeFlightSweep.Segment(x,y,z,x,y,z+1),out _) &&

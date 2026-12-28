@@ -19,6 +19,20 @@ namespace Crossing
         private readonly Index index = new();
         private Texture2D? map;
 
+        // Metres to zero influence, never an excavation or navigation
+        // clearance. At a reported HQ the packed forecourt crosses the
+        // first muster line, then feathers out over a half delivery front.
+        // Both distances follow the real rotated plate and its worker fit.
+        internal static float ApronReach(in RidgeSite site)
+        {
+            if(site.Kind!=Hull.Base)
+                return Mathf.Min(4.25f,.00053f*Mathf.Min(site.LocalHalfX,site.LocalHalfY));
+            var muster=site.Muster(2);
+            var outer=site.Delivery(0,false);
+            double width=Math.Abs(site.ToLocal(outer.X,outer.Y).X);
+            return .001f*(float)(site.Distance(muster.X,muster.Y)+width);
+        }
+
         // Receiver, strand and fractured stone share the installed dry footprint. Use the
         // real service stand and keep the shoulder in world millimetres.
         internal static (int Rear,int Half) FirmExtent(RidgePier pier)=>
@@ -37,9 +51,8 @@ namespace Crossing
         {
             reach=bend=0;
             var chart=map.Survey;
-            if (!site.WorldScale || !chart.Capes || !chart.Estuary && site.DY!=-1 || chart.Coast is not { } sea)
-                return false;
-            int bank=site.X<RidgeLayout.OriginX ? 0 : 1;
+            var sea=chart.Coast;
+            int bank=site.Region;
             var pier=site.Pier;
             const int half=(int)(1000*RidgeSettlements.DriveHalfWidth);
             // As on the settlement drives, check both shoulders and centre
@@ -66,19 +79,17 @@ namespace Crossing
                 return clear;
             }
             const float minimum=2*RidgeSettlements.DriveReach;
-            if(chart.Estuary)
+            // Compound groves can wrap the work face or leave a
+            // channel through their bounds. Prefer the actual clear
+            // approach. Fade the wheel marks before its first blocked
+            // shoulder, never at an arbitrary point in an open field.
+            float straight=Open(limit,0);
+            if(straight>=minimum && straight<limit)
             {
-                // Compound groves can wrap the work face or leave a
-                // channel through their bounds. Prefer the actual clear
-                // approach. Fade the wheel marks before its first blocked
-                // shoulder, never at an arbitrary point in an open field.
-                float straight=Open(limit,0);
-                if(straight>=minimum && straight<limit)
-                {
-                    reach=straight;
-                    return true;
-                }
+                reach=straight;
+                return true;
             }
+            if((uint)bank>=RidgeMap.Banks) return false;
             float best=0,turn=0;
             void Approach(int x,int y)
             {
@@ -95,20 +106,15 @@ namespace Crossing
             const int setback=half+RidgeLayout.Clearance;
             for (int i=0;i<chart.GroveCount;i++)
             {
-                if(!chart.Estuary)
-                {
-                    var lot=chart.Grove(bank,i);
-                    if (ValleyTerrain.WindwardReach(chart,lot)>0)
-                        Approach(lot.X+(bank==0 ? 1 : -1)*(lot.Width/2),lot.Y-lot.Depth-setback);
-                    continue;
-                }
-                // An estuary lot can wrap around the landing. Use its
+                // A grove can wrap around the landing. Use its
                 // exposed survey faces, never the enclosing rectangle.
                 // Project the installed centreline onto each facing run.
                 foreach(var edge in chart.GroveLips(RidgeFeature.Grove(bank,i)))
                 {
-                    if(site.DX==0 ? edge.T!=edge.B : edge.L!=edge.R) continue;
-                    int x=edge.L+site.DX*setback,y=edge.T+site.DY*setback;
+                    bool acrossX=edge.T==edge.B;
+                    if((acrossX ? site.DY : site.DX)==0) continue;
+                    int x=edge.L+(acrossX ? 0 : Math.Sign(site.DX)*setback);
+                    int y=edge.T+(acrossX ? Math.Sign(site.DY)*setback : 0);
                     int dx=edge.R-edge.L,dy=edge.B-edge.T;
                     double a=site.Across(x,y),b=site.Across(x+dx,y+dy);
                     double t=a==b ? 0 : Math.Clamp(a/(a-b),0,1);
@@ -135,9 +141,20 @@ namespace Crossing
             internal int Texels { get; private set; }
             internal Vector4 Grid { get; private set; }
 
+            // VisitCells is the fragment shader's directory. A positive
+            // cut cannot remove ground outside these inclusive lookup cells.
+            // Dock dressing and non-cutting pads leave the full ground intact.
+            internal int PadCount=>pads.Count;
+            internal bool Opening(int i,out Rect box)
+            {
+                var p=pads[i];
+                box=Rect.MinMaxRect(p.x0*Cell,p.z0*Cell,(p.x1+1)*Cell,(p.z1+1)*Cell);
+                return p.surface.a>0;
+            }
+
             internal bool Observe(DuelView? view)
             {
-                if (view == null || view.Map != Arena.Ridge || !view.Layout.WorldScale)
+                if (view == null || view.Map != Arena.Ridge)
                 {
                     if (survey == null) return false;
                     Clear();
@@ -154,7 +171,7 @@ namespace Crossing
                 // the dry ground but must never cut a pad at its shore anchor.
                 foreach (var c in view.Contacts)
                 {
-                    if (c.Health <= 0 || !c.WorldScale) continue;
+                    if (c.Health <= 0) continue;
                     ShoreSite dock=default;
                     if (c.Kind==Hull.Dock ? !ValleyScene.InstalledApron(view,c,out dock) :
                         !RidgeDesigns.Building(c.Kind)) continue;
@@ -224,7 +241,7 @@ namespace Crossing
                 var right=turn*Vector3.right;
                 var sea=turn*Vector3.forward;
                 var sill=RidgeField.World(centre.X,centre.Y,layout.Station)
-                         -sea*(RidgePier.For(true,layout.Scale).Offset*.001f+dry);
+                         -sea*(RidgePier.For(layout.Scale).Offset*.001f+dry);
 
                 // A short silt wash along the shore and the rounded
                 // working apron. Longer service runs index separately.
@@ -249,7 +266,7 @@ namespace Crossing
                     bool cut = grade.Cut * .001f >= RidgeIndustry.PadHeight - .04f;
                     Vector3 p = RidgeField.World(site.X,site.Y,layout.Station);
                     p.y = grade.Floor * .001f + RidgeIndustry.PadHeight;
-                    float reach = Mathf.Min(4.25f,.00053f*Mathf.Min(site.LocalHalfX,site.LocalHalfY));
+                    float reach=ApronReach(site);
                     float dx = site.HalfX*.001f+reach, dz = site.HalfY*.001f+reach;
                     Add(p,turn,new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,cut ? reach : -reach),p,dx,dz);
                 }
@@ -369,16 +386,42 @@ namespace Crossing
 
         internal RidgeFootingCuts(Transform parent, ValleyScene valley, Material works)
         {
+            if(valley.Footings!=null) throw new InvalidOperationException("Duplicate observer footing owner.");
             this.valley = valley;
             var edges = new GameObject("Visible uphill retaining panels") { layer = 8 };
             edges.transform.SetParent(parent,false);
             lining = edges.AddComponent<MeshFilter>();
             edges.AddComponent<MeshRenderer>().sharedMaterial = works;
+            valley.Footings=this;
+        }
+
+        // Use the very same authorized rows for terrain visibility and the
+        // subsequent material update. No texture or lining enters the cube.
+        private bool dirty,prepared;
+        private DuelView? observer;
+        internal Index Prepare(DuelView? view)
+        {
+            dirty|=index.Observe(view);
+            prepared=true;
+            observer=view;
+            return index;
         }
 
         internal void Present(DuelView? view)
         {
-            if (!index.Observe(view)) return;
+            // CutView clears the outgoing audience even on an aborted frame.
+            if(!prepared || (view==null && observer!=null)) Prepare(view);
+            if(!ReferenceEquals(observer,view))
+                throw new InvalidOperationException("Footing observer changed during presentation.");
+            prepared=false;
+            observer=null;
+            if(!dirty) return;
+            Publish(view);
+            dirty=false;
+        }
+
+        private void Publish(DuelView? view)
+        {
             ReleaseLining();
             if (index.Texels == 0)
             {
@@ -465,6 +508,8 @@ namespace Crossing
 
         public void Dispose()
         {
+            observer=null;
+            valley.Footings=null;
             index.Clear();
             ReleaseMap();
             ReleaseLining();

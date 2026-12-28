@@ -69,7 +69,7 @@ namespace Crossing
         // either selectable approach. The fittings and lights follow the root.
         readonly List<(Transform Root,float Z)> landingRoots=new();
         readonly List<(ValleyMesh Plants,Transform Root,Material Material)> planters=new();
-        bool outerBanks;
+        bool banksBound;
         int? bankStation;
         int? strandMap;
         RidgePlanting? strand;
@@ -80,25 +80,21 @@ namespace Crossing
         // trees on rock and the public road atlas never change with sight.
         void BindStrand(RidgeMap map,DuelView? view)
         {
-            int? fingerprint=map.Coastal ? map.Fingerprint : (int?)null;
+            int fingerprint=map.Fingerprint;
             if (strandMap!=fingerprint)
             {
                 clearings.Clear();
                 services.Clear();
                 strandMap=fingerprint;
-                strand=null;
-                if (map.Coast is { } survey)
-                {
-                    strand=new RidgePlanting(leaves,gameObject.layer);
-                    strand.Add(ValleyTerrain.Strand(map,survey),transform);
-                }
+                strand=new RidgePlanting(leaves,gameObject.layer);
+                strand.Add(ValleyTerrain.Strand(map,map.Coast),transform);
             }
             if (strand!=null) ObserveStrand(map,view,strand);
         }
 
         internal void ObserveStrand(RidgeMap map,DuelView? view,RidgePlanting field)
         {
-            if (map.Coast is not { } coast) return;
+            var coast=map.Coast;
             visible.Clear();
             int count=0;
             bool changed=false;
@@ -106,19 +102,18 @@ namespace Crossing
             {
                 var a=RidgeField.World(box.L,box.B,map.Station);
                 var b=RidgeField.World(box.R,box.T,map.Station);
-                float r=map.Flanks ? ValleyTerrain.ReturnCrown : ValleyTerrain.StrandRadius;
+                float r=ValleyTerrain.ReturnCrown;
                 visible.Add(Rect.MinMaxRect(a.x-r,a.z-r,b.x+r,b.z+r));
             }
             if (view!=null)
             foreach (var unit in view.Units)
             {
-                if (unit.Health<=0 || !map.Flanks && unit.Y>coast.ShelfTop) continue;
+                if (unit.Health<=0) continue;
                 if (unit.Kind==Hull.Dock)
                 {
                     // An observed hull reserves its own space. Only the
                     // installed loading surface also clears the dry edge.
-                    if (map.WorldScale && unit.WorldScale &&
-                        ValleyScene.InstalledApron(view,unit,out var installed))
+                    if (ValleyScene.InstalledApron(view,unit,out var installed))
                     {
                         Reserve(installed.DockBounds);
                         Reserve(RidgeFootingCuts.FirmBounds(installed));
@@ -135,7 +130,7 @@ namespace Crossing
                         count++;
                     }
                     else if (coast.TryDock(unit.X,unit.Y,out var dock,
-                        heading:unit.WorldScale ? unit.Heading : null)) Reserve(dock.DockBounds);
+                        heading:unit.Heading)) Reserve(dock.DockBounds);
                 }
                 else if (unit.Kind==Hull.Ferry)
                 {
@@ -145,7 +140,7 @@ namespace Crossing
                 else if (!RidgeStats.Mobile(unit.Kind))
                 {
                     var lot=new RidgeSite(unit);
-                    if (map.Flanks && lot.Y-lot.HalfY>coast.ShelfTop+ValleyTerrain.ReturnCrown*1000 &&
+                    if (lot.Y-lot.HalfY>coast.ShelfTop+ValleyTerrain.ReturnCrown*1000 &&
                         Mathf.Abs(lot.X-RidgeLayout.OriginX)+lot.HalfX<coast.SideStart-ValleyTerrain.ReturnCrown*1000)
                         continue;
                     Reserve((lot.X-lot.HalfX,lot.Y-lot.HalfY,lot.X+lot.HalfX,lot.Y+lot.HalfY));
@@ -162,27 +157,27 @@ namespace Crossing
                 while (i<visible.Count && visible[i]==clearings[i]) i++;
                 if (i==visible.Count) return;
             }
-            field.ClearGround(visible,all:map.Flanks,lanes:services);
+            field.ClearGround(visible,all:true,lanes:services);
             (clearings,visible)=(visible,clearings);
         }
 
         internal void BindBanks(RidgeMap map,DuelView? view)
         {
             BindStrand(map,view);
-            int? station=map.FreeBanks ? map.Station : (int?)null;
-            if(outerBanks==map.Wilds && station==bankStation)return;
-            outerBanks=map.Wilds;
+            int? station=map.FreePlacement ? map.Station : (int?)null;
+            if(banksBound && station==bankStation)return;
+            banksBound=true;
             bankStation=station;
             float north=RidgeMap.NorthReach*.001f, south=-RidgeMap.SouthReach*.001f;
             if (station.HasValue)
             {
-                var lower=map.BridgeShores[1];
+                var lower=map.BridgeShores[0];
                 north=(map.MainY-lower.Min)*.001f;
                 south=(map.MainY-lower.Max)*.001f;
             }
             foreach(var item in landingRoots)
             {
-                float z=outerBanks ? (item.Z>0 ? north+3 : south-3) : item.Z;
+                float z=item.Z>0 ? north+3 : south-3;
                 item.Root.localPosition=P(0,0,z);
             }
             // Planting caches world poses. Rebind only the two terraced

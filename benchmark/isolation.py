@@ -73,6 +73,12 @@ CALIBRATION_YIELD_S = 45
 GPU_MIB = 6144
 MIN_AVAILABLE_PCT = 12
 PLAYER_SAMPLE_SEC = .1
+# Dave's 16 GB outer approval stays exclusive to dedicated supervised
+# previews on an eligible host. Reserve the complete, stricter working
+# stop for this landscape. No waiting request can consume its budget.
+LANDSCAPE_CEILING = 16_000_000_000
+LANDSCAPE_STOP_BYTES = 9 * 1024 * MIB
+LANDSCAPE_MIB = (LANDSCAPE_STOP_BYTES + MIB - 1) // MIB
 COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
             editor=(3, 7680, .12), player=(1.5, GPU_MIB, .125),
             blender=(2, 4608, 0), gpu=(2, GPU_MIB, .25))
@@ -558,6 +564,8 @@ def _admit(state, job, lease, receipt):
         reason = _pressure(data, resource, active)
         if reason:
             return reason
+        if job.get('landscape') and not _landscape_room(data, hardware()):
+            return 'landscape headroom'
         if sum(item['resource'] == resource for item in active) >= limit:
             return CLASS_LIMIT
         if not _fit(active, prior, job['cost'], hardware(), reduction):
@@ -737,11 +745,19 @@ def _pause(receipt, delay, peers=()):
 
 
 @contextmanager
-def _slot(resource, wait, project, trial=None, experiment=None):
+def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=False, live_desk=False):
     if not math.isfinite(wait) or wait < 0:
         raise ValueError('Invalid wait')
+    if live_desk and (resource != 'measure' or trial or experiment):
+        raise RuntimeError('Live desk needs a fresh exclusive reservation')
     preflight(resource)
     job = _request(resource, project, trial, experiment)
+    if landscape:
+        if resource != 'player' or trial or experiment or _inherited():
+            raise RuntimeError('Need dedicated landscape admission')
+        if hardware()['memory_mib'] * MIB < 3 * LANDSCAPE_CEILING:
+            raise RuntimeError('Insufficient physical memory for the landscape reservation')
+        job.update(landscape=True, cost=[job['cost'][0], LANDSCAPE_MIB, 1], limit=1)
     # Managed checks schedule independent scratch directories. Charge the
     # only sealed tree, keeping the scratch identity for exclusion and retry.
     source = (_lifecycle().managed_source(project)
@@ -751,6 +767,7 @@ def _slot(resource, wait, project, trial=None, experiment=None):
     saved = {key: os.getenv(key) for key in ('MERIDIAN_OWNER', 'MERIDIAN_TICKET', 'MERIDIAN_JOB_WORKERS')}
     started = begin = pin = None
     enrolled = False
+    desk_owners = None
     # Attach before queueing. Release after the child group, gate and descriptor,
     # outside both the queue and execution clocks.
     with ExitStack() as stack:
@@ -796,23 +813,32 @@ def _slot(resource, wait, project, trial=None, experiment=None):
                         pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
                         fcntl.flock(pin, fcntl.LOCK_EX)
                         job['lease'] = Path(pin.name).name
+                    # The supervised desk needs an idle machine, but a long
+                    # owner can still share with unrelated functional work.
+                    # Freeze the original leases once. Later arrivals never
+                    # extend this yield. Enroll and drain normally on release.
+                    if live_desk and not enrolled:
+                        active = {j['lease'] for j in state['jobs']
+                                  if j['active'] and j['resource'] in INITIAL and not j.get('trial')}
+                        desk_owners = active if desk_owners is None else desk_owners & active
                     if enrolled:
                         job = next(item for item in state['jobs'] if item['lease'] == job['lease'])
-                    elif resource != 'calibration' or _calibration_ready(state, job['lease'], wait):
+                    elif not desk_owners and (resource != 'calibration' or _calibration_ready(state, job['lease'], wait)):
                         state['jobs'].append(job)
                         enrolled = True
                     reason = (_admit(state, job, lease, receipt) if enrolled
+                              else 'live desk yielding to original owners' if desk_owners
                               else 'yielding to functional work or an earlier calibration')
                 receipt['queue_s'] = round(time.monotonic() - started, 4)
                 if not reason:
                     break
                 receipt['reason'] = reason
-                contended = resource in INITIAL and not trial
-                peers = ()
+                contended = live_desk or resource in INITIAL and not trial
+                peers = desk_owners or ()
                 if contended and reason == CLASS_LIMIT:
                     peers = [item['lease'] for item in state['jobs']
                              if item['active'] and item['resource'] == resource]
-                _pause(receipt, min(.20, _remaining(receipt, started, wait)), peers)
+                _pause(receipt, min(4 if desk_owners else .20, _remaining(receipt, started, wait)), peers)
             _same_project(project, job, source)
             # A successful sensor pass can itself be late. Unwind the lease
             # before publishing credentials or starting the command clock.
@@ -866,15 +892,19 @@ def _slot(resource, wait, project, trial=None, experiment=None):
 
 
 @contextmanager
-def slot(resource='native', wait=0, project=None):
+def slot(resource='native', wait=0, project=None, *, landscape=False, live_desk=False):
     if resource not in (*INITIAL, 'measure'):
         raise ValueError('Unknown isolation class')
     owner = _authenticate() if _inherited() else None
+    if live_desk and owner:
+        raise RuntimeError('Live desk needs a fresh exclusive reservation')
+    if landscape and owner:
+        raise RuntimeError('Landscape needs a fresh launcher')
     if owner and owner['resource'] != 'calibration':
         _compatible(owner, resource, project)
         yield {}
         return
-    with _slot(resource, wait, project, owner) as receipt:
+    with _slot(resource, wait, project, owner, landscape=landscape, live_desk=live_desk) as receipt:
         yield receipt
 
 
@@ -1007,6 +1037,36 @@ def _retire_process(child, guard):
                     os.waitpid(sentinel, 0)
 
 
+def _landscape_room(data, host):
+    used = data.get('used_mib')
+    return (not data.get('degraded', True) and data.get('pressure_level') == 1
+            and used is not None and 0 < used <= host['memory_mib'] * .75 - LANDSCAPE_MIB)
+
+
+def _exclusive_preview_limit(job, regular):
+    # Both isolated diagnostics retain the smaller ordinary player stop.
+    # Also apply all supervised landscape host checks before every launch.
+    if (job.get("resource") != "measure" or job.get("trial") or job.get("landscape") or
+            job.get("pid") != os.getpid() or not job.get("active") or
+            hardware()["memory_mib"] * MIB < 3 * LANDSCAPE_CEILING or
+            regular is None or not (0 < regular <= GPU_MIB * MIB <= LANDSCAPE_STOP_BYTES <= LANDSCAPE_CEILING)):
+        raise RuntimeError("Missing exclusive preview reservation")
+    return regular
+
+
+def _landscape_limit(job):
+    # Only the dedicated supervised player uses this allocation. Other
+    # players still share the ordinary budget and smaller stop.
+    if (not (0 < LANDSCAPE_STOP_BYTES <= LANDSCAPE_CEILING) or
+            not (LANDSCAPE_STOP_BYTES <= LANDSCAPE_MIB * MIB < LANDSCAPE_STOP_BYTES + MIB) or
+            job.get('resource') != 'player' or not job.get('landscape') or job.get('trial')
+            or job.get('pid') != os.getpid() or not job.get('active')
+            or job.get('cost', [])[1:] != [LANDSCAPE_MIB, 1]
+            or hardware()['memory_mib'] * MIB < 3 * LANDSCAPE_CEILING):
+        raise RuntimeError('Missing dedicated landscape reservation')
+    return LANDSCAPE_STOP_BYTES
+
+
 def _player_limit(argv, *, declared=False):
     # Watch, scale sessions and signed menu runs exec the bundle binary
     # directly. Atlas declares its disposable executable after setting HOME.
@@ -1136,6 +1196,27 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
     limit = _player_limit(argv, declared=declared_player)
     if memory_trace is not None and limit is None:
         raise ValueError('Expected a monitored player for the memory trace')
+    environment = options.get("env") or {}
+    desk = environment.get("CROSSING_WATCH_LIVE_DESK")
+    if desk is not None or 'CROSSING_WATCH_LANDSCAPE' in environment:
+        if limit is None or memory_trace is None:
+            raise ValueError("A supervised preview must use the monitored Watch player")
+        job = _authenticate()
+        queue = environment.get("CROSSING_WATCH_RIVER_QUEUE")
+        if desk is not None:
+            if (desk != "1" or "CROSSING_WATCH_LANDSCAPE" in environment or queue is not None
+                    or GPU_MIB != 6144 or limit != GPU_MIB * MIB or not 0 < PLAYER_SAMPLE_SEC <= .1
+                    or MIN_AVAILABLE_PCT < 12 or environment.get("CROSSING_GPU_TAGS","0") != "0"):
+                raise RuntimeError("Invalid supervised live desk admission")
+            limit = _exclusive_preview_limit(job, limit)
+        elif queue == "queue-v1":
+            limit = _exclusive_preview_limit(job, limit)
+        elif queue is None:
+            limit = _landscape_limit(job)
+        else:
+            raise RuntimeError("Invalid river queue control")
+        if not _landscape_room(sample(None), hardware()):
+            raise RuntimeError('Insufficient landscape memory headroom before launch')
     child = subprocess.Popen(argv, start_new_session=True, **options)
     guard = None
     try:
@@ -1232,13 +1313,31 @@ def check(label):
     _check(label, owner.get('resource') in INITIAL, trial=bool(owner.get('trial')))
 
 
-def _check(label, functional, *, trial=False):
+def check_live_desk(label, environment):
+    # This functional capture still drains all jobs, checks idle and holds
+    # LOCK_EX. Never infer a session exception from a label or a shell flag.
+    if (label not in ("watch-start", "watch-exit") or
+            environment.get("CROSSING_WATCH_LIVE_DESK") != "1" or
+            environment.get("CROSSING_WATCH_LOBBY") != "1" or
+            environment.get("CROSSING_WATCH_RECORD") != "1" or
+            environment.get("CROSSING_GPU_TAGS", "0") != "0" or
+            any(key in environment for key in ("CROSSING_GPU_CONTROL", "CROSSING_EXPERIMENT",
+                "CROSSING_WATCH_REPLAY", "CROSSING_WATCH_WORKLOAD", "CROSSING_WATCH_TIMING",
+                "CROSSING_WATCH_LANDSCAPE", "CROSSING_WATCH_RIVER_QUEUE"))):
+        raise RuntimeError("Invalid exclusive live desk session")
+    _exclusive_preview_limit(_authenticate(), GPU_MIB * MIB)
+    _check(label, False, live_desk=True)
+
+
+def _check(label, functional, *, trial=False, live_desk=False):
     idle = []
     for attempt in range(90):
         if functional:
             busy = _other_blockers(trial=trial)
         else:
             busy = blockers(subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True))
+            if live_desk:
+                busy = [name for name in busy if name not in MEASUREMENT_ONLY]
         # Hold the functional Editor slot through helper teardown. Watch
         # retains its startup guard. Never retry a timing or capture here.
         draining = (functional and not trial and attempt < 2 and

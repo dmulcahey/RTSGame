@@ -7,14 +7,16 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // RidgeSiege/RidgeTrade assumed the shorter relay-era approaches.
-        // Set positions only. Public orders produce the sites and lethal events.
+        // Set positions only. Public orders produce the sites and lethal
+        // events. Measure travel in the draw control, then launch early
+        // enough to retain the one-tick construction boundary on impact.
         internal static void TerminalVolley()
         {
             var cfg=Preset((GridField("startAlloy"),500),(GridField("Depot.ticks"),30),
                 (GridField("Base.hp"),20),(GridField("Patrol.damage"),48),
                 (GridField("guardVsBuilding"),100),(GridField("startingGuards"),1));
             int build=cfg.Duration(Hull.Depot);
+            var travel=new int[RidgeCapacity.PairedSeats];
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             foreach(int work in new[]{0,build-1,build})
             {
@@ -25,31 +27,49 @@ namespace Crossing
                 {
                     d.SetObserverFixture(builder,map.BuildAt(Yard(seat)));
                     Order(d,seat,Maneuver.Build,builder,Yard(seat),(int)Hull.Depot);
-                    Advance(d,work);
-                    Require(Own(d,seat,Hull.Depot).BuildTicks==build-work,"Yard work not quoted");
+                    int lead=work-travel[seat];
+                    Require(lead>=0 && travel[seat]>0,"No lead time for the terminal round");
+                    Advance(d,lead);
+                    Require(Own(d,seat,Hull.Depot).BuildTicks==build-lead,"Yard work not quoted");
                 }
                 var home=new[]{Own(d,0,Hull.Base),Own(d,1,Hull.Base)};
                 void Strike(int who)
                 {
                     var h=home[1-who];
                     int a=Own(d,who,Hull.Patrol).Id;
-                    d.SetObserverFixture(a,map.ExitAt(h.Pad,0));
+                    // A pad's exit can lie inside the actual base.
+                    // Give both weapons one full stride outside the face.
+                    var site=new RidgeSite(h);
+                    var stand=site.ExitAt(0,d.GuardSpeedMmPerSecond/Duel.Rate);
+                    Require(!site.Contains(stand.X,stand.Y) && !map.Blocked(stand.X,stand.Y),
+                        "Last-site firing stand obstructed");
+                    d.SetObserverFixture(a,stand);
                     Order(d,who,Maneuver.Attack,a,h.Id);
                 }
                 Strike(other);
                 if(work==0) Strike(seat);
-                int fire=d.Tick+1;
+                int launch=d.Tick+1;
                 d.Step();
+                Require(d.Winner==RidgeOutcome.Playing && d.View(other).Events.Any(e=>
+                    e.Tick==launch && e.Phase==RidgeEventPhase.Launch && e.Source==Own(d,other,Hull.Patrol).Id),
+                    "Last-site decision preceded the in-flight strike");
+                Until(d,RidgeFlightPath.LongestLife,()=>d.View(seat).Events.Any(e=>
+                    e.Phase==RidgeEventPhase.Impact && e.Lethal && e.Target==home[seat].Id),
+                    "Last-site strike did not arrive");
+                int fire=d.Tick;
+                if(work==0) travel[seat]=fire-launch;
+                Require(fire>launch && fire-launch==travel[seat] && (work==0 || fire==work+1),
+                    "Terminal volley missed the construction boundary");
                 int expected=work==0 ? RidgeOutcome.Draw : work==build ? RidgeOutcome.Playing : other;
                 Require(d.Winner==expected,$"Wrong last-site decision, seat {seat}, completed ticks {work}, winner {d.Winner}");
                 for(int observer=0;observer<RidgeCapacity.PairedSeats;observer++)
                 {
                     var v=ShelterPacket(d,observer);
                     Require(v.Tick==fire && v.Winner==expected && !v.DeadPosition &&
-                        v.Events.Count(e=>e.Tick==fire && e.Target==home[seat].Id && e.Lethal)==1 &&
+                        v.Events.Count(e=>e.Tick==fire && e.Phase==RidgeEventPhase.Impact && e.Target==home[seat].Id && e.Lethal)==1 &&
                         !v.Units.Any(c=>c.Id==home[seat].Id),"Missing terminal impact, stale victim or spurious draw");
                     if(work==0)
-                        Require(v.Events.Count(e=>e.Tick==fire && e.Target==home[other].Id && e.Lethal)==1,
+                        Require(v.Events.Count(e=>e.Tick==fire && e.Phase==RidgeEventPhase.Impact && e.Target==home[other].Id && e.Lethal)==1,
                             "A simultaneous final blow was lost");
                 }
                 if(work==0) CheckResult(d);

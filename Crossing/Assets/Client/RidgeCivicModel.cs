@@ -208,7 +208,7 @@ namespace Crossing
                 starboard.localRotation = Quaternion.Euler(0, 0, angle);
                 float reach = Phase(p, .68f, 1);
                 partition.localScale = new Vector3(.47f + .53f * reach, 1, 1);
-                float roll = (unit.WorldScale ? CotTravel : .94f) * reach;
+                float roll = CotTravel * reach;
                 beds[0].localPosition = Vector3.left * roll;
                 beds[1].localPosition = Vector3.right * roll;
             };
@@ -229,7 +229,7 @@ namespace Crossing
                 // by exactly the chassis travel, then lift the diagonal pair
                 // with a velocity-matched toe arc.
                 const float reach = .31f;
-                float step = unit.WorldScale ? Mathf.Repeat(travel / (2*reach),1) : Mathf.Max(travel, 0) / (2*reach) % 1;
+                float step = Mathf.Repeat(travel / (2*reach),1);
                 for (int i = 0; i < legs.Length; i++)
                 {
                     float phase = (step + ((i == 0 || i == 3) ? 0 : .5f)) % 1;
@@ -242,7 +242,7 @@ namespace Crossing
                 // Opposed carriages first run along the crown rails. Their
                 // padded tips roll in during the last part of the stroke.
                 float p = holding ? Progress(d) : 0;
-                var (shift,angle) = JawPose(unit.WorldScale,p,root.localScale.x,starboard.parent.localPosition.x,unit.Scale);
+                var (shift,angle) = JawPose(p,root.localScale.x,starboard.parent.localPosition.x,unit.Scale);
                 port.localPosition = Vector3.left * shift;
                 starboard.localPosition = Vector3.right * shift;
                 port.localRotation = Quaternion.Euler(0, 180, angle);
@@ -250,15 +250,15 @@ namespace Crossing
             };
         }
 
-        internal static (float Shift,float Angle) JawPose(bool scaled,float progress,float scale,float carriage,RidgeScaleSnapshot? snapshot=null)
+        internal static (float Shift,float Angle) JawPose(float progress,float scale,float carriage,RidgeScaleSnapshot? snapshot=null)
         {
             // An unobserved target must not change the aperture. Keep even
             // the widest eligible light chassis clear throughout the stroke.
             // The crown rails and boots never move out.
-            float stop = scaled ? ((snapshot==null || ReferenceEquals(snapshot,RidgeScale.Default) ? LightHalfWidth : LightEnvelope(snapshot)) + JawClearance) / scale + JawInset - carriage : -.18f;
-            float start = scaled ? Mathf.Max(JawOpen,stop) : .21f;
+            float stop = ((snapshot==null || ReferenceEquals(snapshot,RidgeScale.Default) ? LightHalfWidth : LightEnvelope(snapshot)) + JawClearance) / scale + JawInset - carriage;
+            float start = Mathf.Max(JawOpen,stop);
             return (Mathf.Lerp(start,stop,Phase(progress,0,.48f)),
-                Mathf.Lerp(4,scaled ? 0 : -4,Phase(progress,.32f,.76f)));
+                Mathf.Lerp(4,0,Phase(progress,.32f,.76f)));
         }
 
         private static readonly float LightHalfWidth = LightEnvelope(RidgeScale.Default);

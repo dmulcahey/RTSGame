@@ -4,6 +4,12 @@ namespace Crossing
 {
     public static partial class RidgeActions
     {
+        internal static bool WorkerMarch(Work state,bool held) =>
+            state==Work.Move || state==Work.Blocked && held;
+
+        internal static bool ReservedMarch(OrderFlags flags) =>
+            (flags&(OrderFlags.Direct|OrderFlags.Append))!=0;
+
         public static bool Delegable(Maneuver action) => action is Maneuver.March or Maneuver.Attack;
 
         // A control grant alone never supplies a contact. An allied actor must
@@ -15,7 +21,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private bool Committed(Unit u) => layout.WorldScale && (u.Flags & OrderFlags.Direct) != 0;
+        private bool Committed(Unit u) => (u.Flags & OrderFlags.Direct) != 0;
         private RidgeMap PassagePlan(Unit u, double x, double y) =>
             Committed(u) ? TravelFor(u.Seat) : PassagePlan(u.Seat, x, y);
 
@@ -65,17 +71,26 @@ namespace Crossing
             Stationary(u) && !u.RouteHeld && u.EscortId == 0 && u.AttackId <= 0 &&
             u.AimSite < 0 && !u.AimWorks && u.NodeId < 0 && u.RepairId < 0 && u.ResupplyId == 0;
 
-        private bool RidgeIntent(int seat, Directive order, ref OrderDecision decision)
+        // An appended worker march still belongs to its itinerary when the
+        // last pending leg becomes active. Keep that provenance in the saved
+        // owner policy without forcing Direct travel or changing Cautious.
+        private static OrderFlags ActivePolicy(Hull kind,Directive order) =>
+            order.Action is Maneuver.Stop or Maneuver.Duty ? OrderFlags.None :
+            kind==Hull.Worker && order.Action==Maneuver.March && (order.Flags&OrderFlags.Direct)==0 ?
+                order.Flags : order.Flags & ~OrderFlags.Append;
+
+        private bool RidgeIntent(int seat, Directive order, ref OrderDecision decision,bool resuming)
         {
-            if (!DirectiveCodec.ValidExtension(order, layout.WorldScale)) return decision.Refuse(RidgeReason.InvalidOrder);
-            if (!layout.WorldScale) return RidgeOrder(seat, order, ref decision);
+            if (!DirectiveCodec.ValidExtension(order)) return decision.Refuse(RidgeReason.InvalidOrder);
             var flags = order.Flags;
             var action = order.Action;
 
             // A commit's Unit field is a plan number. Authority and input
             // shapes for non-actor orders always belong to RidgeOrder.
             var u = order.Unit > 0 ? OrderActor(order.Unit,ref decision) : null;
-            if ((flags & OrderFlags.Append) != 0)
+            // Activation and retry execute an already accepted leg. Only a
+            // new submission may enqueue it, including during replay.
+            if (!resuming && (flags & OrderFlags.Append) != 0)
             {
                 if (u == null || u.Seat != seat || u.Health <= 0) return decision.Refuse(RidgeReason.Unavailable);
                 if (u.Orders?.Count >= DirectiveCodec.QueueLimit) return decision.Refuse(RidgeReason.QueueFull);
@@ -99,7 +114,7 @@ namespace Crossing
             // validation. Rejected replacements keep the previous assignment.
             var prior = u.Flags;
             var duty = u.Duty;
-            u.Flags = action is Maneuver.Stop or Maneuver.Duty ? OrderFlags.None : flags & ~OrderFlags.Append;
+            u.Flags = ActivePolicy(u.Kind,order);
             if (action == Maneuver.Gather) u.Duty = Duty.Off;
             // A northern safety hold parks an empty path but keeps both
             // endpoints reserved. RidgeGather quite deliberately accepts a
@@ -152,7 +167,7 @@ namespace Crossing
                 var head=pending.Peek();
                 valid=DirectiveCodec.Queued(head,Id);
                 if(report.Detail.Mode==FieldOp.None &&
-                    (!valid || head.Action!=Maneuver.March || (head.Flags & ~OrderFlags.Append)!=report.Flags))
+                    (!valid || head.Action!=Maneuver.March || ActivePolicy(Kind,head)!=report.Flags))
                     report.Flags=OrderFlags.None;
                 // Publish the changed queue and rank even if flags match.
                 // Remove the head privately before any observer can run.
@@ -208,11 +223,9 @@ namespace Crossing
                     u.Standby = Standby.NoWork;
                     continue;
                 }
-                var leg = new Directive(d.Action, d.Unit, d.X, d.Y, d.Heading,
-                    d.Flags & ~OrderFlags.Append, d.X2, d.Y2);
-                if (!Execute(u, leg))
+                if (!Execute(u, d))
                 {
-                    if (leg.Action != Maneuver.March)
+                    if (d.Action != Maneuver.March)
                     {
                         // The failed ID leg ends the whole route, including a
                         // valid later return. Do not disclose why the ID failed.
@@ -221,8 +234,8 @@ namespace Crossing
                             RidgeOrderStage.Refused, RidgeReason.QueueEnded));
                         continue;
                     }
-                    u.Flags = leg.Flags;
-                    HoldWaypoint(u, leg.X, leg.Y);
+                    u.Flags = ActivePolicy(u.Kind,d);
+                    HoldWaypoint(u, d.X, d.Y);
                 }
                 if (pending.Count != 0) u.Orders = pending;
             }
@@ -233,7 +246,7 @@ namespace Crossing
         // or losing its endpoint. Only RidgeCombat may spend rounds or hit.
         private bool IntentHold(Unit u)
         {
-            if (!layout.WorldScale || !(u.Path?.Count > 0)) return false;
+            if (!(u.Path?.Count > 0)) return false;
             if ((u.Flags & OrderFlags.Cautious) != 0)
             {
                 if (!SafeTrip(u, u.Path))

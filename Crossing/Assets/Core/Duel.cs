@@ -495,7 +495,7 @@ namespace Crossing
                 Range = RidgeStats.Range(kind);
                 Damage = RidgeStats.Damage(kind);
                 Period = RidgeStats.Period(kind);
-                Speed = RidgeConfig.Default.Speed(kind, side);
+                Speed = RidgeConfig.Standard.Speed(kind, side);
                 Health = Maximum;
             }
         }
@@ -506,36 +506,27 @@ namespace Crossing
         private readonly int[] homePads, discovered;
         public RidgeDeployment? Deployment { get; }
 
-        public RidgeCombatRules CombatRules { get; }
-
-        // Startup-only Transit pilot. At 30 Hz the playtest envelope spans
-        // 2–8 metres per tick in half-metre steps. Zero means inactive.
-        // Keep this out of the shared historical preset and live Tune rows.
+        // Startup only. At 30 Hz the playtest envelope spans 2–8 metres
+        // per tick in half-metre steps. Live Tune cannot change a flight.
         public static readonly RidgeSetting GuardProjectileSpeed = new RidgeSetting(
             "Combat","guardProjectileSpeed","Guard projectile speed",120000,60000,240000,15000," mm/s",live:false);
         public int GuardSpeedMmPerSecond { get; }
-        internal int BoardVersion => layout.BoardVersion;
-
-        internal static bool SupportsTransitSurvey(RidgeMap survey) => survey.WorldScale && survey.Relief;
+        internal int BoardVersion => RidgeMap.Version;
 
         internal static bool TransitMounts(RidgeScaleSnapshot scale) =>
             RidgeMountGeometry.TryPatrol(scale,Side.Custodians,out _) &&
             RidgeMountGeometry.TryPatrol(scale,Side.FarShore,out _);
 
-        public Duel(RidgeDeployment deployment,RidgeCombatRules combatRules=RidgeCombatRules.Original,
-            int? guardProjectileSpeed=null)
-            : this(Arena.Ridge,default,default,
-            deployment?.Config,false,null,0,true,true,deployment ?? throw new ArgumentNullException(nameof(deployment)),
-            combatRules,guardProjectileSpeed) { }
+        public Duel(RidgeDeployment deployment,int? guardProjectileSpeed=null)
+            : this(Arena.Ridge,default,default,deployment?.Config,false,null,0,true,
+                deployment ?? throw new ArgumentNullException(nameof(deployment)),guardProjectileSpeed) { }
 
         public Duel(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
-            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = true,
-            RidgeCombatRules combatRules = RidgeCombatRules.Original, int? guardProjectileSpeed = null)
-            : this(map,first,second,config,solo,survey,deployments,freePlacement,worldScale,null,combatRules,guardProjectileSpeed) { }
+            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, int? guardProjectileSpeed = null)
+            : this(map,first,second,config,solo,survey,deployments,freePlacement,null,guardProjectileSpeed) { }
 
         private Duel(Arena map,Side first,Side second,RidgeConfig? config,bool solo,
-            RidgeMap? survey,int deployments,bool freePlacement,bool worldScale,RidgeDeployment? deployment,
-            RidgeCombatRules combatRules,int? guardProjectileSpeed)
+            RidgeMap? survey,int deployments,bool freePlacement,RidgeDeployment? deployment,int? guardProjectileSpeed)
         {
             if (map != Arena.Ridge) throw new ArgumentOutOfRangeException(nameof(map));
             this.map=map;
@@ -547,7 +538,7 @@ namespace Crossing
                 Participants=RidgeRoster.Pair(first,RidgeSeats.OtherFaction(first),solo);
                 layout=survey ?? (config!=null && config.CoverCount!=RidgeMap.Breaks ?
                     RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
-                if(freePlacement) layout=layout.Survey.ForDeployment(worldScale);
+                if(freePlacement) layout=layout.Survey.ForDeployment();
                 if((uint)deployments>=RidgeMap.PairedDrawCount)
                     throw new ArgumentOutOfRangeException(nameof(deployments));
             }
@@ -556,20 +547,11 @@ namespace Crossing
                 Participants=deployment.Roster;
                 layout=deployment.Map;
             }
-            RidgeImpactResult.Validate(combatRules);
-            if(combatRules==RidgeCombatRules.District && !layout.WorldScale)
-                throw new ArgumentException("District combat needs a scaled battlefield.",nameof(combatRules));
-            if(combatRules.Travels())
-            {
-                if(!worldScale || !SupportsTransitSurvey(layout) || !TransitMounts(layout.Scale))
-                    throw new ArgumentException($"{combatRules} requires a scaled relief survey and both Patrol mounts.",nameof(combatRules));
-                GuardSpeedMmPerSecond=guardProjectileSpeed??GuardProjectileSpeed.Initial;
-                if(!GuardProjectileSpeed.Accepts(GuardSpeedMmPerSecond))
-                    throw new ArgumentOutOfRangeException(nameof(guardProjectileSpeed));
-            }
-            else if(guardProjectileSpeed.HasValue)
-                throw new ArgumentException("Guard projectile speed requires a flight profile.",nameof(guardProjectileSpeed));
-            CombatRules=combatRules;
+            if(!TransitMounts(layout.Scale))
+                throw new ArgumentException("Both Patrol mounts are required.",nameof(survey));
+            GuardSpeedMmPerSecond=guardProjectileSpeed??GuardProjectileSpeed.Initial;
+            if(!GuardProjectileSpeed.Accepts(GuardSpeedMmPerSecond))
+                throw new ArgumentOutOfRangeException(nameof(guardProjectileSpeed));
             ActiveMask=Participants.All;
             units=new ActorRoster(SeatCount);
             sides=new Side[SeatCount];
@@ -700,12 +682,12 @@ namespace Crossing
         private bool Execute(Unit actor, Directive order)
         {
             var decision = new OrderDecision { Subject=actor.Key };
-            bool accepted=Execute(actor.Seat,order,ref decision);
+            bool accepted=Execute(actor.Seat,order,ref decision,resuming:true);
             FinishDependencies(order,accepted,ref decision);
             return accepted;
         }
 
-        private bool Execute(int seat, Directive order, ref OrderDecision decision)
+        private bool Execute(int seat, Directive order, ref OrderDecision decision,bool resuming=false)
         {
             if (Winner >= 0 || !InPlay(seat)) return decision.Refuse(RidgeReason.Unavailable);
             if (order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step)
@@ -723,7 +705,7 @@ namespace Crossing
                 acting=source.Seat;
                 decision.Delegated=true;
             }
-            bool accepted=RidgeIntent(acting,order,ref decision);
+            bool accepted=RidgeIntent(acting,order,ref decision,resuming);
             if(accepted && !decision.Queued && (RidgeSiting.IsPlacement(order.Action) || order.Action is Maneuver.Gather or Maneuver.Build or Maneuver.ResumeSite or Maneuver.SiteWorks or Maneuver.Repair or Maneuver.March or Maneuver.Land or Maneuver.Shelter or Maneuver.Recover or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Breach or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite))
             {
                 var u=OrderActor(order.Unit,ref decision);
@@ -732,7 +714,7 @@ namespace Crossing
                     // A valid destination can lack a route. Preserve the new
                     // order's paid work and the reason it is waiting.
                     bool suspended=u.RouteHeld && (
-                        layout.WorldScale && u.State is Work.Build or Work.Commission or Work.Engineer ||
+                        u.State is Work.Build or Work.Commission or Work.Engineer ||
                         order.Action==Maneuver.Gather && (u.Kind==Hull.Skimmer || NorthernJob(u)));
                     if(!suspended) u.RouteHeld=false;
                     if(u.Duty==Duty.ReturnOnContact && order.Action==Maneuver.March)

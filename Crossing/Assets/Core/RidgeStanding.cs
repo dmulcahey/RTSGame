@@ -9,7 +9,7 @@ namespace Crossing
     public enum FirePolicy : byte { Free, ArmedOnly, Hold }
     public enum Duty : byte { Off, Alloy, Rare, Service, ReturnOnContact }
     public enum Standby : byte { Ready, Enough, Paid, Study, Capacity, Budget,
-        NoWork, NoReceiver, Unsafe, NoLane, Research, Carrying, Returning, Stalled }
+        NoWork, NoReceiver, Unsafe, NoLane, Research, Carrying, Returning, Stalled, EscortEnded }
 
     public static class RidgeStanding
     {
@@ -90,6 +90,7 @@ namespace Crossing
             Standby.Carrying => "Deliver cargo first",
             Standby.Returning => "Contact · returning to post",
             Standby.Stalled => "Path blocked · check route",
+            Standby.EscortEnded => RidgeOrderResult.Describe(RidgeReason.EscortEnded).Status,
             _ => "Active"
         };
 
@@ -109,10 +110,10 @@ namespace Crossing
             }
             if(u.RouteHeld)
                 return ("Route held · K for crossings","Check spans with K. Choose\na new move on clear ground.");
-            if(u.Standby==Standby.NoWork && u.WorldScale)
-                return RidgeOrderResult.Describe(u.Orders.Length==0 ? RidgeReason.QueueEnded : RidgeReason.Target);
             if(u.Standby==Standby.NoWork)
-                return ("Escort ended · ally unavailable","Select a guard and one ally.\nChoose Escort to reassign.");
+                return RidgeOrderResult.Describe(u.Orders.Length==0 ? RidgeReason.QueueEnded : RidgeReason.Target);
+            if(u.Standby==Standby.EscortEnded)
+                return RidgeOrderResult.Describe(RidgeReason.EscortEnded);
             if(u.EscortId<=0) return (Reason(u.Standby),"");
             string name=$"Escort #{u.EscortId}";
             const string move="Move guard to clear ground.\nReassign Escort in sight.";
@@ -160,19 +161,10 @@ namespace Crossing
             {
                 case Maneuver.Stance:
                     if(!RidgeStanding.Armed(u.Kind)) return false;
-                    if(!layout.WorldScale && u.State==Work.Breach) AbortEngineering(u);
                     u.Fire=(FirePolicy)o.X;
-                    if(layout.WorldScale) return true;
-                    u.AttackId=-1;
-                    if(u.Speed>0 && u.State==Work.Attack)
-                    {
-                        RidgeStop(u);
-                        u.State=Work.Idle;
-                    }
                     return true;
                 case Maneuver.Maintain:
                     if(!RidgeStanding.Producer(u.Kind) || o.Y>0 && (o.Y>Config.Capacity ||
-                        !layout.WorldScale && o.Y>RidgeEconomy.Capacity ||
                         !RidgeAdvance.Train(Config,study[u.Seat].Siege,u.Kind,(Hull)o.X))) return false;
                     u.Maintain=o.Y;
                     u.Product=o.Y>0 ? (Hull)o.X : default;
@@ -254,7 +246,7 @@ namespace Crossing
         private CandidateGrid? ThreatIndex()
         {
             if(Phase is not (RidgePhase.Standing or RidgePhase.Command or RidgePhase.Work) ||
-                !BothReady || !layout.WorldScale || units.Count<CandidateGrid.MinRoster ||
+                !BothReady || units.Count<CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             if(candidates!=null && candidates.SharedOrigins(this)) return candidates;
             if(Phase!=RidgePhase.Standing && !pendingThreat.Matches(this))
@@ -307,11 +299,6 @@ namespace Crossing
                 CountThreatCandidate();
                 var enemy=units[i];
                 if(enemy.Seat==seat || enemy.BuildTicks!=0 || enemy.Health<=0) continue;
-                if(!layout.WorldScale)
-                {
-                    if(enemy.Damage>0 && RidgeSees(enemy,x,y,LiveReach(enemy)) && RidgeVisible(seat,enemy)) return true;
-                    continue;
-                }
                 // A route warning must not disclose an enemy's private
                 // weapon tuning or a wall missing from this seat's survey.
                 if(Config.Damage(enemy.Kind)<=0) continue;
@@ -338,7 +325,7 @@ namespace Crossing
             var map=PassagePlan(u.Seat,x,y);
             foreach(var point in path)
             {
-                if(layout.WorldScale && RidgeStats.Marine(u.Kind)
+                if(RidgeStats.Marine(u.Kind)
                     ? !RidgeFleet.Clear(map,u.Seat,x,y,point.X,point.Y)
                     : !map.Clear(x,y,point.X,point.Y)) return false;
                 long dx=point.X-x,dy=point.Y-y;

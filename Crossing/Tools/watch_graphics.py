@@ -631,6 +631,7 @@ FRAME_COLUMNS = ("ticket,cycle,i,frame,edge,tick,cameras,order,result,status,err
                  "issued,event,gpuStart,gpuEnd,complete,probe,firstTick,lastTick,anchorGpu,anchorCpu,anchorLowNs,"
                  "anchorHighNs,witness,signpost,setPass,allocated,memory").split(",")
 FRAME_SCOPE = "Watch update through end of frame on Unity Metal queue"
+RIVER_SCOPE = "Watch river mirror request on Unity Metal queue"
 PROBE_FAILURES = {-1: "stage sampling unavailable", -2: "timestamp counter absent",
                   -3: "counter allocation failed", -4: "event or witness allocation failed",
                   -5: "blit encoder unavailable", -6: "counter resolve failed",
@@ -673,11 +674,12 @@ def _mach_quantum(clock, start, end):
 class _QueueFrames:
     """An ordered GPU clock for the complete Watch render. Never sum tagged durations."""
 
-    def __init__(self, stream, info, clock):
+    def __init__(self, stream, info, clock, *, river=False):
+        self.scope = RIVER_SCOPE if river else FRAME_SCOPE
         self.clock = clock
         self.shared = 0
         self.rows = csv.DictReader(stream)
-        require(self.rows.fieldnames == FRAME_COLUMNS and info.get("frameScope") == FRAME_SCOPE and
+        require(self.rows.fieldnames == FRAME_COLUMNS and info.get("frameScope") == self.scope and
                 type(info.get("frameEdges")) is int and info["frameEdges"] == 2 * info["polls"],
                 "Incomplete Watch frame clock contract")
         self.count = self.measured = self.valid = self.cameras = 0
@@ -781,11 +783,12 @@ class _QueueFrames:
             self.minimum = elapsed if self.minimum is None else min(self.minimum, elapsed)
             self.uncertainty = max(self.uncertainty, elapsed * (high - low) / (high + low) + 2e3 * host_step)
             self.brackets += sum((r["lastTick"] - r["firstTick"]) * scale for r in (start, end))
+            return elapsed
 
     def finish(self):
         require(next(self.rows, None) is None and self.count and self.measured, "Extra or missing Watch frame")
         complete = self.valid == self.measured and not self.gaps
-        return dict(scope=FRAME_SCOPE, status="verified" if complete else "inconclusive",
+        return dict(scope=self.scope, status="verified" if complete else "inconclusive",
                     completeFrames=self.valid, measuredFrames=self.measured, gaps=dict(self.gaps),
                     hostClock=self.clock, commonClockFramesIncludingWarmup=self.shared,
                     queueElapsedMs=dict(min=self.minimum, max=self.maximum, mean=self.total/self.valid,

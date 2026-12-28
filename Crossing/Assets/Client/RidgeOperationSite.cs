@@ -24,7 +24,7 @@ namespace Crossing
 
         private static string ExactOperationNeed(DuelView v,Contact actor,Directive d)
         {
-            if (!v.Layout.WorldScale || actor.Seat!=v.Seat || actor.Id!=d.Unit ||
+            if (actor.Seat!=v.Seat || actor.Id!=d.Unit ||
                 actor.Health<=0 || actor.BuildTicks!=0 || OperationSiteKind(actor,d) is not Hull kind)
                 return "Operator or payload unavailable.";
             return d.Action==Maneuver.Train ? RidgeDesigns.Eligible(v,actor,kind,d) :
@@ -33,7 +33,7 @@ namespace Crossing
 
         private bool BeginOperationSite(DuelView v,Directive d)
         {
-            if (v!=view || !CanCommand || !v.Layout.WorldScale || !selected.Contains(d.Unit)) return false;
+            if (v!=view || !CanCommand || !selected.Contains(d.Unit)) return false;
             var actor=RidgeSelection.Find(v,d.Unit);
             if (actor==null || actor.Seat!=v.Seat || !OperationSiteKind(actor,d).HasValue) return false;
             CloseOperations();
@@ -59,7 +59,7 @@ namespace Crossing
 
         private Contact? SiteOperator(DuelView v)
         {
-            if (!positioningOperation || view!=v || !CanCommand || !v.Layout.WorldScale ||
+            if (!positioningOperation || view!=v || !CanCommand ||
                 v.Seat!=operationSeat || v.ConfigRevision!=operationRevision || v.Layout.Fingerprint!=operationSurvey ||
                 !selected.Contains(operationSite.Unit)) return null;
             var actor=RidgeSelection.Find(v,operationSite.Unit);
@@ -108,7 +108,7 @@ namespace Crossing
             {
                 var order=Positioned(x,y);
                 reason=ExactOperationNeed(v,actor,order);
-                var lot=new RidgeSite(true,operationLoad,v.Seat,kind,x,y,order.Heading,v.Layout.Scale,bank:v.BankOf(v.Seat));
+                var lot=new RidgeSite(operationLoad,v.Seat,kind,x,y,order.Heading,v.Layout.Scale,bank:v.BankOf(v.Seat));
                 bool blocked=reason.Length!=0;
                 bool busy=!blocked && RidgeSiting.InUse(v,lot,actor.Id);
                 colour=blocked ? Coral : busy ? Amber : Mint;

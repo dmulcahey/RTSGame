@@ -11,31 +11,16 @@ namespace Crossing
     // the desk and rendering all read the same plan dimensions in RidgeDesigns.
     internal sealed partial class RidgeSpecialistView : IDisposable
     {
-        private const float PackedHeight = RidgeKilnModel.PackedHeight, EmptyMoverHeight = 2, OpenCanopy = 7.6f;
+        private const float OpenCanopy = 7.6f;
         private static bool Packed(Hull kind) => kind is Hull.Workshop or Hull.Radiator;
         private static bool Canopy(Contact u) => u.Kind == Hull.Parasol && u.Detail.Deployed;
         private static float Apron(Hull kind) => RidgeDesigns.Building(kind) ? RidgeIndustry.PadHeight : 0;
-
-        // Vertical envelopes in metres above the kit's attachment plane.
-        private static float LegacyTop(Contact u) => u.Kind switch
-        {
-            Hull.Hall => 11.4f, Hull.Clinic => 7.4f, Hull.Substation => 12.5f,
-            Hull.Workshop => 6, Hull.Radiator => 4.9f, Hull.Crane => 16,
-            Hull.Sluice or Hull.Sifter => 2.5f,
-            Hull.Cradle => 6.6f, Hull.Ward => u.Detail.Deployed ? 3.35f : 3.15f, Hull.Bailiff => 2.15f,
-            Hull.Thimble => 1.65f, Hull.Parasol => Canopy(u) ? 4.25f : 3.8f,
-            Hull.Shuttle => 2.6f, Hull.Eccentric => 1.4f,
-            Hull.Procession => 7.4f,
-            Hull.Mover => Packed(u.Detail.Payload) ? RidgeLandmarkKit.DeckHeight + PackedHeight : EmptyMoverHeight,
-            _ => throw new ArgumentOutOfRangeException(nameof(u.Kind))
-        };
 
         // The catalogue includes the apron. Motion above the travel silhouette
         // is measured in the part's own frame, including the packed shop.
         private static float Top(Contact u)
         {
-            if (!u.WorldScale) return LegacyTop(u);
-            var fit = new RidgeSpecialistFit(u.Kind,true,u.Scale);
+            var fit = new RidgeSpecialistFit(u.Kind,u.Scale);
             return u.Kind switch
             {
                 Hull.Mover when Packed(u.Detail.Payload) =>
@@ -53,10 +38,10 @@ namespace Crossing
         internal static float Height(Contact u) => Apron(u.Kind) + .5f * Top(u);
         internal static float Radius(Contact u)
         {
-            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale);
+            var fit = new RidgeSpecialistFit(u.Kind,u.Scale);
             if (Canopy(u)) return .5f * OpenCanopy * Mathf.Max(fit.Scale.x,fit.Scale.z);
             float span = Mathf.Max(fit.Width,fit.Depth);
-            if (u.WorldScale && u.Kind == Hull.Mover && Packed(u.Detail.Payload))
+            if (u.Kind == Hull.Mover && Packed(u.Detail.Payload))
             {
                 var pack = fit.PackedSize(u.Detail.Payload);
                 span = Mathf.Max(span,Mathf.Max(pack.x,pack.z));
@@ -77,9 +62,8 @@ namespace Crossing
             _ => Vector3.zero
         };
 
-        internal static Vector3 Vent(Hull kind) => Vector3.up * RidgeIndustry.PadHeight + Seam(kind);
-        internal static Vector3 Vent(DuelView view,Contact u) => Vector3.up * RidgeIndustry.PadHeight +
-            Bearing(view,u) * new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale).Point(Seam(u.Kind));
+        internal static Vector3 Vent(Contact u) => Vector3.up * RidgeIndustry.PadHeight +
+            Bearing(u) * new RidgeSpecialistFit(u.Kind,u.Scale).Point(Seam(u.Kind));
 
         private readonly Transform root;
         private readonly RidgeIndustry industry;
@@ -94,7 +78,7 @@ namespace Crossing
         private readonly List<Contact> lifts = new();
         private int station, presentation;
         private Display? preview;
-        private readonly Contact plan = new() { BuildTicks = 1 };
+        private Contact plan = new() { BuildTicks = 1 };
         private DuelView? planReport;
         private int planFrame = -1;
         private Color ink;
@@ -183,12 +167,12 @@ namespace Crossing
         {
             if (blueprint == null || site.Seat != view.Seat || !RidgeDesigns.Added(site.Kind) ||
                 !RidgeDesigns.Building(site.Kind) || !RidgeDesigns.Supports(view.Own,site.Kind)) return;
+            if (plan.Scale != site.Scale) plan = new Contact(site.Scale) { BuildTicks = 1 };
             plan.Seat = site.Seat;
             plan.Kind = site.Kind;
             plan.X = site.X;
             plan.Y = site.Y;
             plan.Heading = site.Heading;
-            plan.WorldScale = site.WorldScale;
             ink = color;
             planReport = view;
             planFrame = Time.frameCount;
@@ -236,8 +220,8 @@ namespace Crossing
                     actor.Site(this,view,unit,pose.Position,motion.Seconds,false,motion.Groups);
                 else actor.Drive(this,view,unit,pose,motion.Seconds);
                 next.Add(unit.Id,actor);
-                if (unit.WorldScale && unit.Kind == Hull.Sifter && Tipping(unit)) transfers.Add(unit);
-                if (unit.WorldScale && unit.Kind == Hull.Mover && view.Reports(unit) && !unit.RouteHeld &&
+                if (unit.Kind == Hull.Sifter && Tipping(unit)) transfers.Add(unit);
+                if (unit.Kind == Hull.Mover && view.Reports(unit) && !unit.RouteHeld &&
                     !unit.Detail.Offline && unit.Detail.Total > 0 &&
                     unit.Detail.Mode is FieldOp.Pack or FieldOp.Unload) lifts.Add(unit);
             }
@@ -264,10 +248,7 @@ namespace Crossing
         internal Vector3? AssemblyPoint(Contact unit,int stroke) =>
             !BayBounds(unit).IsEmpty ? live[unit.Id].Joint(stroke) : null;
 
-        private static float InitialHeading(int bank) => bank == 0 ? 90 : -90;
-        internal static float Heading(DuelView view,Contact u) => u.WorldScale ? u.Heading * .1f :
-            RidgeDesigns.Building(u.Kind) ? 0 :
-            u.FaceX == 0 && u.FaceY == 0 ? InitialHeading(view.BankOf(u.Seat)) : Mathf.Atan2(u.FaceX,-u.FaceY) * Mathf.Rad2Deg;
+        internal static float Heading(Contact u) => u.Heading * .1f;
 
         private static Hull Product(Contact u) =>
             u.Health > 0 && u.BuildTicks == 0 && u.Bay <= RidgeSite.ExitCount && RidgeFabrication.Started(u) &&
@@ -279,10 +260,10 @@ namespace Crossing
             c.Bay != 0 && live.TryGetValue(c.Id,out var actor) && c.SameSighting(actor.Observed)
                 ? actor.BayBounds(station,c) : default;
 
-        private static Quaternion Bearing(DuelView view,Contact u) => Quaternion.Euler(0,Heading(view,u),0);
+        private static Quaternion Bearing(Contact u) => Quaternion.Euler(0,Heading(u),0);
 
         internal static bool PicksShell(Contact u) =>
-            u.WorldScale && u.Kind is Hull.Eccentric or Hull.Parasol or Hull.Thimble;
+            u.Kind is Hull.Eccentric or Hull.Parasol or Hull.Thimble;
 
         // The sweep, splayed legs and opening leaves have large empty spaces
         // inside their travel boxes. Reject distant rays before looking up
@@ -305,22 +286,19 @@ namespace Crossing
                 return seen && actor!.HitShell(this,view,ray,out depth,save);
             }
             var point = seen ? actor!.Root.position : Ground(view,u);
-            var inverse = Quaternion.Inverse(seen ? actor!.Root.rotation : Bearing(view,u));
+            var inverse = Quaternion.Inverse(seen ? actor!.Root.rotation : Bearing(u));
             var local = new Ray(inverse * (ray.origin - point),inverse * ray.direction);
-            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale);
-            float height = (u.Kind == Hull.Mover ? (u.WorldScale ? fit.Height : EmptyMoverHeight) : Top(u)) + Apron(u.Kind);
+            var fit = new RidgeSpecialistFit(u.Kind,u.Scale);
+            float height = (u.Kind == Hull.Mover ? fit.Height : Top(u)) + Apron(u.Kind);
             var body = new Bounds(Vector3.up * (.5f * height), new Vector3(fit.Width,height,fit.Depth));
-            // The space below the raised boom is open. Treating the whole
-            // site as a sixteen-metre block swallows clicks on nearby loads.
-            bool articulated = u.Kind == Hull.Crane || u.WorldScale && u.Kind == Hull.Procession;
-            // A completed scaled site can have open sides or an empty bay.
+            // A completed site can have open sides or an empty bay.
             // Share its current shell with impact queries. The load inside a
             // bay remains independently selectable and can still be nearer.
-            bool site=u.WorldScale && u.BuildTicks==0 && RidgeDesigns.Building(u.Kind);
+            bool site=u.BuildTicks==0 && RidgeDesigns.Building(u.Kind);
             depth=float.PositiveInfinity;
             bool hit=false;
             if(site) hit=seen && actor!.HitShell(this,view,ray,out depth,save);
-            else if(seen && articulated && u.BuildTicks==0) hit=actor!.HitParts(ray,u.WorldScale,out depth,save);
+            else if(seen && u.Kind==Hull.Procession && u.BuildTicks==0) hit=actor!.HitParts(ray,out depth,save);
             else if(save!=null) save.Box(point,inverse,body);
             else hit=body.IntersectRay(local,out depth);
             if (seen && u.Bay != 0 && actor!.HitBay(view.Layout.Station,u,ray,out var bay,save) && (!hit || bay < depth))
@@ -328,12 +306,10 @@ namespace Crossing
                 depth = bay;
                 hit = true;
             }
-            // A lifted canopy has open air below it. A skid has a narrower
-            // footprint than the corner tracks and rides across the deck.
+            // A skid has a narrower footprint than the corner tracks and
+            // rides across the deck. The open canopy uses the actual shell.
             Bounds upper;
-            if (Canopy(u))
-                upper = new Bounds(Vector3.up * (height-.18f*fit.Scale.y),fit.Point(new Vector3(OpenCanopy,.36f,OpenCanopy)));
-            else if (u.Kind == Hull.Sifter && Tipping(u))
+            if (u.Kind == Hull.Sifter && Tipping(u))
                 upper = new Bounds(fit.Point(new Vector3(0,1.75f,-fit.Size.SourceDepth*.0005f-.32f)),
                     fit.Point(new Vector3(1.4f,1.5f,.64f)));
             else if (u.Kind == Hull.Mover && Packed(u.Detail.Payload))
@@ -351,14 +327,14 @@ namespace Crossing
             return hit;
         }
 
-        internal Vector3 Surface(DuelView view,Contact u,Vector3 ground,Vector3 from)
+        internal Vector3 Surface(Contact u,Vector3 ground,Vector3 from)
         {
             var rotation = live.TryGetValue(u.Id,out var a) && u.SameSighting(a.Observed)
-                ? a.Root.rotation : Bearing(view,u);
+                ? a.Root.rotation : Bearing(u);
             var local = Quaternion.Inverse(rotation) * from;
             local.y = 0;
             bool loaded = u.Kind == Hull.Mover && Packed(u.Detail.Payload);
-            var fit = new RidgeSpecialistFit(u.Kind,u.WorldScale,u.Scale);
+            var fit = new RidgeSpecialistFit(u.Kind,u.Scale);
             var size = loaded ? fit.PackedSize(u.Detail.Payload) : new Vector3(fit.Width,0,fit.Depth);
             float x = size.x*.5f, z = size.z*.5f;
             float scale = Mathf.Max(Mathf.Abs(local.x)/x,Mathf.Abs(local.z)/z);
@@ -511,7 +487,7 @@ namespace Crossing
             internal bool HitShell(RidgeSpecialistView owner,DuelView view,Ray ray,out float depth,RidgeSelection.History? save)
             {
                 depth = float.PositiveInfinity;
-                return fit.WorldScale && (save!=null || NearShell(Kind,fit,Root.position,ray)) &&
+                return (save!=null || NearShell(Kind,fit,Root.position,ray)) &&
                     owner.industry.HitSpecialist(view,model,ref shell,owner.presentation,ray,out depth,save);
             }
 
@@ -563,11 +539,11 @@ namespace Crossing
                 Root = Child(owner.root,d.Name);
                 Show(Root,false);
                 model = Child(Root,"Kit");
-                fit = new RidgeSpecialistFit(kind,false);
                 if (RidgeDesigns.Building(kind))
                 {
                     model.localPosition = Vector3.up * RidgeIndustry.PadHeight;
-                    skirt = owner.industry.BearingPlate(model,fit.Size.SourceWidth/2,fit.Size.SourceDepth/2);
+                    var source = RidgeScale.Default.Site(kind);
+                    skirt = owner.industry.BearingPlate(model,source.SourceWidth/2,source.SourceDepth/2);
                 }
                 switch (kind)
                 {
@@ -602,12 +578,12 @@ namespace Crossing
                 surfaces = parts;
             }
 
-            // A pooled kit may be reused across historical replays and live
-            // matches. Set absolute scale, never multiply the previous pose.
-            private void Fit(bool worldScale,RidgeScaleSnapshot scale)
+            // Fit the authored model on its first presentation, then only
+            // when the physical dimensions change on a reused kit.
+            private void Fit(RidgeScaleSnapshot scale)
             {
-                if (fit.WorldScale == worldScale && fit.Snapshot.PhysicalRevision == scale.PhysicalRevision) return;
-                fit = new RidgeSpecialistFit(Kind,worldScale,scale);
+                if (fit.Snapshot?.PhysicalRevision == scale.PhysicalRevision) return;
+                fit = new RidgeSpecialistFit(Kind,scale);
                 if (Kind is Hull.Hall or Hull.Clinic or Hull.Ward or Hull.Procession)
                     RidgeSpecialistFit.Resize(model,fit.Scale);
                 else model.localScale = fit.Scale;
@@ -685,7 +661,7 @@ namespace Crossing
                     var scale = Kind == Hull.Mover ? fit.SeatScale : fit.Scale;
                     anchor.localScale = RidgeKit.BeforeFit(Vector3.one,scale);
                 }
-                skid.localScale = new RidgeSpecialistFit(payload,fit.WorldScale,fit.Snapshot).Scale;
+                skid.localScale = new RidgeSpecialistFit(payload,fit.Snapshot).Scale;
             }
 
             // Both actors have been presented before this pass. Only the
@@ -709,7 +685,7 @@ namespace Crossing
                     if (!Packed(d.Payload)) return;
                     payload = d.Payload;
                     skid = payload == Hull.Workshop ? workshop! : radiator!;
-                    landing ??= new Contact { WorldScale = true };
+                    if (landing == null || landing.Scale != mover.Scale) landing = new Contact(mover.Scale);
                     landing.Id = d.Load;
                     landing.Seat = Seat;
                     landing.Kind = payload;
@@ -719,7 +695,7 @@ namespace Crossing
                     start = seat.position;
                     from = seat.rotation;
                     end = owner.Ground(view,landing) + Vector3.up * RidgeIndustry.PadHeight;
-                    to = Bearing(view,landing);
+                    to = Bearing(landing);
                 }
                 else
                 {
@@ -764,7 +740,7 @@ namespace Crossing
 
             internal void Drive(RidgeSpecialistView owner,DuelView view,Contact u,in RidgeMotion.Pose current,float clock)
             {
-                Fit(u.WorldScale,u.Scale);
+                Fit(u.Scale);
                 condition.Show(u);
                 Seat = u.Seat;
                 if (previous != current.Position || heading != current.Heading)
@@ -795,34 +771,26 @@ namespace Crossing
                 return RidgeField.World(p.X,p.Y,station);
             }
 
-            private int bank;
-            private static float BayHeading(Contact u,int bank) =>
-                u.WorldScale ? u.PlannedHeading * .1f : InitialHeading(bank);
+            private static float BayHeading(Contact u) => u.PlannedHeading * .1f;
 
             // Do not infer work from the producer's queue. A scout may see
             // the producer without seeing the job, or lose it before LateUpdate.
             internal ReadOnlySpan<Bounds> BayBounds(int station,Contact u) =>
                 assembly != null && Product(u) == assembly.Kind && assembly.Seat == u.Seat
-                    ? assembly.partsInBay!.BoundsAt(BayPoint(station,u),BayHeading(u,bank),u.Fabricated) : default;
+                    ? assembly.partsInBay!.BoundsAt(BayPoint(station,u),BayHeading(u),u.Fabricated) : default;
 
             internal bool HitBay(int station,Contact u,Ray ray,out float depth,RidgeSelection.History? save)
             {
                 depth = float.PositiveInfinity;
-                var fitted = BayBounds(station,u);
-                if (fitted.IsEmpty) return false;
-                if (u.WorldScale) return assembly!.HitParts(ray,true,out depth,save);
-                foreach (var part in fitted)
-                    if(save!=null) save.WorldBox(part);
-                    else if (part.IntersectRay(ray,out var at) && at < depth) depth = at;
-                return depth < float.PositiveInfinity;
+                return !BayBounds(station,u).IsEmpty && assembly!.HitParts(ray,out depth,save);
             }
 
-            internal bool HitParts(Ray ray,bool oriented,out float depth,RidgeSelection.History? save)
+            internal bool HitParts(Ray ray,out float depth,RidgeSelection.History? save)
             {
                 depth = float.PositiveInfinity;
                 foreach (var part in surfaces)
-                    if(save!=null) save.Part(part,oriented);
-                    else if (RidgeSpecialistFit.Hit(part,ray,oriented,out var at) && at < depth)
+                    if(save!=null) save.Part(part);
+                    else if (RidgeSpecialistFit.Hit(part,ray,out var at) && at < depth)
                         depth = at;
                 return depth < float.PositiveInfinity;
             }
@@ -837,13 +805,13 @@ namespace Crossing
                 }
                 if (product == default) return;
                 assembly ??= owner.Acquire(product);
-                assembly.Install(owner,BayPoint(view.Layout.Station,u),u,bank);
+                assembly.Install(owner,BayPoint(view.Layout.Station,u),u);
             }
 
-            private void Install(RidgeSpecialistView owner,Vector3 point,Contact producer,int producerBank)
+            private void Install(RidgeSpecialistView owner,Vector3 point,Contact producer)
             {
-                Fit(producer.WorldScale,producer.Scale);
-                float angle = BayHeading(producer,producerBank);
+                Fit(producer.Scale);
+                float angle = BayHeading(producer);
                 if (partsInBay == null || !partsInBay.At(point,angle) || producer.Seat != Seat)
                 {
                     Seat = producer.Seat;
@@ -881,8 +849,7 @@ namespace Crossing
                     RidgeDesigns.CanProduce(Kind,site.Next) &&
                     site.Detail.Mode is not (FieldOp.Pack or FieldOp.Unload);
                 if (workpiece != null && (!active || workpiece.Kind != site.Next || workpiece.Seat != site.Seat ||
-                    workpiece.fit.Snapshot.PhysicalRevision != site.Scale.PhysicalRevision ||
-                    workpiece.fit.WorldScale != site.WorldScale))
+                    workpiece.fit.Snapshot.PhysicalRevision != site.Scale.PhysicalRevision))
                     ClearJob(owner);
                 if (!active) return;
 
@@ -890,10 +857,10 @@ namespace Crossing
                 if (workpiece == null)
                 {
                     workpiece = owner.Acquire(site.Next);
-                    workpiece.Fit(site.WorldScale,site.Scale);
+                    workpiece.Fit(site.Scale);
                     workpiece.Seat = site.Seat;
                     var parked = new Contact(site.Scale) { Kind = site.Next, Seat = site.Seat,
-                        WorldScale = site.WorldScale, Health = 1, Maximum = 1 };
+                        Health = 1, Maximum = 1 };
                     workpiece.pose(parked,0,0);
                     if (site.Next == Hull.Shuttle) workpiece.kiln!.Feed(view,parked,owner.valley,owner.works);
 
@@ -964,11 +931,10 @@ namespace Crossing
             internal void Site(RidgeSpecialistView owner,DuelView view,Contact u,Vector3 ground,float clock,bool preview,
                 RidgeMotion.ReportGroups groups)
             {
-                Fit(u.WorldScale,u.Scale);
+                Fit(u.Scale);
                 Seat = u.Seat;
-                bank = view.BankOf(u.Seat);
                 if (!preview && (u.Bay != 0 || assembly != null)) Fabricate(owner,view,u);
-                float angle = Heading(view,u);
+                float angle = Heading(u);
                 if (buildTime == 0 || previous != ground || heading != angle)
                 {
                     previous = ground;
@@ -983,7 +949,7 @@ namespace Crossing
                 if (!LinkedLift(view,u,clock,groups))
                 {
                     pose(u,clock,0);
-                    if (u.WorldScale && Kind == Hull.Crane && Joint(u.Fabricated) is Vector3 joint)
+                    if (Kind == Hull.Crane && Joint(u.Fabricated) is Vector3 joint)
                         kiln!.AimHook(joint);
                 }
                 // Construction tint owns every property block until delivery.

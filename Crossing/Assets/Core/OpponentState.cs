@@ -44,17 +44,17 @@ namespace Crossing
                 return;
             }
             if (stream.Reading) opponent = new RidgeOpponent();
-            opponent!.Transfer(stream);
+            opponent!.Transfer(stream,layout.ResourceSlots);
             if (stream.Reading) opponents[seat] = opponent;
         }
 
         private sealed partial class RidgeOpponent
         {
-            internal void Transfer(MatchStream stream)
+            internal void Transfer(MatchStream stream,int resourceSlots)
             {
                 stream.Fixed(inspected);
                 stream.Fixed(lastOccupied);
-                stream.Fixed(exhausted);
+                for(int i=0;i<resourceSlots;i++) stream.Field(ref exhausted[i]);
                 stream.Field(ref advancing);
                 stream.Field(ref bayMarch.Host);
                 stream.Field(ref bayMarch.Actor);

@@ -30,11 +30,10 @@ namespace Crossing
 
         private static Duel TargetBoard(int seat,Side side)
         {
-            var board=RidgeMap.Generate(68231).WithFrontier(true,true)
-                .WithWilds(RidgeMap.FeederVersion).WithCoast();
+            var board=RidgeMap.Generate(68231);
             var cfg=Preset((GridField("weatherTicks"),0));
             var other=side==Side.FarShore?Side.Custodians:Side.FarShore;
-            var d=Scenario.Open(Arena.Ridge,seat==0?side:other,seat==1?side:other,cfg,false,board,freePlacement:true,worldScale:false);
+            var d=Scenario.Open(Arena.Ridge,seat==0?side:other,seat==1?side:other,cfg,false,board,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Target board readiness");
             return d;
         }
@@ -68,14 +67,18 @@ namespace Crossing
             Order(d,other,Maneuver.Attack,gun,target);
             Require(!Actor(d,other,gun).Detail.Deployed,"Accepted attack retained cover");
             d.Step();
-            var shot=ShelterPacket(d,other).Events.Single(e=>e.Source==gun && e.Target==target);
-            Require(shot.Damage>0 && shot.X==sx && shot.Y==y && shot.TX==edge && shot.TY==y,
-                "Aimed at the wrong surface "+kind);
+            var firing=ShelterPacket(d,other);
+            var station=firing.Units.Single(c=>c.Id==gun);
+            var shot=CompleteGuardStrike(d,other,gun,target);
+            Require((station.X,station.Y)==(sx,y) && station.FiringAt==target &&
+                shot.Damage>0 && shot.TX==edge && shot.TY==y &&
+                ShelterPacket(d,other).Events.Contains(shot),"Aimed at the wrong surface "+kind);
             if(kind==Hull.Procession)
             {
                 var victim=ShelterPacket(d,bank);
                 var impact=victim.Events.Single(e=>e.Target==target);
-                Require(victim.Units.All(c=>c.Id!=gun) && impact.Source==-1 && impact.X==x && impact.Y==y &&
+                Require(victim.Units.All(c=>c.Id!=gun) && impact.Source==-1 && impact.LaunchSerial==0 &&
+                    impact.Tick==shot.Tick && impact.Damage==shot.Damage && impact.X==x && impact.Y==y &&
                     impact.TX==x && impact.TY==y,"A hidden attacker disclosed the side of a long hull");
             }
         }
@@ -109,13 +112,17 @@ namespace Crossing
             int gun=d.StageLandmarkActor(1-bank,Hull.Patrol,edge-dir*d.Config.Range(Hull.Patrol),y);
             int carrier=d.StageLandmarkActor(bank,Hull.Cradle,x,y);
             d.Step();
-            Require(d.View(1-bank).Events.All(e=>e.Target!=carrier),"Guard fired through the empty broadside");
+            Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=carrier),
+                "Guard fired through the empty broadside");
             March(d,bank,carrier,(x,y-3000));
             d.Step();
             var report=ShelterPacket(d,1-bank);
-            Require(report.Units.Single(c=>c.Id==carrier).FaceX==0 &&
-                report.Events.Any(e=>e.Source==gun && e.Target==carrier && e.TX==edge && e.TY==y),
+            var turned=report.Units.Single(c=>c.Id==carrier);
+            var firing=report.Units.Single(c=>c.Id==gun);
+            Require(turned.FaceX==0 && firing.FiringAt==carrier && RidgeTargeting.Point(firing,turned)==(edge,y),
                 "Automatic aim did not follow the new broadside");
+            var impact=CompleteGuardStrike(d,1-bank,gun,carrier);
+            Require((impact.TX,impact.TY)==(edge,y),"Round missed the turned broadside");
         }
 
         private static void Broadside(int bank)
@@ -128,7 +135,7 @@ namespace Crossing
             Order(d,1-bank,Maneuver.Operate,gun,(int)FieldOp.Deploy);
             Order(d,1-bank,Maneuver.Attack,gun,ship);
             d.Step();
-            Require(d.View(1-bank).Events.All(e=>e.Target!=ship) && !Actor(d,1-bank,gun).Detail.Deployed,
+            Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=ship) && !Actor(d,1-bank,gun).Detail.Deployed,
                 "Guard fired at empty turning space");
             int health=Actor(d,bank,ship).Health;
             for(int i=0;i<Duel.Rate*60;i++)

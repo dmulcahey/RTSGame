@@ -7,7 +7,7 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // Off-grid values deliberately differ from every old bay. Actor
+        // Use off-grid destinations away from the opening campus. Actor
         // staging shortens the walks; all orders and settlement are public.
         internal static void FreeCampus()
         {
@@ -18,11 +18,11 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 int rival=1-seat;
-                var board=RidgeMap.Generate(68231,seat!=0).WithFrontier(true,true).WithWilds();
+                var board=RidgeMap.Generate(68231,seat!=0);
                 Duel Start(Side faction)
                 {
                     var west=seat==0?faction:faction==Side.FarShore?Side.Custodians:Side.FarShore;
-                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board,0,freePlacement:true,worldScale:false);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board,0,freePlacement:true);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Free works readiness");
                     return d;
                 }
@@ -30,10 +30,13 @@ namespace Crossing
                 var shop=Start(Side.FarShore);
                 var first=shop.View(seat);
                 var source=first.HomeWorks.Point(first.Layout,seat);
-                var seam=board.Site(14+seat*2);
                 int sign=seat==0?-1:1;
-                Require(CampusReport.PrimeAt(board,seam.X+sign*35000,seam.Y) &&
-                    !CampusReport.PrimeAt(board,seam.X+sign*35001,seam.Y),"Geology radius");
+                // Probe the outermost source so another seam cannot cover the rejected millimetre.
+                var seam=Enumerable.Range(SiteCount,board.DrySites-SiteCount).Select(i=>board.Site(i))
+                    .Where(p=>p.Seat==seat && !IsRare(p.Type)).OrderByDescending(p=>sign*p.X).First();
+                int edge=seam.X+sign*board.Scale.Get("FS-Anchored").Width;
+                Require(CampusReport.PrimeAt(board,edge,seam.Y) &&
+                    !CampusReport.PrimeAt(board,edge+sign,seam.Y),"Geology radius");
                 var p=board.SurveyPoint(seat,149137,198743);
                 var drive=new Directive(Maneuver.SiteWorks,0,p.X,p.Y);
                 var unseen=SeatPacket(shop.View(rival));
@@ -55,7 +58,7 @@ namespace Crossing
                 Require(shop.View(seat).HomeWorks.Point(first.Layout,seat)==source,"Free shop reversal");
                 Order(shop,seat,Maneuver.SiteWorks,0,p.X,p.Y);
                 Until(shop,185,()=>shop.View(seat).HomeWorks.Phase==SitePhase.Cold,"Free shop travel");
-                Require(shop.View(seat).HomeWorks.Point(first.Layout,seat)==p,"Shop snapped to an old bay");
+                Require(shop.View(seat).HomeWorks.Point(first.Layout,seat)==p,"Shop missed the requested coordinates");
                 Order(shop,seat,Maneuver.Found,0,1);
                 Advance(shop,30);
                 var active=ShelterPacket(shop,seat).HomeWorks;

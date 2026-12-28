@@ -175,7 +175,7 @@ namespace Crossing
             float now, in BattleEvent shot)
         {
             var gun = Gun.At(view, actor);
-            Streak(port, hit, now, gun, shot, view.CombatRules);
+            Streak(port, hit, now, gun, shot);
             Pressure(actor, ground, port, (hit - port).normalized, gun,
                 gun.GasReach(Vector3.Distance(port, hit)), 0);
         }
@@ -345,7 +345,6 @@ namespace Crossing
         private static bool WaterUnder(RidgeMap layout, Vector3 point)
         {
             var coast = layout.Coast;
-            if (coast == null) return false;
             int x = RidgeLayout.OriginX + Mathf.RoundToInt(point.x * 1000);
             int y = layout.MainY - Mathf.RoundToInt(point.z * 1000);
             if (!coast.Wet(x, y)) return false;
@@ -362,8 +361,8 @@ namespace Crossing
             bool dock = victim.Kind == Hull.Dock;
             var attitude = Quaternion.Euler(0, RidgeFleetView.Heading(view.Layout, victim, 0), 0);
             Vector3 side = attitude * Vector3.right, bow = attitude * Vector3.forward;
-            float halfBeam = RidgeFleetView.Beam(victim.Kind, !ivory,victim.WorldScale,victim.Scale) * .5f;
-            float halfLength = RidgeFleetView.HalfLength(victim.Kind, !ivory,victim.WorldScale,victim.Scale);
+            float halfBeam = RidgeFleetView.Beam(victim.Kind, !ivory,victim.Scale) * .5f;
+            float halfLength = RidgeFleetView.HalfLength(victim.Kind, !ivory,victim.Scale);
             float g = Mathf.Max(.1f, -Physics.gravity.y);
             var plate = ivory ? Porcelain : Graphite;
             var wash = new Color(.80f, .92f, .95f, .51f);
@@ -560,10 +559,8 @@ namespace Crossing
             {
                 Vector3 center = field.Member(receiver);
                 Vector3 from = field.Member(worker) - center;
-                var facing = Quaternion.identity;
-                Vector3 post = receiver.WorldScale ? RidgeIndustry.ServicePoint(receiver,
-                    view.FactionOf(receiver.Seat),center,from,out facing,bank:view.BankOf(receiver.Seat)) :
-                    ServicePost(receiver.Kind,center,from);
+                Vector3 post = RidgeIndustry.ServicePoint(receiver,
+                    view.FactionOf(receiver.Seat),center,from,out var facing,bank:view.BankOf(receiver.Seat));
                 socket = new UnityEngine.Pose(post,facing);
             }
             else

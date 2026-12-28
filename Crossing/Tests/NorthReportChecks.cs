@@ -127,7 +127,7 @@ namespace Crossing
                 var facts=HarvestFacts(0);
                 bool preview=FrontierCampus.Safe(facts.Layout,Config,HostileMask(0),known,
                     actor.Speed,bridge.X,bridge.Y,path);
-                if(!facts.Layout.Frontier || preview==threatened)
+                if(preview==threatened)
                     throw new InvalidOperationException("Harvest threat fixture");
                 for(int i=0;i<CandidateGrid.MinRoster;i++)
                     if(HarvestFacts(0).Safe(actor.Speed,bridge.X,bridge.Y,path)!=preview ||
@@ -309,7 +309,7 @@ namespace Crossing
                 var cutter=RidgeScale.For(Side.FarShore,Hull.Cutter);
                 var scale=RidgeScale.Resolve(new RidgeScaleEdit(cutter.Key,depth:cutter.Depth+2));
                 var game=CapacityGame(CapacityRules(("fog",1)),solo:false,
-                    survey:RidgeMap.Generate(68231).WithFrontier(true,true).WithScale(scale));
+                    survey:RidgeMap.Generate(68231).WithScale(scale));
                 CapacityStart(game);
                 game.CheckHarvestSurveys();
             });

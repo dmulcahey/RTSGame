@@ -19,9 +19,6 @@ namespace Crossing
     {
         internal Stack<(int X,int Y)>? WorkerRoute(RidgeMap map,Contact crew,int x,int y) =>
             Duel.FieldRoute(crew.X,crew.Y,x,y,map,game:game);
-
-        internal Stack<(int X,int Y)>? RallyRoute(Hull kind,int x,int y,Contact host) =>
-            RidgeConvoy.Plan(game,Layout,kind,x,y,host.RallyX,host.RallyY);
     }
 
     public sealed partial class Duel
@@ -39,8 +36,7 @@ namespace Crossing
         private const int LeadGap = 1322, WalkerGap = 1702, MixedGap = 2102;
         private int searches;
 
-        private int Gap(Unit a, Unit b) => layout.WorldScale
-            ? Scale.Gap(a.Kind, b.Kind) : Gap(a.Kind, b.Kind, Scale);
+        private int Gap(Unit a, Unit b) => Scale.Gap(a.Kind, b.Kind);
         public static int Gap(Hull a, Hull b) => Gap(a,b,RidgeScale.Default);
         // Preserve the existing centre-spacing policy for readers that do
         // not use a movement sweep. Only the resolved turning radii vary.
@@ -65,17 +61,17 @@ namespace Crossing
             if (RidgeStats.Marine(u.Kind)) return SeaRoute(u,x,y);
             var known = TravelFor(u.Seat);
             if (u.Speed <= 0 || !known.Contains(x,y) ||
-                !(known.WorldScale && RidgeConvoy.Large(u.Kind)) && !DestinationFits(known,u,x,y))
+                !RidgeConvoy.Large(u.Kind) && !DestinationFits(known,u,x,y))
                 return RouteResult(u,RidgeRouteSignal.DestinationInvalid,false);
             if (u.TargetX == x && u.TargetY == y && (u.Path?.Count > 0 || Distance2(u, x, y) < .000001))
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
             if(!Navigation.Marches.Install(this,u.Id,x,y,out bool success))
             {
-                // Only an ordinary world-scale land leg can go straight
+                // Only an ordinary land leg can go straight
                 // into the actor's inline goal. Keep lane composition and
                 // chassis alignment on their existing planning paths.
                 var map=PassagePlan(u,u.X,u.Y);
-                var leg=map.WorldScale && !RidgeConvoy.Large(u.Kind) && SingleLeg(map,CrossingDirection(u.X,x))
+                var leg=!RidgeConvoy.Large(u.Kind) && SingleLeg(map,CrossingDirection(u.X,x))
                     ? map.TurnLeg(u.Kind,u.X,u.Y,x,y,null,this)
                     : new Battlefield.Leg(FieldRoute(u,x,y,map));
                 if(leg.Direct is { } point) u.SetPreparedPath(stackalloc (int,int)[1] { point });
@@ -92,7 +88,7 @@ namespace Crossing
         private bool DestinationFits(RidgeMap known,Unit actor,int x,int y)
         {
             var kind=actor.Kind;
-            if(!known.WorldScale || Phase!=RidgePhase.Command) return RidgeConvoy.Fits(known,kind,x,y);
+            if(Phase!=RidgePhase.Command) return RidgeConvoy.Fits(known,kind,x,y);
             var batch=Navigation.Marches;
             if(batch.PreparedFit(known,actor.Seat,kind,x,y) is bool prepared)
             {
@@ -132,7 +128,7 @@ namespace Crossing
             Navigation.Marches.Begin(this,seat,new MarchHints(hints));
         internal void BeginPreparedMarch(int seat,MarchPlan plan)
         {
-            MatchStream.Check(ScaledMatch && plan.Count<=units.Count,"Scout plan exceeds the current roster.");
+            MatchStream.Check(plan.Count<=units.Count,"Scout plan exceeds the current roster.");
             // This sparse block is archive input. Bound scratch by the live
             // roster and reject foreign or repeated hints before leasing it.
             var seen=new HashSet<int>();
@@ -530,15 +526,32 @@ namespace Crossing
                 // each goal. An opening typically has many small goals.
                 if(n<2 || total<RidgeFormation.RegionalMinimum) return;
                 int wanted=parallel ? RidgePreparation.Lanes(n) : 1;
+                var geometry=layer.ConvoyWalls(requests[first].Kind);
+                // The first request may be for a detached island. Bind
+                // the district around the largest connected goal group.
+                // This only selects reusable work. Every group still
+                // resolves each exact start and target in its own order.
+                if(geometry.Boxes.Length>Battlefield.CornerRows.Limit)
+                {
+                    int most=0;
+                    foreach(int head in blocks.Slice(0,n))
+                    {
+                        ref readonly var row=ref requests[head];
+                        if(row.GroupSize<=most ||
+                           geometry.Portals?.Disconnected(layer,row.SX,row.SY,row.X,row.Y)==true) continue;
+                        first=head;
+                        most=row.GroupSize;
+                    }
+                    if(most==0) return;
+                }
                 ref readonly var r=ref requests[first];
-                var geometry=layer.ConvoyWalls(r.Kind);
                 if(wanted<2)
                 {
                     // A warmed layer can also serve the serial resolver.
                     // Leave unique and unearned layers on their normal path.
                     bool eligible=false;
                     foreach(var candidate in game.Navigation.Tables)
-                        if(candidate?.Eligible(layer,wall)==true) { eligible=true; break; }
+                        if(candidate?.Eligible(layer,wall,geometry.Grade)==true) { eligible=true; break; }
                     if(!eligible) return;
                     using(var held=new Battlefield.RouteStorage.Lease(game.Navigation))
                     {
@@ -767,7 +780,7 @@ namespace Crossing
                 open=true;
                 try
                 {
-                    if(hints.Length<2 || !game.Player(owner) || !game.layout.WorldScale) return;
+                    if(hints.Length<2 || !game.Player(owner)) return;
                     seat=owner;
                     tick=game.Tick;
                     var map=game.TravelFor(owner);
@@ -791,7 +804,7 @@ namespace Crossing
                         // Keep the directional crossing planner and a worker's
                         // private warning exception on their original paths.
                         double sx=u.X,sy=u.Y;
-                        if(!map.FreeSpans && CrossingDirection(sx,order.X)!=0 ||
+                        if(!map.FreePlacement && CrossingDirection(sx,order.X)!=0 ||
                            (order.Flags&OrderFlags.Direct)==0 && game.PassagePlan(owner,sx,sy)!=map) continue;
                         var key=(order.X,order.Y,map.Scale.Wall(u.Kind));
                         bool found=groups.TryGetValue(key,out int prev);
@@ -898,7 +911,7 @@ namespace Crossing
             RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(this,map,u.Kind,u.X,u.Y,x,y,heading:TravelHeading(u)) :
                 FieldRoute(u.X, u.Y, x, y, map, u.Kind,this);
 
-        private static bool SingleLeg(RidgeMap map,int direction) => direction==0 || map.FreeSpans;
+        private static bool SingleLeg(RidgeMap map,int direction) => direction==0 || map.FreePlacement;
 
         // Price the same directional lanes from an intended pickup or a
         // producer door without moving the actor or replacing its orders.
@@ -908,7 +921,7 @@ namespace Crossing
             const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
             const int laneEnd = bank - 3000;
             int dir = CrossingDirection(sx,x);
-            if (SingleLeg(map,dir) || map.Wilds && RidgeConvoy.Clear(map,kind,sx,sy,x,y))
+            if (SingleLeg(map,dir) || RidgeConvoy.Clear(map,kind,sx,sy,x,y))
                 return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
             if (map.OpenMask == 0) return null;
             int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
@@ -923,7 +936,7 @@ namespace Crossing
             for (int i = 0; i < map.SpanCount; i++)
             {
                 if (!map.Open(i)) continue;
-                int wall = map.WorldScale ? map.Scale.Wall(kind) : RidgeLayout.Clearance;
+                int wall = map.Scale.Wall(kind);
                 int shift = Math.Min(i == 0 ? 2400 : 1800, map.LaneClearance(i) - wall);
                 int candidate = map.SpanY(i) + dir * Math.Max(0,shift);
                 double cost = Cost(candidate);
@@ -946,17 +959,14 @@ namespace Crossing
         {
             var known = TravelFor(seat);
             int lost = previous.OpenMask & ~known.OpenMask;
-            if (known.WorldScale)
-            {
-                // An opening, a felled tree or a lifted warning cannot break
-                // a valid path. Do not consult the unobserved physical layer.
-                for (int i=0; i<known.SpanCount; i++)
-                    if (previous.Open(i) && ((warningChanges & (1 << i)) != 0 && PassageHazard(seat,i) ||
-                        previous.LaneClearance(i)>known.LaneClearance(i) ||
-                        previous.SpanNearY(i)!=known.SpanNearY(i) || previous.SpanFarY(i)!=known.SpanFarY(i)))
-                        lost |= 1 << i;
-                if (lost == 0) return;
-            }
+            // An opening, a felled tree or a lifted warning cannot break
+            // a valid path. Do not consult the unobserved physical layer.
+            for (int i=0; i<known.SpanCount; i++)
+                if (previous.Open(i) && ((warningChanges & (1 << i)) != 0 && PassageHazard(seat,i) ||
+                    previous.LaneClearance(i)>known.LaneClearance(i) ||
+                    previous.SpanNearY(i)!=known.SpanNearY(i) || previous.SpanFarY(i)!=known.SpanFarY(i)))
+                    lost |= 1 << i;
+            if (lost == 0) return;
             foreach (var u in units)
             {
                 if (u.Seat != seat || u.Health <= 0 || u.Speed <= 0 || RidgeStats.Marine(u.Kind) || !(u.Path?.Count > 0)) continue;
@@ -965,7 +975,7 @@ namespace Crossing
                 double x = u.X, y = u.Y;
                 foreach (var point in u.Path)
                 {
-                    if (!known.WorldScale || previous.AffectedPassage(lost,known.Scale.Wall(u.Kind),x,y,point.X,point.Y))
+                    if (previous.AffectedPassage(lost,known.Scale.Wall(u.Kind),x,y,point.X,point.Y))
                     {
                         map ??= PassagePlan(u, u.X, u.Y);
                         RouteObserved?.Invoke(u.Id,RidgeRouteSignal.PassageChecked);
@@ -1055,10 +1065,10 @@ namespace Crossing
 
         private Unit? Conflict(Unit u,double x,double y,ref CandidateGrid.SweepMask mask,
             ReadOnlySpan<(double X,double Y)> before,int marchIndex,bool sweep=true,in TravelBlockers blockers=default,
-            bool covered=false)
+            bool covered=false,ushort published=0)
         {
             var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
-            var hit=ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex,in blockers,covered);
+            var hit=ConflictRows(u,x,y,sweep,before,grid,ref mask,marchIndex,in blockers,covered,published);
 #if CROSSING_SPATIAL_SHADOW
             if(grid!=null && hit!=ConflictRows(u,x,y,sweep,before,null))
                 throw new InvalidOperationException($"Blocker mismatch for {u.Id} at {Tick}.");
@@ -1114,10 +1124,10 @@ namespace Crossing
 
         private Unit? ConflictRows(Unit u,double x,double y,bool sweep,
             ReadOnlySpan<(double X,double Y)> before,CandidateGrid? grid,ref CandidateGrid.SweepMask mask,int marchIndex,
-            in TravelBlockers blockers=default,bool covered=false)
+            in TravelBlockers blockers=default,bool covered=false,ushort published=0)
         {
             bool sea=RidgeStats.Marine(u.Kind);
-            bool ground=sweep && !sea && layout.WorldScale;
+            bool ground=sweep && !sea;
             // A matched forward step has already checked this live borrow
             // and its swept bounds. Every other probe starts unproved.
             // Delay opening the centre until a nonempty list needs it.
@@ -1137,8 +1147,17 @@ namespace Crossing
                     grid.OnRoute(marchIndex,u.Kind,(sx,sy),x,y,in blockers.Kinds);
             }
             bool supplement=false,masked=mask.Cells!=null;
-            ushort traffic=eligible ? grid!.Neighborhood(marchIndex,mask.Preview,in blockers.Kinds,out supplement,mask.Near,masked) :
-                (ushort)0;
+            // The ordered writer just checked for escapes when publishing
+            // this list. Only the exact forward probe can borrow that result.
+            // Tangents, rejected previews and partial spills still go through
+            // Neighborhood, which may merge live escapes or request a scan.
+            ushort traffic=covered ? published : (ushort)0;
+            if(traffic==0)
+                traffic=eligible ? grid!.Neighborhood(marchIndex,mask.Preview,in blockers.Kinds,out supplement,mask.Near,masked) :
+                    (ushort)0;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+            else grid!.UseNeighborhood(true,true);
+#endif
             bool buffered=traffic!=0;
             var ranks=buffered ? blockers.Kinds.DecodeNeighbors(grid!,marchIndex,traffic,out first) : default;
             if(buffered && !supplement && first<0) return null;
@@ -1150,13 +1169,13 @@ namespace Crossing
             if(grid!=null && (!buffered || supplement))
             {
                 rows=grid.Selection();
-                bool reused=grid.Obstructions(rows,this,u.Kind,(sx,sy),x,y,sweep,ref mask);
+                bool reused=grid.Obstructions(rows,this,u,(sx,sy),x,y,sweep,ref mask);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(reused) ++grid.TrafficWork.MaskHits;
                 else if(!eligible || masked) ++grid.TrafficWork.DirectQueries;
 #endif
             }
-            double clip=rows.IsEmpty || mask.Cells==null || mask.Last ? 0 : 2*(mask.Reach+1);
+            double clip=rows.IsEmpty || mask.Cells==null || mask.Last ? 0 : mask.Reach+2;
             // Keep Selection complete for a later off-route tangent. Only
             // this reader applies the escape filter, never the shared mask.
             var scan=new CandidateRows(rows,units.Count+passengers,
@@ -1219,10 +1238,12 @@ namespace Crossing
                 double vx=live ? blockers.X[row] : v!.X,vy=live ? blockers.Y[row] : v!.Y;
                 var from=before.IsEmpty ? (X:vx,Y:vy) : before[i];
                 double ax=sx-from.X,ay=sy-from.Y,bx=x-vx,by=y-vy;
-                // The relative origin is fixed. The two endpoints can
-                // differ by at most twice the checked reach on either
-                // axis. Keep the independent rounding allowance too.
-                if(clip>0 && Separated(ax,ay,bx,by,r+clip))
+                // Every probe that can reuse these cells starts at (sx,sy).
+                // Test the blocker's whole sweep against that fixed centre
+                // expanded by one reach. Reuse checks both axes before a
+                // clipped bit can be read. Keep two mm for independent
+                // endpoint rounding and floating-point projection.
+                if(clip>0 && Separated(ax,ay,sx-vx,sy-vy,r+clip))
                 {
                     grid!.Clip(rows,i);
                     continue;
@@ -1251,7 +1272,7 @@ namespace Crossing
                 }
                 if(!AlignedTrafficClear(u,x,y,v,from)) return v;
             }
-            return grid==null && layout.WorldScale && !sea ? RampObstruction(u,x,y,sweep) : null;
+            return grid==null && !sea ? RampObstruction(u,x,y,sweep) : null;
         }
 
         private static bool Waiting(Unit u) => !(u.Path?.Count > 0) || u.Stalled >= Rate / 2;
@@ -1264,9 +1285,14 @@ namespace Crossing
         {
             int gap = Gap(u, v);
             double dx = u.X - v.X, dy = u.Y - v.Y;
-            if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > gap + 4 ||
-                Math.Max(Math.Abs(u.TargetX - v.X), Math.Abs(u.TargetY - v.Y)) <= gap + 3) return null;
-            if(layout.WorldScale && RidgeConvoy.Large(u.Kind) && dx*dx+dy*dy<(double)gap*gap)
+            if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > gap + 4) return null;
+            // A diagonal goal can lie in the planning square but outside
+            // the turning circle. Keep a genuinely occupied goal pending.
+            bool large=RidgeConvoy.Large(u.Kind);
+            int margin=gap+3;
+            if(large ? Distance2(v,u.TargetX,u.TargetY)<=(long)margin*margin :
+                Math.Max(Math.Abs(u.TargetX-v.X),Math.Abs(u.TargetY-v.Y))<=margin) return null;
+            if(large && dx*dx+dy*dy<(double)gap*gap)
             {
                 // A long chassis may be beside a parked rig, inside turning
                 // clearance. Back along the current axis until a turn fits.
@@ -1355,7 +1381,12 @@ namespace Crossing
             searches--;
             u.Retry = Tick + Rate + u.Id % 11;
             (int X, int Y)? exit = null;
-            if (trappedBy != null && u.Stalled >= Rate / 2 && !(trappedBy.Path?.Count > 0) &&
+            // A stalled worker can have a live order while inside a
+            // long vehicle's turning circle. Both need room to back out
+            // before either can follow the detour around the other's body.
+            if (trappedBy != null && u.Stalled >= Rate / 2 &&
+                (!(trappedBy.Path?.Count > 0) || Waiting(trappedBy) &&
+                    (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Large(trappedBy.Kind))) &&
                 (trappedBy.Seat == u.Seat || RidgeVisible(u.Seat, trappedBy)))
                 exit = LeaveSquare(u, trappedBy);
             double sx = exit.HasValue ? exit.Value.X : u.X;
@@ -1385,7 +1416,7 @@ namespace Crossing
 #endif
             bool sea=RidgeStats.Marine(u.Kind);
             return sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes,this) :
-                layout.WorldScale && u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
+                u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
                     Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?
                     RidgeActions.ToChute(this,PassagePlan(u,sx,sy),SiteOf(rig),u.Kind,sx,sy,u.TargetX,u.TargetY,TravelHeading(u),boxes) :
                 RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(this,PassagePlan(u,sx,sy),u.Kind,sx,sy,u.TargetX,u.TargetY,boxes,TravelHeading(u)) :
@@ -1396,7 +1427,6 @@ namespace Crossing
 
         private bool Walkable(Unit u, double x, double y) =>
             RidgeStats.Marine(u.Kind) ? RidgeFleet.Clear(CurrentPassages,u.Seat,u.X,u.Y,x,y) :
-                (CurrentPassages.WorldScale || !CurrentPassages.Blocked(Round(x), Round(y))) &&
                 RidgeConvoy.Clear(CurrentPassages,u.Kind,u.X,u.Y,x,y,TravelHeading(u));
 
         // Look one body radius ahead while there is still room to use the
@@ -1430,10 +1460,10 @@ namespace Crossing
                     // A parked vehicle next to a rail can only be passed on
                     // its open side. Decide before turning into the pinch.
                     var known = TravelFor(u.Seat);
-                    double Centre(int index) => known.FreeSpans ? known.SpanYAt(index,other.X) : known.SpanY(index);
+                    double Centre(int index) => known.FreePlacement ? known.SpanYAt(index,other.X) : known.SpanY(index);
                     int span = 0;
                     for (int i = 1; i < layout.SpanCount; i++)
-                        if ((!known.FreeSpans || known.Open(i)) &&
+                        if ((!known.FreePlacement || known.Open(i)) &&
                             Math.Abs(other.Y - Centre(i)) < Math.Abs(other.Y - Centre(span)))
                             span = i;
                     double lane = Centre(span);
@@ -1449,12 +1479,20 @@ namespace Crossing
                 int turn = side == 0 ? u.Turn : -u.Turn;
                 double x = u.X - turn * ny * step / length;
                 double y = u.Y + turn * nx * step / length;
-                if (!Walkable(u, x, y) || Conflict(u,x,y,ref mask,before,marchIndex,blockers:in blockers) != null)
+                // A tangent is a temporary diversion. A large hull may fit
+                // straight into a slot it cannot turn out of on the next tick.
+                if (!Walkable(u, x, y) ||
+                    RidgeConvoy.Large(u.Kind) && !CurrentPassages.TurnClear(u.Kind,x,y,x,y) ||
+                    Conflict(u,x,y,ref mask,before,marchIndex,blockers:in blockers) != null)
                 {
                     // At a rail, let the oncoming mover take the open side.
                     if(yieldEarly) return false;
                     continue;
                 }
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(side==1 && candidates?.Ready(this,RidgePhase.Travel)==true)
+                    ++candidates.TrafficWork.SecondPassed;
+#endif
                 u.X = x;
                 u.Y = y;
                 u.Turn = turn;
@@ -1596,14 +1634,14 @@ namespace Crossing
             // the exact ordered test and can publish a fresh list.
             internal void Held(int slot) => routes[slot].Deferred=true;
 
-            // A clear result belongs only to the matched forward sweep.
-            // Unknown includes deferred gathers and blocked terrain.
-            internal enum EmptyStep : byte { Unknown, Fresh, Reused, Escaped }
+            // These observations belong only to the matched forward sweep.
+            // Unknown includes deferred gathers, spills and blocked terrain.
+            internal enum ForwardStep : byte { Unknown, FreshEmpty, ReusedEmpty, Escaped, Listed }
 
             // A rejected proposal cannot become a persistent proof. Its
             // immutable rows can still supplement escaped actors during
             // this matched leg only, after all worker writes have joined.
-            internal (ushort Preview,EmptyStep Step) AcceptProof(int slot,in MarchProof proof,
+            internal (ushort Preview,ForwardStep Step) AcceptProof(int slot,in MarchProof proof,
                 in GroundRanks ranks=default,bool forward=false)
             {
                 ref readonly var box=ref ranks.Read(this,slot);
@@ -1617,18 +1655,19 @@ namespace Crossing
                 if(proof.Traffic==0)
                 {
                     if(!forward || box.Traffic!=Empty) return default;
-                    return (0,EscapedNear(box) ? EmptyStep.Escaped :
-                        box.Fresh ? EmptyStep.Fresh : EmptyStep.Reused);
+                    return (0,EscapedNear(box) ? ForwardStep.Escaped :
+                        box.Fresh ? ForwardStep.FreshEmpty : ForwardStep.ReusedEmpty);
                 }
                 if(!EscapedNear(box))
                 {
                     PublishNeighbors(slot,proof.Traffic);
-                    return (0,forward && proof.Traffic==Empty ? EmptyStep.Fresh : EmptyStep.Unknown);
+                    if(!forward || !Complete(proof.Traffic)) return default;
+                    return (0,proof.Traffic==Empty ? ForwardStep.FreshEmpty : ForwardStep.Listed);
                 }
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 ++TrafficWork.Rejected;
 #endif
-                return (proof.Traffic,EmptyStep.Unknown);
+                return (proof.Traffic,ForwardStep.Unknown);
             }
         }
 
@@ -1934,11 +1973,11 @@ namespace Crossing
             // sweep with no earlier escape can consume an empty list here.
             var mask=default(CandidateGrid.SweepMask);
             Unit? blocker=null;
-            if(accepted.Step==CandidateGrid.EmptyStep.Fresh || accepted.Step==CandidateGrid.EmptyStep.Reused)
+            if(accepted.Step==CandidateGrid.ForwardStep.FreshEmpty || accepted.Step==CandidateGrid.ForwardStep.ReusedEmpty)
             {
                 CountClearStep(march!);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                march!.UseNeighborhood(accepted.Step==CandidateGrid.EmptyStep.Fresh,false);
+                march!.UseNeighborhood(accepted.Step==CandidateGrid.ForwardStep.FreshEmpty,false);
 #endif
 #if CROSSING_SPATIAL_SHADOW
                 if(ConflictRows(u,x,y,true,before,null)!=null)
@@ -1947,8 +1986,9 @@ namespace Crossing
             }
             else
             {
-                mask=new CandidateGrid.SweepMask(speed,accepted.Preview,accepted.Step==CandidateGrid.EmptyStep.Escaped);
-                blocker=Conflict(u,x,y,ref mask,before,rank,blockers:in blockers,covered:covered);
+                mask=new CandidateGrid.SweepMask(speed,accepted.Preview,accepted.Step==CandidateGrid.ForwardStep.Escaped);
+                ushort published=accepted.Step==CandidateGrid.ForwardStep.Listed ? proof.Traffic : (ushort)0;
+                blocker=Conflict(u,x,y,ref mask,before,rank,blockers:in blockers,covered:covered,published:published);
             }
             if (blocker != null)
             {
@@ -2005,7 +2045,7 @@ namespace Crossing
             searches = 2;
             // This scratch span exists only during movement. Boarding,
             // deployment and casualty removal occur outside the loop.
-            int count=layout.WorldScale ? units.Count : 0;
+            int count=units.Count;
             var plans=count>=CandidateGrid.MinRoster && candidates?.Blockers!=false ?
                 (marchBatch??=new MarchBatch()) : null;
             try
@@ -2083,7 +2123,7 @@ namespace Crossing
                 ulong beforeMove=units.Hot.PositionVersion;
                 bool worker=u.Kind==Hull.Worker;
                 bool stationaryScout=u.Kind==Hull.Scout && Stationary(u);
-                if(worker && layout.Frontier) ReviewNorth(u);
+                if(worker) ReviewNorth(u);
                 double mx=0,my=0;
                 bool covered=false;
                 if(!FerryCrossing(u) && !IntentHold(u) && !(worker && EscortRegroup(u)))
@@ -2106,11 +2146,12 @@ namespace Crossing
 #endif
                     if(sea && RidgeFleet.Slip(CurrentPassages,mx,my,out var slip))
                     {
-                        bool forward=(mx-x)*slip.DX+(my-y)*slip.DY>0 && u.FaceX*slip.DX+u.FaceY*slip.DY>0;
+                        bool forward=slip.Along(mx,my)>slip.Along(x,y) && slip.Along(slip.X+u.FaceX,slip.Y+u.FaceY)>0;
                         int sign=forward?1:-1;
-                        SetHull(u,sign*slip.DX,sign*slip.DY);
+                        var axis=slip.At(1000000);
+                        SetHull(u,sign*(axis.X-slip.X),sign*(axis.Y-slip.Y));
                     }
-                    else if (layout.WorldScale && RidgeConvoy.Large(u.Kind))
+                    else if (RidgeConvoy.Large(u.Kind))
                     {
                         int line=RidgeConvoy.Bearing(mx-x,my-y);
                         // Back out without flipping a long chassis in a

@@ -38,7 +38,7 @@ namespace Crossing
             if (count>MaximumMembers || reader.BaseStream.Length!=FrameLength(count) ||
                 Epoch<=0 || FirstSequence<=0 || Group>9 || Revision<=0 || Spacing==0 || Turns>3 ||
                 (Flags&OrderFlags.Exact)!=0 ||
-                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March,1,X,Y,Heading,Flags),false,true))
+                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March,1,X,Y,Heading,Flags),false))
                 throw new InvalidDataException("Invalid army gesture.");
             ids=new int[count];
             for (int i=0;i<count;i++)
@@ -217,7 +217,6 @@ namespace Crossing
                 if (members==null || Through>long.MaxValue-members.Length) return null;
                 if (game.Tick<=0 || game.Winner>=0 || game.Map!=Arena.Ridge) return null;
                 var plan=game.ArmyPlan(seat,command,members);
-                if (plan==null) return null;
                 active=new Receipt(command,plan,members);
                 if (full) groups[command.Group]=(command.Revision,members);
                 history.Enqueue(((byte[])frame.Clone(),active));

@@ -1302,9 +1302,28 @@ namespace Crossing.Editor
                 Check(ridge.intensity>rescue.intensity &&
                     Mathf.Approximately(ridge.intensity,rescue.intensity*RidgeWeather.Lighting.ClearGain),
                     "Clear Ridge key must leave the rescue exposure unchanged.");
+                // Independent angular expectations. A stuck daylight key can
+                // otherwise masquerade as a successful calibration image.
+                var day = -ridge.transform.forward;
+                var low = RidgeWeather.LandscapeRotation("Low")*Vector3.back;
+                var angled = RidgeWeather.LandscapeRotation("Angled")*Vector3.back;
+                var high = RidgeWeather.LandscapeRotation("High")*Vector3.back;
+                static float Bearing(Vector3 d) => Mathf.Atan2(d.x,d.z)*Mathf.Rad2Deg;
+                Check(Mathf.Abs(Bearing(day)-34)<.001f &&
+                    Mathf.Abs(day.y-Mathf.Sin(26*Mathf.Deg2Rad))<.0001f &&
+                    Vector3.Distance(low,new Vector3(.0177f,.2849f,.9584f))<.0001f &&
+                    Mathf.Abs(Bearing(angled)-52)<.001f && Mathf.Abs(angled.y-low.y)<.0001f &&
+                    Mathf.Abs(Bearing(high)-52)<.001f &&
+                    Mathf.Abs(high.y-Mathf.Sin(38*Mathf.Deg2Rad))<.0001f,
+                    "Ridge daylight or a fixed directional control drifted.");
                 Check(asset != null && ridge.shadowBias > 0 && ridge.shadowBias < asset.shadowDepthBias &&
                     ridge.shadowNormalBias > 0 && ridge.shadowNormalBias < asset.shadowNormalBias,
                     "Ridge sun contact bias must stay positive and below PC defaults.");
+                // Keep the actual projection error small even with the
+                // widest 7x7 PCF and the registered low daylight angle.
+                float inset = 3.5f*ridge.shadowNormalBias;
+                Check(inset/Mathf.Min(day.y,low.y) < 1 && 15*ridge.shadowBias <= .251f,
+                    "Ridge caster inset or slope offset loses low-sun contact.");
             }
             finally { Object.DestroyImmediate(lighting); }
 
@@ -1438,7 +1457,7 @@ namespace Crossing.Editor
             var views=new[]{main.Camera,river.Camera};
             var planes=new[]{GeometryUtility.CalculateFrustumPlanes(views[0]),GeometryUtility.CalculateFrustumPlanes(views[1])};
             var body=new RidgeCompany.Chassis(false,false,"WorkerCU");
-            var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Worker,true);
+            var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Worker);
             var local=body.Sweep;
             var size=local.size;
             Bounds Original(Matrix4x4 p) => new Bounds(p.MultiplyPoint3x4(local.center),new Vector3(
@@ -1514,10 +1533,10 @@ namespace Crossing.Editor
                 if (draw.camera==b) reflected+=count;
             });
             RidgePresentationFrame frame=default;
-            void Show(int reused,int first=1,long sighting=1,int viewer=0,bool scaled=false)
+            void Show(int reused,int first=1,long sighting=1,int viewer=0,RidgeScaleSnapshot? snapshot=null)
             {
                 Contact Worker(int id,long stamp) => new Contact {
-                    Id=id,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=stamp,WorldScale=scaled };
+                    Id=id,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=stamp };
                 var view=DuelView.EditorAudience(roster,viewer,new[]{Worker(first,sighting),Worker(3-first,1)});
                 direct=reflected=0;
                 frame=new RidgePresentationFrame(view,++sequence,1,sequence,1);
@@ -1526,13 +1545,13 @@ namespace Crossing.Editor
                 {
                     var actor=new RidgeActorKey(view,view.Units[i]);
                     company.Add(actor,i==0 ? point : Vector3.forward+Vector3.right*32,
-                        i==0 ? turn : Quaternion.identity,0,0,i==0 ? deck : default,false,worldScale:scaled);
+                        i==0 ? turn : Quaternion.identity,0,0,i==0 ? deck : default,snapshot:snapshot);
                 }
                 Reject<InvalidOperationException>(()=>company.WorldSweep(0));
                 company.Draw();
                 Check(company.ReusedPoses==reused && direct==1 && reflected==1,
                     $"Fresh sweep {sequence} reused {company.ReusedPoses}/{reused}, cameras {direct}/{reflected}.");
-                var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Worker,scaled);
+                var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Worker,snapshot);
                 var pose=Matrix4x4.TRS(point,turn,fit.Body);
                 var expected=new Bounds(pose.MultiplyPoint3x4(local.center),Vector3.zero);
                 for (int i=0;i<8;++i)
@@ -1555,12 +1574,15 @@ namespace Crossing.Editor
             Show(1,2,2);
             Show(0,2,2,1);
             Show(2,2,2,1);
-            Show(RidgeWalkerFit.For(Side.Custodians,Hull.Worker,true).Body.Equals(
-                RidgeWalkerFit.For(Side.Custodians,Hull.Worker,false).Body) ? 2 : 0,2,2,1,true);
+            var scale=RidgeScale.Default;
+            var worker=scale.For(Side.Custodians,Hull.Worker);
+            var resized=scale.With(new RidgeScaleEdit(worker.Key,worker.Width*95/100,worker.Depth,worker.Height));
+            Show(0,2,2,1,resized);
+            Show(2,2,2,1,resized);
             Reject<InvalidOperationException>(()=>company.Begin(a,b,frame));
             company.Clear();
             Reject<InvalidOperationException>(()=>company.WorldSweep(0));
-            Show(0,2,2,1,true);
+            Show(0,2,2,1,resized);
 
             // A missing or undersized producer cannot publish local bounds.
             using var jobs=new Jobs(2);
@@ -1613,7 +1635,7 @@ namespace Crossing.Editor
                 else if (draw.camera == b) reflected += count;
             });
             void Add(int id,Camera lens) => company.Add(new RidgeActorKey(id,0,Side.Custodians,Hull.Worker,1),
-                new Vector3(lens.transform.position.x,0,1),Quaternion.identity,0,0,default,false);
+                new Vector3(lens.transform.position.x,0,1),Quaternion.identity,0,0,default);
             company.Begin(a,b,Sample(1));
             Add(1,a);
             company.BeforeMirrorSchedule = FailMirror;
@@ -1718,7 +1740,7 @@ namespace Crossing.Editor
                 direct=mirror=0;
                 company.Begin(a,b,new RidgePresentationFrame(report,++sequence,1,time,delta));
             }
-            void Add() => company.Add(key,Vector3.forward,Quaternion.identity,0,0,default,false);
+            void Add() => company.Add(key,Vector3.forward,Quaternion.identity,0,0,default);
             Begin(view);
             Check(view.IsPublished && !company.TryRetain(1),"A cold sample reused a pose.");
             Add();
@@ -1793,7 +1815,7 @@ namespace Crossing.Editor
             });
             company.Begin(a,b,Sample(1));
             void Add(int i,float x) => company.Add(new RidgeActorKey(i,0,Side.Custodians,Hull.Worker,1),
-                new Vector3(x,0,1),Quaternion.Euler(0,45,0),0,0,Vector4.zero,false);
+                new Vector3(x,0,1),Quaternion.Euler(0,45,0),0,0,Vector4.zero);
             for (int i = 1; i < capacity; ++i) Add(i,100);
             Add(capacity,b.transform.position.x);
             Reject<InvalidOperationException>(() => Add(capacity+1,0));
@@ -1811,7 +1833,7 @@ namespace Crossing.Editor
             camera.transform.position = new Vector3(0,ValleyFall.Water+8,-15);
             camera.transform.LookAt(new Vector3(0,ValleyFall.Water,5));
             using var mirror = new RiverMirror(camera,"ProjectionCheck",wideRiver:true);
-            mirror.Prepare();
+            mirror.Prepare(RiverMirrorFormatTests.WaterAt(Vector3.up * ValleyFall.Water));
             var reflected = mirror.Lens;
             Check(mirror.WaterInView && reflected.enabled && reflected.targetTexture != null,"River camera not prepared.");
             Check(reflected.transform.position.y < ValleyFall.Water &&

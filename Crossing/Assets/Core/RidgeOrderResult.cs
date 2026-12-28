@@ -17,7 +17,9 @@ namespace Crossing
         Target = 4, Capacity = 5, Budget = 6, Prerequisite = 7,
         Study = 8, Producer = 9, Power = 10, Compute = 11, Suspended = 12,
         Exit = 13, Assembly = 14, Route = 15, Unsafe = 16, Returning = 17,
-        QueueEnded = 18, QueueFull = 19, Waiting = 20, Grid = 21, Occupied = 22
+        QueueEnded = 18, QueueFull = 19, Waiting = 20, Grid = 21, Occupied = 22,
+        // Local live status from the private standby byte, never a job receipt.
+        EscortEnded = 23
     }
 
     // The original job ID is unique within its match and issuing seat. A
@@ -72,6 +74,7 @@ namespace Crossing
             RidgeReason.Unsafe => ("Route unsafe or out of sight", "Check the route or issue a direct order."),
             RidgeReason.Returning => ("Crew awaiting return", "Keep an exit clear."),
             RidgeReason.QueueEnded => ("Order ended · target unavailable", "No queued orders remain.\nSelect a new target or route."),
+            RidgeReason.EscortEnded => ("Escort ended · ally unavailable", "Select a guard and one ally.\nChoose Escort to reassign."),
             RidgeReason.Waiting => ("Waiting in queue", "Check the earlier jobs."),
             RidgeReason.Occupied => ("Work area occupied", "Send the builder to wait or choose another site."),
             _ => ("Order unavailable", "Check the selected actor and action.")
@@ -82,7 +85,7 @@ namespace Crossing
         public static RidgeOrderResult PreviewSite(DuelView view, Directive order)
         {
             if (view.Winner >= 0 || view.Plan == 0 || !RidgeSiting.IsPlacement(order.Action) ||
-                !DirectiveCodec.RidgeFrame(order, view.Solo, view.Layout.WorldScale))
+                !DirectiveCodec.RidgeFrame(order, view.Solo))
                 return new RidgeOrderResult(view.Tick, view.Seat, order.Unit, RidgeOrderStage.Refused, RidgeReason.InvalidOrder);
             var kind = RidgeSiting.Kind(order.Action);
             if (RidgeSiting.Probe(view, order.Unit, kind, order.X, order.Y, order.Heading, out var reason).Length != 0)
@@ -116,7 +119,10 @@ namespace Crossing
                 }
                 else if (ticket == 0)
                 {
-                    if (u.WorldScale && u.Kind == Hull.Patrol && u.Standby == Standby.NoWork && u.Orders.Length == 0)
+                    if (u.Kind == Hull.Patrol && u.Standby == Standby.EscortEnded)
+                        return new RidgeOrderResult(view.Tick, view.Seat, unit, RidgeOrderStage.Interrupted,
+                            RidgeReason.EscortEnded, pending:u.Orders.Length);
+                    if (u.Kind == Hull.Patrol && u.Standby == Standby.NoWork && u.Orders.Length == 0)
                         return new RidgeOrderResult(view.Tick, view.Seat, unit, RidgeOrderStage.Interrupted, RidgeReason.QueueEnded);
                     var reason = u.RouteHeld ? RidgeReason.Route :
                         u.Standby is Standby.Unsafe or Standby.NoLane or Standby.Stalled ? From(u.Standby) : RidgeReason.None;
@@ -142,7 +148,7 @@ namespace Crossing
             if (u.Detail.Offline || u.Kind == Hull.Workshop && u.Detail.Mode == FieldOp.Service)
                 return RidgeReason.Producer;
             if (RidgeDesigns.Need(view, u.Jobs[0].Kind).Length != 0) return RidgeReason.Prerequisite;
-            if (u.State == Work.Blocked) return u.WorldScale && u.Bay != 0 ? RidgeReason.Assembly : RidgeReason.Exit;
+            if (u.State == Work.Blocked) return u.Bay != 0 ? RidgeReason.Assembly : RidgeReason.Exit;
             return RidgeReason.None;
         }
     }

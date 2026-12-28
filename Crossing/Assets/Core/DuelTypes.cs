@@ -360,12 +360,11 @@ namespace Crossing
         {
             internal int Id, Seat, Health, Maximum, Heading, BuildTicks, FieldStage;
             internal Hull Kind;
-            internal bool WorldScale;
             internal Side? Faction;
             internal bool Same(in Appearance other) =>
                 Id==other.Id && Seat==other.Seat && Health==other.Health && Maximum==other.Maximum &&
                 Heading==other.Heading && BuildTicks==other.BuildTicks && FieldStage==other.FieldStage &&
-                Kind==other.Kind && WorldScale==other.WorldScale && Faction==other.Faction;
+                Kind==other.Kind && Faction==other.Faction;
         }
 
         internal struct Motion
@@ -590,7 +589,7 @@ namespace Crossing
         public int BuildTicks { get => picture.Body.Data.BuildTicks; set => Write.BuildTicks=value; }
         public int FieldStage { get => picture.Body.Data.FieldStage; set => Write.FieldStage=value; }
         public Hull Kind { get => picture.Body.Data.Kind; set => Write.Kind=value; }
-        public bool WorldScale { get => picture.Body.Data.WorldScale; set => Write.WorldScale=value; }
+
         // Derived from the public seat assignment, never a separate wire value.
         public Side? Faction { get => picture.Body.Data.Faction; set => Write.Faction=value; }
 
@@ -1359,23 +1358,15 @@ namespace Crossing
         }
     }
 
-    // This match identity is independent of survey and field format.
-    // Rules are immutable for the lifetime of the host and its recording.
-    public enum RidgeCombatRules : byte { Original=1, District=2, Transit=3, Braced=4, Grounded=5 }
-
     // A brace belongs to the vehicle. Port and starboard are its own
     // sides, independent of either seat, heading on screen or camera.
     [Flags] public enum GuardBrace : byte { None=0, Port=1, Starboard=2, Both=Port|Starboard }
 
     public static class RidgeCombatProfile
     {
-        public static bool Travels(this RidgeCombatRules rules) =>
-            rules==RidgeCombatRules.Transit || rules.HasBraces();
-        public static bool HasBraces(this RidgeCombatRules rules) =>
-            rules is RidgeCombatRules.Braced or RidgeCombatRules.Grounded;
         public static bool BraceService(Hull kind) => kind is Hull.Worker or Hull.Cradle or Hull.Workshop;
-        public static bool ValidBraces(this RidgeCombatRules rules,Hull kind,GuardBrace value) =>
-            value==GuardBrace.None || rules.HasBraces() && kind==Hull.Patrol &&
+        public static bool ValidBraces(Hull kind,GuardBrace value) =>
+            value==GuardBrace.None || kind==Hull.Patrol &&
             (value&~GuardBrace.Both)==0;
     }
 
@@ -1405,29 +1396,24 @@ namespace Crossing
             long start = through - count;
             return start == previous || (start > previous && start <= retired);
         }
-        public static int HistoryLimit(bool worldScale) => worldScale ? Limit :
-            RidgeCapacity.PairedSeats*(RidgeEconomy.Capacity + RidgeConfig.MaxBuildingsPerSide);
         // A single publication may hold an instant/launch and a repair per
         // actor plus one segment and one terminal per earlier round. Reserve
         // against the installed roster, never the concealed current count.
-        private static int Reserve(int actors, RidgeCombatRules rules) =>
-            rules.Travels() ? checked(2*actors+2*Duel.FlightLimit) : actors;
-        public static int HistoryLimit(bool worldScale, RidgeCombatRules rules) =>
-            Reserve(HistoryLimit(worldScale),rules);
-        public static int NetworkLimit(RidgeCombatRules rules) => Reserve(Backlog,rules);
+        private static int Reserve(int actors) => checked(2*actors+2*Duel.FlightLimit);
+        public static int HistoryLimit => Reserve(Limit);
+        public static int NetworkLimit => Reserve(Backlog);
 
         // The recent tail participates in checkpoint fingerprints. A bigger
         // installation must not change a replay of the same match rules.
         // Preserve the paired opening allowance. Extended deployments reserve
         // every participant's admitted mobile and site slots, including allies.
-        internal static int SeatWindow(bool worldScale, RidgeConfig rules, RidgeRoster roster)
+        internal static int SeatWindow(RidgeConfig rules, RidgeRoster roster)
         {
-            if (!worldScale) return HistoryLimit(false);
             int mobile = roster.Paired ? Math.Max(RidgeCapacity.InitialMobile, rules.Capacity) : rules.Capacity;
             return roster.Count * (mobile + RidgeCapacity.Sites);
         }
-        internal static int ObserverWindow(bool worldScale, RidgeConfig rules, RidgeRoster roster) =>
-            Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(worldScale, rules, roster));
+        internal static int ObserverWindow(RidgeConfig rules, RidgeRoster roster) =>
+            Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(rules, roster));
 
         internal static void Expire(BattleHistory events, int tick)
         {
@@ -1518,16 +1504,16 @@ namespace Crossing
 
         // Packet readers own time, map and serial validation. In particular,
         // zero health loss alone never establishes an intercepted shot.
-        public readonly bool ValidPayload(RidgeCombatRules rules)
+        public readonly bool ValidPayload()
         {
-            if(!RidgeImpactResult.Known(rules) || !ValidBore()) return false;
+            if(!ValidBore()) return false;
             // A non-hull consequence cannot masquerade as a stopped
             // impact, a health delta or a directed shot from a repairer.
             if(Brace!=GuardBrace.None || Outcome is RidgeImpactOutcome.BraceHit or RidgeImpactOutcome.BraceRepair)
             {
                 // A persistent contact can lose both supports, but each
                 // swept contact or paid cycle acts on just one side.
-                if(Brace is GuardBrace.None or GuardBrace.Both || !rules.ValidBraces(Hull.Patrol,Brace) ||
+                if(Brace is GuardBrace.None or GuardBrace.Both || !RidgeCombatProfile.ValidBraces(Hull.Patrol,Brace) ||
                     Damage!=0 || Repaired!=0 || Lethal || Target<=0) return false;
                 if(Outcome==RidgeImpactOutcome.BraceRepair)
                     return Phase==RidgeEventPhase.Instant && Source>0 && Source!=Target &&
@@ -1538,7 +1524,7 @@ namespace Crossing
             }
             if(Phase!=RidgeEventPhase.Instant)
             {
-                if(!rules.Travels() || Repaired!=0 || Serial<=0 ||
+                if(Repaired!=0 || Serial<=0 ||
                     LaunchSerial<0 || LaunchSerial>Serial) return false;
                 bool point=X==TX && Y==TY && Z==TZ;
                 bool empty=Damage==0 && !Lethal && Outcome==RidgeImpactOutcome.None;
@@ -1560,7 +1546,6 @@ namespace Crossing
                 return Repaired is >=1 and <=100 && Damage==0 && Source>0 &&
                     (Source!=Target || X==TX && Y==TY) && !Lethal && Outcome==RidgeImpactOutcome.None;
             if(Source<=0 && !(Source==-1 && X==TX && Y==TY)) return false;
-            if(rules==RidgeCombatRules.Original) return Outcome==RidgeImpactOutcome.None && Damage>0;
             return Damage>0 ? Outcome==RidgeImpactOutcome.Hull :
                 Damage==0 && !Lethal && Outcome==RidgeImpactOutcome.ZeroHull;
         }
@@ -1586,9 +1571,9 @@ namespace Crossing
         public int KeepAlloy { get => storedKeepAlloy; set { RequireWriter(); storedKeepAlloy=value; } }
         private int storedKeepRare;
         public int KeepRare { get => storedKeepRare; set { RequireWriter(); storedKeepRare=value; } }
-        private RidgeConfig storedConfig=RidgeConfig.Default;
+        private RidgeConfig storedConfig=RidgeConfig.Standard;
         public RidgeConfig Config { get => storedConfig; set { RequireWriter(); storedConfig=value; } }
-        private RidgeConfig storedFutureStats=RidgeConfig.Default;
+        private RidgeConfig storedFutureStats=RidgeConfig.Standard;
         public RidgeConfig FutureStats { get => storedFutureStats; set { RequireWriter(); storedFutureStats=value; } }
         private bool storedSolo;
         public bool Solo { get => storedSolo; set { RequireWriter(); storedSolo=value; } }
@@ -1633,8 +1618,10 @@ namespace Crossing
         public int GridPriority { get => storedGridPriority; set { RequireWriter(); storedGridPriority=value; } }
         private int storedSalvaged;
         public int Salvaged { get => storedSalvaged; set { RequireWriter(); storedSalvaged=value; } }
-        private RidgeMap storedLayout=RidgeMap.Reference;
-        public RidgeMap Layout { get => storedLayout; set { RequireWriter(); storedLayout=value; } }
+        // Publishing and decoding assign the actual match survey. Creating
+        // an empty report must not generate a second, unrelated landscape.
+        private RidgeMap? storedLayout;
+        public RidgeMap Layout { get => storedLayout ?? RidgeMap.Reference; set { RequireWriter(); storedLayout=value; } }
         private int storedAlloyFraction;
         public int AlloyFraction { get => storedAlloyFraction; set { RequireWriter(); storedAlloyFraction=value; } }
         private int storedRareFraction;
@@ -1673,8 +1660,6 @@ namespace Crossing
         public int ConfigRevision { get => storedConfigRevision; set { RequireWriter(); storedConfigRevision=value; } }
         private Side storedOwn;
         public Side Own { get => storedOwn; set { RequireWriter(); storedOwn=value; } }
-        private RidgeCombatRules storedCombatRules=RidgeCombatRules.Original;
-        public RidgeCombatRules CombatRules { get => storedCombatRules; set { RequireWriter(); storedCombatRules=value; } }
         private int storedGuardSpeed;
         public int GuardSpeedMmPerSecond { get => storedGuardSpeed; set { RequireWriter(); storedGuardSpeed=value; } }
         private Arena storedMap;

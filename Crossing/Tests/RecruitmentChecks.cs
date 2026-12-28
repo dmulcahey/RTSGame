@@ -239,7 +239,7 @@ namespace Crossing
             var cfg=Preset((GridField("startAlloy"),260),(GridField("fog"),0),
                 (GridField("packCost"),8),(GridField("packTicks"),6),(GridField("magazine"),4));
             var map=RidgeMap.Generate(68231,seat!=0);
-            var d=Scenario.Open(Arena.Ridge,seat==0?Side.Custodians:Side.FarShore,Side.Custodians,cfg,false,map,0, freePlacement:false);
+            var d=Scenario.Open(Arena.Ridge,seat==0?Side.Custodians:Side.FarShore,Side.Custodians,cfg,false,map);
             Order(d,0,Maneuver.Commit,1);
             Order(d,1,Maneuver.Commit,1);
             int worker=Own(d,seat,Hull.Worker).Id;
@@ -251,7 +251,15 @@ namespace Crossing
                 Require(own.PaidAlloy==held && own.PaidRare==0 && d.View(seat).Stock==stock &&
                     rival.PaidAlloy==0 && rival.PaidRare==0,"Incorrect private worker reservation");
             }
-            Order(d,seat,Maneuver.Found,worker,2);
+            // Start at a legal field landing. Nothing may move or release
+            // the worker between the paid plant order and the request to
+            // replace it with an unbuilt deck using its existing escrow.
+            var field=d.View(seat);
+            int span=RidgeBridgePermit.NextSpan(field);
+            Require(span>=0,"No field bridge slot");
+            Require(field.Layout.TryBridgeSite(span,field.Layout.MainY,out int y),"No escrow crossing");
+            d.StageReach(worker,(RidgeBridgePermit.StandX(field.Layout,span,seat,Hull.Worker),y));
+            Order(d,seat,Maneuver.Found,worker,(int)WorksAction.TravelOrBuild);
             Held(260,0);
             // A quote alone neither claims a wreck nor releases a reservation.
             var report=ShelterPacket(d,seat);
@@ -263,15 +271,16 @@ namespace Crossing
                 RidgeRecruitment.From(ShelterPacket(d,1-seat)).CheckCapture(Packet(seat),chassis)==Standby.NoWork,
                 "Capture preview borrowed another worker's escrow or accepted another seat's worker");
             Held(260,0);
-            Order(d,seat,Maneuver.Engineer,worker,2);
+            Order(d,seat,Maneuver.SiteBridge,worker,span,y);
             Held(150,110);
+            Require(!d.View(seat).HomeWorks.Pending,"Bridge retained an independent plant claim");
             Order(d,seat,Maneuver.Stop,worker);
             Held(0,260);
 
             d=Match(cfg);
             worker=Own(d,seat,Hull.Worker).Id;
             int gun=d.EmptyGun(seat);
-            d.SetObserverFixture(worker,d.View(seat).Layout.BuildAt(d.View(seat).HomePad));
+            d.StageCourier(worker,gun);
             Order(d,seat,Maneuver.Resupply,worker,gun);
             Held(8,252);
             Order(d,seat,Maneuver.Stop,worker);

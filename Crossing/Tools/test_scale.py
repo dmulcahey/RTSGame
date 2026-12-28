@@ -141,7 +141,7 @@ class RosterStorage(unittest.TestCase):
                     continue
                 if kind == 'int' and count in {
                         'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages', 'RidgeCapacity.Participants',
-                        'FreeSpans?SpanCount:0', 'layout.FreeSpans?layout.SpanCount:0', 'v.Passages.Length'}:
+                        'FreePlacement?SpanCount:0', 'layout.FreePlacement?layout.SpanCount:0', 'v.Passages.Length'}:
                     continue
                 # The native bounds probe intentionally skips one full
                 # word. Both slices have a fixed bit width.
@@ -169,7 +169,7 @@ class RosterStorage(unittest.TestCase):
                     continue
                 yield match.group()
 
-        for sample in ('int[2*Width]', '(long,int,long)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
+        for sample in ('int[FreePlacement ? roster.Length : 0]', 'int[2*Width]', '(long,int,long)[Width]', '(double,double)[count]', 'Group[contacts.Length]', 'int[assigned.Count]', 'bool[graph.Length]',
                        'int[seats]', 'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))
@@ -465,14 +465,34 @@ class ScaleEdits(unittest.TestCase):
             path.write_bytes(data)
         self.invoke("check")
 
-    def test_classic_opening_and_direct_capacity_bindings(self):
+    def test_opening_and_direct_capacity_bindings(self):
         current = self.doc["capacity"]
-        for changes, error in ((dict(mobile=10, initialMobile=9, sites=1), "classic"),
-                               (dict(initialMobile=8), "opening")):
+        # A founding leader, five workers and three guards fit exactly.
+        # The smallest complete profile must not inherit a larger order floor.
+        opening = 1 + 5 + 3
+        _, bounds, _ = limits.inspect(self.root, current)
+        budget = opening * bounds["ordersPerActor"]
+        small = dict(current, mobile=opening, initialMobile=opening, command=dict(orders=budget))
+        limits.inspect(self.root, small)
+        for changes, error in ((dict(command=dict(orders=budget-1)), "command.orders"),
+                               (dict(initialMobile=opening-1), "opening")):
             with self.subTest(profile=changes):
-                cap = dict(current, **changes)
+                cap = dict(small, **changes)
                 with self.assertRaisesRegex(ValueError, error):
                     limits.inspect(self.root, cap)
+        rules = self.root / "Crossing/Assets/Core/RidgeRules.cs"
+        source = rules.read_text()
+        for value in (255, 256):
+            with self.subTest(wrecks=value):
+                changed, count = re.subn(r"\bWreckLimit\s*=\s*[0-9_]+;", f"WreckLimit = {value};", source)
+                self.assertEqual(count, 1)
+                rules.write_text(changed)
+                if value == 255:
+                    limits.inspect(self.root, current)
+                else:
+                    with self.assertRaisesRegex(ValueError, "wreck count"):
+                        limits.inspect(self.root, current)
+        rules.write_text(source)
         path = self.root / "Crossing/Assets/Core/RidgeCapacity.cs"
         original = path.read_text()
         for field in ("Mobile", "RenderApertures", "SaveOrders", "WireMobile"):

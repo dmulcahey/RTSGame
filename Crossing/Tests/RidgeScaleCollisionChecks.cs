@@ -71,9 +71,9 @@ namespace Crossing
 
         private static Duel ScaleDoorMatch()
         {
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,SiegeRules(),worldScale:true);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,SiegeRules());
             Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady &&
-                game.View(0).Layout.WorldScale,"Scaled collision fixture did not start.");
+                ReferenceEquals(game.View(0).Layout.Scale,game.Scale),"Scaled collision fixture did not start.");
             return game;
         }
 
@@ -87,8 +87,8 @@ namespace Crossing
                 RidgeScale.Gap(Hull.Patrol,Hull.Heavy)==2450 && RidgeScale.Gap(Hull.Heavy,Hull.Heavy)==2800,
                 "Mixed-hull spacing lost the extreme travel envelope or the historical minimum.");
             const int x=OriginX-30000,y=SouthY-16000;
-            var scaled=RidgeMap.Reference.AtScale(true);
-            var host=new RidgeSite(true,11,0,Hull.Depot,x,y,377);
+            var scaled=RidgeMap.Reference;
+            var host=new RidgeSite(11,0,Hull.Depot,x,y,377);
             var field=scaled.WithSites(new[]{host});
             foreach (var kind in new[]{Hull.Worker,Hull.Scout,Hull.Patrol,Hull.Heavy})
             for (int i=0;i<RidgeSite.ExitCount;i++)
@@ -102,8 +102,8 @@ namespace Crossing
                 !RidgeConvoy.Fits(field,Hull.Heavy,close.X,close.Y) &&
                 RidgeConvoy.Plan(field,Hull.Heavy,x+13000,y,close.X,close.Y)==null,
                 "A Heavy used a worker-only stand.");
-            var empty=ConvoyBoard(68231).AtScale(true).WithSites(Array.Empty<RidgeSite>());
-            const int west=SouthY-156347,east=west+10501;
+            var empty=ConvoyBoard(68231).WithSites(Array.Empty<RidgeSite>());
+            const int west=HighField,east=west+10501;
             var steel=empty.WithGround(4,2,west,0,farY:east);
             var cable=empty.WithGround(4,2,west,0,true,east);
             foreach (var design in RidgeDesigns.All)
@@ -132,7 +132,7 @@ namespace Crossing
                     Require((px,py)==(OriginX+24000,east+12000),"Aligned route lost its exact goal.");
                 }
             }
-            var twoDecks=steel.WithGround(12,3,west-32000,0,true);
+            var twoDecks=steel.WithGround(12,3,HighExtra,0,true);
             double ShuttleCost(RidgeMap map)
             {
                 var route=RidgeConvoy.Plan(map,Hull.Shuttle,OriginX-24000,west+6000,OriginX+24000,east+12000);
@@ -148,8 +148,8 @@ namespace Crossing
             // projects over 5.22 m of its actual width and length.
             const Hull rig=Hull.Sifter;
             var pinch=scaled.WithSites(new[]{
-                new RidgeSite(1,0,Hull.Tower,x-3600,y,1000,4000,worldScale:true),
-                new RidgeSite(2,0,Hull.Tower,x+3600,y,1000,4000,worldScale:true)});
+                new RidgeSite(1,0,Hull.Tower,x-3600,y,1000,4000),
+                new RidgeSite(2,0,Hull.Tower,x+3600,y,1000,4000)});
             Require(!RidgeConvoy.Fits(pinch,rig,x,y) && RidgeConvoy.Fits(pinch,rig,x,y,0) &&
                 !RidgeConvoy.Fits(pinch,rig,x,y,60) &&
                 RidgeConvoy.Plan(pinch,rig,x,y+9000,x,y,heading:0)!=null &&
@@ -277,7 +277,7 @@ namespace Crossing
                     "Actual occupant failed to hold the original paid Heavy through damage.");
                 var checkpoint=game.CaptureCheckpoint();
                 var other=Scenario.Staged(checkpoint.Restore());
-                Require(checkpoint.State.SequenceEqual(other.SaveState()) && other.View(0).Layout.WorldScale,
+                Require(checkpoint.State.SequenceEqual(other.SaveState()) && other.View(0).Layout.Scale.PhysicalRevision==game.Scale.PhysicalRevision,
                     "Blocked ticket failed exact scaled restoration.");
                 var cancel=new Directive(Maneuver.CancelJob,host,job.Id);
                 Require(game.Apply(0,cancel) && !game.Apply(0,cancel),"Repeated blocked cancellation refunded twice.");

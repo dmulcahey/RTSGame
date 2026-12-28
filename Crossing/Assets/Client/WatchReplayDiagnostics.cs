@@ -64,11 +64,17 @@ namespace Crossing
                 owner.RemoveLog = () => Application.logMessageReceived -= OnLog;
                 while (true)
                 {
+                    bool waiting;
                     try
                     {
-                        bool more = owner.MoveNext();
                         if (fault != null) throw new InvalidOperationException(fault);
-                        if (!more) { Application.Quit(0); break; }
+                        waiting = watchViewer?.WaitForViewer() == true;
+                        if (!waiting)
+                        {
+                            bool more = owner.MoveNext();
+                            if (fault != null) throw new InvalidOperationException(fault);
+                            if (!more) { Application.Quit(0); break; }
+                        }
                     }
                     catch (Exception failure)
                     {
@@ -78,7 +84,7 @@ namespace Crossing
                         Application.Quit(2);
                         break;
                     }
-                    yield return owner.Current;
+                    yield return waiting ? null : owner.Current;
                 }
             }
             finally
@@ -149,11 +155,11 @@ namespace Crossing
             yield return null;
             watch = player;
             SwitchReport(pov);
-            LateUpdate();
+            WatchPresent(false);
             yield return null;
             ReplaySeek(tick, applied);
             if (watch != player || view == null) throw new InvalidDataException("Watch could not seek. " + libraryNote);
-            LateUpdate();
+            WatchPresent(false);
             yield return null;
             var camera = ridge!.CameraPath;
             string preset = Setting("CAMERA");
@@ -174,7 +180,7 @@ namespace Crossing
                 render();
                 if (rendered() <= prior) throw new InvalidOperationException("No Watch camera completion.");
                 int actualTime = BitConverter.SingleToInt32Bits(ridge.UnitTime);
-                if (frame >= 2 && actualTime == expectedTime) break;
+                if (frame >= 2 && actualTime == expectedTime && !ridge.SurveyPending) break;
                 if (frame >= 120) throw new TimeoutException($"Motion at {ridge.UnitTime:R}s ({actualTime:X8}, expected {expectedTime:X8}), Watch tick {player.Tick}, input {player.Applied}.");
                 yield return null;
             }

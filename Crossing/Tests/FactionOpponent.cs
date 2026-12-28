@@ -52,12 +52,12 @@ namespace Crossing
         // orders. The AI must use the observed machine at this actual exit.
         public static void FactionBlockade()
         {
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
-            var cfg=RidgeConfig.Default;
+            var map=RidgeMap.Generate(68231,false);
+            var cfg=RidgeConfig.Standard;
             for (int seat=0;seat<2;seat++)
             {
                 var west=seat==0 ? Side.Custodians : Side.FarShore;
-                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map,worldScale:false);
+                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
                 var point=ServiceBay(d.View(seat));
                 int host=d.StageServiceSite(seat,Hull.Depot,point);
                 var door=new RidgeSite(host,seat,Hull.Depot,point.X,point.Y).Exit(0);
@@ -80,13 +80,13 @@ namespace Crossing
         // patient and keep it still through a real, paid repair interval.
         public static void FactionCare()
         {
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
-            var cfg=RidgeConfig.Default;
+            var map=RidgeMap.Generate(68231,false);
+            var cfg=RidgeConfig.Standard;
             for (int seat=0;seat<2;seat++)
             foreach (var side in new[]{Side.Custodians,Side.FarShore})
             {
                 var west=seat==0 ? side : side==Side.Custodians ? Side.FarShore : Side.Custodians;
-                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map,worldScale:false);
+                var d=Scenario.Open(Arena.Ridge,west,Side.Custodians,cfg,false,map);
                 var kind=side==Side.Custodians ? Hull.Cradle : Hull.Workshop;
                 var action=side==Side.Custodians ? FieldOp.Recover : FieldOp.Service;
                 var point=ServiceBay(d.View(seat));
@@ -110,7 +110,7 @@ namespace Crossing
         // After spotting, only the two ordinary Watch opponents give orders.
         public static void FactionDenial()
         {
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var map=RidgeMap.Generate(68231,false);
             var normal=RiverSettings();
             int plan=GridField("thinkTicks");
             Require(normal.TrySet(plan,RidgeConfig.Setting(plan).Min,out var fast),"Faster planning");
@@ -136,8 +136,8 @@ namespace Crossing
 
         private static byte[] DenialWatch(RidgeMap map,RidgeConfig cfg,int seat,bool friend,int speed,out byte[] staged)
         {
-            // The original denial fixture parks guards at measured v2 abutments.
-            var watch=new RidgeWatch(Side.FarShore,cfg,map,0,worldScale:false){SpeedTenths=speed};
+            // Stage observers and defenders around the field crossing chosen on this survey.
+            var watch=new RidgeWatch(Side.FarShore,cfg,map,0){SpeedTenths=speed};
             var d=watch.WatchFixture;
             using var recording=Scenario.Record(d,snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
             var v=d.View(seat);
@@ -145,12 +145,12 @@ namespace Crossing
             int dir=seat==0 ? -1 : 1;
             Require(v.Layout.TryBridgeSite(span,SouthY,out int y),"No candidate field crossing");
             var builder=Own(d,seat,Hull.Worker);
-            d.StageReach(builder.Id,(v.Layout.Approach(span,seat).X,y));
+            d.StageReach(builder.Id,(RidgeBridgePermit.StandX(v.Layout,span,seat,builder.Kind),y));
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field counter setup");
             Order(d,seat,Maneuver.SiteBridge,builder.Id,span,y);
             Advance(d,1+cfg.ThinkTicks*((cfg.BridgeTicks(v.Own,true)+cfg.ThinkTicks-1)/cfg.ThinkTicks));
             Require(d.View(seat).Layout.Open(span) && d.View(seat).Stock==v.Stock-cfg.BridgePrice(v.Own,true),
-                "Paid deck did not open");
+                $"Paid deck failed {v.Layout.Code} bank={seat} y={y}, open={d.View(seat).Layout.Open(span)}, stock={d.View(seat).Stock}, left={d.View(seat).Passages[span].Left}");
             int gun=d.FleetActor(seat,Hull.Heavy,(OriginX+dir*11500,y+2500));
             int scout=d.FleetActor(seat,Hull.Scout,(OriginX+dir*17000,y));
             int left=d.FleetActor(1-seat,Hull.Patrol,(OriginX-2500,y));
@@ -208,6 +208,9 @@ namespace Crossing
                     var hostile=cut.Units.Single(c=>c.Id==enemy);
                     var shot=RidgeTargeting.PointLine(hostile,eye.X,eye.Y);
                     long reach=cut.Config.Reach(hostile.Kind);
+                    Require(hostile.Kind==Hull.Heavy &&
+                        RidgeConvoy.Fits(cut.Layout,Hull.Heavy,hostile.X,hostile.Y),
+                        "Scout clearance admitted an unsupported Heavy");
                     Require(cut.Hostile(hostile.Seat) && shot.Square<=reach*reach &&
                         cut.Layout.FireLine(shot.X,shot.Y,eye.X,eye.Y),"Missing direct hostile fire");
                 }
@@ -267,9 +270,9 @@ namespace Crossing
         // changes orders, keeping stock, costs, site rules and fog intact.
         private static void FactionOpening(Side west,bool guided=false)
         {
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
-            var cfg=RidgeConfig.Default;
-            var d=Scenario.Open(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map,worldScale:false);
+            var map=RidgeMap.Generate(68231,false);
+            var cfg=RidgeConfig.Standard;
+            var d=Scenario.Open(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map);
             d.Think(0);
             d.Think(1);
             Require(d.BothReady && cfg.Fog,"Faction opening must use two committed, screened opponents");
@@ -405,13 +408,13 @@ namespace Crossing
         // the command and serialized seat report must agree with no support.
         public static void FactionResponse()
         {
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
-            var cfg=RidgeConfig.Default;
+            var map=RidgeMap.Generate(68231,false);
+            var cfg=RidgeConfig.Standard;
             for(int seat=0;seat<2;seat++)
             {
                 int other=1-seat;
                 Hull role=seat==0 ? Hull.Ward : Hull.Parasol;
-                Duel Start() => Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,worldScale:false);
+                Duel Start() => Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
                 var shown=Start();
                 var hidden=Start();
                 var absent=Start();

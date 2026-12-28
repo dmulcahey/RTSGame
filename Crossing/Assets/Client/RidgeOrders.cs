@@ -271,8 +271,8 @@ namespace Crossing
         {
             if (!v.Layout.FreePlacement)
             {
-                var legacy=Build(v,ids,PadFor(v,kind),kind);
-                return legacy.Allowed ? "" : legacy.Hint;
+                var order=Build(v,ids,PadFor(v,kind),kind);
+                return order.Allowed ? "" : order.Hint;
             }
             if (!Active(v)) return "Match inactive.";
             string? reason=null;
@@ -295,7 +295,7 @@ namespace Crossing
                 return new Order(kind==Hull.Dock ? "Point at a clear shoreline with open water for a launch." :
                     "Point at terrain to preview the footprint.");
             int x=foundation?.X ?? target.X,y=foundation?.Y ?? target.Y;
-            if (!DirectiveCodec.Bearing(heading) || !v.Layout.WorldScale && heading!=0)
+            if (!DirectiveCodec.Bearing(heading))
                 return new Order("Choose a valid heading.");
             var best=RidgeSiting.SelectBuilder(v,ids,kind,x,y,out string reason,foundation?.Id ?? 0,heading);
             if (best==null) return new Order(reason);
@@ -311,14 +311,9 @@ namespace Crossing
 
         internal static bool ValidSiteOrder(DuelView v,Directive d)
         {
-            if (!Active(v) || !v.Layout.FreePlacement || !DirectiveCodec.ValidExtension(d,v.Layout.WorldScale)) return false;
+            if (!Active(v) || !v.Layout.FreePlacement || !DirectiveCodec.ValidExtension(d)) return false;
             if (d.Action==Maneuver.ResumeSite)
                 return d.Y==0 && RidgeSiting.ResumeProbe(v,d.Unit,d.X).Length==0;
-            // Historical fixtures do not carry a deployment plan. Preserve
-            // their offline probe while live positions use the shared preview.
-            if (!v.Layout.WorldScale)
-                return RidgeSiting.IsPlacement(d.Action) &&
-                    RidgeSiting.Probe(v,d.Unit,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading).Length==0;
             return RidgeOrderResult.PreviewSite(v,d).Stage is RidgeOrderStage.Preview or RidgeOrderStage.Warning;
         }
 
@@ -441,18 +436,17 @@ namespace Crossing
                 mobile==1 ? "Move" : $"Move formation   ·   {mobile} units");
             if (held!=null) return new Order(held);
             if (producers>0) return new Order(target,Maneuver.Rally,target.X,target.Y,producers,"Set rally point");
-            if (v.Layout.Coastal)
-                foreach (var u in v.Units)
-                    if (Selected(v,ids,u) && (RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock))
-                        return new Order(u.Kind==Hull.Ferry ? "Use Choose landing at a shore, or right-click open water to sail." :
-                            "Choose open water for a vessel or dock rally.");
+            foreach (var u in v.Units)
+                if (Selected(v,ids,u) && (RidgeStats.Marine(u.Kind) || u.Kind==Hull.Dock))
+                    return new Order(u.Kind==Hull.Ferry ? "Use Choose landing at a shore, or right-click open water to sail." :
+                        "Choose open water for a vessel or dock rally.");
             return new Order("Select units to move, or a producer to set a rally point.");
         }
 
         // A modern large chassis approaches in its actual orientation. A
         // turning-disc check would reject narrow approaches it can use.
         private static bool PointFits(RidgeMap map,Hull kind,int x,int y) =>
-            map.WorldScale==RidgeConvoy.Large(kind) || RidgeConvoy.Fits(map,kind,x,y);
+            RidgeConvoy.Large(kind) || RidgeConvoy.Fits(map,kind,x,y);
 
         // Recheck both actor and target against the latest authorized state.
         // A stale enemy ID cannot become a march at its last known position.
@@ -461,8 +455,7 @@ namespace Crossing
             RidgeLocalSettings? preferences=null)
         {
             if (!order.Allowed) return 0;
-            if (!v.Layout.WorldScale && (order.Heading!=0 || order.Flags!=0) ||
-                !DirectiveCodec.KnownFlags(order.Flags) || !DirectiveCodec.Bearing(order.Heading)) return 0;
+            if (!DirectiveCodec.KnownFlags(order.Flags) || !DirectiveCodec.Bearing(order.Heading)) return 0;
             Directive Intent(Directive d) => new Directive(d.Action,d.Unit,d.X,d.Y,order.Heading,order.Flags,d.X2,d.Y2);
             bool Emit(Directive d) => send(Intent(d));
             if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
@@ -548,11 +541,10 @@ namespace Crossing
             if (owners==0) return 0;
             // Read once for this gesture. Recorded and queued orders retain
             // their absolute destinations when the player changes preferences.
-            if (!view.Layout.WorldScale) preferences=null;
             int pitch=water ? view.Layout.Marine.Separation : preferences?.DefaultPitch ?? RidgeFormation.DefaultPitch;
             int minimum=preferences?.RegionalMinimum ?? RidgeFormation.RegionalMinimum;
             int rings=preferences?.DiamondRings ?? RidgeFormation.DiamondRings;
-            var pending=new List<Contact>(Math.Min(ids.Count,view.Layout.WorldScale ? RidgeCapacity.Mobile : RidgeEconomy.Capacity));
+            var pending=new List<Contact>(Math.Min(ids.Count,RidgeCapacity.Mobile));
             var reserved=new List<(int x,int y,Hull kind)>();
             long sx=0,sy=0;
             foreach (var unit in view.Units)
@@ -567,12 +559,12 @@ namespace Crossing
                     sx+=unit.X;
                     sy+=unit.Y;
                 }
-                else if (unit.Seat==view.Seat && (!view.Layout.WorldScale || !water && !exact && ids.Count>=minimum))
+                else if (unit.Seat==view.Seat && (!water && !exact && ids.Count>=minimum))
                     reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
             }
             if (pending.Count==0) return 0;
             int eligible=pending.Count;
-            bool land=view.Layout.WorldScale && !water;
+            bool land=!water;
             if (land && onFormation!=null && eligible>RidgeCapacity.Mobile) return 0;
             RidgeFormation.Result? regional=null;
             if (land && !exact && eligible>1)
@@ -641,24 +633,19 @@ namespace Crossing
             // Reordered snapshots never change which actor gets a scarce slot.
             // An exact group move asks everyone to approach the same point.
             // Actual bodies can still hold one another up on arrival.
-            if (view.Layout.WorldScale)
-            {
-                pending.Sort((a,b)=>a.Id.CompareTo(b.Id));
-                if (exact) return RidgeFormation.WriteExact(view.Layout,pending,x,y,water,send);
-            }
+            pending.Sort((a,b)=>a.Id.CompareTo(b.Id));
+            if (exact) return RidgeFormation.WriteExact(view.Layout,pending,x,y,water,send);
             if (pending.Count==1)
             {
                 var actor=pending[0];
-                if (view.Layout.WorldScale && !water && !PointFits(view.Layout,actor.Kind,x,y)) return 0;
-                if (!view.Layout.WorldScale && RidgeConvoy.Large(actor.Kind) && RidgeConvoy.Plan(view.Layout,actor.Kind,actor.X,actor.Y,x,y)==null)
-                    return 0;
+                if (!water && !PointFits(view.Layout,actor.Kind,x,y)) return 0;
                 return send(new Directive(Maneuver.March,actor.Id,x,y)) ? 1 : 0;
             }
             // Probe each kind once per candidate.
             var fit=new sbyte[(int)RidgeDesigns.Last+1];
             bool ClearSlot(Hull kind,int tx,int ty)
             {
-                if (!water && (view.Layout.WorldScale || RidgeConvoy.Large(kind)))
+                if (!water)
                 {
                     ref var available=ref fit[(int)kind];
                     if (available==0) available=RidgeConvoy.Fits(view.Layout,kind,tx,ty) ? (sbyte)1 : (sbyte)-1;
@@ -666,7 +653,7 @@ namespace Crossing
                 }
                 foreach (var slot in reserved)
                 {
-                    int gap=Math.Max(pitch,view.Layout.WorldScale ? view.Layout.Scale.Gap(kind,slot.kind) : Duel.Gap(kind,slot.kind));
+                    int gap=Math.Max(pitch,view.Layout.Scale.Gap(kind,slot.kind));
                     if (Distance2(tx-slot.x,ty-slot.y)<(long)gap*gap) return false;
                 }
                 return true;
@@ -675,7 +662,7 @@ namespace Crossing
             // An intact formation can already have this exact footprint, just
             // translated. A clipped diamond's centroid need not be its aim.
             // Keep the usual terrain probes and reservations in either case.
-            bool aligned=view.Layout.WorldScale && !water && reserved.Count==0 && count<=RidgeCapacity.Mobile;
+            bool aligned=!water && reserved.Count==0 && count<=RidgeCapacity.Mobile;
             var first=pending[0];
             for(int i=1;aligned && i<count;i++)
                 aligned=pending[i].Kind==first.Kind && (pending[i].X-first.X)%pitch==0 && (pending[i].Y-first.Y)%pitch==0;

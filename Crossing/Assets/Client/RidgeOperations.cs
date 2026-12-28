@@ -34,7 +34,7 @@ namespace Crossing
             if (d.Action==Maneuver.Grid && d.Unit!=0)
             {
                 var site=RidgeSelection.Find(v,d.Unit);
-                if (!v.Layout.WorldScale || site==null || site.Seat!=v.Seat || !selected.Contains(d.Unit) ||
+                if (site==null || site.Seat!=v.Seat || !selected.Contains(d.Unit) ||
                     site.BuildTicks!=0 || !RidgeGrid.CanPrioritize(site.Kind)) return;
             }
             if(d.Action!=Maneuver.Grid)
@@ -208,7 +208,7 @@ namespace Crossing
                 blocked.GridHeld==RidgeGrid.Compute ? "Low compute" : "Power + compute";
             CommandTab(CommandTool.Services,Shortcut(RidgeKey.Utilities),"Services",ToggleUtilities,utilitiesOpen,status,blocked!=null);
             if(!utilitiesOpen) return;
-            if (v.Layout.WorldScale) SiteGrid(v);
+            SiteGrid(v);
             ui.Card(ServicesCard);
             void Line(int y,string text,Color tint,int size=16,bool bold=false) =>
                 ui.Text(new Rect(30,y,526,24),text,size,tint,bold);

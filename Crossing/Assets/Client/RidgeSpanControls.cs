@@ -28,10 +28,10 @@ namespace Crossing
             for (int i=0;i<v.Passages.Length;i++)
             {
                 var p=v.Passages[i];
-                if (!v.Layout.FreeSpans || i<2 || p.Built || p.Builder>0 || (used&(1<<i))!=0)
+                if (!v.Layout.FreePlacement || i<2 || p.Built || p.Builder>0 || (used&(1<<i))!=0)
                     rows.Add(i);
             }
-            if (v.Layout.FreeSpans)
+            if (v.Layout.FreePlacement)
             {
                 int next=RidgeBridgePermit.NextSpan(v,used);
                 if (next>=0) rows.Insert(Math.Min(2,rows.Count),next);
@@ -41,7 +41,7 @@ namespace Crossing
 
         private int PassageRows(DuelView v,List<int> rows)
         {
-            int spacing=v.Layout.Wilds ? 31 : 38;
+            const int spacing=31;
             bool pages=rows.Count>5;
             int start=pages ? Math.Max(0,rows.IndexOf(crossing))/4*4 : 0;
             int count=pages ? Math.Min(rows.Count-start,4) : rows.Count;
@@ -66,7 +66,7 @@ namespace Crossing
             {
                 int index=rows[start+row];
                 string summary=PassageReport(v,index);
-                ui.Button(new Rect(30,213+spacing*(row+(pages ? 1 : 0)),524,v.Layout.Wilds ? 28 : 34),
+                ui.Button(new Rect(30,213+spacing*(row+(pages ? 1 : 0)),524,28),
                     summary,()=>Choose(index),active:index==crossing,size:PassageSize(summary),binding:new HudTarget(index));
             }
             return 213+spacing*(pages ? 5 : count);
@@ -85,7 +85,7 @@ namespace Crossing
                 (v.Layout.SpanNearY(slot),v.Layout.SpanFarY(slot));
         }
 
-        // Project onto the actual public deck levels, including invalid
+        // Project onto the public reach, including occupied
         // ground. A blocked straight span does not rule out an angled pair.
         private bool BankPoint(DuelView v,Vector2 pixel,out int bank,out int y)
         {
@@ -95,14 +95,14 @@ namespace Crossing
             var map=v.Layout;
             var ray=ridge.InputRay(pixel);
             if (ray.direction.y>=-.001f) return false;
-            for (int i=0;i<2;i++)
+            foreach (var reach in map.BridgeShores)
             {
-                int level=i==0 ? RidgeMap.ShelfRise : 0;
+                int level=map.DeckHeight(reach.Min);
                 float distance=(level*.001f-ray.origin.y)/ray.direction.y;
                 if (distance<0 || distance>(ridge.Borrowed?.Far ?? ridge.Lens.farClipPlane)) continue;
                 var hit=ValleyScene.RayPoint(ray, distance);
                 int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
-                if (at<map.ShelfTop || at>map.Bottom || map.DeckHeight(at)!=level ||
+                if (at<reach.Min || at>reach.Max || map.DeckHeight(at)!=level ||
                     Mathf.Abs(hit.x)*1000>RidgeLayout.Bank+RidgeMap.BridgeHalfWidth) continue;
                 bank=hit.x<0 ? 0 : 1;
                 y=at;

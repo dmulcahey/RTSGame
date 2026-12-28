@@ -84,8 +84,8 @@ namespace Crossing
             using var data=new MemoryStream(bytes,true);
             using var reader=new BinaryReader(data);
             var io=new MatchStream(reader);
-            int version=Header(io,null,Scale,out _,out _,out _);
-            Setup(io,null,version,out var roster,out _,out _);
+            Header(io,null,Scale,out _,out _);
+            Setup(io,null,out var roster,out _,out _);
             if(roster.Paired) throw new InvalidOperationException("Expected an explicit roster");
             RidgeMap.Layers.CheckSurvey(io,layout.Survey);
             long result=data.Position+sizeof(int);
@@ -435,14 +435,14 @@ namespace Crossing
             var next=Read(Frame(game.View(viewer),7,prior:recovered),recovered)!;
             Require(next.ActiveMask==game.ActiveMask && receiver.Revision==7,"valid raw recovery refused");
 
-            var paired=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,worldScale:true);
+            var paired=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
             CommitRoster(paired);
             SeatPacket(paired.View(1),out var guest);
             Require(RidgeRoster.PairedLobby(guest,guest.Own,false) && guest.Hostile(0),"paired lobby control");
             NetworkChecks.RejectParticipation(guest,"retired paired participant",retired:0);
             Require(paired.Apply(0,new Directive(Maneuver.Concede)) && paired.Winner==1,"Paired settlement");
             CheckResult(paired);
-            var solo=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,worldScale:true);
+            var solo=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
             var bot=solo.View(1);
             Require(RidgeRoster.PairedReport(bot) && !RidgeRoster.PairedLobby(bot,bot.Own,true),
                 "Solo report admission conflated a recording with a human connection");

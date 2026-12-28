@@ -2,6 +2,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Crossing
 {
@@ -23,15 +25,13 @@ namespace Crossing
 
         private static void RidgeFiles()
         {
-            int outer = GridField("outerLimit");
-            var legacyDefaults = Preset((outer, 1)).ToArray();
-            var draft = RidgeConfig.Default.ToArray();
+            var draft = RidgeConfig.Standard.ToArray();
             for (int i = 0; i < draft.Length; i++)
             {
                 var field = RidgeConfig.Setting(i);
                 draft[i] = field.Initial == field.Max ? field.Min : field.Max;
                 if (field.Step > 1)
-                    Require(!RidgeConfig.Default.TrySet(i, field.Min + 1, out _),
+                    Require(!RidgeConfig.Standard.TrySet(i, field.Min + 1, out _),
                         $"Off-step value accepted for {field.Key}");
             }
             Require(RidgeConfig.TryCreate(draft, out var custom), "Alternate Ridge settings");
@@ -50,53 +50,37 @@ namespace Crossing
             Require(System.Text.Encoding.UTF8.GetByteCount(windows) + 3 <= RidgeConfig.MaxTextLength &&
                 RidgeConfig.TryImportText(windows, out var full, out _) && full.Equals(max),
                 "Largest editable preset with CRLF and UTF-8 signature exceeds the file budget");
-            const string old = "1,300,20,100,100,100,100,100,100,100,100";
-            Require(RidgeConfig.TryParse(old, out var prior) && prior.Equals(Preset((0, 300), (1, 20), (outer, 1))) &&
-                !RidgeConfig.TryParse(old + ",0", out _) && !RidgeConfig.TryParse("2" + old.Substring(1), out _),
-                "Legacy migration changed new defaults or accepted a partial version");
-            // Version 2 ended at Depot.ticks. Only complete old records get
-            // the historical starting crews and AI settings on upgrade.
-            const int v2Fields = 69;
+            // Values inside every narrower range must still serialize as current.
+            // A complete prior-width file must fail by identity even if every field fits.
             string version = $"version={RidgeConfig.Version}";
-            string v2Values = string.Join(",", custom.Encode().Split(',').Skip(1).Take(v2Fields));
-            string v2Lines = string.Join("\n", text.Split('\n')
-                .Where(s => s.Length > 0 && s[0] != '#').Skip(1).Take(v2Fields).Reverse());
-            string v2Text = "version=2\n" + v2Lines;
-            int[] upgraded = draft.Take(v2Fields).Concat(new[] { 5, 3, 60, 5 }).Concat(legacyDefaults.Skip(73)).ToArray();
-            const int v3Fields = 73;
-            string shortV3 = "3," + string.Join(",", draft.Take(v3Fields));
-            string textV3 = "version=3\n" + string.Join("\n", text.Split('\n')
-                .Where(line => line.Length > 0 && line[0] != '#').Skip(1).Take(v3Fields));
-            Require(RidgeConfig.TryParse(shortV3, out var upgraded3) &&
-                RidgeConfig.TryImportText(textV3, out var named3, out _) && named3.Equals(upgraded3) &&
-                upgraded3.ToArray().SequenceEqual(draft.Take(v3Fields).Concat(legacyDefaults.Skip(v3Fields))),
-                "Existing encounter settings should survive the inland expansion");
-            foreach(var (number,count) in new[]{(4,82),(5,102),(6,109),(7,124),(8,125),(9,149),(10,171),(11,183),(12,184),(13,187),(14,218)})
-            {
-                string compact=number+","+string.Join(",",draft.Take(count));
-                string named="version="+number+"\n"+string.Join("\n",text.Split('\n')
-                    .Where(line=>line.Length>0 && line[0]!='#').Skip(1).Take(count));
-                Require(RidgeConfig.TryParse(compact,out var migrated) &&
-                    RidgeConfig.TryImportText(named,out var converted,out _) && converted.Equals(migrated) &&
-                    migrated.ToArray().SequenceEqual(draft.Take(count).Concat(legacyDefaults.Skip(count))),
-                    $"v{number} failed migration");
-            }
-            Require(RidgeConfig.TryParse("2," + v2Values, out var oldValues) &&
-                RidgeConfig.TryImportText(v2Text, out var oldText, out error) &&
-                oldValues.ToArray().SequenceEqual(upgraded) && oldText.Equals(oldValues) &&
-                RidgeConfig.TryParse(oldText.Encode(), out var restored) && restored.Equals(oldValues) &&
-                !RidgeConfig.TryParse("2," + v2Values + ",1", out _) &&
-                !RidgeConfig.TryParse(RidgeConfig.Version + "," + v2Values, out _),
-                $"Ridge version 2 migration lost settings or misread the field count ({error})");
+            var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
+            int[] minima = fields.Select(f => f.Min).ToArray();
+            string values = string.Join(",", minima);
+            string lines = string.Join("\n", fields.Reverse().Select(f => $"{f.Key}={f.Min}"));
+            string compact = $"{RidgeConfig.Version},{values}";
+            string named = lines + "\n" + version;
+            Require(RidgeConfig.TryParse(compact, out var narrow) && narrow.Encode() == compact &&
+                RidgeConfig.TryImportText(named, out var unordered, out error) && unordered.Equals(narrow) &&
+                unordered.ToArray().SequenceEqual(minima) && unordered.Name == "Custom" &&
+                unordered.ExportText().Split('\n').Any(line => line.Trim() == version),
+                $"Narrow or reordered rules lost the current schema ({error})");
+            string retired = named.Replace(version, $"version={RidgeConfig.Version-1}");
+            foreach (int unsupported in Enumerable.Range(0, RidgeConfig.Version).Append(RidgeConfig.Version+1))
+                Require(!RidgeConfig.TryParse($"{unsupported},{values}", out _) &&
+                    !RidgeConfig.TryImportText(named.Replace(version, $"version={unsupported}"), out _, out error) &&
+                    error.Length != 0, $"Unsupported rules version {unsupported} accepted");
+            foreach (var invalid in new[] { compact.Substring(0, compact.LastIndexOf(',')), compact + ",1",
+                "0" + compact, "1,300,20,100,100,100,100,100,100,100,100",
+                $"{RidgeConfig.Version-2}," + string.Join(",", minima.SkipLast(1)) })
+                Require(!RidgeConfig.TryParse(invalid, out _), "Invalid compact preset accepted");
             string key = RidgeConfig.Setting(10).Key;
             string missing = string.Join("\n", text.Split('\n').Where(s => s.Split('=')[0].Trim() != key));
             foreach (string invalid in new[] { missing, text + "\nunknown=1", text + $"\n{key}=1",
-                missing + $"\n{key}=2", missing + $"\n{key}=2147483648", text.Replace(version, "version=99"),
-                text.Replace(version, "version=11"), text.Replace(version, "version=12"), text.Replace(version, "version=13"),
-                text.Replace(version, "version=14"),
-                text.Replace("outerLimit=1", ""),
-                text.Replace("outerLimit=1", "outerLimit=0"), text.Replace("outerLimit=1", "outerLimit=3"),
-                version + "\n" + v2Lines, v2Text + "\nstartingGuards=0", text + "\nattackStrength=6" })
+                missing + $"\n{key}=2", missing + $"\n{key}=2147483648", lines,
+                named + "\n" + version, text.Replace(version, "version=99"),
+                text.Replace("outerLimit=1", ""), text.Replace("outerLimit=1", "outerLimit=0"),
+                text.Replace("outerLimit=1", $"outerLimit={RidgeCapacity.Outer + 1}"),
+                named.Replace("reactionTicks=0", ""), text + "\nattackStrength=6" })
                 Require(!RidgeConfig.TryImportText(invalid, out _, out error) && error.Length > 0,
                     "Malformed Ridge settings were accepted or lacked an explanation");
 
@@ -107,96 +91,114 @@ namespace Crossing
                 string path = Path.Combine(root.FullName, "host");
                 var local = new RidgePresets(path);
                 var other = new RidgePresets(Path.Combine(root.FullName, "guest"));
-                Require(local.TryBoot(out var boot, out error) && boot.Equals(RidgeConfig.Default) &&
+                Require(local.TryBoot(out var boot, out error) && boot.Equals(RidgeConfig.Standard) &&
                     local.TryReadEditable(out var template, out error) && template.Equals(boot),
                     $"First use failed ({error})");
-                File.WriteAllText(local.EditablePath, v2Text);
-                Require(local.TryReadEditable(out var migrated, out error) &&
-                    migrated.ToArray().SequenceEqual(upgraded) && File.ReadAllText(local.EditablePath) == v2Text,
-                    $"Reading an older Ridge draft changed it ({error})");
+                // An unsupported schema must fail in each file reader, including
+                // an otherwise valid numbered revision. Do not rewrite user data.
+                string chosen = Path.Combine(path, "default.txt");
+                string snapshot = Path.Combine(path, "00000001.txt");
+                string body = "# Local revision 00000001\n# Name Prior\n" + retired;
+                string checksum = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
+                string original = $"# SHA256 {checksum}\n" + body;
+                File.WriteAllText(local.EditablePath, retired);
+                File.WriteAllText(chosen, retired);
+                File.WriteAllText(snapshot, original);
+                Require(!local.TryReadEditable(out _, out error) && error.Length > 0 &&
+                    !local.TryBoot(out _, out error) && error.Length > 0 &&
+                    !local.TryRead(1, out _, out _, out _, out error) && error.Contains("version") &&
+                    File.ReadAllText(local.EditablePath) == retired && File.ReadAllText(chosen) == retired &&
+                    File.ReadAllText(snapshot) == original, "Unsupported personal rules loaded or modified");
                 File.WriteAllText(local.EditablePath, text);
                 Require(local.TryReadEditable(out var read, out error) && read.Equals(custom),
                     $"Edited settings failed to load ({error})");
                 Require(!local.TrySave("../invalid", read, out _, out _) &&
-                    local.TrySave("Trial", read, out int first, out error) && first == 1 &&
-                    local.TrySave("Trial", boot, out int second, out error) && second == 2 &&
+                    local.TrySave("Trial", read, out int first, out error) && first == 2 &&
+                    local.TrySave("Trial", boot, out int second, out error) && second == 3 &&
                     local.TrySetDefault(read, out error), $"Named rules save failed ({error})");
                 var reopened = new RidgePresets(path);
-                var large=RidgeMap.Generate(615,false,4,extended:false).WithGap(26);
-                var small=RidgeMap.Generate(973,true,3,extended:false).WithCapacity(4).WithGap(28);
-                Require(large.Width==478 && small.Width==398 && large.Code!=small.Code &&
-                    local.TrySaveBoard(large,out int l,out _) && l==1 &&
-                    local.TrySaveBoard(small,out int s,out _) && s==2 &&
-                    reopened.TryBoard(1,out int total,out var same,out _) && total==2 &&
-                    reopened.TryBoard(0,out _,out var nextBoard,out _) &&
-                    same.Blueprint()==large.Blueprint() && nextBoard.Blueprint()==small.Blueprint() &&
-                    same.GapMetres==26 && same.Code==large.Code && nextBoard.GapMetres==28 && nextBoard.Code==small.Code &&
-                    !other.TryBoard(1,out _,out _,out _),"map identities persisted across sessions");
-                var legacy=large.Blueprint(true);
-                Require(RidgeMap.TryBlueprint(legacy,out var convertedBoard) && convertedBoard.Blueprint()==large.Blueprint() &&
-                    convertedBoard.Capacity==6 && !RidgeMap.TryBlueprint(legacy.Replace("4,2,0,","4,3,0,"),out _),"v4 migration");
+                var large=RidgeMap.Generate(615,false,4).WithGap(26);
+                var small=RidgeMap.Generate(973,true,3).WithCapacity(4).WithGap(28);
+                Require(large.Width>small.Width && small.Width>0 && large.Code!=small.Code &&
+                    local.TrySaveBoard("Large",large,custom,out int l,out _) && l==1 &&
+                    local.TrySaveBoard("Small",small,null,out int s,out _) && s==2 &&
+                    reopened.TryOpenBoard(1,boot,out int total,out var same,out _) && total==2 &&
+                    reopened.TryOpenBoard(0,boot,out _,out var nextBoard,out _) &&
+                    same.Title=="Large" && same.Slot==1 && same.HasDeposits &&
+                    same.Setup.CoastAlloy==custom.CoastAlloy && same.Setup.CoverCount==large.CoverCount &&
+                    nextBoard.Title=="Small" && nextBoard.Slot==2 && !nextBoard.HasDeposits &&
+                    nextBoard.Setup.CoastAlloy==boot.CoastAlloy && nextBoard.Setup.CoverCount==small.CoverCount &&
+                    same.Map.Blueprint()==large.Blueprint() && nextBoard.Map.Blueprint()==small.Blueprint() &&
+                    same.Map.GapMetres==26 && same.Map.Code==large.Code &&
+                    nextBoard.Map.GapMetres==28 && nextBoard.Map.Code==small.Code &&
+                    !other.TryOpenBoard(1,boot,out _,out _,out _),"Named board identity, settings or profile isolation");
+                var content=large.Blueprint().Split(',');
+                string previousBoard = (RidgeMap.Version-1) + "," + string.Join(",", content.Skip(1));
+                Require(!RidgeMap.TryBlueprint(previousBoard,out _), "Retired board version accepted");
                 var approvals=new System.Collections.Generic.HashSet<int>();
-                for(int count=2;count<=6;count++)
+                for(int count=RidgeMap.Banks;count<=RidgeMap.MaxStarts;count++)
                 {
                     var rated=large.WithCapacity(count);
                     Require(RidgeMap.TryBlueprint(rated.Blueprint(),out var checkedBoard) && checkedBoard.Capacity==count &&
-                        checkedBoard.Slots(0)+checkedBoard.Slots(1)==count && approvals.Add(checkedBoard.Agreement(RidgeConfig.Default)),
+                        checkedBoard.Slots(0)+checkedBoard.Slots(1)==count && approvals.Add(checkedBoard.Agreement(RidgeConfig.Standard)),
                         "capacity agreement");
-                    for(int bank=0;bank<2;bank++)
+                    for(int bank=0;bank<RidgeMap.Banks;bank++)
                     {
                         var possible=new System.Collections.Generic.HashSet<int>();
-                        for(int r=0;r<6;r++)
+                        for(int r=0;r<2*RidgeMap.StartsPerBank;r++)
                         {
                             var slots=Enumerable.Range(0,checkedBoard.Slots(bank)).Select(slot => checkedBoard.StartBasin(bank,slot,r)).ToArray();
-                            Require(slots.Distinct().Count()==slots.Length && slots.All(i=>i>=0&&i<3),"duplicate or missing basin");
+                            Require(slots.Distinct().Count()==slots.Length && slots.All(i=>i>=0&&i<RidgeMap.StartsPerBank),"duplicate or missing basin");
                             possible.Add(slots[0]);
                         }
-                        Require(possible.Count==3,"private start inference");
+                        Require(possible.Count==RidgeMap.StartsPerBank,"private start inference");
                     }
-                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,checkedBoard,5);
-                    for(int seat=0;seat<2;seat++)
+                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,checkedBoard,RidgeMap.PairedDrawCount-1);
+                    for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                     {
                         var start=game.View(seat);
                         Require(start.Units.Count(u=>u.Kind==Hull.Base && u.Seat==seat)==1 &&
                             start.Units.All(u=>u.Seat==seat) && start.HomeFor(1-start.Seat)<0,"vacant starts or hidden deployment");
                     }
                 }
-                Console.WriteLine("PASS two participants on 2–6 start maps, distinct reservations, unused starts, private draws, agreement, v4 migration");
-                var content=large.Blueprint().Split(',');
-                foreach(int n in new[]{0,1,2,64,65})
+                Console.WriteLine("PASS paired participants at every supported starting capacity, distinct reservations, unused starts, private draws, agreement, prior version refused");
+                foreach(int n in new[]{0,1,2,RidgeMap.LandFields,RidgeMap.LandFields+1})
                 {
                     string[] invalid=(string[])content.Clone();
                     invalid[n]=n==1?"1":"99999";
                     Require(!RidgeMap.TryBlueprint(string.Join(",",invalid),out _),"invalid board accepted");
                 }
-                Require(!RidgeMap.TryBlueprint("5,7,"+string.Join(",",content.Skip(2)),out _) && !RidgeMap.TryBlueprint(large.Blueprint()+",0",out _) &&
-                    !RidgeMap.TryBlueprint("1,2",out _) && !large.Resite(14000,4,false,out _) &&
-                    !large.Resite(0,5,false,out _),"unbounded station or invalid geometry");
+                Require(!RidgeMap.TryBlueprint($"{RidgeMap.Version},{RidgeMap.MaxStarts+1},"+string.Join(",",content.Skip(2)),out _) && !RidgeMap.TryBlueprint(large.Blueprint()+",0",out _) &&
+                    !RidgeMap.TryBlueprint($"{RidgeMap.Version},{RidgeMap.Banks}",out _) &&
+                    !large.Resite(RidgeMap.MaxStation+RidgeMap.StationStep,RidgeMap.Breaks,false,out _) &&
+                    !large.Resite(0,RidgeMap.Breaks+1,false,out _),"unbounded station or invalid geometry");
                 File.AppendAllText(Path.Combine(path,"Boards","00000002.txt"),"bad");
-                Require(!reopened.TryBoard(2,out _,out _,out _) && reopened.TryBoard(1,out _,out _,out _),
+                Require(!reopened.TryOpenBoard(2,boot,out _,out _,out _) &&
+                    reopened.TryOpenBoard(1,boot,out _,out var preserved,out _) && preserved.Map.SameSurvey(large),
                     "damaged board accepted or earlier copy lost");
                 Console.WriteLine($"PASS saved boards {large.Code} {large.Width}m and {small.Code} {small.Width}m. Reopened geometry, duplicate slot isolation, invalid capacity and malformed board rejection.");
                 Require(reopened.TryBoot(out var selected, out error) && selected.Equals(custom) &&
                     other.TryBoot(out var untouched, out error) && untouched.Equals(boot) &&
-                    reopened.TryRead(1, out int last, out var title, out var original, out error) &&
-                    last == 2 && title == "Trial" && original.Equals(custom) &&
+                    reopened.TryRead(2, out int last, out var title, out var firstCopy, out error) &&
+                    last == 3 && title == "Trial" && firstCopy.Equals(custom) &&
                     reopened.TryRead(0, out _, out _, out var latest, out error) && latest.Equals(boot),
                     $"History lost or defaults crossed profiles ({error})");
                 var running = Match(selected);
                 Require(reopened.TryResetDefault(out error) && reopened.TryBoot(out var reset, out error) &&
                     reset.Equals(boot) && File.ReadAllText(reopened.EditablePath) == text &&
+                    File.ReadAllText(snapshot) == original &&
                     running.View(0).Config.Equals(custom), $"Reset changed draft or active rules ({error})");
                 File.WriteAllText(reopened.EditablePath, "#" + new string('a', RidgeConfig.MaxTextLength) + "\n" + text);
-                File.AppendAllText(Path.Combine(path, "00000001.txt"), "\n# checksum changed");
+                File.AppendAllText(Path.Combine(path, "00000002.txt"), "\n# checksum changed");
                 File.WriteAllText(Path.Combine(path, "default.txt"), missing);
                 Require(!reopened.TryReadEditable(out _, out _) &&
                     !reopened.TryBoot(out _, out _) &&
-                    !reopened.TryRead(1, out _, out _, out _, out _) &&
-                    reopened.TryRead(2, out _, out _, out var intact, out _) && intact.Equals(boot),
+                    !reopened.TryRead(2, out _, out _, out _, out _) &&
+                    reopened.TryRead(3, out _, out _, out var intact, out _) && intact.Equals(boot),
                     "Oversize draft or damaged revision was silently accepted or damaged a later revision");
             }
             finally { root.Delete(recursive: true); }
-            Console.WriteLine($"PASS Ridge {draft.Length} fields, maxima, v1–v14 migration, validation, private defaults and history");
+            Console.WriteLine($"PASS Ridge {draft.Length} fields, extrema, current-only schema validation, private defaults and history");
         }
 
         private static void RidgeOuterEdits()
@@ -204,13 +206,13 @@ namespace Crossing
             int index = GridField("outerLimit");
             var field = RidgeConfig.Setting(index);
             Require(index == 183 && field.Group == "Crossings" && field.Live && field.Min == 1 &&
-                field.Max == 2 && field.Step == 1 && RidgeConfig.Default.OuterLimit == 2,
-                "Outer bridge limit must be a live global 1–2 control, initially both sites");
+                field.Max == RidgeCapacity.Outer && field.Step == 1 && RidgeConfig.Standard.OuterLimit == field.Max,
+                "Outer bridge limit must span the available non-central crossings");
             var lower = new Directive(Maneuver.Tune, index, 1, 0);
-            var map = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
+            var map = RidgeMap.Generate(68231);
             Duel Start(bool local)
             {
-                var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Default, local, map, worldScale: false);
+                var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Standard, local, map);
                 Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Outer bridge setup");
                 game.Step();
                 return game;
@@ -219,16 +221,16 @@ namespace Crossing
             var pvp = Start(false);
             Require(!pvp.Apply(0, lower) && !pvp.Apply(1, lower) && !solo.Apply(1, lower) &&
                 !solo.Apply(0, new Directive(Maneuver.Tune, index, 0, 0)) &&
-                !solo.Apply(0, new Directive(Maneuver.Tune, index, 3, 0)) &&
+                !solo.Apply(0, new Directive(Maneuver.Tune, index, field.Max + 1, 0)) &&
                 solo.ConfigRevision == 0, "Unauthorized or invalid bridge limit");
             Adjust(solo, index, 1);
             Require(solo.View(0).Config.OuterLimit == 1 &&
-                !solo.Apply(0, new Directive(Maneuver.Tune, index, 2, 0)), "Stale bridge limit revision");
+                !solo.Apply(0, new Directive(Maneuver.Tune, index, field.Max, 0)), "Stale bridge limit revision");
             Order(solo, 0, Maneuver.Pause, 1);
-            Adjust(solo, index, 2);
-            Require(solo.ConfigRevision == 2 && solo.View(0).Config.Equals(RidgeConfig.Default) &&
-                pvp.ConfigRevision == 0 && pvp.View(1).Config.OuterLimit == 2, "Bridge limit reset or isolation");
-            Console.WriteLine("PASS outer limit 2 to 1 live and 1 to 2 paused, shared revisions, invalid, stale and PvP edits denied");
+            Adjust(solo, index, field.Max);
+            Require(solo.ConfigRevision == 2 && solo.View(0).Config.Equals(RidgeConfig.Standard) &&
+                pvp.ConfigRevision == 0 && pvp.View(1).Config.OuterLimit == field.Max, "Bridge limit reset or isolation");
+            Console.WriteLine("PASS outer limit reduced live and restored while paused, shared revisions, invalid, stale and PvP edits denied");
         }
 
         private static void Adjust(Duel d, int field, int value)
@@ -251,7 +253,20 @@ namespace Crossing
             Order(d, 0, Maneuver.Train, hq.Id, (int)Hull.Patrol);
             var third = new Directive(Maneuver.Train, hq.Id, (int)Hull.Worker);
             var guest = d.View(1);
-            Require(guest.Remaining.SequenceEqual(new[] { 700, 600, 80, 500, 400, 60, 1200, 340, 1400, 480, 0, 0, 0, 0 }) &&
+            // Inland extensions split the four expansion budgets. Check the
+            // totals independently while the separate coastal sites are live.
+            int[] expected = { 700, 600, 80, 500, 400, 60, 1200, 340, 1400, 480, 0, 0, 0, 0 };
+            var assigned = new int[expected.Length];
+            Require(guest.Remaining.Length == guest.Layout.SiteTotal, "Incomplete deposit report");
+            for (int i = 0; i < guest.Remaining.Length; i++)
+            {
+                int amount = guest.Remaining[i];
+                Require(amount >= 0, $"Fog-off site {i} missing from deposit report");
+                if (guest.Layout.CoastNode(i)) continue;
+                int slot = i < expected.Length ? i : 6 + (i - expected.Length) % 4;
+                assigned[slot] += amount;
+            }
+            Require(assigned.SequenceEqual(expected) &&
                 guest.Stock == 800 && Actor(d, 1, hq.Id).Queued == 0 && !d.Apply(0, third),
                 "Deposit settings, queue privacy or two-job ceiling failed");
             int botTurn = 1 + setup.ThinkTicks;
@@ -290,24 +305,35 @@ namespace Crossing
             Require(!d.Apply(0, third) && worker.Queued == 1 && worker.QueueTicks == 60 &&
                 worker.PaidAlloy == 80 && d.View(0).Stock == 570 && d.View(0).Rare == 61,
                 "Cap reservation or new price ignored");
-            Console.WriteLine("PASS Ridge ten active deposits, paused AI, paid queue, new rates and custom capacity");
+            Console.WriteLine("PASS Ridge deposit budgets, paused AI, paid queue, new rates and custom capacity");
+        }
+
+        private static Duel AdminEconomy(RidgeConfig config)
+        {
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo:true);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Timer fixture readiness");
+            Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission);
+            return d;
         }
 
         private static void RidgeActiveTimers()
         {
-            var d = Match(Preset((0, 160)), solo: true);
+            var d = AdminEconomy(CapacityRules(("startAlloy",160)));
+            var opening=d.View(0);
+            int node=RidgeLayout.HomeNode(opening.HomePad);
+            int supply=opening.Remaining[node];
             int worker = Own(d, 0, Hull.Worker).Id;
-            Order(d, 0, Maneuver.Gather, worker, 0);
+            Order(d, 0, Maneuver.Gather, worker, node);
             Until(d, 240, () => Actor(d, 0, worker).WorkTicks == 1, "No final tick of first extraction");
             Order(d, 0, Maneuver.Pause, 1);
-            Adjust(d, 2, 50);
-            Adjust(d, 3, 150);
+            Adjust(d, GridField("gatherPercent"), 50);
+            Adjust(d, GridField("yieldPercent"), 150);
             d.Step();
-            Require(Actor(d, 0, worker).WorkTicks == 1 && d.View(0).Remaining[0] == d.Config.Deposit(0),
+            Require(Actor(d, 0, worker).WorkTicks == 1 && d.View(0).Remaining[node] == supply,
                 "Paused edits advanced or reset the active extraction");
             Order(d, 0, Maneuver.Step, 0);
             d.Step();
-            Require(Actor(d, 0, worker).Cargo == 8 && d.View(0).Remaining[0] == d.Config.Deposit(0) - 8 &&
+            Require(Actor(d, 0, worker).Cargo == 8 && d.View(0).Remaining[node] == supply - 8 &&
                 d.View(0).Stock == 160, "Last-tick edit altered the original load or paid before delivery");
             Order(d, 0, Maneuver.Pause, 0);
             Until(d, 360, () => Actor(d, 0, worker).WorkTicks > 0, "Next loading cycle never started");
@@ -316,25 +342,30 @@ namespace Crossing
             Advance(d, 59);
             d.Step();
             Order(d, 0, Maneuver.Pause, 1);
-            Adjust(d, 3, 50);
-            Require(Actor(d, 0, worker).Cargo == 12 && d.View(0).Remaining[0] == d.Config.Deposit(0) - 20 &&
+            Adjust(d, GridField("yieldPercent"), 50);
+            Require(Actor(d, 0, worker).Cargo == 12 && d.View(0).Remaining[node] == supply - 20 &&
                 d.View(0).Stock == 168, "Next extraction ignored revised yield or cargo changed in transit");
             Order(d, 0, Maneuver.Pause, 0);
             Until(d, 180, () => d.View(0).Stock == 180, "Second load was not credited in full");
 
-            d = Match(Preset((0, 160), (5, 50), (67, 110), (68, 480)), solo: true);
-            Order(d, 0, Maneuver.Build, Own(d, 0, Hull.Worker).Id, 1, (int)Hull.Depot);
+            d = AdminEconomy(CapacityRules(("startAlloy",160),("buildPercent",50),("Depot.alloy",110),("Depot.ticks",480)));
+            int builder=Own(d,0,Hull.Worker).Id;
+            var hq=Own(d,0,Hull.Base);
+            Require(!d.Apply(0,new Directive(Maneuver.PlaceDepot,builder,hq.X,hq.Y)) && d.View(0).Stock==160,
+                "Overlap admitted or charged before construction");
+            var lot=LotPoint(d,0,builder,Hull.Depot,-1);
+            Order(d,0,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
             d.Step();
             Order(d, 0, Maneuver.Pause, 1);
-            Adjust(d, 5, 200);
+            Adjust(d, GridField("buildPercent"), 200);
             Order(d, 0, Maneuver.Pause, 0);
             Until(d, 7500, () => d.View(0).Units.Any(u => u.Kind == Hull.Depot), "No depot foundation");
             var site = Own(d, 0, Hull.Depot);
             Order(d, 0, Maneuver.Pause, 1);
-            Adjust(d, 5, 100);
+            Adjust(d, GridField("buildPercent"), 100);
             Order(d, 0, Maneuver.Pause, 0);
             Advance(d, site.BuildTicks - 1);
-            Require(site.BuildTotal == 240 && site.BuildTicks == 239 && site.PaidAlloy == 110 &&
+            Require(At(site,lot) && site.BuildTotal == 240 && site.BuildTicks == 239 && site.PaidAlloy == 110 &&
                 Actor(d, 0, site.Id).BuildTicks == 1, "Foundation lost its quote during travel or building");
             d.Step();
             Require(Actor(d, 0, site.Id).Health == site.Maximum && d.View(0).Stock == 50,
@@ -346,18 +377,20 @@ namespace Crossing
         {
             // Both crews arrive together. Their two 60-alloy loads exceed
             // the remaining 100. Only extraction consumes the stock in the seam.
-            var d = Match(Preset((0, 0), (12, 100), (26, 15), (27, 60), (69, 2)), solo: true);
+            var d = AdminEconomy(CapacityRules(("startAlloy",0),("west.home",100),("gatherTicks",15),
+                ("alloyLoad",60),("startingWorkers",2)));
+            int node=RidgeLayout.HomeNode(d.View(0).HomePad);
             foreach (var u in d.View(0).Units.Where(c => c.Kind == Hull.Worker))
-                Order(d, 0, Maneuver.Gather, u.Id, 0);
+                Order(d, 0, Maneuver.Gather, u.Id, node);
             Until(d, 180, () => d.View(0).Units.Count(c => c.WorkTicks == 1) == 2,
                 "Workers failed to reach a simultaneous extraction");
             Order(d, 0, Maneuver.Pause, 1);
-            Adjust(d, 27, 1);
-            Require(d.View(0).Remaining[0] == 100, "Worker reservations depleted the seam prematurely");
+            Adjust(d, GridField("alloyLoad"), 1);
+            Require(d.View(0).Remaining[node] == 100, "Worker reservations depleted the seam prematurely");
             Order(d, 0, Maneuver.Step, 0);
             d.Step();
             var loaded = d.View(0);
-            Require(loaded.Stock == 0 && loaded.Remaining[0] == 0 && loaded.Units
+            Require(loaded.Stock == 0 && loaded.Remaining[node] == 0 && loaded.Units
                 .Where(c => c.State == Work.Return).Select(c => c.Cargo).OrderBy(n => n)
                 .SequenceEqual(new[] { 40, 60 }), "Competing loads lost their quotes or overdrew the seam");
             Order(d, 0, Maneuver.Pause, 0);
@@ -365,7 +398,7 @@ namespace Crossing
             Require(d.View(0).Stock == 100, "Simultaneous delivery missed the partial load");
             Advance(d, 180);
             var final = d.View(0);
-            Require(final.Stock == 100 && final.Remaining[0] == 0 && final.Units.All(c => c.Cargo == 0),
+            Require(final.Stock == 100 && final.Remaining[node] == 0 && final.Units.All(c => c.Cargo == 0),
                 "Exhausted seam or repeated unload generated new alloy");
             Console.WriteLine("PASS Ridge concurrent pickups retained quoted yield and delivered 60 + 40 once");
         }
@@ -374,11 +407,14 @@ namespace Crossing
         {
             var d = Match(Preset((11, 50)), solo: true);
             int west = Own(d, 0, Hull.Patrol).Id, east = Own(d, 1, Hull.Patrol).Id;
-            var a = (RidgeLayout.OriginX - 6000, RidgeLayout.SouthY);
-            var b = (RidgeLayout.OriginX + 6000, RidgeLayout.SouthY);
+            var layout = d.View(0).Layout;
+            (int X, int Y) Station(int x) => (x, (int)Math.Round(layout.SpanYAt(0, x)));
+            var a = Station(RidgeLayout.OriginX - 6000);
+            var b = Station(RidgeLayout.OriginX + 6000);
+            int approach = Math.Max(TravelTicks(d, 0, west, a), TravelTicks(d, 1, east, b));
             March(d, 0, west, a);
             March(d, 1, east, b);
-            Until(d, 3300, () => At(Actor(d, 0, west), a) && At(Actor(d, 1, east), b), "Guard approach");
+            Until(d, approach + 3300, () => At(Actor(d, 0, west), a) && At(Actor(d, 1, east), b), "Guard approach");
             Order(d, 0, Maneuver.Pause, 1);
             var attack = new Directive(Maneuver.Attack, west, east);
             Require(!d.Apply(0, attack) && d.View(0).Units.All(c => c.Seat == 0),
@@ -397,15 +433,25 @@ namespace Crossing
             Require(d.Apply(0, attack), "Visible guard could not be targeted");
             Order(d, 0, Maneuver.Step, 0);
             d.Step();
-            var shot = d.View(0).Events.Single(e => e.Source == east);
-            var hit = Actor(d, 0, west);
-            Require(shot.Target == west && shot.Tick == d.Tick && shot.Damage == 5 &&
-                hit.Health == 115 && Actor(d, 1, east).Health == 115, "Extended-range volley");
+            var shot = d.View(0).Events.Single(e => e.Source == east && e.Phase == RidgeEventPhase.Launch);
+            Require(shot.Tick == d.Tick && shot.Damage == 0 && d.GuardRoundsForCheck() == 2 &&
+                Actor(d, 0, west).Health == 120 && Actor(d, 1, east).Health == 120,
+                "Extended range caused damage before contact");
+            for (int i = 0; i < RidgeFlightPath.LongestLife && d.GuardRoundsForCheck() != 0; i++)
+            {
+                Order(d, 0, Maneuver.Step, 0);
+                d.Step();
+            }
+            var impact = GuardTrace(d.View(0), east, west);
+            var reverse = GuardTrace(d.View(1), west, east);
+            Require(impact.Tick > shot.Tick && impact.Tick == reverse.Tick && impact.Tick == d.Tick &&
+                impact.Damage == 5 && reverse.Damage == 5 &&
+                Actor(d, 0, west).Health == 115 && Actor(d, 1, east).Health == 115, "Extended-range volley");
             Adjust(d, 11, 50);
             var hidden = Actor(d, 0, west);
             var prior = d.View(0).Events.Single(e => e.Serial == shot.Serial);
             var concealed = d.View(0);
-            Require(concealed.Paused && concealed.Tick == shot.Tick && concealed.EffectsThrough >= shot.Serial &&
+            Require(concealed.Paused && concealed.Tick == impact.Tick && concealed.EffectsThrough >= impact.Serial &&
                 concealed.EffectsThrough == concealed.EventSerial, "Paused sight edit replayed old cues");
             Require(!d.Apply(0, attack) && hidden.AttackId < 0 && hidden.FiringAt < 0 &&
                 hidden.State != Work.Attack && d.View(0).Units.All(c => c.Seat == 0) &&
@@ -420,7 +466,11 @@ namespace Crossing
             var scaled = Actor(d, 0, west);
             Require(scaled.Maximum == 180 && scaled.Health == 173, "Wounded guard HP ratio");
             Order(d, 0, Maneuver.Pause, 0);
+            // The stationary pair has equal travel time on each volley. Assert
+            // the interval between impacts as well as the next launch tick.
             Advance(d, 29);
+            Require(d.View(0).Events.Any(e => e.Source == east && e.Phase == RidgeEventPhase.Launch &&
+                e.Tick == shot.Tick + 30), "Active launch cooldown changed after editing the period");
             Require(Actor(d, 0, west).Health == 173, "Active cooldown was shortened");
             d.Step();
             Require(Actor(d, 0, west).Health == 161, "Next shot ignored revised damage");

@@ -22,14 +22,14 @@ namespace Crossing
         private static void SpecialistBridge(int seat,bool cable)
         {
             const int slot=2;
-            var survey=RidgeMap.Generate(68231,seat!=0).WithFrontier(true,true).WithWilds();
+            var survey=RidgeMap.Generate(68231,seat!=0);
             int y=seat==0 ? HighField : cable ? survey.MainY-41037 : HighExtra;
             var cfg=RiverSettings();
             int rival=1-seat, sign=seat==0 ? -1 : 1;
             var side=cable ? Side.FarShore : Side.Custodians;
             var other=cable ? Side.Custodians : Side.FarShore;
             var d=Scenario.Open(Arena.Ridge,seat==0 ? side : other,seat==0 ? other : side,
-                cfg,false,survey,freePlacement:true,worldScale:false);
+                cfg,false,survey,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Specialist river readiness");
             int Add(int owner,Hull kind,int along,int dy=0,bool load=false) =>
                 d.SpanFixture(owner,kind,slot,sign*along,y+dy-survey.SpanY(slot),load);

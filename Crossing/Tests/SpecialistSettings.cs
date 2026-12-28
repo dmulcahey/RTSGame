@@ -23,9 +23,9 @@ namespace Crossing
             // and rule slots have been compiled. Guard the public signature.
             Require(typeof(RidgeDesigns).GetProperty(nameof(RidgeDesigns.All)) is { CanWrite: false } catalogue &&
                 catalogue.PropertyType == typeof(ReadOnlySpan<RidgeDesign>), "Writable installed specialist catalogue");
-            var stock = RidgeConfig.Default;
+            var stock = RidgeConfig.Standard;
             var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
-            Require(RidgeConfig.Version == 16 && fields.Length == 296 && fields.Count(f => f.Live) == 286 &&
+            Require(RidgeConfig.Version == 17 && fields.Length == 296 && fields.Count(f => f.Live) == 286 &&
                 fields.Count(f => f.Role.HasValue) == 144 && fields.Select(f => f.Key).Distinct().Count() == fields.Length &&
                 RidgeDesigns.All.Length == 17, "Unexpected Ridge specialist catalogue");
             Require(RidgeScope.Pack(-1, 0) < 0 && RidgeScope.Pack(fields.Length, 0) < 0 &&
@@ -80,7 +80,7 @@ namespace Crossing
                 Check(role + ".alloy", design.Alloy, c => c.Price(role), RidgeStat.Alloy, role, side);
                 Check(role + ".rare", design.Rare, c => c.RareCost(role), RidgeStat.Rare, role, side);
                 Check(role + ".ticks", design.Ticks, c => c.Duration(role), RidgeStat.Duration, role, side);
-                Check(role + ".limit", design.Limit, c => c.BuildingLimit(role), RidgeStat.BuildingLimit, role, side);
+                Check(role + ".limit", design.Limit > 0 ? RidgeCapacity.Sites : 0, c => c.BuildingLimit(role), RidgeStat.BuildingLimit, role, side);
                 Check(role + ".speedMm", design.Speed, c => c.Speed(role, side), RidgeStat.Speed, role, side);
                 Check(role + ".damage", design.Damage, c => c.Damage(role), RidgeStat.Damage, role, side);
                 Check(role + ".rangeMm", design.Range, c => c.Range(role), RidgeStat.Range, role, side);
@@ -88,8 +88,11 @@ namespace Crossing
             }
             Require(next == fields.Length - 1 && fields[next].Key == "reactionTicks", "Unbound specialist rule");
             foreach (var side in new[] { Side.Custodians, Side.FarShore })
-                Require(fields.Where(f => f.Stat == RidgeStat.BuildingLimit && f.Faction == side)
-                    .Sum(f => f.Max) == RidgeConfig.MaxSupportBuildings, $"Support capacity for {side}");
+            {
+                var limits = fields.Where(f => f.Stat == RidgeStat.BuildingLimit && f.Faction == side);
+                Require(limits.Any() && limits.All(f => f.Max == RidgeCapacity.Sites),
+                    $"Support capacity for {side}");
+            }
 
             var draft = stock.ToArray();
             for (int i = 218; i < fields.Length; i++)
@@ -129,7 +132,7 @@ namespace Crossing
                 "Personal specialist edit leaked or mismatched directive succeeded");
             Adjust(d, hp, stock[hp]);
             Require(Actor(d, 0, id).Maximum == stock[hp] && d.Tick == tick, "Paused specialist reset");
-            Console.WriteLine("PASS Ridge v16 preserves 17 specialists, 77 fields, indexed edits, scoped profiles and support limits");
+            Console.WriteLine("PASS Ridge 17 specialists, 77 fields, indexed edits, scoped profiles and support limits");
         }
     }
 }

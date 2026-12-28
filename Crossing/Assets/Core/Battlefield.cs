@@ -52,13 +52,14 @@ namespace Crossing
             private readonly ushort[]? local;
             private readonly int words, left, top;
             private readonly double sx, sy;
-            internal readonly int Count;
+            internal readonly int Count,Grade;
 
-            internal static WallIndex? Build((int L,int T,int R,int B)[] boxes) =>
-                boxes.Length < 24 ? null : new WallIndex(boxes);
+            internal static WallIndex? Build((int L,int T,int R,int B)[] boxes,int grade=RidgeMap.CliffRise) =>
+                boxes.Length < 24 && grade==RidgeMap.CliffRise ? null : new WallIndex(boxes,grade);
 
-            private WallIndex((int L,int T,int R,int B)[] boxes)
+            private WallIndex((int L,int T,int R,int B)[] boxes,int grade)
             {
+                Grade=grade;
                 Count=boxes.Length;
                 words=(Count+31)>>5;
                 int right=int.MinValue,bottom=int.MinValue;
@@ -176,16 +177,16 @@ namespace Crossing
             int halfX=RidgeLayout.Clearance,int halfY=RidgeLayout.Clearance,int first=0,
             WallIndex? index=null)
         {
-            bool oriented=survey?.WorldScale==true;
-            if (first==0 && oriented && !survey!.RiverClear(x,y,tx,ty,halfX,halfY)) return false;
-            if (first==0 && survey?.TravelCuts is { } coast && !coast.CutsClear(x,y,tx,ty,halfX,halfY))
-                return false;
+            if (first==0 && survey!=null &&
+                (!survey.RiverClear(x,y,tx,ty,halfX,halfY) ||
+                 !survey.Coast.CutsClear(x,y,tx,ty,halfX,halfY) ||
+                 !survey.GroundPassage(x,y,tx,ty,halfX,halfY,index?.Grade??RidgeMap.CliffRise))) return false;
             // Oriented walls already reject separated endpoints below. Plain
             // Clip can instead round an entry ratio just above one down to
             // one. Only a segment on the Int32 lattice guarantees at least
             // half a millimetre of separation for a rejected closed box.
             static bool Lattice(double v) => v>=int.MinValue && v<=int.MaxValue && Math.Truncate(v)==v;
-            if(index!=null && !oriented && !(Lattice(x) && Lattice(y) && Lattice(tx) && Lattice(ty)))
+            if(index!=null && survey==null && !(Lattice(x) && Lattice(y) && Lattice(tx) && Lattice(ty)))
                 index=null;
             ClearanceWork(walls,ref index,visit:false);
             var rows=index==null ? default : new WallIndex.Rows(index,x,y,tx,ty);
@@ -199,16 +200,17 @@ namespace Crossing
                 }
                 ClearanceWork(walls,ref index,visit:true);
                 var w=walls[i];
-                if (oriented || siteSight && !structures.IsEmpty && i<structures.Length && structures[i].WorldScale)
+                bool siteRay=siteSight && i<structures.Length;
+                if (survey!=null || siteRay)
                 {
                     if (x<w.L-.5 && tx<w.L-.5 || x>w.R+.5 && tx>w.R+.5 ||
                         y<w.T-.5 && ty<w.T-.5 || y>w.B+.5 && ty>w.B+.5) continue;
-                    if (siteSight && !structures.IsEmpty && i<structures.Length)
+                    if (siteRay)
                     {
                         if (structures[i].IntersectsPath(x,y,tx,ty,0,0,true)) return false;
                         continue;
                     }
-                    if (oriented && survey!.SiteWall(i,out var site))
+                    if (survey!=null && survey.SiteWall(i,out var site))
                     {
                         if (site.IntersectsPath(x,y,tx,ty,halfX,halfY,false)) return false;
                         continue;
@@ -216,19 +218,10 @@ namespace Crossing
                 }
                 if (siteSight && ((x * 2 == w.L + w.R && y * 2 == w.T + w.B) ||
                                   (tx * 2 == w.L + w.R && ty * 2 == w.T + w.B))) continue;
-                // Dock anchors and ships in the slip are off centre. Only
-                // their own footprint is exempt from this sight ray.
-                if(siteSight && !structures.IsEmpty && i<structures.Length && structures[i].Kind==Hull.Dock &&
-                    ((x>=w.L && x<=w.R && y>=w.T && y<=w.B) ||
-                     (tx>=w.L && tx<=w.R && ty>=w.T && ty<=w.B))) continue;
-                // An exposed face can be a sight or weapon endpoint. Never
-                // exempt the far face, a ray beyond it or a movement path.
-                if(siteSight && !structures.IsEmpty && i<structures.Length && RidgeDesigns.Added(structures[i].Kind) &&
-                    ((ty>=w.T && ty<=w.B && (tx==w.L && x<w.L || tx==w.R && x>w.R)) ||
-                     (tx>=w.L && tx<=w.R && (ty==w.T && y<w.T || ty==w.B && y>w.B)))) continue;
                 double enter = 0, leave = 1;
                 if (Clip(x, tx - x, w.L, w.R, ref enter, ref leave) &&
-                    Clip(y, ty - y, w.T, w.B, ref enter, ref leave)) return false;
+                    Clip(y, ty - y, w.T, w.B, ref enter, ref leave) &&
+                    (survey==null || !survey.DryTidalMargin(i,w,x,y,tx,ty,halfX,halfY,enter,leave))) return false;
             }
             return true;
         }
@@ -315,6 +308,59 @@ namespace Crossing
             internal Turn(int x,int y,int row) { X=x; Y=y; Row=row; }
         }
 
+        // A detailed inlet can exceed the dense table's wall or turn limit.
+        // Retain only the immutable, ordered turns of that exact clearance
+        // layer. Row numbers belong to a writer's edge table, never the map.
+        internal sealed class ForwardCorners
+        {
+            private readonly Turn[] rows;
+            private readonly RidgeTileRanges? tiles;
+            internal ReadOnlySpan<Turn> Points=>rows;
+            internal readonly double Extent;
+            // Site tangents are reconstructed between the terrain and
+            // water walls. Parked boxes precede shoreline and deck turns.
+            private readonly int terrain,water,coast;
+            internal ReadOnlySpan<Turn> Terrain=>rows.AsSpan(1,terrain-1);
+            internal ReadOnlySpan<Turn> Water=>rows.AsSpan(water,coast-water);
+            internal ReadOnlySpan<Turn> Coast=>rows.AsSpan(coast);
+            internal ForwardCorners(ReadOnlySpan<Turn> turns,double extent,int terrain,int water,int coast)
+            {
+                this.terrain=terrain; this.water=water; this.coast=coast;
+                Extent=extent;
+                rows=new Turn[turns.Length];
+                // The caller supplies the actual destination at index zero.
+                if(rows.Length<=1) return;
+                int left=int.MaxValue,top=int.MaxValue,right=int.MinValue,bottom=int.MinValue;
+                var points=new (int,int,int,int)[rows.Length-1];
+                for(int i=1;i<rows.Length;i++)
+                {
+                    int x=turns[i].X,y=turns[i].Y;
+                    rows[i]=new Turn(x,y,-1);
+                    points[i-1]=(x,y,x,y);
+                    left=Math.Min(left,x); right=Math.Max(right,x);
+                    top=Math.Min(top,y); bottom=Math.Max(bottom,y);
+                }
+                tiles=new RidgeTileRanges(left,top,right,bottom,points);
+            }
+
+            // Reuse the survey's spatial index format. Keep global order and
+            // duplicate turns: compacting IDs must preserve every forward tie.
+            internal int Copy(int cx,int cy,int radius,int[] ids)
+            {
+                if(tiles==null) return 0;
+                int count=0;
+                foreach(int slot in new RidgeTileRanges.Candidates(tiles,cx-radius,cy-radius,cx+radius,cy+radius))
+                {
+                    var p=rows[slot+1];
+                    if(Math.Abs(cx-p.X)>radius || Math.Abs(cy-p.Y)>radius) continue;
+                    if(count==CornerRows.Limit-1) return -1;
+                    ids[count++]=slot+1;
+                }
+                Array.Sort(ids,0,count);
+                return count;
+            }
+        }
+
         static partial void RouteWork(bool reusedEdge);
         static partial void RoutePass(bool limited, int candidates);
         static partial void ForwardScans(int scans);
@@ -327,6 +373,7 @@ namespace Crossing
         static partial void SectorWork(bool built);
         static partial void PortalVisits(int visits);
         static partial void BridgeCandidates(bool compiled);
+        static partial void TrafficTurns(ReadOnlySpan<Turn> points,bool reused);
         internal sealed class CornerRows
         {
             // Four tables share at most 1 MiB of edge bits. Two bits per
@@ -355,9 +402,9 @@ namespace Crossing
             // Count only pairs certified by completed integrations on this exact cut.
             internal void Charge(long work)=>demand=Math.Min(3L*Limit*Limit,demand+work);
             internal bool Earned=>Prepared>SmallGraph && demand>=3L*Prepared*(Prepared-1);
-            internal bool BoundTo(RidgeMap map,int wall) =>
-                halfX==wall && halfY==wall && owner.TryGetTarget(out var saved) && saved==map;
-            internal bool Eligible(RidgeMap map,int wall)=>Earned && Network?.Overflow!=true && BoundTo(map,wall);
+            internal bool BoundTo(RidgeMap map,int wall,int rise) =>
+                halfX==wall && halfY==wall && grade==rise && owner.TryGetTarget(out var saved) && saved==map;
+            internal bool Eligible(RidgeMap map,int wall,int rise)=>Earned && Network?.Overflow!=true && BoundTo(map,wall,rise);
 
             internal TurnTiles.Publisher? ReserveTiles(Duel game,RidgeMap map)
             {
@@ -381,20 +428,79 @@ namespace Crossing
             private int rows;
             private readonly Dictionary<(int,int),int> index=new();
             private readonly WeakReference<RidgeMap> owner;
-            private int halfX,halfY;
+            private int halfX,halfY,grade;
             private (int,int,int,int)[]? walls;
 
             private CornerRows(RidgeMap map) => owner=new WeakReference<RidgeMap>(map);
 
-            internal static CornerRows? Get(Duel? game,RidgeMap map,(int,int,int,int)[] geometry,int hx,int hy)
+            // Quantize the cache key, never the route. Four survey tiles
+            // cover an ordinary regional formation on either side of a goal.
+            // Size affects only reuse. Omitted turns retain a full-map retry.
+            private const int District=4<<RidgeTileRanges.Shift,Reach=District+District/2;
+            private int centerX,centerY,radius;
+            private ForwardCorners? world;
+            internal bool Regional=>world!=null;
+            private static int Center(int x)=>((x+District/2)&-District);
+            internal static bool WithinReach(double x,double y,int tx,int ty)=>
+                Math.Abs(x-Center(tx))<Reach && Math.Abs(y-Center(ty))<Reach;
+
+            // Any competing route through an omitted turn has to leave
+            // this square. The sum of the two normal distances to that
+            // side is a lower bound on its cost. Discount exactly as in
+            // the forward solver. Equality never certifies a local answer.
+            internal double Ceiling(double x,double y,int tx,int ty)
             {
-                if(geometry.Length>Limit || map.Structures.Length>Limit || map.Supports.Length>Limit) return null;
+                if(world==null) return double.PositiveInfinity;
+                double dx=x-centerX,dy=y-centerY;
+                int ex=tx-centerX,ey=ty-centerY;
+                if(Math.Abs(dx)>=radius || Math.Abs(dy)>=radius || Math.Abs(ex)>=radius || Math.Abs(ey)>=radius ||
+                    4*world.Extent*world.Points.Length>PrecisionLimit) return 0;
+                return (2*radius-Math.Max(Math.Abs(dx+ex),Math.Abs(dy+ey)))*Discount;
+            }
+
+            private void BindDistrict(Duel? game,ForwardCorners source)
+            {
+                var ids=ArrayPool<int>.Shared.Rent(Limit);
+                try
+                {
+                int span=Reach;
+                    int count=source.Copy(centerX,centerY,span,ids);
+                    if(count<0) count=source.Copy(centerX,centerY,span=District,ids);
+                    if(count<=0) return;
+                    var target=Corners.Reserve(game,count+1);
+                    target[0]=default;
+                    for(int i=1;i<=count;i++)
+                    {
+                        var p=source.Points[ids[i-1]];
+                        target[i]=new Turn(p.X,p.Y,Id((p.X,p.Y)));
+                    }
+                    var bits=cells.Reserve(game,index.Count*RowWords).Slice(0,index.Count*RowWords);
+                    bits.Clear();
+                    // The installed layer only publishes corners that
+                    // passed their own zero-length clearance. No other
+                    // directed pair is known until the first exact test.
+                    for(int i=0;i<index.Count;i++)
+                        bits[i*RowWords+(i>>4)]=1u<<((i&15)*2);
+                    rows=index.Count;
+                    Extent=source.Extent;
+                    radius=span;
+                    Prepared=count+1;
+                }
+                finally { ArrayPool<int>.Shared.Return(ids); }
+            }
+
+            internal static CornerRows? Get(Duel? game,RidgeMap map,(int,int,int,int)[] geometry,int hx,int hy,
+                int rise=RidgeMap.CliffRise,ForwardCorners? source=null,int tx=0,int ty=0)
+            {
+                if(source==null && (geometry.Length>Limit || map.Structures.Length>Limit || map.Supports.Length>Limit)) return null;
                 var pool=game?.Navigation.Tables ?? (recent??=new CornerRows[Tables]);
                 int slot=0;
+                int cx=source==null ? 0 : Center(tx),cy=source==null ? 0 : Center(ty);
                 while(slot<Tables && pool[slot] is { } row)
                 {
-                    if(row.halfX==hx && row.halfY==hy && row.owner.TryGetTarget(out var saved) && saved==map &&
-                        (row.walls==null || row.walls.AsSpan().SequenceEqual(geometry)))
+                    if(row.halfX==hx && row.halfY==hy && row.grade==rise && row.owner.TryGetTarget(out var saved) && saved==map &&
+                        row.world==source && row.centerX==cx && row.centerY==cy &&
+                        (row.walls==null || row.walls==geometry || source==null && row.walls.AsSpan().SequenceEqual(geometry)))
                         break;
                     slot++;
                 }
@@ -411,7 +517,8 @@ namespace Crossing
                     // bank. Retire all products of the old ordered graph.
                     table.Fields?.Forget();
                     table.owner.SetTarget(map);
-                    table.halfX=hx; table.halfY=hy;
+                    table.halfX=hx; table.halfY=hy; table.grade=rise;
+                    table.world=source; table.centerX=cx; table.centerY=cy;
                     table.walls=null;
                     table.Prepared=0;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -432,12 +539,20 @@ namespace Crossing
                     // On first binding after a managed opening, keep only
                     // initialized edge rows. Later borrows take a span.
                     if(table.rows>0) table.cells.Reserve(game,table.rows*RowWords,table.rows*RowWords);
-                    return table;
+                    return table.world!=null && table.Prepared==0 ? null : table;
                 }
-                table.walls=((int,int,int,int)[])geometry.Clone();
                 table.Destination=null;
                 table.index.Clear();
                 table.rows=0;
+                if(source!=null)
+                {
+                    // Published immutable land layers own the exact boxes.
+                    // Arbitrary caller geometry still requires a snapshot.
+                    table.BindDistrict(game,source);
+                    table.walls=geometry;
+                    return table.Prepared==0 ? null : table;
+                }
+                table.walls=((int,int,int,int)[])geometry.Clone();
                 return table;
             }
 
@@ -641,7 +756,7 @@ namespace Crossing
             {
                 int n=table.Prepared;
                 if(layer!=null) throw new InvalidOperationException("Overlapping destination fields.");
-                if(surface.HalfX!=surface.HalfY || !table.BoundTo(board,surface.HalfX))
+                if(surface.HalfX!=surface.HalfY || !table.BoundTo(board,surface.HalfX,surface.Grade))
                     throw new InvalidOperationException("Unbound march clearance.");
                 int needed=Math.Min(groups,Capacity(n));
                 if(needed<=0) throw new ArgumentOutOfRangeException(nameof(groups));
@@ -941,8 +1056,13 @@ namespace Crossing
             int tx,int ty,Duel.RouteBatch.Lane scratch)
         {
             int wall=layer.HalfX;
-            var table=CornerRows.Get(game,map,layer.Boxes,wall,wall) ??
-                CornerRows.Get(game,map,layer.Boxes,wall,wall);
+            if(layer.Forward==null && layer.Boxes.Length>CornerRows.Limit &&
+                map.LandPortals(layer.Boxes,wall,wall,layer)!=null)
+                Resolve(tx,ty,tx,ty,null,map,layer.Boxes,null,wall,wall,null,layer.Index,game,
+                    null,null,layer,primeForward:true);
+            var forward=layer.Forward;
+            var table=CornerRows.Get(game,map,layer.Boxes,wall,wall,layer.Grade,forward,tx,ty) ??
+                CornerRows.Get(game,map,layer.Boxes,wall,wall,layer.Grade,forward,tx,ty);
             if(table==null) return null;
             if(table.Prepared==0)
                 Route(tx,ty,tx,ty,null,map,layer.Boxes,halfX:wall,halfY:wall,index:layer.Index,
@@ -982,13 +1102,14 @@ namespace Crossing
             List<(int L,int T,int R,int B)>? parked,RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry,RidgeCoast? sea,
             int halfX,int halfY,RidgeSite[]? piers,WallIndex? index,Duel? game,
-            Duel.RouteBatch.Lane? batch,CornerRows? prime,RidgeMap.ClearanceLayer? land)
+            Duel.RouteBatch.Lane? batch,CornerRows? prime,RidgeMap.ClearanceLayer? land,
+            bool primeForward=false,bool whole=false)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
-            var oriented=halfX>=0 && halfY>=0 && survey?.WorldScale==true && sea==null ? survey : null;
-            var chart=sea ?? survey!.TravelCuts;
-            int waterX=sea?.Marine.StandOff ?? land?.WaterHalfX ?? (halfX<0 ? RidgeLayout.Clearance : halfX);
-            int waterY=sea?.Marine.StandOff ?? land?.WaterHalfY ?? (halfY<0 ? RidgeLayout.Clearance : halfY);
+            var oriented=halfX>=0 && halfY>=0 && sea==null ? survey : null;
+            var chart=sea ?? survey!.Coast;
+            int waterX=sea?.Marine.StandOff ?? land?.HalfX ?? (halfX<0 ? RidgeLayout.Clearance : halfX);
+            int waterY=sea?.Marine.StandOff ?? land?.HalfY ?? (halfY<0 ? RidgeLayout.Clearance : halfY);
             bool Forbidden(int px,int py)=>sea!=null ? !sea.Navigable(px,py) :
                 oriented!=null ? !oriented.Contains(px,py) : survey!.Blocked(px,py);
             if (Forbidden(tx,ty)) return default;
@@ -1013,16 +1134,16 @@ namespace Crossing
             {
                 // Oriented land checks also run in the cached graph through
                 // Clear. Plain and sailing routes have no oriented survey.
-                if (oriented==null && chart!=null && !chart.CutsClear(ax,ay,bx,by,waterX,waterY,sea!=null))
+                if (oriented==null && !chart.CutsClear(ax,ay,bx,by,waterX,waterY,sea!=null))
                     return false;
                 if (!Clear(walls,ax,ay,bx,by,survey:oriented,halfX:halfX,halfY:halfY,index:index)) return false;
                 if (piers!=null)
                     foreach (var pier in piers)
-                        if (pier.IntersectsPath(ax,ay,bx,by,pier.Marine.HullRadius,pier.Marine.HullRadius,false))
+                        if (pier.IntersectsPath(ax,ay,bx,by,pier.Scale.Marine.HullRadius,pier.Scale.Marine.HullRadius,false))
                             return false;
                 return true;
             }
-            if(prime==null)
+            if(prime==null && !primeForward)
             {
                 bool separated=portals!=null && portals.Disconnected(oriented!,x,y,tx,ty);
                 if(separated)
@@ -1049,13 +1170,62 @@ namespace Crossing
                 route=new Stack<(int,int)>();
                 route.Push((tx,ty));
             }
+            // A cliff or a standing trunk is not a wall corner. Seek a
+            // supported passage on the survey before asking the corner
+            // solver for a longer road, portal, site or traffic detour.
+            bool trail=prime==null && !primeForward && oriented!=null && halfX==halfY && piers==null &&
+                (land?.Boxes==geometry || oriented.MovementGeometry(geometry));
+            if(trail && !oriented!.GroundPassage(x,y,tx,ty,halfX,halfY,index?.Grade??RidgeMap.CliffRise))
+            {
+                // The whole-map retry follows a completed terrain attempt
+                // on this same immutable layer and the same two endpoints.
+                if(!whole)
+                {
+                    if(!Free(x,y,x,y)) return default;
+                    // Only the installed, full land layer proves that the
+                    // same walls and clearance apply. Keep the proof local
+                    // even when a prepared lane shares the goal and turns.
+                    bool probe=portals!=null && land!=null && land.Index==index &&
+                        parked==null && geometry.Length>CornerRows.Limit &&
+                        !CornerRows.WithinReach(x,y,tx,ty);
+                    if(probe && batch==null && TerrainPocket(oriented,x,y,tx,ty,halfX)) return default;
+                    if(Trail(oriented,x,y,tx,ty,Free,route,out bool closed,
+                        probe && batch!=null ? halfX : 0)) return new Leg(route);
+                    if(closed) return default;
+                }
+                trail=false;
+            }
             // Only static tests between known map corners are cacheable.
             // Dynamic boxes follow the static walls, with the same indexes
             // and clipping rules as the ordinary combined scan.
             var frozen=batch?.Graph;
-            using var lease=new RouteStorage.Lease(frozen!=null || prime!=null ? null : game?.Navigation);
-            var cache=frozen ?? prime ?? (oriented!=null && piers==null
-                ? CornerRows.Get(game,oriented,geometry,halfX,halfY) : null);
+            using var lease=new RouteStorage.Lease(frozen!=null || prime!=null || primeForward ? null : game?.Navigation);
+            // LandPortals verified the published map, obstacle array and
+            // clearance. Moving traffic can change even a static tangent.
+            var installed=oriented!=null && portals!=null && land?.Index==index && piers==null && frozen==null
+                ? land : null;
+            var owner=walls.Length==geometry.Length ? installed : null;
+            // Live traffic can block a site's preferred corner and reveal
+            // its two tangents. Rebuild all site turns in the ordinary order.
+            // Outside the site section traffic can only remove fixed turns.
+            var fixedTurns=geometry.Length>CornerRows.Limit && walls.Length>geometry.Length &&
+                batch==null && prime==null && !primeForward ? installed?.Forward : null;
+            var forward=owner?.Forward;
+            var cache=frozen ?? prime ?? (!whole && !primeForward && oriented!=null && piers==null &&
+                (forward==null || CornerRows.WithinReach(x,y,tx,ty))
+                ? CornerRows.Get(game,oriented,geometry,halfX,halfY,index?.Grade??RidgeMap.CliffRise,forward,tx,ty) : null);
+            // No partial search, failed guide or sealed local slice can
+            // author a denial. Use independent scratch for the complete
+            // ordered retry because this lane still owns its columns.
+            Leg Retry(double sx,double sy) => Resolve(sx,sy,tx,ty,parked,survey,geometry,sea,halfX,halfY,
+                piers,index,null,null,null,land,whole:true);
+            double districtBound=double.PositiveInfinity;
+            if(cache?.Regional==true)
+            {
+                districtBound=cache.Ceiling(x,y,tx,ty);
+                if(districtBound<=0) return Retry(x,y);
+                forward=null;
+            }
             int fixedWalls=geometry.Length;
             var shared=frozen!=null ? batch!.Goal : prime==null ? cache?.Destination : null;
             if(shared!=null && !shared.Matches(tx,ty,walls.AsSpan(fixedWalls))) shared=null;
@@ -1083,11 +1253,10 @@ namespace Crossing
                         halfX:halfX,halfY:halfY,first:fixedWalls));
             }
 
-            // Parked traffic can replace a square corner with two tangent
-            // points. Reuse the static graph only for an empty traffic suffix.
+            // Only an empty traffic suffix can use the whole static graph.
             // A different goal still occupies index zero on every query.
             int prepared=walls.Length==fixedWalls ? cache?.Prepared ?? 0 : 0;
-            using var corners=prepared==0 ? new CornerList(game,checked(1+4*walls.Length)) : null;
+            using var corners=prepared==0 && forward==null ? new CornerList(game,checked(1+4*walls.Length)) : null;
             bool Add(int px, int py)
             {
                 if (Forbidden(px,py)) return false;
@@ -1115,14 +1284,33 @@ namespace Crossing
                     Add(pair.B.X,pair.B.Y);
                 }
             }
+            void AppendClear(ReadOnlySpan<Turn> fixedPoints)
+            {
+                foreach(var point in fixedPoints)
+                    if(Clear(walls,point.X,point.Y,point.X,point.Y,survey:oriented,
+                        halfX:halfX,halfY:halfY,first:fixedWalls)) corners!.Add(point);
+            }
+            int terrainAt=1,waterAt=0,coastAt=0;
             if(corners==null) RestoredCorners();
             else
             {
                 corners.Add(new Turn(tx,ty,-1));
-                bool contours=chart!=null && !chart.Cuts.IsEmpty;
+                bool contours=!chart.Cuts.IsEmpty;
                 int waterStart=sea!=null ? 0 : survey!.WaterWallStart;
-                for (int i=0;i<walls.Length;i++)
+                int siteStart=oriented==null ? 0 : oriented.TerrainRows.Length;
+                if(fixedTurns!=null) AppendClear(fixedTurns.Terrain);
+                for(int i=fixedTurns==null ? 0 : siteStart;i<walls.Length;i++)
                 {
+                    if(i==siteStart) terrainAt=corners.Count;
+                    if(i==waterStart)
+                    {
+                        waterAt=corners.Count;
+                        if(fixedTurns!=null)
+                        {
+                            AppendClear(fixedTurns.Water);
+                            i=fixedWalls;
+                        }
+                    }
                     if(i==fixedWalls) traffic=true;
                     if (oriented!=null && oriented.SiteWall(i,out var site))
                     {
@@ -1131,29 +1319,34 @@ namespace Crossing
                     }
                     var w=walls[i];
                     if(contours && i<fixedWalls &&
-                        chart!.ChartRow(i-waterStart,w,waterX,waterY,sea!=null)) continue;
+                        chart.ChartRow(i-waterStart,w,waterX,waterY,sea!=null)) continue;
                     Add(w.L - CornerPad, w.T - CornerPad);
                     Add(w.R + CornerPad, w.T - CornerPad);
                     Add(w.L - CornerPad, w.B + CornerPad);
                     Add(w.R + CornerPad, w.B + CornerPad);
                 }
                 traffic=false;
-                if(contours)
+                coastAt=corners.Count;
+                if(fixedTurns!=null) AppendClear(fixedTurns.Coast);
+                else if(contours)
                 {
                     int px=waterX+CornerPad,py=waterY+CornerPad;
                     int side=sea==null ? -1 : 1;
-                    foreach(var p in chart!.RouteTurns)
+                    foreach(var p in chart.RouteTurns)
                         if(p.Side==0 || p.Side==side)
                             Add(p.X+p.SX*px,p.Y+p.SY*py);
                 }
                 if (piers!=null)
                     foreach (var pier in piers)
-                        SiteCorners(pier,pier.Marine.HullRadius,pier.Marine.HullRadius);
-                if(oriented?.FreeSpans==true) BridgeCandidates(portals!=null);
-                if(portals!=null)
-                    foreach(var p in portals.Corners) Add(p.X,p.Y);
-                else if(oriented!=null)
-                    foreach(var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
+                        SiteCorners(pier,pier.Scale.Marine.HullRadius,pier.Scale.Marine.HullRadius);
+                if(oriented?.FreePlacement==true) BridgeCandidates(portals!=null);
+                if(fixedTurns==null)
+                {
+                    if(portals!=null)
+                        foreach(var p in portals.Corners) Add(p.X,p.Y);
+                    else if(oriented!=null)
+                        foreach(var p in oriented.RiverCorners(halfX,halfY)) Add(p.X,p.Y);
+                }
             }
 
             // A* keeps the original distance-then-index predecessor choice.
@@ -1165,10 +1358,11 @@ namespace Crossing
             // beyond that envelope so rounding cannot hide an equal route.
             // Index zero is supplied by this request, including in reverse
             // searches. Borrow the immutable rows without a per-actor copy.
-            ReadOnlySpan<Turn> points=prepared==0 ? corners!.Items :
+            ReadOnlySpan<Turn> points=forward!=null ? forward.Points : prepared==0 ? corners!.Items :
                 frozen!=null ? frozen.Corners.Span.Slice(0,prepared) : cache!.Corners.Reserve(game,prepared,prepared);
             double extent=0;
-            if(prepared!=0) extent=cache!.Extent;
+            if(forward!=null) extent=forward.Extent;
+            else if(prepared!=0) extent=cache!.Extent;
             else
             {
                 foreach(var point in points.Slice(1))
@@ -1184,8 +1378,11 @@ namespace Crossing
                     // cached query. Borrow the same storage as the directory.
                     points=target;
                 }
+                else if(owner!=null && (fixedWalls>CornerRows.Limit || points.Length>CornerRows.Limit))
+                    owner.PublishForward(points,extent,terrainAt,waterAt,coastAt);
             }
-            if(prime!=null) return default;
+            if(walls.Length!=fixedWalls) TrafficTurns(points,fixedTurns!=null);
+            if(prime!=null || primeForward) return default;
             extent=Math.Max(extent,Math.Max(Math.Abs(x),Math.Abs(y)));
             extent=Math.Max(extent,Math.Max(Math.Abs((double)tx),Math.Abs((double)ty)));
             bool estimate=4*extent*points.Length<=PrecisionLimit;
@@ -1204,7 +1401,7 @@ namespace Crossing
             ReadOnlySpan<double> guide=default;
             ReadOnlySpan<ushort> successors=default;
             if(cache!=null && estimate && points.Length>SmallGraph &&
-                points.Length<=CornerRows.Limit && walls.Length<=CornerRows.Limit)
+                points.Length<=CornerRows.Limit && (cache.Regional || walls.Length<=CornerRows.Limit))
             {
                 if(shared==null)
                 {
@@ -1309,6 +1506,7 @@ namespace Crossing
             // reverse successor need not be the canonical forward turn.
             double startX=x,startY=y;
             double bound=estimate && points.Length>SmallGraph ? LocalLimit(x-tx,y-ty) : double.PositiveInfinity;
+            bound=Math.Min(bound,districtBound);
             ReadOnlySpan<ushort> corridor=default;
             if(shared!=null && prepared!=0)
                 corridor=frozen!=null ? batch!.Field.Select(null,frozen,oriented!,batch.Portals,x,y,tx,ty,points,reserved:true) :
@@ -1504,9 +1702,18 @@ namespace Crossing
                 }
                 // A failed narrowed search never owns a denial. Restore
                 // the complete ordered graph before returning no path.
+                if(cache?.Regional==true) return Retry(startX,startY);
                 if(!limited && !compacted) break;
                 retry=compacted;
                 bound=double.PositiveInfinity;
+            }
+            // Clear ground under a straight ray does not guarantee support
+            // at an obstacle's tangents. Search the stamped terrain once
+            // before denying an installed path that exhausted every turn.
+            if(trail && Free(startX,startY,startX,startY) && Trail(oriented!,startX,startY,tx,ty,Free,route,out _))
+            {
+                if(frozen==null) shared?.Remember(startX,startY,route);
+                return new Leg(route);
             }
             if(frozen==null) shared?.Remember(startX,startY,null);
             return default;

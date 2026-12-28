@@ -21,21 +21,21 @@ namespace Crossing
         {
             foreach(int seat in new[]{0,1})
             {
-                var board=RidgeMap.Generate(68231,seat!=0).WithFrontier(true,true).WithWilds();
+                var board=RidgeMap.Generate(68231,seat!=0);
                 int sign=seat==0?-1:1;
-                int lo=board.MainY-217000,hi=board.MainY-210000;
+                int lo=board.MainY-RidgeMap.NorthReach+RidgeMap.BridgeHalfWidth,hi=board.BypassY-2*RidgeMap.BridgeHalfWidth;
                 Require(board.CanBridge(RidgeMap.NorthSite,lo) && board.CanBridge(RidgeMap.NorthSite,hi) &&
                     !board.CanBridge(RidgeMap.NorthSite,lo-1)&&!board.CanBridge(RidgeMap.NorthSite,hi+1),"north band");
                 foreach(int y in new[]{lo,hi})
                 foreach(int s in new[]{-1,1})
                 foreach(int edge in new[]{-3600,3600})
-                    Require(board.Clear(OriginX+s*10001,y+edge,OriginX+s*25300,y+edge) &&
-                        board.Grade(OriginX+s*10600,y+edge)==3250,"upper bank approach");
+                    Require(!board.RiverWet(OriginX+s*10001,y+edge) && board.RiverWet(OriginX,y+edge) &&
+                        board.Grade(OriginX+s*10000,y+edge)==0,"upper bank approach");
                 int spanY=seat==0?lo+127:hi-913;
                 int dy=spanY-board.SpanY(RidgeMap.NorthSite);
                 var d=FreeStart(board); var quiet=FreeStart(board);
-                int crew=d.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*11000,dy);
-                quiet.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*11000,dy);
+                int crew=d.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*RidgeMap.ApproachOffset,dy);
+                quiet.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*RidgeMap.ApproachOffset,dy);
                 Require(!board.Clear(OriginX-18000,spanY,OriginX+18000,spanY),"upper daylight shortcut");
                 Order(d,seat,Maneuver.SiteBridge,crew,RidgeMap.NorthSite,spanY);
                 int cost=seat==0?120:150, ticks=seat==0?90:60;
@@ -70,7 +70,7 @@ namespace Crossing
                 Require(seen.Layout.SpanY(RidgeMap.NorthSite)==spanY && seen.Passages[RidgeMap.NorthSite].Seen && seen.Passages[RidgeMap.NorthSite].Built,"unreported crossing");
                 Require(d.Apply(1-seat,faceDeck) && Actor(d,1-seat,remote).FaceY<0,"cannot face scouted deck");
                 d.StageReach(scout,(OriginX-sign*16300,board.MainY-2000));
-                int siege=d.SpanFixture(seat,Hull.Heavy,RidgeMap.NorthSite,sign*11000,dy-2100);
+                int siege=d.SpanFixture(seat,Hull.Heavy,RidgeMap.NorthSite,sign*RidgeMap.ApproachOffset,dy-2100);
                 // The T panel aims 1.2 m from the hull, here just inside the deck.
                 var across=new Directive(Maneuver.Face,siege,OriginX+sign*9800,spanY-2100);
                 Require(d.Apply(seat,across),"cannot face onto commissioned deck");
@@ -80,7 +80,8 @@ namespace Crossing
                     !d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,RidgeMap.NorthSite,board.MainY+13500)),"lost deck, stale visibility or relocation");
                 Require(Actor(d,seat,siege).State==Work.Idle && !d.Apply(seat,across) && d.Apply(1-seat,faceDeck),
                     "facing ignored a witnessed collapse or exposed it under fog");
-                d.StageReach(crew,(OriginX+sign*11000,spanY));
+                d.StageReach(siege,(OriginX+sign*15500,spanY));
+                d.StageReach(crew,(OriginX+sign*RidgeMap.ApproachOffset,spanY));
                 Order(d,seat,Maneuver.Engineer,crew,RidgeMap.NorthSite);
                 Advance(d,ticks);
                 Require(ShelterPacket(d,seat).Layout.Open(RidgeMap.NorthSite) && d.View(seat).Stock==1000-2*cost &&
@@ -93,9 +94,9 @@ namespace Crossing
         private static void OpenGrove(int seat,RidgeMap board)
         {
             var d=FreeStart(board);var control=FreeStart(board);
-            int index=3,id=RidgeFeature.Grove(seat,index);
-            var g=board.Grove(seat,index);
-            int a=g.Y-g.Depth-2600,b=g.Y+g.Depth+2600;
+            int id=CuttingStand(board,seat);
+            var g=CuttingBody(board,id);
+            int a=g.Y+g.Depth+2100,b=g.Y;
             int fighter=d.SpanFixture(seat,Hull.Patrol,0,g.X-OriginX,a-board.MainY);
             control.SpanFixture(seat,Hull.Patrol,0,g.X-OriginX,a-board.MainY);
             var own=ShelterPacket(d,seat);
@@ -126,45 +127,59 @@ namespace Crossing
         }
         private static void FreeTurns(int seat,RidgeMap map)
         {
-            var d=FreeStart(map);
-            var v=d.View(seat);
-            int speed=Own(d,seat,Hull.Worker).Speed;
-            var from=map.ExitAt(Yard(seat),0);var to=map.SurveyPoint(seat,169000,230000);
-            int gateY=SouthY-88000,endY=SouthY-map.Spine;
-            var unopposed=FrontierCampus.Plan(v,speed,from.X,from.Y,to.X,to.Y);
-            Require(unopposed!=null && map.Route(from.X,from.Y,to.X,to.Y)!.SequenceEqual(unopposed),"forced road");
-            foreach(int blocked in new[]{0,1})
+            var cfg=RiverSettings();
+            int speed=cfg.Speed(Hull.Worker,Side.FarShore);
+            int reach=cfg.Range(Hull.Patrol)+speed*FrontierCampus.ReactionSeconds;
+            int offset=reach/2,station=reach+offset,run=3*reach;
+            var (x,y)=OpenStrip(map,seat,run,offset+RidgeMap.ReliefPitch,accept:(px,py)=>
             {
-                var danger=new List<Contact>();
-                void Gun(int r,int n)
-                {
-                    var p=map.SurveyPoint(seat,r,n);
-                    danger.Add(new Contact{Seat=1-seat,Kind=Hull.Patrol,Health=100,X=p.X,Y=p.Y});
-                }
-                Gun(map.GateRadius(blocked),88000);
-                Gun(blocked==0?map.FarEdge-4900:29000,map.Spine);
-                v.Units=danger.ToArray();
+                foreach(int side in new[]{-1,1})
+                foreach(int row in new[]{py-station,py+station})
+                    if(!map.Clear(px+side*offset,row,px,row) ||
+                       !map.FireLine(px+side*offset,row,px,row)) return false;
+                return true;
+            });
+            var from=(X:x,Y:y+run);var to=(X:x,Y:y-run);
+            var guns=new List<Contact>();
+            Stack<(int X,int Y)>? Plan((int X,int Y) a,(int X,int Y) b)
+            {
+                var view=new FrontierCampus.Survey(map,cfg,seat,1<<(1-seat),guns.ToArray());
+                return FrontierCampus.Plan(view,speed,a.X,a.Y,b.X,b.Y);
+            }
+            var baseline=map.Route(from.X,from.Y,to.X,to.Y);
+            Require(baseline?.Count==1 && Plan(from,to)!.SequenceEqual(baseline),"Unopposed route changed");
+            foreach(int side in new[]{-1,1})
+            {
+                guns.Clear();
+                Contact Gun(int dx,int dy)=>new Contact{Seat=1-seat,Kind=Hull.Patrol,Health=100,X=x+dx,Y=y+dy};
+                guns.Add(Gun(side*offset,station));
+                guns.Add(Gun(-side*offset,-station));
                 foreach(bool reverse in new[]{false,true})
                 {
                     var a=reverse?to:from; var b=reverse?from:to;
-                    var path=FrontierCampus.Plan(v,speed,a.X,a.Y,b.X,b.Y);
-                    Require(path!=null && FrontierCampus.Safe(v,speed,a.X,a.Y,path),$"mixed detour {seat}/{blocked}/{reverse}");
-                    int cut=-1,end=-1;
+                    var path=Plan(a,b);
+                    Require(path!=null && path.Count>1,$"Missing mixed detour {seat}/{side}/{reverse}");
+                    int crossings=0;
                     foreach(var p in path!)
                     {
-                        int AtRow(int y)=>(a.Y<y)==(p.Y<y)?-1:(int)Math.Round(Math.Abs(a.X-OriginX+(double)(p.X-a.X)*(y-a.Y)/(p.Y-a.Y)));
-                        int g=AtRow(gateY),s=AtRow(endY);
-                        if(g>=0)cut=Math.Abs(g-map.GateRadius(0))<=9000?0:1;
-                        if(s>=0)end=s<35500?0:1;
+                        Require(map.Clear(a.X,a.Y,p.X,p.Y),"Mixed route crossed an obstacle");
+                        for(int i=0;i<guns.Count;i++)
+                        {
+                            var gun=guns[i];
+                            if((a.Y<gun.Y)==(p.Y<gun.Y)) continue;
+                            double cross=a.X+(double)(p.X-a.X)*(gun.Y-a.Y)/(p.Y-a.Y);
+                            Require((cross-gun.X)*(i==0 ? side : -side)< -reach,
+                                $"Missed the open side at {gun.X},{gun.Y}: {cross}");
+                            crossings|=1<<i;
+                        }
                         a=p;
                     }
-                    Require(a==b && cut==1-blocked && end==blocked,$"incorrect mixed route: {cut} {end}");
+                    Require(a==b && crossings==3,"Incomplete mixed route");
                 }
-                Gun(map.GateRadius(1-blocked),88000);
-                v.Units=danger.ToArray();
-                Require(FrontierCampus.Plan(v,speed,from.X,from.Y,to.X,to.Y)==null,"both gates denied");
+                guns.Add(Gun(0,run));
+                Require(Plan(from,to)==null && Plan(to,from)==null,"A covered terminal allowed a trip");
             }
-            Console.WriteLine($"PASS free route bank {seat}, direct graph baseline, inner-outer and outer-inner both ways under visible threats and hold if both gates denied");
+            Console.WriteLine($"PASS open ground bank {seat}, both mixed detours in both directions, held at a covered terminal");
         }
     }
 }

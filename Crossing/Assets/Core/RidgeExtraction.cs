@@ -98,78 +98,70 @@ namespace Crossing
         internal static HarvestLeg HarvestRoute(RidgeHarvestFacts v,Contact mover,int node,
             Contact? source=null,(int X,int Y)? avoid=null)
         {
-            bool risk=v.Layout.WorldScale && ((source??mover).Flags&OrderFlags.Direct)!=0;
+            bool risk=((source??mover).Flags&OrderFlags.Direct)!=0;
             int mask=v.Layout.OpenMask;
             for(int i=0;!risk && i<v.Layout.SpanCount;i++)
                 if((v.Warnings&(1<<i))!=0 && (Math.Abs(mover.X-OriginX)>RidgeMap.GapHalf(i) ||
                     Math.Abs(mover.Y-v.Layout.SpanYAt(i,mover.X))>v.Layout.LaneClearance(i))) mask&=~(1<<i);
             var board=v.Layout.WithPassages(mask);
-            var options=new List<(long Cost,int Host,int Face,int X,int Y)>();
-            List<(int L,int T,int R,int B)>? traffic=null;
+            var options=new List<(bool RearBlocked,long Bound,int Host,int Face,int X,int Y)>();
             void Offer(RidgeSite site,int i)
             {
                 var p=RidgeConvoy.Door(site,mover.Kind,i);
                 if(avoid.HasValue && p==avoid.Value || v.Taken(mover,source,p.X,p.Y) ||
                     !RidgeConvoy.Fits(board,mover.Kind,p.X,p.Y) || !board.Visible(p.X,p.Y,site.X,site.Y)) return;
                 long dx=mover.X-p.X,dy=mover.Y-p.Y;
-                long cost=dx*dx+dy*dy;
+                bool rearBlocked=false;
                 // Prefer room for a later collection, without reserving that
-                // space or refusing the current extraction on a scaled map.
+                // space or refusing the current extraction.
                 if(mover.Kind==Hull.Sifter)
                 {
-                    var rig=new RidgeSite(board.WorldScale,mover.Id,v.Seat,mover.Kind,p.X,p.Y,
-                        board.WorldScale ? RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y) : 0,board.Scale,bank:v.Bank);
-                    var rear=RidgeConvoy.Door(rig,Hull.Thimble,board.WorldScale ? 3 : i);
+                    var rig=new RidgeSite(mover.Id,v.Seat,mover.Kind,p.X,p.Y,
+                        RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y),board.Scale,bank:v.Bank);
+                    var rear=RidgeConvoy.Door(rig,Hull.Thimble,3);
                     if(!RidgeConvoy.Fits(board,Hull.Thimble,rear.X,rear.Y) || !board.Visible(p.X,p.Y,rear.X,rear.Y))
-                    {
-                        if(!board.WorldScale) return;
-                        cost+=1L<<48;
-                    }
+                        rearBlocked=true;
                 }
-                options.Add((cost,site.Id,i,p.X,p.Y));
+                options.Add((rearBlocked,dx*dx+dy*dy,site.Id,i,p.X,p.Y));
             }
             if(source!=null)
             {
-                int r=Duel.Gap(source.Kind,mover.Kind,board.Scale);
-                if(!board.WorldScale && (Math.Abs(mover.X-source.X)>r || Math.Abs(mover.Y-source.Y)>r))
-                    traffic=new List<(int,int,int,int)>{ (source.X-r,source.Y-r,source.X+r,source.Y+r) };
                 // The rear is a local socket. Rotating the Sifter rotates
                 // its only receiving bay, even for an idle loaded machine.
-                if(board.WorldScale) Offer(new RidgeSite(source,bank:v.Bank),3);
-                else for(int i=0;i<4;i++)
-                {
-                    var p=RidgeConvoy.Door(new RidgeSite(source,bank:v.Bank),mover.Kind,i);
-                    if(source.NodeId>=0)
-                    {
-                        var seam=board.Site(source.NodeId);
-                        if(Math.Sign(p.X-source.X)!=Math.Sign(source.X-seam.X) ||
-                            Math.Sign(p.Y-source.Y)!=Math.Sign(source.Y-seam.Y)) continue;
-                    }
-                    Offer(new RidgeSite(source,bank:v.Bank),i);
-                }
+                Offer(new RidgeSite(source,bank:v.Bank),3);
             }
             else if(node>=0)
             {
                 var seam=board.Site(node);
                 var size=board.Scale.DryOre(seam.Type);
-                var box=board.WorldScale
-                    ? new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,worldScale:true,scale:board.Scale,bank:v.Bank)
-                    : new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,PadHalfX,NodeHalfZ);
+                var box=new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,
+                    scale:board.Scale,bank:v.Bank);
                 for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
             }
             else for(int n=0;n<v.Count;n++)
                 if(v.Receiver(n,out var receiver))
                     for(int i=0;i<RidgeSite.Faces;i++) Offer(receiver,i);
 
+            // As with worker deliveries, a nearer face can cost a long detour.
+            // Keep the best safe route within the first usable rear-bay class.
+            // Straight distance bounds the rest, with stable ties in offer order.
             options.Sort();
+            HarvestLeg best=default;
+            double length=double.PositiveInfinity;
+            bool blocked=false;
             foreach(var p in options)
             {
-                var path=v.Approach(board,mover,source,p.X,p.Y,traffic);
-                if(path==null || !risk && FrontierCampus.Applies(board,v.Bank,mover.X,mover.Y,p.X,p.Y) &&
+                if(best.Path!=null && (p.RearBlocked!=blocked || p.Bound>=length*length)) break;
+                var path=v.Approach(board,mover,source,p.X,p.Y);
+                if(path==null) continue;
+                double cost=RidgeStanding.RouteLength(mover.X,mover.Y,path);
+                if(cost>=length || !risk && FrontierCampus.Applies(v.Bank,mover.X,mover.Y,p.X,p.Y) &&
                     !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
-                return new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
+                length=cost;
+                blocked=p.RearBlocked;
+                best=new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
             }
-            return default;
+            return best;
         }
 
         // A parked rig occupies less than its turning circle. A hauler has
@@ -222,7 +214,7 @@ namespace Crossing
             int target=order.Y;
             var facts=HarvestFacts(u.Seat,carrier:target);
             if(RidgeActions.CargoOperation(facts,HarvestContact(u),op,target,out var leg).Length!=0 ||
-                layout.WorldScale && (order.Flags&OrderFlags.Exact)!=0) return false;
+                (order.Flags&OrderFlags.Exact)!=0) return false;
             if(op==FieldOp.Unload)
             {
                 ReleaseTask(u);
@@ -399,21 +391,18 @@ namespace Crossing
 
         private bool AlignCollector(Unit u,double dx,double dy)
         {
-            if(layout.WorldScale)
+            int angle=Math.Abs(TravelHeading(u)-RidgeConvoy.Bearing(dx,dy));
+            // Rounding a socket to the nearest millimetre may change its
+            // bearing by one step. A real pivot needs the whole sweep.
+            if(Math.Min(angle,RidgeHeading.Turn-angle)>1 && (!CurrentPassages.TurnClear(u.Kind,u.X,u.Y,u.X,u.Y) ||
+                Conflict(u,u.X,u.Y,false)!=null))
             {
-                int angle=Math.Abs(TravelHeading(u)-RidgeConvoy.Bearing(dx,dy));
-                // Rounding a socket to the nearest millimetre may change its
-                // bearing by one step. A real pivot needs the whole sweep.
-                if(Math.Min(angle,RidgeHeading.Turn-angle)>1 && (!CurrentPassages.TurnClear(u.Kind,u.X,u.Y,u.X,u.Y) ||
-                    Conflict(u,u.X,u.Y,false)!=null))
-                {
-                    u.Standby=Standby.NoLane;
-                    return false;
-                }
-                if(u.Standby==Standby.NoLane) u.Standby=Standby.Ready;
+                u.Standby=Standby.NoLane;
+                return false;
             }
+            if(u.Standby==Standby.NoLane) u.Standby=Standby.Ready;
             SetHull(u,dx,dy);
-            if(layout.WorldScale) u.Heading=TravelHeading(u);
+            u.Heading=TravelHeading(u);
             return true;
         }
 
@@ -440,7 +429,6 @@ namespace Crossing
             if(carrier.Cargo!=0 || Distance2(carrier,rear.X,rear.Y)>1 ||
                 !CurrentPassages.Visible(rear.X,rear.Y,u.MapX,u.MapY))
             { BreakTransfer(u); return; }
-            if(!layout.WorldScale) SetHull(u,u.X-carrier.X,u.Y-carrier.Y);
             if(!AlignCollector(carrier,u.X-carrier.X,u.Y-carrier.Y)) return;
             if(u.Detail.Left==0)
             {

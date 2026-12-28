@@ -1,54 +1,23 @@
 #nullable enable
-using System;
-using System.Collections.Generic;
 using UnityEngine;
-using Object = UnityEngine.Object;
 using Mode = Crossing.ValleyComposite.Mode;
 using Stage = Crossing.RidgeWorkload.Stage;
 
 namespace Crossing
 {
-    // Generated survey maps have no disk-backed mip source. Retire only
-    // whole, unused pairs. A live map keeps every GPU mip in both views.
+    // The live survey owns both generated mip chains until a survey change.
+    // Only their derived composite can be deferred.
     internal struct ValleyResidency
     {
         internal bool Deferred { get; private set; }
 
-        internal Mode Select(Mode requested,bool wild,bool speculate)
+        internal Mode Select(Mode requested,bool speculate)
         {
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             prior=null; // Report the new bindings after the survey switch.
 #endif
-            Deferred=wild && !speculate && requested!=Mode.Detail;
+            Deferred=!speculate && requested!=Mode.Detail;
             return Deferred ? Mode.Detail : requested;
-        }
-
-        internal static bool Retire(Stage stage,bool trim,RidgeMap? current,Material stone,
-            ref Texture2D? parcels,ref Texture2D? soil,List<Object> owned)
-        {
-            if (!trim || stage<Stage.Inactive || current==null || current.Wilds ||
-                (parcels==null && soil==null)) return false;
-
-            // The previous Wilds survey may still be cached on a legacy
-            // board or in the lobby. Validate both owners before any write.
-            if (parcels==null || soil==null || parcels==soil || !owned.Contains(parcels) || !owned.Contains(soil) ||
-                stone.GetTexture("_Parcels")!=parcels || stone.GetTexture("_Habitat")!=soil ||
-                stone.GetFloat("_Cultivated")!=0 || stone.GetFloat("_ParcelLod")!=0 || stone.GetFloat("_CanopyMix")!=0)
-                throw new InvalidOperationException("Live or unowned public survey pair.");
-            stone.SetTexture("_Parcels",null);
-            stone.SetTexture("_Habitat",null);
-            stone.SetTexture("_Canopy",null); // Shared imported texture. Never destroy it.
-            Release(parcels);
-            Release(soil);
-            parcels=soil=null;
-            return true;
-
-            void Release(Texture2D texture)
-            {
-                owned.Remove(texture);
-                if (Application.isPlaying) Object.Destroy(texture);
-                else Object.DestroyImmediate(texture);
-            }
         }
 
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS

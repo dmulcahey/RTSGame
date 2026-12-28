@@ -506,7 +506,7 @@ namespace Crossing
             yield return null;
             watch = player;
             SwitchReport(plan.shots[0].pov);
-            LateUpdate();
+            WatchPresent(false);
             yield return null;
             acknowledgement = "verified";
             using var rows = new StreamWriter(PathIn("frames.jsonl")) { AutoFlush = true };
@@ -555,7 +555,7 @@ namespace Crossing
                     camera.DiagnosticPose.HasValue && session == null;
                 if (!direct)
                 {
-                    LateUpdate();
+                    WatchPresent(false);
                     yield return null;
                 }
                 camera.DiagnosticPose = null;
@@ -570,7 +570,7 @@ namespace Crossing
                 else if (shot.camera == "focus") camera.Focus(shot.actor);
                 else if (shot.camera != "home" && shot.camera != "overview")
                     throw new InvalidDataException("Unknown camera.");
-                if (direct) LateUpdate();
+                if (direct) WatchPresent(true);
                 var root = actor == null ? null :
                     RidgeFleetView.Afloat(actor.Kind) ? StopReader<RidgeFleetView>(field, "fleet").StopRoot(actor) :
                     RidgeDesigns.Added(actor.Kind) ? StopReader<RidgeSpecialistView>(field, "specialists").StopRoot(actor) :
@@ -598,17 +598,18 @@ namespace Crossing
                 {
                     var prior = lens.worldToCameraMatrix;
                     var projection = lens.projectionMatrix;
-                    if (!direct || i != 0) LateUpdate();
+                    if (!direct || i != 0) WatchPresent(true);
                     Render();
                     stable = BitConverter.SingleToInt32Bits(field.UnitTime) == expectedTime &&
                         prior == lens.worldToCameraMatrix && projection == lens.projectionMatrix ? stable + 1 : 0;
-                    if (stable >= 2 && submitted >= 3) break;
+                    if (stable >= 2 && submitted >= 3 && !field.SurveyPending) break;
                     if (i >= 180) throw new TimeoutException($"Stop {pending} at {player.Tick}/{player.Applied}, " +
                         $"clock {field.UnitTime:R}, stable {stable}, acknowledged {acknowledgement}.");
                     yield return null;
                 }
                 void Capture(string label)
                 {
+                    if(field.SurveyPending) throw new InvalidDataException("Unfinished public survey at "+label);
                     if (label.Length == 0 || label.Length > 160 || !names.Add(label) ||
                         !label.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'))
                         throw new InvalidDataException("Unsafe or duplicate stop name.");
@@ -694,7 +695,7 @@ namespace Crossing
                         company.WalkerPasses=probe;
                         try
                         {
-                            LateUpdate();
+                            WatchPresent(true);
                             if (watch!=player || view!=report || !player.PlaybackPaused ||
                                 player.Tick!=shot.tick || player.Applied!=shot.applied || watchPov!=shot.pov ||
                                 BitConverter.SingleToInt32Bits(field.UnitTime)!=expectedTime)
@@ -720,7 +721,7 @@ namespace Crossing
                         Progress();
                         assembly!.Suppress(shot.isolate);
                         yield return null;
-                        LateUpdate();
+                        WatchPresent(true);
                         Render();
                         Capture(shot.name + "-absent");
                     }
@@ -728,7 +729,7 @@ namespace Crossing
                     pending = "recover-" + shot.name;
                     Progress();
                     yield return null;
-                    LateUpdate();
+                    WatchPresent(true);
                     Render();
                     Capture(shot.name + "-restored");
                 }
@@ -746,7 +747,7 @@ namespace Crossing
                     float near = lens.nearClipPlane, far = lens.farClipPlane;
                     void Hold()
                     {
-                        LateUpdate();
+                        WatchPresent(true);
                         lens.nearClipPlane = near;
                         lens.farClipPlane = far;
                     }

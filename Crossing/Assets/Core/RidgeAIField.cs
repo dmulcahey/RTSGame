@@ -71,12 +71,41 @@ namespace Crossing
                 return false;
             }
 
+            // A stationary rig can be quoted the same remote stand several
+            // times in one plan, then again at the next inspection. Cache only
+            // the static route answer, per seat and observed terrain. Never
+            // retain contacts, reservations, sight, threat or permit results.
+            // One front and rig pose bound the keys to the surveyed proposals.
+            private sealed class BridgeAccess
+            {
+                private WeakReference<RidgeMap>? terrain;
+                private (Hull Kind,int X,int Y,int Front) origin;
+                private readonly Dictionary<(int X,int Y),bool> reached=new();
+
+                internal bool Reaches(RidgeMap map,Contact rig,int front,int x,int y)
+                {
+                    var pose=(rig.Kind,rig.X,rig.Y,front);
+                    if(pose!=origin || terrain==null || !terrain.TryGetTarget(out var prior) || prior!=map)
+                    {
+                        origin=pose;
+                        if(terrain==null) terrain=new WeakReference<RidgeMap>(map);
+                        else terrain.SetTarget(map);
+                        reached.Clear();
+                    }
+                    if(!reached.TryGetValue((x,y),out var open))
+                        reached[(x,y)]=open=RidgeConvoy.Plan(map,rig.Kind,rig.X,rig.Y,x,y)!=null;
+                    return open;
+                }
+            }
+
+            private readonly BridgeAccess bridgeAccess=new();
+
             private sealed partial class SupplyMap
             {
-                private bool Crossing(Contact rig,ref int alloy,out Contact? surveyor,Func<int,Directive,bool> apply)
+                private bool Crossing(BridgeAccess routes,Contact rig,ref int alloy,out Contact? surveyor,Func<int,Directive,bool> apply)
                 {
                     surveyor=null;
-                    if (!view.Layout.FreeBanks || Front==null || view.Config.OuterLimit==0 ||
+                    if (!view.Layout.FreePlacement || Front==null || view.Config.OuterLimit==0 ||
                         ours.Any(c=>c.State==Work.Engineer)) return false;
                     var map=view.Layout;
                     int bank=RidgeBridgePermit.BankOf(rig.X);
@@ -99,7 +128,7 @@ namespace Crossing
                             int preference=Front.Y+(offset%2==0 ? 1 : -1)*((offset+1)/2)*view.Config.ScanRadius;
                             if (!map.TryBridgeSite(i,preference,out int candidate) ||
                                 plan.UnderFire(x,candidate) || plan.UnderFire(map.Approach(i,1-bank).X,candidate) ||
-                                RidgeConvoy.Plan(map,rig.Kind,rig.X,rig.Y,stand,candidate)==null) continue;
+                                !routes.Reaches(map,rig,Front.Y,stand,candidate)) continue;
                             y=candidate;
                             accessible=true;
                             break;
@@ -164,7 +193,7 @@ namespace Crossing
                 // These jobs are issued before idle hands return to their ore
                 // lanes. A crew assigned here may not take a second order from
                 // the same report. Ongoing actions retain their own targets.
-                internal void FieldOrders(Contact[] seen,ref Contact[] workers,ref Contact[] army,
+                internal void FieldOrders(BridgeAccess routes,Contact[] seen,ref Contact[] workers,ref Contact[] army,
                     ref Contact[] scouts,ref int alloy,ref RidgeRecruitment roster,Func<int,Directive,bool> apply)
                 {
                     foreach (var c in ours)
@@ -190,7 +219,7 @@ namespace Crossing
                     Contact? surveyor=null;
                     var rig=ours.FirstOrDefault(c=>c.Kind is Hull.Cradle or Hull.Shuttle && c.State==Work.Idle &&
                         c.Detail.Mode==FieldOp.None && c.BoardingId==0);
-                    bool bridging=rig!=null && Crossing(rig,ref alloy,out surveyor,apply);
+                    bool bridging=rig!=null && Crossing(routes,rig,ref alloy,out surveyor,apply);
                     var caller=ours.FirstOrDefault(c=>c.Kind==Hull.Sifter && c.Cargo>0 && c.Detail.Mode==FieldOp.None);
                     Contact? carrier=null;
                     if (caller!=null)

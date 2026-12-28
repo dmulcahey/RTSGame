@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using Object = UnityEngine.Object;
@@ -60,7 +61,7 @@ namespace Crossing
                 actor=null;
             }
 
-            internal void Place(in RidgeMotion.Pose pose,in RidgeActorKey key,float dt,float time,bool scaled,
+            internal void Place(in RidgeMotion.Pose pose,in RidgeActorKey key,float dt,float time,
                 RidgeScaleSnapshot scale)
             {
                 Show(Root,true);
@@ -69,19 +70,19 @@ namespace Crossing
                 {
                     if(!actor.HasValue || !key.Equals(actor.Value)) fold=.075f;
                     actor=key;
-                    Model.SetLintelGameplay(true,scaled,scale);
+                    Model.SetLintelGameplay(true,scale);
                     fold=Mathf.MoveTowards(fold,pose.Weight>0 ? .18f : .075f,dt*.72f);
                     Model.Pose(pose.Travel,fold,pose.Damage,pose.ContactPlane,pose.Flight);
                 }
-                else Mount(pose,time,scaled,scale);
+                else Mount(pose,time,scale);
             }
 
-            internal void Mount(in RidgeMotion.Pose pose,float time,bool scaled,RidgeScaleSnapshot scale)
+            internal void Mount(in RidgeMotion.Pose pose,float time,RidgeScaleSnapshot scale)
             {
-                var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Lead,scaled,scale);
+                var fit=RidgeWalkerFit.For(Side.Custodians,Hull.Lead,scale);
                 float walking=pose.Travel/fit.Stride;
                 var swing=pose.Flight;
-                if(scaled) swing.w=-fit.Body.x/fit.Body.z;
+                swing.w=-fit.Body.x/fit.Body.z;
                 paint!.SetFloat("_Motion",pose.Weight);
                 paint.SetFloat("_Stride",walking);
                 paint.SetVector("_HeavyPlant",pose.ContactPlane);
@@ -111,6 +112,125 @@ namespace Crossing
         private readonly ReflectionProbe[] probes;
         internal const int FirstWorkyard = 3;
         private readonly SurveyReflections surveyReflections=new();
+        // Public six-face work requires a registered, supervised viewer.
+        // Isolated terrain images keep their original sky-only comparison.
+        internal static bool ProbeAllowed =>
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            RidgePlanting.Submissions.ProbeBudgetKnown && !RidgePlanting.LandscapeEnvelope.Active &&
+            PlantPass.Admission!=null && PlantPass.Surfaces is { Failed:false } &&
+            Application.isBatchMode && SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal &&
+            SystemInfo.supportsAsyncGPUReadback && DeckPixels<=SystemInfo.maxCubemapSize &&
+            SystemInfo.IsFormatSupported(ProbeFormat,GraphicsFormatUsage.ReadPixels);
+#else
+            false;
+#endif
+        internal bool SurveyPending=>ProbeInFlight ||
+            (ProbeAllowed && surveyReflections.Pending(layout,presented==null,probes));
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+        // A private fixed camera path. Null counts exactly the samples the player submits.
+        internal const string ConfluenceDigest="8601c29c9e65e2b2c2af41d193c913ebe6e920a68dd8bfc23ef92193732f7627";
+        internal const string RevealDigest="58fa6119da6ced47a4d2c3c860dab4185d57c6a35199c776302ff017e2cb58b5";
+        internal const string CliffDigest="3c1a4dfc9aefcc26210b0759f46ecc6e19934fd1d383b89faa8ec87ff3a9c98d";
+        internal const float CliffLift=1.092083f;
+        internal const int ConfluenceCount=37;
+        internal static bool VariableMirror(string? digest) => digest==RevealDigest || digest==CliffDigest;
+        internal static bool MirrorRequired(string? digest,int index) =>
+            digest==RevealDigest ? index==ConfluenceCount-1 : digest!=CliffDigest || index==ConfluenceCount/2;
+
+        // The same command endpoints as the two fixed cliff witnesses. Repeat
+        // the actual lens on return, without reusing its camera or readback.
+        internal static (Vector3 focus,float range,float pitch,float yaw) Cliff(RidgeMap map,int index)
+        {
+            if((uint)index>=ConfluenceCount) throw new ArgumentOutOfRangeException(nameof(index));
+            const int x=-250,near=1064,far=1072;
+            float Height(int z) => map.Grade(RidgeLayout.OriginX+x*1000,map.MainY-z*1000)*.001f+CliffLift;
+            float u=Math.Min(index,ConfluenceCount-1-index)/((ConfluenceCount-1)*.5f);
+            float t=u*u*(3-2*u);
+            return (new Vector3(x,Mathf.Lerp(Height(near),Height(far),t),near+(far-near)*t),
+                34.992081f,37.112202f,-100.144422f);
+        }
+        internal static (Vector3 focus,float range,float pitch,float yaw) MotionPose(
+            string digest,RidgeMap map,int index) => digest switch
+        {
+            CliffDigest => Cliff(map,index),
+            RevealDigest => Reveal(index),
+            ConfluenceDigest => Confluence(index),
+            _ => throw new ArgumentOutOfRangeException(nameof(digest))
+        };
+        internal static (Vector3 focus,float range,float pitch,float yaw) Reveal(int index)
+        {
+            if((uint)index>=ConfluenceCount) throw new ArgumentOutOfRangeException(nameof(index));
+            float u=index/(ConfluenceCount-1f);
+            float t=u*u*(3f-2f*u),s=t*t;
+            // Rise first from the dry saddle, then cross the alluvial bed.
+            // All poses are rechecked against the selected survey before use.
+            var start=new Vector3(-12f,9.301083f,300f);
+            var end=new Vector3(130f,1.3f,389f);
+            return (start+(end-start)*s,35f+98f*t,48f-t,-22f+12f*t);
+        }
+        internal static (Vector3 focus,float range,float pitch,float yaw) Confluence(int index)
+        {
+            if((uint)index>=ConfluenceCount) throw new ArgumentOutOfRangeException(nameof(index));
+            static float Ease(float t)=>t*t*(3f-2f*t);
+            float t=index/(ConfluenceCount-1f);
+            float turn=Ease(1f-Mathf.Abs(2f*t-1f)),push=Ease(t);
+            return (new Vector3(42f+24f*turn,0f,450f+5f*turn),315f-42f*push,58f-3f*push,-9f+5f*turn);
+        }
+#endif
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private RidgeMap? pilotSurvey;
+        private int skyLimit=2;
+        private int skyFrames;
+        private string arcDigest="";
+        private bool settledMirror;
+        internal void ArmSkyCommand(string approvedDigest, RidgeMap approvedSurvey, bool materialTriad)
+        {
+            if(pilotSurvey!=null || skyFrames!=0 || ProbeInFlight || surveyReflections.Attempted!=0 ||
+               string.IsNullOrEmpty(approvedDigest) || Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_SHA256")!=approvedDigest)
+                throw new InvalidOperationException("The private command trial has not been admitted.");
+            var permit=Environment.GetEnvironmentVariable("CROSSING_WATCH_MATERIAL_TRIAD");
+            bool motion=VariableMirror(approvedDigest) || approvedDigest==ConfluenceDigest;
+            if(materialTriad ? motion || permit!="1" : permit!=null)
+                throw new InvalidOperationException("Unqualified material study.");
+            plants.AdmitCoverage(approvedDigest);
+            if(materialTriad) skyLimit=5; // settle, original, two alternatives, restored original
+            if(motion)
+            {
+                arcDigest=approvedDigest;
+                bool cliff=arcDigest==CliffDigest;
+                if(!DuelView.AdmittedLandscape(approvedSurvey,cliff ? 615 : 905595137))
+                    throw new InvalidOperationException("Unexpected camera motion board.");
+                skyLimit=ConfluenceCount+1;
+            }
+            RidgePlanting.LandscapeEnvelope.Arm();
+            pilotSurvey=approvedSurvey;
+        }
+        internal bool SkyCommandActive
+        {
+            get
+            {
+                if(pilotSurvey==null || skyFrames<=0 || skyFrames>skyLimit || !rig.ReflectionReady ||
+                   ProbeInFlight || ProbeRendered || surveyReflections.Attempted!=0 || probes.Length!=PublicProbeCount ||
+                   !RenderSettings.customReflectionTexture) return false;
+                for(int i=0;i<probes.Length;i++)
+                    if(!probes[i] || !probes[i].isActiveAndEnabled || probes[i].mode!=ReflectionProbeMode.Custom ||
+                       probes[i].customBakedTexture!=(i<FirstWorkyard ? RenderSettings.customReflectionTexture : null))
+                        return false;
+                return true;
+            }
+        }
+        internal void SubmitSkyViewer()
+        {
+            if(!SkyCommandActive || plants.Deferred)
+                throw new InvalidOperationException("Missing sky-only viewer or unretired plants.");
+            plants.Submit();
+            if(plants.Deferred) throw new InvalidOperationException("Partial landscape viewer.");
+            valley.DrawBlades(Lens);
+        }
+#endif
+        internal bool ProbeInFlight => probeQueue.Failed
+            ? throw new InvalidOperationException("Unproven survey completion.")
+            : probeQueue.Outstanding;
         private readonly RidgeIndustry industry;
         private readonly RidgeSpecialistView specialists;
         private readonly RidgeFleetView fleet;
@@ -124,8 +244,8 @@ namespace Crossing
         internal ReadOnlySpan<RidgeEffects.Trace> FieldTraces => effects.FieldTraces;
 #endif
         private readonly RidgeSurfaceWear wear;
-        private readonly RidgeShroud shroud = new RidgeShroud();
-        private readonly RidgeWeather weather = new RidgeWeather();
+        private readonly RidgeShroud shroud;
+        private readonly RidgeWeather weather;
         private readonly RidgeLocalSettings settings;
         internal int EffectsDetail => settings[RidgeLocalSettings.EffectsDetail];
         private readonly RidgeWorkload workload;
@@ -172,7 +292,12 @@ namespace Crossing
 
         public RidgeField(Transform root,RidgeLocalSettings settings)
         {
+            // These services create native materials. A refused launch must
+            // stop before the first one, even when retried on the same root.
+            RidgePlanting.Submissions.RequireDevice();
             this.settings=settings;
+            shroud=new RidgeShroud();
+            weather=new RidgeWeather();
             RiverMirror.Configure();
             scenery = root.gameObject.AddComponent<RidgeSceneClock>();
             valley = new ValleyScene(root,flushDeck:true);
@@ -230,49 +355,58 @@ namespace Crossing
             roles = new RidgeRoles(root);
             effects = new RidgeEffects(root,this);
             // Each public survey owns the local volumes sampled by glass and paving.
-            probes = new[]
-            {
-                DeckReflection(root),
-                Shop(root,"East lift",new Vector3(13,4,-66),new Vector3(21,8,-71),new Vector3(32,21,48)),
-                Shop(root,"West booking",new Vector3(-19.89f,7.35f,70.61f),new Vector3(-23,7,72),new Vector3(26,14,26)),
-                // FirstWorkyard begins here. These courts do not exist in the lobby.
-                Shop(root,"Ferry market",new Vector3(39,3.25f,37),new Vector3(40,7,45),new Vector3(54,18,25)),
-                Shop(root,"Garden court",new Vector3(34,3.25f,-11),new Vector3(40,7,-17),new Vector3(54,18,29)),
-                Shop(root,"Collector hall",new Vector3(-32,3.25f,-9),new Vector3(-40,7,-19),new Vector3(54,18,25)),
-                Shop(root,"Collector cut",new Vector3(-37,4.75f,35),new Vector3(-40,7,45),new Vector3(54,18,25))
-            };
+            probes=Array.ConvertAll(probeLayout,p=>Shop(root,p.Name,p.Origin,p.Centre,p.Size,p.Edge));
             for (int i=FirstWorkyard;i<probes.Length;i++) probes[i].customBakedTexture = null;
             output=new RidgeOutput(rig,settings,this);
             workload=RidgeWorkload.Open(settings);
         }
 
-        private ReflectionProbe DeckReflection(Transform root)
+        // Shared by the mounted cameras and the Null census. Positions are
+        // local to the field root. Always use the mounted world pose to draw.
+        private static readonly (string Name,Vector3 Origin,Vector3 Centre,Vector3 Size,int Edge)[] probeLayout =
         {
-            // The bridge is intact for this encounter. Capture its shaded
-            // girders, sky and deck once. Neither moving machine may be baked
-            // into that view, or it will leave a ghost when it walks away.
-            var point = new Vector3(0,1.25f,0);
-            return Shop(root,"Span",point,point,new Vector3(16,3.1f,10.2f),256);
+            ("Span",new(0,1.25f,0),new(0,1.25f,0),new(16,3.1f,10.2f),DeckPixels),
+            ("East lift",new(13,4,-66),new(21,8,-71),new(32,21,48),ShopPixels),
+            ("West booking",new(-19.89f,7.35f,70.61f),new(-23,7,72),new(26,14,26),ShopPixels),
+            // Public workyard volumes belong to every survey, including the lobby.
+            ("Ferry market",new(39,3.25f,37),new(40,7,45),new(54,18,25),ShopPixels),
+            ("Garden court",new(34,3.25f,-11),new(40,7,-17),new(54,18,29),ShopPixels),
+            ("Collector hall",new(-32,3.25f,-9),new(-40,7,-19),new(54,18,25),ShopPixels),
+            ("Collector cut",new(-37,4.75f,35),new(-40,7,45),new(54,18,25),ShopPixels)
+        };
+
+        internal static int PublicProbeCount=>probeLayout.Length;
+        internal static (Vector3 Origin,int Edge) PublicProbe(int slot)
+        {
+            var p=probeLayout[slot];
+            return (p.Origin,p.Edge);
         }
 
         // Exclude the players, moving equipment and reflected stand-ins.
-        private const int SurveyMask = ~((1 << 8) | (1 << RiverMirror.Return));
+        internal const int SurveyMask = ~((1 << 8) | (1 << RiverMirror.Return));
+        private const int DeckPixels=256,ShopPixels=128;
+        private const float SurveyNear=.06f,SurveyFar=4250;
+        private const GraphicsFormat ProbeFormat=GraphicsFormat.R16G16B16A16_SFloat;
+        // PC_RPAsset's authored distance, before RidgeCamera.Place varies it
+        // with the observer. A public cube must not inherit that camera's zoom.
+        private const float PublicShadowMetres=210;
+        private const int ShadowAtlasPixels=4096,ShadowCascades=4;
 
         private static ReflectionProbe Shop(Transform root,string label,Vector3 point,Vector3 center,
-                                            Vector3 size,int resolution=128)
+                                            Vector3 size,int resolution)
         {
             var probe = new GameObject(label+" | local reflections").AddComponent<ReflectionProbe>();
             probe.transform.SetParent(root,false);
             probe.transform.localPosition = point;
             probe.center = center-point;
             probe.size = size;
-            probe.blendDistance = resolution == 256 ? .22f : 2;
+            probe.blendDistance = resolution == DeckPixels ? .22f : 2;
             probe.boxProjection = true;
             probe.cullingMask = SurveyMask;
             probe.resolution = resolution;
             probe.hdr = true;
-            probe.nearClipPlane = .06f;
-            probe.farClipPlane = 4250;
+            probe.nearClipPlane = SurveyNear;
+            probe.farClipPlane = SurveyFar;
             probe.clearFlags = ReflectionProbeClearFlags.Skybox;
             probe.mode = ReflectionProbeMode.Custom;
             probe.customBakedTexture = RenderSettings.customReflectionTexture;
@@ -281,59 +415,340 @@ namespace Crossing
 
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         internal Camera? ProbeCapture { get; private set; }
+        internal bool ProbeRendered { get; private set; }
+        internal int ProbeFace { get; private set; }
+        internal void ConfirmSurvey(int cycle=-1,int pov=-1,RidgeMap? expected=null)
+        {
+            var audience=presented;
+            int actual=audience==null || audience.PublicAudience ? RidgeWatch.All : audience.Seat;
+            bool matches=expected==null || (audience!=null && actual==pov &&
+                expected.SameSurvey(layout) && expected.SameSurvey(audience.Layout));
+            bool ready=matches && ProbeAllowed && !SurveyPending;
+            string code=layout.Survey.Code;
+            Debug.Log($"PUBLIC BIND status={(ready ? "bound" : !matches ? "mismatched" : ProbeAllowed ? "incomplete" : "unavailable")} "+
+                $"cubes={surveyReflections.Acquired}/{PublicProbeCount} cycle={cycle} pov={actual} survey={code} lobby={audience==null}");
+            if(!ready)
+                throw new InvalidOperationException("Unpublished or mismatched Watch reflection survey.");
+        }
 #endif
 
         private bool RenderProbe(Camera capture, RenderTexture texture)
         {
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            ProbeCapture=capture;
-            try { return capture.RenderToCubemap(texture); }
-            finally { ProbeCapture=null; }
-#else
-            return capture.RenderToCubemap(texture);
-#endif
-        }
-
-        private void CaptureDeck(int count,RenderTexture?[] radiance)
-        {
-            // A late first visit or a switch during a shower must not
-            // bake the viewer's bank return into the daylight survey.
-            float viewerReturn=bankBounce.intensity;
-            valley.PresentWardDrives(false);
+            if(GraphicsSettings.currentRenderPipeline is not UniversalRenderPipelineAsset pipeline)
+                throw new InvalidOperationException("Missing public reflection pipeline.");
+            float viewerDistance=pipeline.shadowDistance;
             try
             {
-                bankBounce.intensity=RidgeWeather.Lighting.ClearReturn;
-                CapturePublicDeck(count,radiance);
+                pipeline.shadowDistance=PublicShadowMetres;
+                if(pipeline.shadowDistance!=PublicShadowMetres)
+                    throw new InvalidOperationException("Public shadow distance unavailable.");
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                ProbeCapture=capture;
+#endif
+                // A distinct mask per face associates each callback with the
+                // exact destination. Never publish or mip an incomplete set.
+                for(int face=0;face<PlantPass.Window.CubeSides;face++)
+                {
+                    int bit=1<<face;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    ProbeFace=bit;
+#endif
+                    if(!capture.RenderToCubemap(texture,bit)) return false;
+                }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                ProbeRendered=true;
+#endif
+                return true;
             }
             finally
             {
-                bankBounce.intensity=viewerReturn;
-                valley.PresentWardDrives();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                ProbeCapture=null;
+                ProbeFace=0;
+#endif
+                pipeline.shadowDistance=viewerDistance;
             }
         }
 
-        private void CapturePublicDeck(int count,RenderTexture?[] radiance)
+        // Workload identity, independent of the required plant limits and
+        // completion proofs. A matching quality setting is not a memory limit.
+        private static void ValidateShadows(int cascades,int main,int extra,float distance,float reach)
         {
-            // OnAwake probes stay empty without a drawable. Render the
-            // static scenery once, with one camera for every local position.
-            var capture = new GameObject("Local reflection capture").AddComponent<Camera>();
-            capture.enabled = false;
-            capture.clearFlags = CameraClearFlags.Skybox;
-            capture.allowHDR = true;
-            capture.allowMSAA = false;
+            if(cascades!=ShadowCascades || main!=ShadowAtlasPixels || extra!=ShadowAtlasPixels ||
+               !float.IsFinite(reach) || !(distance>0 && distance<=reach))
+                throw new InvalidOperationException("Unexpected Watch shadow workload.");
+        }
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        private void ValidateLighting(in RidgeWeather.Lighting light)
+        {
+            var sun=RenderSettings.sun;
+            var viewer=Lens.GetUniversalAdditionalCameraData();
+            if(GraphicsSettings.currentRenderPipeline is not UniversalRenderPipelineAsset pipeline ||
+               !AppliedQuality || EffectsDetail!=RidgeLocalSettings.EffectsDetail.Default ||
+               workload.Resolution!=1 || workload.Rain!=1 || workload.Foliage!=1 ||
+               pipeline.msaaSampleCount!=1 || pipeline.renderScale!=1 ||
+               !pipeline.supportsMainLightShadows || !pipeline.supportsAdditionalLightShadows ||
+               !pipeline.supportsSoftShadows || pipeline.mainLightRenderingMode!=LightRenderingMode.PerPixel ||
+               pipeline.additionalLightsRenderingMode!=LightRenderingMode.PerPixel ||
+               !viewer.renderShadows || !viewer.renderPostProcessing ||
+               !rig.DeckMirror.GetUniversalAdditionalCameraData().renderShadows ||
+               !sun || !sun.isActiveAndEnabled || sun.shadows!=LightShadows.Soft ||
+               !bankBounce.isActiveAndEnabled || bankBounce.intensity!=light.BankReturn ||
+               skyVolume.enabled!=(light.GradeWeight>0) || skyVolume.weight!=light.GradeWeight)
+                throw new InvalidOperationException("Unexpected Watch lighting or quality.");
+            ValidateShadows(pipeline.shadowCascadeCount,pipeline.mainLightShadowmapResolution,
+                pipeline.additionalLightsShadowmapResolution,pipeline.shadowDistance,Lens.farClipPlane);
+        }
+#endif
+
+        // One process-wide slot, including cuts and field replacement. A late
+        // completion retains only its own disabled camera and unpublished cube.
+        internal sealed class ProbeQueue
+        {
+            private Ticket? pending;
+            private int? lastFrame;
+            internal bool Outstanding=>pending!=null;
+            internal bool Failed=>pending?.Failed==true;
+            internal bool Available(int frame) => pending==null && frame!=lastFrame;
+
+            internal Ticket Start(int frame)
+            {
+                if(!Available(frame)) throw new InvalidOperationException("Overlapping reflection survey.");
+                lastFrame=frame;
+                return pending=new Ticket(this);
+            }
+
+            internal sealed class Ticket
+            {
+                private readonly ProbeQueue queue;
+                private bool cancelled;
+                internal bool Complete { get; private set; }
+                internal bool Failed { get; private set; }
+                internal GameObject? Camera;
+                internal RenderTexture? Cube;
+
+                internal Ticket(ProbeQueue queue) => this.queue=queue;
+
+                internal void Cancel()
+                {
+                    cancelled=true;
+                    if(Complete && Cube!=null) { Discard(Cube); Cube=null; }
+                }
+
+                // An error or lost callback is not proof of completion. Keep
+                // this one slot quarantined rather than freeing or resubmitting.
+                internal void Resolve(bool confirmed)
+                {
+                    if(queue.pending!=this || Failed) return;
+                    if(!confirmed) { Failed=true; return; }
+                    try
+                    {
+                        if(Camera!=null) { Discard(Camera); Camera=null; }
+                        Complete=true;
+                        if(cancelled) Cancel();
+                        queue.pending=null;
+                    }
+                    catch { Failed=true; throw; }
+                }
+
+                private static void Discard(Object value)
+                {
+#if UNITY_EDITOR
+                    if(!Application.isPlaying) { Object.DestroyImmediate(value); return; }
+#endif
+                    Object.Destroy(value);
+                }
+
+                internal static bool FinalMip(int width,int height,int faces,int bytesPerFace) =>
+                    width==1 && height==1 && faces==6 && bytesPerFace==4*sizeof(ushort);
+
+                internal void FinishSubmission(bool started,bool mips)
+                {
+                    // An empty preflight has nothing to retire. Once any work
+                    // was queued, an unwritten mip cannot fence even one face.
+                    if(!mips) { Resolve(!started); return; }
+                    // Read the final mip only, after all faces and mip writes.
+                    // Never wait synchronously, including during shutdown.
+                    try
+                    {
+                        var request=AsyncGPUReadback.Request(Cube!,Cube!.mipmapCount-1,
+                            result=>Resolve(result.done && !result.hasError &&
+                                FinalMip(result.width,result.height,result.layerCount,result.layerDataSize)));
+                        if(request.hasError) throw new InvalidOperationException("Rejected public reflection readback.");
+                    }
+                    catch { Resolve(false); throw; }
+                }
+            }
+        }
+
+        private static readonly ProbeQueue probeQueue=new();
+
+        private static void ValidateProbe(int slot,int edge,int mask,Vector3 origin,float near,float far)
+        {
+            if((uint)slot>=PublicProbeCount || edge!=PublicProbe(slot).Edge || mask!=SurveyMask ||
+               !origin.Equals(PublicProbe(slot).Origin) ||
+               near!=SurveyNear || far!=SurveyFar)
+                throw new InvalidOperationException("Invalid public reflection camera or bounds.");
+        }
+
+#if UNITY_EDITOR
+        // CPU-only controls for overlap, delayed callbacks, cancellation and
+        // camera admission. No camera, render target or GPU request is created.
+        public static void CheckProbeScheduling()
+        {
+            if(!Application.isBatchMode || Application.isPlaying || SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Null ||
+               !RidgePlanting.Submissions.CensusOnly)
+                throw new InvalidOperationException("Probe controls require the closed batch Null path.");
+            static void Reject(Action operation)
+            {
+                try { operation(); }
+                catch(InvalidOperationException) { return; }
+                throw new InvalidOperationException("Invalid reflection work admitted.");
+            }
+            var origin=PublicProbe(1).Origin;
+            for(int i=0;i<PublicProbeCount;i++)
+            {
+                var probe=PublicProbe(i);
+                ValidateProbe(i,probe.Edge,SurveyMask,probe.Origin,SurveyNear,SurveyFar);
+            }
+            Reject(()=>ValidateProbe(PublicProbeCount,ShopPixels,SurveyMask,origin,SurveyNear,SurveyFar));
+            Reject(()=>ValidateProbe(0,DeckPixels+1,SurveyMask,PublicProbe(0).Origin,SurveyNear,SurveyFar));
+            Reject(()=>ValidateProbe(1,ShopPixels,SurveyMask,origin+Vector3.up,SurveyNear,SurveyFar));
+            Reject(()=>ValidateProbe(1,ShopPixels,SurveyMask|(1<<8),origin,SurveyNear,SurveyFar));
+            Reject(()=>ValidateProbe(1,ShopPixels,SurveyMask,Vector3.positiveInfinity,SurveyNear,SurveyFar));
+            Reject(()=>ValidateProbe(1,ShopPixels,SurveyMask,origin,SurveyNear*2,SurveyFar));
+            Reject(()=>ValidateProbe(1,ShopPixels,SurveyMask,origin,SurveyNear,SurveyFar-1));
+            Reject(()=>ValidateProbe(1,ShopPixels,SurveyMask,origin,SurveyNear,SurveyFar+1));
+            ValidateShadows(ShadowCascades,ShadowAtlasPixels,ShadowAtlasPixels,PublicShadowMetres,SurveyFar);
+            Reject(()=>ValidateShadows(ShadowCascades-1,ShadowAtlasPixels,ShadowAtlasPixels,PublicShadowMetres,SurveyFar));
+            Reject(()=>ValidateShadows(ShadowCascades,ShadowAtlasPixels,2*ShadowAtlasPixels,PublicShadowMetres,SurveyFar));
+            Reject(()=>ValidateShadows(ShadowCascades,ShadowAtlasPixels,ShadowAtlasPixels,float.NaN,SurveyFar));
+            RidgeWorkload.RequireFixedMirror(1280,720,1280,720);
+            Reject(()=>RidgeWorkload.RequireFixedMirror(1280,720,1280,719));
+            Reject(()=>RidgeWorkload.RequireFixedMirror(0,720,0,720));
+            SurveyReflections.RequireEviction(false,true);
+            SurveyReflections.RequireEviction(true,false);
+            Reject(()=>SurveyReflections.RequireEviction(true,true));
+            if(!ProbeQueue.Ticket.FinalMip(1,1,6,8) || ProbeQueue.Ticket.FinalMip(2,2,6,32) ||
+               ProbeQueue.Ticket.FinalMip(1,1,5,8) || ProbeQueue.Ticket.FinalMip(1,1,6,4))
+                throw new InvalidOperationException("Invalid reflection completion proof.");
+            var interrupted=new ProbeQueue();
+            interrupted.Start(0).FinishSubmission(false,false);
+            if(interrupted.Outstanding) throw new InvalidOperationException("Empty preflight retained a cube.");
+            var partial=interrupted.Start(1);
+            partial.Cancel();
+            partial.FinishSubmission(true,false);
+            partial.Resolve(true);
+            if(!interrupted.Failed || !interrupted.Outstanding || partial.Complete)
+                throw new InvalidOperationException("Partial cube lost its quarantine.");
+            Reject(()=>interrupted.Start(2));
+            var queue=new ProbeQueue();
+            if(queue.Outstanding || queue.Failed) throw new InvalidOperationException("Unexpected reflection owner.");
+            var first=queue.Start(1);
+            Reject(()=>queue.Start(1));
+            first.Cancel();
+            if(!queue.Outstanding) throw new InvalidOperationException("Cut dropped the outstanding reflection.");
+            Reject(()=>queue.Start(2));
+            first.Resolve(true);
+            if(queue.Outstanding) throw new InvalidOperationException("Completed reflection still owns the queue.");
+            Reject(()=>queue.Start(1));
+            var next=queue.Start(2);
+            first.Resolve(true);
+            Reject(()=>queue.Start(3));
+            next.Resolve(true);
+            if(!next.Complete || next.Failed) throw new InvalidOperationException("Lost valid reflection proof.");
+            var lost=queue.Start(3);
+            lost.Resolve(false);
+            lost.Cancel();
+            lost.Resolve(true);
+            Reject(()=>queue.Start(4));
+            if(!lost.Failed || lost.Complete || !queue.Outstanding || !queue.Failed)
+                throw new InvalidOperationException("Unconfirmed cube was released.");
+            if(!new SurveyReflections().Pending(RidgeMap.Reference,true,new ReflectionProbe[PublicProbeCount]))
+                throw new InvalidOperationException("Unstarted public reflections were declared ready.");
+            Debug.Log("PASS CPU reflection slot, camera bounds, delayed cut, stale callback and failed proof. No GPU submissions.");
+        }
+#endif
+
+        private void CaptureDeck(int slot,int edge)
+        {
+            var probe=probes[slot];
+            var origin=probe.transform.position;
+            ValidateProbe(slot,probe.resolution,probe.cullingMask,origin,probe.nearClipPlane,probe.farClipPlane);
+            if(edge!=probe.resolution) throw new InvalidOperationException("Reflection projection changed.");
+            bool census=RidgePlanting.Submissions.CensusOnly;
+            RidgePlanting.Submissions.RequireDevice();
+            if(!census && !ProbeAllowed)
+                throw new InvalidOperationException("No bounded six-face plant submission.");
+            if(!census && (SystemInfo.graphicsDeviceType==GraphicsDeviceType.Null ||
+                !SystemInfo.supportsAsyncGPUReadback || edge>SystemInfo.maxCubemapSize ||
+                !SystemInfo.IsFormatSupported(ProbeFormat,GraphicsFormatUsage.ReadPixels)))
+                throw new InvalidOperationException("No verified reflection completion path.");
+            float viewerReturn=bankBounce.intensity;
+            var ticket=surveyReflections.Start(slot);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            Debug.Log($"PUBLIC ACQUIRE frame={Time.frameCount} slot={slot} edge={edge} survey={layout.Survey.Code}");
+#endif
+            bool mips=false;
             try
             {
-                // Only allocated when acquiring a new set of reflection probes.
-                var origins=new Vector3[count];
-                for(int i=0;i<count;i++) origins[i]=probes[i].transform.position;
+                ticket.Camera=new GameObject("Local reflection capture");
+                var capture=ticket.Camera.AddComponent<Camera>();
+                capture.enabled=false;
+                capture.clearFlags=CameraClearFlags.Skybox;
+                capture.allowHDR=true;
+                capture.allowMSAA=false;
+                capture.transform.position=origin;
+                capture.nearClipPlane=probe.nearClipPlane;
+                capture.farClipPlane=probe.farClipPlane;
+                if(!census)
+                {
+                    var lens=capture.GetUniversalAdditionalCameraData();
+                    lens.renderShadows=true;
+                    lens.renderPostProcessing=false;
+                    lens.volumeLayerMask=0;
+                    var cube=ticket.Cube=new RenderTexture(edge,edge,24,RenderTextureFormat.ARGBHalf,
+                        RenderTextureReadWrite.Linear);
+                    cube.name=probe.name;
+                    cube.dimension=TextureDimension.Cube;
+                    cube.useMipMap=true;
+                    cube.autoGenerateMips=false;
+                    cube.filterMode=FilterMode.Trilinear;
+                    if(!cube.Create() || !cube.IsCreated() || cube.width!=edge || cube.height!=edge ||
+                       cube.graphicsFormat!=ProbeFormat || cube.dimension!=TextureDimension.Cube ||
+                       !cube.useMipMap || cube.autoGenerateMips || (edge>>(cube.mipmapCount-1))!=1)
+                        throw new InvalidOperationException("Local reflection allocation failed.");
+                }
+                bankBounce.intensity=RidgeWeather.Lighting.ClearReturn;
                 var lights=new ObserverLights();
                 industry.CollectLights(lights);
                 fleet.CollectLights(lights);
                 effects.CollectLights(lights);
-                CaptureSurvey(valley.ProbeGround(plants.Eye),plants,capture,origins,lights,
-                    (camera,n)=>RenderSurvey(camera,n,radiance));
+                CaptureSurvey(valley.ProbeGround(plants.Eye),plants,capture,new[]{origin},lights,
+                    (camera,n)=>
+                    {
+                        if(census || !plants.SurveyStarted || n!=1 || !RenderProbe(camera,ticket.Cube!))
+                            throw new InvalidOperationException("Incomplete public reflection.");
+                        ticket.Cube!.GenerateMips();
+                        mips=true;
+                    });
             }
-            finally { Object.Destroy(capture.gameObject); }
+            catch
+            {
+                surveyReflections.Cancel();
+                throw;
+            }
+            finally
+            {
+                try { bankBounce.intensity=viewerReturn; }
+                finally
+                {
+                    // A rejected preflight must not queue even a readback.
+                    // Conversely a partial draw can fail before RenderProbe.
+                    ticket.FinishSubmission(plants.SurveyStarted,mips);
+                }
+            }
         }
 
         // A new survey can precede retirement of the last report. Its
@@ -341,6 +756,11 @@ namespace Crossing
         internal sealed class ObserverLights
         {
             private readonly List<Light> active=new();
+            private readonly List<ParticleSystemRenderer> wakes=new();
+            internal void AddWake(ParticleSystemRenderer? wake)
+            {
+                if(wake!=null && wake.enabled && wake.gameObject.activeInHierarchy) wakes.Add(wake);
+            }
 
             internal void Add(Light? light)
             {
@@ -350,6 +770,7 @@ namespace Crossing
             internal void Set(bool enabled)
             {
                 foreach(var lamp in active) if(lamp!=null) lamp.enabled=enabled;
+                foreach(var wake in wakes) if(wake!=null) wake.enabled=enabled;
             }
         }
 
@@ -359,14 +780,25 @@ namespace Crossing
         {
             // This may follow a wet frame or a night on another map.
             var climate=Shader.GetGlobalVector(RidgeWeather.Climate);
+            float waterCount=Shader.GetGlobalFloat(RidgeEffects.WaterCount);
+            bool rendered=false,restored=false;
             try
             {
                 Shader.SetGlobalVector(RidgeWeather.Climate,Vector4.zero);
+                Shader.SetGlobalFloat(RidgeEffects.WaterCount,0);
                 lights.Set(false);
                 terrain.ShowSurvey(true);
                 camera.cullingMask=SurveyMask;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                RidgePlanting.LandscapeEnvelope.Probe(camera);
+#endif
                 plants.SubmitSurvey(camera.cullingMask,origins);
+                // Returning normally would let SurveyReflections promote an
+                // incomplete cube. Unwind through the existing restoration.
+                if(RidgePlanting.Submissions.CensusOnly)
+                    throw new InvalidOperationException("Private plant census cannot acquire probe faces.");
                 render(camera,origins.Length);
+                rendered=true;
             }
             finally
             {
@@ -375,42 +807,15 @@ namespace Crossing
                 try
                 {
                     Shader.SetGlobalVector(RidgeWeather.Climate,climate);
+                    Shader.SetGlobalFloat(RidgeEffects.WaterCount,waterCount);
                     lights.Set(true);
                     terrain.ShowSurvey(false);
-                }
-                finally { plants.RestoreAndSubmitViewer(); }
-            }
-        }
-
-        private void RenderSurvey(Camera capture,int count,RenderTexture?[] radiance)
-        {
-            for (int i=0;i<count;i++)
-            {
-                var probe = probes[i];
-                var texture = new RenderTexture(probe.resolution,probe.resolution,24,
-                    RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear)
-                {
-                    name = probe.name, dimension = TextureDimension.Cube,
-                    useMipMap = true, autoGenerateMips = false, filterMode = FilterMode.Trilinear
-                };
-                capture.transform.position = probe.transform.position;
-                capture.nearClipPlane = probe.nearClipPlane;
-                capture.farClipPlane = probe.farClipPlane;
-                capture.cullingMask = probe.cullingMask;
-                try
-                {
-                    bool rendered=texture.Create() && RenderProbe(capture,texture);
-                    if(rendered) texture.GenerateMips();
-                    if(!SurveyReflections.Stage(radiance,i,rendered,texture))
-                        Debug.LogWarning("Local reflection capture unavailable for " + probe.name);
+                    restored=true;
                 }
                 finally
                 {
-                    if(radiance[i]!=texture)
-                    {
-                        texture.Release();
-                        Object.Destroy(texture);
-                    }
+                    if(rendered && restored) plants.RestoreAndSubmitViewer();
+                    else plants.CancelSurvey();
                 }
             }
         }
@@ -431,6 +836,7 @@ namespace Crossing
                 private readonly Texture? sky;
                 internal readonly RenderTexture?[] Cubes;
                 internal int Acquired;
+                internal bool Published;
 
                 internal Survey(RidgeMap layout,bool lobby,int count,Texture? sky)
                 {
@@ -465,6 +871,11 @@ namespace Crossing
                     foreach(var texture in Cubes)
                     {
                         if(texture==null) continue;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                        // The acquisition may be complete while a viewer still
+                        // samples this set. Only committed sets have readers.
+                        if(Published) { PlantPass.RetireSurface(texture); continue; }
+#endif
 #if UNITY_EDITOR
                         if(!Application.isPlaying) Object.DestroyImmediate(texture);
                         else
@@ -475,7 +886,21 @@ namespace Crossing
                 }
             }
 
-            private Survey? active,previous;
+            private Survey? active,previous,staged;
+            private ProbeQueue.Ticket? inFlight;
+            private bool suspended;
+            // A callback releases the queue, but only Plan can publish all
+            // faces together. A lost native target invalidates readiness too.
+            internal bool Pending(RidgeMap layout,bool menu,ReflectionProbe[] probes)
+            {
+                if(suspended || staged!=null || inFlight!=null || probeQueue.Outstanding ||
+                   probes.Length!=PublicProbeCount || active==null || active.Acquired!=probes.Length ||
+                   !active.Matches(layout,menu,probes.Length) || !active.Resident()) return true;
+                for(int i=0;i<probes.Length;i++)
+                    if(!probes[i] || !probes[i].isActiveAndEnabled || probes[i].mode!=ReflectionProbeMode.Custom ||
+                       probes[i].customBakedTexture!=active.Cubes[i]) return true;
+                return false;
+            }
             internal int Attempted=>active?.Cubes.Length ?? 0;
             internal int Acquired=>active?.Acquired ?? 0;
             internal ProbeOutcome Outcome(int slot) =>
@@ -490,17 +915,117 @@ namespace Crossing
                 return true;
             }
 
-            private static int Required(RidgeMap layout,int total) =>
-                layout.WorkyardCount>0 ? total : FirstWorkyard;
-
             internal enum Work { Held, Return, Acquire }
+
+            internal static void RequireEviction(bool replacing,bool inFlight)
+            {
+                if(replacing && inFlight)
+                    throw new InvalidOperationException("Unresolved Watch views still own public reflections.");
+            }
 
             internal Work Select(RidgeMap layout,bool menu,int total)
             {
-                int n=Required(layout,total);
-                if(active?.Matches(layout,menu,n)==true && active.Resident()) return Work.Held;
-                if(previous?.Matches(layout,menu,n)==true && previous.Resident()) return Work.Return;
+                if(active?.Matches(layout,menu,total)==true && active.Resident()) return Work.Held;
+                if(previous?.Matches(layout,menu,total)==true && previous.Resident()) return Work.Return;
                 return Work.Acquire;
+            }
+
+            internal void Cancel()
+            {
+                // Only completed, detached cubes enter staged. The callback
+                // owns an interrupted submission until it proves completion.
+                inFlight?.Cancel();
+                inFlight=null;
+                staged?.Retire();
+                staged=null;
+            }
+
+            internal void CancelChanged(RidgeMap layout,bool menu,int total)
+            {
+                if(staged!=null && (!staged.Matches(layout,menu,total) || !staged.Resident())) Cancel();
+            }
+
+            internal ProbeQueue.Ticket Start(int slot)
+            {
+                if(inFlight!=null || staged==null || staged.Acquired!=slot || slot>=staged.Cubes.Length)
+                    throw new InvalidOperationException("Unexpected reflection submission.");
+                return inFlight=probeQueue.Start(Time.frameCount);
+            }
+
+            // Never sample the old survey during a cut, or expose a partially
+            // captured set. While the GPU owns a cube, only the viewer runs.
+            internal int Plan(RidgeMap layout,bool menu,ReflectionProbe[] probes,Texture? sky)
+            {
+                int total=probes.Length;
+                if(probeQueue.Failed)
+                {
+                    Cancel();
+                    throw new InvalidOperationException("Reflection completion unavailable. Cube quarantined.");
+                }
+                CancelChanged(layout,menu,total);
+                var work=Select(layout,menu,total);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                // Keep at most two complete sets. Do not put an unlimited
+                // sequence of replaced surveys behind a never-idle window.
+                bool evict=work!=Work.Held && active!=null &&
+                    (!active.Resident() || work==Work.Acquire && previous!=null);
+                RequireEviction(evict,PlantPass.Surfaces?.InFlight ?? true);
+#endif
+                if(work!=Work.Acquire)
+                {
+                    Cancel();
+                    if(work==Work.Return) Present(work,layout,menu,probes,sky,null);
+                    else if(suspended) Bind(probes,active,sky);
+                    suspended=false;
+                    return -1;
+                }
+                if(!suspended)
+                {
+                    Bind(probes,null,sky);
+                    suspended=true;
+                }
+                if(inFlight!=null)
+                {
+                    if(!inFlight.Complete) return -1;
+                    var cube=inFlight.Cube;
+                    var batch=staged ?? throw new InvalidOperationException("Missing reflection owner.");
+                    if(cube==null || !cube.IsCreated() || !Stage(batch.Cubes,batch.Acquired,true,cube))
+                    {
+                        Cancel();
+                        throw new InvalidOperationException("Lost public reflection before transfer.");
+                    }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    Debug.Log($"PUBLIC RETIRED frame={Time.frameCount} slot={batch.Acquired} mip=complete");
+#endif
+                    batch.Acquired++;
+                    inFlight.Cube=null;
+                    inFlight=null;
+                }
+                if(staged!=null && staged.Acquired==total)
+                {
+                    var ready=staged;
+                    staged=null;
+                    try
+                    {
+                        Present(work,layout,menu,probes,sky,(count,targets)=>
+                        {
+                            Array.Copy(ready.Cubes,targets,count);
+                            Array.Clear(ready.Cubes,0,count);
+                        });
+                    }
+                    finally { ready.Retire(); suspended=false; }
+                    return -1;
+                }
+                if(!probeQueue.Available(Time.frameCount)) return -1;
+                if(staged==null)
+                {
+                    // At most two sets, even during an interrupted transition.
+                    // Keep the healthy return when repairing a lost active cube.
+                    if(active!=null && active.Resident()) { previous?.Retire(); previous=null; }
+                    else { active?.Retire(); active=null; }
+                    staged=new Survey(layout,menu,total,sky);
+                }
+                return staged.Acquired;
             }
 
             private static void Bind(ReflectionProbe[] probes,Survey? survey,Texture? sky)
@@ -516,7 +1041,7 @@ namespace Crossing
                 Action<int,RenderTexture?[]>? acquire)
             {
                 if(work==Work.Held) return;
-                int count=Required(layout,probes.Length);
+                int count=probes.Length;
                 bool reuse=work==Work.Return;
                 var next=reuse ? previous! : new Survey(layout,menu,count,sky);
                 try
@@ -552,23 +1077,25 @@ namespace Crossing
                     previous=active;
                 }
                 else active?.Retire();
+                next.Published=true;
                 active=next;
             }
 
             internal void Clear(ReflectionProbe[] probes)
             {
-                Bind(probes,null,null);
-                active?.Retire();
-                previous?.Retire();
-                active=previous=null;
+                try
+                {
+                    Cancel();
+                    suspended=false;
+                    Bind(probes,null,null);
+                }
+                finally
+                {
+                    active?.Retire();
+                    previous?.Retire();
+                    active=previous=null;
+                }
             }
-        }
-
-        private void PresentReflections(SurveyReflections.Work work)
-        {
-            if(work==SurveyReflections.Work.Held) return;
-            surveyReflections.Present(work,layout,presented==null,probes,RenderSettings.customReflectionTexture,
-                work==SurveyReflections.Work.Acquire ? CaptureDeck : null);
         }
 
         public static Vector3 World(int x, int y, int station=0) =>
@@ -591,8 +1118,8 @@ namespace Crossing
         internal RidgeIndustry.PickKit? StructureParts(Contact unit,Dictionary<Mesh,RidgeIndustry.PickMesh> meshes) =>
             specialists.StructureParts(unit,meshes);
 
-        internal Vector3 SpecialistHitPoint(DuelView view,Contact unit,Vector3 ground,Vector3 from) =>
-            specialists.Surface(view,unit,ground,from);
+        internal Vector3 SpecialistHitPoint(Contact unit,Vector3 ground,Vector3 from) =>
+            specialists.Surface(unit,ground,from);
 
         internal void SpecialistPreview(DuelView view,RidgeSite site,Color ink) =>
             specialists.Preview(view,site,ink);
@@ -645,6 +1172,7 @@ namespace Crossing
         internal UnityEngine.Pose? CuttingPoint(Contact unit,bool right) =>
             specialists.CuttingPoint(unit,right);
 
+        internal Bounds OreBounds(RidgeMap map,int node) => industry.OreBounds(map,node);
         internal Vector3? OrePoint(int node,Vector3 from) => industry.OrePoint(node,from);
         internal bool Handoff(DuelView view,Contact unit,Vector3 point,bool rare,
             int receiver=0,Quaternion facing=default) =>
@@ -671,25 +1199,21 @@ namespace Crossing
                 // Keep the authored point of aim below raised instruments.
                 float datum=unit.Kind!=Hull.Lead ? RidgeFleetView.Height(unit.Kind) :
                     side==Side.FarShore ? RidgeFilm.LintelGameHeight : .77f;
-                return unit.WorldScale ? datum*view.Layout.Scale.For(side,unit.Kind).ScaleY : datum;
+                return datum*view.Layout.Scale.For(side,unit.Kind).ScaleY;
             }
             if (RidgeStats.Mobile(unit.Kind))
-                return unit.WorldScale ? .5f*RidgeWalkerFit.Top(side,unit) : .56f;
+                return .5f*RidgeWalkerFit.Top(side,unit);
             return RidgeIndustry.Height(view,unit);
         }
         public static float Radius(DuelView view, Contact unit)
         {
             if (RidgeDesigns.Added(unit.Kind)) return RidgeSpecialistView.Radius(unit);
             bool far=Small(view,unit);
-            if (RidgeFleetView.Afloat(unit.Kind)) return RidgeFleetView.HalfLength(unit.Kind,far,unit.WorldScale,view.Layout.Scale);
+            if (RidgeFleetView.Afloat(unit.Kind)) return RidgeFleetView.HalfLength(unit.Kind,far,view.Layout.Scale);
             if (!RidgeStats.Mobile(unit.Kind)) return RidgeIndustry.Radius(view,unit);
-            if (unit.WorldScale)
-            {
-                var size=view.Layout.Scale.For(far ? Side.FarShore : Side.Custodians,unit.Kind);
-                if (unit.Kind!=Hull.Lead) return .5f * Mathf.Max(size.WidthM,size.DepthM);
-                return (far ? RidgeFilm.LintelGameRadius : .82f)*Mathf.Max(size.ScaleX,size.ScaleZ);
-            }
-            return unit.Kind!=Hull.Lead ? .51f : far ? RidgeFilm.LintelGameRadius : .82f;
+            var size=view.Layout.Scale.For(far ? Side.FarShore : Side.Custodians,unit.Kind);
+            if (unit.Kind!=Hull.Lead) return .5f * Mathf.Max(size.WidthM,size.DepthM);
+            return (far ? RidgeFilm.LintelGameRadius : .82f)*Mathf.Max(size.ScaleX,size.ScaleZ);
         }
         internal static Vector3 SpanPoint(RidgeMap map,int x,int y)
         {
@@ -719,8 +1243,8 @@ namespace Crossing
         internal bool CoastPick(Vector2 pixel,out int x,out int y,bool shore=false)
         {
             x=y=0;
+            if (!Lens.pixelRect.Contains(pixel)) return false;
             var coast=layout.Coast;
-            if (coast==null || !Lens.pixelRect.Contains(pixel)) return false;
             var ray=InputRay(pixel);
             if (ray.direction.y>=-.001f) return false;
             float level=(shore ? RidgeCoast.BankHeight : RidgeCoast.Water)*.001f;
@@ -778,7 +1302,7 @@ namespace Crossing
                     continue;
                 }
                 var actor=assigned[seat] ?? AssignLead(seat,match.FactionOf(seat)==Side.FarShore);
-                actor.Place(pose,key,dt,UnitTime,layout.WorldScale,layout.Scale);
+                actor.Place(pose,key,dt,UnitTime,layout.Scale);
             }
         }
 
@@ -1062,7 +1586,8 @@ namespace Crossing
                 !RidgeSelection.SamePerspective(presented,report) ||
                 !ReferenceEquals(report.Layout.Survey,presented.Layout.Survey))
             {
-                if (presented!=null || report!=null) plants.Clear();
+                if (report!=null) plants.Clear();
+                else if (presented!=null) ReleasePlantView();
                 var next = ReferenceEquals(physical,RidgeScale.Default)
                     ? RidgeScalePresentation.Default : RidgeScalePresentation.Attach(physical);
                 ApplyPresentation(next,null);
@@ -1070,12 +1595,20 @@ namespace Crossing
             presented = report;
         }
 
+        // A frame reset can reuse the public survey. Ending a view must
+        // also drop its cached terrain and the active lens reference.
+        private void ReleasePlantView()
+        {
+            plants.SetTerrain(null);
+            plants.Clear();
+        }
+
         private bool preserveLens;
         internal void CutView(long through,bool preserve=false)
         {
             RevokeInput();
             RidgeMetalHistory.Cut(Lens);
-            plants.Clear();
+            ReleasePlantView();
             // ReadWatch has collected the filtered reports for this tick.
             // Keep each observer’s history when removing the outgoing overlay.
             // ResetRidge / Present(null) owns session teardown.
@@ -1159,7 +1692,7 @@ namespace Crossing
             if(match!=null) PresentLeads(match,poseDelta);
             else
             {
-                april.Mount(default,UnitTime,false,layout.Scale);
+                april.Mount(default,UnitTime,layout.Scale);
                 lintel.Model.SetLintelGameplay(false);
                 lintel.Model.Pose(0,.075f,0);
             }
@@ -1172,36 +1705,100 @@ namespace Crossing
             requestedMode = requestedFocus = -1;
             opening=null;
             CameraPath.Present(match != null,own,dt,time);
-            // Keep original sector bounds for the six faces of a static capture.
-            var capture=surveyReflections.Select(layout,presented==null,probes.Length);
-            bool acquire=capture==SurveyReflections.Work.Acquire;
-            plants.Begin(Lens,!workload.Speculate,acquire);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            ProbeRendered=false;
+            bool render=PlantPass.RequirePresentation(Lens,rig.DeckMirror);
+            if(!render)
+            {
+                // A setup cut updates terrain, pose, camera and seat memory.
+                // No survey, plant jobs, mist, weather, actor or effect draws.
+                surveyReflections.CancelChanged(layout,presented==null,probes.Length);
+                shroud.BeginFrame(match,fullMap);
+                valley.PrepareShopShadows(Lens.transform.position);
+                return;
+            }
+            bool study=RidgePlanting.LandscapeEnvelope.Active;
+            if(study)
+            {
+                ValidateLighting(lighting);
+                if(pilotSurvey==null || skyFrames>=skyLimit || ProbeInFlight || surveyReflections.Attempted!=0 ||
+                   !ReferenceEquals(layout.Survey,pilotSurvey) ||
+                   layout.Width!=pilotSurvey.Width || layout.Height!=pilotSurvey.Height)
+                    throw new InvalidOperationException("Unqualified landscape.");
+                if(arcDigest.Length!=0)
+                {
+                    // Include the first, uncaptured settle. Reject drift before staging any work.
+                    int index=Math.Max(0,skyFrames-1);
+                    var p=MotionPose(arcDigest,pilotSurvey,index);
+                    var orientation=Quaternion.Euler(p.pitch,p.yaw,0);
+                    var eye=p.focus-orientation*Vector3.forward*p.range;
+                    if(!((CameraPath.SurveyCentre-p.focus).sqrMagnitude<.000001f &&
+                       Mathf.Abs(CameraPath.Distance-p.range)<.001f && (Lens.transform.position-eye).sqrMagnitude<.000004f &&
+                       Quaternion.Angle(Lens.transform.rotation,orientation)<.1f))
+                        throw new InvalidOperationException("Unmeasured motion camera.");
+                }
+                skyFrames++;
+            }
+#endif
+            bool cubes=ProbeAllowed;
+            int slot=cubes ? surveyReflections.Plan(layout,presented==null,probes,RenderSettings.customReflectionTexture) : -1;
+            bool acquire=slot>=0;
+            int edge=acquire ? probes[slot].resolution : 0;
+            rig.Reflect(deferBinding:true);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if(study && skyLimit>2)
+            {
+                bool reflected=rig.DeckMirror.isActiveAndEnabled;
+                // Never suppress a conservative mirror. Check the independent
+                // wet witnesses and require the settle to match its first sample.
+                if(arcDigest.Length!=0 && !reflected && MirrorRequired(arcDigest,Math.Max(0,skyFrames-2)))
+                    throw new InvalidOperationException("Missing expected motion mirror.");
+                if(skyFrames==1) settledMirror=reflected;
+                else if((skyFrames==2 || arcDigest.Length==0) && reflected!=settledMirror)
+                    throw new InvalidOperationException("Water coverage changed at the identical motion origin.");
+            }
+#endif
+            valley.PreparePlantViews(Lens,rig.DeckMirror,edge,plants,match);
+            plants.Begin(Lens,!workload.Speculate,acquire,rig.DeckMirror);
             var ground=shroud.BeginFrame(match,fullMap);
-            valley.FrameShops(plants,UnitTime,workload.Foliage,layout.Flanks ? ground : default);
+            valley.FrameShops(plants,UnitTime,workload.Foliage,ground);
             foreach(var actor in leads)
                 if(actor.Root.gameObject.activeSelf) actor.Model.SetLens(Lens);
             // Dry paving uses the current public roof bounds even on the
             // first frame. Bind them before the first local cube.
             weather.BindCourts(valley.PublicCourts);
             // Capture before enabling any destructible site or combat light.
-            // A blocked public plant pass cannot seed a new cube. Release
-            // stale survey bindings and retry acquisition after retirement.
-            if(acquire && plants.Deferred)
+            // Deferred plant work has no public draw. Keep the unpublished
+            // prefix and retry the very same slot after retirement.
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if(study)
             {
-                if(surveyReflections.Attempted!=0) surveyReflections.Clear(probes);
+                if(acquire) throw new InvalidOperationException("Cube capture is closed.");
+                // Watch uploads the bounded study after validating its final pose.
             }
-            else PresentReflections(capture);
-            // A capture owns viewer dispatch in its finally, even on failure.
-            if(!acquire) plants.Submit();
+            else
+#endif
+            {
+                if(!acquire) plants.Submit();
+                else if(!plants.Deferred) CaptureDeck(slot,edge);
+            }
             wear.Present(match);
             industry.Present(match,motion.Groups);
             specialists.Present(match,motion);
             shroud.Present(ground,Lens,EffectsDetail,motion,specialists);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if(match!=null && RidgeShroud.Required(match,fullMap)!=(shroud.Coverage(match)!=null))
+                throw new InvalidOperationException("Watch shroud disagrees with the authorized view.");
+#endif
             campuses.Present(match);
             fleet.Present(match,motion);
             scenery.Present(UnitTime);
             weather.Present(lighting.Conditions,Lens,workload.Rain,EffectsDetail);
-            rig.Reflect();
+            rig.PublishReflections();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if(!study)
+#endif
+                if(!plants.Deferred) valley.DrawBlades(Lens);
             roles.Begin(match,motion.Groups,Lens,rig.DeckMirror);
             if (match != null)
             {
@@ -1221,8 +1818,8 @@ namespace Crossing
                             ? motion[focus].Position - pose.Position : Vector3.zero;
                         var deck = roles.Add(c,pose.Faction,pose.Position,rotation,pose.Travel,pose.Weight,aim);
                         Company.Add(new RidgeActorKey(match,c),pose.Position,rotation,pose.Travel,pose.Weight,deck,
-                            RidgeCompany.Armoured(c.Kind,pose.Faction),pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
-                            worldScale:c.WorldScale,snapshot:layout.Scale,interpolation:pose.Interpolation);
+                            pose.ContactPlane,pose.Flight,RidgeCondition.Loss(c),
+                            snapshot:layout.Scale,interpolation:pose.Interpolation);
                     }
                     fleet.Riders(match,Company,roles);
                 }
@@ -1235,15 +1832,20 @@ namespace Crossing
 
         public void Dispose()
         {
+            try { surveyReflections.Clear(probes); }
+            finally { DisposeViewer(); }
+        }
+
+        private void DisposeViewer()
+        {
             motion.Dispose();
-            plants.Clear();
+            ReleasePlantView();
             output.Dispose();
             workload.Dispose();
             RenderSettings.ambientMode = oldAmbient;
             RenderSettings.ambientSkyColor = oldSky;
             RenderSettings.ambientEquatorColor = oldHorizon;
             RenderSettings.ambientGroundColor = oldDeck;
-            surveyReflections.Clear(probes);
             skyVolume.enabled=false;
             skyVolume.sharedProfile=null;
             Object.Destroy(skyProfile);
@@ -1260,6 +1862,9 @@ namespace Crossing
             Company.Dispose();
             foreach(var actor in leads) actor.Dispose();
             rig.Dispose();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            valley.PreservePendingSurvey(probeQueue);
+#endif
             valley.Dispose();
             Object.Destroy(scenery);
             Object.Destroy(carrier);

@@ -133,7 +133,7 @@ namespace Crossing.Editor
             {
                 var key=new RidgeActorKey(report,actor);
                 company.Add(key,new Vector3(actor.Seat==0 ? 0 : 32,0,1),Quaternion.identity,
-                    0,0,default,RidgeCompany.Armoured(key.Kind,key.Faction));
+                    0,0,default);
             }
             company.Draw();
             Check(seen.Count==actors.Length,"Missing mixed walker family.");
@@ -196,7 +196,8 @@ namespace Crossing.Editor
                 company.InspectionFrame++;
                 company.Begin(main,mirror,new RidgePresentationFrame(report,++sequence,1,0,0));
                 if (retain) Check(company.TryRetain(1),"The published worker did not retain its pose.");
-                else company.Add(key,Vector3.forward,Quaternion.identity,0,0,default,heavy);
+                else if (heavy) company.AddIncompatibleBody(key,Vector3.forward,Quaternion.identity);
+                else company.Add(key,Vector3.forward,Quaternion.identity,0,0,default);
                 company.Draw();
                 Check(fallback ? cpu==1 && gpu==0 : gpu==1 && cpu==0,"Wrong held walker path or draw count.");
             }
@@ -447,7 +448,7 @@ namespace Crossing.Editor
                         int j = reorder ? units.Length-1-i : i;
                         Vector3 current=new(x[j],0,1), delta=new(1,0,2);
                         var heading=turn && j==0 ? Quaternion.Euler(0,10,0) : Quaternion.identity;
-                        company.Add(new RidgeActorKey(report,units[j]),current,heading,i,1,Vector4.one,false,
+                        company.Add(new RidgeActorKey(report,units[j]),current,heading,i,1,Vector4.one,
                             interpolation:new RidgeMotion.Interval(current-delta*(2*fraction),current+delta*(2*(1-fraction)),fraction));
                     }
                     company.Draw();
@@ -564,7 +565,7 @@ namespace Crossing.Editor
                 {
                     company.Begin(main,mirror,new RidgePresentationFrame(invalid.PairedView(),++sequence,2,sequence,1));
                     company.Add(new RidgeActorKey(1,0,Side.Custodians,Hull.Worker,1),Vector3.zero,Quaternion.identity,
-                        0,0,default,false);
+                        0,0,default);
                     Reject<InvalidOperationException>(() => company.Draw());
                 }
                 Check(company.Metal.Errors == 0,"Unexpected readback error.");

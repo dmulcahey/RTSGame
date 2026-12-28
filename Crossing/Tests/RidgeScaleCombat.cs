@@ -36,18 +36,33 @@ namespace Crossing
     public static partial class DuelChecks
     {
         private static Contact ScalePiece(Hull kind,int x,int y,int heading=0,int seat=0) =>
-            new Contact{Kind=kind,X=x,Y=y,Heading=heading,WorldScale=true,Seat=seat,Health=RidgeStats.Hits(kind),
+            new Contact{Kind=kind,X=x,Y=y,Heading=heading,Seat=seat,Health=RidgeStats.Hits(kind),
                 Damage=RidgeStats.Damage(kind),Speed=RidgeStats.Speed(kind),Reach=RidgeStats.Range(kind),FaceX=1000};
 
         private static Duel ScaleBattle(RidgeConfig cfg,bool solo=false,RidgeMap? map=null)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,solo,map,worldScale:true);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,solo,map);
             Require(d.Apply(0,Ready) && (d.BothReady || d.Apply(1,Ready)) && d.BothReady,"Scale combat admission");
             d.StageScaleDuel();
             return d;
         }
 
-        // The survey owns terrain and cover. Search its flat inner shelf for
+        // Stop at this gun's terminal event. Other actors can still have
+        // rounds in flight and a Watch fixture must continue thinking live.
+        private static BattleEvent CompleteGuardStrike(Duel game,int seat,int gun,int target,bool watch=false)
+        {
+            var launch=game.View(seat).Events.Single(e=>e.Source==gun &&
+                e.Phase==RidgeEventPhase.Launch && e.Tick==game.Tick);
+            bool Arrived()=>game.View(seat).Events.Any(e=>e.LaunchSerial==launch.Serial &&
+                e.Phase is RidgeEventPhase.Impact or RidgeEventPhase.Expire);
+            Require(!Arrived() && launch.Damage==0 && launch.Target==-1,"Guard settled on launch");
+            for(int i=0;i<RidgeFlightPath.LongestLife && !Arrived();i++)
+                if(watch) game.WatchTick(); else game.Step();
+            Require(Arrived(),$"Guard {gun} lost the terminal event for launch {launch.Serial}");
+            return GuardTrace(game.View(seat),gun,target,launch.Serial);
+        }
+
+        // The survey owns terrain and cover. Search the current map for
         // a legal test lot and an open approach along the negative local X axis.
         private static RidgeSite ScaleLot(Duel d,Hull kind,int gap,int heading=0,int seat=1)
         {
@@ -55,7 +70,7 @@ namespace Crossing
             for(int x=OriginX+30000;x<=OriginX+64000;x+=2000)
             for(int y=MinY+12000;y<=MaxY-12000;y+=2000)
             {
-                var lot=new RidgeSite(true,0,seat,kind,x,y,heading);
+                var lot=new RidgeSite(0,seat,kind,x,y,heading);
                 if(!m.Fits(lot)) continue;
                 var p=lot.ToWorld(-lot.LocalHalfX-gap,0);
                 var edge=lot.ToWorld(-lot.LocalHalfX,0);
@@ -101,7 +116,7 @@ namespace Crossing
             gun.X=tower.X+6000; gun.Y=tower.Y+6000;
             Require(RidgeTargeting.Line(gun,tower).Square>2400L*2400,"Empty square corner counted as tower");
             var dock=ScalePiece(Hull.Dock,0,0,900,1);
-            var pier=RidgePier.For(true);
+            var pier=RidgePier.For();
             gun.X=pier.WetLength+3000; gun.Y=0;
             var hit=RidgeTargeting.Line(gun,dock);
             Require(hit.TX==pier.WetLength && Math.Abs(hit.TY)==pier.SlipHalf,
@@ -124,11 +139,11 @@ namespace Crossing
                 ferry.Faction=side;
                 Require(RidgeTargeting.Line(ferry,gun).X==RidgeScale.For(side,Hull.Ferry).HalfY,
                     $"Wrong {side} hull length");
-                var shop=new CampusReport{X=30000,Y=4000,Heading=1110,WorldScale=true,Independent=true,
+                var shop=new CampusReport{X=30000,Y=4000,Heading=1110,Independent=true,
                     Phase=SitePhase.Active,Health=100};
                 var lot=shop.Footprint(1,side);
                 var p=lot.ToWorld(-lot.LocalHalfX-6000,0);
-                var hitShop=RidgeTargeting.WorksLine(RidgeMap.Reference.AtScale(true),
+                var hitShop=RidgeTargeting.WorksLine(RidgeMap.Reference,
                     RidgeBody.Point(p.X,p.Y),shop,1,side);
                 Require(lot.Contains(hitShop.TX,hitShop.TY) && Math.Abs(Math.Sqrt(hitShop.Square)-6000)<=1,
                     $"Rotated {side} work face was replaced by a broad phase or a radius");
@@ -143,8 +158,6 @@ namespace Crossing
                 Require(a.Equals(new RidgeShotLine(b.TX,b.TY,b.X,b.Y)) && new RidgeSite(armed).Contains(a.X,a.Y) &&
                     new RidgeSite(hall).Contains(a.TX,a.TY),$"Reciprocal rotated shot {i}");
             }
-            gun.WorldScale=tower.WorldScale=false;
-            Require(RidgeTargeting.Point(gun,tower)==(tower.X,tower.Y),"Historical centre targeting changed");
         }
 
         private static void ScaleAttackBoundary()
@@ -198,9 +211,13 @@ namespace Crossing
                     RidgeTargeting.Within(view.Layout,guard,depot,guard.Reach)==(delta==0),
                     $"Diagonal Guard preview at {delta}");
                 d.Step();
-                var shot=d.View(0).Events.Where(e=>e.Source==gun && e.Target==target).ToArray();
-                Require(delta==0 ? shot.Length==1 && (shot[0].TX,shot[0].TY)==edge : shot.Length==0,
-                    $"Diagonal Guard contact at {delta}");
+                if(delta==0)
+                {
+                    var hit=CompleteGuardStrike(d,0,gun,target);
+                    Require((hit.TX,hit.TY)==edge,"Diagonal Guard missed the corner");
+                }
+                else Require(!d.View(0).Events.Any(e=>e.Source==gun || e.Target==target),
+                    "Diagonal Guard fired beyond reach");
             }
         }
 
@@ -217,12 +234,14 @@ namespace Crossing
                 int gun=d.StageScaleActor(0,Hull.Patrol,lot.ToWorld(-lot.LocalHalfX-gap,0));
                 Require(d.Apply(0,new Directive(Maneuver.Attack,gun,target,flags:OrderFlags.Direct)),
                     $"Approach order on {kind}");
-                Until(d,450,()=>d.View(0).Events.Any(e=>e.Source==gun && e.Target==target),
+                Until(d,450,()=>d.View(0).Events.Any(e=>e.Source==gun && e.Phase==RidgeEventPhase.Launch),
                     $"4 m Guard could not fire at rotated {kind}");
-                var hit=d.View(0).Events.First(e=>e.Source==gun && e.Target==target);
-                long dx=hit.X-hit.TX,dy=hit.Y-hit.TY;
+                var station=Actor(d,0,gun);
+                var aim=RidgeTargeting.Point(station,Actor(d,1,target));
+                long dx=station.X-aim.X,dy=station.Y-aim.Y;
+                var hit=CompleteGuardStrike(d,0,gun,target);
                 Require(dx*dx+dy*dy<=4000L*4000 && lot.Contains(hit.TX,hit.TY) &&
-                    !lot.Blocks(hit.X,hit.Y),$"Guard fired from an invalid approach to {kind}");
+                    !lot.Blocks(station.X,station.Y),$"Guard fired from an invalid approach to {kind}");
             }
         }
 
@@ -277,7 +296,7 @@ namespace Crossing
                     Require(defender.Events.Any(e=>e.Target==hq && e.Source==-1 &&
                         (e.X,e.Y,e.TX,e.TY)==(lot.X,lot.Y,lot.X,lot.Y)),"Hidden impact disclosed the firing bearing");
             }
-            var moving=ScaleBattle(RidgeConfig.Default,true);
+            var moving=ScaleBattle(RidgeConfig.Standard,true);
             var destination=ScaleLot(moving,Hull.Depot,15000);
             int depot=moving.StageScaleActor(1,Hull.Depot,(destination.X,destination.Y));
             int heavy=moving.StageScaleActor(0,Hull.Heavy,destination.ToWorld(-destination.LocalHalfX-15000,0));
@@ -297,9 +316,9 @@ namespace Crossing
         // This off-axis shot was visible from the sensor but hit its own lot.
         private static void ScaleTowerSight()
         {
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var map=RidgeMap.Generate(68231,false);
             var cfg=Preset((GridField("weatherTicks"),300));
-            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,worldScale:true);
+            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Tower sight deployment");
             d.StageScaleDuel();
             d.Step();
@@ -337,7 +356,7 @@ namespace Crossing
 
             // A third site is not an endpoint, even if both participating
             // actors are already visible. Test the same ray in both directions.
-            var blocker=new RidgeSite(true,900,1,Hull.Depot,(line.X+line.TX)/2,(line.Y+line.TY)/2,3040);
+            var blocker=new RidgeSite(900,1,Hull.Depot,(line.X+line.TX)/2,(line.Y+line.TY)/2,3040);
             var screened=v.Layout.WithSites(v.Layout.Structures.Append(blocker).ToArray());
             Require(!RidgeTargeting.Within(screened,gun,target,gun.Reach) &&
                 !RidgeTargeting.Within(screened,target,gun,target.Reach),"Tower shot crossed an intervening site");
@@ -375,7 +394,7 @@ namespace Crossing
 
             // An existing grove lies between an off-axis tower and a point
             // across the trees. Removing just that grove restores the ray.
-            var forest=map.AtScale(true);
+            var forest=map;
             var grove=forest.Grove(0,3);
             var watch=ScalePiece(Hull.Tower,grove.X,grove.Y-grove.Depth-7600,100);
             var guard=ScalePiece(Hull.Heavy,grove.X,grove.Y+grove.Depth+1100,seat:1);
@@ -423,7 +442,7 @@ namespace Crossing
             // building and its coordinates through normal order validation.
             for(int seat=0;seat<2;seat++)
             {
-                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,d.Config,worldScale:true);
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,d.Config);
                 Require(game.Apply(0,Ready) && game.Apply(1,Ready),"AI deployment");
                 var home=Own(game,seat,Hull.Base);
                 int sign=seat==0 ? 1 : -1;
@@ -460,8 +479,10 @@ namespace Crossing
             Require(Actor(d,0,gun).Reach==4000 && d.View(0).EventSerial==0,"Short control reached 6 m");
             Order(d,0,Maneuver.TuneActor,gun,RidgeScope.Pack(key,12500),d.ConfigRevision);
             d.Step();
-            Require(Actor(d,0,gun).Reach==6250 && d.Config.Reach(Hull.Patrol)==4000 &&
-                d.View(0).Events.Any(e=>e.Source==gun && e.Target==target),"Personal range missed the depot wall");
+            Require(Actor(d,0,gun).Reach==6250 && d.Config.Reach(Hull.Patrol)==4000,
+                "Personal range did not stay local to the Guard");
+            var hit=CompleteGuardStrike(d,0,gun,target);
+            Require(lot.Contains(hit.TX,hit.TY),"Personal range missed the depot wall");
         }
 
         private static void ScaleLastGuns()
@@ -475,8 +496,8 @@ namespace Crossing
                 for(int x=OriginX+22000;!staged && x<=OriginX+OuterToe;x+=1000)
                 for(int y=MinY+7000;!staged && y<=MaxY-7000;y+=1000)
                 {
-                    var a=new RidgeSite(true,0,0,Hull.Base,x,y);
-                    var b=new RidgeSite(true,0,1,Hull.Base,x+2*half+test.Gap,y);
+                    var a=new RidgeSite(0,0,Hull.Base,x,y);
+                    var b=new RidgeSite(0,1,Hull.Base,x+2*half+test.Gap,y);
                     if(!board.Fits(a) || !board.Fits(b) || !board.FireLine(x+half,y,b.X-half,y)) continue;
                     d.StageScaleActor(0,Hull.Base,(a.X,a.Y),hold:true);
                     d.StageScaleActor(1,Hull.Base,(b.X,b.Y),hold:true);
@@ -491,10 +512,10 @@ namespace Crossing
 
         private static void ScaleCoastalFire()
         {
-            var chart=RidgeMap.Generate(615,false).WithFrontier(true,true).WithCoast();
+            var chart=RidgeMap.Generate(615,false);
             var cfg=Preset((GridField("fog"),0),(GridField("worksEnabled"),0),(GridField("Cutter.rangeMm"),20000));
-            var sea=chart.AtScale(true).Coast!;
-            var board=chart.AtScale(true).WithSites(Array.Empty<RidgeSite>());
+            var sea=chart.Coast!;
+            var board=chart.WithSites(Array.Empty<RidgeSite>());
             const int stop=RidgeCoast.StandOff+1;
             int bow=RidgeScale.Site(Hull.Cutter).HalfY,reach=cfg.Range(Hull.Cutter);
             // Two public views of the same firing segment must reconstruct
@@ -540,7 +561,7 @@ namespace Crossing
                         var target=q.At(-control.Range(Hull.Cutter)-bow+stop-size.HalfY);
                         int face=target.Y-size.HalfY;
                         if(sea.Clear(q.Exit.X,q.Exit.Y,landing.X,landing.Y) &&
-                            board.Fits(new RidgeSite(true,0,1,Hull.Depot,target.X,target.Y)) &&
+                            board.Fits(new RidgeSite(0,1,Hull.Depot,target.X,target.Y)) &&
                             board.FireLine(landing.X,landing.Y,target.X,face) &&
                             !board.FireLine(landing.X,landing.Y+bow,target.X,face))
                         {
@@ -579,8 +600,8 @@ namespace Crossing
                         var shot=q.At(stop);
                         if(!sea.Clear(q.Exit.X,q.Exit.Y,shot.X,shot.Y) ||
                             !board.FireLine(shot.X,shot.Y+bow,p.X,p.Y-size.HalfY) ||
-                            !board.Fits(new RidgeSite(true,0,1,Hull.Depot,p.X,p.Y)) ||
-                            !board.Fits(new RidgeSite(true,0,1,Hull.Depot,p.X,p.Y+1))) continue;
+                            !board.Fits(new RidgeSite(0,1,Hull.Depot,p.X,p.Y)) ||
+                            !board.Fits(new RidgeSite(0,1,Hull.Depot,p.X,p.Y+1))) continue;
                         for(int offset=1;offset>=0;offset--)
                         {
                             var game=ScaleBattle(cfg,map:chart);

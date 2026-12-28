@@ -11,25 +11,26 @@ namespace Crossing
         internal (int Id, ShoreSite Shore) HarvestBoat(int seat,int node)
         {
             using var edit = new Scenario.Edit(this);
-            var sea=layout.Coast!;
+            var sea=layout.Coast;
             var p=layout.Site(node);
             foreach(var edge in sea.Shores)
             {
-                if(edge.Region!=seat || edge.DY!=-1 || edge.Length<2*RidgeCoast.DockHalf) continue;
+                if(edge.Region!=seat || edge.Length<2*sea.Pier.DockHalf) continue;
                 // The closest point on this beach may put the dry corner in
                 // a grove. Search the same lateral window for a real opening.
-                int low=RidgeCoast.DockHalf, high=edge.Length-low;
-                int nearest=Math.Clamp(p.X-edge.X,low,high);
+                int low=sea.Pier.DockHalf, high=edge.Length-low;
+                int lateral=(p.Y-edge.Y)*edge.DX-(p.X-edge.X)*edge.DY;
+                int nearest=Math.Clamp(lateral,low,high);
                 for(int probe=0;probe<=144;probe++)
                 {
                     int along=nearest+(probe%2==0?probe/2:-(probe+1)/2)*250;
                     if(along<low || along>high) continue;
                     var at=edge.At(along);
-                    if(Math.Abs(at.X-p.X)>18000 || !sea.TryDock(at.X,at.Y,out var site) ||
+                    if(Math.Abs(along-lateral)>18000 || !sea.TryDock(at.X,at.Y,out var site) ||
                        !sea.Clear(p.X,p.Y,site.Exit.X,site.Exit.Y) ||
-                       !RidgeSiting.FitsDock(layout,RidgeSiting.Site(layout,0,seat,Hull.Dock,site.X,site.Y))) continue;
-                    Console.WriteLine($"Harvest berth {seat}: shore {site.X},{site.Y} lateral {at.X-p.X}mm");
-                    RidgeAdd(seat,Hull.Dock,(site.X,site.Y));
+                       !RidgeSiting.FitsDock(layout,RidgeSiting.Site(layout,0,seat,Hull.Dock,site.X,site.Y,site.Heading))) continue;
+                    Console.WriteLine($"Harvest berth {seat}: shore {site.X},{site.Y} lateral {along-lateral}mm");
+                    RidgeAdd(seat,Hull.Dock,(site.X,site.Y),heading:site.Heading);
                     RefreshBuildings();
                     mined[node]=453;
                     RefreshSeams();
@@ -46,23 +47,25 @@ namespace Crossing
         {
             foreach(int seat in new[]{0,1})
             {
-                var old=RidgeMap.Generate(615,seat==1).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
-                var m=old.WithCoast();
-                var stock=RidgeConfig.Default;
-                Require(old.SiteTotal==22 && m.DrySites==26 && m.SiteTotal==32 &&
-                    Enumerable.Range(0,22).All(i=>old.Site(i)==m.Site(i) &&
-                    old.Deposit(stock,i)==m.Deposit(stock,i) && old.Active(stock,i)==m.Active(stock,i)),
-                    "Coastal resources moved or diluted older seams");
-                int rare=23+seat*2,wet=28+seat;
-                Require(m.Deposit(stock,rare-1)==7400 && m.Deposit(stock,rare)==1200 &&
-                    Enumerable.Range(26,6).All(i=>m.WetNode(i) && m.Deposit(stock,i)==8000 &&
-                        m.Site(i).Seat==i%2 && !RidgeLayout.IsRare(m.Site(i).Type)),
-                    "Wrong independent coastal budgets or material");
+                var m=RidgeMap.Generate(615,seat==1);
+                var stock=RidgeConfig.Standard;
+                Require(m.DrySites==RidgeLayout.MaxInlandSites+RidgeMap.MaxShoreSeams &&
+                    m.SiteTotal==RidgeLayout.MaxSites &&
+                    Enumerable.Range(0,RidgeLayout.MaxInlandSites).All(i=>!m.CoastNode(i)) &&
+                    Enumerable.Range(RidgeLayout.MaxInlandSites,RidgeMap.MaxShoreSeams).All(i=>
+                        m.CoastNode(i) && !m.WetNode(i) && m.Deposit(stock,i)==
+                            (RidgeLayout.IsRare(m.Site(i).Type) ? stock.CoastRare : stock.CoastAlloy)),
+                    "Coastal resources diluted inland seams or changed dry budgets");
+                Require(Enumerable.Range(m.DrySites,RidgeMap.MaxWaterShoals).All(i=>
+                    m.WetNode(i) && m.Deposit(stock,i)==stock.ShoalAlloy &&
+                    m.Site(i).Seat==(i-m.DrySites)%RidgeMap.Banks && !RidgeLayout.IsRare(m.Site(i).Type)),
+                    "Wrong independent shoal budgets or material");
                 var open=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                     Preset((GridField("fog"),0)),false,m);
                 Require(open.Apply(0,Ready) && open.Apply(1,Ready),"Open water readiness");
                 var packet=ShelterPacket(open,seat);
-                Require(packet.Remaining.Length==32 && packet.Observed(31) && packet.Remaining[31]==8000,
+                Require(packet.Remaining.Length==m.SiteTotal && packet.Observed(m.SiteTotal-1) &&
+                    packet.Remaining[m.SiteTotal-1]==stock.ShoalAlloy,
                     "Last shoal missing from seat packet");
 
                 var cfg=Preset((GridField("worksEnabled"),0),(GridField("weatherTicks"),0),
@@ -72,6 +75,9 @@ namespace Crossing
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Harvest readiness");
                 var start=d.View(seat);
                 int worker=Own(d,seat,Hull.Worker).Id;
+                int rare=Enumerable.Range(RidgeLayout.MaxInlandSites,RidgeMap.MaxShoreSeams)
+                    .First(i=>m.Site(i).Seat==seat && RidgeLayout.IsRare(m.Site(i).Type) && !start.Observed(i));
+                int wet=m.DrySites+RidgeMap.Banks+seat;
                 Require(!start.Observed(rare) && !start.Observed(wet) &&
                     start.Remaining[rare]==-1 && start.Remaining[wet]==-1 &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,worker,rare)),
@@ -80,11 +86,13 @@ namespace Crossing
                 var (boat,shore)=d.HarvestBoat(seat,wet);
                 Contact Ship()=>Actor(d,seat,boat);
                 int Cargo()=>d.CrewStepSample(boat,worker).Cargo;
+                int hidden=Enumerable.Range(m.DrySites,RidgeMap.MaxWaterShoals)
+                    .First(i=>m.Site(i).Seat==seat && !d.View(seat).Observed(i));
                 Require(d.View(seat).Observed(rare) && d.View(seat).Observed(wet) &&
                     d.View(1-seat).Remaining[wet]==-1 &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,worker,wet)) &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,boat,rare)) &&
-                    !d.Apply(seat,new Directive(Maneuver.Gather,boat,30+seat)),
+                    !d.Apply(seat,new Directive(Maneuver.Gather,boat,hidden)),
                     "Cross-role or unseen gathering");
                 Order(d,seat,Maneuver.Gather,worker,rare);
                 Order(d,seat,Maneuver.Gather,boat,wet);
@@ -161,7 +169,7 @@ namespace Crossing
                     Ship().NodeId<0 && (seat==0 || At(Ship(),shore.Berth)) &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,boat,wet)),
                     "Exhausted shoal paid or reopened");
-                Console.WriteLine($"PASS Estuary harvest bank {seat} 32 sites, dry renewal, finite sea, quoted 40+7 at berth");
+                Console.WriteLine($"PASS Estuary harvest bank {seat} {m.SiteTotal} sites, dry renewal, finite sea, quoted 40+7 at berth");
             }
         }
     }

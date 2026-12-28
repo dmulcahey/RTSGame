@@ -20,14 +20,15 @@ namespace Crossing
 
             void Race(int seat,Hull kind,bool offshore)
             {
-                var chart=RidgeMap.Generate(615,seat==1).WithFrontier(true,true)
-                    .WithWilds(RidgeMap.FeederVersion).WithCoast();
+                var chart=RidgeMap.Generate(615,seat==1);
                 var cfg=Preset((GridField("startAlloy"),1200),(GridField("worksEnabled"),0),
                     (GridField("weatherTicks"),0),(GridField("shoalAlloy"),500),(GridField("skimmerTicks"),15));
-                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,worldScale:false);
+                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Mooring readiness");
-                int node=28+seat;
+                int node=chart.DrySites+RidgeMap.Banks+seat;
                 var source=chart.Site(node);
+                Require(chart.WetNode(node) && source.Seat==seat && chart.Coast.Navigable(source.X,source.Y),
+                    "Berth jobs require an active shoal on the intended bank");
                 var (boat,s)=d.HarvestBoat(seat,node);
                 int dock=Own(d,seat,Hull.Dock).Id;
                 int cost=kind==Hull.Ferry?90:130;

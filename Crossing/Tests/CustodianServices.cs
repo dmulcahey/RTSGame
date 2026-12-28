@@ -12,7 +12,7 @@ namespace Crossing
         {
             using var edit = new Scenario.Edit(this);
             bool building = RidgeDesigns.Building(kind);
-            if (building && !CurrentPassages.Fits(new RidgeSite(0, seat, kind, x, y)))
+            if (building && !CurrentPassages.Fits(new RidgeSite(0, seat, kind, x, y, scale:Scale)))
                 throw new Exception($"Invalid civic fixture {kind} at {x},{y}");
             var actor = RidgeAdd(seat, kind, (x, y));
             if (RidgeStanding.Armed(kind)) actor.Fire = FirePolicy.Hold;
@@ -39,13 +39,17 @@ namespace Crossing
             var host = Find(id)!;
             var passenger = host.Room!.Guests[0].Crew;
             (int Id, int X, int Y) first = default;
-            for (int i = 0; i < SiteExitCount; i++)
+            for (int i = 0; i < RidgeSite.ExitCount; i++)
             {
-                var p = SiteExit(host, i);
-                if (!RidgeOpen(passenger, p.X, p.Y)) continue;
+                var p = SiteExit(host, i, passenger.Kind);
+                // The post tests actual vehicle footprints at the exit.
+                // A mobile planning radius can overlap an open door.
+                if (!GroundDoorOpen(host, passenger, passenger.Kind, p, false)) continue;
                 int blocker = RidgeAdd(host.Seat, Hull.Worker, p).Id;
                 if (first.Id == 0) first = (blocker, p.X, p.Y);
             }
+            if (ReleaseDoor(host, passenger, passenger.Kind, false, out var escape))
+                throw new InvalidOperationException($"Evacuation still has a free door {escape}");
             return first;
         }
     }
@@ -68,11 +72,11 @@ namespace Crossing
                 (GridField("Cradle.ticks"), 30), (GridField("Ward.ticks"), 30), (GridField("Bailiff.ticks"), 30));
             foreach (int seat in new[] { 0, 1 })
             {
-                var board = RidgeMap.Generate(68231, seat != 0).WithFrontier(true, true);
+                var board = RidgeMap.Generate(68231, seat != 0);
                 Duel Start()
                 {
                     var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore,
-                        Side.FarShore, cfg, false, board, worldScale: false);
+                        Side.FarShore, cfg, false, board);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic readiness");
                     return d;
                 }
@@ -100,7 +104,21 @@ namespace Crossing
             for (int radius = 54000; radius < v.Layout.Margin - 44000; radius += 4000)
             {
                 int x = RidgeLayout.OriginX + (v.Seat == 0 ? -radius : radius);
-                if (v.Layout.Fits(new RidgeSite(-999, v.Seat, Hull.Hall, x, y, 38000, 32000))) return (x, y);
+                // The working area spans multiple lots. Require open ground
+                // for the crew, then seat each real building on its own base.
+                var m = v.Layout;
+                var work = new RidgeSite(-999, v.Seat, Hull.Worker, x, y, 38000, 32000);
+                if (!m.SiteObstaclesClear(work) ||
+                    !m.GroundBox(x, y, work.HalfX, work.HalfY, m.TurnGrade(Hull.Worker))) continue;
+                bool Fits(Hull kind, int dx, int dy) =>
+                    m.Fits(new RidgeSite(0, v.Seat, kind, x + dx, y + dy, scale:m.Scale));
+                if (Fits(Hull.Hall, 0, 0) && Fits(Hull.Hall, 14000, 0) && Fits(Hull.Hall, 0, -18000) &&
+                    Fits(Hull.Clinic, -16000, 0) && Fits(Hull.Clinic, -24000, 0) && Fits(Hull.Clinic, 24000, 0) &&
+                    Fits(Hull.Clinic, 0, 0) && Fits(Hull.Clinic, -12500, 0) && Fits(Hull.Clinic, 12500, 0) &&
+                    Fits(Hull.Depot, 0, 0) && Fits(Hull.Depot, 0, 21000) && Fits(Hull.Depot, -10000, 21000) &&
+                    Fits(Hull.Depot, 0, CivicBerth(m)) && Fits(Hull.Depot, 10000, 21000) &&
+                    Fits(Hull.Tower, 24500, 0) && Fits(Hull.Tower, 15000, 0))
+                    return (x, y);
             }
             throw new Exception("No open service block on survey");
         }
@@ -129,9 +147,11 @@ namespace Crossing
                 "Adoption forecast or baseline");
             if (independent)
             {
-                var map = d.View(seat).Layout;
-                var lot = map.SurveyPoint(seat, 166483, 196729);
-                d.StageReach(worker, CampusReport.DoorAt(map, Side.Custodians, lot.X, lot.Y));
+                var view = d.View(seat);
+                Require(CampusReport.TryDestination(view, worker, false, out int bx, out int by) &&
+                    CampusReport.Preview(view, worker, bx, by).Length == 0, "No independent service site");
+                var lot = (X:bx, Y:by);
+                d.StageReach(worker, CampusReport.DoorAt(view.Layout, Side.Custodians, lot.X, lot.Y));
                 int price = d.View(seat).Stock;
                 Order(d, seat, Maneuver.SiteWorks, worker, lot.X, lot.Y);
                 Advance(d, cfg.WorksBuild);
@@ -180,7 +200,7 @@ namespace Crossing
                 (GridField("worksPower"), 1), (GridField("worksReserve"), 3),
                 (GridField("worksHP"), 50), (GridField("Heavy.damage"), 48), (GridField("siege"), 200),
                 (GridField("clinicPower"), 2), (GridField("trainPower"), 2), (GridField("worksSeat"), 30));
-            var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board, worldScale: false);
+            var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore, Side.FarShore, cfg, false, board);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic priority readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, cfg.WorksSeat + 4);
@@ -198,7 +218,7 @@ namespace Crossing
             d.Step();
             Require(d.View(seat).HomeWorks.Arrears == 1, "Destroyed depot still served households");
             var works = d.View(seat).HomeWorks;
-            var door = works.Door(board, seat);
+            var door = works.CrewGoal(board, seat, Side.Custodians, WorksAction.Rebuild);
             int gun = d.CivicFixture(1 - seat, Hull.Heavy, door.X, door.Y);
             Order(d, 1 - seat, Maneuver.Found, gun, (int)WorksAction.Attack);
             d.Step();
@@ -488,11 +508,14 @@ namespace Crossing
                 "March failed to clear cover or erased an earned qualification");
         }
 
+        private static int CivicBerth(RidgeMap map) =>
+            map.Scale.Site(Hull.Depot).HalfY + RidgeConvoy.Radius(Hull.Cradle) + RidgeSite.StandPitch;
+
         private static void CivicCradle(Duel d, int seat, int x, int y)
         {
             int rival = 1 - seat, ticks = d.Config.RepairTicks;
             int hall = d.CivicFixture(seat, Hull.Hall, x, y - 18000);
-            int depotY = y + new RidgeSite(0, seat, Hull.Depot, x, y).HalfY + RidgeConvoy.Radius(Hull.Cradle) + 1800;
+            int depotY = y + CivicBerth(d.View(seat).Layout);
             int post = d.CivicFixture(seat, Hull.Depot, x, depotY);
             int vehicle = d.CivicFixture(seat, Hull.Worker, x + 9800, y);
             int rivalGun = d.CivicFixture(rival, Hull.Heavy, x + 15300, y);

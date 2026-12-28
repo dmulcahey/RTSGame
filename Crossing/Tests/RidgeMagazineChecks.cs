@@ -8,15 +8,64 @@ namespace Crossing
     {
         // Only the initial positions and an already exhausted magazine are
         // staged. Service must use real routes, orders and paid producer work.
+        internal void StageCourier(int id,int recipient)
+        {
+            var worker=Find(id)!;
+            var gun=Find(recipient)!;
+            var hq=units.First(u=>u.Seat==worker.Seat && u.Kind==Hull.Base);
+            var points=SiteOf(hq).WorkFrontage(CurrentPassages)
+                .Where(p=>RidgeOpen(worker,p.X,p.Y) &&
+                    RidgeConvoy.Clear(CurrentPassages,Hull.Worker,p.X,p.Y,gun.MapX,gun.MapY) &&
+                    CurrentPassages.Visible(p.X,p.Y,hq.MapX,hq.MapY))
+                .OrderBy(p=>Distance2(gun,p.X,p.Y));
+            foreach(var p in points)
+            {
+                SetObserverFixture(id,p);
+                if(!RepairReach(worker,hq))throw new InvalidOperationException("Courier beyond pickup reach");
+                return;
+            }
+            throw new InvalidOperationException($"No courier pickup at HQ {hq.MapX},{hq.MapY} on {layout.Code}.");
+        }
+
+        internal void StageCourierThreat(int enemy,int recipient)
+        {
+            var guard=Find(enemy)!;
+            var gun=Find(recipient)!;
+            const int offset=2600;
+            foreach(int dx in new[]{offset,-offset})
+            foreach(int dy in new[]{-offset,offset})
+            {
+                int x=gun.MapX+dx,y=gun.MapY+dy;
+                if(!RidgeOpen(guard,x,y) || !CurrentPassages.FireLine(x,y,gun.MapX,gun.MapY))continue;
+                StageReach(enemy,(x,y));
+                return;
+            }
+            throw new InvalidOperationException($"No guard stand at gun {recipient} on {layout.Code}.");
+        }
+
         internal int EmptyGun(int seat)
         {
-            using var edit = new Scenario.Edit(this);
-            var pad = layout.Pad(homePads[seat]);
-            var u = RidgeAdd(seat, Hull.Heavy, (pad.X, pad.Y - 10500));
-            if (!RidgeOpen(u, Round(u.X), Round(u.Y))) throw new Exception("Gun staging clearance");
-            u.Fire = FirePolicy.Hold;
-            u.Rounds = 0;
-            return u.Id;
+            // Preserve the northbound delivery distance and interruption
+            // order, but find a lane on this survey before mutating the roster.
+            var hq=units.First(u=>u.Seat==seat && u.Kind==Hull.Base);
+            const int leg=7300,retreat=3000,stride=RidgeMap.ReliefPitch/2;
+            var site=SiteOf(hq);
+            int distance=site.HalfY+site.ServiceOffset+leg;
+            int y=hq.MapY-distance;
+            var probe=new Unit(0,seat,Hull.Heavy,hq.MapX,y,sides[seat]);
+            for(int i=0;i<=2*(distance/stride);++i)
+            {
+                int x=hq.MapX+((i+1)/2)*(i%2==0 ? -stride : stride);
+                if(!RidgeOpen(probe,x,y) || !RidgeConvoy.Clear(CurrentPassages,Hull.Heavy,x,y,x,y-retreat))continue;
+                if(!site.WorkFrontage(CurrentPassages).Any(p=>p.Y<hq.MapY &&
+                    RidgeConvoy.Clear(CurrentPassages,Hull.Worker,p.X,p.Y,x,y)))continue;
+                using var edit=new Scenario.Edit(this);
+                var u=RidgeAdd(seat,Hull.Heavy,(x,y));
+                u.Fire=FirePolicy.Hold;
+                u.Rounds=0;
+                return u.Id;
+            }
+            throw new InvalidOperationException($"No clear Heavy lane north of {hq.MapX},{hq.MapY} for seat {seat} on {layout.Code}.");
         }
     }
 
@@ -82,8 +131,7 @@ namespace Crossing
                 (GridField("packTicks"),6),(GridField("magazine"),4)),solo:true);
             worker = Own(d,seat,Hull.Worker).Id;
             gun = d.EmptyGun(seat);
-            var v = d.View(seat);
-            d.SetObserverFixture(worker,v.Layout.BuildAt(v.HomePad));
+            d.StageCourier(worker,gun);
             return d;
         }
 
@@ -124,8 +172,9 @@ namespace Crossing
                 !d.Apply(seat,new Directive(Maneuver.Gather,worker,RidgeLayout.HomeNode(hq.Pad))),
                 "Stop refunded or dropped a collected pack, or permitted mixed loads");
             Order(d,seat,Maneuver.Resupply,worker,gun);
+            int pickupY=W().Y;
             Advance(d,Duel.Rate);
-            Require(W().Y < hq.Y-3200 && G().Rounds == 0, "No physical delivery leg");
+            Require(W().Y < pickupY && W().Y < hq.Y-3200 && G().Rounds == 0, "No physical delivery leg");
             Until(d,6*Duel.Rate,()=>W().ResupplyId == 0,"Courier never arrived");
             Require(G().Rounds == 2 && W().AmmoPack == 2 && W().Veteran == 0 &&
                 d.View(seat).Events.All(e => e.Repaired == 0), "Overfill, lost remainder or false repair");
@@ -195,8 +244,8 @@ namespace Crossing
             // Introduce a visible guard over the remaining journey after
             // payment. The worker must keep the load and wait for clearance.
             int enemy = d.SpanFixture(1-seat,Hull.Patrol,0,0);
-            var hq = Own(d,seat,Hull.Base);
-            d.SetObserverFixture(enemy,(hq.X+2600,hq.Y-13100));
+            d.StageCourierThreat(enemy,gun);
+            Require(d.View(seat).Units.Any(c=>c.Id==enemy),"Courier guard was unseen");
             Until(d,Duel.Rate,()=>Actor(d,seat,worker).Standby == Standby.Unsafe,
                 "Automatic courier ignored a known threat");
             var held = Actor(d,seat,worker);

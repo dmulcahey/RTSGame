@@ -192,12 +192,44 @@ namespace Crossing
             menuDraw++;
         }
 
+        private static (int Left,int Right) StageGeometry(RidgeMap map,int seed,int cover)
+        {
+            // Roll independently of the menu. Neither the reference nor its
+            // geometry enters the match, its settings or its camera choices.
+            var fresh=RidgeMap.Generate(seed,false,cover);
+            var standard=RidgeMap.SurveyDimensions(false);
+            bool same=map.SameSurvey(fresh) && map.Tributaries.Length==fresh.Tributaries.Length &&
+                map.CliffWalls.Length==fresh.CliffWalls.Length;
+            int main=0,left=0,right=0;
+            foreach(var reach in map.Tributaries)
+                if(reach.Group==RidgeMap.MainReach && reach.High>reach.Low) main++;
+            for(int y=map.MainY-RidgeMap.DrainageStart;y>=map.ShelfTop;y-=RidgeMap.ReliefPitch)
+            {
+                int x=map.MainCourse(y);
+                same&=x==fresh.MainCourse(y) && map.Grade(x,y)==fresh.Grade(x,y);
+                if (!map.TributaryWet(x,y)) continue;
+                left=Math.Min(left,x-RidgeLayout.OriginX);
+                right=Math.Max(right,x-RidgeLayout.OriginX);
+            }
+            int drift=Math.Max(-left,right);
+            Debug.Log($"Stage geometry marginMm={map.Margin} topMm={map.Top} bottomMm={map.Bottom} "+
+                $"expectedWidth={standard.Width} expectedHeight={standard.Height} expectedBoard={fresh.Code} "+
+                $"sameSurvey={same} expanded={map.Expanded} rich={map.Rich} freePlacement={map.FreePlacement} "+
+                $"mainReaches={main} channelDriftMm={drift} cliffWalls={map.CliffWalls.Length}");
+            RequireStage(same && map.Blueprint().StartsWith(
+                RidgeMap.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)+",",StringComparison.Ordinal) &&
+                map.Width==standard.Width && map.Height==standard.Height &&
+                map.Coast.Right-map.Coast.Left==2*map.Margin && map.Coast.Bottom-map.Coast.Top==map.Bottom-map.Top &&
+                main>0 && drift>0 && map.CliffWalls.Length>0,"fresh standard catchment geometry");
+            return (left,right);
+        }
+
         private static (int X,int Y) StageShore(RidgeMap map)
         {
             // Follow the public shore of this roll, without selecting a map
             // or assuming a particular dock, unit or occupied start.
             ShoreEdge edge=default;
-            foreach (var candidate in map.Coast!.Shores)
+            foreach (var candidate in map.Coast.Shores)
                 if (candidate.Region<RidgeMap.Banks && candidate.DY<0 && candidate.Length>edge.Length)
                     edge=candidate;
             RequireStage(edge.Length>0,"mainland shore");
@@ -207,9 +239,9 @@ namespace Crossing
 
         // Sample the actual interior on both banks. The pre-relief shelf
         // changed across the river but stayed flat along every column.
-        private static (int X,int Y) StageApproach(RidgeMap map)
+        private static (int X,int Y) StageApproach(RidgeMap map,out bool relief)
         {
-            var coast=map.Coast!;
+            var coast=map.Coast;
             int along=int.MaxValue,across=int.MaxValue;
             for (int bank=0;bank<RidgeMap.Banks;bank++)
             {
@@ -243,7 +275,8 @@ namespace Crossing
             }
             bool dry=coast.Dry(site.X,station,0,0);
             Debug.Log($"Stage landform acrossMm={across} alongMm={along} shoreRiseMm={rise} dry={dry} approach={site.X},{station}");
-            RequireStage(across>0 && along>0 && rise>0 && dry,"surveyed hills and shore");
+            relief=across>0 && along>0 && rise>0 && dry;
+            RequireStage(relief,"surveyed hills and shore");
             return (site.X,station);
         }
 
@@ -282,6 +315,89 @@ namespace Crossing
                 corner.y=map.Grade(x,y)*.001f;
                 RequireStage(StageFramed(lens,corner),"full survey in overview");
             }
+        }
+
+        // Read the live renderer and its survey-bound materials after the
+        // ordinary camera submission. A correct map label alone is insufficient.
+        private void StageTerrain(RidgeMap map,Camera lens,(int Left,int Right) reach)
+        {
+            bool Active(MeshRenderer renderer)=>renderer.enabled && !renderer.forceRenderingOff &&
+                renderer.shadowCastingMode!=ShadowCastingMode.ShadowsOnly &&
+                renderer.sharedMaterial && renderer.sharedMaterial.shader.isSupported &&
+                renderer.gameObject.activeInHierarchy && (lens.cullingMask & (1<<renderer.gameObject.layer))!=0;
+            // Inspect the bound visual mesh, including any live apron cut.
+            // Both surfaces upload a single triangle submesh without CPU readback.
+            static uint SurfaceIndices(Mesh surface,string name)
+            {
+                if (!surface || surface.name!=name || surface.subMeshCount!=1 ||
+                    surface.GetTopology(0)!=MeshTopology.Triangles)
+                    throw new InvalidOperationException("Missing triangle surface "+name);
+                uint indices=surface.GetIndexCount(0);
+                RequireStage(surface.vertexCount>=3 && indices>=3 && indices%3==0,
+                    $"{name} vertices={surface.vertexCount} indices={indices}");
+                return indices;
+            }
+            var renderers=GetComponentsInChildren<MeshRenderer>();
+            var shore=renderers.Single(r=>r.name=="Tidal approaches and waterline strata" && Active(r));
+            var mesh=shore.GetComponent<MeshFilter>().sharedMesh;
+            uint bankIndices=SurfaceIndices(mesh,shore.name);
+            var ground=shore.sharedMaterial ?? throw new InvalidOperationException("Missing bank material");
+            RequireStage(ground.name=="Basalt" && ground.HasProperty("_BankFloor") &&
+                ground.GetFloat("_Surface")==1 && ground.GetFloat("_FlushDeck")>.5f,
+                "active bank surface");
+            var area=ground.GetVector("_BankArea");
+            int bankWidth=Mathf.RoundToInt(area.z*1000);
+            bool floor=ground.GetTexture("_BankFloor") is Texture2D atlas && atlas.width>1 && atlas.height>1 &&
+                bankWidth==map.Coast.Right-map.Coast.Left && area.w>0 &&
+                Mathf.RoundToInt(area.x*1000)==map.Coast.Left-RidgeLayout.OriginX &&
+                Mathf.RoundToInt(area.y*1000)==map.MainY-map.Coast.Bottom;
+            static bool Bound(Material material,string slot,string asset)=>
+                material.GetTexture(slot) is Texture value && value==Resources.Load<Texture2D>("Valley/"+asset);
+            bool litter=ground.GetFloat("_LitterMetres")>0 && Bound(ground,"_Litter","BankLitter") &&
+                Bound(ground,"_LitterResponse","BankLitterResponse");
+            bool ballast=ground.GetFloat("_BallastMetres")>0 && Bound(ground,"_Ballast","BankBallast") &&
+                Bound(ground,"_BallastResponse","BankBallastResponse");
+            Debug.Log($"Stage ground floor={floor} litter={litter} ballast={ballast} shader={ground.shader.name}");
+            bool habitat=ground.GetFloat("_Cultivated")>.5f && ground.GetFloat("_ParcelDepth")>0 &&
+                ground.GetTexture("_Parcels") is Texture2D parcels && parcels.width>1 && parcels.height>1 &&
+                ground.GetTexture("_Habitat") is Texture2D roots && roots.width>1 && roots.height>1 &&
+                roots!=parcels && ground.GetFloat("_CanopyMix")>0 && Bound(ground,"_Canopy","Canopy");
+            bool heights=Bound(ground,"_StoneHeight","rock_face_03_Displacement") &&
+                Bound(ground,"_SoilHeight","rocky_terrain_02_Displacement") &&
+                Bound(ground,"_AsphaltHeight","worn_asphalt_Displacement");
+            var valley=ridge!.Valley;
+            var trees=valley.CampusFoliage;
+            bool foliage=trees.GetFloat("_FlushDeck")>.5f && trees.GetFloat("_LitterMetres")>0 &&
+                Bound(trees,"_BranchMap","Grove") && Bound(trees,"_BranchBump","Grove_nor_gl") &&
+                Bound(trees,"_FrondMap","Understory") && Bound(trees,"_FrondBump","Understory_nor_gl") &&
+                Bound(trees,"_Bark","pine_tree_01_bark_diff_1k") && Bound(trees,"_BarkBump","pine_tree_01_bark_nor_gl_1k");
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                bool planted=false;
+                for(int i=0;i<map.GroveCount && !planted;i++)
+                {
+                    var grove=map.Grove(bank,i);
+                    var near=RidgeField.World(grove.X,grove.Y,map.Station);
+                    planted=valley.TryGroveTrunk(RidgeFeature.Grove(bank,i),near,out _,out float height) && height>0;
+                }
+                foliage&=planted;
+            }
+            // The fixed wake strips stop before the surveyed channel. Only
+            // its actual mesh can span the meanders and reach the tidal mouth.
+            var channel=renderers.Where(r=>r.name=="Current" && r.transform.parent==shore.transform.parent && Active(r))
+                .Select(r=>r.GetComponent<MeshFilter>().sharedMesh)
+                .Single(m=>m.bounds.max.z*1000>RidgeMap.DrainageStart);
+            uint channelIndices=SurfaceIndices(channel,"Current");
+            int channelEnd=Mathf.RoundToInt(channel.bounds.max.z*1000);
+            int channelSpan=Mathf.RoundToInt(channel.bounds.size.x*1000);
+            Debug.Log($"Stage terrain bankVertices={mesh.vertexCount} bankIndices={bankIndices} bankTriangles={bankIndices/3} "+
+                $"bankWidthMm={bankWidth} channelVertices={channel.vertexCount} channelIndices={channelIndices} "+
+                $"channelTriangles={channelIndices/3} channelEndMm={channelEnd} channelSpanMm={channelSpan} "+
+                $"habitat={habitat} heights={heights} foliage={foliage}");
+            RequireStage(floor && litter && ballast && habitat && heights && foliage &&
+                channelEnd==map.MainY-map.ShelfTop &&
+                Mathf.RoundToInt(channel.bounds.min.x*1000)<=reach.Left &&
+                Mathf.RoundToInt(channel.bounds.max.x*1000)>=reach.Right,"rendered catchment and terrain treatments");
         }
 
         // Ordinary signed player. No save, replay, scenario, custom rule,
@@ -334,21 +450,32 @@ namespace Crossing
                 ui.LayoutOnly=false;
                 RequireStage(watch!=null && watchPov==RidgeWatch.All && !watch.Playback &&
                     view!=null && view.PublicAudience && session==null &&
-                    board==null && view.Layout.Estuary && view.Layout.WorldScale && view.Layout.Span==0 &&
-                    view.Layout.Expanded && view.Layout.Rich && view.Config.Digest==RidgeConfig.Standard.Digest &&
+                    board==null && view.Layout.Span==0 && view.Layout.Capacity==RidgeMap.MaxStarts &&
+                    view.Layout.FreePlacement && view.Layout.Expanded && view.Layout.Rich &&
+                    view.Layout.GroveCount>0 && view.Layout.CoverCount==RidgeConfig.Standard.CoverCount &&
+                    view.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
+                    view.Config.Digest==RidgeConfig.Standard.Digest &&
                     audienceCapture!=null && menuDraw==2,"Watch AI vs AI result "+message);
                 var match=watch!;
                 var map=view!.Layout;
+                int rolledSeed=menuDraws[0]&int.MaxValue;
                 string draws=string.Join(",",menuDraws);
+                var reach=StageGeometry(map,rolledSeed,view.Config.CoverCount);
+                bool atDefaults=RidgeLocalSettings.Fields.All(f=>localSettings[f]==f.Default && !localSettings.IsLocked(f.Key));
+                string catalogue=string.Join(",",RidgeLocalSettings.Fields.Select(f=>f.Key+":"+
+                    f.Default.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                Debug.Log($"Stage defaults ordinary={localSettings.OrdinarySession} defaults={atDefaults} "+
+                    $"standardRules={RidgeConfig.Standard.Digest} guardSpeedMmPerSecond={view.GuardSpeedMmPerSecond} local={catalogue}");
+                RequireStage(localSettings.OrdinarySession && atDefaults,"unchanged menu settings");
                 menuDraws=null;
                 File.WriteAllText(Path.Combine(folder,"settings.txt"),localSettings.EffectiveRows());
-                Debug.Log($"Stage menu draws={draws} repeated={repeatDraws} board={map.Code} v={map.BoardVersion} "+
-                    $"width={map.Width} relief={map.Relief} pov={watchPov} rules={view.Config.Digest} "+
+                var approach=StageApproach(map,out bool relief);
+                Debug.Log($"Stage menu draws={draws} repeated={repeatDraws} board={map.Code} v={RidgeMap.Version} "+
+                    $"width={map.Width} height={map.Height} relief={relief} pov={watchPov} rules={view.Config.Digest} "+
                     $"sky={RidgeTactics.Sky(RidgeTactics.Phase(view.Config,view.Tick))} quality={QualitySettings.names[QualitySettings.GetQualityLevel()]}");
                 var camera=ridge.CameraPath;
                 var grove=map.Grove(0,map.GroveCount-1);
                 var quay=StageShore(map);
-                var approach=StageApproach(map);
                 int guardId=0;
                 Time.captureDeltaTime=1f/Duel.Rate;
                 using var log=new StreamWriter(Path.Combine(folder,"frames.csv"));
@@ -424,25 +551,7 @@ namespace Crossing
                             "live patrol in view");
                         Debug.Log($"Stage inspection patrol={actor.Id} seat={actor.Seat} at={actor.X},{actor.Y}");
                     }
-                    if (i==0)
-                    {
-                        var shore=GetComponentsInChildren<MeshRenderer>().Single(r=>r.enabled &&
-                            !r.forceRenderingOff && r.name=="Tidal approaches and waterline strata");
-                        var ground=shore.sharedMaterial ?? throw new InvalidOperationException("Missing bank material");
-                        RequireStage(ground.name=="Basalt" && ground.HasProperty("_BankFloor") &&
-                            ground.GetFloat("_Surface")==1 && ground.GetFloat("_FlushDeck")>.5f &&
-                            shore.GetComponent<MeshFilter>().sharedMesh.vertexCount>0 &&
-                            (lens.cullingMask & (1<<shore.gameObject.layer))!=0,"active bank surface");
-                        var area=ground.GetVector("_BankArea");
-                        bool floor=ground.GetTexture("_BankFloor") && area.z>0 && area.w>0;
-                        bool Bound(string slot,string asset)=>ground.GetTexture(slot) is Texture value &&
-                            value==Resources.Load<Texture2D>("Valley/"+asset);
-                        bool litter=ground.GetFloat("_LitterMetres")>0 && Bound("_Litter","BankLitter") &&
-                            Bound("_LitterResponse","BankLitterResponse");
-                        bool ballast=ground.GetFloat("_BallastMetres")>0 && Bound("_Ballast","BankBallast") &&
-                            Bound("_BallastResponse","BankBallastResponse");
-                        Debug.Log($"Stage ground floor={floor} litter={litter} ballast={ballast} shader={ground.shader.name}");
-                    }
+                    if (i==0) StageTerrain(map,lens,reach);
                     var p=lens.transform.position;
                     var q=lens.transform.rotation;
                     log.WriteLine(FormattableString.Invariant($"{i},{match.Tick},{match.Applied},{p.x:R},{p.y:R},{p.z:R},{q.x:R},{q.y:R},{q.z:R},{q.w:R},{lens.fieldOfView:R},{camera.Distance:R},{RidgeOutput.Scale:R},{RidgeOutput.Width},{RidgeOutput.Height}"));
@@ -461,7 +570,9 @@ namespace Crossing
                 }
                 var recording=match.CaptureAfterBatch(audienceCapture!);
                 recording.Verify();
-                RequireStage(!recording.Staged && recording.EndTick==match.Tick && recording.InputCount==match.Applied,
+                RequireStage(!recording.Staged && recording.Seed==rolledSeed &&
+                    recording.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
+                    recording.EndTick==match.Tick && recording.InputCount==match.Applied,
                     "live menu recording");
                 File.WriteAllBytes(Path.Combine(folder,"menu.rcm"),recording.Encode());
                 Debug.Log($"Stage menu complete frames={rendered} tick={match.Tick} applied={match.Applied} replay={recording.FinalFingerprint}");
@@ -494,8 +605,8 @@ namespace Crossing
             }
             var start=view;
             RequireStage(session?.Link!=null && start is {Solo:true,Seat:0,Tick:0,Plan:0} &&
-                start.Config.Digest==RidgeConfig.Standard.Digest && start.Layout.Estuary &&
-                start.Layout.Code==survey.Code,"ordinary AI match");
+                start.Config.Digest==RidgeConfig.Standard.Digest && start.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
+                start.Layout.FreePlacement && start.Layout.Blueprint()==survey.Blueprint(),"ordinary AI match");
             var hq=RidgeHomestead.FoundingHQ(start,0) ?? throw new InvalidDataException("Missing HQ");
             var lead=start.Units.Single(c=>c.Kind==Hull.Lead);
             RequireStage(RidgeHomestead.Survey(start,hq.X,hq.Y,hq.Heading).Allowed &&

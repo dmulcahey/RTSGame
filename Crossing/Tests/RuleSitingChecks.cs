@@ -24,8 +24,8 @@ namespace Crossing
                 return result;
             }
 
-            var map=RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds().AtScale();
-            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,map,worldScale:true);
+            var map=RidgeMap.Generate(68231);
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,map);
             int initial=game.ReportConstructions;
             var opening=game.View(0);
             Require(game.ReportConstructions>initial,"Missing direct report control");
@@ -38,7 +38,7 @@ namespace Crossing
                     position.X,position.Y,flags:OrderFlags.Exact))==ok,"Opening overlap or placement changed");
             }
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Siting readiness");
-            const int slot=7, y=SouthY-156347;
+            const int slot=7, y=HighField;
             int builder=game.SpanFixture(0,Hull.Worker,slot,-(Bank+RidgeScale.Service(Hull.Worker)),y-map.SpanY(slot));
             var bridge=RidgeBridgePermit.Place(builder,slot,y,y);
             Require(RidgeBridgePermit.Allows(game.View(0),bridge) && Submit(game,bridge),"Bridge permit changed");

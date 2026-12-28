@@ -8,14 +8,14 @@ namespace Crossing
     {
         // Call at the casualty branch of RidgeStandardChecks.Progression,
         // after the real workers have met both delivery thresholds.
-        private static void RebuildStudy(Duel d,int seat,int pad,int builder,int old,int branch)
+        private static void RebuildStudy(Duel d,int seat,(int X,int Y) lot,int builder,int old,int branch)
         {
             var c=d.Config;
             var first=d.View(seat);
             int hq=Own(d,seat,Hull.Base).Id;
-            Order(d,seat,Maneuver.Build,builder,pad,(int)Hull.Depot);
+            Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
             Until(d,4*c.Duration(Hull.Depot),()=>d.View(seat).Units.Any(u=>u.Kind==Hull.Depot &&
-                u.Seat==seat && u.Pad==pad && u.BuildTicks==0),"lost site could not be rebuilt");
+                u.Seat==seat && At(u,lot) && u.BuildTicks==0),"lost site could not be rebuilt");
             var lab=Own(d,seat,Hull.Depot);
             Require(lab.Id!=old && d.View(seat).Stock==first.Stock-c.Price(Hull.Depot) &&
                 !d.Apply(seat,new Directive(Maneuver.Research,old,branch)),"old laboratory reused or charged twice");

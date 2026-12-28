@@ -16,11 +16,11 @@ namespace Crossing.Editor
     {
         private static BattleEvent Shot(int serial = 1) => new()
         {
-            Serial = serial, Tick = 74, Source = 10, Target = 20, Damage = 9
+            Serial = serial, Tick = 74, Source = 10, Target = 20, Outcome = RidgeImpactOutcome.Hull, Damage = 9
         };
 
         private static int Fire(Pool pool, BattleEvent shot, float x = 0, float now = 0) =>
-            pool.Add(shot, RidgeCombatRules.Original, new Vector3(x, 2, 0), new Vector3(x + 60, 3, 10), 20, now,
+            pool.Add(shot, new Vector3(x, 2, 0), new Vector3(x + 60, 3, 10), 20, now,
                 new Gun(true, Hull.Patrol));
 
         private static void Inside(Bounds bounds, Vector3 point)
@@ -81,7 +81,6 @@ namespace Crossing.Editor
         [Test]
         public void OnlyInstantReceiptsCanExposeARibbon()
         {
-            const RidgeCombatRules rules = RidgeCombatRules.Transit;
             var launch = new BattleEvent { Phase=RidgeEventPhase.Launch, Tick=1, Source=10, Target=-1,
                 Serial=1, LaunchSerial=1, BoreX=short.MaxValue, Z=1200, TZ=1200 };
             var segment = new BattleEvent { Phase=RidgeEventPhase.Segment, Tick=2, Source=-1, Target=-1,
@@ -100,12 +99,12 @@ namespace Crossing.Editor
                 using var pool=new Pool(batched);
                 foreach (var fact in new[] { launch, segment, end, impact })
                 {
-                    Assert.IsTrue(fact.ValidPayload(rules));
-                    Assert.AreEqual(-1,pool.Add(fact,rules,Vector3.zero,Vector3.right,20,0,new Gun(true,Hull.Patrol)));
+                    Assert.IsTrue(fact.ValidPayload());
+                    Assert.AreEqual(-1,pool.Add(fact,Vector3.zero,Vector3.right,20,0,new Gun(true,Hull.Patrol)));
                 }
                 Assert.AreEqual(0,pool.Allocated);
                 Assert.AreEqual(0,pool.Dropped);
-                Assert.AreEqual(0,pool.Add(instant,rules,Vector3.zero,Vector3.right,20,0,new Gun(true,Hull.Heavy)));
+                Assert.AreEqual(0,pool.Add(instant,Vector3.zero,Vector3.right,20,0,new Gun(true,Hull.Heavy)));
                 Assert.AreEqual(1,pool.Count);
                 Assert.IsTrue(pool.Live[0].Gun.Heavy);
             }
@@ -157,14 +156,14 @@ namespace Crossing.Editor
             // authoritative patrols produce both the fire and the sight break.
             int Index(string key) => Enumerable.Range(0, RidgeConfig.Count)
                 .Single(i => RidgeConfig.Setting(i).Key == key);
-            var values = RidgeConfig.Default.ToArray();
+            var values = RidgeConfig.Standard.ToArray();
             int sight = Index("sightPercent");
             values[sight] = RidgeConfig.Setting(sight).Min;
             values[Index("rangePercent")] = 150;
             values[Index("weatherTicks")] = 0;
             Assert.IsTrue(RidgeConfig.TryCreate(values, out var rules));
             var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,
-                freePlacement: false, worldScale: false);
+                freePlacement: false);
             using var history = game.Record();
             for (int seat = 0; seat < game.SeatCount; seat++)
                 Assert.IsTrue(game.Apply(seat, new Directive(Maneuver.Commit, 1)));
@@ -205,23 +204,36 @@ namespace Crossing.Editor
 
             using var pool = new Pool(true);
             using var batch = new Batch(ColorSpace.Gamma);
+            // Preserve the production disclosure cut, including a seek to
+            // the shot. A travelling Guard round must never enter this pool.
+            var launches=first.Events.Where(e=>e.Tick==first.Tick && e.Phase==RidgeEventPhase.Launch).ToArray();
+            CollectionAssert.AreEquivalent(new[]{west,east},launches.Select(e=>e.Source));
             void Launch(DuelView view)
             {
-                foreach (var shot in view.Events.Where(e => e.Tick == first.Tick))
+                var seen=view.Events.Where(e=>e.Tick==first.Tick && e.Phase==RidgeEventPhase.Launch).ToArray();
+                CollectionAssert.AreEqual(launches,seen);
+                foreach (var launch in seen)
                 {
-                    var actor = RidgeSelection.Find(view, shot.Source)!;
-                    var victim = RidgeSelection.Find(view, shot.Target)!;
-                    Assert.IsTrue(actor.InSighting(shot) && victim.InSighting(shot));
-                    Assert.IsFalse(rival.InSighting(shot));
+                    var actor=RidgeSelection.Find(view,launch.Source)!;
+                    var victim=RidgeSelection.Find(view,actor.Id==west ? east : west)!;
+                    Assert.IsTrue(launch.ValidPayload() && launch.Target==-1 && launch.LaunchSerial==launch.Serial &&
+                        actor.InSighting(launch) && !rival.InSighting(launch));
+                    var start=RidgeField.World(actor.X,actor.Y);
+                    var end=RidgeField.World(victim.X,victim.Y);
+                    bool far=view.FactionOf(actor.Seat)==Side.FarShore;
+                    Assert.AreEqual(-1,pool.Add(launch,start,end,20,0,new Gun(far,Hull.Patrol)));
+                    // Stage reciprocal instant fire at the same disclosed
+                    // endpoints, independently of the flight receipts.
+                    var shot=new BattleEvent { Serial=launch.Serial, Tick=launch.Tick, Source=actor.Id,
+                        Target=victim.Id, X=actor.X, Y=actor.Y, TX=victim.X, TY=victim.Y,
+                        Damage=1, Outcome=RidgeImpactOutcome.Hull };
+                    Assert.IsTrue(victim.InSighting(shot));
                     if (shot.Target==east)
                     {
                         Assert.AreSame(victim,RidgeSelection.ImpactTarget(view,null,shot));
                         Assert.IsNull(RidgeSelection.ImpactTarget(again,view,shot));
                     }
-                    var gun = new Gun(view.FactionOf(actor.Seat) == Side.FarShore, actor.Kind);
-                    int slot = pool.Add(shot, view.CombatRules, RidgeField.World(shot.X, shot.Y),
-                        RidgeField.World(shot.TX, shot.TY), 20, 0, gun);
-                    Assert.GreaterOrEqual(slot, 0);
+                    Assert.GreaterOrEqual(pool.Add(shot,start,end,20,0,new Gun(far,Hull.Heavy)),0);
                 }
                 batch.Gather(pool);
                 CollectionAssert.AreEquivalent(new[] { west, east },
@@ -512,7 +524,7 @@ namespace Crossing.Editor
                 var gun = new Gun(bronze, mount);
                 var start = new Vector3(4, 0, 3);
                 var end = new Vector3(9, 0, 3);
-                pool.Add(Shot(), RidgeCombatRules.Original, start, end, 10, 0, gun);
+                pool.Add(Shot(), start, end, 10, 0, gun);
                 pool.Advance(0, gun.Duration / 2, true, null);
                 var sample = pool.Live[0].Sample;
                 Assert.AreEqual(gun.Duration, Gun.FromProfile(sample.Profile).Duration);

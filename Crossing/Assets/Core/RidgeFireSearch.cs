@@ -42,7 +42,7 @@ namespace Crossing
                 {
                     Unit=unit; Seen=seen; this.view=view;
                     range=Squared(unit.Reach);
-                    chase=defend ? Squared(RidgeAdvance.Sight(view,unit.Kind)+ChaseSeconds*unit.Speed) : long.MaxValue;
+                    chase=defend ? ChaseSquare(view,unit) : long.MaxValue;
                     best=-1; priority=int.MaxValue; nearest=long.MaxValue; firing=false;
                 }
 
@@ -71,11 +71,8 @@ namespace Crossing
                     bool canFire=shot.Within(view.Layout,Unit.Reach);
                     if(marine)
                     {
-                        // Compact maps check the centre line for eligibility.
                         // A zero-reach observer may still identify a contact.
-                        bool clear=view.Layout.WorldScale
-                            ? (Unit.Reach>0 ? canFire : view.Layout.FireLine(shot.X,shot.Y,shot.TX,shot.TY))
-                            : view.Layout.FireLine(Unit.X,Unit.Y,enemy.X,enemy.Y);
+                        bool clear=Unit.Reach>0 ? canFire : view.Layout.FireLine(shot.X,shot.Y,shot.TX,shot.TY);
                         if(!clear) return;
                     }
                     if(canFire) rank-=FiringBonus;
@@ -112,18 +109,17 @@ namespace Crossing
                 // hundreds of exposure queries from the first few rows.
                 internal void Probed(int rows) => gunWork+=rows;
 
-                internal bool CanIndex(DuelView view,Contact[] seen) =>
-                    index==null && scans>=0 && seen.Length>=CandidateGrid.MinRoster && view.Layout.WorldScale;
+                internal bool CanIndex(Contact[] seen) =>
+                    index==null && seen.Length>=CandidateGrid.MinRoster;
 
                 internal void Build(DuelView view,Contact[] seen)
                 {
-                    if(Array.TrueForAll(seen,c=>c.WorldScale)) index=new FireIndex(view,seen,ref jammers,Scratch);
-                    else scans=-1;
+                    index=new FireIndex(view,seen,ref jammers,Scratch);
                 }
 
                 internal FireIndex? Prepare(DuelView view,Contact[] seen,bool targeting)
                 {
-                    if(CanIndex(view,seen) && (targeting ? ++scans>TargetPasses : gunWork>=(long)GunPasses*seen.Length))
+                    if(CanIndex(seen) && (targeting ? ++scans>TargetPasses : gunWork>=(long)GunPasses*seen.Length))
                         Build(view,seen);
                     return index;
                 }
@@ -132,7 +128,7 @@ namespace Crossing
                 {
                     if(seen.Length==0) return null;
                     var aim=new Aim(unit,seen,defend,view);
-                    if(unit.WorldScale && Prepare(view,seen,true) is FireIndex tree) return tree.Select(ref aim,allowed);
+                    if(Prepare(view,seen,true) is FireIndex tree) return tree.Select(ref aim,allowed);
                     for(int i=0;i<seen.Length;i++)
                     {
                         if(!allowed.IsEmpty && !InArea(allowed,i)) continue;

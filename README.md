@@ -4,7 +4,7 @@ A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the oppos
 
 ## Play The Crossing · Revision 1
 
-Open **The Crossing.app**. For a coastal board, open **Map**. If the selected board is inland, choose **Random each game** first. Then choose **Roll new map**. Save separate copies to compare **Base**, **Richer**, **Larger** and **Combined** on the same terrain. Older boards preserve their earlier boundaries. A named map stores the terrain and optionally the ore settings. Each new match has its own starting choices.
+Open **The Crossing.app**. Open **Map** and choose **Random each game** or **Roll new map**. Compare **Compact** and **Standard** using the displayed dimensions. A named map stores the terrain and optionally the ore settings. Each new match has its own starting choices.
 
 Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. **HQ and crew** lets you position your base and each starting unit before you commit. Right-click nearby alloy with workers selected. When northern works are enabled, press **V**. Far Shore needs to anchor its shop to refine ore. Custodians can connect civic supply or fund independent works.
 

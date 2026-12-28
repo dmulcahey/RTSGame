@@ -476,8 +476,8 @@ namespace Crossing
             game.WatchTick();
             int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
             int gun=game.StageRosterGun(shooter,0,automatic:true);
-            int friend=game.StageRosterGun(ally,gap);
-            int bystander=game.StageRosterGun(neutral,-gap);
+            int friend=game.StageRosterGun(ally,gap,lateral:gap);
+            int bystander=game.StageRosterGun(neutral,-gap,lateral:-gap);
             int a=game.StageRosterGun(same,-(sameCloser ? 2 : 3)*gap);
             int b=game.StageRosterGun(other,(sameCloser ? 3 : 2)*gap);
             int unseen=game.StageRosterGun(hidden,hiddenDirection*(game.Config.Sight(Hull.Patrol)+gap));
@@ -497,9 +497,10 @@ namespace Crossing
             var commands=inputs.Where(i=>i.Origin==InputOrigin.Controller).Select(i=>(i.Order,i.Accepted)).ToArray();
             int expected=sameCloser ? a : b;
             var focus=commands.Single(i=>i.Order.Unit==gun && i.Order.Action==Maneuver.Attack);
-            Require(focus.Accepted && focus.Order.X==expected &&
-                game.View(shooter).Events.Any(e=>e.Source==gun && e.Target==expected && e.Damage>0),
+            Require(focus.Accepted && focus.Order.X==expected,
                 $"Guard {gun} chose {focus.Order.X} instead of visible enemy {expected}");
+            Require(CompleteGuardStrike(game,shooter,gun,expected,watch:true).Damage>0,
+                $"Guard {gun} failed to hit visible enemy {expected}");
             return (report,commands,inputs.Single(i=>i.Origin==InputOrigin.Decision).Data!);
         }
     }

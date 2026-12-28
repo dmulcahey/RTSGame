@@ -74,8 +74,8 @@ static object Resolve(JsonElement input)
     var wire = profile.GetProperty("wire");
     int saved = save.GetProperty("orders").GetInt32();
     int pending = wire.GetProperty("orders").GetInt32();
-    var field = Enumerable.Range(0,RidgeConfig.Count).Select(RidgeConfig.WorldSetting).Single(f => f.Key == "capacity");
-    if (initial < field.Min || initial > mobile || mobile * PlanRow.OrdersPerActor > orders || orders < PlanRow.LegacyBudget ||
+    var field = RidgeConfig.Setting(RidgeConfig.IndexOf("capacity"));
+    if (initial < field.Min || initial > mobile || (long)mobile * PlanRow.OrdersPerActor > orders ||
         orders > saved || saved > PlanRow.EncodedOrders)
         throw new ArgumentException("The settings, command budget and saved plan codec are incompatible.");
     if (pending < orders + 1)

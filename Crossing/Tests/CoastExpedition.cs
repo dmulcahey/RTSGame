@@ -11,9 +11,9 @@ namespace Crossing
         // that the running opponents receive. End on decisions, not a winner.
         public static void CoastExpedition()
         {
-            var board=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-            var cfg=RidgeConfig.Default;
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,worldScale:false);
+            var board=RidgeMap.Generate(68231,false);
+            var cfg=RidgeConfig.Standard;
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
             d.Think(0);
             d.Think(1);
             Require(d.BothReady && cfg.Fog && cfg.ThinkTicks<=BattleEvent.RetentionTicks,"Coast expedition setup");
@@ -92,7 +92,7 @@ namespace Crossing
                     if(landed==0)
                     {
                         Require((u.X<RidgeLayout.OriginX)!=(u.Seat==0) && tick>boarded &&
-                            after.Layout.Coast!.Dry(u.X,u.Y,RidgeLayout.Clearance,RidgeLayout.Clearance),
+                            after.Layout.Coast.Dry(u.X,u.Y,RidgeLayout.Clearance,RidgeLayout.Clearance),
                             "Crew did not disembark on the far bank");
                         landed=tick;
                     }

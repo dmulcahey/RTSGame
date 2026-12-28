@@ -18,7 +18,7 @@ namespace Crossing
         private static readonly int FieldTime = Shader.PropertyToID("_FieldTime");
         private readonly Transform root;
         private readonly Material surface, bronze, winding;
-        private readonly Dictionary<(Hull kind,Side side,bool world),ObjectPool<Fitting>> pools = new(16);
+        private readonly Dictionary<(Hull kind,Side side),ObjectPool<Fitting>> pools = new(8);
         private readonly RidgeRigParts parts = new();
         private Workers? workers;
         private RidgeMotion.ReportGroups? groups;
@@ -55,24 +55,22 @@ namespace Crossing
             root.SetParent(parent, false);
         }
 
-        // Old recordings and scaled matches can reuse the same scene. A
-        // fitting never inherits a different gauge or mechanism from a pool.
-        private ObjectPool<Fitting> PoolFor(Hull kind,Side faction,bool worldScale)
+        private ObjectPool<Fitting> PoolFor(Hull kind,Side faction)
         {
-            var key = (kind,faction,worldScale);
+            var key = (kind,faction);
             if (pools.TryGetValue(key,out var pool)) return pool;
-            pool = CreatePool(kind,faction,worldScale);
+            pool = CreatePool(kind,faction);
             pools.Add(key,pool);
             return pool;
         }
 
         // Keep the factory closure on the first use of a pool.
-        private ObjectPool<Fitting> CreatePool(Hull kind,Side faction,bool worldScale)
+        private ObjectPool<Fitting> CreatePool(Hull kind,Side faction)
         {
             if (kind is not (Hull.Worker or Hull.Heavy or Hull.Patrol or Hull.Scout))
                 throw new ArgumentOutOfRangeException(nameof(kind));
             bool metal = kind==Hull.Heavy && faction==Side.FarShore;
-            var fit = RidgeWalkerFit.For(faction,kind,worldScale,scale);
+            var fit = RidgeWalkerFit.For(faction,kind,scale);
             var cargo = kind==Hull.Worker ? workers ??= new Workers(root,surface) : null;
             return new ObjectPool<Fitting>(
                 () => new Fitting(root,kind,faction,metal ? bronze : surface,metal ? winding : surface,fit,parts,cargo),
@@ -153,26 +151,25 @@ namespace Crossing
             bool reports=report.Reports(unit);
             bool carried=unit.Kind==Hull.Worker && reports;
             int amount=carried ? unit.Cargo : 0, rounds=carried ? unit.AmmoPack : 0;
-            if (batchTrays && unit.Kind==Hull.Worker && unit.WorldScale && amount==0 && rounds==0 &&
+            if (batchTrays && unit.Kind==Hull.Worker && amount==0 && rounds==0 &&
                 CanBatch(key))
                 return (collectors ??= new Collectors(this)).Add(key,position,heading,distance,weight,time);
 
-            bool clamped=unit.Kind==Hull.Scout && unit.WorldScale && groups!.Restrained(unit.Id);
-            if (batchTrays && unit.Kind==Hull.Scout && unit.WorldScale)
+            bool clamped=unit.Kind==Hull.Scout && groups!.Restrained(unit.Id);
+            if (batchTrays && unit.Kind==Hull.Scout)
             {
                 var old=Direct(key);
                 return (collectors ??= new Collectors(this)).AddScout(key,position,heading,distance,weight,time,
                     unit.Detail.Deployed,clamped,old?.Scout!=null ? old.Instrument : null);
             }
 
-            var fitting = Bind(key,unit.WorldScale);
+            var fitting = Bind(key);
             if (unit.Kind == Hull.Worker)
                 fitting.Load(amount,amount>0 && unit.CargoKind==1,rounds);
             var deck = fitting.Pose(position, heading, distance, weight, time);
             if (unit.Kind==Hull.Worker && reports && fitting.Ready(time)) receipts++;
             if (clamped) fitting.Reset();
-            var hold=unit.Kind==Hull.Patrol && unit.WorldScale && unit.Detail.Deployed &&
-                report.CombatRules.HasBraces() ? new Hold(report,unit,faction) : (Hold?)null;
+            var hold=unit.Kind==Hull.Patrol && unit.Detail.Deployed ? new Hold(report,unit,faction) : (Hold?)null;
             fitting.Posture(unit.Detail.Deployed && !clamped,position,heading,time,surface,unit.Detail.DamagedBraces,hold);
             fitting.Weapon?.Track(position, aim,
                 reports ? unit.Rounds : 0, time);
@@ -180,11 +177,11 @@ namespace Crossing
         }
 
         internal Vector4 Aboard(in RidgeActorKey passenger, Vector3 position, Quaternion heading,
-                                float distance, float weight, bool worldScale=false)
+                                float distance, float weight)
         {
             // A berth carries identity and role. Stores and weapon state are
             // stowed until the server returns a field contact on disembarkation.
-            var fitting = Bind(passenger,worldScale);
+            var fitting = Bind(passenger);
             var deck = fitting.Pose(position, heading, distance, weight, time);
             fitting.Posture(false,position,heading,time,surface,GuardBrace.None,null);
             fitting.Weapon?.Track(position, Vector3.zero, 0, time);
@@ -204,7 +201,7 @@ namespace Crossing
             return old.Key.Equals(key) ? old : null;
         }
 
-        private Fitting Bind(in RidgeActorKey key,bool worldScale)
+        private Fitting Bind(in RidgeActorKey key)
         {
             if (collectors?.Pending(key.Id)==true)
                 throw new ArgumentException("Duplicate walker in the presented roster.",nameof(key));
@@ -219,17 +216,17 @@ namespace Crossing
                 if (old>=prior.Count || prior[old]!=fitting)
                     throw new ArgumentException("Duplicate walker in the presented roster.",nameof(key));
                 prior[old]=null;
-                if (fitting.Kind!=key.Kind || fitting.Faction!=key.Faction || fitting.Fit.Scaled!=worldScale)
+                if (fitting.Kind!=key.Kind || fitting.Faction!=key.Faction)
                 {
                     // A failed replacement must not leave a pooled alias.
                     live.Remove(key.Id);
-                    PoolFor(fitting.Kind,fitting.Faction,fitting.Fit.Scaled).Release(fitting);
+                    PoolFor(fitting.Kind,fitting.Faction).Release(fitting);
                     fitting=null;
                 }
             }
             if (fitting==null)
             {
-                fitting=PoolFor(key.Kind,key.Faction,worldScale).Get();
+                fitting=PoolFor(key.Kind,key.Faction).Get();
                 live[key.Id]=fitting;
             }
             if (!fitting.Key.Equals(key)) fitting.Rebind(key);
@@ -266,8 +263,8 @@ namespace Crossing
 
         internal Vector3? GuardServicePoint(Contact unit,GuardBrace side,Camera lens)
         {
-            if(report==null || !report.CombatRules.HasBraces() ||
-                unit.Kind!=Hull.Patrol || !unit.WorldScale || !unit.Detail.Deployed || unit.Health<=0 ||
+            if(report==null ||
+                unit.Kind!=Hull.Patrol || !unit.Detail.Deployed || unit.Health<=0 ||
                 !ReferenceEquals(report.ReportedContact(unit.Id),unit)) return null;
             return CurrentFitting(report,unit)?.ServicePoint(side,lens,mountedMeshes);
         }
@@ -300,7 +297,7 @@ namespace Crossing
         // vanished shooter has no fallback transform and no target lookup.
         internal void PatrolLaunch(DuelView view,Contact unit,in BattleEvent shot)
         {
-            if (unit.Kind!=Hull.Patrol || !unit.WorldScale || unit.Health<=0 ||
+            if (unit.Kind!=Hull.Patrol || unit.Health<=0 ||
                 shot.Phase!=RidgeEventPhase.Launch || shot.Source!=unit.Id ||
                 shot.Tick>view.Tick || shot.Serial<=view.EffectsThrough || !unit.InSighting(shot) ||
                 !ReferenceEquals(report,view) || !ReferenceEquals(view.ReportedContact(unit.Id),unit)) return;
@@ -313,7 +310,7 @@ namespace Crossing
             var faction = view.FactionOf(unit.Seat);
             if (CurrentFitting(view,unit)?.Weapon is RidgeCombatMount weapon)
                 return weapon.Fire(ground, aim, time);
-            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.WorldScale,unit.Scale);
+            return RidgeCombatMount.LastPort(unit.Kind, faction, Fitting.Socket(unit.Kind,faction), ground, aim,unit.Scale);
         }
 
         internal readonly struct Receipt
@@ -372,7 +369,7 @@ namespace Crossing
             {
                 if (gone==null) continue;
                 live.Remove(gone.Key.Id);
-                PoolFor(gone.Kind,gone.Faction,gone.Fit.Scaled).Release(gone);
+                PoolFor(gone.Kind,gone.Faction).Release(gone);
             }
             order.Clear();
         }
@@ -463,7 +460,7 @@ namespace Crossing
             internal Hold(DuelView report,Contact unit,Side faction)
             {
                 X=unit.X; Y=unit.Y; Bearing=Duel.FlightBearing(unit.FaceX,unit.FaceY);
-                Map=faction==Side.FarShore && report.CombatRules==RidgeCombatRules.Grounded ? report.Layout : null;
+                Map=faction==Side.FarShore ? report.Layout : null;
             }
         }
 
@@ -484,7 +481,6 @@ namespace Crossing
                 ? RidgeCombatMount.HeavySocket : RidgeWalkerFit.Clips;
             private readonly Transform? anchor, survey;
             private readonly Workers? workers;
-            private readonly Vector3 bearing;
             internal readonly RidgeWalkerFit Fit;
             internal readonly RidgeScoutRig? Scout;
             private Quaternion frame, pitchRotation;
@@ -505,13 +501,7 @@ namespace Crossing
             internal UnityEngine.Pose? SurveySocket(bool right)
             {
                 if (survey==null || !survey.gameObject.activeInHierarchy) return null;
-                if (Scout!=null) return Scout.Socket(right);
-                // Measured in prefab metres on ScoutPaddleCU's two opal
-                // windows and ScoutFanFS's lens. Read the live yaw and scale.
-                var local = Faction==Side.Custodians
-                    ? new Vector3(right ? .309f : -.309f,.421f,-.040f)
-                    : new Vector3(.159f,.663f,-.105f);
-                return new UnityEngine.Pose(survey.TransformPoint(local),survey.rotation);
+                return Scout?.Socket(right);
             }
             internal readonly Hull Kind;
             internal readonly Side Faction;
@@ -553,20 +543,16 @@ namespace Crossing
                     mount.localScale = Scale * Vector3.one;
                     var hinge = mount.Find("Bearing");
                     if (!hinge) throw new InvalidOperationException("ScoutMountCU needs its Bearing anchor");
-                    bearing = hinge.localPosition;
+                    var bearing = hinge.localPosition;
                     survey = RidgeKit.Place(mount,"ScoutPaddleCU",Vector3.zero,surface);
-                    if (fit.Scaled)
-                        Scout = new RidgeScoutRig(survey,bearing,fit,Socket(kind,faction).y*fit.Body.y,null);
+                    Scout = new RidgeScoutRig(survey,bearing,fit,Socket(kind,faction).y*fit.Body.y,null);
                 }
                 else if (kind == Hull.Scout)
                 {
                     survey = RidgeKit.Place(Deck,"ScoutFanFS",Vector3.zero,surface);
                     survey.localScale = Scale * Vector3.one;
-                    if (fit.Scaled)
-                    {
-                        Scout = new RidgeScoutRig(survey,Vector3.zero,fit,Socket(kind,faction).y*fit.Body.y,parts);
-                        survey = Scout.Lens;
-                    }
+                    Scout = new RidgeScoutRig(survey,Vector3.zero,fit,Socket(kind,faction).y*fit.Body.y,parts);
+                    survey = Scout.Lens;
                 }
                 else Weapon = new RidgeCombatMount(Deck,kind,faction,surface,drum,fit,parts);
             }
@@ -619,8 +605,8 @@ namespace Crossing
             }
             private SupportFinish? finish;
 
-            // The Ward and the original Braced Sweep have yaw-only contacts.
-            // Only the Grounded Sweep also articulates the swept receiver.
+            // The Ward levels its rams against the yaw-only screen. The Sweep
+            // seats its shin and shoe on the measured patrol stance.
             private sealed class HoldMount
             {
                 private readonly Vector3 socket,receiver,foot;
@@ -628,7 +614,7 @@ namespace Crossing
                 private readonly Transform plate;
                 private RidgeIndustry.PickKit? service;
                 private readonly float gauge;
-                private Transform? shoulder,ankle;
+                private Transform? shoulder;
 
                 internal HoldMount(Vector3 socket,Vector3 receiver,Transform plate,Transform? shoe=null)
                 {
@@ -663,52 +649,19 @@ namespace Crossing
                     plate.localScale=new Vector3(gauge,gauge,run.magnitude/plate.Find("Ankle").localPosition.z);
                 }
 
-                internal void FollowDeck()
-                {
-                    if(shoulder!=null) shoulder.gameObject.SetActive(false);
-                    if(ankle!=null) ankle.gameObject.SetActive(false);
-                    if(shoe!=null) shoe.SetLocalPositionAndRotation(foot,Quaternion.identity);
-                }
-
-                // Report new renderers so picking snapshots the complete mount.
-                internal bool Level(Transform post,Quaternion slope,Material surface)
+                // Only the Ward needs a shoulder ram. Report its creation so
+                // picking snapshots the complete mount.
+                internal bool LevelWard(Transform post,Quaternion slope,Material surface)
                 {
                     bool created=shoulder==null;
                     var start=RidgeKit.BeforeFit(slope*socket,post.localScale);
-                    if(shoe==null)
-                    {
-                        shoulder??=RidgeKit.Place(post,RidgeCivicModel.Brace,start,surface);
-                        var run=receiver-start;
-                        shoulder.SetLocalPositionAndRotation(start,Quaternion.FromToRotation(Vector3.up,run));
-                        // The native Ward jack ends at +850 mm along its ram.
-                        shoulder.localScale=new Vector3(.16f,run.magnitude/.85f,.16f);
-                    }
-                    else
-                    {
-                        shoulder??=RidgeKit.Place(post,RidgeKilnModel.Hip,start,surface);
-                        Link(shoulder,start,receiver,.5f*gauge);
-                        var planted=slope*foot;
-                        shoe.SetLocalPositionAndRotation(planted,slope);
-                        // The native shoe's centre boss extends 24.5 mm above
-                        // its pin. Inside it no extension is needed.
-                        bool extend=(planted-foot).magnitude>.0245f*gauge;
-                        if(extend)
-                        {
-                            created|=ankle==null;
-                            ankle??=RidgeKit.Place(post,RidgeKilnModel.Hip,foot,surface);
-                            Link(ankle,foot,planted,.38f*gauge);
-                        }
-                        if(ankle!=null) ankle.gameObject.SetActive(extend);
-                    }
+                    shoulder??=RidgeKit.Place(post,RidgeCivicModel.Brace,start,surface);
+                    var run=receiver-start;
+                    shoulder.SetLocalPositionAndRotation(start,Quaternion.FromToRotation(Vector3.up,run));
+                    // The native Ward jack ends at +850 mm along its ram.
+                    shoulder.localScale=new Vector3(.16f,run.magnitude/.85f,.16f);
                     shoulder.gameObject.SetActive(true);
                     return created;
-                }
-
-                private static void Link(Transform arm,Vector3 start,Vector3 end,float radius)
-                {
-                    var run=end-start;
-                    arm.SetLocalPositionAndRotation(start,Quaternion.FromToRotation(Vector3.forward,run));
-                    arm.localScale=new Vector3(radius,radius,run.magnitude/arm.Find("Knee").localPosition.z);
                 }
             }
 
@@ -734,25 +687,10 @@ namespace Crossing
             internal void Posture(bool deployed,Vector3 position,Quaternion heading,float seconds,Material surface,
                 GuardBrace failures,Hold? contact)
             {
-                if (survey != null)
+                if (Scout!=null)
                 {
-                    float sweep=deployed ? 1 : 0;
-                    if (Faction==Side.Custodians || Scout!=null)
-                    {
-                        if (!Instrument.Advance(deployed,seconds,Scout!=null,out float raise,out sweep)) return;
-                        if (Scout!=null)
-                        {
-                            Scout.Pose(raise,RidgeScoutRig.Posture.Yaw(sweep,seconds));
-                            return;
-                        }
-                        if (Instrument.Folding)
-                        {
-                            var fold=Quaternion.Euler(Mathf.SmoothStep(-78,0,raise),0,0);
-                            survey.SetLocalPositionAndRotation(bearing-fold*bearing,fold);
-                            return;
-                        }
-                    }
-                    survey.SetLocalPositionAndRotation(Vector3.zero,RidgeScoutRig.Posture.Yaw(sweep,seconds));
+                    if (Instrument.Advance(deployed,seconds,out float raise,out float sweep))
+                        Scout.Pose(raise,RidgeScoutRig.Posture.Yaw(sweep,seconds));
                     return;
                 }
                 if (Kind is not (Hull.Patrol or Hull.Heavy)) return;
@@ -770,12 +708,6 @@ namespace Crossing
                 var hold=contact.GetValueOrDefault();
                 if(hold.Map==null) Retract();
                 if (!deployed) return;
-                if(supportSlope.HasValue && (!contact.HasValue || hold.Map!=null))
-                {
-                    port!.FollowDeck();
-                    starboard!.FollowDeck();
-                    supportSlope=null;
-                }
                 if(!contact.HasValue)
                 {
                     support.SetPositionAndRotation(position,heading);
@@ -803,7 +735,7 @@ namespace Crossing
                 support.SetPositionAndRotation(position,yaw);
                 var slope=Quaternion.Inverse(yaw)*heading;
                 if(supportSlope.HasValue && supportSlope.Value.Equals(slope)) return;
-                if(port!.Level(support,slope,surface) | starboard!.Level(support,slope,surface)) Picking=null;
+                if(port!.LevelWard(support,slope,surface) | starboard!.LevelWard(support,slope,surface)) Picking=null;
                 supportSlope=slope;
             }
 
@@ -814,9 +746,8 @@ namespace Crossing
                 post.SetParent(Deck,false);
                 // Place a leg's bearings separately. The shoe must remain
                 // round and seated even if the hip is made taller or wider.
-                bool struts = Fit.Scaled && Faction==Side.FarShore;
-                post.localScale = struts ? Vector3.one : Fit.Support;
-                if (Fit.Scaled && Kind==Hull.Patrol && Faction==Side.Custodians)
+                post.localScale = Faction==Side.FarShore ? Vector3.one : Fit.Support;
+                if (Kind==Hull.Patrol && Faction==Side.Custodians)
                     post.localScale = new Vector3(Fit.Support.x,Fit.Support.y,Fit.Support.x);
                 for (int s = -1; s <= 1; s += 2)
                 {
@@ -872,25 +803,21 @@ namespace Crossing
                     var pin = end == 0 ? new Vector3(side*.322f,.440f,0)
                         : new Vector3(side*.255f,.584f,end*.209f);
                     var foot = new Vector3(side*.665f,.07f,end*.338f);
-                    float gauge = struts ? Mathf.Min(Fit.Body.x,Fit.Body.z) : 1;
-                    if (struts)
-                    {
-                        pin = Vector3.Scale(pin,Fit.Body);
-                        foot = Vector3.Scale(foot,new Vector3(Fit.Body.x,gauge,Fit.Body.z));
-                    }
+                    float gauge = Mathf.Min(Fit.Body.x,Fit.Body.z);
+                    pin = Vector3.Scale(pin,Fit.Body);
+                    foot = Vector3.Scale(foot,new Vector3(Fit.Body.x,gauge,Fit.Body.z));
                     var link = RidgeKit.Place(post,RidgeKilnModel.Shank,pin,surface);
                     if(end==0) finish!.Bind(side,link);
                     // The long four-strut shin has a deeper heel. Pin it
                     // inside the shoe's upper course instead of below grade.
-                    var ankle = foot + (struts && end!=0 ? .020f*gauge*Vector3.up : Vector3.zero);
+                    var ankle = foot + (end!=0 ? .020f*gauge*Vector3.up : Vector3.zero);
                     var run = ankle-pin;
                     link.localRotation = Quaternion.LookRotation(run,Vector3.Cross(Vector3.forward,run));
                     float length = run.magnitude / link.Find("Ankle").localPosition.z;
-                    link.localScale = struts ? new Vector3(gauge,gauge,length) : Vector3.one*length;
+                    link.localScale = new Vector3(gauge,gauge,length);
                     var shoe = RidgeKit.Place(post,end == 0 ? RidgeKilnModel.Pad : RidgeKilnModel.Shoe,foot,surface);
                     shoe.localScale = Vector3.one*gauge;
-                    if(end==0) Mount(side,new HoldMount(
-                        Vector3.Scale(new Vector3(side*.155f,.575f,0),Fit.Body),pin,link,shoe));
+                    if(end==0) Mount(side,new HoldMount(default,pin,link,shoe));
                 }
             }
 
@@ -1055,7 +982,6 @@ namespace Crossing
             internal Vector3 DeckPoint(Vector3 mark)
             {
                 var local = mark - Socket(Kind,Faction);
-                if (!Fit.Scaled) return Deck.TransformPoint(local*Scale);
                 return Deck.position + frame * Vector3.Scale(pitchRotation*local,Fit.Body);
             }
 

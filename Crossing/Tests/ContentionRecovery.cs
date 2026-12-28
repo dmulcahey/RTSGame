@@ -27,7 +27,7 @@ namespace Crossing
     {
         private static Peak DeliveryPeak(int at)
         {
-            var d=Duel.RidgeVolleyFixture(repair:true,scaled:true);
+            var d=Duel.RidgeVolleyFixture(repair:true);
             Scenario.Audience(d);
             var p=new Peak(d);
             // Keep the entire authority history as the oracle. The transport
@@ -165,7 +165,7 @@ namespace Crossing
             // WatchPressure owns the scaled physical volley grid.
             Scenario.Isolated(()=>
             {
-                var load=Duel.RidgeVolleyFixture(scaled:true);
+                var load=Duel.RidgeVolleyFixture();
                 var actors=load.View(0).Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol)
                     .Concat(load.View(1).Units.Where(c=>c.Seat==1 && c.Kind==Hull.Patrol));
                 foreach(var c in actors.OrderBy(c=>c.Id)) grid.Add((c.Seat,c.X,c.Y));

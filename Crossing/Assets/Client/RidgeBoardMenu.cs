@@ -23,9 +23,12 @@ namespace Crossing
         private RidgeMap BoardOptions()
         {
             if(!ApplyBoardCover()) throw new System.InvalidOperationException(boardNote);
-            if(board!=null) return board;
-            if(TryFreshBoard(false,out var fresh)) return fresh;
-            throw new System.InvalidOperationException(boardNote);
+            var selected=board;
+            if(selected==null && !TryFreshBoard(false,out selected))
+                throw new System.InvalidOperationException(boardNote);
+            if(!selected.Playable(adminNext))
+                throw new System.InvalidOperationException("The selected board cannot support this opening.");
+            return selected;
         }
 
         // The isolated Stage check can repeat just the two entropy draws of
@@ -46,16 +49,6 @@ namespace Crossing
             return false;
         }
 
-        private void Variant(bool extended, bool dense)
-        {
-            var survey=board;
-            if(survey==null && !TryFreshBoard(false,out survey)) return;
-            if(!survey.Extended) { boardNote="Roll a new map first. Older maps keep their original banks."; return; }
-            var candidate=survey.WithFrontier(extended,dense);
-            if(!candidate.Playable()){boardNote="Blocked route. Choose another roll.";return;}
-            UseBoard(candidate,$"Same total ore   ·   {candidate.Pairs*2} extra sites per bank   ·   save as a new map");
-        }
-
         private void UseBoard(RidgeMap candidate, string note, RidgeConfig? setup=null)
         {
             // Preserve a pending Admin edit even when the next action changes
@@ -63,7 +56,7 @@ namespace Crossing
             var rules=setup??adminNext;
             if(candidate.CoverCount!=rules.CoverCount &&
                 !candidate.Resite(candidate.Station,rules.CoverCount,candidate.Span!=0,out candidate))
-            { boardNote="Change cover or roll a new map to keep both routes open."; return; }
+            { boardNote="Choose a valid cover count or roll another map."; return; }
             if(board?.Blueprint()!=candidate.Blueprint()) { boardSlot=0; boardTitle=""; }
             board=candidate;
             adminNext=rules;
@@ -73,16 +66,7 @@ namespace Crossing
         private void RollBoard(bool compact)
         {
             if(TryFreshBoard(compact,out var fresh))
-                UseBoard(fresh,$"Free ground · v{fresh.BoardVersion}. Save to play this layout again.");
-        }
-
-        private void ChangeShore(bool coastal)
-        {
-            if(board==null) return;
-            if(!board.TryShore(coastal,out var changed))
-            { boardNote="That shore blocks an approach. Roll another survey."; return; }
-            UseBoard(changed,coastal ? "Coast added. Check both shores before building." :
-                "Inland map. Docks and ships need a coast.");
+                UseBoard(fresh,$"Map {fresh.Code} ready. Save to play this layout again.");
         }
 
         private void ChangeCover(int delta)
@@ -98,10 +82,10 @@ namespace Crossing
             int station=board.Station+offset;
             if(!board.Resite(station,adminNext.CoverCount,compact,out var changed))
             {
-                boardNote="That design blocks a route or favors a bank. Try a new roll.";
+                boardNote="That bridge position or cover count is outside the allowed range.";
                 return;
             }
-            UseBoard(changed,"Checked for access from every starting area.");
+            UseBoard(changed,"Map updated. Save a copy to keep this layout.");
         }
 
         private void SpanSpacing(int delta)
@@ -110,12 +94,12 @@ namespace Crossing
             int gap=board.GapMetres+delta;
             if(gap<RidgeMap.MinGapMetres || gap>RidgeMap.MaxGapMetres) return;
             var changed=board.WithGap(gap);
-            if(!changed.Playable())
+            if(!changed.Playable(adminNext))
             {
                 boardNote="That separation blocks an approach. Choose another spacing or roll again.";
                 return;
             }
-            UseBoard(changed,"Spacing checked on both banks. The middle permit moves with the spans.");
+            UseBoard(changed,"Spacing updated. Save a copy to keep these positions.");
         }
 
         private void Slots(int delta)
@@ -230,12 +214,10 @@ namespace Crossing
             if(boardNaming && board!=null) { BoardSaveMenu(x,y,board); return; }
             string code=board==null ? "RANDOM" : board.CoverCount==adminNext.CoverCount ? board.Code : "COVER EDIT";
             ui.Label(x,y+8,$"RIDGE   /   MAP {code}   /   RULES {adminNext.Digest}",Mint,500);
-            ui.Fit(new Rect(x,y+31,504,44),board==null ? "New estuary each game" :
+            ui.Fit(new Rect(x,y+31,504,44),board==null ? "New map each game" :
                 boardSlot>0 ? boardTitle : "New layout",28,White,true);
             ui.Fit(new Rect(x,y+76,500,31),$"Hidden starts  ·  AI plan {adminNext.ThinkTicks/(float)Duel.Rate:0.##} s  ·  home patrol {adminNext.PatrolInterval/(float)Duel.Rate:0.##} s  ·  force {adminNext.AttackStrength}",16,Quiet);
-            bool change=board?.FeederWoods==true;
-            ui.Button(new Rect(x,y+112,111,39),"Coast",()=>ChangeShore(true),enabled:change,active:board?.Coastal==true);
-            ui.Button(new Rect(x+119,y+112,111,39),"Inland",()=>ChangeShore(false),enabled:change,active:board?.Coastal==false);
+            ui.Fit(new Rect(x,y+112,244,39),board==null ? "Roll a map to edit cover" : "Starting cover",17,Quiet);
             var cover=RidgeConfig.Setting(RidgeConfig.CoverIndex);
             ui.Button(new Rect(x+256,y+112,49,39),"−",()=>ChangeCover(-cover.Step),enabled:board!=null && adminNext.CoverCount>cover.Min,
                 binding:new HudTarget(boardSlot,-cover.Step,adminNext.CoverCount));
@@ -244,8 +226,10 @@ namespace Crossing
                 binding:new HudTarget(boardSlot,cover.Step,adminNext.CoverCount));
             ui.Button(new Rect(x,y+164,244,44),"Roll new map",()=>RollBoard(board?.Span>0),true);
             ui.Button(new Rect(x+255,y+164,244,44),"Random each game",()=>{board=null;boardSlot=boardCursor=0;boardTitle=boardNote="";},active:board==null);
-            ui.Button(new Rect(x,y+220,244,43),$"Compact   ·   {RidgeMap.WidthMetres(true,board?.Flanks??true)} × {board?.Height??RidgeMap.FrontierHeight} m",()=>ChangeBoard(true,0),active:board?.Span>0);
-            ui.Button(new Rect(x+255,y+220,244,43),$"Standard   ·   {RidgeMap.WidthMetres(false,board?.Flanks??true)} × {board?.Height??RidgeMap.FrontierHeight} m",()=>ChangeBoard(false,0),active:board?.Span==0);
+            var compact=RidgeMap.SurveyDimensions(true);
+            var standard=RidgeMap.SurveyDimensions(false);
+            ui.Button(new Rect(x,y+220,244,43),$"Compact · {compact.Width} × {compact.Height} m",()=>ChangeBoard(true,0),active:board?.Span>0);
+            ui.Button(new Rect(x+255,y+220,244,43),$"Standard · {standard.Width} × {standard.Height} m",()=>ChangeBoard(false,0),active:board?.Span==0);
             ui.Button(new Rect(x,y+279,126,44),$"− {RidgeMap.StationStep/1000} m",()=>ChangeBoard(board?.Span>0,-RidgeMap.StationStep),enabled:board?.Station> -RidgeMap.MaxStation);
             ui.Button(new Rect(x+374,y+279,126,44),$"+ {RidgeMap.StationStep/1000} m",()=>ChangeBoard(board?.Span>0,RidgeMap.StationStep),enabled:board?.Station<RidgeMap.MaxStation);
             string spans=board==null ? "Bridge positions" : $"Bridges   {board.Station/1000}  /  {board.GapMetres+board.Station/1000} m";
@@ -263,12 +247,8 @@ namespace Crossing
             ui.Button(new Rect(x+363,y+466,137,43),"Next",()=>LoadBoard(boardCursor+1),enabled:boardCursor>0 && boardCursor<boardLast);
             ui.Fit(new Rect(x+140,y+466,220,43),boardCursor==0 ? "Local maps" :
                 boardCursor!=boardSlot ? $"Browsing {boardCursor} of {boardLast}" : $"Saved {boardSlot} of {boardLast}",17,White,true,TextAnchor.MiddleCenter);
-            bool current=board?.Frontier??true, large=board?.Expanded??true, rich=board?.Rich??true;
-            ui.Button(new Rect(x,y+516,119,35),"Base",()=>Variant(false,false),active:current&&!large&&!rich,size:16);
-            ui.Button(new Rect(x+127,y+516,119,35),"Richer",()=>Variant(false,true),active:current&&!large&&rich,size:16);
-            ui.Button(new Rect(x+254,y+516,119,35),"Larger",()=>Variant(true,false),active:current&&large&&!rich,size:16);
-            ui.Button(new Rect(x+381,y+516,119,35),"Combined",()=>Variant(true,true),active:current&&large&&rich,size:16);
-            ui.Fit(new Rect(x,y+553,503,37),boardNote.Length==0?"Richer splits ore. Larger adds land. Coastal ferries can flank.":boardNote,15,Amber);
+            ui.Fit(new Rect(x,y+516,503,35),"Each roll changes the landscape. Save a copy to replay it.",16,Quiet);
+            ui.Fit(new Rect(x,y+553,503,37),boardNote,15,Amber);
             ui.Button(new Rect(x,y+593,500,43),"Done",()=>boardOpen=false,true);
         }
     }

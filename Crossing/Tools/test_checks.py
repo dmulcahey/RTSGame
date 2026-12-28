@@ -968,41 +968,49 @@ class Reuse(unittest.TestCase):
         lines = ["RECORDED match 1 verified, 0 staged"]
         output.write_text("PASS board\n" + lines[0] + "\n")
         digest = checks.scenario.digest
-        build = dict(source=dict(profile={"TargetPath": str(checks.PROJECT / target)}), outputs={target: "dll"})
+        build = dict(source=dict(profile={"TargetPath": str(checks.PROJECT / target)}), outputs={target: "dll"},
+                     runtime=checks.scenario.hashes([checks.PROJECT / "Tools/scenario.py"]))
         checks.atomic(case.parent/"build.json", build)
         row = dict(key=key, args=["suite", key], status=0, log=digest(output), inputs={}, pass_lines=1,
                    native=False, recorded=lines, simulation=checks.scenario.simulation(case, False, lines))
         receipt = case.parent/"receipt.json"
-        checks.atomic(receipt, dict(schema=2, complete=True, requested=1, results=[row], failures=0,
-                      source=checks.scenario.fingerprint(build["source"]), assembly="dll", target=target,
-                      build=digest(case.parent/"build.json")))
-        (case.parent/"receipt.sha256").write_text(digest(receipt))
+        batch = dict(schema=checks.scenario.BATCH_SCHEMA, complete=True, requested=1, results=[row], failures=0,
+                     workload=checks.scenario.workload([row]), firstFailure=None,
+                     source=checks.scenario.fingerprint(build["source"]), assembly="dll", target=target,
+                     build=digest(case.parent/"build.json"))
         def plan(version):
             return dict(profile="targeted", selected=[key], inventory={key: dict(provider="managed")},
+                        capabilities={}, timeout=60, affected=dict(checks=[key], followup=[]),
                         dependencies={key: dict(inputs="same", kind="suite", verifier=version)},
                         build=checks.build_id(build), workspace="source", assembly="dll")
         results = {key: dict(status=0, evidence=str(output), log=digest(output))}
         checks.atomic(self.root/"plan.json", plan("before"))
         checks.atomic(self.root/"results.json", results)
-        with patch("builtins.print"):
-            checks.summarize(self.root, plan("before"), [key], results, checks.time.monotonic())
+        def seal(data):
+            checks.atomic(receipt, data)
+            (case.parent/"receipt.sha256").write_text(digest(receipt))
+            with patch("builtins.print"):
+                checks.summarize(self.root, plan("before"), [key], results, checks.time.monotonic())
+        # Both affected-run comparison and reuse must verify the current batch,
+        # even if a stale schema or wrong workload has been sealed again.
+        for field, bad in (("schema", checks.scenario.BATCH_SCHEMA-1), ("workload", "")):
+            with self.subTest(field=field):
+                seal(dict(batch, **{field: bad}))
+                with self.assertRaisesRegex(ValueError, field):
+                    checks.affected.reference(self.root, plan("before"))
+                with self.assertRaisesRegex(ValueError, field):
+                    checks.affected.reuse(self.root, plan("after"))
+        seal(batch)
+        self.assertEqual(checks.affected.reference(self.root, plan("before"))["statuses"], {key: 0})
         for version, expected in (("before", "reused"), ("after", "reprocessed")):
             matched = checks.affected.reuse(self.root, plan(version))["matches"][key]
             self.assertEqual(matched["decision"], expected)
         changed = dict(plan("before"), workspace="other", assembly="different")
         self.assertEqual(checks.affected.reuse(self.root, changed)["run"], {key: "inputs changed"})
-        batch = checks.runner.read(receipt)
-        row["native"] = True
-        checks.atomic(receipt, dict(batch, results=[row]))
-        (case.parent/"receipt.sha256").write_text(digest(receipt))
-        with patch("builtins.print"):
-            checks.summarize(self.root, plan("before"), [key], results, checks.time.monotonic())
+        seal(dict(batch, results=[dict(row, native=True)]))
         with self.assertRaisesRegex(ValueError, "raw suite evidence"):
             checks.affected.reuse(self.root, plan("after"))
-        checks.atomic(receipt, batch)
-        (case.parent/"receipt.sha256").write_text(digest(receipt))
-        with patch("builtins.print"):
-            checks.summarize(self.root, plan("before"), [key], results, checks.time.monotonic())
+        seal(batch)
         (records/"game.rcm").write_bytes(b"wrong")
         with self.assertRaisesRegex(ValueError, "histories"):
             checks.affected.reuse(self.root, plan("after"))

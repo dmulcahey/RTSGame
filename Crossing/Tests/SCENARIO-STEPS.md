@@ -7,8 +7,11 @@ Keep recordings, private scripts and failure archives outside Git.
 
 ## Example
 
-Start with a recorded Ridge match at tick 1, with both seats ready, an idle
-funded Base for seat 0 and clear exits. This example orders one Worker. It
+Start with a current Ridge recording at tick 1, after both commitments,
+with a running clock, an idle funded Base for seat 0, clear exits and
+no other change to stock or the Worker count during the check. Verify the
+cursor first. The [paused payment and blocked-exit controls](SCENARIOS.md#reproduce-a-paid-order)
+have their own starting positions. This example orders one Worker. It
 checks the paid queue, waits for exactly one additional Worker, then checks
 for a second debit or duplicate release.
 
@@ -42,7 +45,10 @@ The root requires `version`, `tick` and `steps`. A fork consumes the source's
 recorded inputs through the chosen tick, including AI decisions. To stop
 between operations on that tick, set `applied` to the **absolute number of
 consumed inputs** in the source. Paused steps and refused orders count.
-An omitted `applied` includes all inputs on that tick. By default, reads
+An omitted `applied` includes all inputs on that tick. Copy `cursor.applied`
+from `replay` for this recording. Watch uses `cursor.inputs` within that tick.
+When switching to a recorded branch, inspect its cursor again because the
+branch counts inputs from its own opening. By default, reads
 inspect this exact cursor. A wait that succeeds immediately keeps that cut.
 Each tick advanced by `advance` or `waitUntil` consumes any remaining
 inputs here and follows recorded gameplay through the next tick, including
@@ -52,7 +58,7 @@ A new `order` or an explicit `ai` selection replaces the remaining suffix
 at that cursor. The returned history starts at the chosen opening and keeps
 the recorded prefix up to the intervention. An order alone leaves fresh AI
 off. Compare fresh decisions with a separate recorded control at the same
-position. Use [offline migration](SCENARIO-UPGRADES.md) for older scripts.
+position.
 
 The optional root fields `perspective`, `ai` and `actors` initialize the
 branch in that order. Each step is an object with exactly one operation.
@@ -85,7 +91,7 @@ Direct fixture edits belong in explicitly staged C# tests.
 
 ## Field orders
 
-For a scaled match, use a bearing of 0–3599 in tenths of a degree. The
+Use a bearing of 0–3599 in tenths of a degree. The
 optional `flags` field accepts one name or an array of distinct names.
 Choose either `Direct` or `Cautious` when overriding standing behavior.
 `Append` queues a supported order. `AttackMove` applies to `March`,
@@ -106,8 +112,8 @@ This fragment uses the visible crew and values remembered in
 | --- | --- |
 | `crew.orders`, `crew.order.Heading`, `crew.order.Flags`, `crew.lab.Id` | Named contact’s queue count, first queued order fields and facility study. Recheck the other seat separately to verify privacy. |
 | `view.Rule.fog`, `view.Rule.Scout.sightMm` | Integer from the seat’s active configuration. Use an exact Admin key after `view.Rule.`, including any dots. |
-| `view.WorldScale` | A special selector that reads `DuelView.Layout.WorldScale`. |
-| `view.Stock`, `view.Tick`, `view.Paused` | A public scalar field of `DuelView`. |
+| `view.Stock`, `view.Tick`, `view.Paused` | Scalar facts from the current seat’s view. |
+| `view.GuardSpeedMmPerSecond` | Guard launch speed for this match. Check the [launch setting](SCENARIOS.md#compare-surveys-and-combat-rules) before testing an impact. |
 | `base.State`, `base.detail.Offline` | A public scalar field of the named `Contact` or its `FieldDetail`. |
 | `base.visible` | Whether this seat currently sees the bound ID. A false value alone cannot distinguish fog from destruction. |
 | `base.jobs`, `base.job.Id` | Length of the reported jobs array, or a public scalar of the first `Job`. The queue is private to the owner. |
@@ -129,7 +135,8 @@ Names use an ASCII letter followed by ASCII letters, digits or underscores,
 up to 64 characters. Actor names reserve `view` and `count`. Names cannot be
 rebound in their namespace. JSON is case sensitive. Unknown fields, duplicate
 keys, unsupported versions, comments and trailing commas fail validation.
-The script limit is 1,048,576 characters with at most 12 levels of nesting.
+The file reader accepts at most 1 MiB of UTF-8. The parser allows up to
+1,048,576 characters and 12 levels of nesting.
 The sum of advance counts and timeout budgets cannot exceed the recording
 entry limit (currently 1,000,000). The recording's own size limits still apply.
 

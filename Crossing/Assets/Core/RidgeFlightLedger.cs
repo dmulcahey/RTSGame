@@ -98,7 +98,7 @@ namespace Crossing
                 Tick=Tick, Source=source.Id, Seat=source.Seat, Fringe=Fringe(source),
                 StationX=x, StationY=y, Reach=reach, FaceX=source.FaceX, FaceY=source.FaceY,
                 AimX=line.TX, AimY=line.TY, AimZ=aim,
-                Launch=Config.CaptureLaunch(source.Kind,VeteranBonus(source,source.Damage),CombatRules)
+                Launch=Config.CaptureLaunch(source.Kind,VeteranBonus(source,source.Damage))
             };
             if(!FitGuard(map,item,out var path)) return false;
             item.Path=path;
@@ -221,7 +221,7 @@ namespace Crossing
                         // stopped hit never creates a failure or service bill.
                         // Every simultaneous hit sees the same intact posture.
                         var side=step.Section.Brace;
-                        if(!CombatRules.ValidBraces(victim.Kind,side) || side==GuardBrace.Both || !victim.Detail.Deployed)
+                        if(!RidgeCombatProfile.ValidBraces(victim.Kind,side) || side==GuardBrace.Both || !victim.Detail.Deployed)
                             throw new InvalidOperationException("Guard contact does not match its posture.");
                         end.Outcome=RidgeImpactOutcome.ZeroHull;
                         if(end.Damage>0 && (victim.Detail.DamagedBraces&side)==0)
@@ -446,12 +446,11 @@ namespace Crossing
 
     public sealed partial class RidgeMap
     {
-        private bool InlandFan(int l,int t,int r,int b) =>
-            l>=RidgeLayout.OriginX-LandMargin && r<=RidgeLayout.OriginX+LandMargin && t>=ShelfTop && b<=Bottom;
+        internal bool InlandBounds(int l,int t,int r,int b) =>
+            l>=RidgeLayout.OriginX-LandMargin && r<=RidgeLayout.OriginX+LandMargin && t>ShelfTop && b<=Bottom;
 
-        // Each relief triangle rises by at most CellRise per pitch on
-        // either axis. On the coast use the actual profile and wet cut
-        // bounds, separating the northern and return slopes at their seams.
+        // Enclose the whole visible strip. The inland mesh and coastal
+        // cuts have separate height grids meeting at the survey seams.
         internal (int Low,int High) FanHeight(double x,double y,double tx,double ty) =>
             FanBox((int)Math.Floor(Math.Min(x,tx)),(int)Math.Floor(Math.Min(y,ty)),
                 (int)Math.Ceiling(Math.Max(x,tx)),(int)Math.Ceiling(Math.Max(y,ty)));
@@ -464,29 +463,58 @@ namespace Crossing
             {
                 int u=Math.Max(west,l),v=Math.Min(east,r),top=Math.Max(t,ShelfTop);
                 int h=ReliefSurface.Sample((u+v)/2,(top+b)/2);
-                int delta=FanRise((v-u+1)/2+(b-top+1)/2);
+                int delta=FanRise((v-u+1)/2+(b-top+1)/2,u,top,v,b);
                 lo=h-delta; hi=h+delta;
             }
             if(l<west) Slope(l,t,Math.Min(west,r),b);
             if(r>east) Slope(Math.Max(l,east),t,r,b);
-            if(t<ShelfTop && r>=west && l<=east) Slope(Math.Max(l,west),t,Math.Min(r,east),Math.Min(ShelfTop,b));
-            return (lo,hi);
+            if(t<=ShelfTop && r>=west && l<=east)
+                Slope(Math.Max(l,west),t,Math.Min(r,east),Math.Min(ShelfTop,b));
+            // The raw terrain bounds remain conservative for wet strips
+            // after applying the same monotone clamp as the point query.
+            return (RidgeTactics.Surface(lo),RidgeTactics.Surface(hi));
 
             void Slope(int x,int y,int tx,int ty)
             {
-                var band=Coast!.FanSlope(x,y,tx,ty);
+                var band=Coast.FanSlope(x,y,tx,ty);
                 lo=Math.Min(lo,band.Low); hi=Math.Max(hi,band.High);
             }
         }
 
-        private static int FanRise(int span) => (span*CellRise+ReliefPitch-1)/ReliefPitch;
+        // Every triangle splits a cell along its NW–SE diagonal. Its two
+        // axis gradients are edge differences divided by pitch. Bound the
+        // L1 displacement with the actual intersecting cells, including
+        // carved tidal beds and steep cliffs, before granting visibility.
+        private int FanRise(int span,int l,int t,int r,int b)
+        {
+            if(span==0) return 0;
+            var grid=ReliefSurface;
+            int left=(l-grid.Left)/ReliefPitch, right=(r-grid.Left)/ReliefPitch;
+            int top=(t-grid.Top)/ReliefPitch, bottom=(b-grid.Top)/ReliefPitch;
+            int rise=0;
+            for(int row=top;row<=bottom;row++)
+            {
+                int a=grid.Height(left,row),c=grid.Height(left,row+1);
+                rise=Math.Max(rise,Math.Abs(c-a));
+                for(int col=left+1;col<=right+1;col++)
+                {
+                    int next=grid.Height(col,row),below=grid.Height(col,row+1);
+                    rise=Math.Max(rise,Math.Max(Math.Abs(next-a),Math.Abs(below-c)));
+                    rise=Math.Max(rise,Math.Abs(below-next));
+                    a=next; c=below;
+                }
+            }
+            // Opposite signs can round the two wire samples away from
+            // zero at exact half-mm ties. Flat intervals need no padding.
+            return rise==0 ? 0 : checked((int)((long)span*rise/ReliefPitch)+1);
+        }
 
         internal bool SightFan(int x,int y,double ax,double ay,double bx,double by)
         {
             int l=(int)Math.Floor(Math.Min(x,Math.Min(ax,bx))),t=(int)Math.Floor(Math.Min(y,Math.Min(ay,by)));
             int r=(int)Math.Ceiling(Math.Max(x,Math.Max(ax,bx))),b=(int)Math.Ceiling(Math.Max(y,Math.Max(ay,by)));
             if(!Walls(terrain,terrainIndex,false) || !Walls(footprints,footprintIndex,true)) return false;
-            if(InlandFan(l,t,r,b))
+            if(InlandBounds(l,t,r,b))
             {
                 // At fraction u, every ray differs from the centre ray
                 // by at most u*span in L1. Lower its target by BOTH the
@@ -495,10 +523,10 @@ namespace Crossing
                 int cx=(int)Math.Round((ax+bx)*.5),cy=(int)Math.Round((ay+by)*.5);
                 int span=(int)Math.Ceiling(Math.Max(Math.Abs(ax-cx)+Math.Abs(ay-cy),
                     Math.Abs(bx-cx)+Math.Abs(by-cy)));
-                int debit=2*FanRise(span);
+                int debit=2*FanRise(span,l,t,r,b);
                 return debit<RidgeTactics.SensorHeight && ReliefClear(x,y,cx,cy,debit);
             }
-            int eye=Grade(x,y),target=FanHeight(ax,ay,bx,by).Low;
+            int eye=RidgeTactics.Surface(Grade(x,y)),target=FanHeight(ax,ay,bx,by).Low;
             return Band(0,1);
 
             // Enclose each ruled strip by its four corners. A dry edge
@@ -524,7 +552,7 @@ namespace Crossing
                     if(index!=null && (i=rows.Next())==boxes.Length) break;
                     var w=boxes[i];
                     if(r<w.L || l>w.R || b<w.T || t>w.B) continue;
-                    if(sites && i<Structures.Length && Structures.Span[i].WorldScale)
+                    if(sites && i<Structures.Length)
                     {
                         var site=Structures.Span[i];
                         var o=site.ToLocal(x,y); var a=site.ToLocal(ax,ay); var z=site.ToLocal(bx,by);
@@ -574,7 +602,7 @@ namespace Crossing
             if(OpenWater(l,t,r,b)) return (Water,Water);
             var dry=DryBounds(l,t,r,b);
             bool wet=WaterIndex.Intersects((l,t,r,b)) || IntersectsCut(l,t,r,b,false);
-            return (wet ? Water : dry.Low,dry.High);
+            return wet ? (Math.Min(Water,dry.Low),Math.Max(Water,dry.High)) : dry;
         }
     }
 }

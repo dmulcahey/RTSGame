@@ -1,8 +1,6 @@
 #nullable enable
 using System;
 using System.IO;
-using System.Linq;
-using System.Text;
 using System.Text.Json;
 using static Crossing.ScenarioFiles;
 
@@ -15,21 +13,13 @@ namespace Crossing
         private const int ScriptLimit = 1 << 20;
         private const string Original = "original.json", Archive = "original.rcm", Baseline = "baseline.json";
 
-        private static string[] Conditions(string script)
-        {
-            using var doc = ScenarioScript.Document(script);
-            return doc.RootElement.GetProperty("steps").EnumerateArray()
-                .Where(s => s.TryGetProperty("expect", out _) || s.TryGetProperty("waitUntil", out _))
-                .Select(s => s.TryGetProperty("expect", out var e) ? "expect " + e.GetRawText() :
-                    "wait " + s.GetProperty("waitUntil").GetProperty("expect").GetRawText()).ToArray();
-        }
+        private const int Format = 2;
 
-        private static bool MigrationMode(JsonElement row)
+        private static void CheckFormat(JsonElement row)
         {
-            if (!row.TryGetProperty("migrate", out var mode) ||
-                mode.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                throw new InvalidDataException("Missing execution mode. Use migrate with the original inputs and any prior baseline.");
-            return mode.GetBoolean();
+            if (!row.TryGetProperty("format", out var format) || format.ValueKind != JsonValueKind.Number ||
+                !format.TryGetInt32(out int version) || version != Format)
+                throw new InvalidDataException($"Expected regression format {Format}.");
         }
 
         internal static string Recheck(string folder, string? output = null)
@@ -41,34 +31,25 @@ namespace Crossing
             string report = Path.Combine(path, "review.json");
             if (File.Exists(report) && File.Exists(baseline))
                 throw new InvalidDataException("The regression contains both a baseline and a failed review.");
-            bool migrate;
-            if (File.Exists(baseline))
-            {
-                using var success = ScenarioScript.Document(Text(Read(baseline, ScriptLimit)));
-                migrate = MigrationMode(success.RootElement);
-            }
-            else
+            if (!File.Exists(baseline))
             {
                 if (!File.Exists(report)) throw new InvalidDataException("The regression is missing its original baseline.");
                 using var review = ScenarioScript.Document(Text(Read(report, ScriptLimit)));
                 var row = review.RootElement;
-                migrate = MigrationMode(row);
+                CheckFormat(row);
                 baseline = Path.Combine(path, "prior.json");
                 bool pinned = row.GetProperty("prior").GetBoolean();
-                string? fingerprint = row.TryGetProperty("priorHash", out var prior) ? prior.GetString() : null;
-                if (pinned && fingerprint == null)
-                    throw new InvalidDataException("Review required. The older failure did not pin its previous baseline.");
-                if (pinned != File.Exists(baseline) ||
-                    fingerprint != (pinned ? Hash(Read(baseline, ScriptLimit)) : null) ||
+                if (!row.TryGetProperty("priorHash", out var prior) || pinned != File.Exists(baseline) ||
+                    prior.GetString() != (pinned ? Hash(Read(baseline, ScriptLimit)) : null) ||
                     row.GetProperty("script").GetString() != Hash(Read(Path.Combine(path, Original), ScriptLimit)) ||
                     row.GetProperty("recording").GetString() != Hash(Read(Path.Combine(path, Archive))))
                     throw new InvalidDataException("The retained expectations, original inputs or baseline changed.");
             }
             return Run(Path.Combine(path, Original), Path.Combine(path, Archive), output,
-                File.Exists(baseline) ? baseline : null, migrate);
+                File.Exists(baseline) ? baseline : null);
         }
 
-        internal static string Run(string scriptPath, string archivePath, string? output = null, string? prior = null, bool migrate = false)
+        internal static string Run(string scriptPath, string archivePath, string? output = null, string? prior = null)
         {
             byte[] raw = Read(scriptPath, ScriptLimit);
             byte[] bytes = Read(archivePath);
@@ -81,29 +62,23 @@ namespace Crossing
             RecordedMatch? history = null;
             Duel? current = null;
             string phase = "data";
-            string? expected = null;
+            string? expected = null, expectedHistory = null;
             int assertions = 0;
             try
             {
-                string original = Text(raw);
-                string candidate = migrate ? ScenarioUpgrade.Convert(original) : original;
-                if (migrate && !Conditions(original).SequenceEqual(Conditions(candidate)))
-                    throw new InvalidDataException("Migration changed an existing assertion.");
-                byte[] converted = Encoding.UTF8.GetBytes(candidate);
-                Save(Path.Combine(folder, "case.json"), converted);
-                assertions = ScenarioScript.Assertions(candidate);
+                string script = Text(raw);
+                assertions = ScenarioScript.Assertions(script);
                 phase = "source";
-                // Old recording formats must first agree with ALL original
-                // result bits, checkpoints and fingerprint assertions.
-                var source = ScenarioArchive.VerifiedCopy(bytes, out var upgraded, folder);
-                Save(Path.Combine(folder, "source.rcm"), upgraded);
+                var source = OpenArchive(bytes, true, folder);
                 if (accepted != null)
                 {
                     phase = "pinned inputs";
                     using var doc = ScenarioScript.Document(Text(accepted));
                     var root = doc.RootElement;
+                    CheckFormat(root);
                     expected = root.GetProperty("final").GetString();
-                    if (root.GetProperty("format").GetInt32() != 1 ||
+                    expectedHistory = root.GetProperty("history").GetString();
+                    if (string.IsNullOrEmpty(expectedHistory) ||
                         root.GetProperty("script").GetString() != Hash(raw) ||
                         root.GetProperty("recording").GetString() != Hash(bytes) ||
                         root.GetProperty("assertions").GetInt32() != assertions ||
@@ -111,7 +86,7 @@ namespace Crossing
                         throw new InvalidDataException("The original recording, assertions or baseline changed.");
                 }
                 phase = "assertions";
-                history = ScenarioScript.Run(candidate, source, game => current = game);
+                history = ScenarioScript.Run(script, source, game => current = game);
                 phase = "branch replay";
                 byte[] data = history.Encode();
                 Save(Path.Combine(folder, "history.rcm"), data);
@@ -121,10 +96,14 @@ namespace Crossing
                 // expectations. A passing subset must not hide drift elsewhere.
                 if (expected != null && expected != read.FinalFingerprint)
                     throw new InvalidDataException($"Tick {read.EndTick}. Expected {expected}, actual {read.FinalFingerprint}.");
+                // Equal final state can still hide a removed in-tick checkpoint
+                // or a duplicated command. Pin the complete verified branch.
+                string historyHash = Hash(data);
+                if (expectedHistory != null && expectedHistory != historyHash)
+                    throw new InvalidDataException($"Branch history changed. Expected {expectedHistory}, actual {historyHash}.");
                 phase = "baseline";
                 Write(folder, Baseline, new {
-                    format = 1, migrate, script = Hash(raw), recording = Hash(bytes), assertions,
-                    upgradedScript = Hash(converted), upgradedRecording = Hash(upgraded),
+                    format = Format, script = Hash(raw), recording = Hash(bytes), assertions, history = historyHash,
                     final = read.FinalFingerprint, first = read.StartTick, last = read.EndTick,
                     evidence = Summary(read), replay
                 });
@@ -135,7 +114,7 @@ namespace Crossing
             {
                 error.Data["ScenarioFolder"] = folder;
                 history ??= error.Data["ScenarioRun"] as RecordedMatch;
-                Write(folder, "review.json", new { phase, migrate, assertions, expected, actual = error.Message, replay, prior = accepted != null, priorHash = accepted == null ? null : Hash(accepted),
+                Write(folder, "review.json", new { format = Format, phase, assertions, expected, actual = error.Message, replay, prior = accepted != null, priorHash = accepted == null ? null : Hash(accepted),
                     script = Hash(raw), recording = Hash(bytes) });
                 if (history != null)
                 {

@@ -16,17 +16,16 @@ namespace Crossing.Editor
         public static void TransitGuardFollowsTheDisclosedChassis()
         {
             const int t=Duel.Rate, guard=16, target=17, step=100;
-            var map=RidgeMap.Reference.AtScale();
+            var map=RidgeMap.Reference;
             var valley=(ValleyScene)FormatterServices.GetUninitializedObject(typeof(ValleyScene));
             using var motion=new RidgeMotion();
             Contact Actor(int dx,int dy,int offset=0) => new Contact {
-                Id=guard, Seat=1, Kind=Hull.Patrol, WorldScale=true, Health=1, Maximum=1,
+                Id=guard, Seat=1, Kind=Hull.Patrol, Health=1, Maximum=1,
                 X=RidgeLayout.OriginX+3*RidgeLayout.Bank+offset, Y=map.MainY,
                 FaceX=dx, FaceY=dy, Sighting=1, FiringAt=target
             };
             DuelView Report(int tick,params Contact[] actors) =>
-                new DuelView { Tick=tick, Map=Arena.Ridge, Layout=map, Units=actors,
-                    CombatRules=RidgeCombatRules.Transit }.PairedView();
+                new DuelView { Tick=tick, Map=Arena.Ridge, Layout=map, Units=actors }.PairedView();
             void Sample(DuelView view) => motion.Advance(view,valley,0,0,true);
             void Check(bool ok,string what)
             {
@@ -106,14 +105,9 @@ namespace Crossing.Editor
             Check(!motion.Rider(ship.Id,guard,out _) && motion.Visible(shore,landed),
                 "the Guard occupied both the ferry and the shore.");
 
-            foreach(var rules in new[]{RidgeCombatRules.Original,RidgeCombatRules.District})
-            {
-                motion.Clear();
-                var prior=Report(t,Actor(1,0));
-                prior.CombatRules=rules;
-                Sample(prior);
-                Facing(-90,"the Transit rule changed an instant-fire sighting");
-            }
+            motion.Clear();
+            Sample(Report(t,Actor(-1,0)));
+            Facing(-90,"a fresh motion history retained a previous bearing");
         }
 
 #if UNITY_INCLUDE_TESTS

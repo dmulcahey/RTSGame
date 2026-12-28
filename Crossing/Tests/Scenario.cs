@@ -247,12 +247,11 @@ namespace Crossing
             return recording;
         }
 
-        // Use the production survey and Admin defaults. Historical clearance
-        // controls select the earlier geometry explicitly.
+        // Use the production survey and Admin defaults.
         internal static Duel Open(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
-            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true, bool worldScale = true,
-            RidgeCombatRules combatRules = RidgeCombatRules.Original, [CallerMemberName] string origin = "") =>
-            Track(new Duel(map, first, second, config, solo, survey, deployments, freePlacement, worldScale,combatRules), origin);
+            RidgeMap? survey = null, int deployments = 0, bool freePlacement = true,
+            [CallerMemberName] string origin = "") =>
+            Track(new Duel(map, first, second, config, solo, survey, deployments, freePlacement), origin);
 
         internal static Duel Staged(Duel game, [CallerMemberName] string origin = "")
         {
@@ -267,10 +266,10 @@ namespace Crossing
         }
 
         internal static RidgeWatch Watch(Side west, RidgeConfig config, RidgeMap map, int starts,
-            bool freePlacement = true, int speed = RidgeWatch.Minimum, bool worldScale = true,
+            bool freePlacement = true, int speed = RidgeWatch.Minimum,
             [CallerMemberName] string origin = "")
         {
-            var watch = new RidgeWatch(west, config, map, starts, freePlacement, worldScale) { SpeedTenths = speed };
+            var watch = new RidgeWatch(west, config, map, starts, freePlacement) { SpeedTenths = speed };
             Track(watch.WatchFixture, origin);
             return watch;
         }

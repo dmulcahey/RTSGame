@@ -42,7 +42,7 @@ namespace Crossing
         };
     }
 
-    // The new vehicles need room to turn. Their swept clearance can be
+    // The vehicles need room to turn. Their swept clearance can be
     // wider than a weapon's reach, so fire at the actual near face instead
     // of the clearance circle or an inaccessible pivot. All dimensions
     // come from the same catalogue as siting, movement and the shroud.
@@ -52,22 +52,6 @@ namespace Crossing
         {
             var p=Line(source,target);
             return (p.TX,p.TY);
-        }
-
-        internal static (int X,int Y) Point(Hull kind,int x,int y,int fx,int fy,int sx,int sy,RidgeScaleSnapshot? scale=null)
-        {
-            if(!RidgeDesigns.Added(kind)) return (x,y);
-            var design=(scale??RidgeScale.Default).Site(kind);
-            int halfWidth=design.Width/2, halfDepth=design.Depth/2;
-            if(!RidgeConvoy.Large(kind))
-                return (Math.Clamp(sx,x-halfWidth,x+halfWidth), Math.Clamp(sy,y-halfDepth,y+halfDepth));
-            if(fx==0 && fy==0) fx=1;
-            double length=Math.Sqrt((long)fx*fx+(long)fy*fy);
-            double a=fx/length,b=fy/length;
-            int dx=sx-x,dy=sy-y;
-            double forward=Math.Clamp(dx*a+dy*b,-halfDepth,halfDepth);
-            double side=Math.Clamp(dy*a-dx*b,-halfWidth,halfWidth);
-            return (x+(int)Math.Round(forward*a-side*b),y+(int)Math.Round(forward*b+side*a));
         }
 
         // Only a mobile weapon may approach a visible target beyond reach.
@@ -278,61 +262,11 @@ namespace Crossing
             return false;
         }
 
-        // Keep the same endpoint for acquiring a new site and remembering
-        // its footprint. Workshops and relays also need an open sight line.
-        private bool BodyVisible(int seat,Hull kind,int x,int y,int fx=0,int fy=0)
-        {
-            if(!InPlay(seat)) return false;
-            if(!Config.Fog) return true;
-            var scan=new ObserverScan(this,seat,default);
-            while(scan.Next(out var o,out _))
-            {
-                var p=RidgeTargeting.Point(kind,x,y,fx,fy,o.X,o.Y,Scale);
-                if(GroundSight(o,p.X,p.Y)) return true;
-            }
-            if(!Participants.Paired) return false;
-            for(int owner=0;owner<SeatCount;owner++)
-            {
-                if(!CanSeeThrough(seat,owner)) continue;
-                int bank=BankOf(owner);
-                var relay=layout.ServicePoint(bank);
-                var edge=RidgeTargeting.Point(kind,x,y,fx,fy,relay.X,relay.Y,Scale);
-                if(ServiceSight(owner,edge.X,edge.Y)) return true;
-                if(RidgeActions.ShopVision(sides[owner],works[owner],Config,Tick)==0) continue;
-                var shop=works[owner].Point(layout,bank);
-                edge=RidgeTargeting.Point(kind,x,y,fx,fy,shop.X,shop.Y,Scale);
-                if(ShopSight(owner,edge.X,edge.Y)) return true;
-            }
-            return false;
-        }
+        private RidgeShotLine FiringLine(Unit source,Unit other) =>
+            AimSurface(source.Kind,CombatBody(source),other,CombatBody(other),out _);
 
-        private (int X,int Y) AimCentre(Unit source,Unit other)
-        {
-            var shot=FiringLine(source,other);
-            return (shot.TX,shot.TY);
-        }
-
-        private RidgeShotLine FiringLine(Unit source,Unit other)
-        {
-            if(layout.WorldScale) return AimSurface(source.Kind,CombatBody(source),other,CombatBody(other),out _);
-            int x=source.MapX,y=source.MapY;
-            // Old recordings use the pier centre for boats and the shore
-            // anchor for field weapons.
-            if(other.Kind==Hull.Dock && RidgeStats.Marine(source.Kind))
-            {
-                var pier=SiteOf(other);
-                return new RidgeShotLine(x,y,pier.X,pier.Y);
-            }
-            var p=RidgeTargeting.Point(other.Kind,other.MapX,other.MapY,other.FaceX,other.FaceY,x,y,Scale);
-            return new RidgeShotLine(x,y,p.X,p.Y);
-        }
-
-        private bool InFireRange(Unit source,Unit target)
-        {
-            if(layout.WorldScale) return FiringLine(source,target).Within(CurrentPassages,LiveReach(source));
-            var p=AimCentre(source,target);
-            return RidgeSees(source,p.X,p.Y,LiveReach(source));
-        }
+        private bool InFireRange(Unit source,Unit target) =>
+            FiringLine(source,target).Within(CurrentPassages,LiveReach(source));
 
         private sealed partial class CandidateGrid
         {
@@ -347,7 +281,7 @@ namespace Crossing
 
         private bool AttackVisible(int seat,Unit target)
         {
-            if(Phase!=RidgePhase.Command || !layout.WorldScale || !Config.Fog ||
+            if(Phase!=RidgePhase.Command || !Config.Fog ||
                 units.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(units.Count) ||
                 candidates?.Sensors==false) return RidgeVisible(seat,target);
 
@@ -408,7 +342,7 @@ namespace Crossing
         {
             if(!Hostile(seat,target.Seat) || target.Health<=0) return false;
             bool scout=target.Kind==Hull.Scout;
-            if(!Config.Fog || scout && !layout.WorldScale ||
+            if(!Config.Fog ||
                 !review && Phase is not (RidgePhase.Pursuit or RidgePhase.Combat) ||
                 units.Count<CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false)
@@ -416,12 +350,12 @@ namespace Crossing
 
             if(focus==null)
             {
-                if(!review && Phase==RidgePhase.Pursuit && layout.WorldScale &&
+                if(!review && Phase==RidgePhase.Pursuit &&
                     candidates is { } prior && prior.PreparePursuitOrigins(this)) focus=prior;
                 else
                 {
                     focus=focusOrigins??=new CandidateGrid();
-                    if(layout.WorldScale) focus.BuildSensors(this,null);
+                    focus.BuildSensors(this,null);
                 }
                 focus.Focus.Clear();
             }
@@ -429,8 +363,7 @@ namespace Crossing
             var key=(seat,target.Id);
             if(scout || !focus.Focus.TryGetValue(key,out bool visible))
             {
-                visible=layout.WorldScale ? Disclosed(seat,target,new MapSight(focus,focus.Selection())) :
-                    RidgeVisible(seat,target);
+                visible=Disclosed(seat,target,new MapSight(focus,focus.Selection()));
                 if(!scout) focus.Focus.Add(key,visible);
             }
 #if CROSSING_SPATIAL_SHADOW
@@ -568,7 +501,7 @@ namespace Crossing
         {
             try
             {
-                var lines=layout.WorldScale && units.Count>=CandidateGrid.MinRoster && candidates?.Shooters!=false
+                var lines=units.Count>=CandidateGrid.MinRoster && candidates?.Shooters!=false
                     ? (focusLines??=new FocusLines()) : null;
                 lines?.Prepare(this);
                 CommitPursuit(lines);
@@ -629,13 +562,9 @@ namespace Crossing
             if(!projected.HasValue)
             {
                 reach=LiveReach(u);
-                if(layout.WorldScale)
-                {
-                    var line=RidgeBody.IsPoint(u.Kind) && RidgeBody.IsPoint(target.Kind) ?
-                        new RidgeShotLine(u.MapX,u.MapY,target.MapX,target.MapY) : FiringLine(u,target);
-                    within=line.Within(CurrentPassages,reach);
-                }
-                else within=InFireRange(u,target);
+                var line=RidgeBody.IsPoint(u.Kind) && RidgeBody.IsPoint(target.Kind) ?
+                    new RidgeShotLine(u.MapX,u.MapY,target.MapX,target.MapY) : FiringLine(u,target);
+                within=line.Within(CurrentPassages,reach);
             }
             if (within)
             {
@@ -644,66 +573,10 @@ namespace Crossing
             }
             if (u.Speed == 0 || Tick < u.PursueAt) return;
             u.PursueAt = Tick + Rate / 2;
-            // Keep a valid route while its endpoint still covers the target.
-            if(layout.WorldScale)
-            {
-                if(u.Path?.Count>0 && CoversFrom(u,target,CombatBody(target),u.TargetX,u.TargetY,reach,TravelFor(u.Seat))) return;
-                bookings??=PrepareBookings(focus);
-                ApproachSurface(u,target,reach,bookings);
-                return;
-            }
-            if (u.Path?.Count > 0)
-            {
-                var (tx,ty)=AimCentre(u,target);
-                if(RidgeDesigns.Added(target.Kind))
-                    (tx,ty)=RidgeTargeting.Point(target.Kind,target.MapX,target.MapY,
-                        target.FaceX,target.FaceY,u.TargetX,u.TargetY,Scale);
-                if(RidgeSpan(u.TargetX,u.TargetY,tx,ty)<=(long)reach*reach &&
-                    CurrentPassages.FireLine(u.TargetX,u.TargetY,tx,ty)) return;
-            }
-            RidgeApproach(u, target, reach);
-        }
-
-        // As in Siege, try near-side firing positions first, alternating sides
-        // around a blocked lane. Only reserve known friendly destinations.
-        private void RidgeApproach(Unit u, Unit target, int reach)
-        {
-            var (tx,ty)=AimCentre(u,target);
-            bool body=RidgeDesigns.Added(target.Kind);
-            if(body) (tx,ty)=(target.MapX,target.MapY);
-            int clearance=Gap(u,target), gap=body?Scale.Radius(u.Kind):clearance;
-            double bearing = Math.Atan2(u.Y - ty, u.X - tx);
-            // At the shortest setting a half-metre inset would put the
-            // near-side approach inside the HQ's reserved apron. At long
-            // range allow closer rings when the outer one lies off the bank.
-            int apron = RidgeLayout.PadHalfX + RidgeLayout.Clearance;
-            int inset = Math.Min(500, Math.Max(0, (reach - apron) / 2));
-            int spacing = Math.Max(2200, reach / 4);
-            for (int radius = reach - inset; radius > gap; radius -= spacing)
-            for (int slot = 0; slot < 16; slot++)
-            {
-                double angle = bearing + (slot % 2 == 0 ? slot / 2 : -(slot + 1) / 2) * Math.PI / 8;
-                int x = tx + Round(radius * Math.Cos(angle));
-                int y = ty + Round(radius * Math.Sin(angle));
-                int ax=tx,ay=ty;
-                if(body)
-                {
-                    var design=Scale.Site(target.Kind);
-                    int extent=Math.Max(design.Width,design.Depth);
-                    var p=RidgeTargeting.Point(target.Kind,tx,ty,target.FaceX,target.FaceY,
-                        tx+Round(extent*Math.Cos(angle)),ty+Round(extent*Math.Sin(angle)),Scale);
-                    x+=p.X-tx;
-                    y+=p.Y-ty;
-                    if(target.Speed>0 && !RidgeStats.Marine(u.Kind) &&
-                        RidgeSpan(tx,ty,x,y)<=(long)clearance*clearance) continue;
-                    (ax,ay)=RidgeTargeting.Point(target.Kind,tx,ty,target.FaceX,target.FaceY,x,y,Scale);
-                    if(RidgeSpan(x,y,ax,ay)>(long)reach*reach) continue;
-                }
-                var known=TravelFor(u.Seat);
-                if (RidgeStats.Marine(u.Kind) ? !RidgeFleet.Navigable(known,x,y,u.Seat) : known.Blocked(x,y)) continue;
-                if (!known.FireLine(x,y,ax,ay)) continue;
-                if (!Assigned(u, x, y) && RidgeRoute(u, x, y)) return;
-            }
+            // A legal shot from a waypoint does not mean its ground is
+            // still available. Recheck on the same ordered pursuit cut.
+            bookings??=PrepareBookings(focus);
+            ApproachSurface(u,target,reach,bookings);
         }
 
         // Explicit focus wins. Otherwise defend against nearby armed threats
@@ -768,7 +641,7 @@ namespace Crossing
         private bool ShotPermitted(Unit u,Unit other,RidgeShotLine shot,MapSight eyes,bool potential=false)
         {
             if (!CurrentPassages.FireLine(shot.X,shot.Y,shot.TX,shot.TY)) return false;
-            if (potential) return !layout.WorldScale || !Config.Fog || BodyVisible(u.Seat,CombatBody(other),true);
+            if (potential) return !Config.Fog || BodyVisible(u.Seat,CombatBody(other),true);
             return ShotDisclosed(u,other,shot,eyes);
         }
 
@@ -777,7 +650,7 @@ namespace Crossing
             // Reach already includes the sensor limit. Only a muzzle
             // off the pivot, a concealed scout or a ship firing at a dock
             // needs a separate friendly sighting.
-            if (layout.WorldScale && (shot.X!=u.MapX || shot.Y!=u.MapY) || Concealed(other) ||
+            if (shot.X!=u.MapX || shot.Y!=u.MapY || Concealed(other) ||
                 other.Kind==Hull.Dock && RidgeStats.Marine(u.Kind)) return Disclosed(u.Seat,other,eyes);
             return true;
         }
@@ -790,7 +663,7 @@ namespace Crossing
         // A rejected focus ends a direct, stationary or held order's search.
         // Decide on the writer, after the live order and disclosure checks.
         private bool FocusRequired(Unit u) => u.AttackId>0 && (u.Fire==FirePolicy.Hold ||
-            layout.WorldScale && (u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0));
+            u.Speed==0 || (u.Flags&OrderFlags.Direct)!=0);
 
         private Unit? AimRows(Unit u,bool potential,CandidateGrid? grid,int slot=-1,MapSight eyes=default,
             bool rank=false,int rejected=-1)
@@ -800,9 +673,9 @@ namespace Crossing
             bool danger = false;
             int x = u.MapX, y = u.MapY, reach = potential && Config.WeatherTicks>0 && Config.Fog
                 ? Math.Min(u.Range,FieldSight(u,true)) : LiveReach(u);
-            int search=layout.WorldScale ? reach+RidgeBody.Bound(u.Kind,Scale) : reach;
+            int search=reach+RidgeBody.Bound(u.Kind,Scale);
             if (grid!=null && grid.Deferred(slot,search)) return null;
-            var gun=layout.WorldScale ? CombatBody(u) : default;
+            var gun=CombatBody(u);
             bool pivot=grid!=null && RidgeBody.IsPoint(u.Kind);
             bool strict=!potential && FocusRequired(u);
             Span<uint> rows=grid==null ? default : grid.Selection();
@@ -824,14 +697,13 @@ namespace Crossing
                 RidgeShotLine shot;
                 if(pivot && (type&AimClass.Point)!=0)
                     shot=grid!.Line(x,y,index);
-                else if(layout.WorldScale)
+                else
                 {
                     var body=units[index];
                     long limit=(long)search+RidgeBody.Bound(body.Kind,Scale);
                     if(Math.Abs(x-body.MapX)>limit || Math.Abs(y-body.MapY)>limit) continue;
                     shot=AimSurface(u.Kind,gun,body,CombatBody(body),out _);
                 }
-                else shot=FiringLine(u,units[index]);
                 long d = shot.Square;
                 if (d > (long)reach * reach) continue;
                 if (!focus && best!=null && !Outranks(armed,d,units[index].Id,danger,nearest,best.Id)) continue;
@@ -1115,7 +987,6 @@ namespace Crossing
             private long revision;
             private RidgeMap? terrain;
             private RidgeConfig config=null!;
-            private RidgeCombatRules combatRules;
             private readonly Action<int,int> evaluate;
             private readonly Action discard;
             internal Engagements() { evaluate=Evaluate; discard=Discard; }
@@ -1166,7 +1037,7 @@ namespace Crossing
                 grid=index;
                 tick=game.Tick;
                 revision=game.Revision; terrain=game.CurrentPassages;
-                combatRules=game.CombatRules; config=game.Config; Directed=game.focusLines?.ForCombat(game);
+                config=game.Config; Directed=game.focusLines?.ForCombat(game);
                 var orders=Directed==null ? default : Directed.Orders;
                 // The grid already owns point coordinates and hulls. Gather
                 // only live surface targets and the disjoint point guns.
@@ -1271,7 +1142,7 @@ namespace Crossing
                     BeginningPick(i);
                     var job=jobs[i];
                     int x=xs[job.Slot],y=ys[job.Slot];
-                    var transit=combatRules.Travels() && pose[job.Slot].Kind==Hull.Patrol
+                    var transit=pose[job.Slot].Kind==Hull.Patrol
                         ? terrain!.Scale : null;
                     if(job.Focus>=0)
                     {
@@ -1322,7 +1193,7 @@ namespace Crossing
                     terrain!.FireLine(hit.X,hit.Y,hit.TX,hit.TY);
                 // A valid counter may round all the way to zero.
                 bool valid=clear && job.Damage>0;
-                int raw=valid ? config.Shot(pose[job.Slot].Kind,grid.FiringKind(target),job.Damage,combatRules) : 0;
+                int raw=valid ? config.Shot(pose[job.Slot].Kind,grid.FiringKind(target),job.Damage) : 0;
                 return new Pick(target,hit,clear,raw,alternate:job.Focus>=0 && job.Focus!=target,valid:valid);
             }
 
@@ -1397,7 +1268,7 @@ namespace Crossing
         private int SiteRound(Unit gun)
         {
             SpendRound(gun);
-            int damage=Config.Shot(gun.Kind,Hull.Depot,VeteranBonus(gun,gun.Damage),CombatRules);
+            int damage=Config.Shot(gun.Kind,Hull.Depot,VeteranBonus(gun,gun.Damage));
             gun.Cooldown=gun.Period;
             return damage;
         }
@@ -1417,8 +1288,8 @@ namespace Crossing
             if(count!=0)
             {
                 shots=impacts??=new ImpactBatch(this);
-                if(index==null) shots.Begin(units.Count,BattleEvent.HistoryLimit(layout.WorldScale));
-                else shots.Begin(units.Count,BattleEvent.HistoryLimit(layout.WorldScale),count);
+                if(index==null) shots.Begin(units.Count,BattleEvent.Limit);
+                else shots.Begin(units.Count,BattleEvent.Limit,count);
             }
             // A sensor query can run inside the ordered target scan. Keep
             // its selection separate so a failed detection cannot lose a hit.
@@ -1436,7 +1307,7 @@ namespace Crossing
                 var target=VolleyTarget(u,slot,eyes,prepared);
                 u.FiringAt=target?.Id ?? -1;
                 if(target==null || u.Cooldown!=0) continue;
-                if(CombatRules.Travels() && u.Kind==Hull.Patrol)
+                if(u.Kind==Hull.Patrol)
                 {
                     if(LaunchGuard(u,target,eyes,out var launch))
                     {
@@ -1461,7 +1332,7 @@ namespace Crossing
                 else
                 {
                     line=FiringLine(u,target);
-                    raw=Config.Shot(u.Kind,target.Kind,VeteranBonus(u,u.Damage),CombatRules);
+                    raw=Config.Shot(u.Kind,target.Kind,VeteranBonus(u,u.Damage));
                 }
                 var result=ResolveImpact(raw,target,line,-1,u);
                 ReviewingImpact(u.Id,result,reused);
@@ -1588,11 +1459,11 @@ namespace Crossing
         private void RidgeRecord(int seat, BattleEvent item)
         {
             var events = recentShots[seat];
-            int window = BattleEvent.SeatWindow(layout.WorldScale, Config, Participants);
+            int window = BattleEvent.SeatWindow(Config, Participants);
             item.Serial = checked(shotSerial[seat]+1);
             if(item.Phase==RidgeEventPhase.Launch) item.LaunchSerial=item.Serial;
             item.Tick = Tick;
-            BattleEvent.Retain(events, item, window, BattleEvent.HistoryLimit(layout.WorldScale,CombatRules));
+            BattleEvent.Retain(events, item, window, BattleEvent.HistoryLimit);
             shotSerial[seat]=item.Serial;
             WatchRecord(seat,item);
         }
@@ -1615,14 +1486,13 @@ namespace Crossing
                 if(shooter.Visible(seat)) sources|=1<<seat;
             }
             // A nearest-face impact can encode a hidden attacker's bearing.
-            bool neutral=layout.WorldScale || RidgeDesigns.Added(target.Kind);
             var fact=new BattleEvent
             {
                 Source=source.Id,Target=target.Id,X=source.MapX,Y=source.MapY,
                 TX=line.TX,TY=line.TY,Damage=result.HullDamage,Lethal=lethal,
-                Outcome=CombatRules!=RidgeCombatRules.Original ? result.Outcome : RidgeImpactOutcome.None
+                Outcome=result.Outcome
             };
-            return new Impact(fact,targets,sources,neutral ? target.MapX : line.TX,neutral ? target.MapY : line.TY);
+            return new Impact(fact,targets,sources,target.MapX,target.MapY);
         }
 
         // A local observer receives an immutable range of value records.

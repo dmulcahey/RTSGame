@@ -36,7 +36,7 @@ namespace Crossing
         // The old headwalls reach 6.735 m and the outboard stays 8.85 m.
         // On a free survey both stays use the existing inboard sockets.
         // Fit the complete tower, brackets and lamps between the traffic
-        // edge and kick plate. Keep all four positions on the older boards.
+        // edge and kick plate. Fixed spans keep all four positions.
         internal const float PierScale = (RidgeMap.BridgeHalfWidth * .001f - .02f) / 6.735f;
         private static (float scale, float offset) TowerSeat(bool primary, int rail)
         {

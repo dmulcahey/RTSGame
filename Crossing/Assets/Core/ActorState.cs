@@ -43,10 +43,10 @@ namespace Crossing
         {
             if (stream.Reading) candidates = null;
             var actors = new ActorTable(stream, this);
-            units.Transfer(stream, actors.RosterEntry, ScaledMatch ? RidgeCapacity.Save.Contacts : 200_000);
-            stream.List(quarters, actors.Room, ScaledMatch ? RidgeCapacity.Save.Contacts : 200_000);
+            units.Transfer(stream, actors.RosterEntry, RidgeCapacity.Save.Contacts);
+            stream.List(quarters, actors.Room, RidgeCapacity.Save.Contacts);
             stream.List(houseLifts, actors.Lift);
-            if (stream.Reading && ScaledMatch)
+            if (stream.Reading)
             {
                 for (int seat=0;seat<SeatCount;++seat)
                 {
@@ -80,7 +80,6 @@ namespace Crossing
         private sealed class ActorTable
         {
             private readonly MatchStream s;
-            private readonly bool scaled;
             private readonly Duel game;
             private readonly Dictionary<int, Unit> seen;
             private readonly Func<TrainingOrder, TrainingOrder> ticket;
@@ -88,7 +87,6 @@ namespace Crossing
             internal ActorTable(MatchStream stream, Duel game)
             {
                 s = stream;
-                scaled = game.ScaledMatch;
                 this.game = game;
                 // Every live row defines one identity. Extra guest and donor
                 // definitions can grow the table. Never trust a file count.
@@ -125,7 +123,7 @@ namespace Crossing
                 Fields(u!);
                 // The only nested unit edge is a ticket's donor. A donor
                 // cannot itself hold a queue, bounding the call depth at two.
-                u!.Training.Transfer(s, ticket, donor ? 0 : scaled ? RidgeCapacity.Save.Queue : RidgeEconomy.QueueLimit);
+                u!.Training.Transfer(s, ticket, donor ? 0 : RidgeCapacity.Save.Queue);
                 foreach (var order in u.Training)
                     MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
                 return u;
@@ -137,30 +135,26 @@ namespace Crossing
                 // privately and publish the row only after it validates.
                 var row=u.ArchiveRow();
                 var cold=u.ArchiveReport();
-                if (scaled)
-                {
-                    s.Field(ref row.Heading);
-                    s.Field(ref cold.PlannedHeading);
-                    s.Field(ref u.SpanFarY);
-                    s.Field(ref cold.GridMode);
-                    s.Field(ref cold.Lab.Id); s.Field(ref cold.Lab.Left); s.Field(ref cold.Lab.Total);
-                    s.Field(ref cold.Lab.Paid); s.Field(ref cold.Lab.PaidRare);
-                    var flags = (OrderFlags)s.Byte((byte)cold.Flags);
-                    MatchStream.Check(DirectiveCodec.Bearing(row.Heading) && DirectiveCodec.Bearing(cold.PlannedHeading) &&
-                        DirectiveCodec.Point(0,u.SpanFarY) && DirectiveCodec.KnownFlags(flags), "Invalid actor orientation or flags.");
-                    if (s.Reading) cold.Flags = flags;
-                    Unit.PendingOrders.Transfer(s,u,ref cold);
-                }
+                s.Field(ref row.Heading);
+                s.Field(ref cold.PlannedHeading);
+                s.Field(ref u.SpanFarY);
+                s.Field(ref cold.GridMode);
+                s.Field(ref cold.Lab.Id); s.Field(ref cold.Lab.Left); s.Field(ref cold.Lab.Total);
+                s.Field(ref cold.Lab.Paid); s.Field(ref cold.Lab.PaidRare);
+                var flags = (OrderFlags)s.Byte((byte)cold.Flags);
+                MatchStream.Check(DirectiveCodec.Bearing(row.Heading) && DirectiveCodec.Bearing(cold.PlannedHeading) &&
+                    DirectiveCodec.Point(0,u.SpanFarY) && DirectiveCodec.KnownFlags(flags), "Invalid actor orientation or flags.");
+                if (s.Reading) cold.Flags = flags;
+                Unit.PendingOrders.Transfer(s,u,ref cold);
                 s.Field(ref u.Service); s.Field(ref cold.Veteran);
                 Detail(ref cold.Detail);
                 s.Field(ref row.Maximum); s.Field(ref row.Damage); s.Field(ref row.Speed); s.Field(ref row.Range); s.Field(ref row.Period);
                 s.Field(ref u.BasisHealth); s.Field(ref u.BasisMax); s.Field(ref u.LastScaledHealth); s.Field(ref u.LastScaledMax);
                 s.Field(ref row.Health); s.Field(ref row.Pending); s.Field(ref row.Cooldown); s.Field(ref row.TargetX); s.Field(ref row.TargetY);
                 s.Field(ref row.FiringAt);
-                // Only the Braced pilot assigns the reserved actor byte.
                 // A packed Patrol retains damage just like a deployed one.
                 var braces=(GuardBrace)s.Byte((byte)cold.Detail.DamagedBraces);
-                MatchStream.Check(game.CombatRules.ValidBraces(u.Kind,braces),"Invalid actor brace condition.");
+                MatchStream.Check(RidgeCombatProfile.ValidBraces(u.Kind,braces),"Invalid actor brace condition.");
                 if(s.Reading) cold.Detail.DamagedBraces=braces;
                 s.Field(ref row.X); s.Field(ref row.Y);
                 Unit.Route.Transfer(s,u,ref cold);
@@ -169,7 +163,7 @@ namespace Crossing
                 s.Field(ref row.AttackId); s.Field(ref row.PursueAt); s.Field(ref row.State);
                 s.Field(ref cold.Pad); s.Field(ref row.NodeId); s.Field(ref row.Cargo); s.Field(ref row.CargoKind);
                 s.Field(ref row.BuildTicks); s.Field(ref row.QueueTicks); s.Field(ref row.WorkTicks);
-                if (scaled) MatchStream.Check(DirectiveCodec.ValidStudy(u.Kind,row.BuildTicks,cold.GridMode,cold.Lab),
+                MatchStream.Check(DirectiveCodec.ValidStudy(u.Kind,row.BuildTicks,cold.GridMode,cold.Lab),
                     "Invalid actor power or research state.");
                 s.Field(ref u.SalvageBasis); s.Field(ref cold.WreckId); s.Field(ref cold.Scrap);
                 s.Field(ref cold.Rounds); s.Field(ref cold.AmmoPack); s.Field(ref cold.ResupplyId); s.Field(ref row.FaceX); s.Field(ref row.FaceY);
@@ -185,7 +179,7 @@ namespace Crossing
                 s.Field(ref u.Returning); s.Field(ref cold.HasRally); s.Field(ref cold.DropOnly);
                 s.Field(ref cold.Fire); s.Field(ref cold.Duty); s.Field(ref cold.Standby); s.Field(ref cold.Product);
                 s.Field(ref cold.Maintain); s.Field(ref cold.RallyNode); s.Field(ref u.CheckAt);
-                if (scaled) MatchStream.Check((uint)cold.Maintain<=RidgeCapacity.Mobile,"Invalid training target.");
+                MatchStream.Check((uint)cold.Maintain<=RidgeCapacity.Mobile,"Invalid training target.");
                 s.Field(ref u.PostX); s.Field(ref u.PostY); s.Field(ref row.EscortId);
                 var stats = s.Rules(cold.Stats);
                 var terms = s.Rules(u.SiteTerms);
@@ -238,7 +232,7 @@ namespace Crossing
                 {
                     var crew = Actor(guest?.Crew, owned: true);
                     MatchStream.Check(crew.Seat == host.Seat, "Foreign shelter guest.");
-                    if (scaled && host.Kind == Hull.Ferry)
+                    if (host.Kind == Hull.Ferry)
                     {
                         MatchStream.Check((uint)crew.Slot<RidgeGangway.Stations && (slots & (1<<crew.Slot))==0 &&
                             (uint)crew.WorkTicks<=RidgeGangway.Length(game.Participants[host.Seat].Faction,crew.Slot,s.Scale) &&
@@ -249,7 +243,7 @@ namespace Crossing
                     if (s.Reading) guest = new Guest(crew);
                     s.Field(ref guest!.Manual); s.Field(ref guest.Automatic); s.Field(ref guest.Blocked);
                     return guest;
-                },scaled ? RidgeCapacity.Save.Mobile : 200_000);
+                },RidgeCapacity.Save.Mobile);
                 s.Field(ref room.Hold); s.Field(ref room.NoticeUntil);
                 return room;
             }

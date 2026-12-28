@@ -8,9 +8,8 @@ namespace Crossing
     {
         internal static void EstuarySettings()
         {
-            var stock = RidgeConfig.Default;
-            // Keep the original 218 fields, including ten setup locks. The
-            // versioned specialist tail is checked separately in RoleBindings.
+            var stock = RidgeConfig.Standard;
+            // The shared fields include ten setup locks. RoleBindings checks specialists.
             Require(Enumerable.Range(0, 218).Count(i => RidgeConfig.Setting(i).Live) == 208 &&
                 stock.FerryCapacity == 4 && stock.FellTicks == 90 && stock.SkimmerTicks == 120 &&
                 stock.SkimmerLoad == 40 && stock.CoastSeams == 2 && stock.ShoalPairs == 3 &&
@@ -45,11 +44,12 @@ namespace Crossing
 
             // Freeze the actual shore and inspect both banks from the common
             // map, never by revealing private remaining ore in a seat packet.
-            var old = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
-            var coast = old.WithCoast();
-            int Active(RidgeConfig settings, bool wet) => Enumerable.Range(old.SiteTotal, coast.SiteTotal - old.SiteTotal)
-                .Count(id => coast.WetNode(id) == wet && coast.Active(settings, id));
-            Require(coast.SiteTotal == old.SiteTotal + 10 && Active(stock, false) == 4 && Active(stock, true) == 6 &&
+            var coast = RidgeMap.Generate(68231);
+            var sites = Enumerable.Range(0, coast.SiteTotal).Where(coast.CoastNode).ToArray();
+            int Active(RidgeConfig settings, bool wet) => sites.Count(id =>
+                coast.WetNode(id) == wet && coast.Active(settings, id));
+            Require(sites.Length == RidgeMap.MaxShoreSeams + RidgeMap.MaxWaterShoals &&
+                Active(stock, false) == RidgeMap.MaxShoreSeams && Active(stock, true) == RidgeMap.MaxWaterShoals &&
                 coast.Agreement(extrema) != coast.Agreement(stock), "Coastal sites or lobby agreement");
             var solo = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, extrema, true, coast);
             Require(solo.Apply(0, Ready) && solo.Apply(1, Ready), "Estuary setup");
@@ -63,9 +63,10 @@ namespace Crossing
             Adjust(solo, GridField("coastAlloy"), 600);
             Adjust(solo, GridField("coastRare"), 50);
             var rules = solo.Config;
-            Require(Active(rules, false) == 2 && Active(rules, true) == 2 &&
+            Require(Active(rules, false) == RidgeMap.MaxShoreSeams / stock.CoastSeams &&
+                Active(rules, true) == RidgeMap.MaxWaterShoals / stock.ShoalPairs &&
                 rules.CoastAlloy == 600 && rules.CoastRare == 50 && rules.ShoalAlloy == 500 &&
-                rules.FerryCapacity == 8 && !old.Coastal, "Site switch moved the board or changed unrelated terms");
+                rules.FerryCapacity == 8 && solo.View(0).Layout.Survey.SameSurvey(coast), "Site switch moved the board or changed unrelated terms");
 
             // Establish real events before a same-tick sight reduction. Keep
             // the event records while withdrawing transient presentation.
@@ -85,7 +86,7 @@ namespace Crossing
             Require(report.Paused && report.Tick == fire.Tick && report.EventSerial == fire.EventSerial &&
                 report.EffectsThrough == fire.EventSerial && report.Config.Reach(Hull.Cutter) == 20000 &&
                 report.Config.FellTicks == 3 && report.Config.SkimmerTicks == 300 && report.Config.SkimmerLoad == 2 &&
-                report.Layout.Coastal && report.Config.Equals(solo.View(1).Config), "Paused coastal terms or sight cutoff");
+                report.Layout.Survey.SameSurvey(coast) && report.Config.Equals(solo.View(1).Config), "Paused coastal terms or sight cutoff");
             Console.WriteLine("PASS Estuary setup, four hulls, coastal ore, scaled terms, locked ferry slots and paused marine sight cutoff");
         }
     }

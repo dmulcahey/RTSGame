@@ -17,10 +17,10 @@ namespace Crossing
                 (GridField("veteranWork"),1),(GridField("veteranPercent"),25),(GridField("fog"),0));
             foreach(int seat in new[]{0,1})
             {
+                var map=RidgeMap.Generate(68231,seat!=0);
                 Duel Start(bool solo=false,RidgeConfig? preset=null)
                 {
-                    var map=RidgeMap.Generate(68231,seat!=0);
-                    var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,preset??cfg,solo,map,0, freePlacement:false);
+                    var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,preset??cfg,solo,map);
                     Order(d,0,Maneuver.Commit,1);Order(d,1,Maneuver.Commit,1);
                     return d;
                 }
@@ -30,47 +30,66 @@ namespace Crossing
                 int w=Own(d,seat,Hull.Worker).Id,c=Own(d,other,Hull.Worker).Id;
                 int h=Own(d,seat,Hull.Base).Id;
                 Require(!d.Apply(seat,new Directive(Maneuver.Found,c,4)),"enemy founding");
-                var hidden=SeatPacket(d.View(other));
-                Order(d,seat,Maneuver.Found,0,2);
-                Require(SeatPacket(d.View(other)).SequenceEqual(hidden),"remote travel leak");
+                var visitor=new SeatReceiver();
+                var home=new SeatReceiver();
+                var hidden=visitor.Read(d.View(other));
+                var original=d.View(seat).HomeWorks;
+                Require(CampusReport.TryDestination(d.View(seat),0,true,out int tx,out int ty) &&
+                    CampusReport.PrimeAt(m,tx,ty),"No prime alloy site for the travelling shop");
+                var target=(X:tx,Y:ty);
+                double distance=Math.Sqrt((double)(target.X-original.X)*(target.X-original.X)+
+                    (double)(target.Y-original.Y)*(target.Y-original.Y));
+                int travel=(int)Math.Ceiling(distance*Duel.Rate/cfg.WorksSpeed);
+                Order(d,seat,Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
+                Require(visitor.Read(d.View(other)).SequenceEqual(hidden),"remote travel leak");
                 Advance(d,2);
-                Require(ShelterPacket(d,seat).HomeWorks.Radial==168700,"150mm per step");
+                home.Read(d.View(seat),out var underway);
+                var moved=underway.HomeWorks;
+                long dx=moved.X-original.X,dy=moved.Y-original.Y;
+                Require(moved.Phase==SitePhase.Moving && Math.Abs(Math.Sqrt(dx*dx+dy*dy)-2*cfg.WorksSpeed/Duel.Rate)<=1,
+                    $"Wrong speed at ({dx},{dy})");
+                Require(!d.Apply(seat,new Directive(Maneuver.Found,0,1)),"Anchored while travelling");
                 Order(d,seat,Maneuver.Found,0,3);
-                Require(!d.Apply(seat,new Directive(Maneuver.Found,0,1)),"roadside anchoring");
+                Require(d.View(seat).HomeWorks.Phase==SitePhase.Cold,"No travel stop");
                 Order(d,seat,Maneuver.Found,0,7);
-                Advance(d,2);
-                Require(d.View(seat).HomeWorks.Radial==169000,"return to original bay");
+                Until(d,3,()=>d.View(seat).HomeWorks.Phase==SitePhase.Cold,"No shop return");
+                Require(d.View(seat).HomeWorks.Point(m,seat)==original.Point(m,seat),"return to original bay");
                 Order(d,seat,Maneuver.Found,0,1);
                 Advance(d,29);
                 Order(d,seat,Maneuver.Found,0,3);
                 Require(!d.View(seat).HomeWorks.Committed && d.View(seat).Stock==500,"aborted seal");
-                Order(d,seat,Maneuver.Found,0,2);
-                Advance(d,734);
-                Require(d.View(seat).HomeWorks.Radial==59000,"failed traversal");
+                Order(d,seat,Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
+                Advance(d,travel-1);
+                Require(d.View(seat).HomeWorks.Phase==SitePhase.Moving,"Premature arrival");
+                d.Step();
+                Require(d.View(seat).HomeWorks.Point(m,seat)==target,"Failed traversal");
                 Order(d,seat,Maneuver.Found,0,1);
                 Advance(d,30);
-                var k=ShelterPacket(d,seat).HomeWorks;
-                Require(k.Online && k.Committed && k.Rack==200 && !d.Apply(seat,new Directive(Maneuver.Found,0,2)),"pledge remained transferable");
+                home.Read(d.View(seat),out var anchored);
+                var k=anchored.HomeWorks;
+                int rack=cfg.WorksPrime;
+                Require(k.Online && k.Committed && k.Rack==rack && !d.Apply(seat,new Directive(Maneuver.Found,0,2)),"pledge remained transferable");
                 var north=k.Ore(m,seat);
                 d.StageReach(w,(north.X,north.Y+1000));
                 Order(d,seat,Maneuver.Found,w,6);
                 Advance(d,30+cfg.GatherTicks);
                 var load=Actor(d,seat,w);
-                Require(load.Cargo==8 && d.View(seat).Stock==500 && d.View(seat).HomeWorks.Rack==192,"money before delivery");
+                Require(load.Cargo==8 && d.View(seat).Stock==500 && d.View(seat).HomeWorks.Rack==rack-8,"money before delivery");
                 int walking=0;
                 while(d.View(seat).Stock==500 && walking++<365)d.Step();
                 Require(walking>60 && d.View(seat).Stock==508 && d.View(seat).Delivered==8,"northern paid return");
                 Order(d,seat,Maneuver.Stop,w);
-                SeatPacket(d.View(seat));
+                home.Read(d.View(seat));
                 Order(d,other,Maneuver.Found,c,2);
-                Require(ShelterPacket(d,other).Stock==240,"independent escrow");
+                visitor.Read(d.View(other),out var pending);
+                var cu=pending.HomeWorks;
+                Require(cu.Pending && pending.Stock==240,"independent escrow");
                 Order(d,other,Maneuver.Stop,c);
                 Require(d.View(other).HomeWorks.Phase==SitePhase.Cold && d.View(other).Stock==500,"stopped charge");
-                var cu=d.View(other).HomeWorks;cu.Radial=RidgeMap.BayOuter;
                 d.StageReach(c,cu.Door(m,other));
                 Order(d,other,Maneuver.Found,c,2);
                 Advance(d,30);
-                var v=ShelterPacket(d,other);
+                visitor.Read(d.View(other),out var v);
                 Require(v.HomeWorks.Phase==SitePhase.Isolated && v.PowerSupply==6 && v.Stock==240,"independent output");
                 var active=Start(true);active.Step();
                 int worker=Own(active,other,Hull.Worker).Id;
@@ -114,18 +133,26 @@ namespace Crossing
                 Require(bot.View(0).HomeWorks.Phase==SitePhase.Seating && bot.View(1).HomeWorks.Phase==SitePhase.Seating,"opponent did not commit");
                 var off=Start(false,Preset((GridField("worksEnabled"),0)));
                 Require(!off.Apply(seat,new Directive(Maneuver.Found,0,1)) && ShelterPacket(off,seat).HomeWorks.Phase==SitePhase.None,"disabled opening active");
-                Console.WriteLine($"PASS Reach FS {seat} on 110m course, reversal, abort, seal, 8 ore in {walking} return ticks, CU paid build, quote lock, cancellation, arrears, reserve retention, AI, hidden choice");
+                Console.WriteLine($"PASS Reach FS {seat} on {distance/1000:F1}m course, reversal, abort, seal, 8 ore in {walking} return ticks, CU paid build, quote lock, cancellation, arrears, reserve retention, AI, hidden choice");
                 ReachHarvest(Start(true,harvest),seat);
             }
         }
 
         private static void ReachHarvest(Duel d,int seat)
         {
-            int worker=Own(d,seat,Hull.Worker).Id, lab=d.ExtraWorks(seat);
+            int worker=Own(d,seat,Hull.Worker).Id;
             DuelView V() => d.View(seat);
             Contact W() => Actor(d,seat,worker);
-            Order(d,seat,Maneuver.Found,0,1);
-            Advance(d,30);
+            // Commission against the real opening. A legal depot beside
+            // the folded rig can overlap its larger production footprint.
+            Require(CampusReport.AnchorPreview(V())=="","Home shop cannot unfold");
+            Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Advance(d,V().Config.WorksSeat);
+            var works=V().HomeWorks;
+            Require(works.Online && works.Committed,"Home shop not commissioned");
+            var depot=d.FrontierDepot(seat);
+            Require(!depot.Overlaps(works.Footprint(seat,V().Own)),"Staged depot overlaps the working shop");
+            int lab=depot.Id;
             d.FieldDelivery(seat,lab,false,10);
             d.FieldDelivery(seat,lab,true,5);
             Order(d,seat,Maneuver.Research,lab,1);

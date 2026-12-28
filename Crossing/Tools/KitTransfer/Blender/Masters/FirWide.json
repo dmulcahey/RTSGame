@@ -1,13 +1,13 @@
 {
-  "blend_sha256": "5ac9f0959cef70ba044d47c2cf02bc56cce821ef800c2caf6048c421b355390d",
+  "blend_sha256": "195abbbc80f5008c65a131ee6eb893efb0014250cdcfb39733a3734074b91185",
   "inputs": {
     "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide.prefab": "0d80d11171d91d9fdf94f0944b335c1c558c8e45ac8969caf82a983b835740c1",
     "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide.prefab.meta": "ed09bbb54ac1d750b40958786141e2bde85289f6495e28bed0a83b2e82543c2c",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD0.asset": "bbad2dd2bbc9d9bff94cd75d3be7b4adcedab0f3b3b2f6b2f464c01fd37c5f22",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD0.asset": "c41f5b2b70feb66d8cdd191d86948edc874fd2c860c5c3242cdac44734edde12",
     "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD0.asset.meta": "6a7ad7516312ba348cc3ed8ad5ba84ad1f107abb6d2c21f2dc2ce907609f1e15",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD1.asset": "62a74941b1d5c62aac3d96a0f5d944c6dcb6ccf3ecf84ca3082c74005080c54d",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD1.asset": "9ec4bfd2a82ac9998ee4320921048b945bbd45845920616613f7e3394df9e8c2",
     "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD1.asset.meta": "e602ea43ea5ed9ef861f2c53667fd7c8288737303109fc32c9e8645d08aed359",
-    "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD2.asset": "482475ba61c4ad01b62d4df8019b223afc0faab179513d5b3d93955fdbbca616",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD2.asset": "9c6687cd76e5385c2b2b64e1f840b7e08ed776358ce254b2c8b6c876c75b1f06",
     "Crossing/Assets/Valley/Resources/Valley/Kits/FirWide_LOD2.asset.meta": "74174301b770ca0cd07af95f696be1d7d62dc34e116a6799043ab5cb0bf412d3"
   },
   "levels": [

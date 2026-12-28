@@ -198,7 +198,7 @@ namespace Crossing
             Check(initial,Side.Custodians,(0,699,-148,0,275,572));
             Check(initial,Side.FarShore,(0,535,0,0,203,860));
             // The fitted socket can be positive even when rounding consumes
-            // all hull clearance. These legal legacy edits must only fail
+            // all hull clearance. These legal dimension edits must only fail
             // mount admission. Revisit the thresholds on a chassis refit.
             foreach (var (side,key,first) in new[]{(Side.Custodians,"CU-Patrol",9),(Side.FarShore,"FS-Patrol",10)})
             {
@@ -208,7 +208,7 @@ namespace Crossing
                     Require(tiny.For(side,Hull.Patrol).Height==height &&
                         !RidgeMountGeometry.TryPatrol(tiny,side,out var refused) && refused.Equals(default(RidgeMountGeometry)) &&
                         tiny.With(new RidgeScaleEdit(key,height:initial.Get(key).Height)).PhysicalRevision==initial.PhysicalRevision,
-                        "Collapsed Patrol arc or legacy scale rollback "+key+" "+height);
+                        "Collapsed Patrol arc or scale rollback "+key+" "+height);
                 }
                 var boundary=initial.With(new RidgeScaleEdit(key,height:first));
                 Require(RidgeMountGeometry.TryPatrol(boundary,side,out var ready) &&
@@ -353,7 +353,7 @@ namespace Crossing
             {
                 var settings=open.View(0);
                 int index=GridField(key);
-                Require(config.TrySet(index,config[index]+1,true,out var modified),"Invalid wide rule control");
+                Require(config.TrySet(index,config[index]+1,out var modified),"Invalid wide rule control");
                 settings.Config=modified;
                 Reject(settings,small,key);
             }
@@ -428,7 +428,7 @@ namespace Crossing
         {
             var profile = Capacity.Resolve(mobile:Capacity.InitialMobile);
             var bounded = basis.WithProfile(profile);
-            var survey = RidgeMap.Generate(68231,extended:false);
+            var survey = RidgeMap.Generate(68231);
             var enlarged = CapacityRules(("capacity",Capacity.Mobile),("queueLimit",Capacity.Queue));
             var normal = CapacityGame(survey:survey);
             var capped = CapacityGame(survey:survey.WithScale(bounded));
@@ -465,7 +465,9 @@ namespace Crossing
                 limit.PlanBudget == limit.Mobile*PlanRow.OrdersPerActor &&
                 limit.Contacts == Capacity.Contacts-missing &&
                 limit.Walkers == Capacity.Walkers-missing &&
-                Capacity.Contacts == BattleEvent.HistoryLimit(true,RidgeCombatRules.Original) && BattleEvent.Backlog >= Capacity.Contacts,
+                Capacity.Contacts == BattleEvent.Limit && BattleEvent.Backlog >= Capacity.Contacts &&
+                BattleEvent.HistoryLimit == checked(2*Capacity.Contacts+2*Duel.FlightLimit) &&
+                BattleEvent.NetworkLimit == checked(2*BattleEvent.Backlog+2*Duel.FlightLimit),
                 "Physical profile or simulation history mismatch");
             Require(Capacity.Render.Apertures >= Capacity.Mobile && Capacity.Render.DrawBatch > 0 &&
                 Capacity.Render.Walkers >= Capacity.Walkers && Capacity.Render.Contacts >= Capacity.Contacts &&

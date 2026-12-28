@@ -8,12 +8,19 @@ namespace Crossing
     internal sealed partial class RidgeFleetView
     {
         // A short world-space disturbance belongs to a single visible hull.
-        // Water layer 4 is omitted by RiverMirror. Probes are taken before
-        // any live fleet object is activated. No trace is stored on the map.
+        // RiverMirror omits layer 4. A retained public cube includes the
+        // water itself, so hide any previous observer's spray on that layer.
         private sealed partial class Wake
         {
             private readonly Transform bow,port,starboard;
             private readonly ParticleSystem foam,spray;
+            // Keep the existing simulation and its exact per-hull history.
+            // Only the renderers are suspended for the six public faces.
+            internal void Collect(RidgeField.ObserverLights observer)
+            {
+                observer.AddWake(foam.GetComponent<ParticleSystemRenderer>());
+                observer.AddWake(spray.GetComponent<ParticleSystemRenderer>());
+            }
             private readonly Renderer nearHull;
             private readonly float halfBeam,entryWidth,entrySetback,throwScale;
             private readonly Vector3 drift;
@@ -22,7 +29,7 @@ namespace Crossing
             private float distance,drip,fetch;
 
             private readonly RidgeLocalSettings settings;
-            internal Wake(Transform hull,Material material,Hull kind,bool fs,bool worldScale,RidgeScaleSnapshot scale,
+            internal Wake(Transform hull,Material material,Hull kind,bool fs,RidgeScaleSnapshot scale,
                 RidgeLocalSettings settings)
             {
                 this.settings=settings;
@@ -31,7 +38,7 @@ namespace Crossing
                 starboard=Socket(hull,"WakeR");
                 // Measure from the existing waterline sockets. The tips are dry,
                 // and Beachcomb's long projection belongs to the rake alone.
-                halfBeam=Beam(kind,fs,worldScale,scale)*.5f;
+                halfBeam=Beam(kind,fs,scale)*.5f;
                 cutter=kind==Hull.Cutter;
                 ferry=kind==Hull.Ferry;
                 beachcomb=fs && kind==Hull.Skimmer;

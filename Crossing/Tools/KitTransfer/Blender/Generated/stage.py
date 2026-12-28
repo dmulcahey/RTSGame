@@ -70,11 +70,11 @@ def instrument(project):
           ('mesh.UploadMeshData(!keepReadable);','GeneratedShapes.Track(this,mesh);'))
     patch('Valley/RidgePlanting.cs',('if (tile.Plants == null) return;',
         'if (tile.Plants == null) return; GeneratedShapes.Plant(site,tile);'))
-    patch('Valley/RiverBanks.cs',('internal RiverBanks WithFootings(',
+    patch('Valley/RiverBanks.cs',('internal void Island(',
         '''internal bool ProbeMatches(RiverBanks other) =>
             System.Linq.Enumerable.SequenceEqual(west,other.west) &&
             System.Linq.Enumerable.SequenceEqual(east,other.east);
-        internal RiverBanks WithFootings('''))
+        internal void Island('''))
     # Preserve the actual initial track poses and piece bindings. Physics
     # simulation after release is play-mode-only and has no geometry input.
     patch('Valley/ValleyFall.cs',('Scene scene = SceneManager.CreateScene(',

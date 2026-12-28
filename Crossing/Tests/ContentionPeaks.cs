@@ -69,7 +69,7 @@ namespace Crossing
             var d=p.Game;
             var map=d.View(0).Layout;
             int gap=map.Marine.Separation;
-            var sea=map.Coast!;
+            var sea=map.Coast;
             var spawn=(from edge in sea.Shores.ToArray() where edge.DY==-1
                 from j in Enumerable.Range(1,8)
                 let q=edge.At(j*edge.Length/9)

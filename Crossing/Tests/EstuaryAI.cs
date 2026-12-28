@@ -25,7 +25,7 @@ namespace Crossing
                     return true;
                 }
                 using var plan=new Decision(view,Issue);
-                new RidgeOpponent().FleetOrders(plan,view.Layout.Coast!,plan.Army,plan.Issue);
+                new RidgeOpponent().FleetOrders(plan,view.Layout.Coast,plan.Army,plan.Issue);
                 foreach(var guard in plan.Army) targets.Add(plan.Target(guard,true)?.Id ?? -1);
                 return (targets.ToArray(),classified);
             }
@@ -36,14 +36,15 @@ namespace Crossing
         internal int StageEstuary(int owner,Hull hull,(int X,int Y) p)
         {
             using var edit = new Scenario.Edit(this);
+            ShoreSite berth=default;
             if(hull==Hull.Dock)
             {
-                if(!layout.Coast!.TryDock(p.X,p.Y,out _)) throw new Exception("No shore at fixture dock");
+                if(!layout.Coast.TryDock(p.X,p.Y,out berth)) throw new Exception("No shore at fixture dock");
             }
             else if(!RidgeStats.Marine(hull) || !RidgeFleet.Navigable(TravelFor(owner),p.X,p.Y,owner))
                 throw new Exception($"Cannot stage {hull} at {p}");
             var u=RidgeAdd(owner,hull,p);
-            if(hull==Hull.Dock) RefreshBuildings();
+            if(hull==Hull.Dock) { FaceOffshore(u,berth); RefreshBuildings(); }
             return u.Id;
         }
     }
@@ -105,8 +106,8 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 var setup=Preset((GridField("startAlloy"),1500),(GridField("weatherTicks"),0));
-                var chart=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true).WithWilds().WithCoast();
-                var sea=chart.Coast!;
+                var chart=RidgeMap.Generate(68231,seat==1);
+                var sea=chart.Coast;
                 EstuaryPriorities(seat,chart,setup);
                 Duel Start(int pair=0)
                 {
@@ -145,13 +146,11 @@ namespace Crossing
                 Require(initial.SequenceEqual(Decide(Start(seat==0 ? RidgeMap.StartsPerBank : 1))),
                     "Unseen land start altered coastal decisions");
 
-                // The projecting cape has a surveyed wood over its apron.
-                // Move a real empty worker to the landward side and require
-                // legal sight before a felling order can displace its work.
+                // Use an exposed real stand. Only authorized new sight can
+                // let a felling order displace the worker's other assignment.
                 var woods=Start();
-                int grove=Enumerable.Range(0,chart.GroveCount).Select(i=>RidgeFeature.Grove(seat,i))
-                    .OrderBy(i=>RidgeFeature.Woodlot(chart,i).Y).First();
-                var lot=RidgeFeature.Woodlot(chart,grove);
+                int grove=CuttingStand(chart,seat);
+                var lot=CuttingBody(chart,grove);
                 int woodcutter=Own(woods,seat,Hull.Worker).Id;
                 Require(!RidgeFelling.Visible(woods.View(seat),grove) &&
                     !initial.Any(o=>o.Action==Maneuver.ClearSite),"Hidden cape was targeted");
@@ -199,12 +198,10 @@ namespace Crossing
 
                 var landing=Start();
                 ShoreSite ramp=default;
-                foreach(var edge in sea.Shores)
-                {
-                    if(edge.Region!=seat) continue;
-                    var p=edge.At(edge.Length/2);
-                    if(RidgeFleet.TryLanding(landing.View(seat).Layout,p.X,p.Y,out ramp)) break;
-                }
+                var shoreMap=landing.View(seat).Layout;
+                var home=shoreMap.Pad(landing.View(seat).HomePad);
+                foreach(var p in sea.Beaches(seat,home.X,home.Y,false))
+                    if(RidgeFleet.TryLanding(shoreMap,p.X,p.Y,out ramp)) break;
                 Require(ramp.DX!=0 || ramp.DY!=0,"No accessible pick-up");
                 int ferry=landing.StageEstuary(seat,Hull.Ferry,ramp.LandingBerth);
                 int patrol=Own(landing,seat,Hull.Patrol).Id;

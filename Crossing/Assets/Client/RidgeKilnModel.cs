@@ -135,7 +135,7 @@ namespace Crossing
                 bool reverse=d.Mode==FieldOp.Unload && d.Load==0;
                 bool packing=d.Mode==FieldOp.Pack || reverse;
                 float fold=reverse ? 1-Done(d) : packing ? (d.Total>0 ? Done(d) : 1) : 0;
-                if(unit.WorldScale && packing && d.Total>0) fold=new RidgeLiftPose(d).Fold;
+                if(packing && d.Total>0) fold=new RidgeLiftPose(d).Fold;
                 // Reset the original skid on a reversal, concealment change
                 // or pooled reuse. Only a paired report may lift it again.
                 skid.SetLocalPositionAndRotation(Vector3.zero,Quaternion.identity);
@@ -332,7 +332,7 @@ namespace Crossing
 
         internal static bool VisibleFeed(DuelView view,Contact u)
         {
-            if(!u.WorldScale || u.Kind!=Hull.Shuttle || !view.Reports(u) || !Feeding(u) ||
+            if(u.Kind!=Hull.Shuttle || !view.Reports(u) || !Feeding(u) ||
                (uint)u.Span>=view.Passages.Length) return false;
             var site=view.Passages[u.Span];
             return !site.Open && site.Builder==u.Id && site.Side==u.Seat && site.Left>0 &&

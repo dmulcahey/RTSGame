@@ -101,7 +101,7 @@ namespace Crossing
         private static void LiveHarvestTerms()
         {
             int opening=GridField("startAlloy");
-            var limits=RidgeConfig.WorldSetting(opening);
+            var limits=RidgeConfig.Setting(opening);
             foreach(int amount in new[]{limits.Min,limits.Max})
             {
                 var fresh=CapacityGame(CapacityRules((limits.Key,amount)));
@@ -133,7 +133,7 @@ namespace Crossing
             {
                 var prior=game.Config;
                 foreach(int field in fields)
-                    Adjust(game,field,value(RidgeConfig.WorldSetting(field).AtScale(game.Scale.Profile)));
+                    Adjust(game,field,value(RidgeConfig.Setting(field).AtScale(game.Scale.Profile)));
                 Require(Actor(game,0,worker).WorkTicks==prior.GatherTicks-1 &&
                     game.ScopedGatherLoad(worker)==prior.Load(false),"Live edit rewrote committed work");
                 if(!restart) return;
@@ -144,7 +144,7 @@ namespace Crossing
             Begin();
             Change(f=>f.Max,true);
             int timer=GridField("gatherTicks"), revision=game.ConfigRevision;
-            var time=RidgeConfig.WorldSetting(timer);
+            var time=RidgeConfig.Setting(timer);
             var state=MatchRecording.Fingerprint(game);
             Require(!game.Apply(0,new Directive(Maneuver.Tune,timer,time.Min,revision-1)) &&
                 !game.Apply(0,new Directive(Maneuver.Tune,timer,time.Max+time.Step,revision)) &&
@@ -166,12 +166,12 @@ namespace Crossing
         {
             int field=GridField("Scout.sightMm");
             var rules=CapacityRules(("fog",1),("weatherTicks",0),("highSight",0),
-                ("sightPercent",RidgeConfig.WorldSetting(GridField("sightPercent")).Min));
+                ("sightPercent",RidgeConfig.Setting(GridField("sightPercent")).Min));
             var game=CapacityGame(rules);
             using var record=Scenario.Record(game);
             CapacityStart(game);
             game.StageSensorReserve();
-            var limit=RidgeConfig.WorldSetting(field).AtScale(game.Scale.Profile);
+            var limit=RidgeConfig.Setting(field).AtScale(game.Scale.Profile);
             Require(rules.TrySet(field,limit.Max,out var raised),"Missing scout sight ceiling");
             int gap=(rules.Sight(Hull.Scout)+raised.Sight(Hull.Scout))/2;
             var lot=ScaleLot(game,Hull.Depot,gap);
@@ -250,7 +250,7 @@ namespace Crossing
             int speed=GridField("Patrol.speedMm"),factor=GridField("speedPercent");
             int Different(int key)
             {
-                var field=RidgeConfig.WorldSetting(key).AtScale(game.Scale.Profile);
+                var field=RidgeConfig.Setting(key).AtScale(game.Scale.Profile);
                 return start.Config[key]==field.Min ? field.Max : field.Min;
             }
             static bool SameEyes(DuelView a,DuelView b) => a.Exploration!.SameCoverage(b.Exploration) &&

@@ -174,7 +174,7 @@ namespace Crossing
             ReleaseTask(crew);
             crew.State=Work.Board;crew.Receiver=ship.Id;crew.Slot=0;
             crew.Duty=Duty.Off;crew.Standby=Standby.Ready;
-            if(layout.WorldScale && (Math.Sign(ship.FaceX)!=-shore.DX || Math.Sign(ship.FaceY)!=-shore.DY))
+            if(RidgeConvoy.Bearing(ship.FaceX,ship.FaceY)!=RidgeConvoy.Bearing(-shore.DX,-shore.DY))
                 ship.ServiceAt=Tick+RidgeGangway.OpenTicks;
             SetHull(ship,-shore.DX,-shore.DY);
             return true;
@@ -195,14 +195,14 @@ namespace Crossing
             int slot = -1;
             double best = double.PositiveInfinity;
             var known=TravelFor(crew.Seat);
-            for (int i = 0; i < SiteExitCount; i++)
+            for (int i = 0; i < RidgeSite.ExitCount; i++)
             {
                 if (i == avoid) continue;
                 var p = SiteExit(host,i,crew.Kind);
                 double d = Distance2(crew, p.X, p.Y);
                 // The stationary host's own destination is its centre, not
                 // a second crew competing for a place by its side.
-                if (d >= best || Assigned(crew,p.X,p.Y,layout.WorldScale ? host : null) ||
+                if (d >= best || Assigned(crew,p.X,p.Y,host) ||
                     known.Blocked(p.X,p.Y)) continue;
                 if (layout.FreePlacement)
                 {
@@ -295,7 +295,7 @@ namespace Crossing
         {
             var host = Find(crew.Receiver);
             if (host == null || host.Health <= 0 || host.BuildTicks != 0 || host.Seat != crew.Seat ||
-                !RidgeShelter.CanBoard(crew.Kind,host.Kind) || !ParkedForBoarding(host) || (uint)crew.Slot >= SiteExitCount)
+                !RidgeShelter.CanBoard(crew.Kind,host.Kind) || !ParkedForBoarding(host) || (uint)crew.Slot >= RidgeSite.ExitCount)
             {
                 CancelBoarding(crew);
                 return;
@@ -337,7 +337,7 @@ namespace Crossing
                 return;
             }
             if (q == null) quarters.Add(q = new Quarters(host));
-            if(ship && layout.WorldScale)
+            if(ship)
             {
                 StartBoarding(q,crew);
                 return;
@@ -350,16 +350,8 @@ namespace Crossing
 
         private bool TryLeave(Quarters q, Unit crew)
         {
-            bool ship=q.Host.Kind==Hull.Ferry;
-            ShoreSite landing=default;
-            (int X,int Y) p;
-            if(ship)
-            {
-                if(!Ramp(q.Host,out landing)) return false;
-                p=landing.Landing;
-                if(!RidgeOpen(crew,p.X,p.Y)) return false;
-            }
-            else if(!ReleaseDoor(q.Host,crew,crew.Kind,false,out p)) return false;
+            // Ferry riders use RampStep and ReleaseRider exclusively.
+            if(!ReleaseDoor(q.Host,crew,crew.Kind,false,out var p)) return false;
             RidgeApplyStats(crew);
             crew.X = p.X;
             crew.Y = p.Y;
@@ -367,34 +359,23 @@ namespace Crossing
             units.Add(crew);
             // Clear one footprint beyond the actual side used, at normal
             // speed. A resident never takes on a production rally or job.
-            var site=ship || !layout.FreePlacement ? default : SiteOf(q.Host);
-            bool vertical=ship ? landing.DY!=0 : layout.FreePlacement && Math.Abs(p.Y-q.Host.Y)>site.HalfY;
-            int direction=vertical ? Math.Sign(p.Y-q.Host.Y) : Math.Sign(p.X-q.Host.X);
-            if (layout.WorldScale && !ship)
-            {
-                var local=site.ToLocal(p.X,p.Y);
-                vertical=Math.Abs(local.Y)-site.LocalHalfY>Math.Abs(local.X)-site.LocalHalfX;
-                direction=Math.Sign(vertical ? local.Y : local.X);
-            }
+            var site=SiteOf(q.Host);
+            var local=site.ToLocal(p.X,p.Y);
+            bool vertical=Math.Abs(local.Y)-site.LocalHalfY>Math.Abs(local.X)-site.LocalHalfX;
+            int direction=Math.Sign(vertical ? local.Y : local.X);
             var known=TravelFor(crew.Seat);
             bool ClearTo(int forward,int across)
             {
-                int dx=vertical ? across : direction*forward;
-                int dy=vertical ? direction*forward : across;
-                if (layout.WorldScale && !ship)
-                {
-                    var shift=site.ToWorld(dx,dy);
-                    dx=shift.X-site.X;
-                    dy=shift.Y-site.Y;
-                }
+                var shift=site.ToWorld(vertical ? across : direction*forward,vertical ? direction*forward : across);
+                int dx=shift.X-site.X,dy=shift.Y-site.Y;
                 int x=p.X+dx,y=p.Y+dy;
                 return RidgeConvoy.Clear(known,crew.Kind,p.X,p.Y,x,y) &&
-                    !Assigned(crew,x,y,layout.WorldScale ? q.Host : null) &&
-                    (ship || !Threat(crew.Seat,x,y)) && RidgeRoute(crew,x,y);
+                    !Assigned(crew,x,y,q.Host) &&
+                    !Threat(crew.Seat,x,y) && RidgeRoute(crew,x,y);
             }
             // The next guest may be a second Heavy. Clear its real gap,
             // including the millimetre lost when the vector is rotated.
-            int distance=(layout.WorldScale ? Scale.Gap(crew.Kind,Hull.Heavy) : MixedGap)+1;
+            int distance=Scale.Gap(crew.Kind,Hull.Heavy)+1;
             int diagonal = (int)Math.Ceiling(distance / Math.Sqrt(2));
             if (ClearTo(distance,0) || ClearTo(diagonal,diagonal) ||
                 ClearTo(diagonal,-diagonal)) crew.State = Work.Move;
@@ -437,13 +418,13 @@ namespace Crossing
                     CloseRoom(i);
                     continue;
                 }
-                if(layout.WorldScale && q.Host.Kind==Hull.Ferry)
+                if(q.Host.Kind==Hull.Ferry)
                 {
                     RampStep(q);
                     if(q.Guests.Count==0 && Tick>=q.NoticeUntil) CloseRoom(i);
                     continue;
                 }
-                bool danger = q.Host.Kind!=Hull.Ferry && AutoExit(q.Host);
+                bool danger = AutoExit(q.Host);
                 for (int j = 0; j < q.Guests.Count;)
                 {
                     var g = q.Guests[j];
@@ -502,8 +483,8 @@ namespace Crossing
                     rows[index++] = new Resident
                     {
                         Id = p.Id, Kind = p.Kind, Host = c.Id, Veteran = p.Veteran, Crew=CrewStatus(p),
-                        DeckSlot = layout.WorldScale && c.Kind==Hull.Ferry ? p.Slot+1 : 0,
-                        Ramp = layout.WorldScale && c.Kind==Hull.Ferry ? p.WorkTicks : 0,
+                        DeckSlot = c.Kind==Hull.Ferry ? p.Slot+1 : 0,
+                        Ramp = c.Kind==Hull.Ferry ? p.WorkTicks : 0,
                         Health = p.Health, Maximum = p.Maximum, Leaving = g.Leaving
                     };
                 }

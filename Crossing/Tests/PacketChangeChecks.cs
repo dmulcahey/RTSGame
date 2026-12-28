@@ -196,8 +196,8 @@ namespace Crossing
         private static void Production()
         {
             int duration=RidgeConfig.IndexOf("Worker.ticks");
-            Require(RidgeConfig.Standard.TrySet(duration,RidgeConfig.WorldSetting(duration).Min,out var rules),"worker quote");
-            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:true,worldScale:true);
+            Require(RidgeConfig.Standard.TrySet(duration,RidgeConfig.Setting(duration).Min,out var rules),"worker quote");
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:true);
             Ready(game);
             using var feed=new Feed();
             var opening=feed.Send(game.View(0));
@@ -314,7 +314,7 @@ namespace Crossing
             // within a few firing cycles, without staging positions or damage.
             const int count=RidgeCapacity.Participants;
             int hp=RidgeConfig.IndexOf("Patrol.hp");
-            Require(MatchFixtures.Rules(count).TrySet(hp,RidgeConfig.WorldSetting(hp).Min,out var rules),"patrol health");
+            Require(MatchFixtures.Rules(count).TrySet(hp,RidgeConfig.Setting(hp).Min,out var rules),"patrol health");
             var roster=new RidgeRoster(MatchFixtures.People(count));
             var game=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,rules));
             using var history=Scenario.Record(game);

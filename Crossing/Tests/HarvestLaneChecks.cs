@@ -8,14 +8,30 @@ namespace Crossing
     public sealed partial class RidgeMap
     {
         // Exercise the original survey calculations independently of the
-        // published rows. No live state or alternate gameplay implementation.
+        // published rows. Only the public survey owns the field data,
+        // including when a deployment or its passage mask is under test.
         internal bool DirectResources()
         {
-            for(int id=0;id<PadCount;id++)
-                if(Pad(id)!=SurveyPad(id)) return false;
+            for(int bank=0;bank<Banks;bank++)
+            {
+                if(Pad(bank*3+1)!=Expansion(bank) || Pad(bank*3+2)!=Tower(bank) ||
+                    Pad(Yard(bank))!=At(bank,Inland(bank),YardZ(bank)) ||
+                    Pad(Yard(bank)+1)!=At(bank,Inland(bank)-9400,YardZ(bank)+4700)) return false;
+                for(int slot=0;slot<StartsPerBank;slot++)
+                {
+                    int pad=Candidate(bank,slot);
+                    var home=Pad(pad);
+                    var hq=new RidgeSite(pad,bank,Hull.Base,home.X,home.Y,scale:Scale);
+                    var pickup=SurveyPickup(Survey.SurveyResource(HomeNode(pad)),SlotCount/2);
+                    var face=hq.Delivery(SlotCount/2,false);
+                    int gap=hq.HalfX+Scale.Site(Hull.Tower).HalfX+Clearance;
+                    if(face!=(pickup.X,pickup.Y-RidgeHomestead.Haul) ||
+                        Pad(HomePost(pad))!=(home.X-BankSign(bank)*gap,home.Y)) return false;
+                }
+            }
             for(int id=0;id<SiteTotal;id++)
             {
-                var p=SurveySite(id);
+                var p=Survey.SurveyResource(id);
                 if(Site(id)!=p) return false;
                 if(WetNode(id))
                 {
@@ -141,7 +157,7 @@ namespace Crossing
             worker.PlannedY=lot.Y;
             worker.PlannedHeading=lot.Heading;
             BeginSupplyChecks(true);
-            var door=Enumerable.Range(0,SiteExitCount).Select(i=>SiteExit(site,i))
+            var door=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>SiteExit(site,i))
                 .First(p=>GroundDoorOpen(site,site,Hull.Worker,p,false));
             bool Door() => GroundDoorOpen(site,site,Hull.Worker,door,false);
             void Open(bool scan)
@@ -195,14 +211,14 @@ namespace Crossing
             var stand=host.Approach(index);
             var row=AccessFor(board,host)!;
             bool Clear(Frontage? access,RidgeMap map) => StandClear(access,map,host,index,stand.X,stand.Y);
-            var wall=new RidgeSite(true,blocker.Id,0,Hull.Tower,stand.X,stand.Y,scale:Scale);
+            var wall=new RidgeSite(blocker.Id,0,Hull.Tower,stand.X,stand.Y,scale:Scale);
             var blocked=board.WithSites(board.Structures.Append(wall).ToArray(),board.Supports);
             // A deliberately stale row would accept the sealed face. A real
             // map lookup must reject it, then permit a reversal immediately.
             if(!Clear(row,board) || !Clear(row,blocked) || Clear(null,blocked) ||
                 Clear(AccessFor(blocked,host),blocked) || !Clear(AccessFor(board,host),board))
                 throw new InvalidOperationException("Blocked face escaped stale-map detection");
-            var turned=new RidgeSite(true,host.Id,host.Seat,host.Kind,host.X,host.Y,
+            var turned=new RidgeSite(host.Id,host.Seat,host.Kind,host.X,host.Y,
                 (host.Heading+1)%RidgeHeading.Turn,Scale,host.Bank);
             var retained=AccessFor(board,host);
             if(retained!=AccessFor(board,host) || retained==AccessFor(board,turned) ||
@@ -223,10 +239,10 @@ namespace Crossing
         // and restarting must be visible to a competing foundation at once.
         internal void CheckWorkingBridge()
         {
-            if(!CurrentPassages.FreeBanks) throw new InvalidOperationException("Missing free banks");
+            if(!CurrentPassages.FreePlacement) throw new InvalidOperationException("Missing free banks");
             var early=units.ForSeat(0).Actors.First(u=>u.Kind==Hull.Worker);
             var late=units.ForSeat(1).Actors.First(u=>u.Kind==Hull.Worker);
-            var site=new RidgeSite(true,0,0,Hull.Depot,OriginX,layout.MainY,scale:Scale);
+            var site=new RidgeSite(0,0,Hull.Depot,OriginX,layout.MainY,scale:Scale);
             void Assign(Unit u)
             {
                 u.State=Work.Engineer;
@@ -584,6 +600,32 @@ namespace Crossing
             if(storage.Live!=0) throw new InvalidOperationException("Reservation columns outlived the match");
         }
 
+        // The scale formation can start on an island. A refusal here must
+        // mean a full yard, not an unreachable seam. Keep the entire roster
+        // and give each caller an unobstructed approach to every pickup.
+        internal void StageHarvestQueue(int seat,int node)
+        {
+            var lanes=Enumerable.Range(0,SlotCount).Select(i=>layout.PickupAt(node,i)).ToArray();
+            var center=lanes[SlotCount/2];
+            int gap=Scale.Gap(Hull.Worker,Hull.Worker);
+            int radius=RidgeHomestead.Radius/gap;
+            var crew=units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker).ToArray();
+            int next=0;
+            for(int y=-radius;y<=radius && next<crew.Length;y++)
+            for(int x=-radius;x<=radius && next<crew.Length;x++)
+            {
+                int px=center.X+x*gap,py=center.Y+y*gap;
+                var u=crew[next];
+                if(!RidgeOpen(u,px,py) || lanes.Any(p=>
+                    PickupsOverlap(p,(px,py),Scale) ||
+                    !ClearWatchLane(seat,Hull.Worker,px,py,p.X,p.Y))) continue;
+                StageReach(u.Id,(px,py));
+                next++;
+            }
+            if(next!=crew.Length) throw new InvalidOperationException($"Only {next}/{crew.Length} workers face the home yard.");
+            CheckStagedBanks();
+        }
+
         internal int CheckRepeatedRefusals(int id,int node,bool scan)
         {
             var actor=Find(id)??throw new InvalidOperationException("Missing carrier");
@@ -615,7 +657,7 @@ namespace Crossing
     {
         // RidgeMap owns these short geometry checks. Keep them next to the
         // recorded occupancy controls while resource rows may outlive a match.
-        private static void ResourceGeometry()
+        private static RidgeMap ResourceGeometry()
         {
             // New resource caches must not change the persisted state
             // contract. Catch drift in the owning suite before integration.
@@ -626,14 +668,14 @@ namespace Crossing
                 catch(ArgumentOutOfRangeException e) when(e.ParamName==parameter) { return; }
                 throw new InvalidOperationException("Resource boundary accepted for "+parameter);
             }
-            var shelf=RidgeMap.Generate(47);
-            var frontier=shelf.WithFrontier(true,true);
-            var wild=frontier.WithWilds();
-            var coast=wild.WithCoast();
-            var flanks=coast.WithFlanks();
-            var full=flanks.WithBights().AtScale();
-            Require(full.SiteTotal==MaxSites && full.DrySites+RidgeCoast.ShoalCount==MaxSites,
-                "Missing full resource boundary");
+            var full=RidgeMap.Generate(47);
+            Require(full.SiteTotal==full.ResourceSlots && full.DrySites+RidgeMap.MaxWaterShoals==full.SiteTotal,
+                "Missing full coastal resource coverage");
+            Require(full.PickupRows==null,"Opening search published dry pickups");
+            Reject(()=>full.OpeningPickup(full.DrySites,0),"node");
+            Reject(()=>full.OpeningPickup(0,SlotCount),"slot");
+            var proposed=full.OpeningPickup(0,SlotCount-1);
+            Require(full.PickupRows==null,"Home probe built rows for the whole survey");
             Reject(()=>full.Site(-1),"id");
             Reject(()=>full.PickupAt(full.SiteTotal,0),"id");
             Reject(()=>full.Pad(PadCount),"id");
@@ -644,29 +686,41 @@ namespace Crossing
 
             var cosmetic=full.WithScale(full.Scale.WithFits(
                 new RidgeScaleFit("CU-Base/gun","Elevation","Muzzle",RidgeFitPolicy.Battery,null,null,null)));
-            var deployed=cosmetic.ForDeployment(true).WithPassages(0);
+            var deployed=cosmetic.ForDeployment().WithPassages(0);
             Require(full.SharesResources(cosmetic) && full.SharesResources(deployed) &&
                 full.PickupRows==null,"Cold public geometry changed on presentation or deployment");
             var edge=deployed.PickupAt(0,SlotCount-1);
             var warm=full.PickupRows;
             Require(warm!=null && ReferenceEquals(warm,deployed.PickupRows) &&
+                proposed==edge && full.OpeningPickup(0,SlotCount-1)==edge &&
                 full.PickupAt(0,SlotCount-1)==edge,"Cold deployment lost the shared pickup rows");
 
             var tray=full.Scale.DryOre(full.Site(0).Type);
             var resized=full.WithScale(full.Scale.With(new RidgeScaleEdit(tray.Key,
                 width:tray.SourceWidth+tray.SourceWidth/2,depth:tray.Depth+tray.Depth/2)));
-            var legacy=resized.AtScale(false);
-            var smaller=full.WithFrontier(false,false);
+            var restored=resized.WithScale(full.Scale);
+            var smaller=RidgeMap.Generate(47,expanded:false,rich:false);
+            var expanded=RidgeMap.Generate(47,expanded:true,rich:false);
+            var rich=RidgeMap.Generate(47,expanded:false,rich:true);
             Require(!resized.SharesResources(full) && resized.PickupRows==null &&
-                !legacy.SharesResources(resized) && !smaller.SharesResources(full),
+                !restored.SharesResources(resized) && !smaller.SharesResources(full),
                 "Changed physical survey kept stale resource geometry");
             var changed=resized.PickupAt(0,SlotCount-1);
-            Require(changed.X!=edge.X && changed.Y!=edge.Y &&
-                legacy.PickupAt(0,SlotCount-1)!=changed && smaller.SiteTotal<full.SiteTotal,
-                "Scale or district edit did not exercise a changed pickup");
+            // The seam moves with the tray to keep the home haul constant.
+            // Check the pickup relative to its seam, including the new lip.
+            var original=full.Site(0);
+            var moved=resized.Site(0);
+            var larger=resized.Scale.DryOre(moved.Type);
+            Require(Math.Abs(changed.X-moved.X)>Math.Abs(edge.X-original.X) &&
+                moved.Y-changed.Y==larger.HalfY+resized.Scale.Service(Hull.Worker) &&
+                moved.Y-changed.Y>original.Y-edge.Y && restored.PickupAt(0,SlotCount-1)==edge,
+                "Changed or restored ore dimensions produced stale pickups");
+            Require(smaller.SiteTotal<expanded.SiteTotal && expanded.SiteTotal==rich.SiteTotal &&
+                rich.SiteTotal<full.SiteTotal && !expanded.SameSurvey(rich),
+                "Distinct resource settings lost an increment or aliased surveys");
             Reject(()=>smaller.Site(smaller.SiteTotal),"id");
-            foreach(var map in new[]{RidgeMap.Reference,shelf,frontier,wild,coast,flanks,full,
-                cosmetic,deployed,resized,legacy,smaller})
+            foreach(var map in new[]{RidgeMap.Reference,full,cosmetic,deployed,resized,restored,
+                smaller,expanded,rich})
             {
                 Require(map.DirectResources(),"Direct and published resource geometry differ");
                 var rows=map.PickupRows;
@@ -674,6 +728,97 @@ namespace Crossing
                     "Warm resource read changed or rebuilt pickup geometry");
             }
             Require(ReferenceEquals(full.PickupRows,warm),"A changed survey replaced the original rows");
+            CoastalResources(full);
+            return full;
+        }
+
+        // The land and sea survey owns placement. These small controls
+        // inspect real sites, independent of AI, route and balance checks.
+        private static void CoastalResources(RidgeMap map)
+        {
+            var coast=map.Coast!;
+            int last=map.SiteTotal-1;
+            Require(map.ResourceSlots==MaxSites && map.SiteTotal==MaxSites &&
+                map.SiteTotal<=8*sizeof(ulong) && map.DrySites==MaxSites-RidgeMap.MaxWaterShoals &&
+                coast.Shoals.Length==RidgeMap.MaxWaterShoals && coast.Seams.Length==RidgeMap.MaxShoreSeams,
+                "Incomplete coastal resource survey");
+            var packet=new DuelView { Layout=map, ObservedSeams=1UL<<last }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
+            Require(packet.Observed(last) && !packet.Observed(0) && !packet.Observed(last+1) &&
+                map.WetNode(last) && map.PickupAt(last,0)==coast.Shoals[^1] && map.DirectResources(),
+                "Coastal resource identity, pickup or observation aliased");
+            bool refused=false;
+            try { map.Site(last+1); }
+            catch(ArgumentOutOfRangeException) { refused=true; }
+            Require(refused,"Accepted a site beyond the last observation bit");
+            var all=RidgeConfig.Standard;
+            var limited=Preset((GridField("coastSeams"),1),(GridField("shoalPairs"),1));
+            var seen=new System.Collections.Generic.HashSet<(int X,int Y)>();
+            int[] land=new int[RidgeMap.Banks], sea=new int[RidgeMap.Banks];
+            int[] radius=new int[RidgeMap.Banks];
+            var deployed=map.ForDeployment();
+            // A dry crop boundary is not a shoreline. Use an independently
+            // verified dry strip whose unclipped query extends off the map.
+            const int reach=2*RidgeCoast.DockHalf;
+            bool testedRim=false;
+            for(int r=map.NearEdge+reach;r<map.LandMargin-reach;r+=reach)
+            {
+                int x=OriginX+r,y=map.Bottom;
+                if(!coast.Dry(x,y-reach,reach,reach) || map.TidalBank(x,y,reach,reach)) continue;
+                Require(!coast.Dry(x,y,reach,reach) && !map.MineralWaterEdge(x,y,reach),
+                    "Survey rewarded the dry map border as a mineral water edge");
+                testedRim=true;
+                break;
+            }
+            Require(testedRim,"Missing dry boundary negative control");
+            for(int i=0;i<map.SiteTotal;i++)
+            {
+                if(!map.CoastNode(i)) continue;
+                var p=map.Site(i);
+                Require(seen.Add((p.X,p.Y)) && map.Active(all,i) && map.Deposit(all,i)>0,
+                    $"Missing or duplicate resource {i} at {p.X},{p.Y}");
+                if(map.WetNode(i))
+                {
+                    Require(coast.Wet(p.X,p.Y) && map.MineralWaterEdge(p.X,p.Y,reach) &&
+                        coast.Navigable(p.X,p.Y) && coast.Depth(p.X,p.Y)>=RidgeCoast.Draft &&
+                        map.Deposit(all,i)==all.ShoalAlloy &&
+                        map.Active(limited,i)==((i-map.DrySites)%RidgeCoast.ShoalCount<RidgeMap.Banks),
+                        $"Stranded shoal or wrong stock {i}");
+                    sea[p.Seat]++;
+                }
+                else
+                {
+                    var size=map.Scale.DryOre(p.Type);
+                    int w=size.HalfX,d=size.HalfY;
+                    Require(coast.Dry(p.X,p.Y,w,d) && !map.RiverWet(p.X,p.Y) && !map.TidalBank(p.X,p.Y,w,d) &&
+                        !map.CliffBank(p.X,p.Y,w,d) && map.Active(limited,i)!=IsRare(p.Type) &&
+                        map.Deposit(all,i)==(IsRare(p.Type) ? all.CoastRare : all.CoastAlloy),
+                        $"Submerged seam or wrong material {i}");
+                    var left=map.PickupAt(i,0);
+                    var center=map.PickupAt(i,SlotCount/2);
+                    var right=map.PickupAt(i,SlotCount-1);
+                    Require(map.MainlandAccess(p.Seat,center.X,center.Y) &&
+                        RidgeConvoy.Clear(deployed,Hull.Worker,left.X,left.Y,right.X,right.Y),
+                        $"Seam {i} has no connected worker frontage on bank {p.Seat}");
+                    land[p.Seat]++;
+                    radius[p.Seat]=Math.Max(radius[p.Seat],Math.Abs(p.X-OriginX));
+                }
+            }
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                // Require an outer-third seam on the worker mainland. An
+                // island beyond this component cannot supply the opening.
+                int inner=int.MaxValue,outer=0;
+                foreach(var cell in map.MainlandSites(bank))
+                {
+                    int distance=Math.Abs(cell.X-OriginX);
+                    inner=Math.Min(inner,distance);
+                    outer=Math.Max(outer,distance);
+                }
+                Require(land[bank]*RidgeMap.Banks==coast.Seams.Length && sea[bank]*RidgeMap.Banks==coast.Shoals.Length &&
+                    outer>inner && radius[bank]>inner+(outer-inner)*2/3,
+                    $"Missing outer resources on bank {bank}, seam {radius[bank]}, mainland {inner}..{outer}");
+            }
+            Console.WriteLine($"Resource survey {map.Code} land={map.DrySites} shoals={sea.Sum()} outer={string.Join(",",radius)}");
         }
 
         // The two-seat opening is production play. Reuse the ready cut,
@@ -791,15 +936,15 @@ namespace Crossing
 
         private static void PaidBridgeRetry()
         {
-            var survey=RidgeMap.Generate(IndustrialSeed,false).WithFrontier(true,true).WithWilds().AtScale();
-            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,survey,worldScale:true);
+            var survey=RidgeMap.Generate(IndustrialSeed,false);
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,survey);
             using var capture=Scenario.Record(game,seed:IndustrialSeed);
             CapacityStart(game);
             var before=game.View(0);
             int crew=Own(game,0,Hull.Worker).Id;
             int span=RidgeBridgePermit.NextSpan(before);
             int paid=before.Stock-game.Config.BridgePrice(before.Own,true);
-            const int west=SouthY-156347;
+            int west=SkewWest(survey);
             var order=RidgeBridgePermit.Place(crew,span,west,west+10501);
             game.VerifyBridgeCrews(0);
             Scenario.Order(game,0,order);
@@ -821,11 +966,31 @@ namespace Crossing
             CapacityReplay(retry,fork).VerifyBridgeCrews(1);
         }
 
-        // This staged opening exposes both crews' outer lanes before either
-        // tower commits. A legal footprint can still strand an arriving worker.
-        private static void HarvestSiting()
+        // Exercise the surveyed pickups above in a live controller turn.
+        // The raid on each unloading face is staged. Normal orders assign
+        // the crews, and both controllers must choose legal towers.
+        private static void HarvestSiting(RidgeMap survey)
         {
-            var history=ActiveRoster(256,RidgeCapacity.PairedSeats,Duel.Rate,maneuvers:true);
+            const int seats=RidgeCapacity.PairedSeats;
+            var roster=new RidgeRoster(MatchFixtures.People(seats,computers:true));
+            var field=new Duel(new RidgeDeployment(roster,survey,MatchFixtures.Rules(seats)));
+            field.OpenAudience();
+            field.WatchTick();
+            for(int seat=0;seat<seats;seat++)
+            {
+                var opening=field.View(seat);
+                int node=HomeNode(opening.HomePad);
+                foreach(var u in opening.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker))
+                    Scenario.Order(field,seat,new Directive(Maneuver.Gather,u.Id,node,flags:OrderFlags.Direct));
+                var site=new RidgeSite(Own(field,seat,Hull.Base),bank:opening.BankOf(seat));
+                var stand=site.Delivery(SlotCount/2,false);
+                int attacker=field.StageLandmarkActor(1-seat,Hull.Patrol,stand.X,stand.Y);
+                Require(field.View(seat).Units.Any(u=>u.Id==attacker),$"Seat {seat} cannot see the raid");
+            }
+            field.CheckWatchOpening(seats*(RidgeCapacity.OpeningMobiles(field.Config)+1));
+            using var recording=Scenario.Record(field,watch:true,seed:survey.SourceSeed);
+            field.WatchTick();
+            var history=recording.Capture();
             history.Verify();
             var game=history.Fork(history.StartTick,0);
             for(int seat=0;seat<game.SeatCount;seat++)
@@ -837,22 +1002,25 @@ namespace Crossing
                 var tower=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,order.Y,order.Heading,view.BankOf(seat));
                 var built=map.WithSites(map.Structures.Append(tower).ToArray(),map.Supports);
                 var crew=view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Gather).ToArray();
-                Require(crew.Any(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)) &&
+                Require(crew.Length==SlotCount && crew.Any(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)) &&
                     crew.All(u=>RidgeConvoy.Fits(built,u.Kind,u.TargetX,u.TargetY)),
                     $"Tower would close a reserved pickup for seat {seat}");
-                // Here the coarse samples on this entire front conflict with
-                // the crew. A guard alone falls back across headquarters.
+                // Test the actual placement too. Moving its front edge a
+                // millimetre back toward the pickup must close a working lane.
                 var home=view.Units.Single(u=>u.Seat==seat && u.Kind==Hull.Base);
                 Require(crew.Any(u=>Math.Sign(u.TargetY-home.Y)==Math.Sign(tower.Y-home.Y)),
                     $"Abandoned the clear pickup front for seat {seat}");
+                var closer=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,
+                    order.Y-Math.Sign(order.Y-home.Y),order.Heading,view.BankOf(seat));
+                Require(crew.Any(u=>RidgeConvoy.Blocks(closer,u.Kind,u.TargetX,u.TargetY)),
+                    $"Seat {seat} did not exercise the pickup wall");
                 Duel.CheckHarvestDoors(view,crew.First(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)));
             }
         }
 
         internal static void HarvestLaneChecks()
         {
-            HarvestSiting();
-            ResourceGeometry();
+            HarvestSiting(ResourceGeometry());
             PaidBridgeRetry();
             PaidSite();
             Scenario.Isolated(()=>
@@ -872,18 +1040,18 @@ namespace Crossing
             RecordedSupply();
             Scenario.Isolated(()=>CapacityGame(solo:false).CheckSupplyVolume());
             Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
-                freePlacement:false,worldScale:false).CheckPickupChanges());
+                freePlacement:false).CheckPickupChanges());
             Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
-                freePlacement:false,worldScale:false).CheckReservationStorage());
+                freePlacement:false).CheckReservationStorage());
             byte[] Orders(bool scan)
             {
                 var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
                 CapacityStart(game);
                 game.StageActiveRoster();
-                game.MarkStagedFixture();
+                int node=HomeNode(game.View(0).HomePad);
+                game.StageHarvestQueue(0,node);
                 game.UseCandidateScans(scan,false);
                 var view=game.View(0);
-                int node=HomeNode(view.HomePad);
                 var crew=view.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).ToArray();
                 bool Gather(int id)=>game.Apply(0,new Directive(Maneuver.Gather,id,node,flags:OrderFlags.Direct));
                 byte[] bytes;
@@ -895,7 +1063,8 @@ namespace Crossing
                         if(Gather(actor.Id)) { if(first<0) first=actor.Id; }
                         else { last=actor.Id; rejected++; }
                     }
-                    Require(first>0 && rejected>1 && Gather(first) && !Gather(last),"Full yard changed prior orders");
+                    Require(first>0 && rejected==crew.Length-SlotCount && rejected>1 && Gather(first) && !Gather(last),
+                        $"Full yard changed prior orders. Accepted {crew.Length-rejected} of {SlotCount} lanes.");
                     Require(game.Apply(0,new Directive(Maneuver.Stop,first)) && Gather(last),
                         "Released pickup was not reclaimed");
                     int repeated=game.CheckRepeatedRefusals(first,node,scan);

@@ -14,7 +14,10 @@ namespace Crossing
         // A player invite grants no access to this channel.
         internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
         internal const string DeveloperRecordingDirectory = "CROSSING_RECORD_DIR";
-        internal const int LibraryPipeVersion = 4;
+        // Every nonempty private plan uses the current marked directive layout.
+        internal const int LibraryPipeVersion = 5;
+        internal const string SurveyBlocked="SURVEY_BLOCKED", AddressBlocked="ADDRESS_BLOCKED";
+        internal const int StartupTimeoutMs = 10 * 1000;
         // Reading and writing the same private archive share one slow-storage
         // allowance. On retirement this is one elapsed deadline for all jobs.
         internal const int StorageTimeoutMs = 60 * 1000;
@@ -52,47 +55,31 @@ namespace Crossing
         public bool CanSave => !disposed && !Saving && localLibrary && solo && Link?.Closed == false &&
             Link.Latest is { Solo: true, Seat: 0, Tick: > 0, Winner: -1 };
 
-        // Only a fresh loopback Solo game may opt in. Startup parameters
-        // never enter invitations, historical presets or restored matches.
-        internal static string TransitPrefix => Duel.GuardProjectileSpeed.Key + "=";
-        private const string BracedTag="braced.", GroundedTag="grounded.";
+        // Only a fresh loopback Solo game may change the launch speed.
+        // Invitations carry no administrative choices or restore overrides.
+        internal static string SpeedPrefix => "grounded." + Duel.GuardProjectileSpeed.Key + "=";
 
         public readonly struct GuardPilot
         {
-            public readonly RidgeCombatRules Rules;
             public readonly int Speed;
-
-            public GuardPilot(RidgeCombatRules rules, int speed)
+            public GuardPilot(int speed)
             {
-                if (!rules.Travels()) throw new ArgumentOutOfRangeException(nameof(rules));
                 if (!Duel.GuardProjectileSpeed.Accepts(speed)) throw new ArgumentOutOfRangeException(nameof(speed));
-                Rules=rules;
                 Speed=speed;
             }
         }
 
-        private static string PilotPrefix(RidgeCombatRules rules) => rules switch
-        {
-            RidgeCombatRules.Transit => TransitPrefix,
-            RidgeCombatRules.Braced => BracedTag+TransitPrefix,
-            RidgeCombatRules.Grounded => GroundedTag+TransitPrefix,
-            _ => throw new ArgumentOutOfRangeException(nameof(rules))
-        };
+        public static bool ValidTransit(bool solo, int speed) =>
+            solo && Duel.GuardProjectileSpeed.Accepts(speed);
 
-        public static bool ValidTransit(bool solo, RidgeMap? board, int speed) =>
-            solo && board != null && board.Relief && Duel.GuardProjectileSpeed.Accepts(speed);
-
-        internal static bool ReadTransit(bool solo, RidgeMap? board, string option, out int speed,
-            out RidgeCombatRules profile)
+        internal static bool ReadTransit(bool solo, RidgeMap? board, string option, out int speed)
         {
             speed=0;
-            profile=option.StartsWith(GroundedTag,StringComparison.Ordinal) ? RidgeCombatRules.Grounded :
-                option.StartsWith(BracedTag,StringComparison.Ordinal) ? RidgeCombatRules.Braced : RidgeCombatRules.Transit;
-            string prefix=PilotPrefix(profile);
-            return option.StartsWith(prefix,StringComparison.Ordinal) &&
+            string prefix=SpeedPrefix;
+            return board!=null && option.StartsWith(prefix,StringComparison.Ordinal) &&
                 int.TryParse(option.Substring(prefix.Length),System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture,out speed) &&
-                ValidTransit(solo,board,speed);
+                ValidTransit(solo,speed);
         }
 
         internal static readonly string RidgeArgument = ((int)Arena.Ridge).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -129,15 +116,15 @@ namespace Crossing
             if (config!=null) args.Add(config.Encode());
             if (board!=null)
             {
-                if(config==null || board.CoverCount!=config.CoverCount || !board.Playable())
+                if(config==null || !board.Playable(config))
                     throw new ArgumentException("Choose a valid board with matching cover.");
                 args.Add(board.Blueprint());
             }
             if (pilot is GuardPilot trial)
             {
-                if (!ValidTransit(solo,board,trial.Speed))
-                    throw new ArgumentException("A Guard projectile pilot needs a fresh Solo match, a relief map and a valid launch speed.");
-                args.Add(PilotPrefix(trial.Rules)+trial.Speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (board==null || !ValidTransit(solo,trial.Speed))
+                    throw new ArgumentException("Adjust Guard speed only for a fresh Solo match with a valid board and launch speed.");
+                args.Add(SpeedPrefix+trial.Speed.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             void Status(string line)
             {
@@ -329,17 +316,27 @@ namespace Crossing
             if (disposed || Link != null || ready == null) return;
             if (!ready.IsCompleted)
             {
-                if (startup.ElapsedMilliseconds > (restoring ? StorageTimeoutMs : 10000))
+                if (startup.ElapsedMilliseconds > (restoring ? StorageTimeoutMs : StartupTimeoutMs))
                     throw new TimeoutException("Server did not start.");
                 return;
             }
-            string[] parts = (ready.GetAwaiter().GetResult() ?? "").Split(' ');
-            if (parts.Length != 2 || parts[0] != "READY" || !int.TryParse(parts[1], out int port) ||
-                port < 1 || port > 65535)
-                throw new IOException(restoring ? "Could not open this position. Check the match and faction."
-                    : "Server could not open the selected address.");
+            int port=ReadyPort(ready.GetAwaiter().GetResult(),restoring);
             Link = new DuelLink(address, port, token, side, solo, restoring, reports);
             if (!solo) Invite = $"crossing://{address}/{port}/{token}";
+        }
+
+        internal static int ReadyPort(string? response,bool restoring)
+        {
+            string[] parts=(response ?? "").Split(' ');
+            if(parts.Length==2 && parts[0]=="READY" && int.TryParse(parts[1],out int port) &&
+                port>=1 && port<=65535) return port;
+            if(response==AddressBlocked) throw new IOException("Server could not open the selected address.");
+            if(restoring) throw new IOException("Could not open this position. Check the match and faction.");
+            if(parts.Length==2 && parts[0]==SurveyBlocked &&
+                int.TryParse(parts[1],System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out int seed))
+                throw new IOException($"Survey {seed} cannot support this opening.");
+            throw new IOException("Server stopped before opening the match.");
         }
 
         public void Dispose() => Retire(StorageTimeoutMs);

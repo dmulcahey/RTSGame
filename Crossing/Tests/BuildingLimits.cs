@@ -8,19 +8,18 @@ namespace Crossing
     {
         internal static void BuildingLimits()
         {
-            // Check each setting against the v14 contract, independently
-            // of the catalogue used by the panel and the command validator.
+            // Check each binding independently of the catalogue used by
+            // the panel and the command validator. All share one site pool.
             var limits = new[]
             {
-                (Key: "hqLimit",    Slot: 184, Role: Hull.Base,  Initial: 2, Max: 4),
-                (Key: "depotLimit", Slot: 185, Role: Hull.Depot, Initial: 6, Max: 12),
-                (Key: "towerLimit", Slot: 186, Role: Hull.Tower, Initial: 6, Max: 8),
-                (Key: "dockLimit",  Slot: 187, Role: Hull.Dock,  Initial: 2, Max: 4)
+                (Key: "hqLimit",    Slot: 184, Role: Hull.Base),
+                (Key: "depotLimit", Slot: 185, Role: Hull.Depot),
+                (Key: "towerLimit", Slot: 186, Role: Hull.Tower),
+                (Key: "dockLimit",  Slot: 187, Role: Hull.Dock)
             };
-            var standard = RidgeConfig.Default;
-            Require(RidgeConfig.MaxLandBuildingsPerSide == 34 && RidgeConfig.MaxDocks == 4 &&
-                RidgeConfig.MaxBuildingsPerSide == 38 && standard.BuildingLimit((Hull)255) == 0,
-                "Building transport capacity or unknown role");
+            const int max = RidgeCapacity.Sites;
+            var standard = RidgeConfig.Standard;
+            Require(standard.BuildingLimit((Hull)255) == 0, "Unknown building role received an allowance");
             var text = standard.ExportText();
             var solo = Match(solo: true);
             var pvp = Match();
@@ -31,13 +30,13 @@ namespace Crossing
             var paid = Actor(solo, 0, hq);
             var job = paid.Jobs.Single();
             int balance = solo.View(0).Stock;
-            foreach (var (key, slot, role, initial, max) in limits)
+            foreach (var (key, slot, role) in limits)
             {
                 var field = RidgeConfig.Setting(slot);
                 Require(field.Key == key && field.Group == "Buildings" && field.Live &&
-                    field.Min == 1 && field.Step == 1 && field.Max == max && field.Initial == initial &&
-                    standard.BuildingLimit(role) == initial, $"Building control {key}");
-                string line = $"{key}={initial}";
+                    field.Min == 1 && field.Step == 1 && field.Max == max && field.Initial == max &&
+                    standard.BuildingLimit(role) == max, $"Building control {key}");
+                string line = $"{key}={max}";
                 foreach (var invalid in new[] { "", $"{key}=0", $"{key}={max + 1}", $"{line}\n{line}" })
                     Require(!RidgeConfig.TryImportText(text.Replace(line, invalid), out _, out var error) &&
                         error.Length > 0, $"Malformed {key} loaded");
@@ -57,14 +56,14 @@ namespace Crossing
             }
             Require(limits.All(l => solo.Config.BuildingLimit(l.Role) == 1), "Live building allowances");
             Order(solo, 0, Maneuver.Pause, 1);
-            foreach (var limit in limits) Adjust(solo, limit.Slot, limit.Max);
+            foreach (var limit in limits) Adjust(solo, limit.Slot, max);
             var after = Actor(solo, 0, hq);
             Require(solo.Tick == 1 && solo.ConfigRevision == 8 && pvp.Config.Equals(standard) &&
-                limits.All(l => solo.Config.BuildingLimit(l.Role) == l.Max) &&
+                limits.All(l => solo.Config.BuildingLimit(l.Role) == max) &&
                 after.Jobs.Single().Id == job.Id && after.QueueTicks == paid.QueueTicks &&
                 after.PaidAlloy == job.Alloy && solo.View(0).Stock == balance,
                 "Global limits crossed matches or changed paid production");
-            Console.WriteLine("PASS Building limits 2/6/6/2, live 1/1/1/1, paused 4/12/8/4, paid training retained, invalid and scoped edits denied");
+            Console.WriteLine("PASS shared site limits lowered and restored, paid training retained, invalid and scoped edits denied");
         }
     }
 }

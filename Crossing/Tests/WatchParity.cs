@@ -25,6 +25,8 @@ namespace Crossing
                 var reference = Scenario.Open(Arena.Ridge, west, Side.FarShore,
                     Preset((GridField("fog"), 1)), false, Board(), starts);
                 Require(watch.Tick == 0 && !saved.Fog, "Observer changed the preset or advanced on open");
+                var observed = new[] { new SeatReceiver(), new SeatReceiver() };
+                var expectedSeats = new[] { new SeatReceiver(), new SeatReceiver() };
                 long credit = 0;
                 int pairs = 0;
                 void Check(int tenth, int micros)
@@ -63,9 +65,11 @@ namespace Crossing
                             label + $" retained old cues or changed the history for seat {seat}");
                         Require(v.Seat == seat && v.Config.Fog && v.HomeFor(1-v.Seat) < 0 &&
                             v.Units.All(c => c.Seat == seat), label + " leaked rival");
-                        Require(SeatPacket(v).SequenceEqual(SeatPacket(reference.View(seat))),
+                        Require(observed[seat].Read(v).SequenceEqual(expectedSeats[seat].Read(reference.View(seat))),
                             label + $" changed seat {seat} after looking");
                     }
+                    if (pairs == 0)
+                        RejectSeat(() => observed[0].Read(b), "rival packet in a Watch seat stream");
                     Require(watch.Tick == expected && !saved.Fog, label + " observation changed state");
                     pairs++;
                 }
@@ -99,7 +103,7 @@ namespace Crossing
             var rival=new Contact { Seat=1,Id=7,Kind=Hull.Worker,State=Work.Build,Pad=3,Health=1,FoundationId=42 };
             var queue=new Contact { Id=2,Kind=Hull.Base,Health=1,Queued=1,State=Work.Blocked,Maintain=1,
                 Jobs=new[] { new Job { Kind=Hull.Scout,Alloy=12,Rare=3 } } };
-            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             RidgeSeatOverview Overview(RidgeMap board,params Contact[] rows) =>
                 new RidgeSeatOverview(new DuelView { Layout=board,Units=rows }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)));
             var first=Overview(map,site,rival,idle,queue,builder);
@@ -211,7 +215,8 @@ namespace Crossing
                 int starts=lobby ? last : 0;
                 var board=RidgeMap.Generate(seed);
                 if(lobby) Require(RidgeMap.TryRollBoard(seed,false,RidgeConfig.Standard.CoverCount,null,out board) &&
-                    board.Estuary && board.BoardVersion==RidgeMap.EstuaryVersion,"Missing default paired Watch estuary.");
+                    board.SameSurvey(RidgeMap.Generate(seed)) && !board.TidalWalls.IsEmpty &&
+                    board.GroveCount==RidgeFeature.GroveSlots,"Missing generated Watch landscape.");
                 var live=new RidgeWatch(west,RidgeConfig.Standard,board,starts);
                 using var owner=Scenario.Record(live.WatchFixture,watch:true);
                 // Exactly one interval yields after one completed tick. A clock
@@ -259,10 +264,10 @@ namespace Crossing
                     "wrong live survey");
                 if(lobby)
                 {
-                    var old=RidgeMap.Generate(saved.Seed!.Value,false,board.CoverCount)
-                        .WithFrontier(true,true).WithCoast().WithBights();
-                    RejectRecording(()=>live.VerifyOrdinary(saved,old,west,starts,out _,out _),
-                        "same-seed fallback to the previous lobby terrain");
+                    var other=RidgeMap.Generate(saved.Seed!.Value,true,board.CoverCount);
+                    Require(!other.SameSurvey(board),"Same-seed width control did not change the survey.");
+                    RejectRecording(()=>live.VerifyOrdinary(saved,other,west,starts,out _,out _),
+                        "same-seed replacement of lobby geography");
                 }
                 Refuse(saved.Window(1,saved.EndTick),"shifted Watch opening");
                 var human=RecordedMatch.Decode(bytes);

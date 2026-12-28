@@ -166,7 +166,7 @@ namespace Crossing
         // short final shot spans only the matching prefix of that motion.
         internal static bool Actor(in Segment shot,in RidgeBody start,int dx,int dy,
             int baseZ,int endBaseZ,int height,out Hit hit,double duration=1,RidgeFlightPlate? plate=null,
-            in RidgePatrolPose grade=default,bool grounded=false)
+            in RidgePatrolPose grade=default)
         {
             if(height<0) throw new ArgumentOutOfRangeException(nameof(height));
             RequireDuration(duration,nameof(duration));
@@ -199,10 +199,10 @@ namespace Crossing
                 var p0=inclined ? grade.Local(startYaw.R,startYaw.F,startYaw.U) : startYaw;
                 var p1=inclined ? grade.Local(endYaw.R,endYaw.F,endYaw.U) : endYaw;
                 var sections=plate.Sections;
-                // Grounded Ward replaces the two inset lower boxes with
-                // the fixed shell, even on level land. Keep the saddle and
-                // every support ordinal stable for the contact ledger.
-                bool shell=grounded && plate.HasShell;
+                // The Ward shell occupies the first two section slots,
+                // even on level land. Keep the saddle and every support
+                // ordinal stable for the contact ledger.
+                bool shell=plate.HasShell;
                 if(shell && plate.EnterShell(p0,p1,limit,out double entry)) Take(ref hit,entry,0);
                 for(int i=shell ? 2 : 0;i<sections.Length;i++)
                 {
@@ -285,22 +285,46 @@ namespace Crossing
             if(!hit.Found || at<hit.Time || at==hit.Time && part<hit.Part) hit=new Hit(at,part);
         }
 
-        // Unsupported is distinct from a clear interval. Reject historical
-        // profiles and off-survey inputs before any altitude shortcut.
+        // Reject off-survey inputs before any altitude shortcut. Unsupported
+        // is distinct from a clear interval.
         internal static TerrainResult Terrain(in Segment shot,RidgeMap survey,out Hit hit)
         {
             hit=default;
-            if(!survey.Relief) return TerrainResult.Unsupported;
             int l=Math.Min(shot.X,shot.TX),r=Math.Max(shot.X,shot.TX);
             int t=Math.Min(shot.Y,shot.TY),b=Math.Max(shot.Y,shot.TY);
             if(l<OriginX-survey.Margin || r>OriginX+survey.Margin || t<survey.Top || b>survey.Bottom)
                 return TerrainResult.Unsupported;
+            // The sea, tributaries and drowned valleys share one datum.
+            // Compare the water crossing with the earliest solid contact
+            // on the original clock, including paths through both surveys.
+            if(shot.Z<=RidgeCoast.Water)
+            {
+                hit=new Hit(0);
+                return TerrainResult.Contact;
+            }
             var grid=survey.ReliefSurface;
-            if(Math.Min(shot.Z,shot.TZ)>grid.Maximum) return TerrainResult.Clear;
+            bool inland=survey.InlandBounds(l,t,r,b);
+            int floor=Math.Min(shot.Z,shot.TZ);
+            if(floor>RidgeTactics.Surface(grid.Maximum) && (inland || floor>survey.Coast.Maximum))
+                return TerrainResult.Clear;
+            var result=Solid(shot,survey,grid,inland,out hit);
+            if(shot.TZ<=RidgeCoast.Water)
+            {
+                double time=(shot.Z-(double)RidgeCoast.Water)/(shot.Z-(double)shot.TZ);
+                if(!hit.Found || time<hit.Time) hit=new Hit(time);
+                return TerrainResult.Contact;
+            }
+            return result;
+        }
+
+        private static TerrainResult Solid(in Segment shot,RidgeMap survey,RidgeMap.ReliefGrid grid,
+            bool inland,out Hit hit)
+        {
+            hit=default;
             int west=OriginX-survey.LandMargin,east=OriginX+survey.LandMargin;
-            if(l>=west && r<=east && (t>survey.ShelfTop || !survey.Coastal))
+            if(inland)
                 return Relief(shot,grid,0,1,1,1,out hit) ? TerrainResult.Contact : TerrainResult.Clear;
-            if(survey.Coast is not RidgeCoast sea) return TerrainResult.Unsupported;
+            var sea=survey.Coast;
 
             // Keep the original clock through every clipped interval. A
             // diagonal may leave and re-enter the outer surface, and two
@@ -322,7 +346,7 @@ namespace Crossing
                 }
                 else
                 {
-                    var result=sea.SweepSurface(shot,(double)start/scale,(double)n/d,out hit);
+                    var result=sea.SweepDry(shot,(double)start/scale,(double)n/d,out hit);
                     if(result!=TerrainResult.Clear) return result;
                 }
                 start=n; scale=d;
@@ -467,8 +491,8 @@ namespace Crossing
                 At(a,out first) || a<b && (Inside(a,b,out first) || At(b,out first));
 
             // Clip to a real dry rectangle or cut before asking for grade.
-            // DryBounds projects the compiled knots on just one side. Each
-            // split halves the longer wire range, so even a grazing chord
+            // DryBounds reads the actual coastal grid. Each split halves
+            // the longer wire range, so even a grazing chord
             // has depth bounded by the coordinate bit widths. Constant and
             // out-of-reach intervals finish without visiting their samples.
             private bool Inside(double a,double b,out double first)
@@ -477,9 +501,7 @@ namespace Crossing
                 int tx=Wire(ray.X,dx,b,-1),ty=Wire(ray.Y,dy,b,-1);
                 int l=Math.Min(x,tx),r=Math.Max(x,tx),t=Math.Min(y,ty),u=Math.Max(y,ty);
                 int low,high;
-                if(u<=coast.ShelfTop-coast.MaximumNorthSlope || l>=OriginX+coast.MaximumSideEnd ||
-                    r<=OriginX-coast.MaximumSideEnd) low=high=BankHeight;
-                else if(x==tx && y==ty) low=high=coast.DryGrade(x,y);
+                if(x==tx && y==ty) low=high=coast.DryGrade(x,y);
                 else (low,high)=coast.DryBounds(l,t,r,u);
                 first=a;
                 double last=b;
@@ -493,40 +515,33 @@ namespace Crossing
             }
         }
 
-        // Water bounds the surface below every apron. The coast owns
-        // exposure at the exact shoreline, including diagonal dry lips.
-        // A rounded nearest height sample cannot expose a submerged face.
-        internal TerrainResult SweepSurface(in Segment ray,double start,double end,out Hit hit)
+        // The coast owns dry exposure at the exact shoreline, including
+        // diagonal lips. Terrain compares the result with the shared tide.
+        internal TerrainResult SweepDry(in Segment ray,double start,double end,out Hit hit)
         {
             hit=default;
-            if(relief==null) return TerrainResult.Unsupported;
-            double first=start,last=end;
-            bool wet=Axis(ray.Z,ray.TZ,int.MinValue,Water,ref first,ref last);
-            double best=wet ? first : double.PositiveInfinity;
+            double best=double.PositiveInfinity;
+            int dx=ray.TX-ray.X,dy=ray.TY-ray.Y;
+            double x=ray.X+dx*start,y=ray.Y+dy*start;
+            double tx=ray.X+dx*end,ty=ray.Y+dy*end;
+            int l=(int)Math.Floor(Math.Min(x,tx)),r=(int)Math.Ceiling(Math.Max(x,tx));
+            int t=(int)Math.Floor(Math.Min(y,ty)),b=(int)Math.Ceiling(Math.Max(y,ty));
+            var slope=new ShoulderRay(this,ray);
+            foreach(int id in new RidgeTileRanges.Candidates(LandIndex,l,t,r,b))
+            {
+                var face=land[id];
+                double a=start,z=Math.Min(best,end);
+                if(Axis(ray.X,ray.TX,face.L,face.R,ref a,ref z) &&
+                    Axis(ray.Y,ray.TY,face.T,face.B,ref a,ref z) && slope.Dry(a,z,out double dry))
+                    best=dry;
+            }
             if(best>start)
             {
-                int dx=ray.TX-ray.X,dy=ray.TY-ray.Y;
-                double x=ray.X+dx*start,y=ray.Y+dy*start;
-                double tx=ray.X+dx*end,ty=ray.Y+dy*end;
-                int l=(int)Math.Floor(Math.Min(x,tx)),r=(int)Math.Ceiling(Math.Max(x,tx));
-                int t=(int)Math.Floor(Math.Min(y,ty)),b=(int)Math.Ceiling(Math.Max(y,ty));
-                var slope=new ShoulderRay(this,ray);
-                foreach(int id in new RidgeTileRanges.Candidates(LandIndex,l,t,r,b))
+                foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
                 {
-                    var face=land[id];
                     double a=start,z=Math.Min(best,end);
-                    if(Axis(ray.X,ray.TX,face.L,face.R,ref a,ref z) &&
-                        Axis(ray.Y,ray.TY,face.T,face.B,ref a,ref z) && slope.Dry(a,z,out double dry))
+                    if(cuts[id].ClipRay(ray.X,ray.Y,dx,dy,ref a,ref z) && slope.Dry(a,z,out double dry))
                         best=dry;
-                }
-                if(cutIndex!=null && best>start)
-                {
-                    foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
-                    {
-                        double a=start,z=Math.Min(best,end);
-                        if(cuts[id].ClipRay(ray.X,ray.Y,dx,dy,ref a,ref z) && slope.Dry(a,z,out double dry))
-                            best=dry;
-                    }
                 }
             }
             if(best>end) return TerrainResult.Clear;

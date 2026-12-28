@@ -34,17 +34,17 @@ namespace Crossing
 
         private Target PlacementTarget(DuelView v,Vector2 pixel,Hull kind)
         {
-            if (v.Layout.WorldScale && fixedPoint.HasValue)
+            if (fixedPoint.HasValue)
             {
                 var p=fixedPoint.Value;
                 return new Target(kind==Hull.Ferry ? Subject.Shore : Subject.Ground,-1,p.X,p.Y);
             }
-            if (v.Layout.WorldScale && kind==Hull.Dock && aimHeading.HasValue)
+            if (kind==Hull.Dock && aimHeading.HasValue)
             {
                 // A rotated dock can fit where a bank-normal one would fail.
                 // Project the chosen bearing, then validate at the exact lip.
-                if (v.Layout.Coast is RidgeCoast coast && ridge!.CoastPick(pixel,out int x,out int y,shore:true) &&
-                    coast.TryDock(x,y,out var dock,RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DryLength,aimHeading))
+                if (ridge!.CoastPick(pixel,out int x,out int y,shore:true) &&
+                    v.Layout.Coast.TryDock(x,y,out var dock,RidgePier.For(v.Layout.Scale).DryLength,aimHeading))
                     return new Target(Subject.Ground,-1,dock.X,dock.Y);
             }
             return RidgeSelection.SiteAt(ridge!,v,pixel,kind);
@@ -52,17 +52,17 @@ namespace Crossing
 
         private bool TrySiteGround(DuelView v,Vector2 pixel,out int x,out int y)
         {
-            if (v.Layout.WorldScale && fixedPoint.HasValue)
+            if (fixedPoint.HasValue)
             { (x,y)=fixedPoint.Value; return true; }
             return ridge!.TryGround(pixel,out x,out y);
         }
 
         private int PlacementHeading(DuelView v,Hull kind,Target target)
         {
-            if (!v.Layout.WorldScale || kind==Hull.Ferry) return 0;
+            if (kind==Hull.Ferry) return 0;
             if (aimHeading.HasValue) return aimHeading.Value;
-            if (kind==Hull.Dock && target.What==Subject.Ground && v.Layout.Coast is RidgeCoast coast &&
-                coast.TryDock(target.X,target.Y,out var site)) return site.Heading;
+            if (kind==Hull.Dock && target.What==Subject.Ground &&
+                v.Layout.Coast.TryDock(target.X,target.Y,out var site)) return site.Heading;
             return 0;
         }
 
@@ -90,7 +90,7 @@ namespace Crossing
         // rotation changes only the angle, even on a pinned or invalid site.
         private bool AdjustAim(DuelView v,Vector2 pixel)
         {
-            if (!v.Layout.WorldScale || !SiteAiming && !(PlacingBridge && v.Layout.FreeSpans) ||
+            if (!SiteAiming && !(PlacingBridge && v.Layout.FreePlacement) ||
                 homePending || ridge==null) return false;
             if (keys.Down(RidgeKey.Coordinates))
             {
@@ -162,7 +162,7 @@ namespace Crossing
         private bool ReadCoordinates(DuelView? v)
         {
             if (coordinateText==null) return false;
-            if (v==null || !v.Layout.WorldScale || !SiteAiming && !PlacingBridge ||
+            if (v==null || !SiteAiming && !PlacingBridge ||
                 (choosingHome ? !HomeReady(v) || homePending : !CanCommand) || adminOpen || confirming ||
                 keys.Down(RidgeKey.Cancel) || Input.GetMouseButtonDown(1))
             {
@@ -203,11 +203,11 @@ namespace Crossing
             if (PlacingCampus) return WorksGhost(v,x,y,heading).Footprint(v.Seat,v.Own);
             if (!positioningOperation) return RidgeSiting.Site(v.Layout,0,v.Seat,placement??Hull.Base,x,y,heading,bank:v.BankOf(v.Seat));
             if (SiteOperator(v) is Contact owner && OperationSiteKind(owner,operationSite) is Hull kind)
-                return new RidgeSite(true,operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale,bank:v.BankOf(v.Seat));
+                return new RidgeSite(operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale,bank:v.BankOf(v.Seat));
             return null;
         }
 
-        private bool ShowAimControls(DuelView v)=>v.Layout.WorldScale && !homePending && (SiteAiming || PlacingBridge);
+        private bool ShowAimControls(DuelView v)=>!homePending && (SiteAiming || PlacingBridge);
         internal static Rect AimCard(bool home,bool campus,bool operation,bool turn)
         {
             float top=home ? 79 : campus ? CampusSiteCard.yMax+8 :

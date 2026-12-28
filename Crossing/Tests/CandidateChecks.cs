@@ -694,7 +694,7 @@ namespace Crossing
             Verify(true,true);
             // Place a new obstruction without changing either endpoint.
             var map=CurrentPassages;
-            var block=new RidgeSite(true,int.MaxValue,eye.Seat,Hull.Tower,
+            var block=new RidgeSite(int.MaxValue,eye.Seat,Hull.Tower,
                 (eye.MapX+target.MapX)/2,target.MapY,scale:Scale);
             physicalSpans=map.WithSites(new[]{block});
             Verify(false);
@@ -1218,7 +1218,7 @@ namespace Crossing
                 Capture(false,true);
                 Capture(true);
                 var map=physicalSpans;
-                physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(true,idle.Id,1,Hull.Tower,x,y,scale:Scale)});
+                physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(idle.Id,1,Hull.Tower,x,y,scale:Scale)});
                 Capture(false);
                 physicalSpans=map;
                 Capture(false,true);
@@ -1317,10 +1317,10 @@ namespace Crossing
             Build();
             if(grid.Passengers!=0 || !Alone()) throw new InvalidOperationException("Reboarded rider kept a stale ramp");
             int river=RidgeLayout.OriginX;
-            if(!CurrentPassages.FreeSpans || CurrentPassages.OpenTravel(kind,river-1,y,river+1,y))
+            if(!CurrentPassages.FreePlacement || CurrentPassages.OpenTravel(kind,river-1,y,river+1,y))
                 throw new InvalidOperationException("March bypassed river clearance");
             var priorMap=physicalSpans;
-            physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(true,b.Id,1,Hull.Tower,a.MapX,y,scale:Scale)});
+            physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(b.Id,1,Hull.Tower,a.MapX,y,scale:Scale)});
             Build();
             if(grid.Alone(0) || grid.OpenGround(0) || Walkable(a,a.X,a.Y))
                 throw new InvalidOperationException("Changed walls kept stale clearance");
@@ -1328,11 +1328,80 @@ namespace Crossing
             CheckSweepProjection();
             CheckTravelRounding();
             CheckLaneBounds(x,y,step);
+            CheckPassingTravel();
             CheckFrozenClips(step);
             CheckEscapedRanks(step);
             CheckSweepMasks(y,step);
             CheckHeldTravel(x,y,step);
             CheckBufferedTravel(x,y,step);
+        }
+
+        // After a sidestep, the next turn can continue on either side.
+        // Cover a stride and one reuse. A farther move must
+        // still invalidate the list before the next actor reads occupancy.
+        internal void CheckPassingTravel()
+        {
+            units.Clear(); quarters.Clear();
+            var a=RidgeAdd(0,Hull.Worker,(0,0));
+            var b=RidgeAdd(1,Hull.Worker,(0,0));
+            int gap=Gap(a,b);
+            while(units.Count<CandidateGrid.MinRoster) RidgeAdd(0,Hull.Worker,(0,4*gap));
+            a.SetPath(new());
+            a.Path!.Push((gap,0));
+            double stride=(double)a.Speed/Rate;
+            foreach(int sign in new[]{-1,1})
+            {
+                var grid=candidates=new CandidateGrid();
+                a.Turn=sign;
+                a.AvoidId=b.Id;
+                a.X=.25; a.Y=sign*.5;
+                b.X=a.X; b.Y=a.Y+sign*(gap+stride-1);
+                var cut=units.Select(u=>(u.X,u.Y)).ToArray();
+                void Build() => grid.Build(this,RidgePhase.Travel,units.Count);
+                double next=a.Y+sign*stride;
+                void Check(bool warm)
+                {
+                    Build();
+                    if(!grid.OnRoute(0,a.Kind,cut[0],a.X,next) ||
+                        !grid.OnRoute(0,a.Kind,cut[0],a.X,a.Y-sign*stride) ||
+                        ConflictRows(a,a.X,next,true,cut,grid,0)!=b ||
+                        ConflictRows(a,a.X,next,true,cut,null)!=b ||
+                        TravelNeighborhoods.Fallback!=0 || TravelNeighborhoods.Reused!=(warm?1:0))
+                        throw new InvalidOperationException("Repeated passing stride lost its ordered neighborhood");
+                }
+                Check(false); Check(true);
+                a.Y-=sign*stride;
+                grid.Moved(this,0,a,cut[0].X,cut[0].Y);
+                if(TravelNeighborhoods.Escaped!=0)
+                    throw new InvalidOperationException("A single passing stride escaped its rebuilt bound");
+                cut[0]=(a.X,a.Y);
+                Build();
+                if(!grid.OnRoute(0,a.Kind,cut[0],a.X,a.Y-sign*stride) ||
+                    ConflictRows(a,a.X,a.Y-sign*stride,true,cut,grid,0)!=null ||
+                    ConflictRows(a,a.X,a.Y-sign*stride,true,cut,null)!=null ||
+                    TravelNeighborhoods.Reused!=1)
+                    throw new InvalidOperationException("Passing actor rebuilt its list before the next legal turn");
+                double reach=CandidateGrid.TravelBox.PassingStrides*stride;
+                a.Y=sign*(reach+2);
+                grid.Moved(this,0,a,cut[0].X,cut[0].Y);
+                if(TravelNeighborhoods.Escaped!=1 ||
+                    ConflictRows(b,b.X,b.Y,true,cut,grid,1)!=a ||
+                    ConflictRows(b,b.X,b.Y,true,cut,null)!=a)
+                    throw new InvalidOperationException("Passing bound masked a later overlap");
+
+                // A distant goal must not carry the passing width down
+                // the full lane. A blocker beyond the cached horizon
+                // starts clear even though it overlaps a longer route.
+                a.X=0; a.Y=0;
+                b.X=gap+Math.Ceiling(reach)+2; b.Y=0;
+                cut[0]=(a.X,a.Y); cut[1]=(b.X,b.Y);
+                grid=candidates=new CandidateGrid();
+                Build();
+                if(ConflictRows(a,stride,0,true,cut,grid,0)!=null ||
+                    ConflictRows(a,stride,0,true,cut,null)!=null ||
+                    TravelNeighborhoods.Visits!=0 || !grid.Alone(0))
+                    throw new InvalidOperationException("Passing stride kept a remote blocker");
+            }
         }
 
         // Staged relative motion only. Each pair has a single closest
@@ -1532,8 +1601,8 @@ namespace Crossing
                             throw new InvalidOperationException("Unexpected borrowed obstruction");
                     int borrowed=Reads()-start;
                     if(GC.GetAllocatedBytesForCurrentThread()!=allocated || opened!=4 ||
-                        visits!=attempts*count || visits!=grid.TrafficWork.Visits-visited ||
-                        scalar-borrowed+opened<4*(visits-attempts) || borrowed>opened+4*attempts)
+                        visits!=attempts*(count-1) || visits!=grid.TrafficWork.Visits-visited ||
+                        scalar-borrowed+opened<4*visits || borrowed>opened+4*attempts)
                         throw new InvalidOperationException($"Travel reads scalar={scalar} borrowed={borrowed} visits={visits}");
                     Console.WriteLine($"Travel span acquisitions scalar={scalar} borrowed={borrowed} opened={opened} visits={visits}");
 
@@ -1914,8 +1983,8 @@ namespace Crossing
             var mask=new CandidateGrid.SweepMask(step);
             Probe(ref mask,-step,null);
             Probe(ref mask,step,b);
-            if(TravelNeighborhoods.MaskHits!=1 || TravelNeighborhoods.Clipped!=0)
-                throw new InvalidOperationException("Same-cell tangent discarded a reachable row");
+            if(TravelNeighborhoods.MaskHits!=1 || TravelNeighborhoods.Clipped!=0 || TravelNeighborhoods.Visits!=2)
+                throw new InvalidOperationException("Same-cell tangent lost a blocker or revisited its mover");
 
             long allocated=GC.GetAllocatedBytesForCurrentThread();
             for(int i=0;i<CandidateGrid.MinRoster;i++)
@@ -1927,6 +1996,21 @@ namespace Crossing
             if(GC.GetAllocatedBytesForCurrentThread()!=allocated)
                 throw new InvalidOperationException("Warmed passing probes allocated storage");
 
+            // A near miss just beyond one stride used to survive a mask
+            // built on the approach, then get read again on the retreat.
+            // The reachable control above must still hit on probe two.
+            b.X=centre+gap+step+4;
+            grid.Build(this,RidgePhase.Travel);
+            mask=new CandidateGrid.SweepMask(step);
+            Probe(ref mask,step,null);
+            Probe(ref mask,-step,null);
+            if(TravelNeighborhoods.Clipped!=1 || TravelNeighborhoods.MaskHits!=1 ||
+                TravelNeighborhoods.Visits!=1)
+                throw new InvalidOperationException("Revisited a blocker outside the passing radius");
+            // A larger probe in the same cells must discard the clipped
+            // selection before reading the newly reachable blocker.
+            Probe(ref mask,step+5,b);
+
             int far=3*(step+1);
             b.X=centre+gap+far;
             grid.Build(this,RidgePhase.Travel);
@@ -1935,7 +2019,7 @@ namespace Crossing
             Probe(ref mask,step,null);
             Probe(ref mask,far+1,b);
             var w=TravelNeighborhoods;
-            if(w.DirectQueries!=2 || w.MaskHits!=1 || w.Clipped!=1 || w.Visits!=2*units.Count+1)
+            if(w.DirectQueries!=2 || w.MaskHits!=1 || w.Clipped!=1 || w.Visits!=2)
                 throw new InvalidOperationException("Overlong sweep kept clipped rows or ordinary tangents repeated them");
 
             // Only the second probe reaches the adjacent cell. Align its
@@ -1949,8 +2033,25 @@ namespace Crossing
             Probe(ref mask,-cross,null);
             Probe(ref mask,cross,b);
             if(TravelNeighborhoods.MaskChanges!=1 || TravelNeighborhoods.DirectQueries!=2 ||
-                TravelNeighborhoods.MaskHits!=0 || TravelNeighborhoods.Visits!=units.Count+1)
+                TravelNeighborhoods.MaskHits!=0 || TravelNeighborhoods.Visits!=1)
                 throw new InvalidOperationException("Passing across a cell boundary did not refresh the mask");
+
+            // Compact the last actor into row zero while keeping the
+            // blocker at rank zero. Clearing the row loses this blocker.
+            var moved=RidgeAdd(0,kind,(b.MapX-gap,b.MapY));
+            if(!units.Remove(a) || moved.Row!=0 || units[0]!=b || units[1]!=moved)
+                throw new InvalidOperationException("Missing compacted mover");
+            grid.Build(this,RidgePhase.Travel);
+            mask=new CandidateGrid.SweepMask(step);
+            foreach(int dx in new[]{-step,step})
+            {
+                var expected=dx<0 ? null : b;
+                if(ConflictRows(moved,moved.X+dx,y,true,default,grid,ref mask,-1)!=expected ||
+                    ConflictRows(moved,moved.X+dx,y,true,default,null)!=expected)
+                    throw new InvalidOperationException("A compacted mover hid its blocker");
+            }
+            if(TravelNeighborhoods.Visits!=2)
+                throw new InvalidOperationException("Compacted mover remained in the passing mask");
         }
 
         // Staged tie at a ferry ramp. Only these two boarding legs have
@@ -2126,19 +2227,26 @@ namespace Crossing
                     batch.Prepare(this);
                     if(!new MarchBatch.Joined(this,batch).TryStep(this,0,a,goal,(a.X,a.Y),a.Speed,out var stride,out var proof) || proof.Traffic==0 ||
                         !grid.Unpublished(0)) throw new InvalidOperationException("Missing joined proof control");
+                    using var live=new TravelBlockers(this);
+                    if(!proof.Ground || !live.Kinds.Holds(grid))
+                        throw new InvalidOperationException("Missing forward sweep control");
                     if(!crossing)
                     {
-                        grid.AcceptProof(0,proof);
-                        Check(0,units[local]);
-                        if(TravelNeighborhoods.Visits!=local || TravelNeighborhoods.Fallback!=0)
+                        var accepted=grid.AcceptProof(0,proof,in live.Kinds,true);
+                        var first=new CandidateGrid.SweepMask(step);
+                        if(accepted.Step!=CandidateGrid.ForwardStep.Listed || accepted.Preview!=0 ||
+                            ConflictRows(a,stride.X,stride.Y,true,origins,grid,ref first,0,in live,true,proof.Traffic)!=units[local] ||
+                            ConflictRows(a,stride.X,stride.Y,true,origins,null)!=units[local] ||
+                            TravelNeighborhoods.Visits!=local || TravelNeighborhoods.Fallback!=0 || TravelNeighborhoods.Used!=1)
                             throw new InvalidOperationException("Rejoined spill read a partial list");
                         return;
                     }
                     b.Y=y-2*gap;
                     grid.Moved(this,1,b,origins[1].X,origins[1].Y);
-                    var preview=grid.AcceptProof(0,proof).Preview;
-                    var mask=new CandidateGrid.SweepMask(step,preview);
-                    if(!grid.Unpublished(0) || TravelNeighborhoods.Escaped!=1 || TravelNeighborhoods.Rejected!=1 ||
+                    var rejected=grid.AcceptProof(0,proof,in live.Kinds,true);
+                    var mask=new CandidateGrid.SweepMask(step,rejected.Preview);
+                    if(rejected.Step!=CandidateGrid.ForwardStep.Unknown || rejected.Preview==0 ||
+                        !grid.Unpublished(0) || TravelNeighborhoods.Escaped!=1 || TravelNeighborhoods.Rejected!=1 ||
                         ConflictRows(a,stride.X,stride.Y,true,origins,grid,ref mask,0)!=b ||
                         TravelNeighborhoods.EscapePrepared!=1 || TravelNeighborhoods.EscapeFiltered!=1 ||
                         ConflictRows(a,stride.X,stride.Y,true,origins,null)!=b ||
@@ -2501,8 +2609,11 @@ namespace Crossing
             bool Same(int tx,bool expected)
             {
                 grid.Obstructions(rows,this,gun,tx,y,false);
-                return Assigned(gun,tx,y,rows:rows)==expected && Assigned(gun,tx,y)==expected;
+                return AssignedScan(gun,tx,y,null,rows)==expected && Assigned(gun,tx,y)==expected;
             }
+            bool Place(int tx,bool expected) =>
+                FiringPlaceTaken(gun,tx,y,grid,rows)==expected &&
+                FiringPlaceTaken(gun,tx,y,null,default)==expected;
             if(!Same(old,true) || !Same(old+gap-1,true) || !Same(old+gap,false) || !Same(newer,false))
                 throw new InvalidOperationException("Pursuit used the wrong separation or the physical position");
             blocker.TargetX=newer;
@@ -2513,6 +2624,22 @@ namespace Crossing
             grid.Book(this,1);
             if(!Same(newer,false) || !Same(x,true))
                 throw new InvalidOperationException("Pursuit lost a stopped mover");
+
+            // New target claims must not hide the old body or expose a
+            // foreign order. The synthetic owner and enemy overlap above
+            // tests reservations. Separate the poses for physical checks.
+            blocker.TargetX=newer;
+            other.X=x-3*Gap(gun,other);
+            grid.BuildBookings(this);
+            if(!Same(x,false) || !Place(x,true) || !Place(old,false) || !Place(newer,true))
+                throw new InvalidOperationException("Pursuit confused current positions and destination claims");
+            if(!RidgeVisible(gun.Seat,other) || !Place(other.MapX,true) ||
+                !Place(other.MapX-Gap(gun,other),false))
+                throw new InvalidOperationException("Visible occupied firing point or exact contact was misclassified");
+            other.TargetX=x-grid.Pitch*5;
+            grid.Book(this,2);
+            if(!Place(other.MapX,true) || !Place(other.TargetX,false) || !Place(old,false))
+                throw new InvalidOperationException("An enemy order changed the available firing positions");
         }
 
         internal void StageSensorNight()
@@ -2701,7 +2828,7 @@ namespace Crossing
             if(RidgeVisible(0,vacant.X,vacant.Y) || RidgeVisible(1,vacant.X,vacant.Y) ||
                RidgeVisible(0,east) || RidgeVisible(1,west))
                 throw new InvalidOperationException("Salvage test needs distinct observers and an unseen site");
-            int capacity=RidgeEconomy.Capacity;
+            int capacity=RidgeEconomy.WreckLimit;
             EnterPhase(RidgePhase.Combat);
             PrepareCandidates(Phase);
             var grid=candidates!;
@@ -3280,7 +3407,7 @@ namespace Crossing
         {
             var rules = config.ToArray();
             rules[GridField("capacity")] = perSeat;
-            Require(RidgeConfig.TryCreate(rules,true,out var host),"Full formation settings");
+            Require(RidgeConfig.TryCreate(rules,out var host),"Full formation settings");
             if (dense) return CapacityGame(host,solo:false);
             Require(RidgeMap.TryRollBoard(68231,false,host.CoverCount,null,out var board),
                 "Missing playable survey for spread formation");
@@ -3679,7 +3806,7 @@ namespace Crossing
             Require(start.Staged && count>=Duel.IndexedRoster,"Missing staged Scout crossing");
             var direct=start.Fork(game.Tick);
             direct.UseCandidateScans(blockers:true,shooters:true);
-            long hits=0,changed=0,queries=0,clipped=0,visits=0,sweeps=0,passed=0,blocked=0,attempts=0;
+            long hits=0,changed=0,queries=0,clipped=0,visits=0,sweeps=0,passed=0,second=0,blocked=0,attempts=0;
             for(int i=0;i<Duel.Rate;++i)
             {
                 game.Step(); direct.Step();
@@ -3690,20 +3817,23 @@ namespace Crossing
                         $"Crossing changed seat {seat} at {i}");
                 hits+=w.MaskHits; changed+=w.MaskChanges; queries+=w.DirectQueries+w.Fallback;
                 clipped+=w.Clipped; visits+=w.Visits; sweeps+=w.Sweeps;
-                blocked+=w.Blocked; attempts+=w.Passing; passed+=w.Passed;
+                blocked+=w.Blocked; attempts+=w.Passing; passed+=w.Passed; second+=w.SecondPassed;
                 if(i==0)
                     Require(w.Blocked==count && w.Passing==count && w.Passed>0 && w.Passed<count &&
                         w.Moved==w.Passed && w.MaskHits>0 && w.Clipped>0 && w.EscapeQueries>0 &&
                         direct.TravelBuilds==0,"Missing blocked and clear tangents after earlier movers escaped");
             }
-            Require(hits>attempts && changed>0 && clipped>0 && sweeps>0 && passed<attempts && attempts<=blocked,
+            // A complete list can answer either tangent without a cell
+            // mask. Count actual successes on both sides independently.
+            Require(second>0 && second<passed && hits>0 && changed>0 && clipped>0 &&
+                sweeps>0 && passed<attempts && attempts<=blocked,
                 "Opposing files never exercised both tangents and a fresh sweep");
             Require(game.TravelBorrowed>0 && direct.TravelBorrowed==0,"Opposing files missed live and direct controls");
             Console.WriteLine($"Borrowed travel queries={game.TravelBorrowed} direct={direct.TravelBorrowed}");
             Require(game.RoundedSkipped>0 && game.RoundedExecuted>0 && direct.RoundedSkipped==0 && direct.RoundedExecuted>0,
                 "Missing filtered and unfiltered rounded collision paths");
             Console.WriteLine($"Rounded sweeps skipped={game.RoundedSkipped} kept={game.RoundedExecuted} direct={direct.RoundedExecuted}");
-            Console.WriteLine($"Opposing {count} blocked={blocked} attempts={attempts} passed={passed} " +
+            Console.WriteLine($"Opposing {count} blocked={blocked} attempts={attempts} passed={passed} second={second} " +
                 $"hits={hits} changes={changed} queries={queries} clipped={clipped} visits={visits} sweeps={sweeps}");
             CapacityReplay(history,game);
         }

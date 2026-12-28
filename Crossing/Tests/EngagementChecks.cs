@@ -612,7 +612,7 @@ namespace Crossing
                     throw new InvalidOperationException("A same-size roster change retained directed ranks.");
                 int field=RidgeConfig.IndexOf("damagePercent");
                 var before=Config;
-                if(!before.TrySet(field,RidgeConfig.WorldSetting(field).Min,layout.WorldScale,out var lower) ||
+                if(!before.TrySet(field,RidgeConfig.Setting(field).Min,out var lower) ||
                     before[field]==lower[field]) throw new InvalidOperationException("Missing live balance setting");
                 Reject("rules",()=>{ Config=lower; ConfigRevision++; },()=>{ Config=before; ConfigRevision++; });
                 rival.Health=0;
@@ -709,7 +709,7 @@ namespace Crossing
                 if(visible!=(masked ? both|(1<<witness.Seat) : both) || disclosed!=both)
                     throw new Exception($"Missing partial impact control targets={visible} sources={disclosed}.");
                 selected=sources=0;
-                var result=RidgeImpactResult.Resolve(gun.Damage,100,0,CombatRules);
+                var result=RidgeImpactResult.Resolve(gun.Damage,100,0);
                 var hit=RidgeShot(gun,victim,result,false,new MapSight(grid,rows),line);
                 if(hit.Targets!=visible || hit.Sources!=disclosed)
                     throw new Exception($"Stale impact sight hint={hint} masked={masked} " +
@@ -2126,7 +2126,7 @@ namespace Crossing
             // The same archive gives independent cuts before the opening
             // orders (moving ranks) and after them (many directed volleys).
             const int seats=RidgeCapacity.Participants;
-            var source=ActiveRoster(2*RidgeCandidateKernel.Width*seats,seats,2,crossfire:true);
+            var source=ActiveRoster(2*RidgeCandidateKernel.Width*seats,seats,CrossfireTicks,crossfire:true);
             foreach(bool directed in new[]{false,true})
             {
                 Duel Cut() => source.Fork(source.StartTick,directed ? -1 : 0);
@@ -2181,7 +2181,7 @@ namespace Crossing
         private static void PendingVolley(bool lethal)
         {
             // Use two human seats so both private reports are legal network packets.
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,worldScale:true);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore);
             Scenario.Order(game,0,Ready);
             Scenario.Order(game,1,Ready);
             int producer=Own(game,0,Hull.Base).Id;
@@ -2226,7 +2226,7 @@ namespace Crossing
 
             const int seats=4;
             int field=GridField("sightPercent");
-            Require(MatchFixtures.Rules(seats).TrySet(field,RidgeConfig.WorldSetting(field).Min,out var tuned),
+            Require(MatchFixtures.Rules(seats).TrySet(field,RidgeConfig.Setting(field).Min,out var tuned),
                 "Rejected point sight preset");
             var profiles=new Duel(new RidgeDeployment(
                 new RidgeRoster(MatchFixtures.People(seats,teamSize:2,sight:true)),RidgeMap.Reference,tuned));

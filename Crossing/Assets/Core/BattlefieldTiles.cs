@@ -193,20 +193,30 @@ namespace Crossing
         // Borrow the forward nodes only until integration completes. One
         // slot per turn covers the indexed heap and the smaller directory
         // of active tiles. No extra lane allocation or full adjacency table.
-        private struct PendingTurn
+        // The route graph and the terrain search use the same heap order
+        // without paying for one another's per-node state.
+        private interface IFrontierEntry
+        {
+            int Heap { get; set; }
+            int Position { get; set; }
+        }
+
+        private struct PendingTurn : IFrontierEntry
         {
             internal double Ceiling;
-            internal int Tile,Heap,Position;
+            internal int Tile;
+            public int Heap { get; set; }
+            public int Position { get; set; }
             internal int Sibling,SourceWord;
             internal uint Sources;
         }
 
-        private ref struct Frontier
+        private ref struct Frontier<T> where T:struct,IFrontierEntry
         {
-            private readonly Span<PendingTurn> slots;
+            private readonly Span<T> slots;
             private readonly ReadOnlySpan<double> distance;
             private int count;
-            internal Frontier(Span<PendingTurn> slots,ReadOnlySpan<double> distance)
+            internal Frontier(Span<T> slots,ReadOnlySpan<double> distance)
             {
                 this.slots=slots;
                 this.distance=distance;
@@ -312,9 +322,9 @@ namespace Crossing
         private static int SelectIncoming(CornerRows.Incoming incoming,int exit,
             ReadOnlySpan<uint> present,Span<PendingTurn> slots,int aliases,int active,ref FlowWork work)
         {
-            // A tile expansion must at least test every active bound.
-            // Keep that path when reading the words and their possible
-            // origins would cost more. An aborted probe changes no label.
+            // A tile expansion must at least test every active bound
+            // and every point in a tile with no finite price ceiling.
+            // An aborted probe changes no label.
             int left=active-present.Length-aliases;
             if(left<=0) return -1;
             int count=0;
@@ -336,7 +346,7 @@ namespace Crossing
         static partial void FlowBuilt(FlowWork work);
 
         private static void Relax(int i,in Turn origin,int j,in Turn exit,double onward,
-            Span<double> distance,Span<ushort> next,ref Frontier queue,Passage allows,ref FlowWork work)
+            Span<double> distance,Span<ushort> next,ref Frontier<PendingTurn> queue,Passage allows,ref FlowWork work)
         {
             double cost=onward+Length((double)origin.X-exit.X,(double)origin.Y-exit.Y);
             // Strict improvement only. Each successor is already
@@ -359,7 +369,7 @@ namespace Crossing
             if(scratch.Length<length || distance.Length<length || next.Length<length)
                 throw new ArgumentException("Incomplete turn field.");
             var slots=MemoryMarshal.Cast<Corner,PendingTurn>(scratch).Slice(0,length);
-            var queue=new Frontier(slots,distance);
+            var queue=new Frontier<PendingTurn>(slots,distance);
             var ranges=tiles?.Ready==true ? tiles.Ranges : default;
             var ids=ranges.IsEmpty ? default : tiles!.Ids;
             // Span equality checks starting address and length in O(1).
@@ -382,7 +392,7 @@ namespace Crossing
             var incoming=graph==null ? default : new CornerRows.Incoming(graph,tiles,turns);
             Span<ushort> firstByRow=default;
             Span<uint> present=default;
-            int aliases=0;
+            int aliases=0,uncapped=0;
             if(graph!=null)
             {
                 // Only the first length PendingTurns belong to the heap.
@@ -416,7 +426,7 @@ namespace Crossing
                     }
                     firstByRow[row]=(ushort)head;
                     if(head==0) present[row>>4]&=~(1u<<((row&15)*2));
-                    int chosen=SelectIncoming(incoming,row,present,slots,aliases,active,ref work);
+                    int chosen=SelectIncoming(incoming,row,present,slots,aliases,active+uncapped,ref work);
                     if(chosen>=0)
                     {
                         // Skipping the tile pass leaves only *higher*
@@ -440,6 +450,11 @@ namespace Crossing
                         continue;
                     }
                 }
+                // Every unsettled origin with infinite cost leaves its
+                // tile's ceiling infinite. Finite forward bounds cannot
+                // reject that tile until a sweep actually reprices it.
+                // A mask pass leaves the previous tile bounds untouched.
+                uncapped=0;
                 for(int k=0;k<active;)
                 {
                     int tile=slots[k].Tile;
@@ -475,6 +490,7 @@ namespace Crossing
                         ceiling=Math.Max(ceiling,distance[i]);
                     }
                     slots[tile].Ceiling=ceiling;
+                    if(double.IsPositiveInfinity(ceiling)) uncapped+=end-first;
                     if(ceiling==0) slots[k].Tile=slots[--active].Tile;
                     else k++;
                 }
@@ -633,9 +649,22 @@ namespace Crossing
                 work.Arcs=edges;
                 var fields=distances.Reserve(game,3*n);
                 directions.Reserve(game,n);
-                // An extremal turn of the first occupied tile provides a
-                // pair of directed landmark bounds for later destinations.
+                // A coastal tile can be a single isolated rock. Place the
+                // directed landmark at the western extent of the largest
+                // connected component instead. Keep tile order for ties.
+                // Connectivity only selects a bound and never grants a leg.
                 int anchor=ids[0];
+                if(work.Components>1)
+                {
+                    slots.Clear();
+                    foreach(int i in ids) slots[nodes[i].Component].Sibling++;
+                    foreach(int i in ids)
+                    {
+                        int size=slots[nodes[i].Component].Sibling;
+                        int best=slots[nodes[anchor].Component].Sibling;
+                        if(size>best || size==best && points[i].X<points[anchor].X) anchor=i;
+                    }
+                }
                 anchorComponent=nodes[anchor].Component;
                 for(int k=1;k<=2;k++)
                 {
@@ -643,7 +672,7 @@ namespace Crossing
                     field.Fill(double.PositiveInfinity);
                     field[anchor]=0;
                     slots.Clear();
-                    var queue=new Frontier(slots,field);
+                    var queue=new Frontier<PendingTurn>(slots,field);
                     queue.Decrease(anchor);
                     Walk(ref queue,field,default,forward:k==1,ref work);
                 }
@@ -656,7 +685,7 @@ namespace Crossing
                 MemoryMarshal.Cast<Corner,PendingTurn>(
                     game.Navigation.Search.Reserve(game,n)).Slice(0,n);
 
-            private void Walk(ref Frontier queue,Span<double> field,Span<ushort> next,bool forward,ref Work work)
+            private void Walk(ref Frontier<PendingTurn> queue,Span<double> field,Span<ushort> next,bool forward,ref Work work)
             {
                 var nodes=vertices.Span;
                 var links=arcs.Span;
@@ -801,7 +830,7 @@ namespace Crossing
                     var links=arcs.Span;
                     var weights=prices.Span;
                     var points=directory.Points;
-                    var queue=new Frontier(slots,field);
+                    var queue=new Frontier<PendingTurn>(slots,field);
                     for(int i=1;i<n;i++)
                     {
                         bool invalid=slots[i].Tile!=0;

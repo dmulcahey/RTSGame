@@ -597,6 +597,9 @@ namespace Crossing.Editor
                 // missing completion must block replacement across owners.
                 var heldGroups=new List<GraphicsBuffer>();
                 var completedGroups=new List<Action>();
+                int dispatched=0;
+                table.InspectSubmission=(_,_,_,_,count)=>dispatched+=count;
+                bank.InspectSubmission=(_,_,_,_,_)=>throw new InvalidOperationException("Unscoped BRG fallback.");
                 void OpenGroup()
                 {
                     table.Begin(lens,false,false);
@@ -611,17 +614,21 @@ namespace Crossing.Editor
                         heldGroups.Add(table.DeferGroupRelease(completedGroups.Add));
                         if(i<Stream.Depth-1) table.Clear();
                     }
-                    // Queue the third generation. A second Submit in this
-                    // frame retires it before the direct path checks capacity.
-                    table.Submit();
+                    // DeferGroupRelease already marked the last group in flight.
+                    // Retire its owner, then exercise normal scoped submission
+                    // while every queued buffer is still waiting for completion.
                     Check(!table.Deferred && table.GroupRows==1,"Third generation failed before the camera cut.");
+                    table.Clear();
+                    table.Begin(lens,false,false);
+                    table.Add(bank);
                     table.Submit();
                     Check(table.Deferred && RidgePlanting.StorageBlocked && completedGroups.Count==Stream.Depth && heldGroups.TrueForAll(b=>b.IsValid()) &&
                         table.GroupRows==0 && table.DirectRows.Count==0,"BRG backpressure crossed a queued observer.");
                     table.Begin(lens,true,false);
                     table.Add(bank);
                     table.Submit();
-                    Check(table.Deferred && table.GroupRows==0,"Pressure bypassed a refused same-frame submission.");
+                    Check(table.Deferred && table.GroupRows==0 && dispatched==0,
+                        "Pressure bypassed a refused same-frame submission.");
                 }
                 finally
                 {
@@ -629,6 +636,13 @@ namespace Crossing.Editor
                     foreach(var done in completedGroups) done();
                 }
                 Check(!RidgePlanting.StorageBlocked && heldGroups.TrueForAll(b=>!b.IsValid()),"A delayed BRG release failed.");
+                table.Begin(lens,false,false);
+                table.Add(bank);
+                table.Submit();
+                Check(!table.Deferred && dispatched==1,"Completed observer failed to resume bounded dispatch.");
+                table.Clear();
+                table.InspectSubmission=null;
+                bank.InspectSubmission=null;
                 OpenGroup();
                 Check(!table.Deferred && table.GroupRows==1,"An unchanged camera reused retired BRG flags.");
                 table.Clear();

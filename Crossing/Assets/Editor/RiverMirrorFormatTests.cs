@@ -17,6 +17,231 @@ namespace Crossing.Editor
             if (!valid) throw new InvalidOperationException(reason);
         }
 
+        // Test lights, binding and optics against a known wet triangle at
+        // the aim point, independent of changing production geography.
+        internal static RiverMirror.Footprint WaterAt(Vector3 centre)
+        {
+            var water = new RiverMirror.Footprint();
+            water.Add(centre - Vector3.right,centre + Vector3.right,centre + Vector3.forward,Vector3.up);
+            return water;
+        }
+
+        // Bounding water displacement is independent of a pending apron.
+        // No renderer or depth reads needed. Reject a generic footprint
+        // matching the channel's dimensions and any unknown mixed patch.
+        private static void VerifyChannelBounds()
+        {
+            const float pitch=8;
+            float top=ValleyFall.Water;
+            var patch=new RiverMirror.Footprint();
+            Vector3 a=new Vector3(0,top,RidgeMap.DrainageStart*.001f+pitch), b=a+Vector3.right, c=a+Vector3.forward;
+            var pad=new Vector3(1,4,0);
+            // A horizontal clipping plane separating the real surface from
+            // the extra two metres reserved for the open lower channel.
+            var above=new[]{new Plane(Vector3.up,-(top+1))};
+            var swell=new[]{new Plane(Vector3.up,-(top+.06f))};
+            bool Visible(Plane[] planes,bool projected=true)
+            {
+                Require(patch.Intersects(planes,projected,out bool visible),"Lost direct-depth coverage.");
+                return visible;
+            }
+            patch.AddChannel(a,b,c,pad);
+            Require(patch.PendingCuts && !Visible(above) && Visible(swell) && Visible(above,false),
+                "Upper-channel displacement changed direct depth or dropped supported waves.");
+            patch.PendingCuts=false;
+            Require(!Visible(above),"Stable upper-channel receiver depended on footing state.");
+            patch.Add(a,b,c,pad);
+            Require(Visible(above),"Coincident unknown water borrowed a channel proof.");
+            patch.Clear();
+            patch.AddChannel(a,b,c+Vector3.up,pad);
+            Require(Visible(above),"Non-level water was treated as a flat wave.");
+            patch.Clear();
+            patch.AddChannel(a,b,c,pad+Vector3.up);
+            Require(Visible(above),"Unexpected displacement borrowed the channel proof.");
+            patch.Clear();
+            var lower=Vector3.back*(pitch+1);
+            patch.AddChannel(a+lower,b+lower,c+lower,pad);
+            Require(Visible(above),"The handoff clipped a possible lower-channel wake.");
+            patch.Clear();
+            Require(!patch.Intersects(above,true,out bool exposed) && !exposed,"Retired channel retained a receiver.");
+        }
+
+        // CPU geometry only. A wet frustum and centre hit may coexist with
+        // an exposed edge, small interior aperture or new survey. All must
+        // fall back to rendering. No target, draw, readback or prior frame.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyDryBank()
+        {
+            VerifyChannelBounds();
+            var owner=new GameObject("Receiver coverage control");
+            var view=new GameObject("Receiver control lens");
+            var stone=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
+            var ground=new Mesh { indexFormat=IndexFormat.UInt32 };
+            var slit=new Mesh { indexFormat=IndexFormat.UInt32 };
+            var narrow=new Mesh { indexFormat=IndexFormat.UInt32 };
+            var gap=new Mesh { indexFormat=IndexFormat.UInt32 };
+            try
+            {
+                var points=new Vector3[16];
+                var faces=new int[54];
+                int at=0;
+                for(int z=0;z<4;z++)
+                for(int x=0;x<4;x++)
+                {
+                    int i=z*4+x;
+                    points[i]=new Vector3(4*x-6,0,4*z-6);
+                    if (x==3 || z==3) continue;
+                    faces[at++]=i; faces[at++]=i+4; faces[at++]=i+5;
+                    faces[at++]=i; faces[at++]=i+5; faces[at++]=i+1;
+                }
+                ground.vertices=points; ground.triangles=faces;
+                // Remove an off-axis triangle next to the centre quad. The
+                // central ray still lands on the bank.
+                slit.vertices=points;
+                slit.SetTriangles(faces,3,faces.Length-3,0);
+                var picker=owner.AddComponent<MeshCollider>();
+                var filter=owner.AddComponent<MeshFilter>();
+                var draw=owner.AddComponent<MeshRenderer>();
+                stone.SetFloat("_Surface",1);
+                stone.SetFloat("_FlushDeck",1);
+                draw.sharedMaterial=stone;
+                var camera=view.AddComponent<Camera>();
+                camera.enabled=false;
+                camera.fieldOfView=60; camera.aspect=1;
+                camera.nearClipPlane=.15f; camera.farClipPlane=50;
+                var start=new Vector3(.17f,5,.31f);
+                view.transform.SetPositionAndRotation(start,Quaternion.Euler(90,0,0));
+                var wet=WaterAt(Vector3.down*2);
+                // Keep real water behind the slit, the narrow gap and the
+                // exposed side of a shifted lens in the full-window controls.
+                var floor=Vector3.down*2;
+                wet.Add(floor+new Vector3(-12,0,-12),floor+new Vector3(12,0,-12),
+                    floor+new Vector3(0,0,12),Vector3.up);
+                var other=new RiverMirror.Footprint();
+                void Bind(Mesh mesh)
+                {
+                    picker.sharedMesh=filter.sharedMesh=mesh;
+                    wet.BindBank(filter,mesh,picker,stone);
+                }
+                bool Blocked()
+                {
+                    var planes=GeometryUtility.CalculateFrustumPlanes(camera);
+                    return wet.Screened(camera,planes,other);
+                }
+                Bind(ground);
+                Require(!Blocked(),"An unconfirmed report certified a bank.");
+                wet.PendingCuts=false;
+                Require(wet.Intersects(GeometryUtility.CalculateFrustumPlanes(camera)) && Blocked(),
+                    "Closed bank failed to cover a wet frustum.");
+                Bind(slit);
+                Require(picker.Raycast(camera.ViewportPointToRay(new Vector3(.5f,.5f)),out _,50) && !Blocked(),
+                    "A ray hit concealed the open seam.");
+                Bind(ground);
+                view.transform.position=start+Vector3.right*4;
+                Require(!Blocked(),"An exposed edge retained coverage across a camera cut.");
+                view.transform.position=start;
+                filter.sharedMesh=slit;
+                Require(!Blocked(),"An apron cut retained coverage from its picker.");
+                filter.sharedMesh=ground;
+                stone.SetVector("_FootingGrid",Vector4.one);
+                Require(!Blocked(),"A shader aperture retained coverage.");
+                stone.SetVector("_FootingGrid",Vector4.zero);
+                wet.PendingCuts=true;
+                Require(!Blocked(),"The next report borrowed an earlier clean grid.");
+                wet.PendingCuts=false;
+                camera.cullingMask=1<<4;
+                Require(!Blocked(),"The other camera borrowed an invisible terrain layer.");
+                camera.cullingMask=-1;
+                draw.forceRenderingOff=true;
+                Require(!Blocked(),"A disabled renderer occluded a receiver.");
+                draw.forceRenderingOff=false;
+                other.Add(Vector3.down,Vector3.down+Vector3.right,Vector3.down+Vector3.forward,Vector3.up*4);
+                Require(!Blocked(),"Fixed-channel waves escaped the combined height bound.");
+                other.Clear();
+                Require(Blocked(),"Restored terrain failed a fresh coverage check.");
+
+                // A 2 cm chart strip crosses the lower part of the image.
+                // The old 1/32 edge hint jumps 12.5 cm over it. Removing
+                // that strip leaves the centre and both outer banks intact.
+                var rows=new[]{-6f,-2.02f,-2f,2f,6f};
+                var grid=new Vector3[4*rows.Length];
+                var closed=new int[(rows.Length-1)*18];
+                at=0;
+                for(int z=0;z<rows.Length;z++)
+                for(int x=0;x<4;x++)
+                {
+                    int i=z*4+x;
+                    grid[i]=new Vector3(4*x-6,0,rows[z]);
+                    if(x==3 || z==rows.Length-1) continue;
+                    closed[at++]=i; closed[at++]=i+4; closed[at++]=i+5;
+                    closed[at++]=i; closed[at++]=i+5; closed[at++]=i+1;
+                }
+                narrow.vertices=grid; narrow.triangles=closed;
+                var broken=new int[closed.Length-18];
+                Array.Copy(closed,broken,18);
+                Array.Copy(closed,36,broken,18,closed.Length-36);
+                gap.vertices=grid; gap.triangles=broken;
+                Bind(narrow);
+                Require(Blocked(),"A connected narrow row lost its exact neighbour.");
+                Bind(gap);
+                Require(picker.Raycast(camera.ViewportPointToRay(new Vector3(.5f,.5f)),out _,50) && !Blocked(),
+                    "A nearby bank concealed a genuine strip gap.");
+                Bind(narrow);
+                Require(Blocked(),"Restored narrow strip failed a fresh coverage check.");
+                wet.Clear();
+                Require(!Blocked(),"A replaced survey retained its old bank.");
+
+                // Keep the camera over an exposed edge but move all possible
+                // reflections behind the intact part of this same bank.
+                view.transform.position=start+Vector3.right*4;
+                wet=WaterAt(floor);
+                wet.PendingCuts=false;
+                Bind(ground);
+                Require(Blocked(),"Dry ground outside the receiver window forced a mirror.");
+                var side=floor+Vector3.right*7;
+                other.Add(side,side+Vector3.right,side+Vector3.forward,Vector3.up);
+                Require(!Blocked(),"An exposed fixed receiver was hidden beside a screened channel.");
+                other.Clear();
+                wet.PendingCuts=true;
+                Require(!Blocked(),"A partial receiver proof crossed a pending footing change.");
+
+                // A diagonal shore clips an empty box corner. A second
+                // triangle may fill it without changing the box at all.
+                var corner=new RiverMirror.Footprint();
+                var a=floor+new Vector3(1,0,7); var b=floor+new Vector3(7,0,1);
+                corner.Add(a,b,floor+new Vector3(7,0,7),Vector3.up);
+                var cut=new Plane(new Vector3(-1,0,-1).normalized,floor+new Vector3(2,0,2));
+                var clip=new[]{cut,new Plane(Vector3.right,20),new Plane(Vector3.forward,20),
+                    new Plane(Vector3.back,20)};
+                bool Empty()
+                {
+                    int budget=1;
+                    var margins=Vector4.one;
+                    return corner.Window(clip,ref margins,ref budget) && margins.Equals(Vector4.one);
+                }
+                Require(corner.Intersects(clip) && Empty(),"The unfilled shore corner contributed.");
+                // X <= 3 and Z <= 3 each admit one end of the shore,
+                // but the sloping edge X + Z = 8 misses their corner.
+                var diagonal=clip;
+                clip=new[]{new Plane(Vector3.left,3),new Plane(Vector3.right,20),
+                    new Plane(Vector3.back,3),new Plane(Vector3.forward,20)};
+                Require(corner.Intersects(clip) && Empty(),"Separate shore tips opened a dry lens corner.");
+                corner.Add(a,b,floor+new Vector3(1,0,1),Vector3.up);
+                Require(!Empty(),"A later receiver in the same box lost the wet corner.");
+                clip=diagonal;
+                Require(!Empty(),"A later receiver in the same box lost its diagonal support.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner); Object.DestroyImmediate(view);
+                Object.DestroyImmediate(slit); Object.DestroyImmediate(ground);
+                Object.DestroyImmediate(narrow); Object.DestroyImmediate(gap);
+                Object.DestroyImmediate(stone);
+            }
+        }
+
         private static void RequireMetal()
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Metal || !SystemInfo.supportsAsyncGPUReadback)
@@ -200,7 +425,7 @@ namespace Crossing.Editor
                 command.transform.LookAt(Vector3.up*plane);
                 command.cullingMask &= ViewRig.ViewerMask(true);
                 command.enabled = true;
-                primary.Prepare();
+                primary.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                 Camera a = primary.Lens, b = companion.Lens;
                 survey.transform.position = a.transform.position;
                 Vector3 shore = new Vector3(0,plane,80), summit = new Vector3(4,plane+12,120);
@@ -238,7 +463,7 @@ namespace Crossing.Editor
                 air.End(survey);
                 Bound(null); // Stale viewer after a nested capture.
                 air.End(a);
-                primary.Prepare();
+                primary.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                 air.Begin(a);
                 Bound(a);
                 air.Clear(); // Aborted callback sequence or scene retirement.
@@ -250,12 +475,12 @@ namespace Crossing.Editor
                 close.enabled = true;
                 using (var replacement = new RiverMirror(close,"B",wideRiver:true))
                 {
-                    replacement.Prepare();
+                    replacement.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     air.Begin(b);
                     Bound(null); // Same eye, different owner of the published return.
                     air.End(b);
                 }
-                companion.Prepare();
+                companion.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                 air.Begin(b);
                 Bound(b);
                 air.End(b);
@@ -323,21 +548,45 @@ namespace Crossing.Editor
                 int companions = Live("Reflected radiance B");
                 using (var mirror = new RiverMirror(lens, "B", wideRiver: true))
                 {
-                    mirror.Prepare();
+                    mirror.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     Require(!mirror.Lens.enabled && mirror.Lens.targetTexture == null &&
                         Live("Reflected radiance B") == companions, "An inactive Ridge mirror was bound or allocated.");
                     lens.transform.position = new Vector3(0, 5, -8);
                     lens.transform.LookAt(Vector3.up * ValleyFall.Water);
                     lens.cullingMask &= ViewRig.ViewerMask(true) & ~(1 << 4);
                     lens.enabled = true;
-                    mirror.Prepare();
+                    mirror.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     Require(!mirror.WaterInView && mirror.Lens.targetTexture == null &&
                         Live("Reflected radiance B") == companions, "A dry lens acquired a reflection.");
                     lens.cullingMask |= 1 << 4;
-                    mirror.Prepare();
+                    mirror.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     var target = mirror.Lens.targetTexture ?? throw new InvalidOperationException("No mirror target at first use.");
                     Require(mirror.Lens.enabled && target.IsCreated() && Shader.GetGlobalTexture(view) == target,
                         "First use failed to bind the reflected target.");
+                    // A lens looking down the old channel must go dry when
+                    // the survey moves. A detached inlet outside that box
+                    // must restore the same target without leaking a stale
+                    // binding into the public survey in between.
+                    var empty = new RiverMirror.Footprint();
+                    var offset = new Vector3(360,0,1070);
+                    var inlet = WaterAt(offset + Vector3.up * ValleyFall.Water);
+                    mirror.Prepare(empty,inlet);
+                    Require(!mirror.WaterInView && !mirror.Lens.enabled &&
+                        Shader.GetGlobalTexture(view) == null && Shader.GetGlobalVector(eye) == Vector4.zero &&
+                        Shader.GetGlobalMatrix(projection) == Matrix4x4.zero, "Dry survey exposed a retired reflection.");
+                    var start = lens.transform.position;
+                    lens.transform.position = start + offset;
+                    mirror.Prepare(empty,inlet,deferBinding:true);
+                    Require(mirror.Lens.enabled && mirror.WaterInView && Shader.GetGlobalTexture(view) == null &&
+                        Shader.GetGlobalVector(eye) == Vector4.zero, "Probe inherited a viewer reflection.");
+                    mirror.Publish();
+                    Require(Shader.GetGlobalTexture(view) == target && Shader.GetGlobalVector(eye).w == 1,
+                        "Detached surveyed inlet did not restore the mirror.");
+                    inlet.Clear();
+                    mirror.Prepare(empty,inlet);
+                    Require(!mirror.Lens.enabled && !mirror.WaterInView, "Previous survey footprint survived its release.");
+                    lens.transform.position = start;
+                    mirror.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     VerifyReflectedAir(command,lens,mirror);
                     Matrix4x4 published = Shader.GetGlobalMatrix(projection);
                     Matrix4x4 expected = RiverMirror.ProjectedView(mirror.Lens.projectionMatrix, mirror.Lens.worldToCameraMatrix);
@@ -349,13 +598,13 @@ namespace Crossing.Editor
                         (mirror.Lens.cullingMask & ((1 << RiverMirror.Landscape) | (1 << 4) | (1 << 5) |
                                                    (1 << RidgePlanting.SurveyLayer))) == 0,
                         "Mirror shadows, terrain or exclusion layers changed.");
-                    mirror.Prepare();
+                    mirror.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     Require(mirror.Lens.targetTexture == target, "The next pass replaced its target.");
                     mirror.Lens.targetTexture = null;
                     target.Release();
                     target.width = 960;
                     target.height = 540;
-                    mirror.Prepare();
+                    mirror.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     Require(mirror.Lens.targetTexture == target && target.IsCreated() && target.mipmapCount == 10 &&
                         Shader.GetGlobalTexture(view) == target, "The resized target was not restored.");
                     lens.enabled = false;
@@ -367,8 +616,8 @@ namespace Crossing.Editor
                 {
                     using (var previous = new RiverMirror(lens, "B", wideRiver: true))
                     {
-                        previous.Prepare();
-                        replacement.Prepare();
+                        previous.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
+                        replacement.Prepare(WaterAt(Vector3.up * ValleyFall.Water));
                     }
                     Require(Shader.GetGlobalTexture(view) == replacement.Lens.targetTexture &&
                         Shader.GetGlobalVector(eye).w == 1, "Late unload invalidated the replacement mirror.");

@@ -103,25 +103,21 @@ namespace Crossing
             internal Unit? Next() => actors==null ? claims.Next() : cursor<actors.Count ? actors[cursor++] : null;
         }
 
-        // A returning hull holds the berth irrespective of its destination
-        // coordinates. Only a skimmer near the mouth delays a new ticket.
-        private bool BerthClaimed(Unit owner,int dock,ShoreSite site,bool launching)
+        // A returning hull reserves the berth even while far from it.
+        private bool BerthClaimed(Unit owner,int dock)
         {
             var plans=new VesselPlans(this,owner.Seat);
             for(var u=plans.Next();u!=null;u=plans.Next())
             {
                 BerthPlanVisited();
                 if(u==owner || u.Health<=0 || !u.Returning || u.Receiver!=dock) continue;
-                if(launching ? u.Kind==Hull.Skimmer && NearMouth(u,site) : RidgeStats.Marine(u.Kind)) return true;
+                if(RidgeStats.Marine(u.Kind)) return true;
             }
             return false;
         }
 
-        private bool SkimmerInbound(Unit producer,ShoreSite site) =>
-            BerthClaimed(producer,producer.Id,site,launching:true);
-
         private bool OccupiedBerth(Unit boat,int dock,ShoreSite site) =>
-            BerthClaimed(boat,dock,site,launching:false) || BlockedApproach(site,boat);
+            BerthClaimed(boat,dock) || BlockedApproach(site,boat);
 
         // Choose by the route the vessel will sail, including the approach.
         // Only our active docks, current contacts and own reservations matter.
@@ -140,7 +136,7 @@ namespace Crossing
             {
                 BerthSiteVisited();
                 if(dock.Kind!=Hull.Dock || dock.Health<=0 || dock.BuildTicks>0 ||
-                   !map.Coast!.TryDock(dock.MapX,dock.MapY,out var site,heading:dock.Heading)) continue;
+                   !map.Coast.TryDock(dock.MapX,dock.MapY,out var site,heading:dock.Heading)) continue;
                 hasDock=true;
                 var berth=site.Berth;
                 if(dock.Id==avoid || OccupiedBerth(boat,dock.Id,site)) continue;
@@ -190,7 +186,7 @@ namespace Crossing
                     // A ticket may have launched since this boat set out.
                     // Yield in open water, before either hull is pinned in
                     // the narrow slip. The regular retry can use another dock.
-                    if(boat.Path.Count>1 && layout.Coast!.TryDock(dock.MapX,dock.MapY,out var approach,heading:dock.Heading) &&
+                    if(boat.Path.Count>1 && layout.Coast.TryDock(dock.MapX,dock.MapY,out var approach,heading:dock.Heading) &&
                        NearMouth(boat,approach) && !RidgeFleet.InApproach(approach,boat.X,boat.Y) &&
                        OccupiedBerth(boat,dock.Id,approach))
                     {
@@ -200,7 +196,7 @@ namespace Crossing
                     if(boat.Stalled>=2*Rate && Tick>=boat.ServiceAt) SkimReturn(boat,dock.Id);
                     return;
                 }
-                if(!layout.Coast!.TryDock(dock.MapX,dock.MapY,out var site,heading:dock.Heading) ||
+                if(!layout.Coast.TryDock(dock.MapX,dock.MapY,out var site,heading:dock.Heading) ||
                    Distance2(boat,site.Berth.X,site.Berth.Y)>1)
                 {
                     SkimReturn(boat);

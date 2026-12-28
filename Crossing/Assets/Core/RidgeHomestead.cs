@@ -5,10 +5,10 @@ using static Crossing.RidgeLayout;
 namespace Crossing
 {
     // The drawn basin determines the starting seam, independently of the
-    // chosen base. Older recordings used a ring around that seam.
+    // chosen base. Deployment can move beyond its suggested pickup area.
     public sealed partial class RidgeHomestead
     {
-        public const int Radius = 18000; // millimetres from the starting seam
+        public const int Radius = 18000; // millimetres for nearby pickup and expanding placement search
         public readonly RidgeSite Site;
         public readonly (int X,int Y)[] Crew;
         public readonly string Reason;
@@ -62,7 +62,7 @@ namespace Crossing
         internal static bool CanPlaceCrew(RuleQuery view,int id,int x,int y)
         {
             var field=view.Layout;
-            if(!field.WorldScale || !field.FreePlacement || view.Tick!=0 || view.Plan!=0 ||
+            if(!field.FreePlacement || view.Tick!=0 || view.Plan!=0 ||
                 !field.Contains(x,y) || field.Blocked(x,y)) return false;
             var own=view.Contact(id);
             if(own==null || own.Seat!=view.Seat || own.Health<=0 || !RidgeStats.Mobile(own.Kind) ||
@@ -76,24 +76,35 @@ namespace Crossing
             return true;
         }
 
+        internal const int Haul=4*Clearance;
+        internal static RidgeHomestead Opening(RidgeMap field,int bank,int basin,RidgeConfig rules)
+        {
+            var p=field.Pad(basin);
+            RidgeMap? land=null;
+            return SurveyAt(field,bank,basin,rules,p.X,p.Y,0,InitialHQ(bank,true),bank,ref land,opening:true);
+        }
+
         // The normal opening lines up pickup and unload faces with room for
         // two traffic lanes. It is a recommendation, never a snap target.
         internal static RidgeHomestead Suggest(RidgeMap map,int seat,int basin,RidgeConfig config,
-            Func<RidgeHomestead,bool>? available=null,Func<RidgeSite,bool>? occupied=null,Duel? game=null)
+            Func<RidgeHomestead,bool>? available=null,Func<RidgeSite,bool>? occupied=null)
         {
-            int bank=Owner(basin), id=InitialHQ(seat,available==null);
-            var pickup=map.PickupAt(HomeNode(basin),SlotCount/2);
-            var face=new RidgeSite(map.WorldScale,id,seat,Hull.Base,0,0,scale:map.Scale,bank:bank)
-                .Delivery(SlotCount/2,false);
-            int x=pickup.X-face.X, y=pickup.Y-face.Y-4*Clearance;
+            if(available==null)
+            {
+                var home=Opening(map,seat,basin,config);
+                if(!home.Allowed) throw new InvalidOperationException($"Starting basin {basin}. {home.Reason}");
+                return home;
+            }
+            int bank=Owner(basin), id=InitialHQ(seat,false);
+            var (x,y)=map.Pad(basin);
             // Share only the empty rehearsal ground for this search. Each
             // candidate still gets its own rotated HQ and crew occupancy.
             RidgeMap? land=null;
             RidgeHomestead? Try(int px,int py)
             {
-                if(available!=null && RidgeBridgePermit.BankOf(px)!=bank) return null;
-                var candidate=SurveyAt(map,seat,basin,config,px,py,0,id,bank,game,ref land,occupied);
-                bool accepted=candidate.Allowed && (available==null || available(candidate));
+                if(RidgeBridgePermit.BankOf(px)!=bank) return null;
+                var candidate=SurveyAt(map,seat,basin,config,px,py,0,id,bank,ref land,occupied);
+                bool accepted=candidate.Allowed && available(candidate);
                 TrialProbe(seat,px,py,accepted);
                 return accepted ? candidate : null;
             }
@@ -101,14 +112,12 @@ namespace Crossing
             if(plan!=null) return plan;
             // An assigned basin can already have a crew at its pickup.
             // Check distinct muster areas first, then the fine search.
-            int reach=map.WorldScale ? 4*Radius : Radius;
-            if(available!=null)
-                for(int delta=2*Radius;delta<=reach;delta+=Radius)
-                {
-                    plan=Try(x,y+delta) ?? Try(x,y-delta) ?? Try(x+delta,y) ?? Try(x-delta,y);
-                    if(plan!=null) return plan;
-                }
-            // Paired private suggestions keep their original tie order.
+            const int reach=4*Radius;
+            for(int delta=2*Radius;delta<=reach;delta+=Radius)
+            {
+                plan=Try(x,y+delta) ?? Try(x,y-delta) ?? Try(x+delta,y) ?? Try(x-delta,y);
+                if(plan!=null) return plan;
+            }
             for(int ring=1;ring<=reach/Clearance;ring++)
             for(int k=-ring;k<=ring;k++)
             {
@@ -123,10 +132,10 @@ namespace Crossing
             throw new InvalidOperationException($"No accessible headquarters site for participant {seat} in basin {basin}.");
         }
 
-        internal static RidgeHomestead Survey(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,int heading=0,int? hq=null,int? bank=null,Duel? game=null)
+        internal static RidgeHomestead Survey(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,int heading=0,int? hq=null,int? bank=null)
         {
             RidgeMap? land=null;
-            return SurveyAt(map,seat,basin,config,x,y,heading,hq,bank,game,ref land);
+            return SurveyAt(map,seat,basin,config,x,y,heading,hq,bank,ref land);
         }
 
         static partial void ColdGround(ref RidgeMap? land);
@@ -139,23 +148,19 @@ namespace Crossing
 
         private static RidgeMap EmptyGround(RidgeMap map)
         {
-            var ground=map.Survey.WithSites(Array.Empty<RidgeSite>(),map.WorldScale ? map.Supports : null);
+            var ground=map.Survey.WithSites(Array.Empty<RidgeSite>(),map.Supports);
             GroundProbe(map.Survey,ground);
             return ground;
         }
 
         private static RidgeHomestead SurveyAt(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,
-            int heading,int? hq,int? bank,Duel? game,ref RidgeMap? land,Func<RidgeSite,bool>? occupied=null)
+            int heading,int? hq,int? bank,ref RidgeMap? land,Func<RidgeSite,bool>? occupied=null,bool opening=false)
         {
-            if(!DirectiveCodec.Bearing(heading) || !map.WorldScale && heading!=0 || !map.Contains(x,y))
+            if(!DirectiveCodec.Bearing(heading) || !map.Contains(x,y))
                 return new RidgeHomestead(default,"Choose a position and facing on the map.");
-            var site=new RidgeSite(map.WorldScale,hq??InitialHQ(seat,true),seat,Hull.Base,x,y,heading,map.Scale,bank:bank);
+            var site=new RidgeSite(hq??InitialHQ(seat,true),seat,Hull.Base,x,y,heading,map.Scale,bank:bank);
             int node=HomeNode(basin);
-            var ore=map.Site(node);
-            long dx=(long)x-ore.X,dy=(long)y-ore.Y;
-            if(!map.FreePlacement || !map.WorldScale && (Math.Abs(dx)>Radius || Math.Abs(dy)>Radius ||
-                dx*dx+dy*dy>(long)Radius*Radius))
-                return new RidgeHomestead(site,"Keep the HQ centre inside the starting ring.");
+            if(!map.FreePlacement) return new RidgeHomestead(site,"Choose a position on the deployment map.");
             // Tick zero is a private rehearsal. Never test against the old
             // HQ, an unseen actor, or previously explored seat geometry.
             ColdGround(ref land);
@@ -167,67 +172,26 @@ namespace Crossing
                 OverlapProbe();
                 if(occupied(site)) return new RidgeHomestead(site,"The starting footprints overlap.");
             }
-            var field=land.WithSites(new[]{site},map.WorldScale ? land.Supports : null);
+            var field=land.WithSites(new[]{site},land.Supports);
             FieldProbe(land,field);
-            if(map.WorldScale) return Deploy(field,site,node,config);
-            if(!Service(game,field,site,node,out var pickup,out var receiver,out var exit))
-                return new RidgeHomestead(site,"Leave a route from the alloy to the HQ and an open exit.");
-
-            var crew=new (int X,int Y)[1+SlotCount+RidgeMap.GuardStartCount];
-            // Start each hauler in its own approach lane where possible.
-            // If the player built across one lane, use the clear muster area.
-            for(int i=1;i<crew.Length;i++)
-            {
-                if(!Included(config,i)) continue;
-                if(i>SlotCount)
+            // Validate all public haul lanes only for a generated suggestion.
+            // A player may still choose any legal remote or rotated home.
+            if(opening)
+                for(int i=0;i<SlotCount;i++)
                 {
-                    crew[i]=field.GuardStart(seat,i-SlotCount-1);
-                    if(ClearFor(i,crew[i],false)) continue;
+                    var load=field.OpeningPickup(node,i);
+                    var drop=site.Delivery(i,false);
+                    if(!RidgeConvoy.Clear(field,Hull.Worker,load.X,load.Y,drop.X,drop.Y))
+                        return new RidgeHomestead(site,"A starting haul lane is blocked.");
                 }
-                else
-                {
-                    var load=field.PickupAt(node,i-1);
-                    crew[i]=(load.X,load.Y-2*Clearance);
-                    if(ClearFor(i,crew[i],true)) continue;
-                }
-                if(!Muster(i)) return new RidgeHomestead(site,"Leave room for the opening crews.");
-            }
-            if(!Muster(0)) return new RidgeHomestead(site,"Leave room for the lead unit.");
-            return new RidgeHomestead(site,crew,pickup,receiver);
-
-            bool Muster(int i)
-            {
-                for(int at=0;at<BerthCount;at++)
-                {
-                    var p=site.Muster(at);
-                    if(!ClearFor(i,p,true)) continue;
-                    crew[i]=p;
-                    return true;
-                }
-                return false;
-            }
-            bool ClearFor(int i,(int X,int Y) point,bool local)
-            {
-                if(field.Blocked(point.X,point.Y)) return false;
-                int gap=Duel.OpeningClearance(i==0);
-                bool Near((int X,int Y) other)
-                {
-                    long a=point.X-other.X,b=point.Y-other.Y;
-                    return a*a+b*b<(long)gap*gap;
-                }
-                for(int j=1;j<(i==0 ? crew.Length : i);j++)
-                    if(Included(config,j) && Near(crew[j])) return false;
-                if(!local) return true; // certified forward patrol deployment
-                if(Near(pickup) || Near(receiver) || Near(exit)) return false;
-                return Accessible(game,field,point,pickup);
-            }
+            return Deploy(field,site,node,config);
         }
 
         // A suggestion spends no resources and makes no claim on the road.
         // An unworkable route is a choice. Only bodies must physically fit.
         private static RidgeHomestead Deploy(RidgeMap field,RidgeSite site,int node,RidgeConfig config)
         {
-            var pickup=field.PickupAt(node,SlotCount/2);
+            var pickup=field.OpeningPickup(node,SlotCount/2);
             var receiver=site.Delivery(SlotCount/2,false);
             var crew=new (int X,int Y)[1+SlotCount+RidgeMap.GuardStartCount];
             bool Try(int i,(int X,int Y) p)
@@ -255,7 +219,7 @@ namespace Crossing
                 bool found=false;
                 if(i>0 && i<=SlotCount)
                 {
-                    var q=field.PickupAt(node,i-1);
+                    var q=field.OpeningPickup(node,i-1);
                     // Keep the familiar efficient start near the suggested
                     // base. For a remote deployment move the crew with it.
                     if(Math.Abs((long)site.X-q.X)<Radius && Math.Abs((long)site.Y-q.Y)<Radius)
@@ -282,45 +246,6 @@ namespace Crossing
             }
             return new RidgeHomestead(site,crew,pickup,receiver);
         }
-
-        private static bool Accessible(Duel? game,RidgeMap field,(int X,int Y) a,(int X,int Y) b) =>
-            field.Clear(a.X,a.Y,b.X,b.Y) || Duel.FieldRoute(a.X,a.Y,b.X,b.Y,field,game:game)!=null;
-
-        // Use real producer contacts, including the opposite face when a
-        // wall or cliff closes the nearest side. A single working lane is
-        // enough. No connectivity requirement applies to future buildings.
-        private static bool Service(Duel? game,RidgeMap field,RidgeSite site,int node,
-            out (int X,int Y) pickup,out (int X,int Y) receiver,out (int X,int Y) exit)
-        {
-            pickup=receiver=exit=default;
-            bool found=false;
-            for(int step=0;step<SlotCount && !found;step++)
-            {
-                int i=(SlotCount/2+step)%SlotCount;
-                pickup=field.PickupAt(node,i);
-                if(field.Blocked(pickup.X,pickup.Y)) continue;
-                for(int n=0;n<SlotCount*2+RidgeSite.Faces;n++)
-                {
-                    receiver=n<SlotCount*2 ? site.Delivery((i+n/2)%SlotCount,n%2==1) : site.Approach(n-SlotCount*2);
-                    if(field.Blocked(receiver.X,receiver.Y) || !field.Visible(receiver.X,receiver.Y,site.X,site.Y) ||
-                        !Accessible(game,field,pickup,receiver)) continue;
-                    found=true;
-                    break;
-                }
-            }
-            if(!found) return false;
-            // The receiving point often doubles as an exit. Avoid a
-            // route search around the HQ on every pointer movement.
-            for(int pass=0;pass<2;pass++)
-            for(int i=0;i<RidgeSite.ExitCount;i++)
-            {
-                exit=site.Exit(i);
-                if(field.Blocked(exit.X,exit.Y)) continue;
-                if(pass==0 ? field.Clear(exit.X,exit.Y,receiver.X,receiver.Y)
-                    : Accessible(game,field,exit,receiver)) return true;
-            }
-            return false;
-        }
     }
 
     public sealed partial class Duel
@@ -329,7 +254,7 @@ namespace Crossing
 
         private void SetupHomestead(int seat)
         {
-            var plan=Deployment?.Home(seat) ?? RidgeHomestead.Suggest(layout,seat,homePads[seat],Config,game:this);
+            var plan=Deployment?.Home(seat) ?? RidgeHomestead.Suggest(layout,seat,homePads[seat],Config);
             RidgeAdd(seat,RidgeHomestead.Role(0),plan.Crew[0]);
             RidgeAdd(seat,Hull.Base,(plan.Site.X,plan.Site.Y),heading:plan.Site.Heading);
             for(int i=1;i<plan.Crew.Length;i++)
@@ -380,7 +305,7 @@ namespace Crossing
         {
             if(!layout.FreePlacement || Tick!=0 || Winner>=0 || !Participants.Paired || !Player(seat) || plans[seat]!=0)
                 return false;
-            var plan=RidgeHomestead.Survey(layout.WorldScale ? TravelFor(seat) : layout,seat,homePads[seat],Config,x,y,heading,game:this);
+            var plan=RidgeHomestead.Survey(TravelFor(seat),seat,homePads[seat],Config,x,y,heading);
             if(!plan.Allowed) return false;
             var hq=Find(plan.Site.Id);
             if(hq==null || hq.Seat!=seat || hq.Kind!=Hull.Base) return false;

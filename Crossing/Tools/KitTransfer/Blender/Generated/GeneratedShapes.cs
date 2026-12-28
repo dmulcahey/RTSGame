@@ -349,7 +349,9 @@ namespace Crossing
                     float station=pair.Key.EndsWith("-Bypass",StringComparison.Ordinal) ? RidgeMap.Reference.BypassZ : 0;
                     var banks=new RiverBanks();
                     banks.Take(check.vertices.ToList(),check.triangles.ToList(),station);
-                    Require(banks.ProbeMatches(new RiverBanks().WithFootings(support,station)),pair.Key+" waterline");
+                    var traced=new RiverBanks();
+                    support.Waterline(traced,station);
+                    Require(banks.ProbeMatches(traced),pair.Key+" waterline");
                 }
             }
             Debug.Log("GENERATED BINDINGS "+instances+" SHORE "+footings.Count);
@@ -514,8 +516,8 @@ namespace Crossing
             Collect("Access",()=>RidgeWaterfront.Build(root,works,leaf));
             Collect("Verge",()=>RidgeVerge.Build(root,works,leaf,stone));
             Collect("Homes",()=>{
-                RidgeSettlements.HomeWard(root,works,leaf,Side.Custodians,0,Vector3.zero,RidgeMap.Reference);
-                RidgeSettlements.HomeWard(root,works,leaf,Side.FarShore,1,Vector3.zero,RidgeMap.Reference);
+                RidgeSettlements.HomeWard(root,works,leaf,Side.Custodians,0,Vector3.zero);
+                RidgeSettlements.HomeWard(root,works,leaf,Side.FarShore,1,Vector3.zero);
             });
             Collect("Quays",()=>RidgeSettlements.Build(root,works,leaf,new RidgePlanting(leaf,0)));
             Collect("East",()=>RidgeEast.Build(root,works,leaf,stone,new RidgePlanting(leaf,0)));

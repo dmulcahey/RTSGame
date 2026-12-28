@@ -55,8 +55,7 @@ namespace Crossing
 
             internal CandidateRows Nearby(Duel game,List<Unit> list,Unit worker,int radius,ref CandidateGrid? storage)
             {
-                if(!queried || list.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(list.Count) ||
-                    !game.layout.WorldScale)
+                if(!queried || list.Count<CandidateGrid.MinRoster || !FitsCandidateGrid(list.Count))
                 {
                     queried=true;
                     return new CandidateRows(default,list.Count);
@@ -409,12 +408,11 @@ namespace Crossing
         {
             site=default;
             var coast=layout.Coast;
-            if(coast==null) return false;
             int x=target.MapX,y=target.MapY;
-            if(target.Kind==Hull.Dock) return coast.TryDock(x,y,out site,heading:layout.WorldScale ? target.Heading : null);
+            if(target.Kind==Hull.Dock) return coast.TryDock(x,y,out site,heading:target.Heading);
             foreach(var dock in units.Sites)
                 if(dock.Kind==Hull.Dock && dock.Seat==target.Seat && dock.Health>0 && dock.BuildTicks==0 &&
-                    coast.TryDock(dock.MapX,dock.MapY,out site,heading:layout.WorldScale ? dock.Heading : null) && site.Berth==(x,y)) return true;
+                    coast.TryDock(dock.MapX,dock.MapY,out site,heading:dock.Heading) && site.Berth==(x,y)) return true;
             return false;
         }
 

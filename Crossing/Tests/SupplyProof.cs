@@ -32,7 +32,6 @@ namespace Crossing
             d.SetObserverFixture(east[3],map.PickupAt(b,outer-1));
             var edge = map.PickupAt(b,outer);
             d.SetObserverFixture(westGun,(edge.X+3500,edge.Y));
-            d.SetObserverFixture(eastGun,map.ExitAt(yard,0));
             Order(d,0,Maneuver.Stance,westGun,(int)FirePolicy.Hold);
             Order(d,1,Maneuver.Stance,eastGun,(int)FirePolicy.Hold);
             Order(d,0,Maneuver.Build,west[0],yard,(int)Hull.Depot);
@@ -81,11 +80,19 @@ namespace Crossing
                 Returning(1,east[3],Yard(1),39),"live edit disturbed cargo, left a claim or changed rare");
             Balance(0,57,95); Balance(1,0,0);
 
+            d.SetObserverFixture(eastGun,new RidgeSite(Actor(d,0,depot)).ExitAt(0,3500));
             Order(d,1,Maneuver.Attack,eastGun,depot);
             Order(d,0,Maneuver.Attack,westGun,east[2]);
             d.Step();
-            bool Killed(int s,int id) => d.View(s).Units.All(c=>c.Id!=id) &&
-                d.View(s).Events.Count(e=>e.Tick==edit+1 && e.Target==id && e.Lethal)==1;
+            bool Launched(int s,int id)=>d.View(s).Events.Count(e=>e.Tick==edit+1 &&
+                e.Phase==RidgeEventPhase.Launch && e.Source==id)==1;
+            Require(Launched(1,eastGun) && Launched(0,westGun) && Returning(1,east[2],Yard(1),61) &&
+                Returning(0,west[2],yard,61),"Cargo or receiver lost before flight");
+            Until(d,RidgeFlightPath.LongestLife,()=>d.View(0).Units.All(c=>c.Id!=depot) ||
+                d.View(1).Units.All(c=>c.Id!=east[2]),"Supply strikes did not arrive");
+            bool Killed(int s,int id) => d.View(s).Units.All(c=>c.Id!=id) && d.Tick>edit+1 &&
+                d.View(s).Events.Count(e=>e.Tick==d.Tick && e.Phase==RidgeEventPhase.Impact &&
+                    e.Target==id && e.Lethal)==1;
             Require(Killed(0,depot) && Killed(1,east[2]) && Returning(0,west[2],home,61) &&
                 Returning(1,east[3],Yard(1),39),"receiver loss failed to divert the physical load");
             // Reject credit on any preceding tick and require the actual receiving face at payment.

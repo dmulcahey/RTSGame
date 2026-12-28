@@ -19,12 +19,12 @@ namespace Crossing
                 int offer = GridField(fs ? "worksPrime" : "worksReserve");
                 var setup = Preset((GridField("aiStyle"), 2), (GridField("startAlloy"), 1000),
                     (GridField("fog"), 1), (GridField("thinkTicks"), 60),
-                    (offer, fs ? RidgeConfig.Default.WorksStock : 0));
+                    (offer, fs ? RidgeConfig.Standard.WorksStock : 0));
+                var map = RidgeMap.Generate(68231, seat != 0);
                 foreach (string scenario in new[] { "unchanged", "hidden", "scouted", "fog off" })
                 {
                     string label = $"Seat {seat} {faction} live investment {scenario}";
-                    var map = RidgeMap.Generate(68231, seat != 0);
-                    var d = Scenario.Open(Arena.Ridge, west, Side.FarShore, setup, true, map, 0, freePlacement:false);
+                    var d = Scenario.Open(Arena.Ridge, west, Side.FarShore, setup, true, map, 0);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), label + " readiness");
                     d.Step();
                     d.Think(seat);
@@ -34,13 +34,21 @@ namespace Crossing
                     d.Step();
                     Order(d, seat, Maneuver.Found, 0, 3);
                     int raider = Own(d, 1 - seat, Hull.Patrol).Id;
-                    d.StageReach(raider, map.SurveyPoint(seat, RidgeMap.OuterGate, 88000));
+                    int scout = Own(d, seat, Hull.Patrol).Id;
+                    // A held-out intrusion on this bank must start unseen,
+                    // yet admit a patrol with a clear view across the grade.
+                    var observer = d.View(seat);
+                    int gap = setup.Sight(Hull.Patrol)/2;
+                    var raid = OpenStrip(map, seat, gap, map.Scale.Wall(Hull.Patrol),
+                        accept:(x,y) => d.OpenForStage(raider,x,y) && !RidgeVision.Current(observer,x,y) &&
+                            d.OpenForStage(scout,x,y+gap) && map.FireLine(x,y,x,y+gap));
+                    d.StageReach(raider, raid);
                     bool Seen() => d.View(seat).Units.Any(c => c.Id == raider);
                     Require(!Seen(), label + " intruder must start outside sight");
                     Adjust(d, GridField("thinkTicks"), interval);
-                    if (scenario != "unchanged") Adjust(d, offer, RidgeConfig.Default[offer]);
+                    if (scenario != "unchanged") Adjust(d, offer, RidgeConfig.Standard[offer]);
                     if (scenario == "scouted")
-                        d.StageReach(Own(d, seat, Hull.Patrol).Id, map.SurveyPoint(seat, RidgeMap.OuterGate, 100000));
+                        d.StageReach(scout, (raid.X, raid.Y+gap));
                     if (scenario == "fog off") Adjust(d, GridField("fog"), 0);
                     Require(d.Tick == 2, label + " edits advanced time");
                     for (; d.Tick < 1 + interval; d.Step())
@@ -52,9 +60,12 @@ namespace Crossing
                     d.Think(seat);
                     var k = d.View(seat).HomeWorks;
                     if (scenario == "hidden" && fs)
-                        Require(k.Phase == SitePhase.Moving && k.Target == RidgeMap.BayInner, label + " missed rich berth");
+                        Require(k.Phase == SitePhase.Moving && (k.TargetX, k.TargetY) != (k.X, k.Y) &&
+                            CampusReport.PrimeAt(map, k.TargetX, k.TargetY), label + " missed rich berth");
                     else if (scenario == "hidden")
-                        Require(k.Independent && k.Builder > 0 && k.Quote == d.Config.WorksBuildPrice &&
+                        // The paid plant becomes independent after construction.
+                        Require(k.Phase == SitePhase.Seating && k.Pending && !k.Independent &&
+                            k.Builder > 0 && k.Quote == d.Config.WorksBuildPrice &&
                             Actor(d, seat, k.Builder).State == Work.Commission, label + " lost paid builder");
                     else
                         Require(k.Phase == SitePhase.Seating && k.Builder == 0 && !k.Independent && k.Quote == 0,

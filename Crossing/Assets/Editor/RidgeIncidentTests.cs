@@ -63,7 +63,6 @@ namespace Crossing.Editor
             {
                 var worker = Body(id, Hull.Worker);
                 worker.Maximum = 75;
-                worker.WorldScale = true;
                 worker.X = X(id);
                 worker.Y = sample.Layout.MainY;
                 if (id == 4)
@@ -113,10 +112,22 @@ namespace Crossing.Editor
             Debug.Log("RIDGE_INCIDENT_INPUT_PASS submitted,operations,worker,focus,stale,cycle,ack,return,watch,reset");
         }
 
-        // Reuse the legal two-crossing recording in RidgeCombatAudioTests.
-        // Expected victims come from the two original orders, independently of
-        // projected hits. The public viewer must never inherit either report.
-        public static void Recorded(DuelView before, DuelView view, DuelView other, int north, int south)
+        // The victim comes from the paid crossing order, independently
+        // of the impact report. Replaying the held frame cannot warn twice.
+        internal static void RecordedLoss(DuelView before,DuelView view,DuelView other,int victim)
+        {
+            var seat=new Reader();
+            Check(seat.Show(before).Count==0,"Seek replayed a previous attack.");
+            var active=seat.Show(view);
+            Check(active.Count==1 && active.TryTop(out var front) && front.Impact.Id==victim &&
+                front.Impact.Lost && front.Losses==1 && front.Hits==1 && active.TakeAlert(out _) &&
+                !seat.Show(view).TakeAlert(out _),"Recorded impact warning lost or duplicated.");
+            Check(other.PublicAudience && new Reader().Show(other).Count==0 &&
+                seat.Show(other).Count==0 && active.Count==0,"Observer acquired the victim warning.");
+        }
+
+        // Deliberately stage simultaneous hits on separated fronts.
+        internal static void TwoFronts(DuelView before,DuelView view,DuelView other,int north,int south)
         {
             var seat = new Reader();
             Check(seat.Show(before).Count == 0, "seek replayed the approach");
@@ -124,9 +135,9 @@ namespace Crossing.Editor
             Check(active.Count == 2 && active.TryTop(out var first) && first.Impact.Id == south &&
                 first.Losses == 1 && first.Impact.Lost && active.TryNext(first.Key, out var second) &&
                 second.Impact.Id == north && second.Losses == 0 &&
-                first.Hits == 1 && second.Hits == 1, "recorded casualties or fronts changed");
+                first.Hits == 1 && second.Hits == 1, "staged casualties or fronts changed");
             Check(active.TakeAlert(out _) && active.TakeAlert(out _) && !seat.Show(view).TakeAlert(out _),
-                "recorded warnings missing or repeated");
+                "simultaneous warnings missing or repeated");
             Check(other.PublicAudience && new Reader().Show(other).Count == 0 &&
                 seat.Show(other).Count == 0 && active.Count == 0, "public audience received a command warning");
         }
@@ -141,7 +152,7 @@ namespace Crossing.Editor
         private static BattleEvent Hit(long serial, int target, int y, int tick = Tick,
             bool loss = false, int x = RidgeLayout.OriginX) =>
             new() { Serial = serial, Tick = tick, Source = -1, Target = target, X = x, Y = y, TX = x, TY = y,
-                Damage = 1, Lethal = loss };
+                Outcome = RidgeImpactOutcome.Hull, Damage = 1, Lethal = loss };
 
         private static DuelView Frame(int tick, long serial, BattleEvent[] events, params Contact[] bodies) =>
             new DuelView { Tick = tick, Map = Arena.Ridge, Layout = RidgeMap.Reference, EventSerial = serial,
@@ -180,12 +191,13 @@ namespace Crossing.Editor
             var guard=Body(19);
             guard.Health=guard.Maximum=75;
             var frame=Frame(Tick,1,new[]{refit},Body(7,Hull.Worker),guard);
-            frame.CombatRules=RidgeCombatRules.Braced;
             frame.GuardSpeedMmPerSecond=Duel.GuardProjectileSpeed.Initial;
             Check(DuelDesk.RepairAdvice(frame,selected,0)?.Detail=="Port brace restored · 75/75 HP",
                 "component repair lost or reported as health");
-            frame.CombatRules=RidgeCombatRules.Transit;
-            Check(!DuelDesk.RepairAdvice(frame,selected,0).HasValue,"old pilot reported a brace");
+            var invalidRefit=refit;
+            invalidRefit.Brace=GuardBrace.Both;
+            Check(!DuelDesk.RepairAdvice(Frame(Tick,1,new[]{invalidRefit},Body(7,Hull.Worker),guard),selected,0).HasValue,
+                "a single refit claimed both braces");
             var mixed=paid; mixed.Damage=1;
             var future=paid; future.Tick++;
             foreach(var sample in new[] {
@@ -318,45 +330,39 @@ namespace Crossing.Editor
                 if (zero) row.Damage = 0;
                 return row;
             }
-            DuelView District(int tick, int serial, BattleEvent[] rows, params Contact[] bodies)
-            {
-                var view = Frame(tick, serial, rows, bodies);
-                view.CombatRules = RidgeCombatRules.District;
-                return view;
-            }
             var reader = new Reader();
             var hq = Body(1, Hull.Base);
             var zero = Strike(1, 1, Tick, true);
-            var notice = reader.Show(District(Tick, 1, new[] { zero }, hq));
+            var notice = reader.Show(Frame(Tick, 1, new[] { zero }, hq));
             Check(DuelDesk.IncidentPair(notice, 0, out var shown, out var next) && next.Key == 0 &&
                 shown.Key == 1 && shown.AlertSerial == 1 && shown.Impact.Id == 1 && shown.Impact.Y == North &&
                 shown.Urgency == IncidentUrgency.Information && shown.Damage == 0 && shown.Losses == 0 &&
                 DuelDesk.IncidentText(shown, Side.Custodians) == ("HQ #1 hit", "No hull damage") &&
                 !notice.TakeAlert(out _) && notice.Acknowledge(1, 1), "zero hull raised an alarm or lost navigation");
-            var repeat = reader.Show(District(Tick, 2, new[] { zero, Strike(2, 1, Tick, true) }, hq));
+            var repeat = reader.Show(Frame(Tick, 2, new[] { zero, Strike(2, 1, Tick, true) }, hq));
             Check(repeat.TryGet(1, out var known) && known.Hits == 2 && known.Acknowledged &&
                 DuelDesk.IncidentText(known, Side.Custodians).Detail == "2 hits · no hull damage" &&
                 !repeat.TryTop(out _) && !repeat.TakeAlert(out _), "zero hull replay or repeat rearmed a notice");
 
-            var mixed = reader.Show(District(Tick + 1, 4, new[] { Strike(3, 2, Tick + 1, false),
+            var mixed = reader.Show(Frame(Tick + 1, 4, new[] { Strike(3, 2, Tick + 1, false),
                 Strike(4, 1, Tick + 1, true) }, hq, Body(2)));
             Check(mixed.TryTop(out var hurt) && hurt.Key == 1 && hurt.AlertSerial == 3 && hurt.Serial == 4 &&
                 hurt.Hits == 4 && hurt.Damage == 1 && hurt.Impact.Id == 2 && !mixed.Acknowledge(1, 1) &&
                 DuelDesk.IncidentText(hurt, Side.Custodians) == ("Guard #2 hit", "4 hits seen · 1 damage") &&
                 DuelDesk.AttackWindow.TakeHighest(mixed) == IncidentUrgency.Moderate && !mixed.TakeAlert(out _) &&
                 mixed.Acknowledge(1, 3), "zero hull masked or escalated real damage");
-            var loss = reader.Show(District(Tick + 3, 6, new[] { Strike(5, 2, Tick + 2, false, true),
+            var loss = reader.Show(Frame(Tick + 3, 6, new[] { Strike(5, 2, Tick + 2, false, true),
                 Strike(6, 1, Tick + 3, true) }, hq));
             Check(loss.TryTop(out var lost) && lost.AlertSerial == 5 && lost.Impact.Lost && lost.Damage == 2 &&
                 DuelDesk.IncidentText(lost, Side.Custodians) == ("Guard #2 lost", "1 lost · 6 hits") &&
                 DuelDesk.AttackWindow.TakeHighest(loss) == IncidentUrgency.High,
                 "zero hull displaced the casualty or changed its warning");
             int end = Tick + 3 + BattleEvent.PresentationTicks;
-            var tail = reader.Show(District(end, 6, Array.Empty<BattleEvent>(), hq));
+            var tail = reader.Show(Frame(end, 6, Array.Empty<BattleEvent>(), hq));
             Check(tail.TryTop(out var quiet) && quiet.Key == 1 && quiet.Impact.Id == 1 && quiet.Hits == 1 &&
                 quiet.Damage == 0 && quiet.Losses == 0 && quiet.Urgency == IncidentUrgency.Information &&
                 !tail.Acknowledge(1, 5) && !tail.TakeAlert(out _), "zero hull sustained an expired loss");
-            var resumed = reader.Show(District(end, 8, new[] { Strike(7, 1, end, false),
+            var resumed = reader.Show(Frame(end, 8, new[] { Strike(7, 1, end, false),
                 Strike(8, 3, end, true, y: South) }, hq, Body(3, Hull.Worker)));
             Check(DuelDesk.IncidentPair(resumed, 0, out var urgent, out var other) && urgent.Key == 1 &&
                 urgent.AlertSerial == 7 && other.Key == 8 && other.Urgency == IncidentUrgency.Information &&
@@ -365,10 +371,10 @@ namespace Crossing.Editor
 
             var untyped = zero;
             untyped.Outcome = RidgeImpactOutcome.None;
-            Check(new Reader().Show(Frame(Tick, 1, new[] { zero }, hq)).Count == 0 &&
-                new Reader().Show(District(Tick, 3, new[] { untyped, Strike(2, 1, Tick, true, true),
+            Check(new Reader().Show(Frame(Tick, 1, new[] { zero }, hq)).Count == 1 &&
+                new Reader().Show(Frame(Tick, 3, new[] { untyped, Strike(2, 1, Tick, true, true),
                     Strike(3, 2, Tick, true) }, hq, Body(2, seat: 1))).Count == 0,
-                "original, untyped, lethal or foreign zero hull disclosed an incident");
+                "typed zero hull and invalid or foreign contacts were not distinguished");
         }
 
         // Staged seat reports for one admitted hit. Compare the HUD with
@@ -378,7 +384,6 @@ namespace Crossing.Editor
             var worker = Body(7, Hull.Worker);
             var spare = Body(8, Hull.Worker);
             var report = Frame(Tick, hit.Serial, new[] { hit }, worker, spare, guard);
-            report.CombatRules = RidgeCombatRules.Grounded;
             report.GuardSpeedMmPerSecond = Duel.GuardProjectileSpeed.Initial;
             int cost = report.Config.RepairCost;
             var target = new RidgeSelection.Target(RidgeSelection.Subject.Unit, guard.Id);
@@ -482,7 +487,6 @@ namespace Crossing.Editor
             DuelView Report(int tick, long serial, BattleEvent[] events, params Contact[] actors)
             {
                 var view = Frame(tick, serial, events, actors);
-                view.CombatRules = RidgeCombatRules.Braced;
                 view.GuardSpeedMmPerSecond = Duel.GuardProjectileSpeed.Initial;
                 return view;
             }
@@ -598,12 +602,12 @@ namespace Crossing.Editor
             var invalid = Strike(1, Tick, GuardBrace.Both);
             var disguised = port;
             disguised.Outcome = RidgeImpactOutcome.ZeroHull;
-            var old = Report(Tick, 1, new[] { port }, broken);
-            old.CombatRules = RidgeCombatRules.Transit;
-            foreach (var rejected in new[] { old, Report(Tick, 1, new[] { invalid }, broken),
+            var incomplete = port;
+            incomplete.Brace = GuardBrace.None;
+            foreach (var rejected in new[] { Report(Tick, 1, new[] { incomplete }, broken), Report(Tick, 1, new[] { invalid }, broken),
                 Report(Tick, 1, new[] { disguised }, broken), Report(Tick, 1, new[] { port }, Body(19, Hull.Worker)),
                 Report(Tick, 1, new[] { port }, Body(19, seat: 1)) })
-                Check(new Reader().Show(rejected).Count == 0, "wrong rule, side, payload, role or audience gained a brace");
+                Check(new Reader().Show(rejected).Count == 0, "wrong side, payload, role or audience gained a brace");
         }
 
         // Staged Transit impacts. One casualty is acknowledged, then
@@ -618,7 +622,6 @@ namespace Crossing.Editor
                 hit.Phase = RidgeEventPhase.Impact;
                 hit.Outcome = RidgeImpactOutcome.Hull;
                 var view = Frame(tick, serial, target == 0 ? Array.Empty<BattleEvent>() : new[] { hit }, bodies);
-                view.CombatRules = RidgeCombatRules.Transit;
                 view.GuardSpeedMmPerSecond = Duel.GuardProjectileSpeed.Initial;
                 return view;
             }
@@ -714,17 +717,10 @@ namespace Crossing.Editor
 #endif
         public static void Verify()
         {
-            // Both the narrow status and full tactics report must reflect
-            // zero hull, while the historical bearing retains its floor.
-            foreach(var rule in new[] { RidgeCombatRules.District, RidgeCombatRules.Transit })
-            {
-                Check(DuelDesk.IncomingEffect(0,rule,false) == "No hull damage" &&
-                    DuelDesk.IncomingEffect(0,rule,true) == "0 damage", "bearing invented a hull hit");
-                Check(DuelDesk.IncomingEffect(1,rule,false) == "1% damage" &&
-                    DuelDesk.IncomingEffect(1,rule,true) == "1%", "bearing confused a multiplier and a hit");
-            }
-            Check(DuelDesk.IncomingEffect(0,RidgeCombatRules.Original,false) == "1 damage per hit" &&
-                DuelDesk.IncomingEffect(0,RidgeCombatRules.Original,true) == "1 per hit", "historical chip damage");
+            Check(DuelDesk.IncomingEffect(0,false) == "No hull damage" &&
+                DuelDesk.IncomingEffect(0,true) == "0 damage", "bearing invented a hull hit");
+            Check(DuelDesk.IncomingEffect(1,false) == "1% damage" &&
+                DuelDesk.IncomingEffect(1,true) == "1%", "bearing confused a multiplier and a hit");
             Fronts();
             WideAlerts();
             LossVolley();

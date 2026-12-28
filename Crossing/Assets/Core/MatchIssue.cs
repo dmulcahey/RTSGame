@@ -225,15 +225,12 @@ namespace Crossing
             applied = replayApplied;
             paused = view.Paused;
             revision = view.ConfigRevision;
-            simulation = (int)view.CombatRules;
+            simulation = Duel.SimulationVersion;
             guardSpeedMmPerSecond=view.GuardSpeedMmPerSecond;
-            if(view.CombatRules.Travels())
-            {
-                aimRevision=RidgeMountGeometry.AimRevision;
-                patrolGeometry=RidgeMountGeometry.Identity(view.CombatRules);
-            }
+            aimRevision=RidgeMountGeometry.AimRevision;
+            patrolGeometry=RidgeMountGeometry.Identity();
             board = view.Layout.Code;
-            boardVersion=view.Layout.BoardVersion;
+            boardVersion=RidgeMap.Version;
             rules = view.Config.Digest;
             settings = view.Config.Encode();
             stock = view.Stock;
@@ -263,11 +260,11 @@ namespace Crossing
                 game.Winner >= 0 || !game.BothReady) || !(game.Player(viewer) || viewer == RidgeWatch.All && game.CanWatch))
                 throw new InvalidDataException("Capture permission changed.");
             var v = cursor.Observe(viewer);
-            if (v.Map != Arena.Ridge || v.Layout.Code != board || v.Layout.BoardVersion!=boardVersion || v.ConfigRevision != revision ||
-                (int)v.CombatRules != simulation || v.CombatRules != source.CombatRules ||
+            if (v.Map != Arena.Ridge || v.Layout.Code != board || boardVersion!=RidgeMap.Version || v.ConfigRevision != revision ||
+                simulation != Duel.SimulationVersion ||
                 v.GuardSpeedMmPerSecond!=guardSpeedMmPerSecond || guardSpeedMmPerSecond!=source.GuardSpeedMmPerSecond ||
-                aimRevision!=(source.CombatRules.Travels() ? RidgeMountGeometry.AimRevision : 0) ||
-                patrolGeometry!=(source.CombatRules.Travels() ? RidgeMountGeometry.Identity(source.CombatRules) : "") ||
+                aimRevision!=RidgeMountGeometry.AimRevision ||
+                patrolGeometry!=RidgeMountGeometry.Identity() ||
                 v.Config.Encode() != settings || v.Paused != paused || v.Stock != stock || v.Rare != rare ||
                 v.EventSerial != eventSerial)
                 throw new InvalidDataException("The displayed report no longer matches the recording.");

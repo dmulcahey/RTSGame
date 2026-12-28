@@ -4,6 +4,9 @@ using System.Collections.Generic;
 using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+using System.IO;
+#endif
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -42,7 +45,11 @@ namespace Crossing
         private AudioSource audioBus = null!;
         private AudioClip orderSound = null!;
         private static string NameOf(Side value) => value == Side.Custodians ? "Custodians" : "Far Shore";
-        private Vector2 Pointer => ui.HudPixel(FieldPixel);
+        private Vector2 Pointer =>
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            ui.PaintTarget!=null ? -Vector2.one :
+#endif
+            ui.HudPixel(FieldPixel);
         private float Scale => ui.PixelScale;
         private static string ElapsedPlay(int ticks)
         {
@@ -65,6 +72,10 @@ namespace Crossing
             ridge = new RidgeField(transform,localSettings);
             RenderPipelineManager.endCameraRendering+=CameraSubmitted;
             StartSound();
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (!enabled && Application.isBatchMode && Environment.GetEnvironmentVariable("CROSSING_WATCH_LIVE_DESK")=="1")
+                gameObject.AddComponent<WatchDeskRepaint>();
+#endif
         }
 
         partial void PrepareStage(string[] args, ref string? isolated);
@@ -396,4 +407,150 @@ namespace Crossing
             ui.DrawFocus();
         }
     }
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+    // The desk stays disabled in batch mode. Relay only Unity's actual
+    // low-level repaint on its submitted camera. No second input loop.
+    internal sealed class WatchDeskRepaint : MonoBehaviour
+    {
+        internal Action? Paint;
+        private void OnGUI()
+        {
+            if (Event.current.type==EventType.Repaint) Paint?.Invoke();
+        }
+    }
+
+    internal sealed partial class DuelDesk
+    {
+        [Serializable] private sealed class LiveDeskReceipt
+        {
+            public string build="",board="",rules="",packet="",profile="",sheet="";
+            public string frameSha256="",pixelsSha256="",sceneSha256="",scenePixelsSha256="";
+            public int cycle,poll,frame,pov,tick,applied,sight,control,contacts,events,width,height,calls,repaints;
+            public long submission,sent,decisions;
+            public bool audience,fog;
+            public Vector3 eye;
+            public Quaternion rotation;
+            public float distance,fov;
+            public int[] inset=Array.Empty<int>(),blocks=Array.Empty<int>();
+        }
+
+        // The live endpoint is a functional observation. A synchronous pair
+        // cannot establish GPU, presentation or host throughput.
+        private void RenderLiveDesk(int cycle,int poll,int pov,RenderTexture target,string folder,Action submit)
+        {
+            var relay=GetComponent<WatchDeskRepaint>();
+            var live=watch ?? throw new InvalidDataException("No live Watch.");
+            var shown=view ?? throw new InvalidDataException("No live report.");
+            var fieldView=ridge ?? throw new InvalidDataException("No live field.");
+            var lens=fieldView.Lens;
+            int frame=Time.frameCount,tick=live.Tick,applied=live.Applied,calls=0,repaints=0;
+            ulong stamp=0;
+            bool paintedDesk=false;
+            bool Authorized() => !enabled && Application.isBatchMode && Time.frameCount==frame &&
+                watch==live && !live.Playback && !live.Reviewing && live.Tick==tick && tick==live.LiveStop &&
+                live.Applied==applied && !live.Finished && session==null && !CanCommand &&
+                view==shown && watchPov==pov && pov==0 && shown.Seat==pov && !shown.PublicAudience &&
+                shown.SightMask==(1<<pov) && shown.ControlMask==(1<<pov) && shown.Tick==tick &&
+                activeLedger.Seat==pov && secondLedger==null && selected.Count==0 && submitted==0 && decided==0 &&
+                CurrentSheet()==Sheet.Watch && hudSettings.Profile==HudProfile.Balanced &&
+                !ui.LayoutOnly && ui.PaintTarget==null && ridge==fieldView && lens==fieldView.Lens &&
+                target.IsCreated() && lens.targetTexture==target && lens.pixelRect==new Rect(0,0,target.width,target.height);
+            if (!relay || relay.Paint!=null || !Authorized() || PlantPass.Surfaces is not { Failed:false } ||
+                target.width!=1920 || target.height!=1080 || target.graphicsFormat!=ViewRig.SceneFormat ||
+                target.antiAliasing!=1 || target.dimension!=TextureDimension.Tex2D || target.volumeDepth!=1)
+                throw new InvalidDataException("Unbound private live Watch HUD.");
+            var packet=PacketHash(shown);
+            var desc=target.descriptor;
+            desc.depthStencilFormat=UnityEngine.Experimental.Rendering.GraphicsFormat.None;
+            var scene=new RenderTexture(desc);
+            void Repaint()
+            {
+                var span=GUIUtility.GUIToScreenPoint(new Vector2(target.width,target.height))-
+                    GUIUtility.GUIToScreenPoint(Vector2.zero);
+                if (++repaints!=1 || !Authorized() || RenderTexture.active!=target ||
+                    !GUI.matrix.Equals(Matrix4x4.identity) || !span.Equals(new Vector2(target.width,target.height)) ||
+                    fieldView.InputReport(shown)!=shown || stamp!=fieldView.SubmittedSequence) return;
+                ui.PaintTarget=target;
+                try
+                {
+                    OnGUI();
+                    paintedDesk=painted==Sheet.Watch && ui.FontsReady &&
+                        Mathf.RoundToInt(ui.W*Scale)==target.width && Mathf.RoundToInt(ui.H*Scale)==target.height;
+                }
+                finally { ui.PaintTarget=null; }
+            }
+            void Native(ScriptableRenderContext context,Camera camera)
+            {
+                if (camera!=lens) return;
+                if (++calls!=1 || !Authorized() || PlantPass.Requested!=lens ||
+                    fieldView.InputReport(shown)!=shown || fieldView.SubmittedSequence==0) return;
+                stamp=fieldView.SubmittedSequence;
+                var cmd=CommandBufferPool.Get("Live Watch desk");
+                relay.Paint=Repaint;
+                try
+                {
+                    // Same exposed FP16 pixels, copied before repaint. Both
+                    // operations precede the existing viewer completion marker.
+                    cmd.CopyTexture(target,scene);
+                    cmd.SetRenderTarget(target);
+                    cmd.DrawRendererList(context.CreateUIOverlayRendererList(lens,UISubset.LowLevel));
+                    context.ExecuteCommandBuffer(cmd);
+                    context.Submit();
+                }
+                finally { relay.Paint=null; CommandBufferPool.Release(cmd); }
+            }
+            try
+            {
+                if (!scene.Create() || scene.width!=target.width || scene.height!=target.height ||
+                    scene.graphicsFormat!=target.graphicsFormat || scene.sRGB)
+                    throw new InvalidDataException("Unexpected live desk control texture.");
+                RenderPipelineManager.endCameraRendering+=Native;
+                try { submit(); }
+                finally { RenderPipelineManager.endCameraRendering-=Native; }
+                if (!paintedDesk || calls!=1 || repaints!=1 || !Authorized() || fieldView.InputReport(shown)!=shown ||
+                    fieldView.SubmittedSequence!=stamp || PacketHash(shown)!=packet)
+                    throw new InvalidDataException($"Live desk mismatch cycle={cycle} frame={frame} tick={tick} calls={calls} repaints={repaints} painted={paintedDesk} stamp={stamp}.");
+                var controls=new List<FieldHud.HitKey>();
+                ui.SaveHits(controls);
+                var boxes=new List<int>(controls.Count*4);
+                foreach(var key in controls)
+                {
+                    var rect=key.Pixels;
+                    if(rect.width<=0 || rect.height<=0) continue;
+                    if (!ui.Hit(rect.center,false)) throw new InvalidDataException("Watch control center is unblocked.");
+                    boxes.AddRange(Pixels(rect));
+                }
+                var row=new LiveDeskReceipt {
+                    build=Application.buildGUID,cycle=cycle,poll=poll,frame=frame,pov=pov,tick=tick,applied=applied,
+                    packet=packet,board=shown.Layout.Code,rules=shown.Config.Digest,sight=shown.SightMask,
+                    control=shown.ControlMask,audience=shown.PublicAudience,fog=shown.Config.Fog,
+                    contacts=shown.Contacts.Length,events=shown.Events.Length,profile=hudSettings.Profile.ToString(),
+                    sheet=painted.ToString(),submission=checked((long)stamp),sent=submitted,decisions=decided,
+                    calls=calls,repaints=repaints,width=target.width,height=target.height,blocks=boxes.ToArray(),
+                    inset=Pixels(ui.Actual(InsetFrame(shown.Layout))),eye=lens.transform.position,
+                    rotation=lens.transform.rotation,distance=fieldView.CameraPath.Distance,fov=lens.fieldOfView
+                };
+                var unpainted=WatchImage(scene,out row.scenePixelsSha256);
+                var desk=WatchImage(target,out row.pixelsSha256);
+                if(row.scenePixelsSha256==row.pixelsSha256 || !Authorized())
+                    throw new InvalidDataException("Missing or stale live Watch repaint.");
+                row.sceneSha256=WatchDigest(unpainted);
+                row.frameSha256=WatchDigest(desk);
+                Save($"scene-{cycle}.png",unpainted);
+                Save($"desk-{cycle}.png",desk);
+                Save($"desk-{cycle}.json",System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(row)));
+                Debug.Log($"LIVE DESK cycle={cycle} frame={frame} tick={tick} pov={pov} stamp={stamp} packet={packet} scene={row.sceneSha256} desk={row.frameSha256}");
+            }
+            finally { PlantPass.RetireSurface(scene); }
+
+            static int[] Pixels(Rect r) => new[] {(int)r.x,(int)r.y,(int)r.width,(int)r.height};
+            void Save(string name,byte[] bytes)
+            {
+                using var file=File.Open(Path.Combine(folder,name),FileMode.CreateNew,FileAccess.Write);
+                file.Write(bytes,0,bytes.Length);
+            }
+        }
+    }
+#endif
 }

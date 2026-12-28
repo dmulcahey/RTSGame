@@ -11,7 +11,7 @@ namespace Crossing
         // immutable bodies are shared with occupied and cleared maps. Damage
         // and knowledge of a clearing still belong to each recipient.
         private readonly (int X,int Y,int Width,int Depth)[] woodland;
-        private readonly WoodShape[]? woodShapes;
+        private readonly WoodShape[] woodShapes;
         private readonly int[] woodOrder;
         private readonly Battlefield.WallIndex? woodIndex;
 
@@ -24,7 +24,7 @@ namespace Crossing
         }
 
         private ReadOnlySpan<(int X,int Y,int Width,int Depth)> WoodBodies(int id) =>
-            woodShapes!=null && RidgeFeature.IsGrove(id) ? woodShapes[id].Bodies : woodland.AsSpan(id,1);
+            RidgeFeature.IsGrove(id) ? woodShapes[id].Bodies : woodland.AsSpan(id,1);
 
         // A worker, observer or weapon needs a real face. Compile the
         // exposed intervals once so no query aims at an internal seam, even
@@ -81,43 +81,389 @@ namespace Crossing
             }
         }
 
-        // The compound silhouette is only present on Estuary. Old surveys
-        // retain their single rectangle and its original corner tie-break.
         public ReadOnlySpan<(int L,int T,int R,int B)> GroveLips(int id)
         {
             if(!RidgeFeature.IsGrove(id) || !RidgeFeature.Exists(this,id))
                 throw new ArgumentOutOfRangeException(nameof(id));
-            return woodShapes==null ? default : woodShapes[id].Lips;
+            return woodShapes[id].Lips;
         }
 
-        internal (int X,int Y) GrovePoint(int id,int x,int y) => woodShapes![id].Point(x,y);
+        internal (int X,int Y) GrovePoint(int id,int x,int y) => woodShapes[id].Point(x,y);
 
-        private int SurveyWoods(out RidgeTileRanges? reserved)
+        // Drain the complete relief before selecting any roots. Cover and
+        // harvestable stands share the same succession field as the forest
+        // between them. IDs provide ownership, never a planting rectangle.
+        private int SurveyWoods(out WoodShape[] shapes)
         {
-            reserved=null;
-            // Grove placement tests both banks' screens and inland lots.
-            for(int seat=0;seat<Banks;++seat)
-            for(int i=0;i<Breaks;++i)
-                woodland[seat*RidgeFeature.PerBank+i]=SurveyCover(seat,i);
-            int inland=InlandGroves;
-            for(int seat=0;seat<Banks;++seat)
-            for(int i=0;i<inland;++i)
-                woodland[RidgeFeature.Grove(seat,i)]=SurveyGrove(seat,i);
-            if(!Coastal) return inland;
-            if(Estuary) reserved=WoodClearance();
-            var belts=PlantWoods(reserved);
-            for(int seat=0;seat<Banks;++seat)
-            for(int i=0;i<belts.Length;++i)
-                woodland[RidgeFeature.Grove(seat,inland+i)]=belts[i].At(seat);
-            return inland+belts.Length;
+            SurveyTides();
+            var sea=Coast;
+            var stands=new WoodShape[RidgeFeature.Limit];
+            var planted=new List<int>();
+            var trees=new List<(int X,int Y,int Width,int Depth)>();
+
+            // A root can extend across the former axial divide. Keep the
+            // surveyed water and actual wake clear, including detached pools.
+            int Habitat(int x,int y,int w,int d)
+            {
+                if(!sea.Dry(x,y,w,d) || TidalBank(x,y,w,d) ||
+                    CliffBank(x,y,RootPlate,RootPlate)) return 0;
+                if(y+d>=MainY-DrainageStart && Math.Abs(x-OriginX)<=ThirdHalf+w) return 0;
+                if(ApproachOccupied(x,y,w,d)) return 0;
+                var growth=ForestSample(sea,x,y);
+                if(growth.Canopy<=MinimumCanopy) return 0;
+                foreach(int id in planted)
+                {
+                    var box=woodland[id];
+                    if(Math.Abs(box.X-x)>box.Width+w || Math.Abs(box.Y-y)>box.Depth+d) continue;
+                    if(!RidgeFeature.IsGrove(id)) return 0;
+                    foreach(var other in stands[id].Bodies)
+                        if(Math.Abs(x-other.X)<=w+other.Width && Math.Abs(y-other.Y)<=d+other.Depth) return 0;
+                }
+                return growth.Canopy;
+            }
+
+            // Each public feature starts in a sheltered pocket of actual
+            // woodland. Draw each bank independently across its full extent.
+            void Plant(int bank,int id)
+            {
+                int key=13000000+id*10000;
+                int best=0;
+                (int X,int Y,int Width,int Depth) root=default;
+                for(int sample=0;sample<160;sample++)
+                {
+                    int k=key+sample*5;
+                    int w=WildRange(k,4200,8300),d=WildRange(k+1,3500,7200);
+                    int x=OriginX+BankSign(bank)*WildRange(k+2,0,HabitatMargin-w);
+                    int y=WildRange(k+3,HabitatTop+d,Bottom-d);
+                    int canopy=Habitat(x,y,w,d);
+                    if(canopy==0) continue;
+                    int score=canopy+WildRange(k+4,0,400);
+                    if(score<=best) continue;
+                    root=(x,y,w,d);
+                    best=score;
+                }
+                if(best==0) throw new InvalidOperationException($"No dry woodland for feature {id}.");
+                woodland[id]=root;
+                if(RidgeFeature.IsGrove(id))
+                {
+                    trees.Clear();
+                    trees.Add(root);
+                    int seasons=WildRange(key+800,800,1500)/100;
+                    for(int season=0;season<seasons;season++)
+                    {
+                        long bestGrowth=0;
+                        (int X,int Y,int Width,int Depth) next=default;
+                        for(int trial=0;trial<48;trial++)
+                        {
+                            int k=key+1000+season*500+trial*8;
+                            var p=trees[trial<12 ? trees.Count-1 : WildRange(k,0,100*(trees.Count-1))/100];
+                            bool fringe=season+3>=seasons || trial>=32;
+                            int w=fringe ? WildRange(k+1,4100,7900) : WildRange(k+1,8100,14600);
+                            int d=fringe ? WildRange(k+2,3100,5600) : WildRange(k+2,4900,9700);
+                            if((trial&4)!=0) (w,d)=(d,w);
+                            int joint=Math.Min(WildRange(k+3,2300,5400),Math.Min(p.Width,p.Depth));
+                            int u=p.Width+w-joint,v=p.Depth+d-joint;
+                            int dx=(trial&1)==0 ? u : WildRange(k+4,-u,u);
+                            int dy=(trial&1)!=0 ? v : WildRange(k+5,-v,v);
+                            int sign=(trial&2)==0 ? 1 : -1;
+                            int x=p.X+sign*dx,y=p.Y+sign*dy;
+                            int canopy=Habitat(x,y,w,d);
+                            if(canopy==0) continue;
+                            long gain=4L*w*d;
+                            foreach(var q in trees)
+                            {
+                                int sharedX=Math.Min(x+w,q.X+q.Width)-Math.Max(x-w,q.X-q.Width);
+                                int sharedY=Math.Min(y+d,q.Y+q.Depth)-Math.Max(y-d,q.Y-q.Depth);
+                                if(sharedX>0 && sharedY>0) gain-=(long)sharedX*sharedY;
+                            }
+                            if(gain<=0) continue;
+                            int leaf=ForestSample(sea,x+sign*dx/2,y+sign*dy/2).Canopy;
+                            long growth=gain*(canopy+leaf);
+                            if(growth<=bestGrowth) continue;
+                            bestGrowth=growth;
+                            next=(x,y,w,d);
+                        }
+                        if(bestGrowth==0) break;
+                        trees.Add(next);
+                    }
+                    int l=root.X,t=root.Y,r=l,b=t;
+                    foreach(var p in trees)
+                    {
+                        l=Math.Min(l,p.X-p.Width); r=Math.Max(r,p.X+p.Width);
+                        t=Math.Min(t,p.Y-p.Depth); b=Math.Max(b,p.Y+p.Depth);
+                    }
+                    woodland[id]=((l+r)/2,(t+b)/2,(r-l+1)/2,(b-t+1)/2);
+                    stands[id]=new WoodShape(trees.ToArray());
+                }
+                planted.Add(id);
+            }
+
+            for(int index=0;index<CoverCount;index++)
+            for(int bank=0;bank<Banks;bank++) Plant(bank,bank*RidgeFeature.PerBank+index);
+            for(int index=0;index<RidgeFeature.GroveSlots;index++)
+            for(int bank=0;bank<Banks;bank++) Plant(bank,RidgeFeature.Grove(bank,index));
+            shapes=stands;
+            return RidgeFeature.GroveSlots;
+        }
+
+        // A narrow public cut can run tangent to a harvestable stand.
+        // Move only the intersected face of the actual body, before
+        // publication. The stand's broad-phase bounds stay conservative.
+        // Recompile felling edges, sight, travel and rendering from the
+        // same surviving bodies. An occupied centre is never an option.
+        private void SeatShoulders(List<CrossingApproach> cuts)
+        {
+            for(int bank=0;bank<Banks;bank++)
+            for(int index=0;index<GroveCount;index++)
+            {
+                int id=RidgeFeature.Grove(bank,index);
+                var original=woodShapes[id].Bodies;
+                (int X,int Y,int Width,int Depth)[]? trimmedBodies=null;
+                foreach(var road in cuts)
+                {
+                    for(int i=0;i<original.Length;i++)
+                    {
+                        var p=(trimmedBodies??original)[i];
+                        int reach=road.HalfWidth;
+                        if(Math.Max(road.X,road.TX)<p.X-p.Width-reach || Math.Min(road.X,road.TX)>p.X+p.Width+reach ||
+                           Math.Max(road.Y,road.TY)<p.Y-p.Depth-reach || Math.Min(road.Y,road.TY)>p.Y+p.Depth+reach) continue;
+                        int best=int.MaxValue;
+                        var body=p;
+                        void Edge(bool vertical,int x,int y,int dx,int dy,int cx,int cy,int w,int d)
+                        {
+                            double enter=0,leave=1;
+                            if(!Battlefield.Clip(y,dy,cy-d-reach,cy+d+reach,ref enter,ref leave)) return;
+                            double left=x+dx*enter,right=x+dx*leave;
+                            if(left>right) (left,right)=(right,left);
+                            int insetLeft=(int)Math.Floor(right)+reach+1-(cx-w);
+                            int insetRight=(cx+w)-(int)Math.Ceiling(left)+reach+1;
+                            int inset=Math.Min(insetLeft,insetRight);
+                            if(inset<=0 || inset>=best) return;
+                            int loss=(inset+1)/2;
+                            if(w-loss<RootPlate) return;
+                            best=inset;
+                            cx+=insetLeft<insetRight ? loss : -loss;
+                            body=vertical ? (cy,cx,d,w-loss) : (cx,cy,w-loss,d);
+                        }
+                        Edge(false,road.X,road.Y,road.TX-road.X,road.TY-road.Y,p.X,p.Y,p.Width,p.Depth);
+                        Edge(true,road.Y,road.X,road.TY-road.Y,road.TX-road.X,p.Y,p.X,p.Depth,p.Width);
+                        if(best==int.MaxValue) continue;
+                        trimmedBodies??=((int,int,int,int)[])original.Clone();
+                        trimmedBodies[i]=body;
+                    }
+                }
+                if(trimmedBodies!=null) woodShapes[id]=new WoodShape(trimmedBodies);
+            }
+        }
+
+        private const int MinimumCanopy=150,RootPlate=ReliefPitch/3;
+        // Sample only the candidates during survey. The dense lattice stays
+        // lazy and uses this same physical rule when the renderer requests it.
+        private (int Grass,int Canopy) ForestSample(RidgeCoast coast,int x,int y)
+        {
+            const int span=4*ReliefPitch;
+            if(!Contains(x,y)) return default;
+            int r=Math.Abs(x-OriginX);
+            bool drainage=SurveyedDrainage(y);
+            bool shore=!drainage || r+span>=LandMargin || y<=ShelfTop+span;
+            if((shore && !coast.Dry(x,y,0,0)) || RiverWet(x,y)) return default;
+            int h=Grade(x,y);
+            if(h<=RidgeCoast.Water) return default;
+            int west=Grade(Math.Max(OriginX-HabitatMargin,x-span),y);
+            int east=Grade(Math.Min(OriginX+HabitatMargin,x+span),y);
+            int north=Grade(x,Math.Max(HabitatTop,y-span));
+            int south=Grade(x,Math.Min(Bottom,y+span));
+            int channel=Math.Max(Math.Min(east,west),Math.Min(north,south))-h;
+            int step=Math.Max(Math.Abs(east-west),Math.Abs(south-north));
+            bool bank=TidalBank(x,y,span,span) || (!drainage && r<ThirdHalf+span) ||
+                shore && (coast.Wet(x-span,y) || coast.Wet(x+span,y) ||
+                    coast.Wet(x,y-span) || coast.Wet(x,y+span));
+            return SuccessionAt(x,y,h,step,channel,bank);
+        }
+
+        // The same continuous opening grades the grass, forest and
+        // materials. Survey coordinates and heights in mm. At 500 a
+        // clearing dominates, at 750 little canopy remains overhead.
+        public int MeadowLight(int x,int y)=>Succession.At(x,y).Grass;
+        public int WoodlandDensity(int x,int y)=>Succession.At(x,y).Canopy;
+
+        // Compile climate once per public survey. A material texel and
+        // every shoot at the same point read the same four lattice nodes,
+        // without repeating relief, coast or seeded landform queries.
+        private ForestLattice? succession;
+        private ForestLattice Succession=>System.Threading.Volatile.Read(ref Survey.succession) ??
+            PublishGeometry(ref Survey.succession,new ForestLattice(Survey));
+
+        private sealed class ForestLattice
+        {
+            private const int Pitch=2*ReliefPitch;
+            private readonly int left,top,right,bottom,columns;
+            private readonly (ushort Grass,ushort Canopy)[] cells;
+            public ForestLattice(RidgeMap map)
+            {
+                left=OriginX-map.HabitatMargin; right=OriginX+map.HabitatMargin;
+                top=map.HabitatTop; bottom=map.Bottom;
+                columns=(right-left)/Pitch+2;
+                int rows=(bottom-top)/Pitch+2;
+                cells=new (ushort,ushort)[rows*columns];
+                var coast=map.Coast;
+                for(int row=0;row<rows;row++)
+                for(int col=0;col<columns;col++)
+                {
+                    int x=Math.Min(right,left+col*Pitch),y=Math.Min(bottom,top+row*Pitch);
+                    var p=map.ForestSample(coast,x,y);
+                    cells[row*columns+col]=((ushort)p.Grass,(ushort)p.Canopy);
+                }
+            }
+
+            public (int Grass,int Canopy) At(int x,int y)
+            {
+                if(x<left || x>right || y<top || y>bottom) return default;
+                int u=x-left,v=y-top,index=u/Pitch+v/Pitch*columns;
+                int du=u%Pitch,dv=v%Pitch;
+                // The outer half-cell is shorter on odd numbers of stations.
+                int dx=Math.Clamp(right-x+du,1,Pitch),dy=Math.Clamp(bottom-y+dv,1,Pitch);
+                var a=cells[index]; var b=cells[index+1];
+                var c=cells[index+columns]; var d=cells[index+columns+1];
+                int Mix(int l,int r,int t,int s)=>
+                    ((l*(dx-du)+r*du)/dx*(dy-dv)+(t*(dx-du)+s*du)/dx*dv)/dy;
+                return (Mix(a.Grass,b.Grass,c.Grass,d.Grass),Mix(a.Canopy,b.Canopy,c.Canopy,d.Canopy));
+            }
+        }
+
+        // Continue the same folds onto the contiguous exterior, where the
+        // rendered triangles supply the local height and slope directly.
+        public (int Grass,int Canopy) ExteriorWood(int x,int y,int h,int step)
+            => SuccessionAt(x,y,h,step,0,h<RidgeCoast.Water+4400);
+
+        private (int Grass,int Canopy) SuccessionAt(int x,int y,int h,int step,int channel,bool bank)
+        {
+            int u=x+h/2+ForestField(2000000,x,y,35000,8700);
+            int v=y-h/3+ForestField(2050000,x,y,24000,6200);
+            int bed=Landform.Blend(0,850,Landform.Ramp(channel,450,2600));
+            int group=ForestField(2100000,u,v,51000,900)+ForestField(2150000,u,v,18500,400);
+            int fringe=ForestField(2200000,x,y,8300,200);
+            int hill=Landform.Blend(0,250,Landform.Ramp(h,5500,14700));
+            int slope=Landform.Blend(0,175,Landform.Ramp(step,1400,5600));
+
+            // A linked chain of sunny meadows threads the rolling benches.
+            // The fields bend with the folds and stop at the steeper toes.
+            // Keep dense interlocking forest between them and on the hills.
+            int plain=ForestField(2420000,u+(v-HabitatTop)/3,v+(OriginX+HabitatMargin-u)/5,127000,600)+
+                ForestField(2470000,u,v,46500,400);
+            int upland=Landform.Blend(0,650,Landform.Ramp(h,12000,22500));
+            // The 16 m baseline spans both sides of a gentle fold.
+            // Preserve glades along rolling 1-in-5 terrain, then grade
+            // smoothly into closed, wind-shaped woodland on the flanks.
+            int grade=Landform.Blend(0,680,Landform.Ramp(step,3200,7100));
+            int growth=580+plain-group/5+fringe/2-upland-grade;
+            int grass=Landform.Blend(0,1000,Landform.Ramp(growth,160,860));
+            int canopy=620+group+fringe+hill+slope-bed;
+            if(bank)
+            {
+                int flood=h-RidgeCoast.Water+ForestField(2250000,u,v,26000,1600);
+                canopy+=Landform.Blend(-850,190,Landform.Ramp(flood,550,4400));
+                grass=Landform.Blend(grass/4,grass,Landform.Ramp(flood,1200,5200));
+            }
+            canopy=Landform.Blend(Math.Clamp(canopy,0,1000),0,Landform.Ramp(grass,190,570));
+            return (grass,canopy);
+        }
+
+        private int ForestField(int key,int x,int y,int span,int range)
+        {
+            int u=x-OriginX+HabitatMargin+128000,v=y-HabitatTop+128000;
+            // Address each pair of lattice coordinates independently. A
+            // fixed row stride repeated the same trees two kilometres on.
+            int column=u/span,row=v/span;
+            int t=Landform.Ramp(u%span,0,span);
+            int Edge(int line)
+            {
+                int k=unchecked(key+column+line*73856093);
+                return Landform.Blend(WildRange(k,-range,range),WildRange(k+1,-range,range),t);
+            }
+            return Landform.Blend(Edge(row),Edge(row+1),Landform.Ramp(v%span,0,span));
+        }
+
+        // Competition between individual trees continues beyond the
+        // harvestable stands. Sample physical contact at the stem.
+        private IEnumerable<(int X,int Y,int Radius,int Seed)> GrowForest()
+        {
+            var coast=Coast;
+            const int pitch=2*ReliefPitch,foot=RootPlate;
+            int columns=(2*HabitatMargin+pitch-1)/pitch;
+            var ecology=Succession;
+            // One candidate per cell after competition. Even the two widest
+            // crowns need less than two pitches between stems, so only this
+            // row and its two immediate predecessors can cast shade here.
+            var canopy=new (int X,int Y,int Radius,int Cover)[3*columns];
+
+            for(int row=0;row*pitch<Bottom-HabitatTop;row++)
+            for(int col=0;col<columns;col++)
+            {
+                int at=row%3*columns+col;
+                canopy[at]=default;
+                for(int seedling=0;seedling<2;seedling++)
+                {
+                    int key=3000000+(row*columns+col)*8+seedling*4;
+                    int seed=WildRange(key,0,2000000000)/100;
+                    int x=OriginX-HabitatMargin+col*pitch+seed%pitch;
+                    int y=HabitatTop+row*pitch+WildRange(key+1,0,2000000000)/100%pitch;
+                    int cover=ecology.At(x,y).Canopy;
+                    if(cover<=MinimumCanopy || cover<WildRange(key+2,MinimumCanopy*100,82000)/100) continue;
+                    int r=Math.Abs(x-OriginX);
+                    bool drainage=SurveyedDrainage(y);
+                    if((!drainage || r+foot>=LandMargin || y<=ShelfTop+foot) &&
+                        !coast.Dry(x,y,foot,foot)) continue;
+                    if(drainage)
+                    {
+                        if(RiverWet(x,y)) continue;
+                    }
+                    else if(r<=ThirdHalf+foot) continue;
+                    else if(r<ReliefShoe)
+                    {
+                        var edge=RiverAt(x<OriginX ? -1 : 1,(MainY-y)*.001f);
+                        if(r<=Math.Abs(edge.Dry)*1000+foot) continue;
+                    }
+                    if(WoodedEdge(0,x,y,static _=>true)>=0) continue;
+                    int h=Grade(x,y);
+                    if(h<=RidgeCoast.Water+foot/2) continue;
+
+                    // A ledge can sustain a tree beside a sheer wall. Only
+                    // its own root plate has to be dry and gently inclined.
+                    int west=Grade(x-foot,y),east=Grade(x+foot,y);
+                    int north=Grade(x,y-foot),south=Grade(x,y+foot);
+                    if(Math.Min(Math.Min(west,east),Math.Min(north,south))<=RidgeCoast.Water) continue;
+                    int dx=east-west,dy=south-north;
+                    if((long)dx*dx+(long)dy*dy>(long)foot*foot*2) continue;
+                    // Successive cohorts at the sheltered edge are mostly
+                    // young. Leave older emergent crowns in irregular groups
+                    // among them and tighten their spacing under dense shade.
+                    int age=ForestField(2300000,x,y,16000,1100);
+                    int tilt=Math.Abs(dx)+Math.Abs(dy);
+                    int radius=Math.Clamp(1550+2*cover+age+WildRange(key+3,-800,1100)-tilt/3,1300,5000);
+
+                    bool room=true;
+                    for(int j=Math.Max(0,row-2);j<=row && room;j++)
+                    for(int i=Math.Max(0,col-2);i<=Math.Min(columns-1,j==row ? col-1 : col+2);i++)
+                    {
+                        var p=canopy[j%3*columns+i];
+                        if(p.Radius==0) continue;
+                        int a=x-p.X,b=y-p.Y;
+                        int gap=(p.Radius+radius)*(790-(p.Cover+cover)/10)/1000;
+                        if(a*a+b*b<gap*gap) { room=false; break; }
+                    }
+                    if(!room) continue;
+                    canopy[at]=(x,y,radius,cover);
+                    yield return (x,y,radius,seed);
+                    break;
+                }
+            }
         }
 
         private int[] WoodOrder()
         {
-            // Earlier frontiers have solid groves without woodland cover.
-            // The first intact edge wins in bank order, including the
-            // interleaved estuary IDs appended after the inland lots.
-            int count=CoverCount+(Wilds?GroveCount:0);
+            // Resolve overlapping edge queries in public bank and slot order.
+            int count=CoverCount+GroveCount;
             var ids=new int[Banks*count];
             for(int seat=0;seat<Banks;++seat)
             for(int i=0;i<count;++i)
@@ -142,173 +488,6 @@ namespace Crossing
                 }
             }
             return -1;
-        }
-
-        private readonly struct WoodPair
-        {
-            private readonly (int X,int Y) west,east;
-            private readonly int width,depth;
-            public WoodPair((int X,int Y) west,(int X,int Y) east,int width,int depth)
-            {
-                this.west=west; this.east=east; this.width=width; this.depth=depth;
-            }
-            public (int X,int Y,int Width,int Depth) At(int bank)
-            {
-                var p=bank==0?west:east;
-                return (p.X,p.Y,width,depth);
-            }
-        }
-
-        // Dimensions include actor clearance, as in WildGrove. Keep an
-        // accessible edge around each belt. Only consecutive compartments
-        // within a belt touch. Either one can be cut independently.
-        private WoodPair[] PlantWoods(RidgeTileRanges? reserved)
-        {
-            var sea=Coast!;
-            var woods=new List<WoodPair>(RidgeFeature.GroveSlots-InlandGroves);
-            const int key=20000;
-            // The longest projection extends beyond the other headlands.
-            // Occupy its dry apron, keeping the inland work face free.
-            (int X,int Y) Headland(int bank)
-            {
-                ShoreEdge cape=default;
-                foreach(var shore in sea.Shores)
-                    if(shore.Region==bank && shore.DY<0 && (cape.Length==0 || shore.Y<cape.Y))
-                        cape=shore;
-                return cape.At(cape.Length/2+WildRange(key+bank,-2400,2400)).At(-6000);
-            }
-            woods.Add(new WoodPair(Headland(0),Headland(1),WildRange(key+2,7200,9100),3800));
-
-            // The saddle between the two rock shoulders is a second useful
-            // cut. Keep a working approach on either side even before felling.
-            (int X,int Y) Saddle(int bank)
-            {
-                int inner=LandMargin,outer=0;
-                foreach(var rock in sea.Rocks)
-                {
-                    if(rock.T<=sea.BaseY || (rock.L<OriginX?0:1)!=bank) continue;
-                    int a=Math.Abs(rock.L-OriginX),b=Math.Abs(rock.R-OriginX);
-                    inner=Math.Min(inner,Math.Max(a,b));
-                    outer=Math.Max(outer,Math.Min(a,b));
-                }
-                int x=OriginX+BankSign(bank)*((inner+outer)/2);
-                return (x,ShelfTop-WildRange(key+3+bank,37000,53000));
-            }
-            woods.Add(new WoodPair(Saddle(0),Saddle(1),7100,WildRange(key+5,7100,8800)));
-
-            // Reserve every possible opening, mining face and public shop.
-            // Sampling only the chosen home would disclose private starts.
-            var obstacles=new List<(int X,int Y,int W,int D)>();
-            for(int seat=0;seat<Banks;seat++)
-            {
-                for(int i=0;i<InlandGroves;i++) obstacles.Add(woodland[RidgeFeature.Grove(seat,i)]);
-                for(int i=0;i<CoverCount;i++) obstacles.Add(Cover(seat,i));
-                for(int i=0;i<WorkyardCount;i++)
-                {
-                    var p=Workyard(seat,i);
-                    obstacles.Add((p.X,p.Y,p.Width,p.Depth+3500));
-                }
-                var yard=Pad(Yard(seat));
-                obstacles.Add((yard.X,yard.Y,16000,14500));
-            }
-            for(int i=0;i<DrySites;i++)
-            {
-                var p=Site(i);
-                if(p.Type==0) obstacles.Add((p.X,p.Y,RidgeHomestead.Radius,RidgeHomestead.Radius));
-                else obstacles.Add((p.X,p.Y,6000,6000));
-            }
-            foreach(var rock in sea.Rocks)
-                obstacles.Add(((rock.L+rock.R)/2,(rock.T+rock.B)/2,
-                    (rock.R-rock.L)/2+Clearance,(rock.B-rock.T)/2+Clearance));
-
-            const int gap=2*Clearance;
-            bool Free(int bank,int x,int y,int w,int d,int companion)
-            {
-                if(reserved!=null && (reserved.Intersects((x-w,y-d,x+w,y+d)) || !sea.Dry(x,y,w,d))) return false;
-                foreach(var o in obstacles)
-                    if(Math.Abs(x-o.X)<=w+o.W+gap && Math.Abs(y-o.Y)<=d+o.D+gap) return false;
-                for(int i=0;i<woods.Count;i++)
-                {
-                    if(i==companion) continue;
-                    var o=woods[i].At(bank);
-                    if(Math.Abs(x-o.X)<=w+o.Width+gap && Math.Abs(y-o.Y)<=d+o.Depth+gap) return false;
-                }
-                return true;
-            }
-
-            // Draw paired areas but allow each bank its own spacing and bends.
-            // Retry within one strip only. A crowded strip cannot move a seam,
-            // a gate, a starting area or another region's random stream.
-            void Belt(int stream,int count,int lo,int hi,int top,int bottom)
-            {
-                int previous=-1;
-                for(int i=0;i<count;i++)
-                {
-                    int seed=key+stream*10000+i*400;
-                    int w=WildRange(seed,6500,9300),d=WildRange(seed+1,6100,8700);
-                    bool Place(int bank,out (int X,int Y) p)
-                    {
-                        p=default;
-                        int best=int.MinValue;
-                        for(int attempt=0;attempt<48;attempt++)
-                        {
-                            int k=seed+10+bank*180+attempt*3;
-                            int companion=i%2==1 && attempt<8?previous:-1;
-                            int r,y;
-                            if(companion>=0)
-                            {
-                                var prior=woods[companion].At(bank);
-                                r=Math.Abs(prior.X-OriginX)+(attempt%2==0?1:-1)*(w+prior.Width);
-                                y=prior.Y+WildRange(k,-4800,4800);
-                            }
-                            else
-                            {
-                                r=WildRange(k,lo+w,hi-w);
-                                y=WildRange(k+1,top+d,bottom-d);
-                            }
-                            if(r-w<lo || r+w>hi || y-d<top || y+d>bottom) continue;
-                            int x=OriginX+BankSign(bank)*r;
-                            if(!Free(bank,x,y,w,d,companion)) continue;
-                            if(!Estuary) { p=(x,y); return true; }
-                            int habitat=WoodHabitat(x,y)+WildRange(k+2,0,900);
-                            if(habitat<=best) continue;
-                            best=habitat;
-                            p=(x,y);
-                        }
-                        return best!=int.MinValue;
-                    }
-                    if(!Place(0,out var a) || !Place(1,out var b)) { previous=-1;continue; }
-                    previous=woods.Count;
-                    woods.Add(new WoodPair(a,b,w,d));
-                }
-            }
-            // Leave the clear inner and outer beaches, both gate throats,
-            // uphill mining approaches and the upper return road navigable.
-            // Return some of the former coastal strip to the playable
-            // interior, including the previously bare gate-to-works slopes.
-            int inland=Estuary ? 4 : 0;
-            Belt(1,(Rich?11:9)-inland,NearEdge,LandMargin-gap,sea.BaseY+18000,ShelfTop-gap);
-            if(Estuary) Belt(4,inland,NearEdge,LandMargin-gap,SouthY-ShelfEnd,SouthY-ShelfEntry-gap);
-            Belt(2,Flanks?2:4,Neck+gap,LandMargin-gap,MinY+GateHalf,MaxY-gap);
-            if(Flanks)
-            {
-                // Spend the last two home pairs on a contiguous screen down
-                // each return slope. Cutting either compartment opens a direct
-                // track. Keep both ends open and the tidal apron unobstructed.
-                const int belt=key+40000;
-                int width=WildRange(belt,8500,10800),depth=WildRange(belt+1,7100,8200);
-                (int X,int Y) Section(int bank,int part)
-                {
-                    int k=belt+2+3*bank;
-                    int radius=sea.SideStart+WildRange(k,19200,24800);
-                    int y=RearStation(bank,0)+WildRange(k+1,-2000,2000);
-                    int sign=WildRange(k+2,0,100)==0 ? -1 : 1;
-                    return (OriginX+BankSign(bank)*radius,y+sign*part*2*depth);
-                }
-                for(int i=0;i<2;i++) woods.Add(new WoodPair(Section(0,i),Section(1,i),width,depth));
-            }
-            if(Expanded) Belt(3,2,NearEdge+10000,FarEdge-10000,ShelfTop+18000,SouthY-ShelfEnd-gap);
-            return woods.ToArray();
         }
     }
 }

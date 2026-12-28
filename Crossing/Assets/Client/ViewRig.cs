@@ -79,6 +79,8 @@ namespace Crossing
         private static readonly int ApertureCount = Shader.PropertyToID("_RidgeApertureCount");
         private static readonly int ApertureData = Shader.PropertyToID("_RidgeApertures");
         private static readonly int PlantCut = Shader.PropertyToID("_RidgePlantAperture");
+        private static readonly int PlantClearance = Shader.PropertyToID("_RidgePlantClearance");
+        private Vector4 plantClearance;
         internal Vector4 PlantAperture { get; set; }
         internal int Apertures { get; set; }
         internal void OpenAperture(float x,float y,float near,float radius)
@@ -271,12 +273,14 @@ namespace Crossing
 
         private void BindApertures()
         {
+            Shader.SetGlobalVector(PlantClearance,plantClearance);
             if(Apertures!=0) apertureIndex.Bind();
             if(PlantAperture.w>0) Shader.SetGlobalVector(PlantCut,PlantAperture);
         }
 
         private void UnbindApertures()
         {
+            Shader.SetGlobalVector(PlantClearance,Vector4.zero);
             if(Apertures!=0) apertureIndex.Unbind();
             if(PlantAperture.w>0) Shader.SetGlobalVector(PlantCut,Vector4.zero);
         }
@@ -289,7 +293,7 @@ namespace Crossing
                 if (apertureDepth++ == 1) UnbindApertures();
                 return;
             }
-            if(camera!=Tactical || Apertures==0 && PlantAperture.w<=0) return;
+            if(camera!=Tactical || (plantClearance.y<=0 && Apertures==0 && PlantAperture.w<=0)) return;
             if(Apertures!=0) apertureIndex.Upload(apertures,Apertures);
             BindApertures();
             apertureDepth = 1;
@@ -315,7 +319,7 @@ namespace Crossing
                 camera.transform.SetParent(root, false);
                 camera.fieldOfView = fov;
                 camera.nearClipPlane = .15f;
-                camera.farClipPlane = 4300;
+                camera.farClipPlane = FieldFar;
                 camera.cullingMask &= ViewerMask(landscape.WideRiver);
                 camera.clearFlags = CameraClearFlags.Skybox;
                 var data = camera.GetUniversalAdditionalCameraData();
@@ -385,8 +389,34 @@ namespace Crossing
 
         private ColorAdjustments? exposure;
         private ScreenSpaceAmbientOcclusionVolumeOverride? deckOcclusion;
-        public void FrameDeck(float distance)
+        private const float FieldFar = 4300;
+        // The board can sit entirely beyond the original horizon on a quarter turn.
+        // Every point projects at most its distance from the pivot along the
+        // view axis, even mid-orbit or panned to a corner. Use public bounds only.
+        internal static float CommandReach(float distance,Vector3 focus,RidgeMap? map,float boardHeight)
         {
+            if (map==null) return FieldFar;
+            float x=Mathf.Abs(focus.x)+map.Margin*.001f;
+            float y=Mathf.Max(Mathf.Abs(focus.y-boardHeight),Mathf.Abs(focus.y-RidgeCoast.Water*.001f));
+            float z=Mathf.Max(Mathf.Abs(focus.z-(map.MainY-map.Top)*.001f),
+                Mathf.Abs(focus.z-(map.MainY-map.Bottom)*.001f));
+            return Mathf.Max(FieldFar,distance+new Vector3(x,y,z).magnitude);
+        }
+
+        internal static Vector4 ForegroundCone(Camera lens,float distance,float closeWeight)
+        {
+            if (!(distance > 0)) return Vector4.zero;
+            float clearance = Mathf.Min(6f, distance * .2f);
+            float reach = Mathf.Min(32f, distance * Mathf.Lerp(.86f, .65f, closeWeight));
+            float radius = Mathf.Tan(.5f * Mathf.Deg2Rad * lens.fieldOfView);
+            return new Vector4(clearance * clearance, reach,
+                radius * Mathf.Min(1.48f,lens.aspect), radius);
+        }
+
+        public void FrameDeck(float distance,Vector3 focus,RidgeMap? map,float boardHeight)
+        {
+            float far=CommandReach(distance,focus,map,boardHeight);
+            if (Tactical.farClipPlane!=far) Tactical.farClipPlane=far;
             // Apply the original field lens to the single multiplayer camera.
             var data = Tactical.GetUniversalAdditionalCameraData();
             data.volumeLayerMask = 1 | (1 << 24);
@@ -394,6 +424,11 @@ namespace Crossing
             // Brightness, AO and focus should not cut at one zoom threshold.
             const float lensRange = 11;
             lens.weight = Mathf.SmoothStep(0,1,Mathf.InverseLerp(lensRange,4,distance));
+            // Branches crossing the middle of the view can be well beyond
+            // the near plane. Work in the focus cone, retaining peripheral
+            // canopy, branches at the point of interest and the full horizon.
+            // Restrict the cut to the depth of a mature woodland stand.
+            plantClearance = ForegroundCone(Tactical,distance,lens.weight);
             exposure ??= lens.profile.Add<ColorAdjustments>();
             exposure.postExposure.Override(-.055f);
             // The tactical radius is larger than the entire lunar machine.
@@ -420,14 +455,23 @@ namespace Crossing
             depthOfField.gaussianEnd.value = end;
         }
 
-        public void Reflect()
+        public void Reflect(bool deferBinding = false)
         {
             // A failed begin callback elsewhere in URP can omit the matching end.
             mirrorAir.Clear();
-            Bounds? sea = valley.SeaBounds;
-            commandMirror.Prepare(sea);
-            closeMirror.Prepare(sea);
+            commandMirror.Prepare(valley.FixedWater,valley.SurveyWater,deferBinding);
+            closeMirror.Prepare(valley.FixedWater,valley.SurveyWater,deferBinding);
         }
+
+        internal void PublishReflections()
+        {
+            commandMirror.Publish();
+            closeMirror.Publish();
+        }
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        internal bool ReflectionReady => commandMirror.BindingReady && closeMirror.BindingReady;
+#endif
 
         // The water reads opaque depth for refraction, then writes the wave
         // surface to the active depth attachment. Refresh URP's existing copy

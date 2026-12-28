@@ -42,9 +42,9 @@ namespace Crossing
         {
             Roster=roster ?? throw new ArgumentNullException(nameof(roster));
             Config=config ?? throw new ArgumentNullException(nameof(config));
-            Map=(map ?? throw new ArgumentNullException(nameof(map))).Survey.ForDeployment(true);
-            if(roster.Paired || config.PresetVersion!=RidgeConfig.WorldVersion)
-                throw new ArgumentException("This deployment needs an explicit roster and world-scale rules.");
+            Map=(map ?? throw new ArgumentNullException(nameof(map))).Survey.ForDeployment();
+            if(roster.Paired)
+                throw new ArgumentException("This deployment needs an explicit roster.");
             if(recorded!=null && recorded.Length!=roster.Count)
                 throw new ArgumentException("Each participant needs an assigned site.",nameof(recorded));
             if(!RidgeCapacity.Admits(roster.Count,config,Map.Scale.Profile))

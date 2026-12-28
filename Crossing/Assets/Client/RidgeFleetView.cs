@@ -36,7 +36,8 @@ namespace Crossing
         private readonly List<Display> idle = new();
         private readonly Dictionary<(Side,string),Vector3> dockSockets = new();
         private Dictionary<int,Display> live = new(), next = new();
-        private readonly Transform?[] shoals = new Transform?[RidgeCoast.ShoalCount];
+        private readonly Transform?[] shoals = new Transform?[RidgeMap.MaxWaterShoals];
+        private readonly bool[] shoalPlaced = new bool[RidgeMap.MaxWaterShoals];
         private DuelView? previous;
         private RidgePresentationFrame priorFrame;
         private RidgeScaleSnapshot scale = RidgeScale.Default;
@@ -48,31 +49,17 @@ namespace Crossing
         internal static bool Afloat(Hull kind) => kind==Hull.Dock || RidgeStats.Marine(kind);
         internal static float Height(Hull kind) => kind==Hull.Dock ? 1.65f : .60f;
         private static Vector3 Rack(int sign) => new Vector3(sign*6,Deck,-4);
-        internal static bool Assembled(DuelView v,Contact c) =>
-            c.BuildTicks==0 || (!v.CombatRules.Travels() &&
-                v.Reports(c) && c.BuildTotal>0 && c.BuildTicks<=c.BuildTotal/2);
+        internal static bool Assembled(Contact c) => c.BuildTicks==0;
 
         // Extents of the authored waterlines, in local metres. Keep the
         // clearance circle for a turning vessel out of the picking calculation.
         private static RidgeSize Design(Hull kind,bool fs,RidgeScaleSnapshot? scale) =>
             (scale ?? RidgeScale.Default).For(fs ? Side.FarShore : Side.Custodians,kind);
-        internal static float HalfLength(Hull kind, bool fs,bool worldScale=false,RidgeScaleSnapshot? scale=null) =>
-            worldScale ? Design(kind,fs,scale).DepthM*.5f : kind switch
-        {
-            Hull.Dock => (RidgeCoast.WetLength+RidgeCoast.DryLength)*.0005f,
-            Hull.Skimmer => 5,
-            Hull.Cutter => 5.75f,
-            _ => fs ? 8 : RidgeCoast.HullLength*.0005f
-        };
+        internal static float HalfLength(Hull kind,bool fs,RidgeScaleSnapshot? scale=null) =>
+            Design(kind,fs,scale).DepthM*.5f;
 
-        internal static float Beam(Hull kind,bool fs,bool worldScale=false,RidgeScaleSnapshot? scale=null) =>
-            worldScale ? Design(kind,fs,scale).WidthM : kind switch
-        {
-            Hull.Dock => RidgeCoast.DockHalf*.002f,
-            Hull.Skimmer => 4.6f,
-            Hull.Cutter => 4,
-            _ => fs ? 7 : RidgeCoast.HullBeam*.001f
-        };
+        internal static float Beam(Hull kind,bool fs,RidgeScaleSnapshot? scale=null) =>
+            Design(kind,fs,scale).WidthM;
 
         internal static (int X,int Y) FootprintCentre(RidgeMap map,Contact c) =>
             RidgeExploration.BuildingCentre(map,c.Kind,c.X,c.Y,c.Heading);
@@ -85,9 +72,7 @@ namespace Crossing
 
         internal static float Heading(RidgeMap map,Contact c,float fallback)
         {
-            if(map.WorldScale && c.Kind==Hull.Dock) return c.Heading*.1f;
-            if(c.Kind==Hull.Dock && map.Coast is RidgeCoast coast && coast.TryDock(c.X,c.Y,out var shore))
-                return Mathf.Atan2(shore.DX,-shore.DY)*Mathf.Rad2Deg;
+            if(c.Kind==Hull.Dock) return c.Heading*.1f;
             return c.FaceX==0 && c.FaceY==0 ? fallback : Mathf.Atan2(c.FaceX,-c.FaceY)*Mathf.Rad2Deg;
         }
 
@@ -96,10 +81,10 @@ namespace Crossing
             // An accepted departure can still be waiting for the rider on
             // the gate. Keep the gate down until the hull actually backs off.
             ShoreSite site;
-            bool moored=v.Layout.WorldScale ? RidgeFleet.TryRamp(v.Layout,c.X,c.Y,out site) :
-                RidgeOrders.AtRamp(v,c,out site);
-            return moored && (Centre(v.Layout,c)-centre).sqrMagnitude<.000004f &&
-                Vector3.Dot(rotation*Vector3.forward,new Vector3(-site.DX,0,site.DY))>.999f;
+            bool moored=RidgeFleet.TryRamp(v.Layout,c.X,c.Y,out site);
+            if(!moored || (Centre(v.Layout,c)-centre).sqrMagnitude>=.000004f) return false;
+            var n=site.Normal;
+            return Vector3.Dot(rotation*Vector3.forward,new Vector3(-(float)n.X,0,(float)n.Y))>.999f;
         }
 
         private readonly RidgeLocalSettings settings;
@@ -136,16 +121,16 @@ namespace Crossing
             return t;
         }
 
-        private Display Take(Hull kind,Side side,bool worldScale)
+        private Display Take(Hull kind,Side side)
         {
             for(int i=idle.Count-1;i>=0;i--)
             {
                 var item=idle[i];
-                if(item.Kind!=kind || item.Side!=side || item.WorldScale!=worldScale) continue;
+                if(item.Kind!=kind || item.Side!=side) continue;
                 idle.RemoveAt(i);
                 return item;
             }
-            return new Display(this,kind,side,worldScale);
+            return new Display(this,kind,side);
         }
 
         private void Retire(Display display)
@@ -167,7 +152,7 @@ namespace Crossing
 
         internal void Present(DuelView? v,RidgeMotion motion)
         {
-            if(v==null || !v.Layout.Coastal)
+            if(v==null)
             {
                 if(previous!=null) Clear();
                 return;
@@ -189,17 +174,17 @@ namespace Crossing
                 if(live.TryGetValue(c.Id,out var item))
                 {
                     live.Remove(c.Id);
-                    if(item.Kind!=c.Kind || item.Side!=faction || item.WorldScale!=v.Layout.WorldScale)
+                    if(item.Kind!=c.Kind || item.Side!=faction)
                     {
                         Retire(item);
-                        item=Take(c.Kind,faction,v.Layout.WorldScale);
+                        item=Take(c.Kind,faction);
                     }
                     // Reuse the kit, but clear its wake, crew and gun before
                     // moving it to the first pose of a different sighting.
                     else if(!c.SameSighting(item.Observed)) item.Hide();
                     else prior=previous;
                 }
-                else item=Take(c.Kind,faction,v.Layout.WorldScale);
+                else item=Take(c.Kind,faction);
                 item.Present(v,c,motion,prior);
                 next.Add(c.Id,item);
             }
@@ -223,42 +208,105 @@ namespace Crossing
             (.18f,-.07f,.81f,.134f), (.11f,.57f,.74f,.086f), (.66f,-.31f,.68f,.105f)
         };
 
+        internal static Transform BuildReef(Transform parent,int number,Material works)
+        {
+            var group=Child(parent,"Wet seam "+number);
+            for(int j=0;j<Outcrops.Length;j++)
+                RidgeKit.Place(group,"MarineOre",Vector3.zero,works);
+            return group;
+        }
+
+        internal enum Reef { Crescent, Split, Strike }
+
+        // World z runs north. The reef follows the sounding contour with its
+        // open side in deeper water. On a flat seabed use the same bedding
+        // as the neighbouring cliffs. No ship or private sight enters this pose.
+        internal static (Reef Shape,Quaternion Bearing) ReefAt(RidgeMap map,int node)
+        {
+            var p=map.Site(node);
+            var sea=map.Coast;
+            var centre=RidgeField.World(p.X,p.Y,map.Station);
+            var rock=map.Geology;
+            float mineral=(float)rock.Mineral(centre.x,centre.z);
+            int r=map.Marine.StandOff;
+            int east=sea.Depth(p.X+r,p.Y)-sea.Depth(p.X-r,p.Y);
+            int north=sea.Depth(p.X,p.Y-r)-sea.Depth(p.X,p.Y+r);
+            bool shelf=east!=0 || north!=0;
+            float bearing=shelf ? Mathf.Atan2(east,north) : Mathf.Atan2(-rock.North,rock.East);
+            var shape=shelf && mineral<1f/3 ? Reef.Crescent : mineral>2f/3 ? Reef.Split : Reef.Strike;
+            return (shape,Quaternion.Euler(0,bearing*Mathf.Rad2Deg,0));
+        }
+
+        // Keep one tall crystal at the surveyed pin even at the last load.
+        // Low, washed side bars and a tapered ridge are distinct from the
+        // two high parallel seams on a mineral-rich contact. Every crown fits
+        // the same selectable water ellipse at every native level.
+        internal static void PlaceReef(Transform group,RidgeMap map,int site)
+        {
+            const float rockTip=.599f, bed=.096f;
+            var (shape,bearing)=ReefAt(map,site);
+            for(int j=0;j<Outcrops.Length;j++)
+            {
+                var (along,across,size,height)=Outcrops[j];
+                if(j>0)
+                {
+                    float t=(j-1f)/(Outcrops.Length-2);
+                    switch(shape)
+                    {
+                        case Reef.Crescent:
+                            float a=(-.50f+t)*Mathf.PI;
+                            along=Mathf.Sin(a)*.69f;
+                            across=.23f-Mathf.Cos(a)*.78f;
+                            size*=1.1f-.36f*t;
+                            break;
+                        case Reef.Split:
+                            along=((j-1)/2-1.5f)*.36f;
+                            across=(j%2==0 ? -1:1)*(.32f+.06f*(j%4))+.07f*along;
+                            height*=j%2==0 ? 1.08f : .67f;
+                            break;
+                        case Reef.Strike:
+                            along=(j%2==0 ? -1:1)*(.2f+((j-1)/2)*.18f);
+                            across*=.36f;
+                            height*=1.11f-.57f*t;
+                            break;
+                    }
+                }
+                var offset=bearing*new Vector3(along,0,across)*RidgeIndustry.WetRadius;
+                var node=group.GetChild(j);
+                node.SetLocalPositionAndRotation(offset-Vector3.up*bed,bearing*Quaternion.Euler(0,107*j,0));
+                node.localScale=new Vector3(size,(height+bed)/rockTip,.87f*size);
+            }
+        }
+
         private void PresentShoals(DuelView v)
         {
             var map=v.Layout;
+            // A different chart can share both the index and the reef type
+            // of an old seam. Refit even those first revealed after a cut.
+            if(!ReferenceEquals(previous?.Layout.Survey,map.Survey))
+                Array.Clear(shoalPlaced,0,shoalPlaced.Length);
             for(int n=0;n<shoals.Length;n++)
             {
                 int i=map.DrySites+n;
                 var group=shoals[n];
-                if(i>=map.SiteTotal || !map.WetNode(i) || !v.Observed(i) ||
-                   !RidgeSelection.KnownNode(v,i) || v.Remaining[i]<=0)
+                int left=RidgeSelection.ObservedStock(v,i);
+                if(left<=0)
                 {
                     if(group!=null) Show(group,false);
                     continue;
                 }
-                if(group==null)
+                if(group==null) group=shoals[n]=BuildReef(root,n,works);
+                if(!shoalPlaced[n])
                 {
-                    group=shoals[n]=Child(root,"Wet seam "+n);
-                    // Use the cargo crystals as a shallow outcrop. Bed the
-                    // broad foot just below the surface so refraction cannot
-                    // split the mound into an island and a detached rim.
-                    const float rockTip=.599f, bed=.096f;
-                    var strike=Quaternion.Euler(0,13+53*n,0);
-                    for(int j=0;j<Outcrops.Length;j++)
-                    {
-                        var (along,across,size,height)=Outcrops[j];
-                        var offset=strike*new Vector3(along,0,across)*RidgeIndustry.WetRadius;
-                        var node=RidgeKit.Place(group,"MarineOre",offset-Vector3.up*bed,works);
-                        node.localRotation=Quaternion.Euler(0,107*j+37*n,0);
-                        node.localScale=new Vector3(size,(height+bed)/rockTip,.87f*size);
-                    }
+                    PlaceReef(group,map,i);
+                    var p=map.Site(i);
+                    group.localScale=RidgeKit.Factor(map.Scale.WetOre);
+                    group.position=RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*Water;
+                    shoalPlaced[n]=true;
                 }
-                var p=map.Site(i);
-                group.localScale=map.WorldScale ? RidgeKit.Factor(map.Scale.WetOre) : Vector3.one;
-                group.position=RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*Water;
                 int full=map.Deposit(v.Config,i);
                 for(int j=0;j<group.childCount;j++)
-                    Show(group.GetChild(j),(long)v.Remaining[i]*group.childCount>(long)full*j);
+                    Show(group.GetChild(j),(long)left*group.childCount>(long)full*j);
                 Show(group,true);
             }
         }
@@ -281,7 +329,7 @@ namespace Crossing
             }
             var inverse=Quaternion.Inverse(rotation);
             var local=new Ray(inverse*(ray.origin-centre),inverse*ray.direction);
-            var factor=v.Layout.WorldScale ? RidgeKit.Factor(v.Layout.Scale.For(faction,c.Kind)) : Vector3.one;
+            var factor=RidgeKit.Factor(v.Layout.Scale.For(faction,c.Kind));
             float nearest=float.PositiveInfinity;
             void Test(float x,float z,float w,float l,float height)
             {
@@ -294,7 +342,7 @@ namespace Crossing
             {
                 // Ray down the middle of a slip must select the ship or water,
                 // never its enclosing dock. Pier stations are in the lip frame.
-                var pier=RidgePier.For(v.Layout.WorldScale,v.Layout.Scale);
+                var pier=RidgePier.For(v.Layout.Scale);
                 float x=pier.DockHalf*.001f, gap=pier.SlipHalf*.001f;
                 float dry=pier.DryLength*.001f, wet=pier.WetLength*.001f;
                 float offset=pier.Offset*.001f;
@@ -309,8 +357,8 @@ namespace Crossing
             else
             {
                 bool fs=faction==Side.FarShore;
-                float length=HalfLength(c.Kind,fs,v.Layout.WorldScale,v.Layout.Scale);
-                float width=Beam(c.Kind,fs,v.Layout.WorldScale,v.Layout.Scale);
+                float length=HalfLength(c.Kind,fs,v.Layout.Scale);
+                float width=Beam(c.Kind,fs,v.Layout.Scale);
                 Test(0,0,width,length*2,1.35f);
                 Test(0,-length*.39f,width*.72f,length*.71f,2.7f);
                 if(ferry!=null)
@@ -337,11 +385,11 @@ namespace Crossing
             a.Normalize();
             ground.y=Water;
             var faction=v.FactionOf(c.Seat);
-            var factor=v.Layout.WorldScale ? RidgeKit.Factor(v.Layout.Scale.For(faction,c.Kind)) : Vector3.one;
+            var factor=RidgeKit.Factor(v.Layout.Scale.For(faction,c.Kind));
             if(c.Kind==Hull.Dock)
             {
                 var lip=RidgeField.World(c.X,c.Y,v.Layout.Station)+Vector3.up*Water;
-                if(!Assembled(v,c))
+                if(!Assembled(c))
                     return lip+rotation*Vector3.Scale(Rack(a.x<0 ? -1 : 1)+Vector3.up*.5f,factor);
                 // A dead-centre shot from offshore meets the apron behind
                 // the slip rather than a point suspended in the wet opening.
@@ -368,8 +416,8 @@ namespace Crossing
             }
             if(c.Kind==Hull.Cutter && !fs && a.z>Mathf.Abs(a.x))
                 return ground+rotation*Vector3.Scale(new Vector3(a.x<0 ? -.87f : .87f,.63f,3.69f),factor);
-            float t=Mathf.Max(Mathf.Abs(a.x)*2/Beam(c.Kind,fs,v.Layout.WorldScale,v.Layout.Scale),
-                Mathf.Abs(a.z)/HalfLength(c.Kind,fs,v.Layout.WorldScale,v.Layout.Scale));
+            float t=Mathf.Max(Mathf.Abs(a.x)*2/Beam(c.Kind,fs,v.Layout.Scale),
+                Mathf.Abs(a.z)/HalfLength(c.Kind,fs,v.Layout.Scale));
             return ground+rotation*(Vector3.up*(Height(c.Kind)*factor.y)+(t>.0001f ? a*(.92f/t) : Vector3.zero));
         }
 

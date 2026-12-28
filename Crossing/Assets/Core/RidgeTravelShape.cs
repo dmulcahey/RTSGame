@@ -54,8 +54,8 @@ namespace Crossing
         public static bool Fits(RidgeMap map,Hull kind,int x,int y,int heading)
         {
             if (!DirectiveCodec.Bearing(heading) || !map.Contains(x,y)) return false;
-            if (!map.WorldScale || !Large(kind)) return Fits(map,kind,x,y);
-            return map.BodyClear(new RidgeSite(true,0,0,kind,x,y,heading,map.Scale),x,y,x,y);
+            if (!Large(kind)) return Fits(map,kind,x,y);
+            return map.BodyClear(new RidgeSite(0,0,kind,x,y,heading,map.Scale),x,y,x,y);
         }
 
         // A straight translation sweeps the whole body along its length.
@@ -71,7 +71,7 @@ namespace Crossing
             double along=Math.Abs(dy*axis.Cos-dx*axis.Sin);
             return new RidgeSite(0,0,kind,(int)Math.Round((x+tx)*.5),(int)Math.Round((y+ty)*.5),
                 Half(size.Width)+(int)Math.Ceiling(across*.5),
-                Half(size.Depth)+(int)Math.Ceiling(along*.5),heading,true,scale);
+                Half(size.Depth)+(int)Math.Ceiling(along*.5),heading,scale);
         }
 
         private static bool Aligned(RidgeMap map,Hull kind,double x,double y,double tx,double ty,int heading)
@@ -159,15 +159,17 @@ namespace Crossing
         internal bool BodyClear(RidgeSite swept,double x,double y,double tx,double ty)
         {
             if (swept.X<OriginX-Margin+swept.HalfX || swept.X>OriginX+Margin-swept.HalfX ||
-                swept.Y<Top+swept.HalfY || swept.Y>Bottom-swept.HalfY || !SiteObstaclesClear(swept)) return false;
-            if (Coast is RidgeCoast coast && swept.Y-swept.HalfY<=coast.Bottom && coast.OverlapsWater(swept)) return false;
-            if (FreeSpans)
+                swept.Y<Top+swept.HalfY || swept.Y>Bottom-swept.HalfY || !SiteObstaclesClear(swept) ||
+                !SupportsTravel(swept.Kind,x,y,tx,ty,swept.Heading)) return false;
+            var coast=Coast;
+            if (swept.Y-swept.HalfY<=coast.Bottom && coast.OverlapsWater(swept)) return false;
+            if (FreePlacement)
             {
                 var size=Scale.Site(swept.Kind);
                 return RiverClear(x,y,tx,ty,size.HalfX,size.HalfY,swept.Heading);
             }
-            int first=WaterWallStart+(Wilds && Coast!=null ? Coast.WaterBoxes.Length : 0);
-            for (int i=first;i<walls.Length;++i)
+            // SiteObstaclesClear checked arm water at the actual bearing.
+            for (int i=WaterWallEnd;i<walls.Length;++i)
             {
                 var w=walls[i];
                 if (swept.OverlapsBox(w.L,w.T,w.R,w.B)) return false;

@@ -24,11 +24,12 @@ namespace Crossing
             var d = Match();
             int lead = Own(d, 0, Hull.Lead).Id, guard = Own(d, 0, Hull.Patrol).Id;
             var stationary = d.View(0).Units.Where(u => u.Id != lead && u.Id != guard).ToArray();
-            var centre = (6000, 4000);
+            int row = d.View(0).Layout.MainY;
+            var centre = (RidgeLayout.OriginX, row);
             March(d, 0, lead, centre);
             Until(d, TravelTicks(d, 0, lead, centre) + 3000, () => At(Actor(d, 0, lead), centre), "South deck parked lead");
-            March(d, 0, guard, (11000, 4000));
-            int passing = TravelTicks(d, 0, guard, (11000, 4000)) + 1400;
+            March(d, 0, guard, (11000, row));
+            int passing = TravelTicks(d, 0, guard, (11000, row)) + 1400;
             for (int i = 0; i < passing; i++)
             {
                 d.Step();
@@ -36,14 +37,14 @@ namespace Crossing
                 CheckGap(mover, Actor(d, 0, lead));
                 Require(!RidgeMap.Reference.Blocked(mover.X, mover.Y), "South deck grounding");
             }
-            Require(At(Actor(d, 0, guard), (11000, 4000)), "Could not pass parked lead");
+            Require(At(Actor(d, 0, guard), (11000, row)), "Could not pass parked lead");
             March(d, 0, guard, centre);
             Advance(d, 180);
             CheckGap(Actor(d, 0, lead), Actor(d, 0, guard));
             Require(At(Actor(d, 0, lead), centre), "Stationary lead pushed out of the way");
-            March(d, 0, lead, (2000, 4000));
+            March(d, 0, lead, (2000, row));
             Advance(d, 400);
-            Require(At(Actor(d, 0, guard), centre) && At(Actor(d, 0, lead), (2000, 4000)) &&
+            Require(At(Actor(d, 0, guard), centre) && At(Actor(d, 0, lead), (2000, row)) &&
                 stationary.All(u => At(Actor(d, 0, u.Id), (u.X, u.Y))), "Occupied goal did not clear");
 
             d = Match();
@@ -63,7 +64,7 @@ namespace Crossing
                 CheckGap(a, b);
                 Require(!RidgeMap.Reference.Blocked(a.X, a.Y) &&
                     !RidgeMap.Reference.Blocked(b.X, b.Y), "North deck grounding");
-                if (Math.Abs(a.X - RidgeLayout.OriginX) < 100 && Math.Abs(a.Y - RidgeLayout.NorthY) <=
+                if (Math.Abs(a.X - RidgeLayout.OriginX) < 100 && Math.Abs(a.Y - RidgeMap.Reference.BypassY) <=
                     RidgeLayout.LaneHalfWidth) crossed = true;
                 var seen = d.View(0).Units.SingleOrDefault(u => u.Id == right);
                 if (seen == null || b.State != Work.Move) continue;
@@ -86,7 +87,7 @@ namespace Crossing
 
         // The northern shelf overlooks the depot. The HQ is on the rear terrace.
         private static (int X, int Y) Shelf(int seat) =>
-            (RidgeLayout.OriginX + (seat == 0 ? -21000 : 21000), RidgeLayout.NorthY - 1000);
+            (RidgeLayout.OriginX + (seat == 0 ? -21000 : 21000), RidgeMap.Reference.BypassY - 1000);
 
         // Exercise HQ recruitment and combat in isolation from the separate
         // depot, research and resupply scenarios.
@@ -275,7 +276,9 @@ namespace Crossing
                     loaded |= v.Units.Any(c => c.Seat == seat && c.Cargo > 0);
                     deposited |= v.Stock > previous;
                     recruited |= v.Units.Any(c => c.Seat == seat && c.Id > openingId && RidgeStats.Mobile(c.Kind));
-                    fought |= v.Events.Any(e => e.Damage > 0 && e.Source > 0);
+                    fought |= v.Events.Any(e => e.Damage > 0 && (e.Source > 0 ||
+                        e.Phase == RidgeEventPhase.Impact && e.LaunchSerial > 0 && v.Events.Any(launch =>
+                            launch.Serial == e.LaunchSerial && launch.Phase == RidgeEventPhase.Launch && launch.Source > 0)));
                     previous = v.Stock;
                 }
                 Require(loaded && deposited && recruited && fought && d.Winner == seat &&

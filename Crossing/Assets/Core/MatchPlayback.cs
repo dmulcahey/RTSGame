@@ -486,11 +486,9 @@ namespace Crossing
         public int CheckpointCount => Timeline.Checkpoints.Length;
         public int FingerprintCount => Marks.Length;
         public bool Staged { get; }
-        public int SourceVersion => ArchiveFor(StateVersion);
+        public int SourceVersion => FileVersion;
         public RidgeScaleSnapshot Scale { get; }
-        public bool WorldScale => StateVersion != Duel.UnscaledStateFormat;
         internal int StateVersion { get; }
-        public RidgeCombatRules CombatRules { get; }
         public int GuardSpeedMmPerSecond { get; }
         internal bool StagedAtStart { get; }
         public string FinalFingerprint => Hex(Marks[Marks.Length - 1].Hash);
@@ -509,7 +507,6 @@ namespace Crossing
             Duel.CheckpointIdentity opening=default;
             StateVersion = Duel.InspectCheckpoint(marks[0].State ?? throw new InvalidDataException("Missing opening state."),
                 Scale,null,ref opening);
-            CombatRules=opening.Combat;
             GuardSpeedMmPerSecond=opening.Speed;
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
@@ -630,10 +627,13 @@ namespace Crossing
 
         private void LoadCheckpoint(int at,Duel.KnowledgeSnapshot? snapshot)
         {
+            // A valid cursor owns the only candidate for survey reuse. A
+            // failed seek, a separate cursor or another history starts cold.
+            var survey = ready ? game.CheckpointSurvey : null;
             ready = false;
             var mark=match.Marks[at];
             var state=mark.State ?? throw new InvalidDataException("Missing checkpoint.");
-            Install(Duel.RestoreCheckpoint(match,at),state.Length);
+            Install(Duel.RestoreCheckpoint(match,at,survey),state.Length);
             LoadedMark=at;
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
             if(snapshot!=null) game.RestoreKnowledge(snapshot);

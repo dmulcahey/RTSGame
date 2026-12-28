@@ -26,7 +26,7 @@ class Batches(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
 
     def plan(self, *keys, **opts):
@@ -45,16 +45,20 @@ class Batches(unittest.TestCase):
                 self.assertIn("record --output FILE --active-roster", show.call_args_list[-2].args[0])
                 text = show.call_args_list[-2].args[0]
                 self.assertIn("--fresh-ai 1", text)
-                # An adjacent option once inherited a different survey's
-                # source version. Check the actual help before admission.
-                for version, flag in enumerate(("outcrops", "foreland", "terraces", "folds"), 18):
-                    usage = f"record MATCH --output FILE --{flag} 1 --case SCRIPT --at T --applied N"
-                    self.assertEqual(text.count(usage), 1)
-                    note = text.split(usage)[1].splitlines()[1].strip()
-                    self.assertIn(f"v{version - 1} coastal Original", note)
-                    self.assertTrue(note.endswith(f"on v{version}."), note)
-            with self.assertRaisesRegex(ValueError, "Unknown scenario command"):
-                scenario.main(["missing", "--help"])
+                self.assertIn("run CASE MATCH [--baseline PRIOR]", text)
+                self.assertIn("[--guard-projectile-speed N]", text)
+                self.assertNotIn("record MATCH ", text)
+            for command in ("missing", "upgrade", "migrate"):
+                for args in ([command, "--help"], [command, "sample.rcm"]):
+                    with self.assertRaisesRegex(ValueError, "Unknown scenario command"):
+                        scenario.main(args)
+
+    def test_retired_commands_cannot_enter_a_batch(self):
+        plan = self.root / "plan.json"
+        for command in ("migrate", "upgrade"):
+            plan.write_text(json.dumps([dict(key="X", args=[command, "a", "b"])]))
+            with self.assertRaisesRegex(ValueError, "Unsupported command"):
+                self.plan(plan=plan)
 
     def test_record_pins_the_exact_rules_used_by_retry_and_comparison(self):
         source = self.root / "match rules.txt"
@@ -131,6 +135,26 @@ class Batches(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plan("M", "N", allow_native=1, compare=prior)
 
+    def test_compare_admits_only_the_same_frozen_inputs(self):
+        # The same command and path can name a different recording. Compare
+        # after freezing inputs, before admitting any runtime or case work.
+        archive = self.root / "match.rcm"
+        archive.write_bytes(b"original")
+        plan = self.root / "plan.json"
+        request = dict(key="verify", args=["verify", str(archive)])
+        runner.save(plan, [request])
+        prior = [dict(request, inputs=scenario.case_inputs(request["args"]))]
+        opts = Namespace(retry=None, compare=self.root / "receipt.json", keys=[], plan=plan, allow_native=0)
+        dll = scenario.PROJECT / "Tests/bin/Release/Checks.dll"
+        with patch.object(scenario, "reference", return_value=("sealed", prior)), \
+                patch.object(scenario, "runtime_files", side_effect=RuntimeError("admitted")) as start:
+            for name, expected in (("before", RuntimeError), ("after", ValueError)):
+                frozen = self.root / name / "checks/Checks.dll"
+                with self.assertRaisesRegex(expected, "admitted" if name == "before" else "workload"):
+                    scenario.run_batch(opts, time.monotonic(), self.root, dll, {}, frozen, self.names, schedule=None)
+                archive.write_bytes(b"changed")
+            start.assert_called_once()
+
     def test_completion_order_cannot_change_coverage_or_retry(self):
         rows = [dict(row, inputs={}) for row in self.plan("M", "N", allow_native=1)]
         failed = [dict(row, status=2, error="expected", pass_lines=0, native=i == 1)
@@ -190,7 +214,7 @@ class Batches(unittest.TestCase):
             self.assertTrue(project.is_dir())
             self.assertEqual(Path(env["HOME"]), project)
             self.assertEqual(Path(env["TMPDIR"]), project)
-            self.assertEqual(Path(env["CROSSING_RECORD_DIR"]), project.parent / "records")
+            self.assertEqual(Path(env["CROSSING_RECORD_DIR"]), self.root / key / "records")
             self.assertEqual(env["CROSSING_RECORD_KEEP"], "1000")
             self.assertNotIn("CROSSING_RIDGE_FOCUS", env)
             self.assertNotIn("RIDGE_SEEDS", env)
@@ -203,7 +227,7 @@ class Batches(unittest.TestCase):
                 item = (frozen, dict(key=key, args=["suite", "M"]), self.root,
                         Namespace(timeout=3, wait=5), self.names, {}, ["suite", "M"])
                 self.assertEqual(scenario.submit(item)["status"], 0)
-        self.assertNotEqual(projects[0].parent, projects[1].parent)
+        self.assertNotEqual(projects[0], projects[1])
         self.assertFalse(any(p.exists() for p in projects))
 
     def test_shared_recording_frozen_once_and_original_arguments_retained(self):
@@ -241,6 +265,169 @@ class Batches(unittest.TestCase):
         first.write_bytes(b"different")
         self.assertNotEqual(original, scenario.simulation(self.root, False, one))
 
+    def test_only_the_paired_scale_process_uses_the_shared_entry(self):
+        # Exercise the launcher through the subprocess boundary without
+        # admitting a compiler or starting Checks. A retry may lose its owner.
+        names = {k: entry(k) for k in ("SCALE_OPENING", "SCALE", "SITING")}
+        dll = self.root / "Checks.dll"
+        def managed(command, *, stdout, **kwargs):
+            stdout.write(b"PASS dispatch\n")
+            return Namespace(returncode=0)
+        pair = ("owner", "all")
+        with patch.object(scenario.isolation, "slot", side_effect=lambda *a, **kw: nullcontext({})), \
+                patch.object(scenario.runner, "command", side_effect=managed) as run:
+            for key, selector, linked in (("owner", "SCALE_OPENING", pair), ("all", "SCALE", pair),
+                                           ("retry", "SCALE", None), ("site", "SITING", pair)):
+                args = ["suite", selector]
+                opts = Namespace(opening_pair=linked, timeout=3, wait=5)
+                item = (dll, dict(key=key, args=args), self.root, opts, names, {}, args)
+                self.assertEqual(scenario.submit(item)["status"], 0)
+                route = ["--paired-scale"] if key == "all" else ["scenario", *args]
+                self.assertEqual(run.call_args.args[0], ["dotnet", dll, *route])
+
+    def test_opening_ownership_and_controls(self):
+        # Checks and the batch launcher own this contract. Keep these cheap
+        # controls beside the receipt verifier if either probe is renamed or
+        # split. A selector, matching seed or successful process is insufficient.
+        def outcome(key, suite, role, identity, *, probe=None):
+            folder = self.root / key
+            records = folder / "records/simulator/completed"
+            records.mkdir(parents=True, exist_ok=True)
+            (records / "test.rcm").write_bytes(b"history")
+            log = folder / "output.log"
+            name = probe or ("ScaleOpenings" if suite == "SCALE" else suite)
+            trace = f"RECORDED {name} 1 verified, 0 staged"
+            log.write_text(f"PASS test\n{trace}\nOPENINGS {role} {identity}\n")
+            return dict(key=key, native=False, args=["suite", suite], inputs={}, status=0,
+                        recorded=[trace], pass_lines=1, log=scenario.digest(log),
+                        simulation=scenario.simulation(folder, False, [trace]))
+
+        control = "A"*64
+        opening = outcome("deliveries", "SCALE_OPENING", "verified", control)
+        remainder = outcome("all", "SCALE", "shared", control)
+        rows = [{k: row[k] for k in ("key", "args", "inputs")} for row in (remainder, opening)]
+        pair = scenario.opening_pair(rows)
+        self.assertEqual(pair, ("deliveries", "all"))
+        self.assertIsNone(scenario.opening_pair(rows[:1]))
+        self.assertIsNone(scenario.opening_pair([rows[0], dict(rows[1], args=["suite", "RIDGE_MANAGED"])]))
+        for extra in (dict(rows[0], key="repeat"), dict(rows[0], args=["suite", "SCALE", "extra"])):
+            with self.assertRaisesRegex(ValueError, "suite command"):
+                scenario.opening_pair([*rows, extra])
+
+        receipt = self.root / "receipt.json"
+        def collect(*responses):
+            state = dict(jobs=2, complete=False, openingPair=list(pair), workload=scenario.workload(rows))
+            with patch.object(scenario.submissions, "completed", return_value=responses), patch("builtins.print"):
+                return scenario.execute([], rows, state, receipt, None, time.monotonic())
+        for reverse in (True, False):
+            cases = [(0, dict(remainder)), (1, dict(opening))]
+            result = collect(*(cases[::-1] if reverse else cases))
+            self.assertEqual(result[0]["openings"], dict(owner=opening["key"], log=opening["log"], controls=control))
+            self.assertEqual([r["status"] for r in result], [0, 0])
+        failed = collect((0, dict(remainder)), (1, dict(opening, status=1, error="patrol failed")))
+        self.assertEqual([r["status"] for r in failed], [1, 1])
+        self.assertEqual(runner.read(receipt)["firstFailure"], "all")
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            collect((0, dict(remainder)))
+        with self.assertRaisesRegex(ValueError, "substituted"):
+            collect((0, dict(remainder, openings={"owner": "unverified"})), (1, dict(opening)))
+        with self.assertRaisesRegex(ValueError, "invalid verified"):
+            collect((0, dict(remainder)), (1, dict(opening, simulation={})))
+        wrong = outcome("deliveries", "SCALE_OPENING", "verified", "B"*64)
+        with self.assertRaisesRegex(ValueError, "controls differ"):
+            collect((0, dict(remainder)), (1, wrong))
+        duplicate = outcome("all", "SCALE", "shared", control, probe="OpeningDeliveries")
+        with self.assertRaisesRegex(ValueError, "invalid shared"):
+            collect((0, duplicate), (1, wrong))
+
+        # Stage consumes a sealed batch across workspace paths. Exact binary,
+        # harness, settings, raw success and retained histories travel together.
+        owner = outcome("deliveries", "SCALE_OPENING", "verified", control)
+        dll = scenario.PROJECT / "Tests/bin/Release/Checks.dll"
+        target = str(dll.relative_to(scenario.PROJECT))
+        source = dict(profile=dict(TargetPath=f"/other/{target}", Configuration="Release"), files={"Tests/a.cs":"hash"})
+        outputs = {target: "dll"}
+        previous = dict(source=source, outputs=outputs, harness="tools", catalogue="catalogue")
+        current = dict(source, profile=dict(source["profile"], TargetPath=str(dll)))
+        build = self.root / "build.json"
+        runner.save(build, previous)
+        def seal(*cases, **changes):
+            failures = [r["key"] for r in cases if r["status"]]
+            data = dict(schema=scenario.BATCH_SCHEMA, source=scenario.fingerprint(source), assembly="dll", target=target,
+                        build=scenario.digest(build), requested=len(cases), failures=len(failures),
+                        results=list(cases), workload=scenario.workload(cases), complete=True)
+            if failures:
+                data["firstFailure"] = failures[0]
+            runner.save(receipt, {**data, **changes})
+            (self.root / "receipt.sha256").write_text(scenario.digest(receipt))
+        remainder = outcome("all", "SCALE", "shared", control)
+        paired = collect((1, dict(owner)), (0, dict(remainder)))
+        # Row order belongs to the request. Dependency order belongs to the
+        # producer and must remain owner first, even if the owner finishes last.
+        for cases in (paired, paired[::-1], failed):
+            seal(*cases, openingPair=list(pair))
+            self.assertEqual(scenario.reference(receipt, target)[1], cases)
+        self.names.update({key: entry(key) for key in ("SCALE", "SCALE_OPENING")})
+        self.assertEqual(scenario.opening_pair(self.plan(retry=receipt)), pair)
+        single = self.plan(retry=receipt, first=True)
+        self.assertEqual(single, [dict(key="all", args=["suite", "SCALE"])])
+        self.assertIsNone(scenario.opening_pair(single))
+        for change in ({}, dict(openingPair=None), dict(openingPair=[]), dict(openingPair=list(reversed(pair)))):
+            seal(*paired, **change)
+            with self.assertRaisesRegex(ValueError, "opening pair"):
+                scenario.reference(receipt, target)
+        seal(*paired, openingPair=list(pair), workload=scenario.workload(paired[::-1]))
+        with self.assertRaisesRegex(ValueError, "workload"):
+            scenario.reference(receipt, target)
+        seal(*failed, openingPair=list(pair), firstFailure=owner["key"])
+        with self.assertRaisesRegex(ValueError, "failure order"):
+            scenario.reference(receipt, target)
+        seal(remainder, owner, openingPair=list(pair))
+        with self.assertRaisesRegex(ValueError, "opening dependency"):
+            scenario.reference(receipt, target)
+        seal(paired[0])
+        with self.assertRaisesRegex(ValueError, "opening dependency"):
+            scenario.reference(receipt, target)
+        seal(remainder)
+        with self.assertRaisesRegex(ValueError, "standalone"):
+            scenario.reference(receipt, target)
+        # A standalone SCALE must have actually run both probes without a
+        # shared marker. Retain the real recording count check for each row.
+        solo = outcome("solo", "SCALE", "shared", control)
+        folder = self.root / "solo"
+        (folder / "records/simulator/completed/delivery.rcm").write_bytes(b"delivery")
+        solo["recorded"].append("RECORDED OpeningDeliveries 1 verified, 0 staged")
+        log = folder / "output.log"
+        log.write_text("PASS test\n" + "\n".join(solo["recorded"]) + "\n")
+        solo.update(log=scenario.digest(log), simulation=scenario.simulation(folder, False, solo["recorded"]))
+        seal(solo)
+        self.assertEqual(scenario.reference(receipt, target)[1], [solo])
+        seal(solo, openingPair=list(pair))
+        with self.assertRaisesRegex(ValueError, "opening pair"):
+            scenario.reference(receipt, target)
+        with patch.object(scenario, "harness", return_value="tools"), \
+                patch.object(scenario, "inputs", return_value=current), \
+                patch.object(scenario, "stage_outputs", return_value=outputs) as compiler, \
+                patch.object(scenario.projections, "check", return_value=("catalogue", None)), patch("builtins.print"):
+            seal(*paired, openingPair=list(pair))
+            self.assertEqual(scenario.stage_openings(receipt, dll, current), control)
+            seal(owner)
+            self.assertEqual(scenario.stage_openings(receipt, dll, current), control)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                scenario.stage_openings(receipt, dll, dict(current, files={"Tests/a.cs":"edited"}))
+            compiler.return_value = {target:"other"}
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                scenario.stage_openings(receipt, dll, current)
+            compiler.return_value = outputs
+            for bad in (dict(owner, status=1), dict(owner, args=["suite", "RIDGE_MANAGED"])):
+                seal(bad)
+                with self.assertRaisesRegex(ValueError, "one successful"):
+                    scenario.stage_openings(receipt, dll, current)
+            seal(owner)
+            (self.root / "deliveries/records/simulator/completed/test.rcm").write_text("changed")
+            with self.assertRaisesRegex(ValueError, "Changed simulated"):
+                scenario.stage_openings(receipt, dll, current)
+
     def test_rotation_cannot_hide_a_regression(self):
         folder = self.root / "records/simulator/completed"
         folder.mkdir(parents=True)
@@ -267,6 +454,30 @@ class Batches(unittest.TestCase):
             plan.write_text(json.dumps([dict(key="X", args=args)]))
             with self.assertRaises(ValueError):
                 self.plan(plan=plan)
+
+    def test_case_lease_independent_of_receipt_ancestry(self):
+        # A root checkout build must not monopolize unrelated frozen cases.
+        # The record directory and logs still belong to this invocation.
+        held = []
+        def observe(dll, args, native, timeout, wait, *, project, env, stdout, **kwargs):
+            self.assertTrue(project.is_dir())
+            self.assertEqual(project.stat().st_mode & 0o077, 0)
+            self.assertEqual(Path(env["HOME"]), project)
+            self.assertEqual(Path(env["CROSSING_RECORD_DIR"]), self.root / "records")
+            identity = scenario.isolation._project(project)
+            output = scenario.isolation._project(self.root)
+            self.assertFalse(scenario.isolation._overlap(identity, output))
+            self.assertTrue(scenario.isolation._overlap(output, scenario.isolation._project(self.root / "nested")))
+            held.append(project)
+            stdout.write(b"PASS isolated work\n")
+            return 0
+        (self.root / "nested").mkdir()
+        with patch.object(scenario, "invoke", side_effect=observe):
+            result = scenario.run_case(None, self.plan("M")[0], self.root,
+                                       Namespace(timeout=1, wait=0), self.names)
+        self.assertEqual(result["status"], 0, result)
+        self.assertFalse(held[0].exists())
+        self.assertTrue((self.root / "output.log").is_file())
 
     def test_timeout_and_empty_check(self):
         with self.assertRaises(subprocess.TimeoutExpired):
@@ -401,15 +612,20 @@ class Batches(unittest.TestCase):
         log = self.root / key / "output.log"
         log.parent.mkdir()
         log.write_text("PASS")
-        row = dict(key=key, status=0, pass_lines=1, log=scenario.digest(log), args=["suite", "M"])
+        row = dict(key=key, status=0, pass_lines=1, log=scenario.digest(log), args=["suite", "M"],
+                   inputs={}, native=False, recorded=[], simulation=scenario.simulation(log.parent, False, []))
         source = dict(profile=dict(TargetPath=str(self.root / dll)))
         runner.save(build, dict(source=source, outputs={dll: "assembly"}))
-        data = dict(schema=2, complete=True, requested=1, results=[row], failures=0, target=dll,
+        data = dict(schema=scenario.BATCH_SCHEMA, complete=True, requested=1, results=[row], failures=0, target=dll,
+                    workload=scenario.workload([row]),
                     source=scenario.fingerprint(source), build=scenario.digest(build), assembly="assembly")
         def save(**edits):
             runner.save(path, {**data, **edits})
             (self.root / "receipt.sha256").write_text(scenario.digest(path))
-        for bad in (dict(schema=3), dict(complete=False), dict(requested=2), dict(target="other"),
+        no_history = {key: value for key, value in row.items() if key != "simulation"}
+        for bad in (dict(schema=1, stage="test", revision="a"), dict(schema=scenario.BATCH_SCHEMA+1),
+                    dict(workload=None), dict(workload="wrong"), dict(results=[no_history]),
+                    dict(complete=False), dict(requested=2), dict(target="other"),
                     dict(results=[row, row], requested=2), dict(assembly="changed")):
             save(**bad)
             with self.assertRaises(ValueError):

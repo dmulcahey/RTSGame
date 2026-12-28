@@ -53,9 +53,9 @@ namespace Crossing
     {
         private static Duel LastCoast(int seat, RidgeConfig config, int alloy = 0)
         {
-            var board = RidgeMap.Generate(615, seat != 0).WithFrontier(true, true).WithCoast();
+            var board = RidgeMap.Generate(615, seat != 0);
             Side west = seat == 0 ? Side.FarShore : Side.Custodians;
-            var d = Scenario.Open(Arena.Ridge, west, Side.Custodians, config, false, board, worldScale: false);
+            var d = Scenario.Open(Arena.Ridge, west, Side.Custodians, config, false, board);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Endings admission");
             d.LastBanks(seat, alloy);
             return d;
@@ -206,7 +206,7 @@ namespace Crossing
         {
             int owner = 1 - seat;
             var board = LastCoast(seat, cfg).View(owner).Layout;
-            var sea = board.Coast!;
+            var sea = board.Coast;
             var box = RidgeDesigns.Get(Hull.Clinic);
             int stop = RidgeCoast.StandOff + 1;
             int inset = cfg.Range(Hull.Cutter) - stop;
@@ -336,12 +336,12 @@ namespace Crossing
 
         private static void LastObserver(int seat, ShoreSite shore, RidgeConfig cfg)
         {
-            var map = RidgeMap.Generate(615, seat != 0).WithFrontier(true, true).WithCoast();
+            var map = RidgeMap.Generate(615, seat != 0);
             Side west = seat == 0 ? Side.FarShore : Side.Custodians;
             byte[]? owner = null, rival = null;
             foreach (int speed in new[] { 10, 37, 80 })
             {
-                var watch = Scenario.Watch(west, cfg, map, 0, speed:speed, worldScale: false);
+                var watch = Scenario.Watch(west, cfg, map, 0, speed:speed);
                 var d = watch.WatchFixture;
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Watch admission");
                 d.LastBanks(seat);
@@ -359,7 +359,7 @@ namespace Crossing
                 Require(owner.SequenceEqual(SeatPacket(visible)) && rival.SequenceEqual(SeatPacket(hidden)),
                     "Watch rate changed a final private packet");
             }
-            var next = Scenario.Watch(west, cfg, map, 0, worldScale: false);
+            var next = Scenario.Watch(west, cfg, map, 0);
             var initial = next.Display(seat);
             Require(next.Winner < 0 && next.Tick == 0 && !initial.DeadPosition && initial.EventSerial == 0 &&
                 initial.Units.All(c => !RidgeStats.Marine(c.Kind)) && next.Advance(100000) == 3 && next.Winner < 0,
@@ -371,10 +371,9 @@ namespace Crossing
         // kills the Heavy, leaving the flight with an empty line of fire.
         private static void LastGuardRound(bool miss, bool concede = false)
         {
-            var map = RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true, true).WithCoast().WithCapes();
+            var map = RidgeMap.Generate(ScenarioRules.DefaultSeed);
             var cfg = CapacityRules(("worksEnabled", 0), ("fog", 0));
-            var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, cfg, survey: map,
-                combatRules: RidgeCombatRules.Transit);
+            var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, cfg, survey: map);
             Scenario.Order(d, 0, Ready);
             Scenario.Order(d, 1, Ready);
             d.LastBanks(0);
@@ -444,7 +443,7 @@ namespace Crossing
                 Require(d.Winner < 0 && Own(d, seat, Hull.Thimble).Health > 0 &&
                     d.View(seat).Stock == 0, "The last paid surveyor never left HQ");
 
-                d = LastCoast(seat, RidgeConfig.Default);
+                d = LastCoast(seat, RidgeConfig.Standard);
                 hq = Own(d, seat, Hull.Base).Id;
                 Require(RidgeActions.Need(d.View(seat), Actor(d, seat, hq), FieldOp.Recover, 0) == "",
                     "The cold works needs a reserve surveyor");

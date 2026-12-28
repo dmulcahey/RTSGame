@@ -33,11 +33,34 @@ namespace Crossing
         internal void CheckSweepAim()
         {
             int edge=Config.EdgeDepth, start=edge+Config.CloseDetect+1;
-            var gun=Find(AtScreen(0,1,Hull.Eccentric,start,0))!;
-            var scout=Find(AtScreen(0,0,Hull.Scout,edge,0))!;
+            // Keep the exact range boundary and the deliberate tie, but
+            // choose an unobstructed ray for the actual gun footprint.
+            bool SweepLane(WoodlandFace candidate)
+            {
+                var site=candidate.At(start);
+                var probe=new Unit(0,1,Hull.Eccentric,site.X,site.Y,sides[1]);
+                if(!RidgeOpen(probe,site.X,site.Y)) return false;
+                RidgeApplyStats(probe);
+                int span=LiveReach(probe),end=start+span+CombatBody(probe).Radius;
+                var tip=candidate.At(end+1);
+                var fringe=candidate.At(edge);
+                var map=CurrentPassages;
+                bool Fits(Hull kind,int at)
+                {
+                    var point=candidate.At(at);
+                    return RidgeConvoy.Fits(map,kind,point.X,point.Y);
+                }
+                return Fits(Hull.Worker,start+span) && Fits(Hull.Patrol,end-1) &&
+                    Fits(Hull.Worker,end) && Fits(Hull.Worker,end+1) &&
+                    map.FireLine(fringe.X,fringe.Y,site.X,site.Y) &&
+                    map.FireLine(site.X,site.Y,tip.X,tip.Y);
+            }
+            var face=ScreenFace(0,SweepLane);
+            var gun=Find(AtScreen(0,1,Hull.Eccentric,start,0,lane:face))!;
+            var scout=Find(AtScreen(0,0,Hull.Scout,edge,0,lane:face))!;
             StageSensorReserve();
             int reach=LiveReach(gun), rim=CombatBody(gun).Radius;
-            Unit Target(Hull kind,int gap) => RidgeAdd(0,kind,(gun.MapX-gap,gun.MapY));
+            Unit Target(Hull kind,int gap) => RidgeAdd(0,kind,face.At(start+gap));
             var first=Target(Hull.Worker,reach);
             Target(Hull.Worker,reach);
             units.Remove(first);
@@ -120,13 +143,13 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 int rival=1-seat;
-                var board=RidgeMap.Generate(68231,seat!=0).WithFrontier(true,true).WithWilds();
+                var board=RidgeMap.Generate(68231,seat!=0);
                 (int X,int Y) Point(int radial,int north=198743) => board.SurveyPoint(seat,radial,north);
                 var ring=Point(149137);
                 Duel Start(RidgeConfig? rules=null,bool free=true)
                 {
                     var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.FarShore : Side.Custodians,
-                        seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board,0,freePlacement:free,worldScale:false);
+                        seat==1 ? Side.FarShore : Side.Custodians,rules ?? cfg,false,board,0,freePlacement:free);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Far Shore readiness");
                     return d;
                 }

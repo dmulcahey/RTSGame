@@ -8,7 +8,7 @@ namespace Crossing
     {
         private readonly ValleyCollapse.Break?[] failures = new ValleyCollapse.Break?[RidgeMap.MaxPassages];
         private readonly Transform?[] signalRemains = new Transform?[RidgeMap.Banks];
-        private static readonly int WaterCount = Shader.PropertyToID("_RidgeWaterCount");
+        internal static readonly int WaterCount = Shader.PropertyToID("_RidgeWaterCount");
         private static readonly int WaterHits = Shader.PropertyToID("_RidgeWaterHits");
         private static readonly int WaterLifetime = Shader.PropertyToID("_RidgeWaterLifetime");
         private const float CrestSeconds = 1.9f;
@@ -69,7 +69,7 @@ namespace Crossing
         // shared slot or west bank is insufficient to inherit a tool trace.
         private static bool SameSite(DuelView before, DuelView view, int i) =>
             i < before.Passages.Length && before.Passages[i].Y == view.Passages[i].Y &&
-            (!view.Layout.FreeSpans || before.Passages[i].FarY == view.Passages[i].FarY);
+            (!view.Layout.FreePlacement || before.Passages[i].FarY == view.Passages[i].FarY);
 
         private void CullSites(DuelView view, bool reset)
         {

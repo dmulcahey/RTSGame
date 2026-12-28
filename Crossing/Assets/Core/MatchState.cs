@@ -9,8 +9,7 @@ namespace Crossing
 {
     // The two high bits of a typed outcome carry the affected side(s).
     // Check the independent fields before packing. On read ValidPayload
-    // binds both to the profile and phase, including old reserved bits.
-    // A launch remains the widest row in every flight profile.
+    // binds both to the event phase. A launch is the widest row.
     internal static class BattleOutcomeCode
     {
         private const int Shift=6, Mask=(1<<Shift)-1;
@@ -45,26 +44,17 @@ namespace Crossing
     {
         // Changing the field contract and changing the simulation have separate
         // compatibility gates. Network reports are never a source of checkpoints.
-        internal const int UnscaledStateFormat = 1, StateFormat = 2;
-        internal const int SimulationVersion = (int)RidgeCombatRules.Original;
+        internal const int StateFormat = 5;
+        public const int SimulationVersion = 5;
 
-        internal static RidgeCombatRules ReadCombatRules(int value,int state)
-        {
-            // Reject values outside the enum's storage width before narrowing.
-            MatchStream.Check((uint)value<=byte.MaxValue && RidgeImpactResult.Known((RidgeCombatRules)value) &&
-                (value==(int)RidgeCombatRules.Original || state!=UnscaledStateFormat),
-                "Incompatible simulation rules.");
-            return (RidgeCombatRules)value;
-        }
-
-        // Flight profiles carry these fixed-width values. The physical
-        // catalogue still binds fitted dimensions separately from bore data.
-        internal static int TransitProfile(MatchStream io, RidgeScaleSnapshot scale, RidgeCombatRules rules, int speed=0)
+        // Physical dimensions, fitted bores and launch speed all affect the
+        // simulation and must be checked before restoring any gameplay state.
+        internal static int TransitProfile(MatchStream io, RidgeScaleSnapshot scale, int speed=0)
         {
             MatchStream.Check(TransitMounts(scale),"Missing Patrol mount geometry.");
             MatchStream.Check(io.Number(RidgeMountGeometry.AimRevision)==RidgeMountGeometry.AimRevision,
                 "Incompatible Patrol aim revision.");
-            foreach(char c in RidgeMountGeometry.Identity(rules))
+            foreach(char c in RidgeMountGeometry.Identity())
                 MatchStream.Check(io.Byte((byte)c)==c,"Incompatible Patrol mount geometry.");
             speed=io.Number(speed);
             MatchStream.Check(GuardProjectileSpeed.Accepts(speed),"Invalid Guard projectile speed.");
@@ -80,42 +70,20 @@ namespace Crossing
         private const int ExtraQueues = RidgeCapacity.Walkers > IncludedQueues ? RidgeCapacity.Walkers - IncludedQueues : 0;
         internal const int ExtraOrders = checked(ExtraQueues * DirectiveCodec.QueueLimit);
         internal const int StateLimit = checked(BlockLimit + ExtraQueues * sizeof(int) + ExtraOrders * DirectiveCodec.Size);
-        internal bool ScaledMatch => layout.WorldScale;
 
-        // V1 and V2 predate explicit physical identity. Pin their actual
-        // catalogue, including the installed capacity envelope. Comparing to
-        // today's default alone would silently reinterpret them after an edit.
-        internal const int ProfileStateFormat = 3, RosterStateFormat = 4;
-        internal static bool HasPhysical(int format) => format is ProfileStateFormat or RosterStateFormat;
-        private const string OriginalPhysical = "DC30BCF18D593523C526B3344B3FAEF69A5B0CD8337DB624F122379C7B8F2259";
-        internal static int StateFor(bool scaled, RidgeScaleSnapshot scale)
-        {
-            if (scale.PhysicalRevision == OriginalPhysical) return scaled ? StateFormat : UnscaledStateFormat;
-            MatchStream.Check(scaled, "Unscaled geometry requires its original physical profile.");
-            return ProfileStateFormat;
-        }
-
-        private static int Header(MatchStream io, Duel? source, RidgeScaleSnapshot scale, out Arena arena,
-            out RidgeCombatRules combatRules, out int speed)
+        private static int Header(MatchStream io, Duel? source, RidgeScaleSnapshot scale, out Arena arena, out int speed)
         {
             MatchStream.Check(io.Number(0x31545352) == 0x31545352, "Unknown simulation checkpoint.");
-            int version = io.Number(io.Reading ? 0 : source!.Participants.Paired ?
-                StateFor(source.ScaledMatch, scale) : RosterStateFormat);
-            combatRules=ReadCombatRules(io.Number(source==null ? 0 : (int)source.CombatRules),version);
-            MatchStream.Check(version is UnscaledStateFormat or StateFormat or ProfileStateFormat or RosterStateFormat &&
+            int version = io.Number(StateFormat);
+            MatchStream.Check(version == StateFormat && io.Number(SimulationVersion) == SimulationVersion &&
                 io.Number(RidgeConfig.Version) == RidgeConfig.Version &&
                 io.Number(RidgeMap.Version) == RidgeMap.Version, "Incompatible simulation checkpoint.");
-            io.WorldRules = version != UnscaledStateFormat;
             io.Scale = scale;
-            MatchStream.Check(version == RosterStateFormat || version == StateFor(io.WorldRules, scale),
-                "Incompatible checkpoint physical profile.");
-            if (HasPhysical(version)) io.Physical(scale);
-            speed=combatRules.Travels() ? TransitProfile(io,scale,combatRules,source?.GuardSpeedMmPerSecond??0) : 0;
-            // Check every checkpoint, even when seeking from a later mark.
-            // The arena keeps its original position ahead of the seat data.
+            io.Physical(scale);
+            speed=TransitProfile(io,scale,source?.GuardSpeedMmPerSecond??0);
             arena = source?.map ?? default;
             io.Field(ref arena);
-            MatchStream.Check(version != RosterStateFormat || arena == Arena.Ridge, "Invalid roster arena.");
+            MatchStream.Check(arena == Arena.Ridge, "Invalid checkpoint arena.");
             return version;
         }
 
@@ -130,13 +98,10 @@ namespace Crossing
         internal struct CheckpointIdentity
         {
             internal RidgeDeployment? Deployment;
-            internal RidgeMap? TransitSurvey;
-            internal RidgeCombatRules Combat;
+            internal RidgeRoster? Roster;
+            internal int[]? PairedPlan;
             internal int Speed;
         }
-
-        private static void CheckTransitSurvey(RidgeMap survey) =>
-            MatchStream.Check(SupportsTransitSurvey(survey),"Projectile travel requires a scaled relief survey.");
 
         // A seek may bypass all earlier marks. Bind every checkpoint and fixture
         // to the opening roster, grants, starts and survey before allowing a seek.
@@ -145,47 +110,35 @@ namespace Crossing
         {
             using var input = new BinaryReader(new MemoryStream(checkpoint, false));
             var io = new MatchStream(input);
-            int version = Header(io,null,scale,out _,out var combat,out int speed);
-            MatchStream.Check(opening.Combat==default || opening.Combat==combat && opening.Speed==speed,
-                "Combat profile changed during replay.");
-            opening.Combat=combat;
-            opening.Speed=speed;
-            bool transit=combat.Travels();
-            if (HasPhysical(version) || expectedRules != null || transit)
+            int version = Header(io,null,scale,out _,out int speed);
+            var rules = Setup(io, null, out var roster, out var starts, out _);
+            MatchStream.Check(expectedRules == null || rules.Equals(expectedRules), "Incompatible opening rule digest.");
+            if (opening.Roster == null)
             {
-                var rules = Setup(io, null, version, out var roster, out var starts, out _);
-                MatchStream.Check(expectedRules == null || rules.Equals(expectedRules), "Incompatible opening rule digest.");
-                if (starts != null)
+                opening.Roster=roster;
+                opening.Speed=speed;
+                if(starts==null) opening.PairedPlan=RidgeMap.Layers.ReadPlan(io);
+                else
                 {
-                    var deployment=opening.Deployment;
-                    if (deployment == null)
-                    {
-                        var layers = new RidgeMap.Layers(io, null, true, scale, roster);
-                        if(transit) CheckTransitSurvey(layers.Survey);
-                        opening.Deployment = DeploymentFor(roster, layers.Survey, rules, starts);
-                    }
-                    else
-                    {
-                        MatchStream.Check(roster.SameAs(deployment.Roster), "Participant roster changed during replay.");
-                        for (int seat = 0; seat < roster.Count; ++seat)
-                            MatchStream.Check(starts[seat].Equals(deployment[seat]), "Deployment changed during replay.");
-                        RidgeMap.Layers.CheckSurvey(io, deployment.Map.Survey);
-                    }
-                    ClockState(io, null, roster);
-                }
-                else if(transit)
-                {
-                    // Paired checkpoints have no RidgeDeployment. Compare
-                    // subsequent plans directly without regenerating terrain.
-                    if(opening.TransitSurvey==null)
-                    {
-                        var survey=new RidgeMap.Layers(io,null,true,scale,roster).Survey;
-                        CheckTransitSurvey(survey);
-                        opening.TransitSurvey=survey;
-                    }
-                    else RidgeMap.Layers.CheckSurvey(io,opening.TransitSurvey);
+                    var survey=new RidgeMap.Layers(io,null,scale,roster).Survey;
+                    opening.Deployment=DeploymentFor(roster,survey,rules,starts);
                 }
             }
+            else
+            {
+                MatchStream.Check(opening.Speed==speed, "Projectile speed changed during replay.");
+                MatchStream.Check(roster.SameAs(opening.Roster), "Participant roster changed during replay.");
+                if(starts==null) RidgeMap.Layers.CheckSurvey(io,opening.PairedPlan!);
+                else
+                {
+                    var deployment=opening.Deployment!;
+                    for(int seat=0;seat<roster.Count;++seat)
+                        MatchStream.Check(starts[seat].Equals(deployment[seat]), "Deployment changed during replay.");
+                    RidgeMap.Layers.CheckSurvey(io,deployment.Map.Survey);
+                }
+            }
+            // A pair stores its mutable home layout before the clock.
+            if(!roster.Paired) ClockState(io,null,roster);
             return version;
         }
 
@@ -215,10 +168,12 @@ namespace Crossing
 
         internal RecordingCheckpoint CaptureCheckpoint() => new(this);
 
-        internal static Duel RestoreCheckpoint(MatchTimeline history,int at)
+        internal RidgeMap CheckpointSurvey => layout.Survey;
+
+        internal static Duel RestoreCheckpoint(MatchTimeline history,int at,RidgeMap? survey)
         {
             var state=history.Marks[at].State ?? throw new InvalidDataException("Missing checkpoint.");
-            return RestoreState(state,history.Scale,state.Length,history.Staged,history.Seed);
+            return RestoreState(state,history.Scale,state.Length,history.Staged,history.Seed,survey);
         }
 
         internal byte[] SaveState()
@@ -282,11 +237,12 @@ namespace Crossing
         internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale) =>
             RestoreState(checkpoint,scale,checkpoint.Length,null,null);
 
-        private static Duel RestoreState(byte[] checkpoint,RidgeScaleSnapshot scale,int length,bool? staged,int? seed)
+        private static Duel RestoreState(byte[] checkpoint,RidgeScaleSnapshot scale,int length,bool? staged,int? seed,
+            RidgeMap? survey=null)
         {
             CheckStateSize(checkpoint.Length);
             using var input = new BinaryReader(new MemoryStream(checkpoint,0,length,false));
-            var game = Transfer(new MatchStream(input), null, scale);
+            var game = Transfer(new MatchStream(input), null, scale, survey);
             MatchStream.Check(input.BaseStream.Position == length, "Unexpected data after checkpoint.");
             game.stagedSource=staged;
             game.recordedSeed=seed;
@@ -330,44 +286,41 @@ namespace Crossing
             catch (ArgumentException e) { throw new InvalidDataException("Invalid saved deployment.", e); }
         }
 
-        private static RidgeConfig Setup(MatchStream io, Duel? source, int version,
+        private static RidgeConfig Setup(MatchStream io, Duel? source,
             out RidgeRoster roster, out RidgeStart[]? starts, out bool solo)
         {
-            if (version == RosterStateFormat)
+            if (!io.Flag(source?.Participants.Paired ?? false))
             {
                 roster = RosterState(io, source, out starts);
                 solo = false;
             }
             else
             {
-                var west = source?.sides[0] ?? default;
-                var east = source?.sides[1] ?? default;
+                var west = source?.Participants[0].Faction ?? default;
+                var east = source?.Participants[1].Faction ?? default;
                 io.Field(ref west);
                 io.Field(ref east);
                 solo = io.Flag(source?.Solo ?? false);
                 roster = source?.Participants ?? RidgeRoster.Pair(west, east, solo);
+                MatchStream.Check(roster.Paired && west!=east, "Incompatible paired factions.");
                 starts = null;
             }
             var rules = io.Rules(source?.Config) ?? throw new InvalidDataException("Missing match rules.");
-            if (HasPhysical(version))
-                MatchStream.Check(io.Number(rules.Hash) == rules.Hash, "Incompatible checkpoint rule digest.");
+            MatchStream.Check(io.Number(rules.Hash) == rules.Hash, "Incompatible checkpoint rule digest.");
             return rules;
         }
 
-        private static Duel Transfer(MatchStream io, Duel? source, RidgeScaleSnapshot scale)
+        private static Duel Transfer(MatchStream io, Duel? source, RidgeScaleSnapshot scale, RidgeMap? survey=null)
         {
-            int version = Header(io,source,scale,out var arena,out var combat,out int speed);
-            var rules = Setup(io, source, version, out var roster, out var starts, out bool solo);
-            bool scaled = io.WorldRules;
-            var layers = new RidgeMap.Layers(io, source?.layout, scaled, scale, roster);
-            if(combat.Travels()) CheckTransitSurvey(layers.Survey);
-            int? launchSpeed=combat.Travels() ? speed : null;
+            Header(io,source,scale,out var arena,out int speed);
+            var rules = Setup(io, source, out var roster, out var starts, out bool solo);
+            var layers = new RidgeMap.Layers(io, source?.layout, scale, roster, survey);
             var board = roster.Paired ? layers.Transfer(source?.layout) ??
                 throw new InvalidDataException("Missing match layout.") : layers.Survey;
             var game = source ?? (roster.Paired ?
                 new Duel(arena, roster[0].Faction, roster[1].Faction, rules, solo, board, freePlacement:false,
-                    worldScale:scaled, combatRules:combat, guardProjectileSpeed:launchSpeed) :
-                new Duel(DeploymentFor(roster, board.Survey, rules, starts!),combat,launchSpeed));
+                    guardProjectileSpeed:speed) :
+                new Duel(DeploymentFor(roster, board.Survey, rules, starts!),speed));
             if (io.Reading)
                 MatchStream.Check(game.Participants.SameAs(roster) && game.Solo == solo, "Invalid match setup.");
             if (!roster.Paired) layers.RegisterDeployment(game.layout);
@@ -382,27 +335,23 @@ namespace Crossing
             return game;
         }
 
-        // The paired layouts assign the first non-seat value to a draw. Roster
-        // checkpoints use the disjoint outcome code even with just two players.
-        internal static int SavedWinner(MatchStream io, int value, bool paired, int count)
+        internal static int SavedWinner(MatchStream io, int value, int count)
         {
-            int draw = paired ? RidgeCapacity.PairedSeats : RidgeOutcome.Draw;
-            int stored = io.Number(value == RidgeOutcome.Draw ? draw : value);
-            MatchStream.Check(stored == RidgeOutcome.Playing || stored == draw || (uint)stored < count,
+            int stored = io.Number(value);
+            MatchStream.Check(stored == RidgeOutcome.Playing || stored == RidgeOutcome.Draw || (uint)stored < count,
                 "Invalid match winner.");
-            return stored == draw ? RidgeOutcome.Draw : stored;
+            return stored;
         }
 
         private static void ClockState(MatchStream io, Duel? game, RidgeRoster roster)
         {
             int tick = io.Number(game?.Tick ?? 0);
-            int winner = SavedWinner(io, game?.Winner ?? default, roster.Paired, roster.Count);
+            int winner = SavedWinner(io, game?.Winner ?? default, roster.Count);
             int revision = io.Number(game?.ConfigRevision ?? 0);
             bool paused = io.Flag(game?.Paused ?? false);
             var future = io.Rules(game?.futureStats);
             bool dead = io.Flag(game?.deadPosition ?? false);
-            // Paired checkpoints omit the mask and preserve both observers.
-            int active = roster.Paired ? game?.ActiveMask ?? roster.All : io.Number(game?.ActiveMask ?? 0);
+            int active = io.Number(game?.ActiveMask ?? 0);
             MatchStream.Check(RidgeOutcome.Valid(roster, roster.Paired, roster.Count, active, winner, dead),
                 "Match result disagrees with active participants.");
             MatchStream.Check(tick >= 0 && revision >= 0, "Invalid simulation clock.");
@@ -431,12 +380,11 @@ namespace Crossing
                     MatchStream.Check(homePads[seat] == RidgeLayout.Candidate(BankOf(seat), Deployment![seat].Basin),
                         "Home pad disagrees with deployment.");
             }
-            if (ScaledMatch)
-            {
-                io.Field(ref deploymentConflict);
-                MatchStream.Check(!deploymentConflict || Tick==0 && !BothReady, "Invalid deployment conflict.");
-            }
-            io.Fixed(stock); io.Fixed(rare); io.Fixed(remaining); io.Fixed(mined); io.Fixed(renewal);
+            io.Field(ref deploymentConflict);
+            MatchStream.Check(!deploymentConflict || Tick==0 && !BothReady, "Invalid deployment conflict.");
+            io.Fixed(stock); io.Fixed(rare); io.Fixed(remaining); io.Fixed(mined);
+            // Fixed-width state follows the recorded survey's capacity.
+            for(int i=0;i<layout.ResourceSlots;i++) io.Field(ref renewal[i]);
             io.Fixed(alloyFraction); io.Fixed(rareFraction); io.Fixed(keepAlloy); io.Fixed(keepRare);
             io.Fixed(salvaged); io.Fixed(driveCarry); io.Fixed(reserveSpent); io.Fixed(reserveSurveyorSpent);
             io.Fixed(lostCrew); io.Fixed(evacuated); io.Fixed(gridPriority); io.Fixed(freeCooling);
@@ -452,7 +400,7 @@ namespace Crossing
                 io.Field(ref item.Id); io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.Amount);
                 io.Field(ref item.Kind); io.Field(ref item.Reusable);
                 return item;
-            });
+            }, RidgeEconomy.WreckLimit);
             ActorState(io);
             for (int seat = 0; seat < SeatCount; ++seat)
             {
@@ -478,7 +426,7 @@ namespace Crossing
                         var entry = observed.GetValueOrDefault();
                         io.Field(ref entry.Seen); io.Field(ref entry.Open); io.Field(ref entry.Built); io.Field(ref entry.Cable);
                         io.Field(ref entry.Y); io.Field(ref entry.Health); io.Field(ref entry.Maximum); io.Field(ref entry.Warning);
-                        if (ScaledMatch) io.Field(ref entry.FarY);
+                        io.Field(ref entry.FarY);
                         io.Field(ref entry.Left); io.Field(ref entry.Total); io.Field(ref entry.Builder);
                         io.Field(ref entry.Side); io.Field(ref entry.LastSeen);
                         MatchStream.Check(entry.Side == -1 && entry.Builder == 0, "Invalid surveyed passage owner.");
@@ -488,7 +436,7 @@ namespace Crossing
                 }
                 IndustryState(io, seat);
                 OpponentState(io, seat);
-                EventState(io, recentShots[seat], BattleEvent.HistoryLimit(ScaledMatch,CombatRules));
+                EventState(io, recentShots[seat], BattleEvent.HistoryLimit);
                 var history=recentShots[seat];
                 MatchStream.Check(retiredEffects[seat]<=shotSerial[seat] &&
                     (history.Count==0 || history[history.Count-1].Serial==shotSerial[seat]),"Invalid event cursor.");
@@ -499,7 +447,7 @@ namespace Crossing
             {
                 if (io.Reading) OpenAudience();
                 MatchStream.Check(audience!.Length == SeatCount + 1, "Invalid audience streams.");
-                foreach (var stream in audience!) EventState(io,stream,BattleEvent.NetworkLimit(CombatRules));
+                foreach (var stream in audience!) EventState(io,stream,BattleEvent.NetworkLimit);
                 for(int i=0;i<audience!.Length;i++)
                 {
                     var log=audience[i];
@@ -509,7 +457,7 @@ namespace Crossing
                 }
             }
             // Launch links are local to the restored seat and Full cursors.
-            if(CombatRules.Travels()) FlightState(io);
+            FlightState(io);
         }
 
         private void IndustryState(MatchStream io, int seat)
@@ -528,15 +476,12 @@ namespace Crossing
             io.Field(ref yard.Arrears); io.Field(ref yard.Builder); io.Field(ref yard.Committed);
             io.Field(ref yard.Health); io.Field(ref yard.Independent); io.Field(ref yard.Left); io.Field(ref yard.Max);
             io.Field(ref yard.Pending); io.Field(ref yard.Phase); io.Field(ref yard.Quote); io.Field(ref yard.Rack);
-            io.Field(ref yard.Radial); io.Field(ref yard.Target); io.Field(ref yard.TargetX); io.Field(ref yard.TargetY);
+            io.Field(ref yard.Radial); io.Field(ref yard.TargetX); io.Field(ref yard.TargetY);
             io.Field(ref yard.Total); io.Field(ref yard.X); io.Field(ref yard.Y);
-            if (ScaledMatch)
-            {
-                io.Field(ref yard.Heading); io.Field(ref yard.TargetHeading);
-                MatchStream.Check(DirectiveCodec.Bearing(yard.Heading) && DirectiveCodec.Bearing(yard.TargetHeading),
-                    "Invalid support orientation.");
-                if (io.Reading) { yard.WorldScale = yard.Phase != SitePhase.None; yard.Scale = Scale; }
-            }
+            io.Field(ref yard.Heading); io.Field(ref yard.TargetHeading);
+            MatchStream.Check(DirectiveCodec.Bearing(yard.Heading) && DirectiveCodec.Bearing(yard.TargetHeading),
+                "Invalid support orientation.");
+            if (io.Reading) yard.Scale = Scale;
             var trip = shopTrips[seat];
             if (io.Flag(trip != null))
             {
@@ -549,20 +494,11 @@ namespace Crossing
         }
 
         // Seat, Full and contact continuity cursors share one grammar.
-        // Original and District wrote Int32. Never truncate a newer cursor
-        // to make it fit an older checkpoint, clip or replay fingerprint.
-        private long EventCursor(MatchStream io,long cursor)
+        private static long EventCursor(MatchStream io,long cursor)
         {
-            if(CombatRules.Travels())
-            {
-                ulong wide=io.Bits(unchecked((ulong)cursor));
-                MatchStream.Check(wide<=long.MaxValue,"Negative event cursor.");
-                return (long)wide;
-            }
-            MatchStream.Check(io.Reading || cursor is >=0 and <=int.MaxValue,"Event cursor exceeds historical format.");
-            int value=io.Number(io.Reading ? 0 : (int)cursor);
-            MatchStream.Check(value>=0,"Negative event cursor.");
-            return value;
+            ulong wide=io.Bits(unchecked((ulong)cursor));
+            MatchStream.Check(wide<=long.MaxValue,"Negative event cursor.");
+            return (long)wide;
         }
 
         private void EventCursors(MatchStream io,long[] cursors)
@@ -595,8 +531,7 @@ namespace Crossing
         {
             int size=io.Count(queue.Count,limit);
             if(io.Reading) queue.Clear();
-            bool transit=CombatRules.Travels();
-            using var slots=new RidgeCapacity.Scratch<byte>(transit ? size : 0);
+            using var slots=new RidgeCapacity.Scratch<byte>(size);
             var links=new BattleEvent.FlightLinks(slots.Items);
             long prior=0;
             int when=0;
@@ -607,30 +542,24 @@ namespace Crossing
                 io.Field(ref item.Tick); io.Field(ref item.Source); io.Field(ref item.Target);
                 io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.TX); io.Field(ref item.TY);
                 io.Field(ref item.Damage); io.Field(ref item.Repaired); io.Field(ref item.Lethal);
-                if (CombatRules!=RidgeCombatRules.Original)
+                if(io.Reading) BattleOutcomeCode.Decode(io.Byte(),ref item);
+                else io.Byte(BattleOutcomeCode.Encode(item));
+                item.Phase=(RidgeEventPhase)io.Byte((byte)item.Phase);
+                item.LaunchSerial=EventCursor(io,item.LaunchSerial);
+                io.Field(ref item.Z); io.Field(ref item.TZ);
+                if(item.Phase==RidgeEventPhase.Launch)
                 {
-                    if(io.Reading) BattleOutcomeCode.Decode(io.Byte(),ref item);
-                    else io.Byte(BattleOutcomeCode.Encode(item));
-                }
-                if(transit)
-                {
-                    item.Phase=(RidgeEventPhase)io.Byte((byte)item.Phase);
-                    item.LaunchSerial=EventCursor(io,item.LaunchSerial);
-                    io.Field(ref item.Z); io.Field(ref item.TZ);
-                    if(item.Phase==RidgeEventPhase.Launch)
-                    {
-                        io.Field(ref item.BoreX); io.Field(ref item.BoreY); io.Field(ref item.BoreZ);
-                    }
+                    io.Field(ref item.BoreX); io.Field(ref item.BoreY); io.Field(ref item.BoreZ);
                 }
                 MatchStream.Check(item.LaunchSerial>=0 && item.LaunchSerial<=item.Serial &&
-                    item.ValidPayload(CombatRules),"Invalid event consequence.");
+                    item.ValidPayload(),"Invalid event consequence.");
                 if(item.Brace!=GuardBrace.None)
                     MatchStream.Check(ValidBraceEvent(item,queue),"Invalid brace event endpoints.");
                 MatchStream.Check(item.Tick <= Tick && item.Tick >= 0 && Tick - item.Tick < BattleEvent.RetentionTicks,
                     "Invalid event window.");
                 MatchStream.Check(item.Serial>0 && (i==0 || item.Serial-1==prior) && item.Tick>=when,
                     "Invalid event sequence.");
-                if(transit) MatchStream.Check(links.Accept(i,item),"Invalid retained flight link.");
+                MatchStream.Check(links.Accept(i,item),"Invalid retained flight link.");
                 prior=item.Serial;
                 when=item.Tick;
                 if(io.Reading) queue.Enqueue(item,limit);

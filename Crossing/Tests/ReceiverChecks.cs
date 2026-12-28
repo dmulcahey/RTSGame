@@ -22,7 +22,7 @@ namespace Crossing
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),0),(GridField("worksEnabled"),0),
                 (GridField("weatherTicks"),0),(GridField("gatherTicks"),15),(GridField("fog"),1));
-            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,true,ConvoyBoard(615),worldScale:true);
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,true,ConvoyBoard(615));
             using var recording=Scenario.Record(game,watch:true);
             IndustrialReady(game,0,false);
             var hq=Own(game,0,Hull.Base);

@@ -191,13 +191,13 @@ namespace Crossing
             bool targeting=PlacingCampus || PlacingBridge || ChoosingOperationTarget || positioningOperation;
             t.ShowConvoy=t.Convoy && !targeting && !placement.HasValue && (t.Builders==0 ||
                 !CanBuildSelection(v,Hull.Depot) && !CanBuildSelection(v,Hull.Tower) && !CanBuildSelection(v,Hull.Base) &&
-                (!v.Layout.Coastal || !CanBuildSelection(v,Hull.Dock)));
+                (!CanBuildSelection(v,Hull.Dock)));
             if (dragging) ui.Drag(Box(new Vector2(start.x,ui.H*Scale-start.y),Pointer));
             bool study=!targeting && v.Config.Progression && t.Count==1 && t.First?.Kind==Hull.Depot &&
                 t.First.BuildTicks==0 && !placement.HasValue;
             var selection=SelectionArea;
             var actions=ActionArea;
-            bool labBusy=v.Layout.WorldScale && t.First!=null ? RidgeAdvance.StudyAt(v,t.First).Id>0 : v.Research>0;
+            bool labBusy=t.First!=null ? RidgeAdvance.StudyAt(v,t.First).Id>0 : v.Research>0;
             float projectWidth=v.Doctrine!=0 && !labBusy ? 1144 : 960;
             var projects=new Rect(Mathf.Max(FieldMargin,actions.xMax-projectWidth),actions.y-85,projectWidth,79);
             bool onScreen=RidgeMarkers(v,t.Builders>0 && !targeting,study ? projects : default,
@@ -259,11 +259,11 @@ namespace Crossing
             string? decision=OrderLine(v,t.Blocked,t.Count==1 ? t.First : null,out string remedy);
             // A modifier changes what the next click means. Even the most
             // compact layout must explain the actual resolved action.
-            bool armed=v.Layout.WorldScale && !targeting && !placement.HasValue &&
+            bool armed=!targeting && !placement.HasValue &&
                 (Gesture!=FieldGesture.Context || RidgeShift);
             string? request=armed ? ArmedHint(v,field) : null;
             string hint=request ?? (notice ? message : ChoosingOperationTarget ? OperationHint(v,field) :
-                PlacingCampus ? CampusSiteHint : PlacingBridge ? v.Layout.FreeSpans ? FreeBridgeHint : BridgeSiteHint :
+                PlacingCampus ? CampusSiteHint : PlacingBridge ? v.Layout.FreePlacement ? FreeBridgeHint : BridgeSiteHint :
                 advice ?? (field && t.Group.Count>0 ? RidgeHint(v) : title));
             // Input for the task row and the shortcuts is already registered.
             // A contextual readout has no invisible parent over the field.
@@ -339,9 +339,7 @@ namespace Crossing
             else if (showFieldKeys && !notice && !targeting && !placement.HasValue && advice==null)
             {
                 ui.Fit(top,$"{PanKeys} pan    {OrbitKeys} orbit    Wheel zoom    {Shortcut(RidgeKey.Lead)} lead    {Shortcut(RidgeKey.History)} orders    F4 browse HUD",18,White);
-                ui.Fit(bottom,v.Layout.WorldScale ?
-                    $"Shift queues   ·   Alt moves   ·   {Shortcut(RidgeKey.AttackMove)} attack-moves   ·   Ctrl/Cmd + 1–9 stores groups" :
-                    "Shift-click to toggle   ·   1–9 recall   ·   Ctrl/Cmd + 1–9 store groups",17,Steel);
+                ui.Fit(bottom,$"Shift queues   ·   Alt moves   ·   {Shortcut(RidgeKey.AttackMove)} attack-moves   ·   Ctrl/Cmd + 1–9 stores groups",17,Steel);
             }
             else ui.Fit(strip,hint,19,targeting || notice ? Amber : advice!=null ? Mint : White,notice,TextAnchor.MiddleCenter);
         }
@@ -535,7 +533,7 @@ namespace Crossing
 
         internal static string? BraceStatus(DuelView v,Contact u)
         {
-            if(!v.CombatRules.HasBraces() || u.Kind!=Hull.Patrol ||
+            if(u.Kind!=Hull.Patrol ||
                 v.PublicAudience || u.Seat!=v.Seat || !v.Player(v.Seat)) return null;
             // Other sources of cover remain valid. Packing cannot restore
             // a failed part and a single refit cannot clear two failures.
@@ -561,7 +559,7 @@ namespace Crossing
             if (u.GridHeld!=0 && u.GridMode==RidgeGrid.Suspended) return "Suspended by order   ·   U";
             var lab=RidgeAdvance.StudyAt(v,u);
             if (lab.Id>0) return RidgeAdvance.Name(v.Own,lab.Id)+"   ·   "+StudyPercent(lab)+"%";
-            if(u.Kind==Hull.Patrol && (u.EscortId>0 || u.RouteHeld || u.Standby==Standby.NoWork))
+            if(u.Kind==Hull.Patrol && (u.EscortId>0 || u.RouteHeld || u.Standby is Standby.NoWork or Standby.EscortEnded))
                 return RidgeStanding.Support(v,u).Status;
             if (RidgeStats.Marine(u.Kind)) return VesselStatus(v,u);
             if (u.State==Work.Board) return "Boarding #"+u.BoardingId;
@@ -797,31 +795,28 @@ namespace Crossing
             var c=v.Config;
             string Fee(int project) => $"{c.ProjectAlloy(project)} alloy + {c.ProjectRare(project)} rare";
             var study=RidgeAdvance.StudyAt(v,site);
-            if (v.Layout.WorldScale ? study.Id>0 : v.Research>0)
+            if (study.Id>0)
             {
-                int project=v.Layout.WorldScale ? study.Id : v.Research;
-                int pct=v.Layout.WorldScale ? StudyPercent(study) : StudyPercent(v);
-                int id=v.Layout.WorldScale ? site.Id : v.ResearchSite;
-                bool here=id==site.Id;
-                var lab=RidgeSelection.Find(v,id);
+                int project=study.Id;
+                int pct=StudyPercent(study);
+                int id=site.Id;
                 bool partner=project==RidgeAdvance.Network && !v.NetworkReady;
                 string state=partner ? "Held · "+RidgeAdvance.NetworkRequirement(v) :
-                    lab!=null && lab.GridHeld!=0 ? lab.GridMode==RidgeGrid.Suspended ? "Suspended by order   ·   U" :
-                        "Held for "+UtilityHold(lab.GridHeld) : $"Training paused at Depot #{id}";
-                string paid=v.Layout.WorldScale ? $"{study.Paid} alloy + {study.PaidRare} rare" :
-                    $"{v.StudyPaidAlloy} alloy + {v.StudyPaidRare} rare";
+                    site.GridHeld!=0 ? site.GridMode==RidgeGrid.Suspended ? "Suspended by order   ·   U" :
+                        "Held for "+UtilityHold(site.GridHeld) : $"Training paused at Depot #{id}";
+                string paid=$"{study.Paid} alloy + {study.PaidRare} rare";
                 ui.Fit(new Rect(x,y,630,26),RidgeAdvance.Name(v.Own,project)+
-                    $"   ·   {pct}%   ·   "+state,17,partner || lab!=null && lab.GridHeld!=0 ? Amber : Mint,true);
+                    $"   ·   {pct}%   ·   "+state,17,partner || site.GridHeld!=0 ? Amber : Mint,true);
                 ui.Fit(new Rect(x,y+27,636,24),$"Paid {paid}   ·   Losing Depot #{id} forfeits payment.",16,White);
                 ui.Fill(new Rect(x,y+58,600,5),Hair);
                 ui.Fill(new Rect(x,y+58,6*pct,5),Mint);
-                ui.Button(new Rect(x+646,y+5,284,54),here ? "Cancel research\nRefund "+paid : $"Select research depot #{id}",
+                ui.Button(new Rect(x+646,y+5,284,54),"Cancel research\nRefund "+paid,
                     ()=>{
                         var current=view;
                         if (current==null || RidgeSelection.Find(current,id) is not Contact currentLab ||
                             RidgeAdvance.StudyAt(current,currentLab).Id!=project) return;
-                        if (here) CancelStudy(id); else SelectContact(id);
-                    },size:15,binding:new HudTarget(id,project,site.Id,here ? 1 : 0,v.ConfigRevision));
+                        CancelStudy(id);
+                    },size:15,binding:new HudTarget(id,project,revision:v.ConfigRevision));
                 return null;
             }
             bool choosing=v.Doctrine==0;
@@ -1257,10 +1252,10 @@ namespace Crossing
             }
             if (PlacingBridge || PlacingCampus || positioningOperation)
             {
-                title=PlacingCampus || positioningOperation ? CampusSiteHint : v.Layout.FreeSpans ? FreeBridgeHint : BridgeSiteHint;
+                title=PlacingCampus || positioningOperation ? CampusSiteHint : v.Layout.FreePlacement ? FreeBridgeHint : BridgeSiteHint;
                 ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),
                     PlacingCampus || positioningOperation ? "Left-click to place   ·   Right-click cancels" :
-                    v.Layout.FreeSpans ? FreeBridgeHint :
+                    v.Layout.FreePlacement ? FreeBridgeHint :
                     $"Worker #{bridgeWorker}   ·   Click the marked river to place   ·   Right-click cancels",17,White,true);
                 CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
                     "Cancel","Esc",CancelBuild,active:true);
@@ -1287,7 +1282,7 @@ namespace Crossing
             else if (building && t.Count==1 && t.First!=null && t.First.State==Work.Build &&
                 (t.First.PaidAlloy>0 || t.First.PaidRare>0))
                 title="Build   /   Reserved "+RidgeFee(t.First)+".";
-            else if (building && v.Layout.Coastal) title="Right-click a deposit, woodlot or foundation. Open Operations for faction sites.";
+            else if (building) title="Right-click a deposit, woodlot or foundation. Open Operations for faction sites.";
             else if (building) title=v.Layout.FreePlacement ?
                 "Choose a building and click terrain. Right-click a foundation to resume." :
                 "Build   /   Right-click to gather or repair an ally.";
@@ -1322,7 +1317,7 @@ namespace Crossing
             }
             else if (train || building)
             {
-                int count=launching ? 3 : train || v.Layout.Coastal ? 4 : 3;
+                int count=launching ? 3 : 4;
                 bool group=building && v.Layout.FreePlacement;
                 for (int i=0;i<count;i++)
                 {
@@ -1860,7 +1855,7 @@ namespace Crossing
             {
                 if (!RidgeSelection.KnownNode(v,i)) continue;
                 var node=v.Layout.Site(i);
-                var world=scene.Ground(node.X,node.Y)+Vector3.up*RidgeIndustry.SiteHeight;
+                var world=scene.OreBounds(v.Layout,i).center;
                 if (!ui.Project(scene.Lens,world,out var p) || !ridgePins.OnField(Center(p,16))) continue;
                 // Keep the sight line behind a close-up clear. Inspection
                 // and the inset still use the same seat-visible deposits.
@@ -1972,12 +1967,12 @@ namespace Crossing
             if(ordersOpen)
             {
                 Reserve(OrdersCard);
-                if(v.Layout.WorldScale) Reserve(IntentCard);
+                Reserve(IntentCard);
             }
             if(utilitiesOpen)
             {
                 Reserve(ServicesCard);
-                if(v.Layout.WorldScale) Reserve(SiteGridCard(PrioritySite(v)!=null));
+                Reserve(SiteGridCard(PrioritySite(v)!=null));
             }
             if(rosterOpen || ShowCrossingsCard(v)) Reserve(RosterCard);
             if(tacticsOpen && CanCommand) Reserve(TacticsCard);
@@ -2067,7 +2062,7 @@ namespace Crossing
                     if(u.Kind==Hull.Dock) ReserveDock(v,u,scene);
                     else
                     {
-                        if(!mobile && u.WorldScale && !RidgeCompact(pixel.z,focal) &&
+                        if(!mobile && !RidgeCompact(pixel.z,focal) &&
                             ProjectedSite(v,u,scene) is Rect site)
                         {
                             bounds=site;
@@ -2075,7 +2070,7 @@ namespace Crossing
                         }
                         ridgePins.Body(bounds,u.Id);
                     }
-                    if(!mobile && chosen && u.WorldScale && u.Kind!=Hull.Dock)
+                    if(!mobile && chosen && u.Kind!=Hull.Dock)
                         DrawSiteFootprint(new RidgeSite(u,bank:v.BankOf(u.Seat)),White);
                     else if(inField) RidgeBody(u,p,r,radius,chosen,ReportTint(v,u.Seat));
                     if(mobile && inField)
@@ -2295,8 +2290,8 @@ namespace Crossing
             var span=new Vector3(size.WidthM,u.Kind==Hull.Worker ? 2*RidgeField.Height(v,u) : size.HeightM,size.DepthM);
             if(marine)
             {
-                span.x=RidgeFleetView.Beam(u.Kind,side==Side.FarShore,u.WorldScale,v.Layout.Scale);
-                span.z=2*RidgeFleetView.HalfLength(u.Kind,side==Side.FarShore,u.WorldScale,v.Layout.Scale);
+                span.x=RidgeFleetView.Beam(u.Kind,side==Side.FarShore,v.Layout.Scale);
+                span.z=2*RidgeFleetView.HalfLength(u.Kind,side==Side.FarShore,v.Layout.Scale);
             }
             var body=ProjectBody(scene.Lens,ui,ground,rotation,span) ?? fallback;
             foot=new Vector2(body.center.x,body.yMax);
@@ -2317,7 +2312,7 @@ namespace Crossing
         // the open slip as a building or hang a card off its empty envelope.
         private void ReserveDock(DuelView v,Contact u,RidgeField scene)
         {
-            var pier=RidgePier.For(v.Layout.WorldScale,v.Layout.Scale);
+            var pier=RidgePier.For(v.Layout.Scale);
             var size=v.Layout.Scale.For(v.FactionOf(u.Seat),u.Kind);
             var rotation=Quaternion.Euler(0,RidgeFleetView.Heading(v.Layout,u,0),0);
             var lip=RidgeField.World(u.X,u.Y,v.Layout.Station)+Vector3.up*RidgeFleetView.Water;
@@ -2439,14 +2434,14 @@ namespace Crossing
         private void RidgeDestination(DuelView v,Contact u,bool mobile)
         {
             var scene=ridge!;
-            if(u.WorldScale && u.AttackId>0 && RidgeSelection.Find(v,u.AttackId) is Contact focus &&
+            if(u.AttackId>0 && RidgeSelection.Find(v,u.AttackId) is Contact focus &&
                 focus.Seat!=v.Seat && u.Reach>0) AttackMarker(v,u,focus);
             if (mobile)
             {
                 if (u.Placement && u.FoundationId<=0 && u.State==Work.Build)
                 {
                     if (u.PlannedKind==Hull.Dock) DrawShorePlan(v,false,u.PlannedX,u.PlannedY,heading:u.PlannedHeading);
-                    else DrawSiteFootprint(new RidgeSite(u.WorldScale,0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading,v.Layout.Scale,bank:v.BankOf(u.Seat)),Amber);
+                    else DrawSiteFootprint(new RidgeSite(0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading,v.Layout.Scale,bank:v.BankOf(u.Seat)),Amber);
                 }
                 if ((u.X!=u.TargetX || u.Y!=u.TargetY) &&
                     ui.Project(scene.Lens,scene.Ground(u.TargetX,u.TargetY),out var goal))

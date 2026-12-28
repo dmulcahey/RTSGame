@@ -533,7 +533,7 @@ namespace Crossing.Editor
             // active rules even at full HP. Never read a foreign condition.
             var unit=new Contact { Id=19, Kind=Hull.Patrol, Seat=0, Health=1, Maximum=1,
                 Detail=new FieldDetail { Deployed=true, DamagedBraces=GuardBrace.Port } };
-            var report=new DuelView { Map=Arena.Ridge, CombatRules=RidgeCombatRules.Braced }.PairedView();
+            var report=new DuelView { Map=Arena.Ridge }.PairedView();
             int cost=report.Config.RepairCost+1;
             Require(report.Config.TrySet(RidgeConfig.IndexOf("repairCost"),cost,out var changed),"repair price edit");
             report.Config=changed;

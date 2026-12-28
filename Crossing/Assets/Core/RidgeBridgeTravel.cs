@@ -29,8 +29,8 @@ namespace Crossing
         private sealed class RiverLayer
         {
             internal readonly RiverLane[] Rows;
-            // At most one aligned and one turning width per installed hull,
-            // plus ordinary pedestrian clearance. Equal widths share a row.
+            // One turning clearance per hull plus pedestrian clearance.
+            // Equal widths share a row.
             internal readonly BridgePortals?[] Profiles=new BridgePortals?[ClearanceSlots+1];
 
             internal RiverLayer(RidgeMap map)
@@ -100,13 +100,13 @@ namespace Crossing
             // them, or both points could be on the same detached island.
             internal bool Disconnected(RidgeMap map,double x,double y,int tx,int ty)
             {
-                if(!map.Coastal && Through) return false;
                 if(!(x>=OriginX-map.Margin && x<=OriginX+map.Margin && y>=map.Top && y<=map.Bottom)
                     || !map.Contains(tx,ty)) return false;
-                if(map.Coast is not { } coast) return x<OriginX && tx>OriginX || x>OriginX && tx<OriginX;
+                var coast=map.Coast;
                 if(Radius<1 || x!=Math.Truncate(x) || y!=Math.Truncate(y)) return false;
                 return coast.Disconnected((int)x,(int)y,tx,ty) ||
-                    !Through && coast.RiverDivides((int)x,(int)y,tx,ty);
+                    !Through && y>map.MainY-DrainageStart && ty>map.MainY-DrainageStart &&
+                    coast.RiverDivides((int)x,(int)y,tx,ty);
             }
         }
 
@@ -165,15 +165,15 @@ namespace Crossing
         internal bool OpenTravel(Hull kind,int l,int t,int r,int b)
         {
             var walls=ConvoyWalls(kind);
-            if(walls.Index==null || FreeSpans && !BeyondRiver(l,r,walls.HalfX)) return false;
+            if(walls.Index==null || FreePlacement && !BeyondRiver(l,r,walls.HalfX)) return false;
             // A successful proof bypasses per-leg clearance. Cover every
             // point in the box, including sub-mm movement rounding.
-            if(TravelCuts!=null)
-            {
-                double x=(l+(double)r)*.5,y=(t+(double)b)*.5;
-                if(!TravelCuts.CutsClear(x,y,x,y,walls.WaterHalfX+((r-l)>>1)+1,
-                    walls.WaterHalfY+((b-t)>>1)+1)) return false;
-            }
+            double x=(l+(double)r)*.5,y=(t+(double)b)*.5;
+            int hx=walls.HalfX+((r-l)>>1)+1,hy=walls.HalfY+((b-t)>>1)+1;
+            // A square box certifies every diagonal, even when a normal
+            // equal-radius travel test would use a round stem clearance.
+            if(!Coast.CutsClear(x,y,x,y,hx,hy) ||
+                !GroundBox(x,y,hx,hy,walls.Grade)) return false;
             var rows=new Battlefield.WallIndex.Rows(walls.Index,l,t,r,b);
             for(int i=rows.Next();i<walls.Boxes.Length;i=rows.Next())
             {
@@ -200,7 +200,7 @@ namespace Crossing
             if(BeyondRiver(x,tx,ex)) return true;
             double a=0,b=1,dx=tx-x,dy=ty-y;
             if(!WaterClip(x-OriginX,dx,-ThirdHalf-ex,ThirdHalf+ex,ref a,ref b) ||
-                !WaterClip(y,dy,ShelfTop-ey,Bottom+ey,ref a,ref b)) return true;
+                !WaterClip(y,dy,MainY-DrainageStart-ey,Bottom+ey,ref a,ref b)) return true;
             double x0=x-OriginX+dx*a,x1=x-OriginX+dx*b;
             double y0=y+dy*a,y1=y+dy*b;
             foreach(var lane in lanes.Rows)
@@ -245,7 +245,7 @@ namespace Crossing
         internal bool OnFailedSection(int i,int x,int y)
         {
             if(Math.Abs((long)x-OriginX)>GapHalf(i)) return false;
-            if(!FreeSpans) return Math.Abs((long)y-SpanY(i))<=LaneClearance(i);
+            if(!FreePlacement) return Math.Abs((long)y-SpanY(i))<=LaneClearance(i);
             var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
             return Math.Abs((y-deck.Centre)*deck.Cos-(x-OriginX)*deck.Sin)<=LaneClearance(i)+.00001;
         }

@@ -26,9 +26,8 @@ namespace Crossing
             settings[GridField("repairAmount")]=96;
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Crossing settings");
             const int seed=68231;
-            var map=RidgeMap.Generate(seed).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
-            // Original v2 bridge IDs, widths and weather ticks are part of this recording.
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true,worldScale:false);
+            var map=RidgeMap.Generate(seed);
+            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true);
             // The rain checkpoint precedes the rejected attack and the detour.
             // The staged crossing also supplies offscreen inspection of the
             // breach, collapse and repair. Enroll its audience before staging.
@@ -64,7 +63,7 @@ namespace Crossing
             var start=Pair();
             int price=cfg.BridgePrice(start.Home.Own,true), duration=cfg.BridgeTicks(start.Home.Own,true);
             int balance=cfg.StartAlloy-price;
-            Require(start.Home.Layout.Extended && start.Home.Layout.FreePlacement && start.Home.Layout.FreeBanks &&
+            Require(start.Home.Layout.FreePlacement &&
                 y!=map.SpanY(link) && !start.Home.Layout.Open(link),"Expected an unbuilt free crossing");
             Order(d,bank,Maneuver.Found,0,(int)WorksAction.Commission);
             CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,builder,link,y),true);

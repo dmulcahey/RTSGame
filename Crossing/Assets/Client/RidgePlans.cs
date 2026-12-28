@@ -10,7 +10,7 @@ namespace Crossing
 {
     internal sealed partial class DuelDesk
     {
-        private void Group(DuelView v,int key,bool save) => RecallGroup(v,key,save,RidgeShift,!save && v.Layout.WorldScale && RidgeAlt);
+        private void Group(DuelView v,int key,bool save) => RecallGroup(v,key,save,RidgeShift,!save && RidgeAlt);
 
         // A saved ID still belongs to the crew when its only contact is the
         // owner's garrison roster. A temporary host never replaces that ID.
@@ -43,7 +43,7 @@ namespace Crossing
             }
             string riding=passengers>0 ? $"   ·   {passengers} aboard" : "";
             Notice($"Group {key}   ·   {ids.Count-aboard} deployed   ·   {aboard-passengers} sheltered"+riding+
-                (v.Layout.WorldScale && aboard>0 ? $"   ·   Alt + {key} selects carriers" :
+                (aboard>0 ? $"   ·   Alt + {key} selects carriers" :
                     aboard==ids.Count ? hosts.Count==1 ? "   ·   Host selected" : "   ·   Hosts selected" : ""));
         }
 
@@ -130,7 +130,7 @@ namespace Crossing
             if (order.Action==Maneuver.CancelJob && CancellationPlanned(order.Unit,order.X)) return false;
             if ((order.Action is Maneuver.Research or Maneuver.CancelResearch) &&
                 plans.Exists(p=>p.Orders.Exists(d=>d.Action==order.Action &&
-                    (!v.Layout.WorldScale || d.Unit==order.Unit || d.Action==Maneuver.Research && RidgeAdvance.SameSubject(d.X,order.X)))))
+                    (d.Unit==order.Unit || d.Action==Maneuver.Research && RidgeAdvance.SameSubject(d.X,order.X)))))
             { Notice("Remove the pending research order before changing it."); return false; }
             if ((order.Action is Maneuver.Engineer or Maneuver.SiteBridge) && PlannedEngineer(order.X)>0)
             { Notice("Remove the earlier bridge order before changing workers."); return false; }
@@ -139,7 +139,7 @@ namespace Crossing
             int used=0;
             foreach (var item in plans) used+=item.Orders.Count;
             bool extend=addingPlan && plans.Count>0 && plans[plans.Count-1].Orders[0].Action==order.Action;
-            bool canReplace=v.Layout.WorldScale && ReplacesRoute(order);
+            bool canReplace=ReplacesRoute(order);
             if (!canReplace && (used>=RidgeCapacity.Command.Orders || !extend && plans.Count>=PlanRow.Limit))
             {
                 // Never leave a partially staged formation on the list.
@@ -150,9 +150,9 @@ namespace Crossing
             }
             if (!extend) plans.Add(new PlanRow { Revision=v.ConfigRevision,
                 Foundation=order.Action==Maneuver.Build ? RidgeBuilding(v,order.X)?.Id ?? 0 :
-                    v.Layout.WorldScale && order.Action==Maneuver.CancelResearch &&
+                    order.Action==Maneuver.CancelResearch &&
                     RidgeSelection.Find(v,order.Unit) is Contact lab ? RidgeAdvance.StudyAt(v,lab).Id :
-                    v.Layout.WorldScale && order.Action==Maneuver.Operate && (order.Flags&OrderFlags.Exact)!=0 ?
+                    order.Action==Maneuver.Operate && (order.Flags&OrderFlags.Exact)!=0 ?
                     RidgeSelection.Find(v,order.Unit)?.Detail.Load ?? 0 : 0 });
             plans[plans.Count-1].Orders.Add(order);
             planVersion++;
@@ -231,13 +231,13 @@ namespace Crossing
         // move for a lost target. Actual spending and conflicts stay server-side.
         private bool StillValid(DuelView v,PlanRow plan,Directive d)
         {
-            if (!DirectiveCodec.ValidExtension(d,v.Layout.WorldScale)) return false;
+            if (!DirectiveCodec.ValidExtension(d)) return false;
             if (d.Action>=Maneuver.Stance && d.Action<=RidgeStanding.Last &&
                 !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return false;
             if (d.Action==Maneuver.Reserve || d.Action==Maneuver.Grid && d.Unit==0) return true;
             if (d.Action==Maneuver.SiteWorks)
-                return v.Layout.WorldScale && CampusReport.Preview(v,d.Unit,d.X,d.Y,d.Heading).Length==0;
-            if (d.Action==Maneuver.Found) return v.Layout.WorldScale && CampusStillValid(v,d);
+                return CampusReport.Preview(v,d.Unit,d.X,d.Y,d.Heading).Length==0;
+            if (d.Action==Maneuver.Found) return CampusStillValid(v,d);
             var u=RidgeSelection.Find(v,d.Unit);
             if (u==null || u.Seat!=v.Seat || u.BuildTicks!=0) return false;
             if ((d.Flags&OrderFlags.Append)!=0 && (!RidgeStanding.Queueable(d.Action) || !RidgeStats.Mobile(u.Kind))) return false;
@@ -246,7 +246,7 @@ namespace Crossing
             int[] one={d.Unit};
             switch (d.Action)
             {
-                case Maneuver.Grid: return v.Layout.WorldScale && RidgeGrid.CanPrioritize(u.Kind);
+                case Maneuver.Grid: return RidgeGrid.CanPrioritize(u.Kind);
                 case Maneuver.Stop: return RidgeOrders.CanStop(v,one);
                 case Maneuver.Escort: return ValidEscort(v,u,d);
                 case Maneuver.Face: case Maneuver.Signal: case Maneuver.Resupply: case Maneuver.ClearSite:
@@ -256,19 +256,18 @@ namespace Crossing
                 case Maneuver.Engineer:
                     return PassageAllowed(v,u,d);
                 case Maneuver.Train:
-                    if (v.Layout.WorldScale && (d.Flags&OrderFlags.Exact)!=0)
+                    if ((d.Flags&OrderFlags.Exact)!=0)
                         return ExactOperationNeed(v,u,d).Length==0;
                     return RidgeOrders.Train(v,one,(Hull)d.X,o=>o.Y==d.Y)>0;
                 case Maneuver.Operate:
-                    if (v.Layout.WorldScale && (d.Flags&OrderFlags.Exact)!=0)
+                    if ((d.Flags&OrderFlags.Exact)!=0)
                         return plan.Foundation==u.Detail.Load && ExactOperationNeed(v,u,d).Length==0;
-                    return v.Layout.WorldScale ? Crossing.RidgeActions.Need(v,u,d).Length==0 :
-                        RidgeOrders.OperationNeed(v,one,d.Unit,(FieldOp)d.X,d.Y).Length==0;
+                    return Crossing.RidgeActions.Need(v,u,d).Length==0;
                 case Maneuver.CancelJob:
                     return d.Y==0 && ProductionSite(v,u) && d.X>0 &&
                         u.Jobs.Exists(j=>j.Id==d.X && !j.Returning);
                 case Maneuver.Research: return d.Y==0 && RidgeOrders.Study(v,one,d.Unit,d.X,_=>true);
-                case Maneuver.CancelResearch: return (!v.Layout.WorldScale || plan.Foundation==RidgeAdvance.StudyAt(v,u).Id) &&
+                case Maneuver.CancelResearch: return (plan.Foundation==RidgeAdvance.StudyAt(v,u).Id) &&
                     RidgeOrders.CancelStudy(v,one,d.Unit,_=>true);
                 case Maneuver.Build:
                     return !v.Layout.FreePlacement && (RidgeBuilding(v,d.X)?.Id ?? 0)==plan.Foundation &&
@@ -328,7 +327,7 @@ namespace Crossing
                 Maneuver.ClearSite=>$"{who} clear #{d.X+1}",
                 Maneuver.Resupply=>$"{who} ammunition #{d.X}",
                 Maneuver.Breach=>$"{who} breach {PassageName(v.Layout,d.X)}",
-                Maneuver.Engineer=>$"{who} {(NewSpan(d.X) && !v.Layout.Wilds ? "build" : "repair")} {PassageName(v.Layout,d.X)}",
+                Maneuver.Engineer=>$"{who} repair {PassageName(v.Layout,d.X)}",
                 Maneuver.SiteBridge=>$"{who} {PassageName(v.Layout,d.X)} {BridgePosition(v.Layout,d.Y)}",
                 Maneuver.Research=>RidgeAdvance.Name(v.Own,d.X),
                 Maneuver.CancelResearch=>"Cancel research",

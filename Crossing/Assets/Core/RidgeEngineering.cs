@@ -17,7 +17,7 @@ namespace Crossing
         public readonly int ReportedClearance(DuelView view)
         {
             if (Cable) return RidgeMap.CableHalfWidth;
-            if (Built && view.Layout.FreeSpans) return LaneHalfWidth;
+            if (Built && view.Layout.FreePlacement) return LaneHalfWidth;
             if (!Open && Builder!=0 && (Side==view.Seat || Seen))
                 foreach (var actor in view.Units)
                     if (actor.Id==Builder && actor.Seat==Side && actor.Kind==Hull.Shuttle)
@@ -32,9 +32,8 @@ namespace Crossing
         // changes. Neither issuing orders nor reading a view can reveal a cut.
         private RidgeMap? physicalSpans;
         private readonly RidgeMap?[] reports;
-        // The old state codec stores exactly five entries even on the three-
-        // passage survey. Choose the backing length after layout is assigned.
-        private int PassageCapacity => Math.Max(RidgeMap.LegacyMaxPassages,layout.SpanCount);
+        // Match storage and digest snapshots use the same surveyed slot count.
+        private int PassageCapacity => layout.SpanCount;
         private RidgePassage?[,]? history;
         private int[]? bridgeDamage,bridgeVolley,bridgeFalls;
         private RidgePassage?[,] lastSpan => history ??= new RidgePassage?[SeatCount,PassageCapacity];
@@ -56,7 +55,7 @@ namespace Crossing
         {
             // The visible edge of the missing section suffices, even at
             // minimum sight. Water is impassable but does not occlude it.
-            if(layout.Wilds && i>=2 && (CurrentPassages.BuiltMask&(1<<i))==0) return !Config.Fog;
+            if(i>=2 && (CurrentPassages.BuiltMask&(1<<i))==0) return !Config.Fog;
             for(int k=0;k<3;k++)
             {
                 var p=SpanPoint(CurrentPassages,i,k==2 ? 1 : -k);
@@ -89,7 +88,7 @@ namespace Crossing
             var sensors=PrepareSensors();
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             Span<int> sites=stackalloc int[layout.SpanCount];
-            Span<int> farSites=stackalloc int[layout.FreeSpans ? layout.SpanCount : 0];
+            Span<int> farSites=stackalloc int[layout.FreePlacement ? layout.SpanCount : 0];
             for (int seat = 0; seat < SeatCount; seat++)
             {
                 if(!InPlay(seat)) continue;
@@ -108,7 +107,7 @@ namespace Crossing
                 for (int i = 0; i < layout.SpanCount; i++)
                 {
                     sites[i]=known.SpanNearY(i);
-                    if(layout.FreeSpans) farSites[i]=known.SpanFarY(i);
+                    if(layout.FreePlacement) farSites[i]=known.SpanFarY(i);
                     int bit = 1 << i;
                     if ((sawBreak[seat] & bit) == 0 && !SeeSpan(seat,i,sight)) continue;
                     var report = SurveySpan(i, true);
@@ -117,7 +116,7 @@ namespace Crossing
                     if(report.Built) built|=bit;
                     cables=report.Cable ? cables|bit : cables&~bit;
                     sites[i]=report.Y;
-                    if(layout.FreeSpans) farSites[i]=report.FarY;
+                    if(layout.FreePlacement) farSites[i]=report.FarY;
                     mask = report.Open ? mask | bit : mask & ~bit;
                 }
                 sawBreak[seat] = 0;
@@ -144,7 +143,7 @@ namespace Crossing
             int bit = 1 << span, mask = CurrentPassages.OpenMask;
             physicalSpans=CurrentPassages.WithGround(open?mask|bit:mask&~bit,span,
                 site??CurrentPassages.SpanNearY(span),CurrentPassages.ClearedMask,
-                cable && (!layout.FreeSpans || (CurrentPassages.BuiltMask&bit)==0),
+                cable && (!layout.FreePlacement || (CurrentPassages.BuiltMask&bit)==0),
                 farY??CurrentPassages.SpanFarY(span));
             fallAt[span] = spanVolley[span] = damageToSpan[span] = 0;
             if (open) return;
@@ -186,19 +185,12 @@ namespace Crossing
         {
             // Only an owned assignment blocks a second dispatch. Never use
             // CurrentPassages or an opponent's order to answer a permit query.
-            if(layout.FreeSpans) return RidgeBridgePermit.Preview(new RuleQuery(this,seat),span);
+            if(layout.FreePlacement) return RidgeBridgePermit.Preview(new RuleQuery(this,seat),span);
             var bookings = new RidgeBridgePermit.Bookings();
             foreach (var actor in units)
             {
                 if (actor.Seat == seat && actor.State == Work.Engineer && actor.Span >= 0)
                     bookings.Add(span,actor.Span,actor.Id,actor.SpanSite,actor.SpanSite,true);
-                if (actor.Seat==seat && actor.Kind==Hull.Worker && actor.State==Work.Build &&
-                    actor.Foundation<0 && layout.FreeBanks && RidgeBridgePermit.IsField(span))
-                    bookings.AddLot(actor.Id,seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);
-                if(actor.Seat==seat && actor.Kind==Hull.Mover && layout.FreeBanks && RidgeBridgePermit.IsField(span))
-                    bookings.AddFreight(seat,actor.Detail);
-                if(actor.Seat==seat && layout.FreeBanks && RidgeBridgePermit.IsField(span) && AssemblyLot(actor,out var area))
-                    bookings.AddLot(area);
             }
             return new RidgeBridgePermit(TravelFor(seat), span, Config, sides[seat], seat,
                 stock[seat], bookings);
@@ -238,7 +230,7 @@ namespace Crossing
                     var known=TravelFor(u.Seat);
                     int stand=Math.Min(reach-1,Math.Abs(layout.Approach(i,bank).X-OriginX));
                     int y=site;
-                    if(known.FreeSpans)
+                    if(known.FreePlacement)
                     {
                         // A short-range gun may have to enter the deck.
                         // Project the firing stand along the actual lane.
@@ -260,7 +252,7 @@ namespace Crossing
                 if (permit.Assigned) return true;
                 if (u.Kind==Hull.Shuttle && !BridgeSurveyed(u.Seat,i,bank,site,farY)) return false;
                 bool route=ApproachBridge(u,i,bank,site,farY);
-                if(!route && !layout.FreeSpans) return false;
+                if(!route && !layout.FreePlacement) return false;
                 ReleaseTask(u);
                 if(!route) HoldEngineering(u,bank,site,farY);
                 stock[u.Seat] -= permit.Alloy;
@@ -271,7 +263,7 @@ namespace Crossing
             }
             u.Duty = Duty.Off;
             u.SpanSite = site;
-            if(layout.FreeSpans) u.SpanFarY=farY;
+            if(layout.FreePlacement) u.SpanFarY=farY;
             u.Span = i;
             u.SpanBank = bank;
             return true;
@@ -306,13 +298,12 @@ namespace Crossing
         partial void LandingVisit();
         private bool MeetsActiveBridge(RidgeSite site)
         {
-            if (!CurrentPassages.FreeBanks) return false;
+            if (!CurrentPassages.FreePlacement) return false;
             bool Occupied(Unit u)
             {
                 LandingVisit();
                 return u.State==Work.Engineer && u.Health>0 && u.Span>=2 &&
-                    u.WorkTicks<u.ConstructionTicks && (layout.FreeSpans ?
-                        RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,site) : RidgeMap.MeetsLanding(u.SpanSite,site));
+                    u.WorkTicks<u.ConstructionTicks && RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,site);
             }
             // A removal invalidates every group. Retain the direct test
             // until normal roster preparation has re-established order.
@@ -332,21 +323,13 @@ namespace Crossing
             {
                 if (rival==u || rival.Health<=0 || !RidgeStats.Mobile(rival.Kind) ||
                     RidgeStats.Marine(rival.Kind)) continue;
-                if(layout.FreeSpans)
-                {
-                    if(Math.Abs(rival.X-OriginX)>Bank+RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind) ||
-                        Math.Abs(rival.Y-u.SpanSite)>Math.Abs(u.SpanFarY-u.SpanSite)+
-                            RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind)) continue;
-                    var size=Scale.For(sides[rival.Seat],rival.Kind);
-                    var body=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,
-                        size.HalfX,size.HalfY,rival.Heading,true,Scale,BankOf(rival.Seat));
-                    if(RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,body)) return true;
-                    continue;
-                }
-                if (rival.Seat==u.Seat) continue;
-                int radius=Scale.Radius(rival.Kind);
-                var footprint=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,radius,radius,bank:BankOf(rival.Seat));
-                if (RidgeMap.MeetsLanding(u.SpanSite,footprint)) return true;
+                if(Math.Abs(rival.X-OriginX)>Bank+RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind) ||
+                    Math.Abs(rival.Y-u.SpanSite)>Math.Abs(u.SpanFarY-u.SpanSite)+
+                        RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind)) continue;
+                var size=Scale.For(sides[rival.Seat],rival.Kind);
+                var body=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,
+                    size.HalfX,size.HalfY,rival.Heading,Scale,BankOf(rival.Seat));
+                if(RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,body)) return true;
             }
             return false;
         }
@@ -355,7 +338,7 @@ namespace Crossing
         {
             int i = u.Span;
             int x=RidgeBridgePermit.StandX(layout,i,u.SpanBank,u.Kind);
-            if(layout.FreeSpans)
+            if(layout.FreePlacement)
             {
                 if(!AtBridgeStand(u)) return;
             }
@@ -384,7 +367,7 @@ namespace Crossing
                         occupied |= 1 << other.Span;
                     // Distinct free permits can intersect physically. An
                     // unseen walking crew does not reserve a piece of bank.
-                    if (CurrentPassages.FreeBanks && i>=2 && other.Span>=2 && other.WorkTicks<other.ConstructionTicks &&
+                    if (CurrentPassages.FreePlacement && i>=2 && other.Span>=2 && other.WorkTicks<other.ConstructionTicks &&
                         RidgeMap.DecksOverlap(u.SpanSite,OtherEnd(u),other.SpanSite,OtherEnd(other))) overlaps=true;
                 }
             if(!overlaps)
@@ -393,7 +376,6 @@ namespace Crossing
                 i=u.Span;
             }
             if (overlaps || (occupied & (1 << i)) != 0 ||
-                CurrentPassages.FreeBanks && !layout.FreeSpans && RidgeBridgePermit.IsField(i) && ReservedLanding(u.SpanSite) ||
                 ConflictingBridge(CurrentPassages,u) ||
                 RidgeBridgePermit.Full(CurrentPassages, i, u.SpanLimit, occupied))
             {
@@ -403,10 +385,10 @@ namespace Crossing
             // Loss of the survey or a contested anchor pauses the reels.
             // Paid sections stay in place. Before the first section the
             // escrow remains refundable and nobody has claimed the site.
-            if (u.Kind!=Hull.Worker || layout.FreeSpans)
+            if (layout.FreePlacement)
             {
                 if (u.Kind==Hull.Shuttle && !BridgeSurveyed(u.Seat,i,u.SpanBank,u.SpanSite,OtherEnd(u)) ||
-                    layout.FreeSpans && ObstructedBridge(u) || ContestedLanding(u))
+                    ObstructedBridge(u) || ContestedLanding(u))
                 {
                     u.Standby=Standby.Unsafe;
                     return;
@@ -459,7 +441,7 @@ namespace Crossing
             var map=all ? CurrentPassages : TravelFor(seat);
             warnings=0;
             var survey=new PassageSurvey(stackalloc int[layout.SpanCount],
-                stackalloc int[layout.FreeSpans ? layout.SpanCount : 0]);
+                stackalloc int[layout.FreePlacement ? layout.SpanCount : 0]);
             for(int i=0;i<layout.SpanCount;i++)
             {
                 var info=ReportedSpan(seat,i,all,sight);
@@ -468,17 +450,16 @@ namespace Crossing
                 if(info.Warning>0) warnings|=1<<i;
             }
             ulong cleared=map.ClearedMask;
-            if(layout.Wilds)
-                for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
-                {
-                    if((cleared&(1UL<<id))!=0 || !RidgeFeature.Exists(layout,id)) continue;
-                    // If both possible readings show a standing grove, a
-                    // route has no need to query sight at the grove.
-                    if(features==null && Math.Max(siteHits[id],witnessed[seat,id])<RidgeFeature.Strength(Config,id))
-                        continue;
-                    if((features!=null ? features[id] : ReportedFeature(seat,all,id,sight)).Health==0)
-                        cleared|=1UL<<id;
-                }
+            for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
+            {
+                if((cleared&(1UL<<id))!=0 || !RidgeFeature.Exists(layout,id)) continue;
+                // If both possible readings show a standing grove, a
+                // route has no need to query sight at the grove.
+                if(features==null && Math.Max(siteHits[id],witnessed[seat,id])<RidgeFeature.Strength(Config,id))
+                    continue;
+                if((features!=null ? features[id] : ReportedFeature(seat,all,id,sight)).Health==0)
+                    cleared|=1UL<<id;
+            }
             return survey.Apply(map,cleared);
         }
 
@@ -558,7 +539,7 @@ namespace Crossing
                 var row=new BuilderFact(u,OtherEnd(u));
                 var info=passages[u.Span];
                 bool own=all || u.Seat==seat;
-                bool seen=own || info.Seen || layout.Wilds && u.Span>=2 && row.Started &&
+                bool seen=own || info.Seen || u.Span>=2 && row.Started &&
                     info.Builder==0 && SeesPoint(seat,OriginX,row.Middle,sight);
                 row.Apply(ref info,own,seen,Tick);
                 passages[u.Span]=info;

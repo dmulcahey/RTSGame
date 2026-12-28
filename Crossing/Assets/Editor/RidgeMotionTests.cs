@@ -26,7 +26,8 @@ namespace Crossing.Editor
             MissingOwnerCannotRenewADeckRow();
             IncompletePoseCannotSupplyAPickOrRetry(false);
             IncompletePoseCannotSupplyAPickOrRetry(true);
-            PicksUseTheDisplayedWalkerAndRampOverride();
+            PicksUseDisplayedWalkerThroughLanding();
+            CameraClearsPublicRelief();
             InputUsesOnlyTheSubmittedFrame();
             DensePicksPreserveDepthOrderAndRevocation();
             DeployedSweepPicksSurviveRetirement();
@@ -38,6 +39,191 @@ namespace Crossing.Editor
             ReassignedAndRevealedWalkersLoseTheirStride(0,Hull.Worker,0,true);
             OnlyContinuousFerryAndBerthCanCarryAStance();
             FittingsRejectTransferredOwnersAndSkippedFrames();
+        }
+
+        // Test the command lens at a standard wide aspect and a square crop.
+        private const float CameraField=39,WideAspect=16f/9;
+
+        // Camera owner. Use one public survey, no scene raycast or private
+        // contacts. A clear eye on the far slope used to pass the endpoint
+        // test even when the subject was hidden by an intervening crest.
+        private static void VerifyReliefOrbit(RidgeMap map,Vector3 pivot,float range,float pitch,
+            float yaw,float ceiling)
+        {
+            // Independent sight test on the same public map. Include the
+            // actual eye and intermediate terrain, not just the target.
+            bool Blocked(Vector3 eye)
+            {
+                float step=RidgeMap.ReliefPitch*.001f/16;
+                int segments=Mathf.Max(1,Mathf.CeilToInt(Vector3.Distance(eye,pivot)/step));
+                for(int i=0;i<segments;i++)
+                {
+                    var p=Vector3.Lerp(eye,pivot,(float)i/segments);
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000);
+                    int y=map.MainY-Mathf.RoundToInt(p.z*1000);
+                    if(p.y<=map.Grade(x,y)*.001f) return true;
+                }
+                return false;
+            }
+            var raw=pivot+Quaternion.Euler(pitch,yaw,0)*Vector3.back*range;
+            Check(Blocked(raw),"The buried camera control no longer intersects the bank.");
+            foreach(float distance in new[]{5.9f,35f})
+            {
+                float tilt=RidgeCamera.TerrainPitch(map,pivot,distance,pitch,yaw,ceiling,CameraField,WideAspect);
+                var eye=pivot+Quaternion.Euler(tilt,yaw,0)*Vector3.back*distance;
+                Check(!Blocked(eye),"A corrected close or command camera lost its subject behind the bank.");
+            }
+        }
+
+        // A grazing angle can see the pivot while the bank covers almost
+        // everything below it. Independently project a lower screen ray
+        // across the near half of a real slope on the same public survey.
+        private static void CheckForeground(RidgeMap map,Vector3 pivot,float range,float pitch,float ceiling)
+        {
+            bool Clear(float angle,float down,float across=0,float yaw=-90)
+            {
+                Quaternion view=Quaternion.Euler(angle,yaw,0);
+                Vector3 eye=pivot+view*Vector3.back*range;
+                Vector3 ray=view*new Vector3(across,-down,1);
+                for(int i=0;i<=8;i++)
+                {
+                    var p=eye+ray*(range*i/16);
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000);
+                    int y=map.MainY-Mathf.RoundToInt(p.z*1000);
+                    if(p.y<=map.Grade(x,y)*.001f) return false;
+                }
+                return true;
+            }
+            const float lower=.15f;
+            Check(Clear(pitch,0) && !Clear(pitch,lower),"The grazing control needs a visible centre and blocked foreground.");
+            float tilt=RidgeCamera.TerrainPitch(map,pivot,range,pitch,-90,ceiling,CameraField,WideAspect);
+            Check(tilt>pitch && tilt<90 && Clear(tilt,lower),"The centre clears but the foreground still hides the subject.");
+            Check(RidgeCamera.TerrainPitch(map,pivot,range,tilt,-90,ceiling,CameraField,WideAspect)==tilt,
+                "Reapplying the corrected view changed its framing.");
+            var elevated=pivot+Vector3.up*range;
+            Check(RidgeCamera.TerrainPitch(map,elevated,range,pitch,-90,ceiling,CameraField,WideAspect)==pitch &&
+                  RidgeCamera.TerrainPitch(map,pivot,range,pitch,-90,ceiling,CameraField,WideAspect)==tilt,
+                "Leaving the ridge or returning changed the requested perspective.");
+
+            // Turn obliquely across the same slope. A square projection
+            // can clear the centre and still bury the wider lens's shoulder.
+            const float bearing=-45,requested=14;
+            float rim=.45f*Mathf.Tan(.5f*CameraField*Mathf.Deg2Rad);
+            float square=RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,1);
+            Check(Clear(square,0,0,bearing) && Clear(square,rim,rim,bearing) &&
+                !Clear(square,rim,rim*WideAspect,bearing),"Need a clear centre with a blocked wide shoulder.");
+            float wide=RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,WideAspect);
+            Check(wide>square && wide<90 && Clear(wide,rim,rim*WideAspect,bearing) &&
+                RidgeCamera.TerrainPitch(map,pivot,range,requested,bearing,ceiling,CameraField,1)==square,
+                "Changing the lens lost the uphill shoulder or the previous perspective.");
+        }
+
+        private static void CameraClearsPublicRelief()
+        {
+            var map=Map;
+            const int reach=4*RidgeMap.ReliefPitch;
+            const float half=reach*.001f;
+            float ceiling=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight,map.Scale,map.HighGround);
+            // Reproduce a dry coastal crest missed between inland grid
+            // samples. Use the same elevated aim as the close bank view on
+            // the public reference survey. No scene props or player state.
+            int east=RidgeLayout.OriginX-258000,south=map.MainY-1078000;
+            var bank=RidgeField.World(east,south,map.Station);
+            bank.y=map.Grade(east,south)*.001f+.69f;
+            VerifyReliefOrbit(map,bank,5.9f,28,-40,ceiling);
+            bool crest=false,close=false,woods=false,opening=false,fold=false,belt=false;
+            for(int y=map.MainY;y>map.ShelfTop;y-=reach)
+            for(int x=RidgeLayout.OriginX-map.LandMargin+reach;x<RidgeLayout.OriginX+map.LandMargin-reach;
+                x+=RidgeMap.ReliefPitch)
+            {
+                var point=RidgeField.World(x,y,map.Station);
+                // During a low inspection the first blocked sample can
+                // fall within a single survey cell. A retreat to the old
+                // endpoint alone would leave the shortened arm underground.
+                const int shortArm=RidgeMap.ReliefPitch/8;
+                if(!close && map.Grade(x+shortArm,y)-map.Grade(x,y)>shortArm/2)
+                {
+                    point.y=map.Grade(x,y)*.001f;
+                    float arm=shortArm*.001f;
+                    float angle=RidgeCamera.TerrainPitch(map,point,arm,14,-90,ceiling,CameraField,WideAspect);
+                    var eye=point+Quaternion.Euler(angle,-90,0)*Vector3.back*arm;
+                    float floor=.001f*map.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(1000*eye.x),y);
+                    Check(angle>14 && eye.y>floor,"Inspection tilted but the eye stayed underground.");
+                    VerifyReliefOrbit(map,point,arm,14,-90,ceiling);
+                    float slope=Mathf.Atan2(map.Grade(x+shortArm,y)-map.Grade(x,y),shortArm)*Mathf.Rad2Deg;
+                    CheckForeground(map,point,arm,slope+4,ceiling);
+                    close=true;
+                }
+                if(!woods || !opening)
+                {
+                    var down=new Ray(point+Vector3.up*half,Vector3.down);
+                    int canopy=map.WoodlandDensity(x,y),light=map.MeadowLight(x,y);
+                    if(canopy>light && !woods)
+                    {
+                        Check(!RidgeCamera.OpenApproach(map,down,half),"Dense canopy treated as an opening.");
+                        woods=true;
+                    }
+                    if(light>canopy && !opening)
+                    {
+                        Check(RidgeCamera.OpenApproach(map,down,half),"A clearing lost its inspection bearing.");
+                        opening=true;
+                    }
+                }
+                // Place a sharp survey fold halfway between the old stride's
+                // probes. The independent check projects the sight ray onto
+                // the crest, rather than counting the solver's samples.
+                if(!fold)
+                {
+                    const int cell=RidgeMap.ReliefPitch,run=cell*7/8;
+                    int edge=x+cell/2,start=edge-run;
+                    int top=map.Grade(edge,y),ground=map.Grade(start,y);
+                    if(top-ground>run && top>map.Grade(edge+cell,y))
+                    {
+                        var pivot=RidgeField.World(start,y,map.Station);
+                        pivot.y=(ground+cell/4)*.001f;
+                        const float length=5.9f;
+                        float tilt=RidgeCamera.TerrainPitch(map,pivot,length,28,-90,ceiling,CameraField,WideAspect);
+                        Check(tilt>28 && tilt<90 && (length*Mathf.Cos(tilt*Mathf.Deg2Rad)<run*.001f ||
+                            pivot.y+run*.001f*Mathf.Tan(tilt*Mathf.Deg2Rad)>top*.001f),
+                            "An intervening fold still hides an elevated inspection target.");
+                        fold=true;
+                    }
+                }
+                // Midpoint and eye are clear, but the approach out of the
+                // subject passes through a belt of public woodland.
+                if(!belt && x+2*reach<RidgeLayout.OriginX+map.LandMargin &&
+                    map.WoodlandDensity(x,y)<map.MeadowLight(x,y) &&
+                    map.WoodlandDensity(x+reach/2,y)>map.MeadowLight(x+reach/2,y) &&
+                    map.WoodlandDensity(x+reach,y)<map.MeadowLight(x+reach,y) &&
+                    map.WoodlandDensity(x+2*reach,y)<map.MeadowLight(x+2*reach,y))
+                {
+                    var ray=new Ray(point,Quaternion.Euler(28,-90,0)*Vector3.back);
+                    Check(!RidgeCamera.OpenApproach(map,ray,2*half/ray.direction.x),
+                        "A tree belt before a clear midpoint was reported open.");
+                    belt=true;
+                }
+                if(!crest)
+                {
+                    float peak=map.Grade(x,y)*.001f;
+                    float low=Mathf.Max(map.Grade(x-reach,y),map.Grade(x+reach,y))*.001f;
+                    if(peak-low<1 || peak>=ceiling) continue;
+                    var pivot=point-Vector3.right*half;
+                    pivot.y=low+.25f;
+                    float angle=Mathf.Atan2(.5f,2*half)*Mathf.Rad2Deg;
+                    float range=2*half/Mathf.Cos(angle*Mathf.Deg2Rad);
+                    float tilt=RidgeCamera.TerrainPitch(map,pivot,range,angle,-90,ceiling,CameraField,WideAspect);
+                    Check(tilt>angle && tilt<90 && (range*Mathf.Cos(tilt*Mathf.Deg2Rad)<half ||
+                        pivot.y+half*Mathf.Tan(tilt*Mathf.Deg2Rad)>peak),
+                        "An intervening ridge hid the aim despite two clear endpoints.");
+                    VerifyReliefOrbit(map,pivot,range,angle,-90,ceiling);
+                    pivot.y=ceiling+1;
+                    Check(RidgeCamera.TerrainPitch(map,pivot,range,angle,-90,ceiling,CameraField,WideAspect)==angle,
+                        "A clear view changed the requested pitch.");
+                    crest=true;
+                }
+                if(woods && opening && crest && close && fold && belt) return;
+            }
+            Check(false,"The reference survey no longer exercises the ridge and woodland camera controls.");
         }
 
         private static string Difference(object? a,object? b,string name="")
@@ -204,7 +390,7 @@ namespace Crossing.Editor
                 Check(Difference(travel,after.Travel)=="","Travel axis changed signed distance for "+id);
                 var rig=RidgeCompany.Armoured(after.Kind,after.Faction) ? RidgeMotion.Rig.Heavy : RidgeMotion.Rig.Light;
                 RidgeMotion.Plant(ref before.ContactPlane,ref before.Flight,ref before.Transfers,delta,
-                    before.Heading,after.Heading,scheduled.Frame.Delta,id,rig,0,after.Kind,after.Faction,true,Map.Scale);
+                    before.Heading,after.Heading,scheduled.Frame.Delta,id,rig,0,after.Kind,after.Faction,Map.Scale);
                 Check(before.Transfers==after.Transfers && Difference(before.ContactPlane,after.ContactPlane)=="" &&
                     Difference(before.Flight,after.Flight)=="","Ground fit changed the signed stroke for "+id);
             }
@@ -329,11 +515,11 @@ namespace Crossing.Editor
 
         // As in RidgeApertureTests, use level ground away from the origin.
         private static T Empty<T>() where T:class => (T)FormatterServices.GetUninitializedObject(typeof(T));
-        private static readonly RidgeMap Map=RidgeMap.Reference.AtScale();
+        private static readonly RidgeMap Map=RidgeMap.Reference;
         private const int Tick=Duel.Rate;
         private static Contact Actor(int x=0,int seat=0,Hull kind=Hull.Worker,long sighting=0,int id=1) =>
             new() { Id=id,Seat=seat,Kind=kind,X=RidgeLayout.OriginX+3*RidgeLayout.Bank+x,Y=Map.MainY,
-                WorldScale=true,Health=1,Maximum=1,Sighting=sighting };
+                Health=1,Maximum=1,Sighting=sighting };
 
         // Deliberately give both seats the same faction. ID, role, paint and
         // sighting alone cannot distinguish a transfer between these owners.
@@ -356,7 +542,7 @@ namespace Crossing.Editor
             var repeated=Sample(view);
             Check(repeated.Follows(first) && !repeated.Follows(repeated),"Repeated tick or duplicated sample.");
             var events=view.WithEvents(Array.Empty<BattleEvent>());
-            events.Layout=RidgeMap.Reference.AtScale();
+            events.Layout=RidgeMap.Reference;
             Check(motion.Visible(events,view.Units[0]),"Detached survey rejected an event-only update.");
             var attached=Sample(events);
             Check(attached.Follows(repeated) && !attached.Follows(first),"Reader missed a frame.");
@@ -607,7 +793,7 @@ namespace Crossing.Editor
                 var pose=motion[actor.Id];
                 var deck=fittings?.Add(actor,pose.Faction,pose.Position,pose.Rotation,pose.Travel,pose.Weight) ?? Vector4.zero;
                 company.Add(new RidgeActorKey(motion.Frame.Report,actor),pose.Position,pose.Rotation,
-                    pose.Travel,pose.Weight,deck,RidgeCompany.Armoured(actor.Kind,pose.Faction),worldScale:true,snapshot:Map.Scale);
+                    pose.Travel,pose.Weight,deck,snapshot:Map.Scale);
             }
             company.Draw();
             fittings?.Draw();
@@ -825,8 +1011,7 @@ namespace Crossing.Editor
                     var guard=Actor(kind:Hull.Patrol,sighting:sight);
                     guard.FaceY=-1000;
                     guard.Detail=new FieldDetail { Deployed=deployed };
-                    return new DuelView { Tick=tick,Map=Arena.Ridge,Layout=Map,Units=new[]{guard},
-                        CombatRules=RidgeCombatRules.Braced }.PairedView(Side.FarShore,Side.Custodians);
+                    return new DuelView { Tick=tick,Map=Arena.Ridge,Layout=Map,Units=new[]{guard} }.PairedView(Side.FarShore,Side.Custodians);
                 }
                 void Show(DuelView sample,int frame)
                 {
@@ -990,7 +1175,7 @@ namespace Crossing.Editor
             finally { Object.DestroyImmediate(owner); }
         }
 
-        private static void PicksUseTheDisplayedWalkerAndRampOverride()
+        private static void PicksUseDisplayedWalkerThroughLanding()
         {
             var valley=Empty<ValleyScene>();
             var motion=new RidgeMotion();
@@ -1020,13 +1205,26 @@ namespace Crossing.Editor
                 Check(field.SubmitInput(lens,1,1),"Missing interpolation frame.");
                 Vector3 Pixel() => RidgeSelection.Pixel(field,end,0);
                 Check(lens.WorldToScreenPoint(pose.Position+Vector3.up*pose.Height)==Pixel(),"Pick missed the interpolated walker.");
-                var ramp=new RidgeMotion.Passenger { Pose=pose };
-                ramp.Pose.Position+=Vector3.right;
-                motion.Disembark(1,ramp);
-                Check(motion[1].Interpolation.Fraction==0,"The ramp reused a ground interpolation.");
-                Check(lens.WorldToScreenPoint(ramp.Pose.Position+Vector3.up*pose.Height)==Pixel(),"Pick missed the ramp override.");
-                motion.Advance(end,valley,0,0,false);
-                Check(pose.Position==motion[1].Position,"Override changed the interpolation track.");
+                // Use the reported deck transition. No field pick or stale
+                // dry interpolation can be inherited by the stored rider.
+                var ship=Actor(kind:Hull.Ferry,id:2);
+                var aboard=Report(Tick+2,ship);
+                aboard.Residents=new[]{new Resident{Id=1,Host=ship.Id,Kind=Hull.Worker,
+                    DeckSlot=1,Health=1,Maximum=1,Ramp=100}};
+                motion.Advance(aboard,valley,0,0,true);
+                Check(motion.Rider(ship.Id,1,out var rider) && !motion.Visible(1) &&
+                    rider.Interpolation.Fraction==0,"A deck resident kept a dry pick or interval.");
+                var landed=Report(Tick+3,Actor(2000),ship);
+                motion.Advance(landed,valley,0,0,true);
+                Project(field,motion);
+                field.PrepareInput(2);
+                OutputPass(field,2);
+                Check(field.SubmitInput(lens,2,2),"Missing landing frame.");
+                var released=motion[1];
+                Check(!motion.Rider(ship.Id,1,out _) && motion.Visible(1) &&
+                    released.Position.x!=pose.Position.x && released.Interpolation.Fraction==0 &&
+                    lens.WorldToScreenPoint(released.Position+Vector3.up*released.Height)==RidgeSelection.Pixel(field,landed,0),
+                    "Landing retained the old ground or passenger pick.");
             }
             finally { Object.DestroyImmediate(owner); }
         }

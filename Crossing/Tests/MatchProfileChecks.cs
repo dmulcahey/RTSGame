@@ -1,7 +1,8 @@
 #nullable enable
 using System;
 using System.IO;
-using System.IO.Compression;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Linq;
 
 namespace Crossing
@@ -26,15 +27,18 @@ namespace Crossing
             Require(physical.PhysicalRevision == cosmetic.PhysicalRevision &&
                 physical.PresentationRevision != cosmetic.PresentationRevision, "Cosmetics changed physical identity");
             var survey = RidgeMap.Generate(68231);
-            Duel Start(RidgeScaleSnapshot scale, bool scaled = true) => new Duel(Arena.Ridge, Side.Custodians,
-                Side.FarShore, scaled ? RidgeConfig.Standard : RidgeConfig.Default, true, survey.WithScale(scale), 7, worldScale:scaled);
-            byte[] Original(bool scaled)
+            Duel Start(RidgeScaleSnapshot scale) => new Duel(Arena.Ridge, Side.Custodians,
+                Side.FarShore, RidgeConfig.Standard, true, survey.WithScale(scale), 7);
+            using (var baselineRecord = Start(baseline).Record())
             {
-                using var old = Start(baseline, scaled).Record();
-                return old.Capture().Encode();
+                var original = baselineRecord.Capture().Encode();
+                var verified = RecordedMatch.Decode(original,baseline.WithFits(fit));
+                verified.Verify();
+                Require(verified.SourceVersion==RecordedMatch.FileVersion && verified.StateVersion==Duel.StateFormat &&
+                    verified.Encode().SequenceEqual(original), "Presentation edit changed a current recording");
+                RejectRecording(()=>RecordedMatch.Decode(original,physical),"default recording under new dimensions");
+                CheckRetiredArchives(original);
             }
-            var v2 = Original(false);
-            var v3 = Original(true);
 
             var game = Start(physical);
             using var record = game.Record(1, 1, watch:true);
@@ -57,7 +61,7 @@ namespace Crossing
             byte[] state = game.SaveState();
             var bytes = record.Capture().Encode();
             var match = RecordedMatch.Decode(bytes,cosmetic,game.Config);
-            Require(match.SourceVersion == 4 && match.StateVersion == 3 && match.WorldScale &&
+            Require(match.SourceVersion == RecordedMatch.FileVersion && match.StateVersion == Duel.StateFormat &&
                 match.Encode().SequenceEqual(bytes) && match.InputCount == held+1, "Profile archive contract");
             match.Verify();
             var before = match.Fork(1,held);
@@ -142,8 +146,33 @@ namespace Crossing
             RejectRecording(() => RecordedMatch.Decode(bytes,physical,RidgeConfig.Standard), "different opening rules");
             // Corrupt a later state and recompute its outer hashes. A valid
             // envelope must not allow a reader to skip a bad checkpoint.
-            foreach (int offset in new[]{4, 5*sizeof(int), 5*sizeof(int)+physical.PhysicalRevision.Length+3*sizeof(int)+
-                2+sizeof(int)+RidgeConfig.Count*sizeof(int)})
+            int profileStart=5*sizeof(int);
+            int west=profileStart+physical.PhysicalRevision.Length+RidgeScaleData.GroundedGeometry.Length+
+                3*sizeof(int)+sizeof(byte); // aim, speed, arena, paired flag
+            int east=west+sizeof(int);
+            int rulesHash=east+2*sizeof(int)+2*sizeof(byte)+RidgeConfig.Count*sizeof(int); // east, solo, rules flag and ID
+            var repeatedFaction=state.ToArray();
+            Require(BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(west))==(int)Side.Custodians &&
+                BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(east))==(int)Side.FarShore,"Wrong paired factions");
+            state.AsSpan(west,sizeof(int)).CopyTo(repeatedFaction.AsSpan(east));
+            RejectRecording(()=>Duel.CheckpointFormat(repeatedFaction,physical),"inconsistent paired roster in header");
+            RejectRecording(()=>Duel.RestoreState(repeatedFaction,physical),"inconsistent paired roster in restore");
+            Require(BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(rulesHash))==game.Config.Hash,
+                "Wrong paired checkpoint rule digest offset");
+            // Corrupt a public survey parameter after the rule digest. Both
+            // the cheap header inspection and full restore must reject it.
+            int planOffset=rulesHash+sizeof(int);
+            var extension=planOffset+(RidgeMap.Fields-1)*sizeof(int);
+            Require(BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(extension))==survey[RidgeMap.Fields-1],
+                "Wrong saved survey offset");
+            foreach(var (position,value) in new[]{(planOffset,int.MaxValue),(extension,0)})
+            {
+                var invalidPlan=state.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(invalidPlan.AsSpan(position),value);
+                RejectRecording(()=>Duel.CheckpointFormat(invalidPlan,physical),"invalid survey in header");
+                RejectRecording(()=>Duel.RestoreState(invalidPlan,physical),"invalid survey in restore");
+            }
+            foreach (int offset in new[]{sizeof(int), profileStart, rulesHash,planOffset})
             {
                 var fault = RecordedMatch.Decode(bytes,physical);
                 int index = Array.FindLastIndex(fault.Marks,m=>m.State != null);
@@ -153,49 +182,28 @@ namespace Crossing
                 fault.Marks[index] = new MatchMark(old.Tick,old.Applied,MatchRecording.Fingerprint(bad),bad);
                 RejectRecording(() => RecordedMatch.Decode(fault.Encode(),physical), "incompatible later checkpoint at " + offset);
             }
-            for (int version=2;version<=3;++version)
-            {
-                var original = version == 2 ? v2 : v3;
-                RejectRecording(() => RecordedMatch.Decode(original,physical), "old bytes under new profile");
-                var verified = RecordedMatch.Decode(original,baseline.WithFits(fit));
-                verified.Verify();
-                Require(verified.SourceVersion == version && verified.StateVersion == (version == 3 ? 2 : 1) &&
-                    verified.WorldScale == (version == 3) && verified.Encode().SequenceEqual(original), "Profile writer changed");
-            }
-            OriginalArchiveChecks(v2);
-            Console.WriteLine($"PASS offline v1 upgrade and current v2–v4, profile {physical.PhysicalRevision}, {profile.Identity}, " +
-                $"rules {game.Config.Digest}, tick 1/{held}–{held+1}, ticket {paid.Ticket}, physical rollback");
+            Console.WriteLine($"PASS current match profile {physical.PhysicalRevision}, {profile.Identity}, " +
+                $"rules {game.Config.Digest}, tick 1/{held}–{held+1}, ticket {paid.Ticket}, physical and format rejection");
         }
 
-        private static void OriginalArchiveChecks(byte[] unscaled)
+        // These controls have a valid digest. Only the format declaration is
+        // wrong, so rejection cannot be attributed to a damaged envelope.
+        private static void CheckRetiredArchives(byte[] current)
         {
-            // Remove exactly the v2 revision and inherited-origin fields
-            // from a fresh unscaled opening. Keep its original verification marks.
-            const int header = 8 * sizeof(int), digest = 32, added = sizeof(int) + 1;
-            using var source = new MemoryStream(unscaled, header, unscaled.Length - header - digest);
-            using var raw = new MemoryStream();
-            using (var expand = new DeflateStream(source, CompressionMode.Decompress)) expand.CopyTo(raw);
-            using var buffer = new MemoryStream();
-            using var writer = new BinaryWriter(buffer);
-            writer.Write(unscaled, 0, sizeof(int));
-            writer.Write(1);
-            writer.Write(unscaled, 2 * sizeof(int), header - 3 * sizeof(int));
-            writer.Write((int)raw.Length - added);
-            raw.Position = added;
-            using (var compress = new DeflateStream(buffer, CompressionLevel.Fastest, true)) raw.CopyTo(compress);
-            writer.Write(MatchRecording.Fingerprint(buffer.ToArray()));
-            byte[] original = buffer.ToArray(), retained = original.ToArray();
-            RejectRecording(() => RecordedMatch.Decode(original), "retired archive v1 at runtime");
-            var imported = ScenarioArchive.VerifiedCopy(original, out var converted);
-            Require(imported.SourceVersion == 2 && converted.SequenceEqual(unscaled) &&
-                original.SequenceEqual(retained), "Original scenario history or marks changed");
-            var current = ScenarioArchive.VerifiedCopy(converted, out var same);
-            Require(ReferenceEquals(same, converted) && current.FinalFingerprint == imported.FinalFingerprint,
-                "Rebuilt an unchanged source or lost its verified outcome");
-            original[^1] ^= 1;
-            RejectRecording(() => RecordedMatch.ReadScenario(original), "damaged historical archive");
-            retained[4] = 9;
-            RejectRecording(() => RecordedMatch.ReadScenario(retained), "undeclared archive conversion");
+            foreach(var (offset,limit) in new[]{(sizeof(int), RecordedMatch.FileVersion),
+                (2*sizeof(int),Duel.SimulationVersion),(3*sizeof(int),Duel.StateFormat),
+                (4*sizeof(int),RidgeConfig.Version),(5*sizeof(int),RidgeMap.Version)})
+                for(int version=0;version<limit;++version)
+                {
+                    var file=current.ToArray();
+                    BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(offset),version);
+                    int end=file.Length-SHA256.HashSizeInBytes;
+                    SHA256.HashData(file.AsSpan(0,end),file.AsSpan(end));
+                    byte[] retained=file.ToArray();
+                    RejectRecording(()=>RecordedMatch.Decode(file),$"retired archive header {offset}/{version}");
+                    RejectRecording(()=>RecordedMatch.Read(file),$"retired development recording {offset}/{version}");
+                    Require(file.SequenceEqual(retained),"Rejected recording changed");
+                }
         }
 
         // Use the same staged harbor and production boarding operation as
@@ -204,18 +212,10 @@ namespace Crossing
         private static void ProfileGangway()
         {
             var scale = RidgeScale.Resolve(new RidgeScaleEdit("FS-Ferry", depth:18000));
-            var chart = RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast().WithScale(scale);
+            var chart = RidgeMap.Generate(68231,false).WithScale(scale);
             var game = PortTrial(chart,0,4);
             var map = game.View(0).Layout;
-            int x = RidgeLayout.OriginX - 18237;
-            ShoreSite Beach()
-            {
-                foreach (var edge in map.Coast!.Shores)
-                    if (edge.Region == 0 && edge.DY == -1 && x >= edge.X && x <= edge.X + edge.Length &&
-                        RidgeFleet.TryLanding(map,x,edge.Y,out var location)) return location;
-                throw new InvalidOperationException("Profile landing");
-            }
-            var beach = Beach();
+            var beach = FleetLanding(map,0);
             int ship = game.StageEstuary(0,Hull.Ferry,beach.LandingBerth);
             int actor = Own(game,0,Hull.Lead).Id;
             game.StageReach(actor,beach.At(-5000));

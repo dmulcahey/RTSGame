@@ -99,12 +99,9 @@ namespace Crossing
             Stroke(se,sw);
             Stroke(sw,nw);
             if (invalid) { Stroke(nw,se); Stroke(ne,sw); }
-            if (site.WorldScale)
-            {
-                var tip=Corner(0,-1);
-                Stroke(Corner(-.22f,-.66f),tip);
-                Stroke(tip,Corner(.22f,-.66f));
-            }
+            var tip=Corner(0,-1);
+            Stroke(Corner(-.22f,-.66f),tip);
+            Stroke(tip,Corner(.22f,-.66f));
         }
 
         // Submit the model before the camera draws. Only the same clearances
@@ -131,14 +128,13 @@ namespace Crossing
             if (obstructed) ink=Amber;
             if (landing || kind==Hull.Dock)
             {
-                bool held=!landing && v.Layout.WorldScale && v.Layout.Coast is RidgeCoast coast &&
-                    coast.TryDock(target.X,target.Y,out var shore,heading:heading) &&
+                bool held=!landing && v.Layout.Coast.TryDock(target.X,target.Y,out var shore,heading:heading) &&
                     !RidgeFleet.CanLaunch(v.Layout,shore,v.Seat);
                 if (held && order.Allowed) ink=Amber;
                 if (!DrawShorePlan(v,landing,target.X,target.Y,ink,heading))
                 {
                     ink=Coral;
-                    return v.Layout.WorldScale && !landing ? "Adjust the bearing or choose a supported shoreline." :
+                    return !landing ? "Adjust the bearing or choose a supported shoreline." :
                         "Choose a shoreline with clear space on both sides.";
                 }
                 if (held && order.Allowed) return "Launch path obstructed. Click to build here anyway.";
@@ -158,7 +154,7 @@ namespace Crossing
             var kind=site.Kind;
             DrawSiteFootprint(site,ink,!allowed);
             int reach=0;
-            if (allowed && site.WorldScale) reach=DrawPlacementHints(v,site);
+            if (allowed) reach=DrawPlacementHints(v,site);
             else if (allowed)
             {
                 // Mark possible work positions, never an inferred route or a
@@ -214,7 +210,7 @@ namespace Crossing
         {
             if (radius<=0) return;
             var scene=ridge!;
-            bool body=site.WorldScale && !fromSensor;
+            bool body=!fromSensor;
             void Mark(int x,int y)
             {
                 if (body) (x,y)=site.ToWorld(x,y);
@@ -249,14 +245,14 @@ namespace Crossing
                     DrawShorePlan(v,d.Action==Maneuver.Land,d.X,d.Y,heading:d.Heading);
                 else if (RidgeSiting.IsPlacement(d.Action))
                     DrawSiteFootprint(RidgeSiting.Site(v.Layout,0,v.Seat,RidgeSiting.Kind(d.Action),d.X,d.Y,d.Heading,bank:v.BankOf(v.Seat)),Amber);
-                else if (v.Layout.WorldScale && d.Action==Maneuver.SiteWorks)
+                else if (d.Action==Maneuver.SiteWorks)
                     DrawSiteFootprint(WorksGhost(v,x,y,d.Heading).Footprint(v.Seat,v.Own),Amber);
-                else if (v.Layout.WorldScale && (d.Flags&OrderFlags.Exact)!=0 &&
+                else if ((d.Flags&OrderFlags.Exact)!=0 &&
                     d.Action is Maneuver.Train or Maneuver.Operate && RidgeSelection.Find(v,d.Unit) is Contact owner &&
                     owner.Seat==v.Seat && OperationSiteKind(owner,d) is Hull payload)
                 {
                     (x,y)=(d.X2,d.Y2);
-                    DrawSiteFootprint(new RidgeSite(true,0,v.Seat,payload,x,y,d.Heading,v.Layout.Scale,bank:v.BankOf(v.Seat)),Amber);
+                    DrawSiteFootprint(new RidgeSite(0,v.Seat,payload,x,y,d.Heading,v.Layout.Scale,bank:v.BankOf(v.Seat)),Amber);
                 }
                 else continue;
                 if (ui.Project(ridge!.Lens,ridge.Ground(x,y),out var p))

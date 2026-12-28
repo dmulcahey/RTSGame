@@ -109,7 +109,7 @@ namespace Crossing
                 value=new Normals { X=inverse.GetRow(0), Y=inverse.GetRow(1), Z=inverse.GetRow(2) };
                 return ok;
             }
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+#if UNITY_EDITOR
             // The Burst and compute experiments compare a signed cofactor.
             internal static Normals Of(Matrix4x4 m)
             {
@@ -571,10 +571,9 @@ namespace Crossing
         }
     }
 
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-    // Only the authorized, already culled RidgePlanting stream enters this
-    // experiment. Never transfer actor identities, previous sightings or deck
-    // animation through these static pose slots.
+#if UNITY_EDITOR
+    // Bounded upload, pose and completion probes for the Editor test suite.
+    // Player cameras use the single admitted plan in RidgePlantBatches.
     internal sealed partial class RidgePlantSubmission : IDisposable
     {
         internal enum Preparation { Indirect, Jobs, Compute }
@@ -1210,12 +1209,6 @@ namespace Crossing
             }
         }
 
-        private void Seal(ScriptableRenderContext context,List<Camera> cameras)
-        {
-            if (page==null || frame!=Time.frameCount || page.Span.Used==0) return;
-            page.Seal();
-        }
-
         // Keep detached blocks charged to the pool until their last reader.
         // The next Begin cannot borrow a retiring page or its row locations.
         internal void Reclaim()
@@ -1240,7 +1233,6 @@ namespace Crossing
         {
             if (disposed) return;
             disposed=true;
-            RenderPipelineManager.endContextRendering-=Seal;
             Array.Clear(draws,0,recorded);
             recorded=pending=0;
             Reclaim();
@@ -1249,127 +1241,40 @@ namespace Crossing
             changed.Dispose();
             normals.Dispose();
         }
+    }
+#endif
 
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+    internal sealed partial class RidgePlantSubmission
+    {
         private static bool configured;
-        private static RidgePlantSubmission? active;
-        internal static void ReclaimActive()=>active?.Reclaim();
-        internal static bool Reference { get; private set; }
-        internal static bool Grouped { get; private set; }
-        internal static bool SilentGroup { get; private set; }
-        internal static bool SuppressGroup { get; private set; }
-        private static long registered,released,groupBytes,groupRows,groupOriginal,groupFallbacks;
-        private static long contexts,callbacks,candidates,commandCount,emittedRows;
-        internal static void Registered()=>registered++;
-        internal static void GroupReleased()=>released++;
-        internal static void GroupUpload(long bytes)=>groupBytes+=bytes;
-        internal static void GroupSubmit(int count)=>groupRows+=count;
-        internal static void GroupFallback()=>groupFallbacks++;
-        internal static void OriginalGroupRows(int count)=>groupOriginal+=count;
-        internal static void GroupContext(int cameras,int selected,int commands,int emitted)
-        {
-            // Count only callbacks from a completed render context. A pixel
-            // omission control independently verifies the resulting image.
-            contexts++;
-            callbacks+=cameras;
-            candidates+=selected;
-            commandCount+=commands;
-            emittedRows+=emitted;
-        }
-        private static long directRows, indexedRows, probeRows;
-        private static long poseRows,poseRanges,selectionDirty,selectionRows,selectionRanges;
+        private static long directRows,probeRows;
         private static long fences,requested,completed,failed,deferredFrames;
-        internal static void ResidentPoses(int count)
+
+        internal static void RequireDirect()
         {
-            poseRows+=count;
-            poseRanges++;
+            if(configured) return;
+            if(Environment.GetEnvironmentVariable("CROSSING_PLANT_DRAWS")!=null ||
+                Environment.GetEnvironmentVariable("CROSSING_PLANT_UPLOAD")!=null)
+                throw new InvalidOperationException("Plant draw and upload overrides have been retired.");
+            Application.quitting+=ReportPath;
+            configured=true;
+            Debug.Log("Ridge plant path direct");
         }
-        internal static void ResidentSelection(int changed,int count)
-        {
-            selectionDirty+=changed;
-            selectionRows+=count;
-            selectionRanges++;
-        }
-        private static void ReportConsumption() => Debug.Log($"Plant completion fences={fences} " +
-            $"readbacks={requested} pending={requested-completed} errors={failed} deferredFenceFrames={deferredFrames}");
-        internal static void Submitted(int direct,int indexed,int probes)
+
+        internal static void Submitted(int direct,int probes)
         {
             directRows+=direct;
-            indexedRows+=indexed;
             probeRows+=probes;
         }
 
         private static void ReportPath()
         {
-            Debug.Log($"Ridge plant submissions indexed={indexedRows} direct={directRows} probes={probeRows}");
-            if(Grouped)
-                Debug.Log($"Plant BRG groups={registered} released={released} uploadBytes={groupBytes} rows={groupRows} " +
-                    $"contexts={contexts} cameras={callbacks} candidates={candidates} commands={commandCount} emitted={emittedRows} original={groupOriginal} fallback={groupFallbacks}");
-            long bytes=poseRows*(MatrixBytes+NormalBytes)+selectionRows*sizeof(int);
-            Debug.Log($"Plant resident uploads posePairs={poseRows} poseRanges={poseRanges} " +
-                $"selectionChanges={selectionDirty} selectionRows={selectionRows} selectionRanges={selectionRanges} payloadBytes={bytes}");
-            ReportConsumption();
+            Debug.Log($"Ridge plant submissions indexed=0 direct={directRows} probes={probeRows}");
+            Debug.Log($"Plant completion fences={fences} " +
+                $"readbacks={requested} pending={requested-completed} errors={failed} deferredFenceFrames={deferredFrames}");
             Application.quitting-=ReportPath;
         }
-        internal static RidgePlantSubmission? Active
-        {
-            get
-            {
-                if (configured) return active;
-                configured=true;
-                var name=Environment.GetEnvironmentVariable("CROSSING_PLANT_DRAWS");
-                if (string.IsNullOrEmpty(name)) name="brg";
-                if (name is "reference" or "resident" or "brg" or "silent" or "drop")
-                {
-                    Reference=name=="reference";
-                    Grouped=name is "brg" or "silent" or "drop";
-                    SilentGroup=name=="silent";
-                    SuppressGroup=SilentGroup || name=="drop";
-                    Application.quitting+=ReportPath;
-                    Debug.Log("Ridge plant path "+name);
-                    return null;
-                }
-                Reference=true;
-                var upload=Environment.GetEnvironmentVariable("CROSSING_PLANT_UPLOAD") ?? "setdata";
-                if (!(name is "indirect" or "jobs" or "compute") || !(upload is "mapped" or "setdata") ||
-                    !SystemInfo.supportsComputeShaders || !SystemInfo.supportsIndirectArgumentsBuffer ||
-                    DeviceCompletion==Completion.Unsupported || SystemInfo.graphicsShaderLevel<45)
-                {
-                    Debug.LogWarning("Plant experiment unavailable. Using RenderMeshInstanced.");
-                    return null;
-                }
-                var mode=name=="compute" ? Preparation.Compute : name=="jobs" ? Preparation.Jobs : Preparation.Indirect;
-                active=new RidgePlantSubmission(mode,upload=="mapped");
-                Debug.Log($"Ridge plant completion {DeviceCompletion}");
-                RenderPipelineManager.endContextRendering+=active.Seal;
-                Application.quitting+=Stop;
-                return active;
-            }
-        }
-
-        private static void Stop()
-        {
-            if (active==null) return;
-            var s=active;
-            int blocks=s.resident,pages=0;
-            foreach (var page in s.pages) if (page!=null && !page.Released) pages++;
-            var counters=new System.Text.StringBuilder();
-            foreach (Refusal reason in Enum.GetValues(typeof(Refusal)))
-                counters.Append(' ').Append(reason).Append('=').Append(s.Refused(reason));
-            Debug.Log($"Plant capacity groups={s.peakGroups} poses={s.peakRows} commands={s.peakCommands} " +
-                $"residentBlocks={blocks} bufferBytes={BufferBytes(blocks,pages)} refusals{counters}");
-            Debug.Log($"Plant residency peakRows={s.peakReserved} reused={s.Reused} idleBlocks={s.idle.Count}");
-            Debug.Log($"Plant leases heldBlocks={s.LeasedBlocks} peakBlocks={s.peakBlocks} " +
-                $"fullTransfers={s.FullTransfers} extraRows={s.Uploaded-s.Changed} argumentWrites={s.CommandWrites} " +
-                $"identityBytes={(s.identity==null ? 0 : BlockRows*sizeof(int))} directRows={directRows} probes={probeRows}");
-            ReportConsumption();
-            Debug.Log($"Plant draws {s.mode} mapped={s.mapped} draws={s.Draws} poses={s.Poses} " +
-                $"changed={s.Changed} uploaded={s.Uploaded} ranges={s.Writes} payloadBytes={s.PayloadBytes} fallback={s.Fallbacks} busy={s.Busy}");
-            active=null;
-            Application.quitting-=Stop;
-            s.Dispose();
-        }
-#endif
     }
 #endif
 }

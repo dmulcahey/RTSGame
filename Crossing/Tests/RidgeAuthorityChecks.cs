@@ -64,7 +64,7 @@ namespace Crossing
 
         private static void AuthorityVolley()
         {
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,worldScale:true);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
             Scenario.Order(game,0,Ready);
             Scenario.Order(game,1,Ready);
             game.StageAuthorityVolley();
@@ -81,7 +81,7 @@ namespace Crossing
 
         private static void AuthorityPhases(bool lethal)
         {
-            var game = Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,worldScale:true);
+            var game = Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
             Scenario.Order(game,0,Ready);
             Scenario.Order(game,1,Ready);
             int producer = Own(game,0,Hull.Base).Id;
@@ -199,28 +199,25 @@ namespace Crossing
                 b.Sweep(Hull.Heavy)==1400 && a.For(Side.FarShore,Hull.Heavy).Equals(b.For(Side.FarShore,Hull.Heavy)) &&
                 a.For(Side.Custodians,Hull.Tower).Height==b.For(Side.Custodians,Hull.Tower).Height,
                 "Shared sweep or independent height");
-            var chart = RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds().WithCoast().AtScale();
+            var chart = RidgeMap.Generate(68231);
             RidgeMap Map(RidgeScaleSnapshot s) => chart.WithScale(s).WithSites(Array.Empty<RidgeSite>());
             var first = Map(a);
             var changed = Map(b);
             var reset = changed.Survey.WithScale(a).WithSites(Array.Empty<RidgeSite>());
             var fresh = Map(b.With(new RidgeScaleEdit("CU-Heavy",width:1700)));
             Require(ReferenceEquals(changed.Survey.Scale,b) && first.Code==changed.Code &&
-                changed.WithPassages(0).Scale==b && changed.Survey.AtScale(false).AtScale().Scale==b,
+                changed.WithPassages(0).Scale==b && changed.Survey.ForDeployment().Scale==b,
                 "Map layer lost dimensions");
             // Reuse one legal anchor and one bearing on both surveys. A ferry
             // socket moves with the pier, leaving the original channel intact.
             ShoreSite Harbor()
             {
-                foreach (var edge in first.Coast!.Shores)
+                var home=first.Pad(Candidate(0,0));
+                foreach (var p in first.Coast.Beaches(0,home.X,home.Y,true))
                 {
-                    if (edge.Region!=0 || edge.DY!=-1) continue;
-                    for (int along=16000;along<edge.Length-16000;along+=1447)
-                    {
-                        var p = edge.At(along);
-                        if (first.Coast.TryDock(p.X,p.Y,out var site,heading:73) &&
-                            changed.Coast!.TryDock(p.X,p.Y,out _,heading:73)) return site;
-                    }
+                    int heading=(p.Heading+73)%RidgeHeading.Turn;
+                    if (first.Coast.TryDock(p.X,p.Y,out var site,heading:heading) &&
+                        changed.Coast.TryDock(p.X,p.Y,out _,heading:heading)) return site;
                 }
                 throw new InvalidOperationException("No common bearing for the pier comparison");
             }
@@ -237,11 +234,15 @@ namespace Crossing
                     dock.Y==anchor.Y && dock.Berth==projected.Berth && dock.Scale==anchor.Scale),
                     "A dock bearing inherited a different heading or survey");
             }
-            Require(!sea.TryDock(anchor.X,anchor.Y+1,out _,heading:anchor.Heading) &&
-                sea.TryDock(anchor.X,anchor.Y+1,out var snap,1,anchor.Heading) &&
-                snap.Berth==anchor.Berth && !sea.TryDock(anchor.X,anchor.Y,out _,-1,anchor.Heading),
+            int xOff=anchor.X,yOff=anchor.Y;
+            if(Math.Abs(anchor.DX)>Math.Abs(anchor.DY)) xOff+=Math.Sign(anchor.DX);
+            else yOff+=Math.Sign(anchor.DY);
+            Require(!sea.TryDock(xOff,yOff,out _,heading:anchor.Heading) &&
+                sea.TryDock(xOff,yOff,out var snap,1,anchor.Heading) &&
+                sea.TryDock(snap.X,snap.Y,out var exactSnap,heading:anchor.Heading) &&
+                snap.Berth==exactSnap.Berth && !sea.TryDock(anchor.X,anchor.Y,out _,-1,anchor.Heading),
                 "A dock bearing confused pointer reach and committed coordinates");
-            Duel Rematch() => new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:changed.Survey);
+            Duel Rematch() => new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:RidgeMap.Generate(68231).WithScale(b));
             var host=Rematch();
             var rematch=Rematch();
             Require(host.Scale==b && rematch.Scale==b &&
@@ -250,17 +251,22 @@ namespace Crossing
             {
                 var scale=map.Scale;
                 bool edited=scale.PhysicalRevision==b.PhysicalRevision;
-                Require(map.Coast!.Shores[0].At(0).Scale==scale,"Shore sample lost its local dimensions");
+                Require(map.Coast.Beaches(0,anchor.X,anchor.Y,true).Any(p=>p.Scale==scale && p.X==anchor.X && p.Y==anchor.Y),
+                    "Shore sample lost its local dimensions");
                 var site=RidgeSiting.Site(map,0,0,Hull.Dock,anchor.X,anchor.Y,anchor.Heading);
                 Require(site.Scale==scale && RidgeSiting.TryShore(map,site,out var shore) &&
                     shore.Scale==scale && shore.Pier.DryLength==(edited?9900:9000) &&
                     shore.Pier.WetLength==(edited?23100:21000) && shore.Pier.DockHalf==(edited?13200:12000) &&
                     shore.Berth==anchor.At(edited?11550:10500) && shore.Service==anchor.At(edited?-11900:-11000) &&
                     shore.Exit==anchor.At(edited?34100:32000),"Stale dock dimensions or sockets");
+                // Edited hull sweeps 10,250 mm. At 45 degrees 600 mm of
+                // square sounding requires 849 mm plus 50 mm stop margin.
+                // At the dry end a square 1,450/1,500 mm Heavy clearance
+                // needs 2,051/2,122 mm at 45 degrees, plus 2 mm rounding.
                 int length=RidgeGangway.Length(Side.Custodians,7,scale);
                 Require(RidgeGangway.Point(Side.Custodians,7,0,scale)==(edited?(1210,6490):(1100,5900)) &&
-                    map.Marine.FerryDistance==(edited?11000:RidgeCoast.FerryDistance) &&
-                    RidgeGangway.Point(Side.Custodians,7,length,scale)==(0,map.Marine.FerryDistance+(edited?1502:1452)),
+                    map.Marine.FerryDistance==(edited?11149:RidgeCoast.FerryDistance) &&
+                    RidgeGangway.Point(Side.Custodians,7,length,scale)==(0,map.Marine.FerryDistance+(edited?2124:2053)),
                     "Stale ferry station or landing");
                 var tower=RidgeSiting.Site(map,21,1,Hull.Tower,OriginX-172000,SouthY-28500);
                 var field=map.WithSites(new[]{tower});
@@ -281,7 +287,7 @@ namespace Crossing
                 var sweep=RidgeConvoy.SweepBody(Hull.Procession,0,0,0,100,0,scale);
                 Require(sweep.LocalHalfX==(edited?6252:5502) &&
                     CampusReport.Service(0,map).LocalHalfX==(edited?13100:13000) &&
-                    CampusReport.Proposed(0,Side.FarShore,0,0,false,true,0,scale).LocalHalfX==(edited?13500:12976),
+                    CampusReport.Proposed(0,Side.FarShore,0,0,false,0,scale).LocalHalfX==(edited?13500:12976),
                     "Stale convoy or workyard dimensions");
             }
             Require(ReferenceEquals(first.Coast,chart.Coast) && !ReferenceEquals(first.Coast,changed.Coast) &&
@@ -293,7 +299,7 @@ namespace Crossing
             for (int i=0;i<RidgeConfig.Count;i++)
             {
                 string key=RidgeConfig.Setting(i).Key;
-                Require(RidgeConfig.IndexOf(key)==i && RidgeConfig.WorldSetting(i).Key==key,"Misbound "+key);
+                Require(RidgeConfig.IndexOf(key)==i && RidgeConfig.Setting(i).Initial==RidgeConfig.Standard[i],"Misbound "+key);
             }
             Require(RidgeConfig.IndexOf("unknown")==-1,"Unknown key alias");
             var a=RidgeScale.Default;

@@ -10,11 +10,11 @@ namespace Crossing
         // Stage only the injured Thimble at a real cold workshop entrance.
         // Its accepted service order must survive both event codecs even
         // when the source and patient share an ID. Keep the rival out.
-        private static void ThimbleService(RidgeCombatRules rules)
+        private static void ThimbleService()
         {
             const int seat=1, loss=1;
-            var board=RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true,true);
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:board,combatRules:rules);
+            var board=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:board);
             CapacityStart(game);
             var opening=game.View(seat);
             var shop=opening.HomeWorks;
@@ -35,38 +35,28 @@ namespace Crossing
             var saved=game.SaveState();
             var resumed=Duel.RestoreState(saved);
             var bytes=SeatPacket(view,out var copy);
-            Require(copy.CombatRules==rules && copy.Events.Single(e=>e.Target==id).Equals(patch) &&
-                resumed.CombatRules==rules && saved.SequenceEqual(resumed.SaveState()) &&
+            Require(copy.Events.Single(e=>e.Target==id).Equals(patch) &&
+                saved.SequenceEqual(resumed.SaveState()) &&
                 bytes.SequenceEqual(SeatPacket(resumed.View(seat))) &&
                 !ShelterPacket(resumed,1-seat).Events.Any(e=>e.Target==id && e.Repaired>0),
                 "Self-service lost or disclosed across save or delivery");
             var split=patch;
             split.TX^=1;
             RejectRecording(()=>SeatPacket(view.WithEvents(new[]{split})),"self-service across distinct positions");
-            Console.WriteLine($"PASS {rules} staged damaged Thimble, self-service, save and private packet");
+            Console.WriteLine("PASS staged damaged Thimble, self-service, save and private packet");
         }
 
-        // Link owns the rule tag and event layout. Exercise three real opening
-        // reports in memory. Only detached codec controls below stage events.
-        // Revisit these independent field widths when the peer protocol changes.
+        // Link owns the physical seat packet. Start from real gameplay, then
+        // mutate detached event rows to check the writer and reader independently.
+        // Revisit the expected offsets when the protocol changes.
         internal static void CombatWire()
         {
             NetworkChecks.CheckWireLabel();
             TransitWire();
             var first=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore).View(0);
-            var next=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
-                combatRules:RidgeCombatRules.District).View(0);
-            var small=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,worldScale:false).View(0);
-            var prior=SeatPacket(first,out var original);
-            var quiet=SeatPacket(next,out var district);
-            var compact=SeatPacket(small,out var unscaled);
-            const int map=sizeof(byte)+5*sizeof(int);
-            const byte districtTag=0x40;
-            Require(first.CombatRules==RidgeCombatRules.Original && original.CombatRules==first.CombatRules &&
-                next.CombatRules==RidgeCombatRules.District && district.CombatRules==next.CombatRules &&
-                prior[map]==(0x80|(byte)Arena.Ridge) && quiet[map]==(prior[map]|districtTag) &&
-                compact[map]==(byte)Arena.Ridge && quiet.Length==prior.Length &&
-                original.Events.Length==0 && district.Events.Length==0,"quiet report lost combat identity");
+            var quiet=SeatPacket(first,out var opening);
+            Require(opening.Events.Length==0 && opening.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial,
+                "Quiet opening lost the configured projectile speed");
 
             static void Write(DuelView view)
             {
@@ -79,56 +69,44 @@ namespace Crossing
                 Require(input.ReadByte()==DuelWire.Playing,"combat packet marker");
                 _=DuelWire.ReadView(input,previous);
             }
-            Read(quiet,district);
-            RejectRecording(()=>Read(quiet,original),"Original to District update");
-            RejectRecording(()=>Read(prior,district),"District to Original update");
-            using(var sender=new DuelTransport.ReportBody())
-            {
-                var none=Array.Empty<(long,RidgeOrderResult)>();
-                var empty=Array.Empty<BattleEvent>();
-                sender.Build(1,1,next,empty,0,none,0);
-                RejectRecording(()=>sender.Build(1,2,first,empty,0,none,0),"sender changed combat rules");
-                sender.Build(1,2,next,empty,0,none,0);
-            }
-            unscaled.CombatRules=RidgeCombatRules.District;
-            RejectRecording(()=>Write(unscaled),"unscaled District report");
-            compact[map]|=districtTag;
-            RejectRecording(()=>Read(compact),"unscaled District tag");
-            var unknown=original.WithEvents(original.Events);
-            unknown.CombatRules=(RidgeCombatRules)byte.MaxValue;
-            RejectRecording(()=>Write(unknown),"unknown combat rules");
-            quiet[map]|=0x10;
-            RejectRecording(()=>Read(quiet),"unknown report flag");
+            Read(quiet,opening);
 
-            var target=district.Units.First(c=>c.Seat==district.Seat && c.Kind==Hull.Base);
-            var worker=district.Units.First(c=>c.Seat==district.Seat && c.Kind==Hull.Worker);
-            var hit=new BattleEvent { Serial=1, Tick=district.Tick, Source=-1, Target=target.Id,
+            DuelView Events(params BattleEvent[] events)
+            {
+                var view=opening.WithEvents(events);
+                view.EventSerial=events[^1].Serial;
+                return view;
+            }
+            var target=opening.Units.First(c=>c.Seat==opening.Seat && c.Kind==Hull.Base);
+            var worker=opening.Units.First(c=>c.Seat==opening.Seat && c.Kind==Hull.Worker);
+            var hit=new BattleEvent { Serial=1, Tick=opening.Tick, Source=-1, Target=target.Id,
                 X=target.X, Y=target.Y, TX=target.X, TY=target.Y, Damage=1 };
-            var repair=new BattleEvent { Serial=2, Tick=district.Tick, Source=worker.Id, Target=target.Id,
+            var repair=new BattleEvent { Serial=2, Tick=opening.Tick, Source=worker.Id, Target=target.Id,
                 X=worker.X, Y=worker.Y, TX=target.X, TY=target.Y, Repaired=1 };
-            const int oldRow=10*sizeof(int)+sizeof(byte), districtRow=oldRow+sizeof(byte);
-            var plain=original.WithEvents(new[]{hit,repair});
-            var old=SeatPacket(plain,out var oldCopy);
-            Require(old.Length==prior.Length+2*oldRow && oldCopy.Events.SequenceEqual(plain.Events),
-                "Original impact or repair encoding changed");
+            // Grounded events encode serial, tick, source, target, endpoints,
+            // damage, lethal, repair amount, outcome, phase, launch link and heights.
+            const int row=2*sizeof(long)+11*sizeof(int)+3*sizeof(byte);
+            const int outcomeOffset=sizeof(long)+9*sizeof(int)+sizeof(byte);
+            RejectRecording(()=>Write(Events(hit)),"hull damage without an outcome");
             hit.Outcome=RidgeImpactOutcome.Hull;
-            RejectRecording(()=>Write(original.WithEvents(new[]{hit})),"District outcome on Original");
             var stopped=hit;
             stopped.Serial=3;
             stopped.Damage=0;
             stopped.Outcome=RidgeImpactOutcome.ZeroHull;
-            var mixed=district.WithEvents(new[]{hit,repair,stopped});
+            RejectRecording(()=>Write(opening.WithEvents(new[]{hit})),"writer inferred a missing event cursor");
+            var mixed=Events(hit,repair,stopped);
             var full=SeatPacket(mixed,out var copy);
-            Require(full.Length==quiet.Length+3*districtRow && copy.Events.SequenceEqual(mixed.Events) &&
-                full.AsSpan(quiet.Length,oldRow).SequenceEqual(old.AsSpan(prior.Length,oldRow)) &&
-                full.AsSpan(quiet.Length+districtRow,oldRow).SequenceEqual(old.AsSpan(prior.Length+oldRow,oldRow)),
-                "District altered ordered impact, repair or hidden endpoint");
+            Require(full.Length==quiet.Length+3*row && copy.Events.SequenceEqual(mixed.Events) &&
+                full[quiet.Length+outcomeOffset]==(byte)RidgeImpactOutcome.Hull &&
+                full[quiet.Length+row+outcomeOffset]==(byte)RidgeImpactOutcome.None &&
+                full[quiet.Length+2*row+outcomeOffset]==(byte)RidgeImpactOutcome.ZeroHull,
+                "Altered ordered impact, repair or hidden endpoint");
             var misplaced=repair;
-            misplaced.Y=district.Layout.Top-1;
-            RejectRecording(()=>Write(district.WithEvents(new[]{misplaced})),"repair above survey");
+            misplaced.Y=opening.Layout.Top-1;
+            RejectRecording(()=>Write(Events(misplaced)),"repair above survey");
             var wrong=repair;
             wrong.Outcome=RidgeImpactOutcome.Hull;
-            RejectRecording(()=>Write(district.WithEvents(new[]{wrong})),"repair carrying an impact outcome");
+            RejectRecording(()=>Write(Events(wrong)),"repair carrying an impact outcome");
 
             // Mutate an accepted wire row independently of the writer.
             void Corrupt(int index,byte value,string label)
@@ -141,24 +119,20 @@ namespace Crossing
             {
                 var bad=stopped;
                 bad.Outcome=outcome;
-                RejectRecording(()=>Write(district.WithEvents(new[]{bad})),"zero damage with "+outcome);
-                Corrupt(full.Length-1,(byte)outcome,"zero damage read as "+outcome);
+                RejectRecording(()=>Write(Events(bad)),"zero damage with "+outcome);
+                Corrupt(full.Length-row+outcomeOffset,(byte)outcome,"zero damage read as "+outcome);
             }
-            var legacyZero=stopped;
-            legacyZero.Outcome=RidgeImpactOutcome.None;
-            RejectRecording(()=>Write(original.WithEvents(new[]{legacyZero})),"zero damage on Original");
-            Corrupt(full.Length-districtRow-1,(byte)RidgeImpactOutcome.Hull,"repair with impact outcome");
-            Corrupt(quiet.Length+oldRow,(byte)RidgeImpactOutcome.ZeroHull,"hull damage as zero");
+            Corrupt(quiet.Length+row+outcomeOffset,(byte)RidgeImpactOutcome.Hull,"repair with impact outcome");
+            Corrupt(quiet.Length+outcomeOffset,(byte)RidgeImpactOutcome.ZeroHull,"hull damage as zero");
             var leaked=stopped;
             leaked.X^=1;
-            RejectRecording(()=>Write(district.WithEvents(new[]{leaked})),"disclosed hidden muzzle");
-            int x=full.Length-districtRow+4*sizeof(int);
+            RejectRecording(()=>Write(Events(leaked)),"disclosed hidden muzzle");
+            int x=full.Length-row+sizeof(long)+3*sizeof(int);
             Corrupt(x,(byte)(full[x]^1),"disclosed hidden muzzle in report");
-            Corrupt(full.Length-districtRow+9*sizeof(int),1,"lethal zero hull");
-            Corrupt(full.Length-districtRow,0,"broken event order");
-            ThimbleService(RidgeCombatRules.Original);
-            ThimbleService(RidgeCombatRules.District);
-            Console.WriteLine($"PASS {NetworkChecks.WireLabel} rule identity, Original bytes, District impacts, repair and endpoint privacy");
+            Corrupt(full.Length-row+sizeof(long)+8*sizeof(int),1,"lethal zero hull");
+            Corrupt(full.Length-row,0,"broken event order");
+            ThimbleService();
+            Console.WriteLine($"PASS {NetworkChecks.WireLabel} Grounded impacts, repair and endpoint privacy");
         }
     }
 }

@@ -10,7 +10,7 @@ using System.Text.Json;
 namespace Crossing
 {
     // Local test runner only. Compile the complete script (including paths and
-    // argument types) before opening the archive. Migration uses the same parser.
+    // argument types) before opening the archive.
     internal static class ScenarioScript
     {
         internal const int Version = MatchIssue.StepsVersion;
@@ -201,7 +201,7 @@ namespace Crossing
 
             internal Script(JsonElement root)
             {
-                if (Number(Need(root, "version")) != Version) throw Invalid("unsupported script version. Use migrate to review older scripts.");
+                if (Number(Need(root, "version")) != Version) throw Invalid($"unsupported script version. Expected {Version}.");
                 Fields(root, "version", "tick", "applied", "perspective", "ai", "actors", "steps");
                 Tick = Number(Need(root, "tick"), 0);
                 Applied = root.TryGetProperty("applied", out var applied) ? Number(applied, 0) : -1;
@@ -370,7 +370,7 @@ namespace Crossing
                 {
                     int issuer = seat ?? b.Perspective;
                     var order = new Directive(action, unit(b), x(b), y(b), heading(b), flags, anchorX(b), anchorY(b));
-                    if (!DirectiveCodec.ValidExtension(order,b.Game.ScaledMatch))
+                    if (!DirectiveCodec.ValidExtension(order))
                         throw b.Failure($"invalid {action} heading, flags or secondary point for this recording");
                     b.Detach();
                     if (!b.Game.Apply(issuer, order))
@@ -410,7 +410,6 @@ namespace Crossing
                 Read row;
                 if (key == "view" && parts.Length == 2)
                 {
-                    if (parts[1] == "WorldScale") return (typeof(bool), (b,_) => b.Game.ScaledMatch);
                     if (parts[1] == "SeatCount") return (typeof(int), (b,_) => b.Game.SeatCount);
                     if (parts[1] == "Seat") return (typeof(int), (b,_) => b.Perspective);
                     if (parts[1] == "Tick") return (typeof(int), (b,_) => b.Game.Tick);

@@ -1236,10 +1236,9 @@ namespace Crossing
                     var order=RidgeOrders.Resolve(report,ids,t);
                     if (!order.Allowed || order.Action!=Maneuver.March) continue;
                     // Match the unmodified context press used by this trial,
-                    // including the desk's travel intent on world-scale maps.
-                    if (report.Layout.WorldScale)
-                        order=order.WithIntent(HumanFlags(order.Action,FieldGesture.Context,Travel,autoRally,
-                            exactGroup,append:false));
+                    // including the desk's travel intent.
+                    order=order.WithIntent(HumanFlags(order.Action,FieldGesture.Context,Travel,autoRally,
+                        exactGroup,append:false));
                     // Select a reachable press with a complete, projected
                     // formation. This planner pass has no live sender.
                     expected.Clear();

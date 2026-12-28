@@ -32,7 +32,7 @@ namespace Crossing
             // The local preset describes a new solo game or host. A guest
             // only gets a quote once the other host's rules have arrived.
             bool local=session==null;
-            bool works=adminNext.WorksEnabled && (board==null || board.Extended);
+            bool works=adminNext.WorksEnabled;
             void Line(int offset,string text,Color tint)=>ui.Fit(new Rect(x,y+offset,366,22),text,16,tint);
             Line(104,"Destroy enemy HQs, depots and towers.",White);
             if (local)
@@ -67,7 +67,7 @@ namespace Crossing
             if (works) brief=OpeningChoice(v.Own)+"   "+brief;
             ui.Fit(new Rect(x+12,y+50,616,23),brief,16,White,false,TextAnchor.MiddleCenter);
             string placement=v.Plan==0 && v.Layout.FreePlacement ?
-                v.Layout.WorldScale ? "Deploy or choose HQ and crew." : "Deploy or choose Place HQ." :
+                "Deploy or choose HQ and crew." :
                 "Keep a completed HQ, depot or tower.";
             ui.Fit(new Rect(x+12,y+73,616,22),OpeningBudget(v.Config,v.Stock)+" · "+placement,
                 15,Quiet,false,TextAnchor.MiddleCenter);
@@ -98,7 +98,7 @@ namespace Crossing
             var last=v.Events[v.Events.Length-1];
             return last.IsRepair && last.Serial>v.EffectsThrough && last.Serial==v.EventSerial &&
                 last.Tick>=0 && last.Tick<=v.Tick && v.Tick-last.Tick<=BattleEvent.PresentationTicks &&
-                last.ValidPayload(v.CombatRules) ? last : default;
+                last.ValidPayload() ? last : default;
         }
 
         // Use the existing owner-selection pass and only the latest private receipt.
@@ -365,7 +365,7 @@ namespace Crossing
             {
                 // The incident records the struck side. The other support
                 // may still be broken after this one recovers.
-                var live=report==null || !report.CombatRules.ValidBraces(impact.Kind,impact.Brace) ?
+                var live=report==null || !RidgeCombatProfile.ValidBraces(impact.Kind,impact.Brace) ?
                     null : IncidentCondition(report,item);
                 bool broken=live!=null && (live.Detail.DamagedBraces&impact.Brace)!=0;
                 string part=impact.Brace+" brace";

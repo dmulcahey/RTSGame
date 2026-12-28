@@ -192,7 +192,7 @@ namespace Crossing
             u.Standby!=Standby.Ready &&
             u.Standby!=Standby.Enough && u.Standby!=Standby.Paid && u.Standby!=Standby.Returning &&
             (u.Duty!=Duty.Off || u.Maintain>0 || u.EscortId>0 ||
-                u.Kind==Hull.Patrol && (u.RouteHeld || u.Standby==Standby.NoWork));
+                u.Kind==Hull.Patrol && (u.RouteHeld || u.Standby is Standby.NoWork or Standby.EscortEnded));
 
         // Reported intent can precede work or payment. Cradles report
         // recovery through the field target, without a worker reservation.
@@ -214,7 +214,7 @@ namespace Crossing
         {
             // The recruitment pass already visits the owner's rows once.
             // A seek, replacement report or new seat gets a new reduction.
-            if(View.CombatRules.HasBraces() && !View.PublicAudience)
+            if(!View.PublicAudience)
             {
                 int service=ServiceTarget(u);
                 if(service>0) (repairs??=new HashSet<int>()).Add(service);

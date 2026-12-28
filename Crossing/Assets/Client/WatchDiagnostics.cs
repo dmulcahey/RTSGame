@@ -180,7 +180,7 @@ namespace Crossing
                     if (PacketHash(replay.View(seat)) != packets[seat])
                         throw new InvalidDataException($"Watch packet disagrees with the replay at seat {seat}.");
                 receipts.WriteLine(FormattableString.Invariant(
-                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{Setting("SEED")},{saved.Seed},{starts},{side},{board.Code},{board.BoardVersion},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)}"));
+                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{Setting("SEED")},{saved.Seed},{starts},{side},{board.Code},{RidgeMap.Version},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)}"));
                 receipts.Flush();
             });
         }
@@ -212,6 +212,8 @@ namespace Crossing
         // The optional Atlas overlay is installed only in a disposable diagnostic project.
         partial void PrepareSequence(string source, RenderTexture target, Action submit,
                                      Func<int> rendered, ref IEnumerable? sequence);
+        partial void PrepareLandscape(string landscape,RidgeMap board,RenderTexture texture,
+                                      Action render,Func<int> rendered,ref IEnumerable? frames);
 
         private void DescribeDevice(string phase, RenderTexture texture)
         {
@@ -235,6 +237,375 @@ namespace Crossing
             string locked = string.Join(",", RidgeLocalSettings.Fields.Where(f => local.IsLocked(f.Key)).Select(f => f.Key));
             if (locked.Length == 0) locked = "none";
             Debug.Log(FormattableString.Invariant($"Watch device phase={phase} configuration={configuration} width={texture.width} height={texture.height} scale={RidgeOutput.Scale:R} fps={Application.targetFrameRate} vsync={QualitySettings.vSyncCount} high={high} aa={aa} dynamic={dynamicScale} profile=isolated input={input} presentation=offscreen capture=linearFP16 settings={values} locked={locked}"));
+        }
+
+        private WatchPlantWindow? watchViewer;
+        private bool liveDesk;
+
+        // Preparation advances the replay desk without queuing a scene pass.
+        // A real update holds both viewer slots before entering the field.
+        private void WatchPresent(bool draw)
+        {
+            var current=watchViewer ?? throw new InvalidOperationException("No offscreen Watch owner.");
+            current.Begin(draw);
+            LateUpdate();
+            current.Presented();
+        }
+
+        // Offscreen trial only. Copy one pixel of the actual completed camera
+        // surface into a private slot. A marker can outlive this iterator but
+        // never owns its camera, render target or scene. No synchronous waits.
+        private sealed class WatchPlantWindow : IDisposable
+        {
+            // The surveyed motion and stills have one exact target. Ordinary
+            // Watch may also use the smaller reference surface. Keep larger
+            // and differently shaped requests closed until separately bounded.
+            internal static bool Supports(bool landscape,int width,int height) =>
+                (width==1920 && height==1080) || (!landscape && width==1440 && height==900);
+            private const int MirrorWidth=1280,MirrorHeight=720;
+            private readonly bool landscape;
+            private readonly int width,height,timeout;
+            private double markerDeadline;
+            private readonly PlantPass.Window window=new();
+            private readonly Marker[] markers=new Marker[PlantPass.Window.Slots];
+            private readonly Camera[] active=new Camera[2];
+            private readonly DuelDesk desk;
+            private readonly RidgeField field;
+            private readonly Camera lens,mirror;
+            private readonly RenderTexture command,water;
+            private readonly UniversalAdditionalCameraData lensData,mirrorData;
+            private Matrix4x4 lensView,lensProjection,mirrorView,mirrorProjection;
+            private bool failed;
+            private Camera? rendering;
+            private int completed,submitted,probeFaces;
+            private bool probePass;
+
+            internal WatchPlantWindow(DuelDesk desk,RenderTexture command,bool landscape)
+            {
+                if(RidgePlanting.Submissions.CensusOnly || !RidgePlanting.Submissions.BudgetsKnown ||
+                    !Application.isBatchMode || PlantPass.Admission!=null || PlantPass.Requested!=null ||
+                    PlantPass.Surfaces!=null ||
+                    !SystemInfo.supportsAsyncGPUReadback ||
+                    (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic)==0)
+                    throw new InvalidOperationException("Offscreen viewer completion unavailable.");
+                this.desk=desk;
+                this.command=command;
+                this.landscape=landscape;
+                width=command.width;
+                height=command.height;
+                timeout=int.Parse(Setting("TIMEOUT"));
+                if(!Supports(landscape,width,height) || timeout<=0 || RidgePlanting.LandscapeEnvelope.Active)
+                    throw new InvalidOperationException("Unexpected initial Watch scope or surface.");
+                field=desk.ridge ?? throw new InvalidOperationException("Missing Watch field.");
+                lens=field.Lens;
+                mirror=field.EffectMirror;
+                water=mirror.targetTexture;
+                lensData=lens.GetUniversalAdditionalCameraData();
+                mirrorData=mirror.GetUniversalAdditionalCameraData();
+                // PrepareLandscape validates the camera and survey after this allocation.
+                ValidateTargets();
+                for(int i=0;i<markers.Length;i++) markers[i]=new Marker(window,i);
+                PlantPass.Admission=Admit;
+                PlantPass.Surfaces=window;
+                desk.watchViewer=this;
+                RenderPipelineManager.beginCameraRendering+=Starting;
+                RenderPipelineManager.endCameraRendering+=Finished;
+            }
+
+            private void Validate()
+            {
+                if(landscape!=RidgePlanting.LandscapeEnvelope.Active || field.ProbeCapture!=null ||
+                   (landscape && (field.ProbeInFlight || field.ProbeRendered)) ||
+                   (!landscape && !RidgeField.ProbeAllowed))
+                    throw new InvalidOperationException("Unexpected Watch owner or public probe.");
+                ValidateTargets();
+            }
+
+            private void ValidateTargets()
+            {
+                // Both paths use the original linear command and river
+                // surfaces. Refuse extra active cameras, including display-only
+                // ones added after Watch started, and any changed destination.
+                if(failed || window.Failed || desk.ridge!=field || !lens || !mirror || lens==mirror ||
+                    !lens.isActiveAndEnabled || !command || !water || command==water ||
+                    lens.targetTexture!=command || mirror.targetTexture!=water ||
+                    lens.clearFlags!=CameraClearFlags.Skybox || mirror.clearFlags!=CameraClearFlags.Skybox ||
+                    lensData.renderType!=CameraRenderType.Base || mirrorData.renderType!=CameraRenderType.Base ||
+                    lensData.cameraStack is {Count:>0} || mirrorData.cameraStack is {Count:>0} ||
+                    lens.cullingMask!=ViewRig.ViewerMask(true) ||
+                    (mirror.isActiveAndEnabled && (mirror.depth>=lens.depth ||
+                        mirror.cullingMask!=RidgePlanting.Submissions.MirrorLayers(lens.cullingMask))) ||
+                    command.width!=width || command.height!=height || water.width!=MirrorWidth || water.height!=MirrorHeight ||
+                    water.graphicsFormat!=ViewRig.SceneFormat || command.graphicsFormat!=ViewRig.SceneFormat ||
+                    !command.IsCreated() || Camera.allCamerasCount>active.Length)
+                    throw new InvalidOperationException("Unexpected Watch camera, pass or target.");
+                int n=Camera.GetAllCameras(active);
+                bool Found(Camera target)=>(n>0 && active[0]==target) || (n>1 && active[1]==target);
+                PlantPass.Window.CheckViews(n,Found(lens),Found(mirror),mirror.isActiveAndEnabled);
+            }
+
+            internal void Begin(bool draw)
+            {
+                Validate();
+                if(window.Pending!=0 || field.ProbeInFlight || (draw && landscape && !ValleyComposite.GroundReady))
+                    throw new InvalidOperationException("Unretired Watch work before presentation.");
+                probeFaces=0;
+                window.Begin(draw);
+                if(draw)
+                {
+                    markerDeadline=Time.realtimeSinceStartupAsDouble+timeout;
+                    markers[window.Direct].Prepare(command);
+                    markers[window.Mirror].Prepare(water);
+                }
+            }
+
+            private bool Admit(Camera direct,Camera reflected)
+            {
+                Validate();
+                if(direct!=lens || reflected!=mirror)
+                    throw new InvalidOperationException("Watch field changed during presentation.");
+                lensView=lens.worldToCameraMatrix;
+                lensProjection=lens.projectionMatrix;
+                return window.Bind();
+            }
+
+            internal void Presented()
+            {
+                window.Presented();
+                if(rendering!=null) failed=true;
+                PlantPass.Window.CheckFaces(probeFaces,field.ProbeRendered);
+                if(probeFaces!=0)
+                    Debug.Log($"PUBLIC CUBE faces={PlantPass.Window.CubeSides} mask={probeFaces} frame={Time.frameCount} pending={field.ProbeInFlight}");
+                mirrorView=mirror.worldToCameraMatrix;
+                mirrorProjection=mirror.projectionMatrix;
+                Validate();
+            }
+
+            // Unlike the optional profiling clock, these observations remain
+            // active through setup, seeks and drains. Never credit another
+            // camera or an automatic pipeline pass as explicit completion.
+            private void Starting(ScriptableRenderContext context,Camera camera)
+            {
+                if(rendering!=null) failed=true;
+                // RenderToCubemap is synchronous at the callback boundary. The
+                // final mip fences the GPU before another viewer is admitted.
+                probePass=!landscape && camera==field.ProbeCapture && field.ProbeCapture!=null;
+                if(probePass)
+                {
+                    if(!RidgeField.ProbeAllowed || PlantPass.Requested!=null || !field.ProbeInFlight ||
+                       field.ProbeFace==0 || window.Direct<0 || window.Mirror<0 ||
+                       camera.cullingMask!=RidgeField.SurveyMask) failed=true;
+                }
+                else if((camera!=lens && camera!=mirror) || PlantPass.Requested!=camera || completed!=0)
+                    failed=true;
+                rendering=camera;
+            }
+
+            private void Finished(ScriptableRenderContext context,Camera camera)
+            {
+                if(rendering!=camera) failed=true;
+                if(probePass)
+                {
+                    if(field.ProbeCapture!=camera) failed=true;
+                    probePass=false;
+                    try { probeFaces=PlantPass.Window.RecordFace(probeFaces,field.ProbeFace); }
+                    catch(InvalidOperationException) { failed=true; }
+                }
+                else if(PlantPass.Requested==camera) completed++;
+                else failed=true;
+                rendering=null;
+            }
+
+            internal sealed class Marker
+            {
+                private readonly PlantPass.Window window;
+                private readonly int index;
+                private RenderTexture? proof;
+                private readonly Action<AsyncGPUReadbackRequest> callback;
+                private bool retired,issued;
+                internal Marker(PlantPass.Window state,int index)
+                {
+                    window=state;
+                    this.index=index;
+                    callback=Completed;
+                }
+
+                internal void Prepare(RenderTexture source)
+                {
+                    if(source.dimension!=TextureDimension.Tex2D || source.antiAliasing!=1)
+                        throw new InvalidOperationException("Unsupported plant completion target.");
+                    if(proof!=null && proof.graphicsFormat!=source.graphicsFormat) Release();
+                    if(proof==null)
+                    {
+                        proof=new RenderTexture(1,1,0,source.graphicsFormat);
+                        if(!proof.Create() || proof.graphicsFormat!=source.graphicsFormat)
+                            throw new InvalidOperationException("Invalid offscreen plant marker.");
+                    }
+                }
+
+                internal void Seal(RenderTexture source)
+                {
+                    if(!source.IsCreated()) throw new InvalidOperationException("Missing plant camera surface.");
+                    issued=true;
+                    Graphics.CopyTexture(source,0,0,0,0,1,1,proof!,0,0,0,0);
+                    var signal=AsyncGPUReadback.Request(proof!,0,callback);
+                    if(signal.hasError) throw new InvalidOperationException("Plant marker not accepted.");
+                }
+
+                internal void Quarantine()
+                {
+                    if(window.Held(index)) window.Resolve(index,false);
+                }
+
+                private void Completed(AsyncGPUReadbackRequest result)
+                {
+                    bool proven=result.done && !result.hasError && result.width==1 && result.height==1;
+                    window.Resolve(index,proven);
+                    Debug.Log($"PILOT CAMERA slot={index} proven={proven} frame={Time.frameCount}");
+                    if(!window.Held(index))
+                    {
+                        issued=false;
+                        if(retired) Release();
+                    }
+                }
+
+                private void Release()
+                {
+                    if(proof==null) return;
+                    proof.Release();
+                    UnityEngine.Object.Destroy(proof);
+                    proof=null;
+                }
+
+                internal void Retire()
+                {
+                    retired=true;
+                    if(!issued) Release();
+                }
+            }
+
+            internal void Submit(RenderPipeline.StandardRequest request,GpuClock? clock)
+            {
+                Validate();
+                bool river=clock?.River==true;
+                float proof=landscapeReceiverProof;
+                const string receiver="_RidgeReceiverProof";
+                if((!landscape && (river || proof!=0 || Shader.GetGlobalFloat(receiver)!=0)) ||
+                   (proof!=0 && (proof!=1 && proof!=2 || clock!=null || Shader.GetGlobalFloat(receiver)!=0)))
+                    throw new InvalidOperationException("Invalid, inherited or measured receiver proof.");
+                bool requestedMirror=mirror.isActiveAndEnabled;
+                if(river && ((!requestedMirror && !clock!.VariableMirror) || Shader.GetGlobalFloat(receiver)!=0))
+                    throw new InvalidOperationException("Unexpected river timing input.");
+                if(!lens.worldToCameraMatrix.Equals(lensView) || !lens.projectionMatrix.Equals(lensProjection) ||
+                   mirror.isActiveAndEnabled && (!mirror.worldToCameraMatrix.Equals(mirrorView) ||
+                                                 !mirror.projectionMatrix.Equals(mirrorProjection)))
+                    throw new InvalidOperationException("Watch camera changed after plant preflight.");
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#if CROSSING_COMMAND_LOCAL
+                field.Valley.ValidateCommand(lens,mirror);
+#endif
+                RidgePlanting.LandscapeEnvelope.View(lens,mirror);
+                // Only the approved static path defers its plant upload to Watch.
+                // The ordinary field already submitted plants and blades in Present.
+                if(landscape) field.SubmitSkyViewer();
+#endif
+                if(mirror.isActiveAndEnabled) Send(mirror,water,true);
+                else window.CancelUnsubmitted(window.Take(true));
+                Send(lens,command,false);
+                submitted=checked(submitted+1);
+                if(river) clock!.ConfirmRiverPair(lens,mirror,requestedMirror);
+
+                void Send(Camera camera,RenderTexture surface,bool reflected)
+                {
+                    int index=window.Take(reflected);
+                    var marker=markers[index];
+                    completed=0;
+                    request.destination=surface;
+                    try
+                    {
+                        if(!river) clock?.Mark(camera,false);
+                        Debug.Log($"PILOT CAMERA slot={index} mirror={reflected} begin frame={Time.frameCount}");
+                        window.MarkSubmitted(index);
+                        PlantPass.Requested=camera;
+                        try
+                        {
+                            if(!reflected && proof!=0)
+                            {
+                                if(Shader.GetGlobalFloat(receiver)!=0)
+                                    throw new InvalidOperationException("Receiver proof inherited at main submission.");
+                                try
+                                {
+                                    Shader.SetGlobalFloat(receiver,proof);
+                                    RenderPipeline.SubmitRenderRequest(camera,request);
+                                }
+                                finally { Shader.SetGlobalFloat(receiver,0); }
+                            }
+                            else
+                            {
+                                if(river && reflected) clock!.OpenMirror(camera,lens);
+                                RenderPipeline.SubmitRenderRequest(camera,request);
+                                if(river && reflected) clock!.CloseMirror(camera);
+                            }
+                        }
+                        finally { PlantPass.Requested=null; }
+                        if(!river) clock?.Mark(camera,true);
+                        if(failed || completed!=1 || rendering!=null || camera.targetTexture!=surface)
+                            throw new InvalidOperationException("Missing, repeated or unexpected Watch pass.");
+                        marker.Seal(surface);
+                        Debug.Log($"PILOT CAMERA slot={index} marker=sent frame={Time.frameCount}");
+                    }
+                    catch { marker.Quarantine(); throw; }
+                }
+            }
+
+            internal bool Pending
+            {
+                get
+                {
+                    if(failed || window.Failed || window.Direct!=-1 || window.Mirror!=-1 || rendering!=null)
+                        throw new InvalidOperationException("Plant viewer completion failed.");
+                    return window.Pending!=0 || field.ProbeInFlight;
+                }
+            }
+
+            // Ordinary Watch yields between presentations. Advance its desk only
+            // after both used slots have proved completion. The supervised study
+            // owns its own per-pose waits and ordered image readbacks.
+            internal bool WaitForViewer()
+            {
+                if(landscape || !Pending) return false;
+                if(desk.liveDesk) Debug.Log($"LIVE DRAIN frame={Time.frameCount}");
+                if(Time.realtimeSinceStartupAsDouble>=markerDeadline)
+                    throw new TimeoutException("Ordinary Watch camera markers did not complete.");
+                return true;
+            }
+
+            internal void ConfirmActive(int cycle,int pov,RidgeMap board)
+            {
+                Validate();
+                if(landscape || failed || field.ProbeInFlight)
+                    throw new InvalidOperationException("Unverified active Watch survey.");
+                field.ConfirmSurvey(cycle,pov,board);
+            }
+
+            internal void Confirm(int rendered)
+            {
+                Validate();
+                if(!landscape) field.ConfirmSurvey();
+                if(failed || Pending || submitted<=0 || rendered!=submitted || (landscape && !field.SkyCommandActive))
+                    throw new InvalidOperationException("Unverified Watch viewer or camera completions.");
+            }
+
+            public void Dispose()
+            {
+                RenderPipelineManager.beginCameraRendering-=Starting;
+                RenderPipelineManager.endCameraRendering-=Finished;
+                PlantPass.Admission=null;
+                PlantPass.Requested=null;
+                desk.watchViewer=null;
+                window.WhenIdle(static ()=>PlantPass.Surfaces=null);
+                foreach(var marker in markers) WatchReadbackOwner.Attempt(marker.Retire,Debug.LogException);
+            }
         }
 
         private System.Collections.Generic.IEnumerator<object?> RecordWatch(WatchReadbackOwner owner)
@@ -285,16 +656,35 @@ namespace Crossing
                 !(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline) ||
                 !pipeline.supportsHDR || pipeline.hdrColorBufferPrecision != HDRColorBufferPrecision._64Bits)
                 throw new InvalidOperationException("Watch requires the ordinary linear FP16 scene pipeline.");
+            string? landscape=Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE");
+            if(landscape==null && (Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_SHA256")!=null ||
+               Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_STUDY")!=null ||
+               Environment.GetEnvironmentVariable("CROSSING_WATCH_STUDY_SHA256")!=null ||
+               Environment.GetEnvironmentVariable("CROSSING_WATCH_RIVER_QUEUE")!=null))
+                throw new InvalidDataException("Unbound landscape controls in ordinary Watch.");
             int width = int.Parse(Setting("WIDTH")), height = int.Parse(Setting("HEIGHT"));
-            if (width < 1 || height < 1 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
-                throw new InvalidDataException("Watch surface exceeds the device texture dimensions.");
+            var preview=Environment.GetEnvironmentVariable("CROSSING_WATCH_LIVE_DESK");
+            liveDesk=preview=="1";
+            if(preview!=null && (!liveDesk || !lobby || landscape!=null || workload!=null || starts!=0 ||
+                Setting("SEED")!="905595137" || Setting("WEST")!="FarShore" || Setting("VIEW")!="west" ||
+                Setting("SPEED")!="10" || Setting("COMPACT")!="0" || Setting("RECORD")!="1" ||
+                Setting("DEFAULTS")!="1" || Setting("VERIFY_LIVE_ISSUES")!="0" ||
+                ticks!=60 || Setting("WARMUP_TICKS")!="60" || cycles!=1 || width!=1920 || height!=1080 ||
+                Setting("LIVE_CENSUS_SHA256").Length!=64 || !DuelView.AdmittedLandscape(board,905595137) ||
+                Environment.GetEnvironmentVariable("CROSSING_WATCH_SEQUENCE")!=null ||
+                Environment.GetEnvironmentVariable("CROSSING_GPU_TAGS")=="1"))
+                throw new InvalidDataException("Live desk requires a qualified ordinary west lobby, camera and controls.");
+            if (!WatchPlantWindow.Supports(landscape!=null,width,height) ||
+                width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
+                throw new InvalidDataException("Watch surface is outside the measured envelope.");
             var priorTarget = lens.targetTexture;
             var priorActive = RenderTexture.active;
             var priorAspect = lens.aspect;
             var priorDelta = Time.captureDeltaTime;
             var texture = new RenderTexture(width, height, 24, ViewRig.SceneFormat);
-            owner.DestroyTarget = () => Destroy(texture);
-            owner.ReleaseTarget = texture.Release;
+            // The owner restores the camera before asking for retirement. If
+            // a submitted request outlives Watch, defer only the surface.
+            owner.ReleaseTarget = () => PlantPass.RetireSurface(texture);
             if (!texture.Create() || texture.graphicsFormat != ViewRig.SceneFormat || texture.sRGB ||
                 texture.width != width || texture.height != height)
                 throw new InvalidOperationException("Could not allocate the requested linear FP16 Watch frame.");
@@ -312,22 +702,12 @@ namespace Crossing
             };
             lens.targetTexture = texture;
             lens.aspect = (float)texture.width / texture.height;
-            var cameras = GetComponentsInChildren<Camera>(true).OrderBy(c => c.depth).ToArray();
+            using var viewerWindow = new WatchPlantWindow(this,texture,landscape!=null);
             var request = new RenderPipeline.StandardRequest();
             // Batch players need explicit URP submissions, including reflection cameras.
             void Submit() => SubmitCameras(null);
-            void SubmitCameras(GpuClock? clock)
-            {
-                foreach(var camera in cameras)
-                {
-                    if(!camera.enabled || !camera.targetTexture) continue;
-                    request.destination = camera.targetTexture;
-                    clock?.Mark(camera, false);
-                    RenderPipeline.SubmitRenderRequest(camera, request);
-                    clock?.Mark(camera, true);
-                }
-            }
-            void Render() { LateUpdate(); Submit(); }
+            void SubmitCameras(GpuClock? clock)=>viewerWindow.Submit(request,clock);
+            void Render() { WatchPresent(true); Submit(); }
             int rendered = 0;
             void Rendered(ScriptableRenderContext context, Camera camera)
             {
@@ -341,7 +721,25 @@ namespace Crossing
                 string token when int.TryParse(token,out int seat) && seat>=0 => seat,
                 _ => throw new InvalidDataException("Unknown Watch perspective.")
             };
-            if (Environment.GetEnvironmentVariable("CROSSING_WATCH_SEQUENCE") != null)
+            if(Environment.GetEnvironmentVariable("CROSSING_WATCH_RIVER_QUEUE")!=null &&
+                (landscape==null || landscapeReceiverProof!=0))
+                throw new InvalidDataException("River queue requires a separate, unmodified landscape run.");
+            if(landscape!=null)
+            {
+                if(!lobby || replay!=null || workload!=null || pov!=RidgeWatch.All ||
+                    Environment.GetEnvironmentVariable("CROSSING_WATCH_SEQUENCE")!=null)
+                    throw new InvalidDataException("A landscape needs a fresh ordinary draw.");
+                using var river=GpuClock.OpenRiver(folder,ridge!);
+                void RenderLandscape() { WatchPresent(true); SubmitCameras(river); }
+                IEnumerable? frames=null;
+                PrepareLandscape(landscape,board,texture,RenderLandscape,()=>rendered,ref frames);
+                if(frames==null) throw new InvalidOperationException("Missing private landscape input.");
+                foreach(var frame in frames) yield return frame;
+                if(river!=null)
+                    foreach(var wait in river.Finish(int.Parse(Setting("TIMEOUT")))) yield return wait;
+                foreach(var wait in FinishWalkers(folder,"landscape")) yield return wait;
+            }
+            else if (Environment.GetEnvironmentVariable("CROSSING_WATCH_SEQUENCE") != null)
             {
                 IEnumerable? sequence = null;
                 PrepareSequence(replay ?? throw new InvalidDataException("A sequence needs a recording."),
@@ -430,7 +828,7 @@ namespace Crossing
                                 QualitySettings.names[QualitySettings.GetQualityLevel()],
                                 $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
                                 $"board={board.Code} pov={pov} rules={watch.RulesDigest} seats={watch.SeatCount} paired={watch.Paired} draw={RidgeOutcome.Draw}",
-                                $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={board.BoardVersion} {origin}",
+                                $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={RidgeMap.Version} {origin}",
                                 $"graphics={SystemInfo.renderingThreadingMode} workers={Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}",
                                 $"cpuTimerFrequency={frequency}"
                             });
@@ -452,9 +850,26 @@ namespace Crossing
                             double begin = Time.realtimeSinceStartupAsDouble;
                             WatchUpdate();
                             double updated = Time.realtimeSinceStartupAsDouble;
-                            LateUpdate();
+                            WatchPresent(true);
                             double prepared = Time.realtimeSinceStartupAsDouble;
-                            SubmitCameras(clock);
+                            if(liveDesk)
+                            {
+                                // A decorated recording or a pending sky fallback cannot qualify
+                                // the live desk. Keep the actual seat, lens, report and plant owner.
+                                if(clock!=null || watch.Playback || watchPov!=pov || view==null ||
+                                   view.PublicAudience || view.Seat!=pov || view.Tick!=watch.Tick ||
+                                   view.Contacts.Length==0 || !RidgeField.ProbeAllowed || ValleyComposite.Outstanding ||
+                                   !ridge!.AppliedQuality || ridge.CameraPath.DiagnosticPose.HasValue)
+                                    throw new InvalidOperationException("Live desk lost its active camera, viewer or ground.");
+                                if(watch.Tick==target)
+                                {
+                                    if(ridge.SurveyPending)
+                                        throw new InvalidOperationException("Live desk reflection survey not yet published.");
+                                    RenderLiveDesk(cycle,used,pov,texture,folder,Submit);
+                                }
+                                else Submit();
+                            }
+                            else SubmitCameras(clock);
                             clock?.CloseFrame(watch.Tick);
                             double submittedAt = Time.realtimeSinceStartupAsDouble;
                             bool valid = RidgeWorkload.ReadTiming(timing);
@@ -482,6 +897,8 @@ namespace Crossing
                             clock?.CheckFrame();
                         }
                         long proofStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                        // A later lobby draw cannot certify the active match.
+                        viewerWindow.ConfirmActive(cycle,pov,board);
                         MemoryPoint(memory, cycle, "active", watch.Tick);
                         string[]? packets = ordinary == null ? null : new string[watch.SeatCount];
                         for (int seat = 0; seat < watch.SeatCount; ++seat)
@@ -518,6 +935,15 @@ namespace Crossing
                 DescribeDevice("end", texture);
                 if (checkCuts) listenerProbe!.CheckShutdown();
             }
+            // Retire a final synchronous turn even if no loop yielded afterward.
+            double markerDeadline=Time.realtimeSinceStartupAsDouble+int.Parse(Setting("TIMEOUT"));
+            while(viewerWindow.Pending)
+            {
+                if(Time.realtimeSinceStartupAsDouble>=markerDeadline)
+                    throw new TimeoutException("Offscreen plant markers did not complete.");
+                yield return null;
+            }
+            viewerWindow.Confirm(rendered);
         }
     }
 }

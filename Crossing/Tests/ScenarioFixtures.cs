@@ -62,6 +62,10 @@ namespace Crossing
         // Retain only their positions. Seal the new game's own state.
         internal RecordedMatch ReplayPlayerPrefix(RecordedMatch source,int through,int cut)
         {
+            if (game.Tick!=0 || InputCount!=0 || source.StartTick!=0 || source.Staged ||
+                through<0 || through>source.EndTick || cut<source.Position(through,true) ||
+                cut>source.Position(through) || source.Inputs.Take(cut).Any(i=>i.Origin!=InputOrigin.Player))
+                throw new InvalidDataException("Expected a fresh match and a reachable player-only prefix.");
             int next=0,mark=0;
             void AtPosition()
             {

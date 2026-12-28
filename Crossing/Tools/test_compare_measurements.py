@@ -695,7 +695,8 @@ class Comparisons(unittest.TestCase):
                        recorded=[], simulation=pairs.scenario.simulation(log.parent, False, []),
                        log=pairs.sha(log.read_bytes()), native=False, timing=dict(queue_s=100, run_s=100))
             path = root / "receipt.json"
-            path.write_text(json.dumps(dict(schema=2, complete=True, requested=1, results=[row],
+            path.write_text(json.dumps(dict(schema=pairs.scenario.BATCH_SCHEMA, complete=True, requested=1,
+                results=[row], workload=pairs.scenario.workload([row]), firstFailure=None,
                 failures=0, target=target, jobs=1, harness="a"*64, source=pairs.fingerprint(source),
                 build=pairs.sha(build.read_bytes()), assembly=assembly)))
             (root / "receipt.sha256").write_text(pairs.sha(path.read_bytes()))

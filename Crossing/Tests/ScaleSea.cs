@@ -13,7 +13,7 @@ namespace Crossing
             MarineSpacing();
             foreach(int seat in new[]{0,1})
             {
-                var chart=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true).WithWilds().WithCoast();
+                var chart=RidgeMap.Generate(68231,seat==1);
                 // The station reached on the first tick lies outside the
                 // unedited hull. Exercise the packet and a mid-ramp restore.
                 string ship=RidgeScale.For(seat==0?Side.FarShore:Side.Custodians,Hull.Ferry).Key;
@@ -36,7 +36,7 @@ namespace Crossing
 
         private static void MarineSpacing()
         {
-            var chart=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithWilds().WithCoast();
+            var chart=RidgeMap.Generate(68231,true);
             var basis=RidgeScale.Default;
             var ship=basis.Get("CU-Ferry");
             var deeper=basis.With(new RidgeScaleEdit(ship.Key,depth:ship.Depth*11/10));
@@ -49,26 +49,30 @@ namespace Crossing
                 int gap=2*radius+2;
                 Require(scale.Gap(Hull.Ferry,Hull.Ferry)==gap,
                     $"Marine spacing {scale.Gap(Hull.Ferry,Hull.Ferry)} mm does not cover {radius} mm turns");
-                var legacy=chart.WithScale(scale);
-                var game=PortTrial(legacy,1,4);
+                var resized=chart.WithScale(scale);
+                var game=PortTrial(resized,1,4);
                 var map=game.View(1).Layout;
                 var sea=map.Coast!;
-                var beach=FleetShore(map,1);
+                var beach=FleetLanding(map,1);
                 var berth=beach.LandingBerth;
                 int stop=map.Marine.StandOff;
-                var edge=beach.At(stop);
-                var clear=beach.At(stop+1);
-                var inside=beach.At(beach.Pier.BerthDistance,gap-1);
-                var tangent=beach.At(beach.Pier.BerthDistance,gap);
+                // Map bounds use inclusive stand-off. A rounded oblique
+                // shore normal cannot define exact one-millimetre tangency.
+                var edge=(X:OriginX,Y:sea.Top+stop-1);
+                var clear=(X:OriginX,Y:sea.Top+stop);
+                int outward=beach.Exit.X<beach.Berth.X ? -1 : 1;
+                var inside=(X:beach.Exit.X+outward*(gap-1),beach.Exit.Y);
+                var tangent=(X:beach.Exit.X+outward*gap,beach.Exit.Y);
                 Require(map.Marine.HullRadius==radius && map.Marine.Separation==gap &&
-                    scale.Gap(Hull.Cutter,Hull.Skimmer)==gap && legacy.Marine.Separation==19002 &&
+                    scale.Gap(Hull.Cutter,Hull.Skimmer)==gap && resized.Marine.Separation==gap && chart.Marine.Separation==basis.Marine.Separation &&
                     !sea.Navigable(edge.X,edge.Y) && sea.Navigable(clear.X,clear.Y) &&
                     RidgeFleet.TryRamp(map,berth.X,berth.Y,out var ramp) && ramp.Landing==beach.Landing &&
                     RidgeFleet.InApproach(beach,inside.X,inside.Y) && !RidgeFleet.InApproach(beach,tangent.X,tangent.Y),
-                    $"Marine approach, landing or legacy drift at {radius} mm");
+                    $"Marine approach, landing or resized drift at {radius} mm");
                 // A real march can reach exact tangency, never one mm closer.
                 // Exercise the moving grid as well as the short roster scan.
-                int y=sea.BaseY-78000;
+                int y=sea.Top+2*gap;
+                Require(sea.Clear(OriginX,y,OriginX+gap+1,y),"Missing open water for spacing control");
                 int moving=game.StageEstuary(1,Hull.Ferry,(OriginX+gap+1,y));
                 game.StageEstuary(0,Hull.Ferry,(OriginX,y));
                 if(scale==larger) game.StageMarchingLines(Duel.IndexedRoster,false);
@@ -138,10 +142,10 @@ namespace Crossing
         {
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0),
                 (GridField("ferryCapacity"),capacity));
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,worldScale:true);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Scaled harbor readiness");
             d.Step();
-            Require(d.View(seat).Layout.WorldScale,"Harbor trial must use scaled terrain");
+            Require(d.View(seat).Layout.Scale.PhysicalRevision==chart.Scale.PhysicalRevision,"Harbor trial lost the requested scale");
             return d;
         }
 
@@ -154,18 +158,21 @@ namespace Crossing
             int worker=Own(d,seat,Hull.Worker).Id;
             // Both pier fingers and the berth fit. A neighbouring headland
             // obstructs the turn before the new ship can make open water.
-            int x=seat==0 ? OriginX-199673 : OriginX+45163;
-            int heading=seat==0 ? 3550 : 130;
-            foreach(var edge in sea.Shores)
+            var home=map.Home(seat);
+            foreach(var p in sea.Beaches(seat,home.X,home.Y,dock:true))
+            foreach(int cant in new[]{0,73,-73,130,-130})
             {
-                if(edge.Region!=seat || edge.DY!=-1 || x<edge.X || x>edge.X+edge.Length) continue;
-                if(!sea.TryDock(x,edge.Y,out var s,heading:heading)) continue;
+                int heading=(p.Heading+cant+RidgeHeading.Turn)%RidgeHeading.Turn;
+                if(!sea.TryDock(p.X,p.Y,out var s,heading:heading) || !sea.Navigable(s.Berth.X,s.Berth.Y) ||
+                   sea.Navigable(s.Exit.X,s.Exit.Y) || map.Blocked(s.Service.X,s.Service.Y)) continue;
+                int x=s.X;
                 var body=RidgeSiting.Site(map,0,seat,Hull.Dock,x,s.Y,heading);
+                if(!map.Fits(body)) continue;
                 Require(map.Fits(body) && sea.Navigable(s.Berth.X,s.Berth.Y) &&
                     !sea.Navigable(s.Exit.X,s.Exit.Y) && !RidgeFleet.CanLaunch(map,s,seat) &&
                     RidgeSiting.Probe(survey,worker,Hull.Dock,x,s.Y,heading).Length==0,
                     "A closed launch corridor cannot veto a supported pier");
-                d.StageReach(worker,s.At(-16000));
+                d.StageReach(worker,s.Service);
                 Scenario.Order(d,seat,new Directive(Maneuver.PlaceDock,worker,x,s.Y,heading));
                 Until(d,1400,()=>d.View(seat).Units.Any(u=>u.Kind==Hull.Dock && u.BuildTicks==0),
                     "Intentionally obstructed pier");
@@ -191,30 +198,30 @@ namespace Crossing
             var sea=map.Coast!;
             ShoreSite Find()
             {
-                foreach(var edge in sea.Shores)
+                var home=map.Home(seat);
+                foreach(var p in sea.Beaches(seat,home.X,home.Y,dock:true))
+                foreach(int cant in new[]{73,-73})
                 {
-                    if(edge.Region!=seat || edge.DY!=-1) continue;
-                    for(int along=15001;along<edge.Length-15000;along+=1447)
-                    {
-                        var p=edge.At(along);
-                        if(!sea.TryDock(p.X,p.Y,out var s,heading:seat==0?73:3527) ||
-                           !RidgeFleet.CanLaunch(map,s,seat)) continue;
-                        var rally=s.At(62000);
-                        if(!sea.Clear(s.Exit.X,s.Exit.Y,rally.X,rally.Y)) continue;
-                        if(RidgeSiting.Probe(opening,worker,Hull.Dock,s.X,s.Y,s.Heading).Length==0) return s;
-                    }
+                    int heading=(p.Heading+cant+RidgeHeading.Turn)%RidgeHeading.Turn;
+                    if(!sea.TryDock(p.X,p.Y,out var s,heading:heading) ||
+                       !RidgeFleet.CanLaunch(map,s,seat) || map.Blocked(s.Service.X,s.Service.Y)) continue;
+                    var rally=s.At(62000);
+                    var park=s.At(52000,seat==0 ? 26000 : -26000);
+                    if(!sea.Clear(s.Exit.X,s.Exit.Y,rally.X,rally.Y) ||
+                       !sea.Clear(s.Exit.X,s.Exit.Y,park.X,park.Y)) continue;
+                    if(RidgeSiting.Probe(opening,worker,Hull.Dock,s.X,s.Y,s.Heading).Length==0) return s;
                 }
                 throw new InvalidOperationException($"No physical oblique harbor on {chart.Code} bank {seat}");
             }
             var site=Find();
             var pier=RidgeSiting.Site(map,0,seat,Hull.Dock,site.X,site.Y,site.Heading);
             var size=RidgeScale.Site(Hull.Dock);
-            Require(pier.WorldScale && pier.Heading==site.Heading && pier.LocalHalfX==size.HalfX &&
+            Require(pier.Heading==site.Heading && pier.LocalHalfX==size.HalfX &&
                 pier.LocalHalfY==size.HalfY && RidgeSiting.TryShore(map,pier,out var reverse) &&
                 (reverse.X,reverse.Y)==(site.X,site.Y) && reverse.Berth==site.Berth,"Lost rotated dock anchor");
             Require(!sea.TryDock(site.X,site.Y,out _,heading:(site.Heading+1800)%3600) &&
                 !sea.TryDock(site.X,site.Y,out _,heading:3600),"Unsupported or inverted slip");
-            d.StageReach(worker,site.At(-16000));
+            d.StageReach(worker,site.Service);
             Scenario.Order(d,seat,new Directive(Maneuver.PlaceDock,worker,site.X,site.Y,site.Heading));
             Until(d,1400,()=>d.View(seat).Units.Any(u=>u.Kind==Hull.Dock && u.BuildTicks==0),"Installed oblique dock");
             var dock=ShelterPacket(d,seat).Units.Single(u=>u.Kind==Hull.Dock);
@@ -244,28 +251,85 @@ namespace Crossing
             var d=PortTrial(chart,seat,count<=2?4:8);
             var map=d.View(seat).Layout;
             var side=d.View(seat).Own;
-            ShoreSite Beach(int radius)
+            // Select a dry queue, a separate receiving apron and open
+            // water between their actual moorings on this scaled survey.
+            bool Clear(ShoreSite site,Hull actor,(int X,int Y) goal)
             {
-                int x=OriginX+(seat==0 ? -radius : radius);
-                foreach(var edge in map.Coast!.Shores)
-                    if(edge.Region==seat && edge.DY==-1 && x>=edge.X && x<=edge.X+edge.Length &&
-                       RidgeFleet.TryLanding(map,x,edge.Y,out var s)) return s;
-                throw new InvalidOperationException($"Missing test beach {chart.Code} {seat} {x}");
+                var lip=site.Landing;
+                return RidgeConvoy.Clear(map,actor,lip.X,lip.Y,goal.X,goal.Y);
             }
-            var home=Beach(18237);
-            var other=Beach(44849);
-            if(kind==Hull.Scout)
+            bool Usable(ShoreSite p)
             {
-                foreach(var edge in map.Coast!.Shores)
+                var berth=p.LandingBerth;
+                return RidgeFleet.TryLanding(map,p.X,p.Y,out var land) && land.Landing==p.Landing &&
+                    RidgeFleet.TryRamp(map,berth.X,berth.Y,out var ramp) && ramp.Landing==p.Landing &&
+                    RidgeConvoy.Fits(map,kind,p.Landing.X,p.Landing.Y);
+            }
+            bool Receive(ShoreSite p)
+            {
+                if(!Usable(p)) return false;
+                if(kind==Hull.Worker) return Clear(p,Hull.Patrol,p.At(-7200,-5700)) &&
+                    Clear(p,Hull.Worker,p.At(-9200,1500));
+                if(count==1) return true;
+                int step=map.Scale.Gap(kind,kind)+2;
+                for(int i=-2;i<=2;i++)
+                    if(!Clear(p,kind,p.At(-p.Step-2*step,i*step))) return false;
+                return true;
+            }
+            // A queue may run across the dry face as well as straight inland.
+            // Keep the nearest passenger first and require each loaded approach.
+            (int X,int Y)[]? Queue(ShoreSite p)
+            {
+                if(!Usable(p)) return null;
+                int pitch=Math.Max(3200,map.Scale.Gap(kind,kind)+2);
+                int diagonal=(int)Math.Ceiling(pitch/Math.Sqrt(2));
+                var row=new (int X,int Y)[count];
+                foreach(var (depth,across) in new[]{(pitch,0),(diagonal,diagonal),(diagonal,-diagonal),(0,pitch),(0,-pitch)})
                 {
-                    if(edge.Region!=2 || edge.DY!=1) continue;
-                    var p=edge.At(edge.Length/2);
-                    if(!RidgeFleet.TryLanding(map,p.X,p.Y,out var island)) continue;
-                    other=island;
-                    break;
+                    int i=0;
+                    for(;i<count;i++)
+                    {
+                        row[i]=p.At(-5000-i*depth,i*across);
+                        var actor=mixed && i%2!=0 ? Hull.Patrol : kind;
+                        if(!RidgeConvoy.Fits(map,actor,row[i].X,row[i].Y) || !Clear(p,actor,row[i])) break;
+                    }
+                    if(i==count) return row;
                 }
-                Require(other.DY==-home.DY,"Missing reverse-facing island landing");
+                return null;
             }
+            (ShoreSite Home,ShoreSite Other,(int X,int Y)[] Queue) Pair()
+            {
+                var coast=map.Coast;
+                var origin=map.Home(seat);
+                var starts=coast.Beaches(seat,origin.X,origin.Y,dock:false);
+                var targets=kind==Hull.Scout
+                    ? coast.Cuts.ToArray().Select(c=>c.Region).Concat(coast.Shores.ToArray().Select(s=>s.Region))
+                        .Where(r=>r>=RidgeMap.Banks).Distinct()
+                        .SelectMany(r=>coast.Beaches(r,origin.X,origin.Y,dock:false))
+                    : starts;
+                var landing=targets.Where(Receive).ToArray();
+                long min=(long)map.Marine.Separation*map.Marine.Separation;
+                var choices=from a in starts
+                    let row=Queue(a)
+                    where row!=null
+                    from b in landing
+                    where kind!=Hull.Scout || (a.Normal.X*b.Normal.X+a.Normal.Y*b.Normal.Y<0 &&
+                        coast.Island(b.Landing.X,b.Landing.Y))
+                    let dx=(long)a.LandingBerth.X-b.LandingBerth.X
+                    let dy=(long)a.LandingBerth.Y-b.LandingBerth.Y
+                    let length=dx*dx+dy*dy
+                    where length>=min
+                    orderby length
+                    select (a,b,row);
+                foreach(var (a,b,row) in choices)
+                {
+                    var from=a.LandingBerth;
+                    var to=b.LandingBerth;
+                    if(RidgeFleet.Route(map,from.X,from.Y,to.X,to.Y,seat)!=null) return (a,b,row!);
+                }
+                throw new InvalidOperationException($"Missing {kind} x{count} crossing on {chart.Code} bank {seat}, {landing.Length} receiving ramps");
+            }
+            var (home,other,line)=Pair();
             Require(home.Step>d.Scale.Wall(Hull.Heavy) && RidgeFleet.Separation==19002 &&
                 RidgeGangway.Point(side,0,RidgeGangway.Length(side,0,d.Scale),d.Scale)==
                     (0,home.Marine.FerryDistance+home.Step),"The heavy ramp or marine clearance regressed");
@@ -275,7 +339,7 @@ namespace Crossing
             var people=new int[count];
             for(int i=0;i<count;i++)
             {
-                var p=home.At(-5000-i*3200);
+                var p=line[i];
                 if(kind==Hull.Lead)
                 {
                     people[i]=Own(d,seat,Hull.Lead).Id;
@@ -356,7 +420,10 @@ namespace Crossing
                 started-reversing.Ramp<=speeds[last]/Duel.Rate+1 && At(Actor(d,seat,ferry),home.LandingBerth),
                 "Redirected ferry sailed through an occupied ramp");
             Until(d,300,()=>Passenger(last).Ramp==0,"Backing away from interrupted release");
-            Until(d,kind==Hull.Scout ? 6000 : 1200,()=>At(Actor(d,seat,ferry),other.LandingBerth) &&
+            var boat=Actor(d,seat,ferry);
+            var path=RidgeFleet.Route(map,boat.X,boat.Y,other.LandingBerth.X,other.LandingBerth.Y,seat)!;
+            int trip=(int)Math.Ceiling(RidgeStanding.RouteLength(boat.X,boat.Y,path)*Duel.Rate/boat.Speed);
+            Until(d,trip+2*Duel.Rate,()=>At(Actor(d,seat,ferry),other.LandingBerth) &&
                 Actor(d,seat,ferry).State==Work.Idle,"Redirected ferry arrival");
             if(kind==Hull.Worker)
             {

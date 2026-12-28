@@ -13,13 +13,14 @@ from PIL import Image
 import watch
 import watch_defaults
 from test_feature_evidence import BATCH
+from test_watch_experiment import DIRECT_PLANTS
 
 
 def native_startup():
     count = os.getenv("MERIDIAN_JOB_WORKERS", "1")
     return (f"JobSystem: Creating JobQueue using job-worker-count value {count}\n"
             "GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
-            f"Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers={count}\n" + BATCH)
+            f"Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers={count}\n" + BATCH + DIRECT_PLANTS)
 
 
 QUIET = ("Watch combatAudio requested=disabled started=False status=disabled reason=fixed-control "
@@ -33,11 +34,7 @@ SIGNAL = ("Watch combatAudio requested=offline started=True status=signal reason
 POOL = ("Watch combatPool generations=1 combatGates=31 siteGates=1 retiredGates=0 unboundGates=0 "
         "mutedGates=0 mutedPulls=0 violations=0\n")
 RETIRED = "Watch combatRetired generation=3 seat=0 index=124\n"
-PATHS = ("Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear region copies\n"
-         "Ridge plant path brg\nRidge plant submissions indexed=1 direct=0 probes=1\n"
-         "Plant BRG groups=1 released=1 uploadBytes=864 rows=9 contexts=2 cameras=2 "
-         "candidates=28 commands=2 emitted=28 original=0 fallback=0\n"
-         "Plant completion fences=0 readbacks=1 pending=0 errors=0 deferredFenceFrames=0\n")
+PATHS = "Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear region copies\n"
 TEST_DRAWS = 13  # Synthetic build. Exercise an exported count independent of the installed game.
 NATIVE = (3472, 2266)  # Step 1 target. A workload input, never a device capability.
 
@@ -190,7 +187,7 @@ class ReplayTests(unittest.TestCase):
         image.save(self.frame, compress_level=1)
         self.stop.update(frameSha256=watch.digest(self.frame),
                          pixelsSha256=watch.stops.sha(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()))
-        (self.folder / "unity.log").write_text(scene_log(size) + "Ridge readback sync\n")
+        (self.folder / "unity.log").write_text(DIRECT_PLANTS + scene_log(size) + "Ridge readback sync\n")
 
     def test_input_to_motion_receipt(self):
         host, opening, saved = "a"*64, "b"*32, "c"*32
@@ -703,7 +700,7 @@ class ReplayTests(unittest.TestCase):
         def capture(args, folder, config, plan, available):
             (folder / "stop.json").write_text(json.dumps(self.stop))
             (folder / self.frame.name).write_bytes(self.frame.read_bytes())
-            text = native_startup() + (self.folder / "unity.log").read_text()
+            text = native_startup() + (self.folder / "unity.log").read_text().removeprefix(DIRECT_PLANTS)
             (folder / "unity.log").write_text(text)
             return watch.watch_graphics.confirm(folder, args, text, "IL2CPP", None)["features"]
         output = self.folder / "captured"
@@ -1541,6 +1538,8 @@ class WorkloadTests(unittest.TestCase):
         control = report["fixed"]["configurationComparison"]
         self.assertEqual(control["declaredDifferences"]["graphicsSwitches"], ["-force-gfx-jobs", "native"])
         self.assertEqual(control["observed"]["architecture"], "arm64")
+        self.assertEqual(control["observed"]["paths"]["plants"], "direct")
+        self.assertEqual(control["executions"]["plantProbeRows"], 1)
         self.assertEqual(control["executions"]["plants"], 2)
         self.assertFalse(control["diagnostic"])
         self.assertIn("unforcedGraphics", control["unknown"])
@@ -1579,7 +1578,7 @@ class WorkloadTests(unittest.TestCase):
                               ("scale=1 fps", "scale=0.9 fps"), ("target=60", "target=30"),
                               ("NativeGraphicsJobs", "SingleThreaded"), ("workers=1", "workers=2"),
                               ("shared RG16", "separate RGBA32 overlay"), ("trace mesh True", "trace mesh False"),
-                              ("plant path brg", "plant path reference"), ("fallback=0", "fallback=1")):
+                              ("plant path direct", "plant path alternate"), ("indexed=0", "indexed=1")):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 self.assertIn(before, original)
                 path.write_text(original.replace(before, after))

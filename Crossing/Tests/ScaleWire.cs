@@ -110,33 +110,17 @@ namespace Crossing
                 return bytes.ToArray();
             }
             static bool Same(RidgeSite a,RidgeSite b) =>
-                a.Id==b.Id && a.Kind==b.Kind && a.Seat==b.Seat && a.WorldScale==b.WorldScale &&
+                a.Id==b.Id && a.Kind==b.Kind && a.Seat==b.Seat &&
                 a.X==b.X && a.Y==b.Y && a.Heading==b.Heading && a.HalfX==b.HalfX && a.HalfY==b.HalfY &&
                 a.LocalHalfX==b.LocalHalfX && a.LocalHalfY==b.LocalHalfY;
 
             Scenario.Isolated(RosterCounts);
 
             const int seed=68231;
-            var legacy=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Default,false,
-                RidgeMap.Generate(seed),7,worldScale:false);
-            legacy.OpenAudience();
-            using(var old=legacy.Record(900,120))
-            {
-                for(int tick=0;tick<300;tick++) legacy.WatchTick();
-                var bytes=old.Capture().Encode();
-                var history=RecordedMatch.Decode(bytes);
-                history.Verify();
-                Require(history.SourceVersion==2 && history.StateVersion==1 && !history.WorldScale &&
-                    !history.Fork(300).ScaledMatch && bytes.SequenceEqual(history.Encode()),"Legacy archive changed");
-                // Pinned 0a9a8f9 checked before the migration, no source archive in Git.
-                Require(history.FinalFingerprint=="2F6597544C95DFBB38B9DABD52090D7742309B0602AFD1FD342355F792114B65",
-                    "Legacy Watch fingerprint drift");
-            }
-
             // Both seats may legally choose the same vacant point while
             // deployments remain hidden. Neither report can reveal who was
             // there. The only common information is the failed ready check.
-            var conflict=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,worldScale:true);
+            var conflict=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
             using(var attempts=Scenario.Record(conflict,1,1))
             {
                 var west=conflict.View(0);
@@ -157,7 +141,7 @@ namespace Crossing
             }
 
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,Preset((RidgeConfig.FogIndex,0)),false,
-                RidgeMap.Generate(seed).WithFrontier(true,true).WithWilds(),7,worldScale:true);
+                RidgeMap.Generate(seed),7);
             using var recording=Scenario.Record(game,1,1,watch:true);
             var start=game.View(0);
             var opening=RidgeHomestead.FoundingHQ(start,0)!;
@@ -169,7 +153,7 @@ namespace Crossing
             var crew=choices.Units.First(c=>c.Kind==Hull.Worker &&
                 RidgeHomestead.CanPlaceCrew(choices,c.Id,c.X+1,c.Y));
             var place=new Directive(Maneuver.FoundHome,crew.Id,crew.X+1,crew.Y,flags:OrderFlags.Exact);
-            Require(DirectiveCodec.RidgeFrame(place,false,true) && !DirectiveCodec.RidgeFrame(place,false,false) &&
+            Require(DirectiveCodec.RidgeFrame(place,false) &&
                 game.Apply(0,place) && Actor(game,0,crew.Id).X==place.X &&
                 undisclosed.SequenceEqual(SeatPacket(game.View(1))),"Private exact crew placement failed");
             var span=new Directive(Maneuver.SiteBridge,crew.Id,2,-19831,0,OrderFlags.Exact,
@@ -187,9 +171,11 @@ namespace Crossing
             var local=game.View(0);
             var packet=SeatPacket(local);
             var owner=DecodeSeat(packet);
-            RejectSeat(()=>DecodeSeat(SeatPacket(legacy.View(0)),owner),"historical view in a scaled session");
+            var stale=(byte[])packet.Clone();
+            stale[sizeof(byte)+5*sizeof(int)]=(byte)Arena.Ridge;
+            RejectSeat(()=>DecodeSeat(stale,owner),"missing physical report tag during a match");
             var current=owner.Units.Single(c=>c.Id==worker.Id);
-            Require(owner.Layout.WorldScale && owner.Units.All(c=>c.WorldScale &&
+            Require(owner.Units.All(c=>c.Scale.PhysicalRevision==owner.Layout.Scale.PhysicalRevision &&
                 c.Faction==(c.Seat==owner.Seat ? owner.Own : owner.FactionOf(c.Seat))) &&
                 current.Flags==march.Flags && current.Orders.Single().Equals(tail),"Lost owner intent");
             foreach(var site in local.Layout.Structures)
@@ -228,7 +214,7 @@ namespace Crossing
                 using var writer=new BinaryWriter(stream);
                 DuelWire.WriteView(writer,local,local.ConfigRevision);
                 var delta=DecodeSeat(stream.ToArray(),owner);
-                Require(delta.Layout.WorldScale && delta.Layout.Structures.All(a=>owner.Layout.Structures.Any(b=>Same(a,b))),
+                Require(delta.Layout.Structures.All(a=>owner.Layout.Structures.Any(b=>Same(a,b))),
                     "A skipped report lost scaled sites");
             }
 
@@ -252,18 +238,20 @@ namespace Crossing
             var draft=PlanRow.Encode(new[]{plan});
             Require(PlanRow.Read(new BinaryReader(new MemoryStream(draft))).Single().Orders.Single().Equals(span),
                 "Private plan lost a bank");
-            RejectSeat(()=>PlanRow.Read(new BinaryReader(new MemoryStream(draft)),false),"extended plan on a legacy save");
+            var retired=(byte[])draft.Clone();
+            retired[0]&=0x7f;
+            RejectSeat(()=>PlanRow.Read(new BinaryReader(new MemoryStream(retired))),"unmarked private plan");
             var invalidDraft=(byte[])draft.Clone();
             Frame(new Directive(Maneuver.March,worker.Id,int.MinValue,0,heading:1)).CopyTo(invalidDraft,
                 invalidDraft.Length-DirectiveCodec.Size);
             RejectSeat(()=>PlanRow.Read(new BinaryReader(new MemoryStream(invalidDraft))),"invalid extended plan coordinates");
-            Require(DirectiveCodec.RidgeFrame(span,false,true) && !DirectiveCodec.RidgeFrame(span,false,false) &&
+            Require(DirectiveCodec.RidgeFrame(span,false) &&
                 !DirectiveCodec.RidgeFrame(new Directive(Maneuver.SiteBridge,worker.Id,2,-19831,0,OrderFlags.Exact,
-                    RidgeLayout.OriginX+RidgeLayout.Bank,int.MinValue),false,true) &&
-                !DirectiveCodec.ValidExtension(new Directive(Maneuver.Commit,1,heading:5),true) &&
+                    RidgeLayout.OriginX+RidgeLayout.Bank,int.MinValue),false) &&
+                !DirectiveCodec.ValidExtension(new Directive(Maneuver.Commit,1,heading:5)) &&
                 !DirectiveCodec.ValidExtension(new Directive(Maneuver.Train,worker.Id,(int)Hull.Worker,
-                    flags:OrderFlags.Exact,x2:10,y2:20),true) &&
-                !DirectiveCodec.ValidExtension(new Directive(Maneuver.March,worker.Id,flags:OrderFlags.Direct|OrderFlags.Cautious),true),
+                    flags:OrderFlags.Exact,x2:10,y2:20)) &&
+                !DirectiveCodec.ValidExtension(new Directive(Maneuver.March,worker.Id,flags:OrderFlags.Direct|OrderFlags.Cautious)),
                 "Extension bounds or authority");
 
             var saved=recording.Capture();
@@ -271,7 +259,7 @@ namespace Crossing
             var reopened=RecordedMatch.Decode(historyBytes);
             reopened.Verify();
             var restored=reopened.Fork(game.Tick);
-            Require(reopened.WorldScale && reopened.SourceVersion==3 && reopened.StateVersion==2 &&
+            Require(reopened.SourceVersion==6 && reopened.StateVersion==5 && historyBytes.SequenceEqual(reopened.Encode()) &&
                 reopened.Input(0).Order.Equals(rotate) && reopened.Inputs.Any(input=>input.Order.Equals(tail)) &&
                 reopened.Inputs.Any(input=>input.Order.Equals(refused) && !input.Accepted) &&
                 reopened.Inputs.Any(input=>input.Order.Equals(span) && !input.Accepted) &&
@@ -282,7 +270,7 @@ namespace Crossing
             const string script=@"{""version"":2,""tick"":1,
                 ""actors"":{""crew"":{""kind"":""Worker"",""seat"":0,""index"":0}},
                 ""steps"":[
-                    {""expect"":{""view.WorldScale"":true,""crew.orders"":1,""crew.order.Heading"":3599,
+                    {""expect"":{""crew.orders"":1,""crew.order.Heading"":3599,
                         ""crew.order.Flags"":[""Append"",""Cautious""],""crew.lab.Id"":0}},
                     {""remember"":{""x"":""crew.X"",""y"":""crew.Y"",""bearing"":""crew.order.Heading""}},
                     {""order"":{""action"":""March"",""unit"":""crew"",""x"":""$x"",""y"":""$y"",
@@ -321,7 +309,7 @@ namespace Crossing
                 Require(library.Read(row.Id).Encode().SequenceEqual(solo.Encode()),"Resume rewrote the original");
             }
             finally { folder.Delete(true); }
-            Console.WriteLine($"PASS {NetworkChecks.WireLabel} owner intent and public orientation, v3 history, private draft, isolated resume and v2 stability");
+            Console.WriteLine($"PASS {NetworkChecks.WireLabel} owner intent and public orientation, current history, private draft and isolated resume");
         }
     }
 }

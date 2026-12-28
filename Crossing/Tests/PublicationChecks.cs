@@ -203,13 +203,12 @@ namespace Crossing
         {
             foreach(bool compact in new[]{false,true})
             {
-                var survey=RidgeMap.Generate(ProjectSeed,compact).WithFrontier(true,true).WithCoast().WithBights();
-                Require(survey.BoardVersion==13 && survey.Code==(compact?"83A0B02B":"58C578EC"),
-                    $"Unexpected v13 survey {survey.Code}");
-                // The inner faces of these estuary woods have a dry approach
-                // and a retreat beyond sight on both banks of the fixed roll.
-                for(int bank=0;bank<RidgeMap.Banks;bank++)
-                    ClearingPublication(survey,bank,compact?22:21);
+                var survey=RidgeMap.Generate(ProjectSeed,compact);
+                Require(survey.SameSurvey(RidgeMap.Generate(ProjectSeed,compact)) &&
+                    !survey.SameSurvey(RidgeMap.Generate(ProjectSeed,!compact)) &&
+                    survey.Coast!.Seams.Length==RidgeMap.MaxShoreSeams && survey.SpanCount==RidgeMap.MaxPassages,
+                    $"Unstable or incomplete clearing survey {survey.Code}");
+                for(int bank=0;bank<RidgeMap.Banks;bank++) ClearingPublication(survey,bank);
             }
         }
 
@@ -234,20 +233,45 @@ namespace Crossing
             }
         }
 
-        private static void ClearingPublication(RidgeMap survey,int bank,int index)
+        // Use the face of a real body in a compound stand. A bounding
+        // rectangle can put the witness in open ground or an internal seam.
+        private static void ClearingPublication(RidgeMap survey,int bank)
         {
-            int seat=1-bank, id=RidgeFeature.Grove(bank,index);
-            var g=RidgeFeature.Woodlot(survey,id);
-            (int X,int Y) Outside(int distance)=>(g.X+(bank==0?1:-1)*(g.Width+distance),g.Y);
-            var edge=Outside(RidgeSite.Access);
-            var near=Outside(5500);
-            var far=Outside(20000);
+            int seat=1-bank;
             var cfg=CapacityRules(("fellTicks",6),("weatherTicks",0),("speedPercent",200),
                 ("Worker.speedMm",1500),("startingWorkers",1),("startingGuards",0),("sightPercent",70));
             var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey);
             using var record=Scenario.Record(d,120,30,watch:true,seed:ProjectSeed);
-            CapacityStart(d);
             int hand=Own(d,bank,Hull.Worker).Id, observer=Own(d,seat,Hull.Worker).Id;
+            var ownStart=d.View(bank);
+            var otherStart=d.View(seat);
+            (int Id,int X,int Y,int Face) SelectStand()
+            {
+                for(int i=survey.GroveCount-1;i>=0;i--)
+                {
+                    int feature=RidgeFeature.Grove(bank,i);
+                    var body=CuttingBody(survey,feature);
+                    int face=body.Y+body.Depth;
+                    var map=ownStart.Layout;
+                    if(!RidgeHomestead.CanPlaceCrew(ownStart,hand,body.X,face+2100) ||
+                        !RidgeHomestead.CanPlaceCrew(otherStart,observer,body.X,face+6500) ||
+                        !RidgeConvoy.Clear(map,Hull.Worker,body.X,face+RidgeSite.Access,body.X,face+20000) ||
+                        !RidgeConvoy.Clear(otherStart.Layout,Hull.Worker,body.X,face+5500,body.X,face+20000) ||
+                        !map.FireLine(body.X,face+5500,body.X,face+1) ||
+                        map.WithClearings(1UL<<feature).Blocked(body.X,body.Y)) continue;
+                    return (feature,body.X,body.Y,face);
+                }
+                throw new InvalidOperationException($"No exposed clearing and retreat on {survey.Code} bank {bank}");
+            }
+            var g=SelectStand();
+            int id=g.Id;
+            (int X,int Y) Outside(int distance)=>(g.X,g.Face+distance);
+            var edge=Outside(RidgeSite.Access);
+            var near=Outside(5500);
+            var far=Outside(20000);
+            PlaceBridgeCrew(d,bank,hand,g.X,g.Face+2100);
+            PlaceBridgeCrew(d,seat,observer,g.X,g.Face+6500);
+            CapacityStart(d);
             var label=$"{survey.Code} bank {bank} grove {id} worker {hand} observer {observer}";
             var stops=new List<(string Name,int Tick,int Applied,bool Cut,byte[] Owner,byte[] Rival,string Hash)>();
             void Ground(DuelView view,bool seen,bool open,string at)
@@ -316,7 +340,8 @@ namespace Crossing
 
             var bytes=record.Capture().Encode();
             var history=RecordedMatch.Decode(bytes,d.Scale,cfg);
-            Require(!history.Staged && history.WorldScale && history.Seed==ProjectSeed &&
+            Require(!history.Staged && history.Seed==ProjectSeed &&
+                history.Fork(history.StartTick,0).View(0).Layout.SameSurvey(survey) &&
                 history.FinalFingerprint==stops[^1].Hash,$"Played history {label}");
             history.Verify();
             var watch=new RidgeWatch(history);
@@ -338,7 +363,7 @@ namespace Crossing
                     $"Watch cut {label} at {stop.Name} tick {stop.Tick}/{stop.Applied}");
             }
             string cursors=string.Join(" ",stops.Select(s=>$"{s.Name}={s.Tick}/{s.Applied}"));
-            Console.WriteLine($"PASS v13 {label} unstaged {cursors} archive {ScenarioFiles.Hash(bytes)}");
+            Console.WriteLine($"PASS {label} unstaged {cursors} archive {ScenarioFiles.Hash(bytes)}");
         }
     }
 }

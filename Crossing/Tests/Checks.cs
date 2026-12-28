@@ -35,6 +35,19 @@ internal static partial class Checks
 
     public static void Main(string[] args)
     {
+        // Private launcher entries only. Direct selectors and recorded reruns
+        // always include every probe. A paired batch seals both results together.
+        if (args.Length == 1 && args[0] == "--paired-scale")
+        {
+            pairedScale = true;
+            Environment.ExitCode = ScenarioCommand.Run(new[] { "suite", "SCALE" });
+            return;
+        }
+        if (args.Length == 2 && args[0] == "--stage-openings")
+        {
+            stageOpenings = args[1];
+            args = Array.Empty<string>();
+        }
         // The dispatcher needs this guard before scheduling any managed
         // fixture. Return the frozen catalogue in this same process.
         if (args.Length == 1 && args[0] == "--admit-schema")
@@ -154,18 +167,13 @@ internal static partial class Checks
         new("ACTIVE_ROSTER", Policy.ExplicitRecorder, "movement combat network interface", DuelChecks.ActiveRosterChecks),
         new("ACTIVE_SCALE", Policy.Managed, "movement network", DuelChecks.ActiveScaleChecks),
         new("SCALE_OPENING", Policy.Managed, "movement harvest", DuelChecks.OpeningDeliveries),
-        new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.ScaleHarvest),
-        new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", () => RunProbes(DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,
-            DuelChecks.ScaleHarvest, DuelChecks.ScaleGeometryChecks, DuelChecks.ScaleCollisionChecks,
-            DuelChecks.ScaleCombat, DuelChecks.IntentChecks, DuelChecks.OrderChecks, DuelChecks.ScaleIndustrialChecks,
-            DuelChecks.RidgeScaledBridgeChecks, DuelChecks.ScaledCapacityChecks, DuelChecks.ScaleWire,
-            DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens, DuelChecks.RidgeScaleResolutionChecks, DuelChecks.ArmyMoveChecks, DuelChecks.RidgeAuthority,
-            DuelChecks.ReceiverChecks, DuelChecks.RidgeKnowledgeChecks, DuelChecks.PowerSettlementChecks, DuelChecks.CandidateChecks, DuelChecks.RidgeNavigationChecks, DuelChecks.RidgeDecisionChecks)),
+        new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.IndustrialHarvest),
+        new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale),
         new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
                 DuelChecks.MatchStorageChecks, DuelChecks.MatchCapacityChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
-                DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioUpgradeChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
+                DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
                 DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks)),
         new("SCENARIO_LIMITS", Policy.ExplicitRecorder, "memory",
             () => RunProbes(DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits)),
@@ -213,6 +221,38 @@ internal static partial class Checks
     internal static Entry Resolve(string name) => Selectors.TryGetValue(name, out var item)
         ? item : throw new ArgumentException("Unknown scenario suite " + name);
 
+    private static bool pairedScale;
+    private static string? stageOpenings;
+    private static string OpeningControls() => ScenarioFiles.Hash(System.Text.Encoding.UTF8.GetBytes(
+        ScenarioFiles.Json(new { controls = ScenarioCommand.Controls(), runtime = Environment.Version.ToString(),
+            candidates = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+                .Where(k => k.StartsWith("CROSSING_CANDIDATE_", StringComparison.Ordinal))
+                .OrderBy(k => k, StringComparer.Ordinal).Select(k => new { key = k, value = Environment.GetEnvironmentVariable(k) }),
+            workers = Environment.ProcessorCount,
+            rules = RidgeConfig.Standard.Digest, architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture })));
+
+    private static void Scale()
+    {
+        Action[] probes = { DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,
+            DuelChecks.IndustrialHarvest, DuelChecks.ScaleGeometryChecks, DuelChecks.ScaleCollisionChecks,
+            DuelChecks.ScaleCombat, DuelChecks.IntentChecks, DuelChecks.OrderChecks, DuelChecks.ScaleIndustrialChecks,
+            DuelChecks.RidgeScaledBridgeChecks, DuelChecks.ScaledCapacityChecks, DuelChecks.ScaleWire,
+            DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens, DuelChecks.RidgeScaleResolutionChecks, DuelChecks.ArmyMoveChecks, DuelChecks.RidgeAuthority,
+            DuelChecks.ReceiverChecks, DuelChecks.RidgeKnowledgeChecks, DuelChecks.PowerSettlementChecks, DuelChecks.CandidateChecks, DuelChecks.RidgeNavigationChecks, DuelChecks.RidgeDecisionChecks };
+        if (pairedScale || stageOpenings != null)
+        {
+            string identity = OpeningControls();
+            if (stageOpenings != null && stageOpenings != identity)
+                throw new InvalidDataException("Stage opening controls differ from the verified batch.");
+            Console.WriteLine("OPENINGS shared " + identity);
+            Action deliveries = Resolve("SCALE_OPENING").Test;
+            if (probes.Count(test => test == deliveries) != 1)
+                throw new InvalidDataException("Expected one shared opening probe.");
+            probes = probes.Where(test => test != deliveries).ToArray();
+        }
+        RunProbes(probes);
+    }
+
     internal static void Suite(string name, bool recordedControls = false)
     {
         var group = Resolve(name);
@@ -226,7 +266,13 @@ internal static partial class Checks
         {
             if (string.IsNullOrEmpty(previous)) Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", ScenarioFiles.Home);
             if (!recordedControls) Environment.SetEnvironmentVariable(focus, key == "RIDGE_FOCUS" ? "1" : null);
+            string? openings = key == "SCALE_OPENING" ? OpeningControls() : null;
             Scenario.Run(key, group.Test, "Tools/scenario.sh suite " + key);
+            if (openings != null)
+            {
+                if (openings != OpeningControls()) throw new InvalidDataException("Opening controls changed during the run.");
+                Console.WriteLine("OPENINGS verified " + openings);
+            }
         }
         finally
         {

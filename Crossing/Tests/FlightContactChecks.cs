@@ -93,40 +93,67 @@ namespace Crossing
             }
         }
 
+        internal static int DockCant(int owner)=>owner==0 ? 73 : RidgeHeading.Turn-73;
+
+        // Search the surveyed shoreline used by player placement, including
+        // oblique faces. The cant is relative to each face's own normal.
+        internal static (ShoreSite Dock,(int X,int Y) Gun) FlightPier(
+            RidgeMap map,int owner,int cant,bool approach)
+        {
+            var sea=map.Coast;
+            var home=map.Home(owner);
+            var banks=sea.Beaches(owner,home.X,home.Y,dock:true);
+            // Five metres alongshore from the firing witness is outside
+            // both fitted reaches. Try the witness line first, then sample
+            // toward the water on the survey pitch for a clear approach.
+            const int row=4000;
+            for(int rear=row;rear>0;rear-=approach ? RidgeMap.ReliefPitch : row)
+            foreach(var p in banks)
+            {
+                int bearing=(p.Heading+cant)%RidgeHeading.Turn;
+                if(cant!=0 && bearing%RidgeHeading.QuarterTurn==0) continue;
+                if(!sea.TryDock(p.X,p.Y,out var s,heading:bearing) || s.Region!=owner ||
+                    !map.Fits(RidgeSiting.Site(map,0,owner,Hull.Dock,s.X,s.Y,s.Heading)) ||
+                    !RidgeFleet.CanLaunch(map,s,owner)) continue;
+                var stand=s.At(-row,-16500);
+                var start=approach ? s.At(-rear,-21500) : s.At(-row,-16000);
+                if(!RidgeConvoy.Fits(map,Hull.Patrol,start.X,start.Y) ||
+                    !RidgeConvoy.Fits(map,Hull.Patrol,stand.X,stand.Y)) continue;
+                // A valid bearing can leave a low receiver buried in the
+                // shore. Use an exposed apron, never a flat-grade sentinel.
+                bool Exposed(int depth)
+                {
+                    var support=s.At(-depth,-11829);
+                    return map.Grade(support.X,support.Y)<RidgeCoast.Water+821;
+                }
+                if(!Exposed(row) || rear!=row && !Exposed(rear)) continue;
+                if(approach)
+                {
+                    if(!RidgeConvoy.Clear(map,Hull.Patrol,start.X,start.Y,stand.X,stand.Y)) continue;
+                }
+                else if(!RidgeConvoy.Fits(map,Hull.Worker,s.Service.X,s.Service.Y)) continue;
+                if(owner==0 && cant==0)
+                {
+                    var lip=s.At(0,-16500);
+                    if(!sea.Wet(lip.X,lip.Y)) continue;
+                }
+                return (s,start);
+            }
+            throw new InvalidOperationException($"No legal Dock contact on bank {owner}/{cant}, approach {approach}");
+        }
+
+        // Survey zero has exposed low apron plates on the Custodian bank.
         // Deliberately staged positions. The stock Guard, its attack order,
         // movement, target visibility, cooldown and flight use the real host.
+        private static Duel DockTrial(RidgeConfig rules)=>ScaleBattle(rules,map:RidgeMap.Generate(0));
+
         private static void DockApproach(RidgeConfig rules,int owner,int heading)
         {
-            var game=GuardSetup(rules);
+            var game=DockTrial(rules);
             int seat=1-owner;
             var layout=game.View(seat).Layout;
-            var sea=layout.Coast!;
-            ShoreSite Bank()
-            {
-                // Prefer the paid ShoreRain quay (ShoreAgreement). On a
-                // rotated berth the legal dry area can span survey pieces.
-                bool Usable(ShoreSite s)
-                {
-                    var a=s.At(-18000);
-                    var b=s.At(-4000,-16500);
-                    return RidgeConvoy.Fits(layout,Hull.Patrol,a.X,a.Y) &&
-                        RidgeConvoy.Fits(layout,Hull.Patrol,b.X,b.Y);
-                }
-                if(sea.TryDock(-218950,-439000,out var quay,heading:heading) && Usable(quay)) return quay;
-                foreach(var edge in sea.Shores)
-                {
-                    if(edge.DY!=-1) continue;
-                    for(int i=15001;i<edge.Length-15000;i+=1447)
-                    {
-                        var p=edge.At(i);
-                        if(sea.TryDock(p.X,p.Y,out var s,heading:heading) && Usable(s)) return s;
-                    }
-                }
-                throw new InvalidOperationException($"No dry Dock approach bank {owner}/{heading}");
-            }
-            var shore=Bank();
-            var start=shore.At(-18000);
-            int dock=game.StageScaleActor(owner,Hull.Dock,(shore.X,shore.Y),heading);
+            var (shore,start)=FlightPier(layout,owner,heading,true);
+            int dock=game.StageScaleActor(owner,Hull.Dock,(shore.X,shore.Y),shore.Heading);
             int gun=game.StageScaleActor(seat,Hull.Patrol,start);
             var view=game.View(seat);
             var target=view.Units.Single(u=>u.Id==dock);
@@ -175,17 +202,45 @@ namespace Crossing
             Require(hit.Damage>0 && Actor(game,owner,dock).Health==target.Health-hit.Damage,
                 $"{label} failed to strike material");
             Console.WriteLine($"PASS staged {label} via {first.TargetX},{first.TargetY}, fired at {arrived.X},{arrived.Y}");
-            if(owner!=0 || heading!=0) return;
-            // The same straight setup is already in range of the original
-            // dry apron. Its command still produces one instantaneous hit.
-            var original=ScaleBattle(rules,map:layout);
-            int priorDock=original.StageScaleActor(owner,Hull.Dock,(shore.X,shore.Y),heading);
-            int priorGun=original.StageScaleActor(seat,Hull.Patrol,start);
-            Order(original,seat,Maneuver.Attack,priorGun,priorDock);
-            original.Step();
-            Require(At(Actor(original,seat,priorGun),start) &&
-                original.View(seat).Events.Any(e=>e.Source==priorGun && e.Target==priorDock &&
-                    e.Phase==RidgeEventPhase.Instant),$"{label} changed original approach");
+        }
+
+        // Pick the current survey's level and inclined footprints by
+        // geometry alone, before any bodies are staged or contacts queried.
+        private static (int X,int Y)[] GuardGround(RidgeMap map)
+        {
+            const int radius=RidgeMap.ReliefPitch/2;
+            var points=new (int X,int Y)[6];
+            int level=0,hill=2;
+            var sea=map.Coast;
+            for(int y=sea.Top+2*radius;y<sea.Bottom-radius;y+=2*radius)
+            for(int x=sea.Left+2*radius;x<sea.Right-radius;x+=2*radius)
+            {
+                int z=map.Grade(x,y);
+                if(z==RidgeCoast.Water) continue;
+                int e=map.Grade(x+radius,y),w=map.Grade(x-radius,y);
+                int n=map.Grade(x,y-radius),b=map.Grade(x,y+radius);
+                bool flat=e==z && w==z && n==z && b==z;
+                if(flat ? level==2 : hill==points.Length) continue;
+                if(!flat)
+                {
+                    // Significantly inclined, with room to inspect the shin
+                    // above the ground without cutting across a cliff.
+                    double dx=(e-w)/(2d*radius),dy=(b-n)/(2d*radius);
+                    if(dx*dx+dy*dy<.15*.15 || dx*dx+dy*dy>.38*.38 ||
+                        Math.Abs(e+w-2*z)>50 || Math.Abs(n+b-2*z)>50) continue;
+                }
+                if(!sea.Dry(x,y,radius,radius) || map.Blocked(x,y)) continue;
+                if(flat && (map.Grade(x-radius,y-radius)!=z || map.Grade(x+radius,y-radius)!=z ||
+                    map.Grade(x-radius,y+radius)!=z || map.Grade(x+radius,y+radius)!=z)) continue;
+                bool apart=true;
+                for(int i=0;i<hill;i++)
+                    if((i<level || i>=2) && Math.Abs(x-points[i].X)<4*radius && Math.Abs(y-points[i].Y)<4*radius)
+                        apart=false;
+                if(!apart) continue;
+                points[flat ? level++ : hill++]=(x,y);
+                if(level==2 && hill==points.Length) return points;
+            }
+            throw new InvalidOperationException($"Survey {map.Code} lacks level and graded Guard sites {level}/{hill-2}");
         }
 
         // Staged contact cuts, not a launch, damage or performance claim.
@@ -195,9 +250,8 @@ namespace Crossing
             CheckClosedExpiry();
             CheckFlightDurations();
             var rules=Preset((GridField("fog"),0));
-            var prior=RidgeMap.Generate(68231).WithFrontier(true,true).WithCoast().WithBights();
-            ScaleBattle(rules,map:prior).CheckLegacyFlightCut();
-            var game=ScaleBattle(rules,map:prior.WithRelief());
+            var board=RidgeMap.Generate(68231);
+            var game=ScaleBattle(rules,map:board);
             const int spacing=5000;
             var lot=ScaleLot(game,Hull.Tower,spacing*3);
             var origin=lot.ToWorld(-lot.LocalHalfX-spacing*3,0);
@@ -210,7 +264,6 @@ namespace Crossing
 
             // Anisotropic test fit only. A cached stock section or a
             // clearance box would give the wrong occupied native volume.
-            var board=prior.WithRelief();
             RidgeScaleEdit Resize(Side side)
             {
                 var s=board.Scale.For(side,Hull.Patrol);
@@ -218,51 +271,45 @@ namespace Crossing
             }
             var changed=board.Scale.With(Resize(Side.FarShore),Resize(Side.Custodians));
             var fitted=ScaleBattle(rules,map:board.WithScale(changed));
-            var centre=ScaleLot(fitted,Hull.Tower,spacing);
-            fitted.CheckGuardSections(centre.X,centre.Y,spacing);
+            var ground=GuardGround(board);
+            fitted.CheckGuardSections(ground[0],ground[1]);
 
             // The same parked positions and accepted posture orders must
-            // expose the separate receivers only under the opt-in profile.
-            void Braces(RidgeCombatRules profile,bool resized=false)
+            // expose separate receivers only while deployed.
+            void Braces(bool resized)
             {
                 var b=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,
-                    survey:resized ? board.WithScale(changed) : board,combatRules:profile);
+                    survey:resized ? board.WithScale(changed) : board);
                 Scenario.Order(b,0,Ready);
                 Scenario.Order(b,1,Ready);
                 b.StageScaleDuel();
-                int fs=b.StageScaleActor(0,Hull.Patrol,(centre.X,centre.Y),hold:true);
-                int cu=b.StageScaleActor(1,Hull.Patrol,(centre.X-spacing,centre.Y),hold:true);
+                int fs=b.StageScaleActor(0,Hull.Patrol,ground[0],hold:true);
+                int cu=b.StageScaleActor(1,Hull.Patrol,ground[1],hold:true);
                 b.CheckBraceSections(fs,cu,resized);
             }
-            Braces(RidgeCombatRules.Transit);
-            Braces(RidgeCombatRules.Braced);
-            Braces(RidgeCombatRules.Braced,true);
-
-            // Use the actual foreland relief rather than a flat scale lot.
-            foreach(var profile in new[]{RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
             foreach(bool resized in new[]{false,true})
             {
-                var land=prior.WithForeland();
+                Braces(resized);
                 var g=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,
-                    survey:resized ? land.WithScale(changed) : land,combatRules:profile);
+                    survey:resized ? board.WithScale(changed) : board);
                 Scenario.Order(g,0,Ready);
                 Scenario.Order(g,1,Ready);
                 g.StageScaleDuel();
-                int cross=g.StageScaleActor(0,Hull.Patrol,(-246700,-414250),hold:true);
-                int steep=g.StageScaleActor(0,Hull.Patrol,(-207900,-410525),hold:true);
-                int flat=g.StageScaleActor(0,Hull.Patrol,(-205200,-412125),hold:true);
-                int ward=g.StageScaleActor(1,Hull.Patrol,(-244060,-417770),hold:true);
-                int bow=g.StageScaleActor(1,Hull.Patrol,(-209500,-412125),hold:true);
+                int cross=g.StageScaleActor(0,Hull.Patrol,ground[2],hold:true);
+                int steep=g.StageScaleActor(0,Hull.Patrol,ground[3],hold:true);
+                int flat=g.StageScaleActor(0,Hull.Patrol,ground[0],hold:true);
+                int ward=g.StageScaleActor(1,Hull.Patrol,ground[4],hold:true);
+                int bow=g.StageScaleActor(1,Hull.Patrol,ground[5],hold:true);
                 g.CheckGroundStroke(cross,steep,flat,ward,bow,resized);
             }
 
-            var compact=RidgeMap.Generate(615,true).WithFrontier(true,true).WithCoast().WithBights().WithRelief();
+            var compact=RidgeMap.Generate(615,true);
             ScaleBattle(rules,map:compact).CheckFlightCut();
-            for(int seat=0;seat<2;seat++) GuardSetup(rules).CheckDockSections(seat,rules);
+            for(int seat=0;seat<2;seat++) DockTrial(rules).CheckDockSections(seat,rules);
             for(int seat=0;seat<2;seat++)
             {
                 DockApproach(rules,seat,0);
-                DockApproach(rules,seat,seat==0?73:3527);
+                DockApproach(rules,seat,DockCant(seat));
             }
             global::Checks.LiveGuards();
         }
@@ -300,26 +347,10 @@ namespace Crossing
         internal void CheckDockSections(int seat,RidgeConfig rules)
         {
             using var staged=new Scenario.Edit(this);
-            var sea=layout.Coast!;
-            ShoreSite FindPier()
-            {
-                foreach(var edge in sea.Shores)
-                {
-                    if(edge.DY!=-1) continue;
-                    for(int along=15001;along<edge.Length-15000;along+=1447)
-                    {
-                        var p=edge.At(along);
-                        if(!sea.TryDock(p.X,p.Y,out var s,heading:seat==0?73:3527)) continue;
-                        var bank=s.At(-4000,-11829);
-                        if(sea.Grade(bank.X,bank.Y)==RidgeCoast.BankHeight) return s;
-                    }
-                }
-                throw new InvalidOperationException($"Missing oblique Dock bearing for seat {seat}");
-            }
-            var shore=FindPier();
+            var (shore,position)=DuelChecks.FlightPier(layout,seat,DuelChecks.DockCant(seat),false);
             var dock=RidgeAdd(seat,Hull.Dock,(shore.X,shore.Y),heading:shore.Heading);
             var worker=RidgeAdd(seat,Hull.Worker,shore.Service);
-            var gun=RidgeAdd(1-seat,Hull.Patrol,shore.At(-4000,-16000));
+            var gun=RidgeAdd(1-seat,Hull.Patrol,position);
             dock.State=worker.State=Work.Build;
             dock.BuildTicks=dock.ConstructionTicks=1;
             worker.Foundation=dock.Id;
@@ -339,32 +370,26 @@ namespace Crossing
                 var pos=shore.At(-4000,-16500);
                 Contact Visible(Unit actor,int x,int y) => new Contact
                 {
-                    WorldScale=true, Id=actor.Id, Kind=actor.Kind, Seat=actor.Seat,
+                    Id=actor.Id, Kind=actor.Kind, Seat=actor.Seat,
                     X=x,Y=y,Heading=actor.Heading,FaceX=actor.FaceX,FaceY=actor.FaceY,
                     Health=actor.Health,Maximum=actor.Maximum,BuildTicks=actor.BuildTicks,
                     Faction=sides[actor.Seat],Scale=Scale,Reach=LiveReach(actor)
                 };
                 var shooter=Visible(gun,pos.X,pos.Y);
                 var visible=Visible(dock,dock.MapX,dock.MapY);
-                var view=new DuelView { Layout=layout, Config=rules, Seat=gun.Seat,
-                    CombatRules=CombatRules }.WithRoster(Participants);
-                var original=RidgeTargeting.Line(shooter,visible);
+                var view=new DuelView { Layout=layout, Config=rules, Seat=gun.Seat }.WithRoster(Participants);
+                var envelope=RidgeTargeting.Line(shooter,visible);
                 var cue=RidgeTargeting.Shot(view,shooter,visible);
                 var expected=AimSurface(gun.Kind,RidgeBody.Point(pos.X,pos.Y),dock,CombatBody(dock),out _);
                 bool farShore=sides[seat]==Side.FarShore;
                 int supportDistance=building ? 9471 : farShore ? 8163 : 4671;
-                if(Math.Abs(Math.Sqrt(expected.Square)-supportDistance)>3 || !original.Within(layout,shooter.Reach) ||
+                if(Math.Abs(Math.Sqrt(expected.Square)-supportDistance)>3 || !envelope.Within(layout,shooter.Reach) ||
                     (cue.X,cue.Y,cue.TX,cue.TY)!=(expected.X,expected.Y,expected.TX,expected.TY) ||
                     cue.InReach==building)
                     throw new InvalidOperationException($"Dock report {seat} pending {building} " +
-                        $"legacy {Math.Sqrt(original.Square)} fitted {Math.Sqrt(expected.Square)} " +
+                        $"clearance {Math.Sqrt(envelope.Square)} fitted {Math.Sqrt(expected.Square)} " +
                         $"reach {shooter.Reach} cue {cue}");
                 RidgeOpponent.CheckDockChoice(view,shooter,visible,!building);
-                view.CombatRules=RidgeCombatRules.Original;
-                var legacy=RidgeTargeting.Shot(view,shooter,visible);
-                if(!legacy.InReach || (legacy.TX,legacy.TY)!=(original.TX,original.TY))
-                    throw new InvalidOperationException("Original clearance projection changed");
-                RidgeOpponent.CheckDockChoice(view,shooter,visible,true);
                 EnterPhase(RidgePhase.Travel);
                 try
                 {
@@ -430,6 +455,115 @@ namespace Crossing
             }
         }
 
+        // Independent deck axes from surveyed tread samples. A straight
+        // segment through this frame can be compared with native material
+        // without invoking the flight pose, contact grid or section clipper.
+        private readonly struct GuardDeck
+        {
+            private readonly double c,s,r,f,u;
+            internal GuardDeck(RidgeMap map,RidgeSize size,int x,int y,int bearing)
+            {
+                var a=RidgeHeading.At(bearing);
+                c=a.SiteCos;s=a.SiteSin;
+                bool heavy=size.Faction==Side.FarShore;
+                double track=.75*size.ScaleX*(heavy ? RidgePatrolTread.HeavyTrack : RidgePatrolTread.LightTrack);
+                double ankle=.75*size.ScaleZ*(heavy ? RidgePatrolTread.HeavyAnkle : RidgePatrolTread.LightAnkle);
+                int tread=(int)Math.Round(Math.Sqrt(track*track+ankle*ankle));
+                int w=map.Grade(x-tread,y),e=map.Grade(x+tread,y);
+                int n=map.Grade(x,y-tread),b=map.Grade(x,y+tread);
+                if(map.Grade(x,y)==RidgeCoast.Water || w==RidgeCoast.Water || e==RidgeCoast.Water ||
+                    n==RidgeCoast.Water || b==RidgeCoast.Water)
+                {
+                    r=f=0;u=1;
+                    return;
+                }
+                double dx=w-e,dy=n-b,dz=2*tread;
+                double length=Math.Sqrt(dx*dx+dy*dy+dz*dz);
+                r=(dx*c+dy*s)/length;
+                f=(dx*s-dy*c)/length;
+                u=dz/length;
+            }
+            internal (double R,double F,double U) Local(double x,double y,double z)
+            {
+                double a=c*x+s*y,b=s*x-c*y;
+                double along=(a*r+b*f)/(1+u);
+                return (a-r*(z+along),b-f*(z+along),a*r+b*f+z*u);
+            }
+            internal (double X,double Y,double Z) World(double right,double forward,double up)
+            {
+                double slope=right*r+forward*f;
+                double a=right+r*(up-slope/(1+u)),b=forward+f*(up-slope/(1+u));
+                return (c*a+s*b,s*a-c*b,u*up-slope);
+            }
+        }
+
+        // The lower Custodian chassis is a closed, faceted shell. Intersect
+        // its measured native triangles directly, without the runtime band's
+        // half-space clipping or convexity assumptions. For shots beginning
+        // inside, use the even/odd rule on the section at the start station.
+        private static class GuardShell
+        {
+            private static (double R,double F,double U)[] Ring(double f,double w,double keel,double bottom,
+                double low,double high,double crown,double top)=>new[]
+            {
+                (-w,f,low),(-keel,f,bottom),(keel,f,bottom),(w,f,low),
+                (w,f,high),(crown,f,top),(-crown,f,top),(-w,f,high)
+            };
+            private static readonly (double R,double F,double U)[][] Body={
+                Ring(-491,183,158.22,629,659.15,802,141,847),
+                Ring(-311,248,216.14,569,601.83,843,194,892),
+                Ring(-45,195,167.27,594,628.17,814,148,865),
+                Ring(318,237,200.42,586,628.21,825,175,888),
+                Ring(478,112,91.94,677,692.41,805,78,828)
+            };
+            internal static double Entry(double r,double f,double u,double dr,double df,double du)
+            {
+                double best=double.PositiveInfinity;
+                void Triangle((double R,double F,double U) a,(double R,double F,double U) b,
+                    (double R,double F,double U) c)
+                {
+                    double ax=b.R-a.R,ay=b.F-a.F,az=b.U-a.U;
+                    double bx=c.R-a.R,by=c.F-a.F,bz=c.U-a.U;
+                    double px=df*bz-du*by,py=du*bx-dr*bz,pz=dr*by-df*bx;
+                    double det=ax*px+ay*py+az*pz;
+                    if(det==0) return;
+                    double x=r-a.R,y=f-a.F,z=u-a.U;
+                    double v=(px*x+py*y+pz*z)/det;
+                    if(v<0 || v>1) return;
+                    double qx=y*az-z*ay,qy=z*ax-x*az,qz=x*ay-y*ax;
+                    double w=(dr*qx+df*qy+du*qz)/det;
+                    if(w<0 || v+w>1) return;
+                    double t=(bx*qx+by*qy+bz*qz)/det;
+                    if(t>=0 && t<=1) best=Math.Min(best,t);
+                }
+                for(int k=1;k<Body.Length;k++)
+                {
+                    var a=Body[k-1];
+                    var b=Body[k];
+                    double s=(f-a[0].F)/(b[0].F-a[0].F);
+                    bool inside=false;
+                    void Edge(double x,double y,double endX,double endY)
+                    {
+                        if((y>u)!=(endY>u) && r<x+(endX-x)*(u-y)/(endY-y)) inside=!inside;
+                    }
+                    for(int i=0;i<a.Length;i++)
+                    {
+                        int j=(i+1)%a.Length;
+                        Triangle(a[i],a[j],b[j]);
+                        Triangle(a[i],b[j],b[i]);
+                        if(k==1) Triangle((0,a[0].F,740),a[i],a[j]);
+                        if(k==Body.Length-1) Triangle((0,b[0].F,740),b[i],b[j]);
+                        if(s<0 || s>1) continue;
+                        double x=a[i].R*(1-s)+b[j].R*s, y=a[i].U*(1-s)+b[j].U*s;
+                        Edge(a[i].R*(1-s)+b[i].R*s,a[i].U*(1-s)+b[i].U*s,x,y);
+                        Edge(x,y,a[j].R*(1-s)+b[j].R*s,a[j].U*(1-s)+b[j].U*s);
+                    }
+                    if(inside) return 0;
+                }
+                return best;
+            }
+        }
+
         // Measured LOD0 supports in authored mm, in part order. Recheck
         // against the fitted masters if the occupied supports change.
         // Invert the moving ray into native space independently of the
@@ -442,12 +576,14 @@ namespace Crossing
                 (11,693,703,555,584),(31,684,691,546,594)
             }, Custodian =
             {
-                (155,-488,375,653,822),(100,370,477,700,795),(250,-695,320,907,981)
+                (250,-695,320,907,981)
             };
             internal readonly double Right,Forward,Up;
             private readonly bool far;
+            private readonly RidgeSize size;
             internal GuardOracle(RidgeSize size)
             {
+                this.size=size;
                 far=size.Faction==Side.FarShore;
                 Right=.75*size.Width/size.SourceWidth;
                 Forward=.75*size.Depth/size.SourceDepth;
@@ -455,16 +591,22 @@ namespace Crossing
             }
             internal int Mid => (int)Math.Round(Up*(far ? 570 : 740));
             internal RidgeFlightSweep.Hit Sweep(RidgeFlightSweep.Segment s,Unit u,int x,int y,
-                int z,int endZ,double duration)
+                int z,int endZ,double duration,RidgeMap field)
             {
-                var axes=RidgeHeading.At(RidgeConvoy.Bearing(u.FaceX==0 && u.FaceY==0 ? 1 : u.FaceX,u.FaceY));
-                double a=s.X-x,b=s.Y-y;
-                double dx=s.TX-s.X-(u.MapX-x)*duration,dy=s.TY-s.Y-(u.MapY-y)*duration;
-                double r=(a*axes.SiteCos+b*axes.SiteSin)/Right,f=(a*axes.SiteSin-b*axes.SiteCos)/Forward;
-                double dr=(dx*axes.SiteCos+dy*axes.SiteSin)/Right,df=(dx*axes.SiteSin-dy*axes.SiteCos)/Forward;
-                double h=(s.Z-z)/Up,dh=(s.TZ-s.Z-(endZ-z)*duration)/Up;
+                int bearing=RidgeConvoy.Bearing(u.FaceX==0 && u.FaceY==0 ? 1 : u.FaceX,u.FaceY);
+                var deck=new GuardDeck(field,size,x,y,bearing);
+                var start=deck.Local(s.X-x,s.Y-y,s.Z-z);
+                var delta=deck.Local(s.TX-s.X-(u.MapX-x)*duration,s.TY-s.Y-(u.MapY-y)*duration,
+                    s.TZ-s.Z-(endZ-z)*duration);
+                double r=start.R/Right,f=start.F/Forward,h=start.U/Up;
+                double dr=delta.R/Right,df=delta.F/Forward,dh=delta.U/Up;
                 var parts=far ? Far : Custodian;
                 RidgeFlightSweep.Hit best=default;
+                if(!far)
+                {
+                    double t=GuardShell.Entry(r,f,h,dr,df,dh);
+                    if(t<=1) best=new RidgeFlightSweep.Hit(t,t*duration,0);
+                }
                 for(int i=0;i<parts.Length;i++)
                 {
                     var p=parts[i];
@@ -478,7 +620,7 @@ namespace Crossing
                         return lo<=hi;
                     }
                     if(Clip(r,dr,-p.HalfWidth,p.HalfWidth) && Clip(f,df,p.Rear,p.Nose) && Clip(h,dh,p.Low,p.High) &&
-                        (!best.Found || lo<best.Time)) best=new RidgeFlightSweep.Hit(lo,lo*duration,i);
+                        (!best.Found || lo<best.Time)) best=new RidgeFlightSweep.Hit(lo,lo*duration,far ? i : 2);
                 }
                 return best;
             }
@@ -502,11 +644,11 @@ namespace Crossing
                     "section from a different commissioning state");
         }
 
-        internal void CheckGuardSections(int x,int y,int spacing)
+        internal void CheckGuardSections((int X,int Y) a,(int X,int Y) b)
         {
             using var staged=new Scenario.Edit(this);
-            var fs=RidgeAdd(0,Hull.Patrol,(x,y));
-            var cu=RidgeAdd(1,Hull.Patrol,(x-spacing,y));
+            var fs=RidgeAdd(0,Hull.Patrol,a);
+            var cu=RidgeAdd(1,Hull.Patrol,b);
             fs.SetFacing(0,0); // The default forward axis is east.
             cu.SetFacing(0,-1);
             EnterPhase(RidgePhase.Travel);
@@ -536,9 +678,10 @@ namespace Crossing
                 Point(fs,20,698,570,-1);
                 Point(fs,0,0,150,-1);
                 Point(cu,0,0,740,0);
-                Point(cu,0,450,740,1);
+                Point(cu,0,450,740,0); // The bow belongs to the continuous shell.
                 Point(cu,210,-620,940,2);
-                Point(cu,190,0,740,-1);
+                Point(cu,190,0,740,0);
+                Point(cu,210,0,740,-1);
                 Point(cu,0,0,150,-1);
             }
             finally { EnterPhase(RidgePhase.Idle); }
@@ -553,7 +696,6 @@ namespace Crossing
         {
             var fs=Find(fsId)!;
             var cu=Find(cuId)!;
-            bool enabled=CombatRules.HasBraces();
             FlightSection prior=default;
             void Posture(FieldOp op)
             {
@@ -568,7 +710,7 @@ namespace Crossing
                 {
                     if(unit.Detail.Deployed!=deployed) throw new InvalidOperationException("Missing Guard posture");
                     unit.SetFacing(rotated ? 707 : 0,rotated ? -707 : -1000);
-                    if(rotated && enabled && deployed)
+                    if(rotated && deployed)
                     {
                         var d=unit.Detail;
                         d.DamagedBraces=GuardBrace.Both;
@@ -580,7 +722,6 @@ namespace Crossing
                 {
                     BeginFlightContacts();
                     EndFlightContacts();
-                    bool exposed=deployed && enabled;
                     void Probe(Unit u,int side,(int R,int F,int U) a,(int R,int F,int U) b,
                         int distance,bool forward=false,bool empty=false,bool hull=false)
                     {
@@ -596,8 +737,8 @@ namespace Crossing
                         var q=World(b);
                         var ray=new RidgeFlightSweep.Segment(p.X,p.Y,p.Z,q.X,q.Y,q.Z);
                         bool found=FirstFlightContact(ray,int.MaxValue,out var hit,out int id,out var section,.5);
-                        string sample=$"{CombatRules} Guard {u.Id} {side} deployed={deployed} rotated={rotated} {a} to {b}";
-                        if(empty || !exposed && !hull)
+                        string sample=$"grounded Guard {u.Id} {side} deployed={deployed} rotated={rotated} {a} to {b}";
+                        if(empty || !deployed && !hull)
                         {
                             if(found || hit.Found || id!=0 || section.Fit!=null || section.Brace!=GuardBrace.None)
                                 throw new InvalidOperationException($"Phantom {sample} hit {id}/{hit.Part}");
@@ -628,7 +769,7 @@ namespace Crossing
                         Probe(cu,side,(480,1200,720),(480,0,720),resized ? 473 : 448,forward:true);
                         Probe(fs,side,(1200,100,235),(0,100,235),0,empty:true);
                         Probe(cu,side,(1200,0,720),(0,0,720),0,empty:true);
-                        if(!exposed) continue;
+                        if(!deployed) continue;
                         Probe(fs,side,(1200,100,198),(-1200,-100,302),resized ? 395 : 407);
                         // Reverse the same oblique cut. Starting in the
                         // chassis must never attribute damage to a brace.
@@ -647,16 +788,14 @@ namespace Crossing
             Cut(true,rotated:true);
             Posture(FieldOp.Pack);
             Cut(false,rotated:true);
-            if(enabled) RejectFlightProbe(()=>ValidateFlightSection(cu,prior),"stale brace after packing");
-            Console.WriteLine($"PASS staged {CombatRules} Guard supports, both sides, first contact, pack, scaled={resized}");
+            RejectFlightProbe(()=>ValidateFlightSection(cu,prior),"stale brace after packing");
+            Console.WriteLine($"PASS staged grounded Guard supports, both sides, first contact, pack, scaled={resized}");
         }
 
-        // Staged cuts through independently projected native rails and deck
-        // sections. Reproject after a survey, tread or rig change. Keep both
-        // the missing material and the false positive on the old yaw frame.
+        // Project measured native cuts onto the selected survey. Keep the
+        // declared solids and gaps fixed when the slope or rig scale changes.
         internal void CheckGroundStroke(int cross,int steep,int flat,int wardId,int bowId,bool resized)
         {
-            bool grounded=CombatRules==RidgeCombatRules.Grounded;
             var slope=Find(cross)!;
             var bank=Find(steep)!;
             var apron=Find(flat)!;
@@ -680,107 +819,98 @@ namespace Crossing
                 {
                     BeginFlightContacts();
                     EndFlightContacts();
-                    void Ray(Unit target,int dx,int dy,int low,GuardBrace hand,double stock,double edited)
-                    {
-                        int x=target.MapX+dx,y=target.MapY+dy;
-                        int baseZ=CurrentPassages.Grade(target.MapX,target.MapY);
-                        const int drop=800;
-                        var segment=new Segment(x,y,baseZ+low+drop,x,y,baseZ+low);
-                        bool found=FirstFlightContact(segment,int.MaxValue,out var hit,out int id,out var section);
-                        if(!up || hand==GuardBrace.None)
-                        {
-                            if(found || hit.Found || id!=0 || section.Fit!=null)
-                                throw new InvalidOperationException($"Phantom shin {CombatRules} at {x},{y}: {id}");
-                            return;
-                        }
-                        double expected=resized ? edited : stock;
-                        double actual=low+drop*(1-hit.Time);
-                        if(!found || id!=target.Id || section.Brace!=hand || Math.Abs(actual-expected)>.05)
-                            throw new InvalidOperationException($"Shin {CombatRules} at {x},{y} expected {hand}/{expected}, got {id}/{section.Brace}/{actual}");
-                        ValidateFlightSection(target,section);
-                    }
-                    var port=grounded ? GuardBrace.Port : GuardBrace.None;
-                    var starboard=grounded ? GuardBrace.Starboard : GuardBrace.None;
-                    Ray(slope,241,-292,83,port,113.629,97.909);
-                    Ray(slope,-77,349,280,starboard,300.563,288.533);
-                    Ray(slope,176,-296,177,grounded ? GuardBrace.None : GuardBrace.Port,304.349,299.684);
-                    Ray(bank,157,228,267,port,342.068,342.237);
-                    Ray(bank,70,-449,-30,starboard,47.584,46.446);
-                    // The uphill deck now intercepts before the shin.
-                    if(grounded)
-                        Plate(bank,(0,-397,1022),(0,-397,222),resized ? 0 : 1,
-                            (1022-(resized ? 528.888 : 471.098))/800);
-                    else Ray(bank,0,-397,222,GuardBrace.Starboard,244.005,230.711);
-                    Ray(apron,resized ? -166 : -176,resized ? -280 : -296,resized ? 190 : 177,GuardBrace.Port,304.349,324.405);
-
-                    // Measured downhill firing station and unshortened first
-                    // tick. These are synthetic sweeps, with no aim or damage
-                    // assumptions. The two factions see the same map axes.
-                    void Plate(Unit target,(int X,int Y,int Z) a,(int X,int Y,int Z) b,
-                        int part,double time,GuardBrace side=GuardBrace.None)
+                    void Probe(Unit target,Segment shot,int part,GuardBrace hand=GuardBrace.None,double? entry=null)
                     {
                         int x=target.MapX,y=target.MapY,z=CurrentPassages.Grade(x,y);
-                        var segment=new Segment(x+a.X,y+a.Y,z+a.Z,x+b.X,y+b.Y,z+b.Z);
-                        bool found=FirstFlightContact(segment,int.MaxValue,out var hit,out int id,out var section);
+                        var fit=new GuardOracle(Scale.For(sides[target.Seat],Hull.Patrol));
+                        var hull=fit.Sweep(shot,target,x,y,z,z,1,CurrentPassages);
+                        if(hand==GuardBrace.None && (hull.Found ? hull.Part : -1)!=part)
+                            throw new InvalidOperationException($"Invalid native witness {part} on {target.Id}: {hull.Part}");
+                        bool found=FirstFlightContact(shot,int.MaxValue,out var hit,out int id,out var section);
                         if(part<0)
                         {
                             if(found || hit.Found || id!=0 || section.Fit!=null)
-                                throw new InvalidOperationException($"Unexpected {CombatRules} contact at {a} to {b}: {id}/{hit.Part}");
+                                throw new InvalidOperationException($"Unexpected contact {id}/{hit.Part} at {shot.X},{shot.Y}");
                             return;
                         }
-                        if(!found || id!=target.Id || section.Ordinal!=part || section.Brace!=side ||
-                            Math.Abs(hit.Time-time)>2e-6)
-                            throw new InvalidOperationException($"{CombatRules} {target.Id} expected {part}/{side} at {time}, got {id}/{hit.Part}/{section.Brace} at {hit.Time}");
+                        double time=entry??hull.Time;
+                        if(!found || id!=target.Id || section.Ordinal!=part || section.Brace!=hand ||
+                            Math.Abs(hit.Time-time)>(entry.HasValue ? 1e-5 : 1e-9))
+                            throw new InvalidOperationException($"Guard {target.Id} expected {part}/{hand} at {time}, got {id}/{hit.Part}/{section.Brace} at {hit.Time}, resized={resized}");
                         ValidateFlightSection(target,section);
                     }
-                    if(!resized)
+                    foreach(var target in new[]{slope,bank,apron,ward,bow})
                     {
-                        bool rail=up && !grounded;
-                        Plate(slope,(2192,-3097,-214),(-87,123,445),rail ? 5 : 0,
-                            grounded ? .896627424 : rail ? .889237881 : .918809724,
-                            rail ? GuardBrace.Port : GuardBrace.None);
-                    }
-                    // A level deck stops this ray on a side wall. The tilted
-                    // deck leaves it clear of both hull and exposed supports.
-                    Plate(slope,(355,-1185,450),(-871,879,450),grounded ? -1 : 0,
-                        resized ? .433022551 : .429500988);
-                    // Upward and downward cuts through the Ward's tilted
-                    // chassis. Both shoulder plates remain independently level.
-                    Plate(ward,(0,0,200),(0,0,1150),0,grounded
-                        ? (resized ? .267191017 : .235820236) : (resized ? .264532064 : .233741243));
-                    Plate(ward,(0,0,1150),(0,0,200),2,grounded
-                        ? (resized ? .401815579 : .454244771) : (resized ? .496847494 : .543104455));
-                    foreach(int hand in new[]{-1,1})
-                    {
-                        var p=resized ? (521,hand*332,825) : (483,hand*345,771);
-                        Plate(ward,p,p,!up ? -1 : hand<0 ? 3 : 8,0,hand<0 ? GuardBrace.Port : GuardBrace.Starboard);
-                    }
-                    // The measured bow approach crossed the entire
-                    // lower body before the inset saddle. First entry, from
-                    // the native fixed triangles, wins in both postures. The
-                    // earlier profile still uses its level nose section.
-                    Plate(bow,(3448,0,385),(-550,0,524),grounded ? 0 : 1,grounded
-                        ? (resized ? .839796505 : .823119350) : (resized ? .734981410 : .746567756));
-                    if(grounded)
-                    {
-                        // Reject a filled waist, the open gap under the keel
-                        // and a glancing pass beside the folded chine.
-                        // Approach and retreat through the adjacent solid face.
-                        if(resized)
+                        var size=Scale.For(sides[target.Seat],Hull.Patrol);
+                        var fit=new GuardOracle(size);
+                        int x=target.MapX,y=target.MapY,z=CurrentPassages.Grade(x,y);
+                        int bearing=FlightBearing(target.FaceX,target.FaceY);
+                        var deck=new GuardDeck(CurrentPassages,size,x,y,bearing);
+                        (int X,int Y,int Z) World(double r,double f,double h)
                         {
-                            Plate(bow,(-252,-4,472),(-169,-12,518),-1,0);
-                            Plate(bow,(82,-143,391),(-318,-113,243),-1,0);
-                            Plate(bow,(155,13,540),(177,21,538),-1,0);
-                            Plate(bow,(155,26,558),(158,-13,543),0,.297665420);
-                            Plate(bow,(158,-13,543),(155,26,558),0,0);
+                            var p=deck.World(r,f,h);
+                            return (x+(int)Math.Round(p.X),y+(int)Math.Round(p.Y),z+(int)Math.Round(p.Z));
                         }
-                        else
+                        void Plate((int R,int F,int U) a,(int R,int F,int U) b,int part)
                         {
-                            Plate(bow,(-241,16,447),(-166,9,490),-1,0);
-                            Plate(bow,(66,-134,364),(-295,-106,225),-1,0);
-                            Plate(bow,(128,33,512),(149,41,511),-1,0);
-                            Plate(bow,(129,48,529),(131,7,514),0,.313891620);
-                            Plate(bow,(131,7,514),(129,48,529),0,0);
+                            var p=World(a.R*fit.Right,a.F*fit.Forward,a.U*fit.Up);
+                            var q=World(b.R*fit.Right,b.F*fit.Forward,b.U*fit.Up);
+                            Probe(target,new Segment(p.X,p.Y,p.Z,q.X,q.Y,q.Z),part);
+                        }
+                        if(target.Seat==1)
+                        {
+                            // Native saddle above the continuous shell. Test
+                            // waist indentation, keel gap, chamfer, entry and
+                            // retreat, including a ray starting in material.
+                            Plate((0,0,200),(0,0,1150),0);
+                            Plate((0,0,1150),(0,0,200),2);
+                            Plate((0,1200,740),(0,-350,740),0);
+                            Plate((215,-60,740),(215,-25,740),-1);
+                            Plate((0,-60,580),(0,-25,580),-1);
+                            Plate((192,-50,600),(192,-40,600),-1);
+                            Plate((215,-45,740),(215,-250,740),0);
+                            Plate((215,-250,740),(215,-45,740),0);
+                            continue;
+                        }
+                        Plate((0,0,200),(0,0,920),0);
+                        Plate((0,570,570),(0,555,570),-1);
+                        // The native shin has two rails and an open middle.
+                        // Compute the pin and the grounded heel independently,
+                        // then cut each rail normally at half its actual run.
+                        foreach(int side in new[]{-1,1})
+                        {
+                            double gauge=Math.Min(fit.Right,fit.Forward);
+                            double hip=side*322*fit.Right,foot=side*665*fit.Right,rim=108*gauge;
+                            double height=440*fit.Up;
+                            double Rise(double r,double f)
+                            {
+                                var p=deck.World(r,f,0);
+                                return CurrentPassages.Grade(x+(int)Math.Round(p.X),y+(int)Math.Round(p.Y))-z-p.Z;
+                            }
+                            double lift=Math.Max(Rise(foot,0),Math.Max(Math.Max(Rise(foot-rim,0),Rise(foot+rim,0)),
+                                Math.Max(Rise(foot,-rim),Rise(foot,rim))));
+                            var shift=deck.Local(0,0,lift);
+                            double dr=foot-hip+shift.R,df=shift.F,du=70*gauge-height+shift.U;
+                            double norm=Math.Sqrt(dr*dr+du*du);
+                            (int X,int Y,int Z) Rail(double offset) =>
+                                World(hip+.5*dr-offset*gauge*du/norm,.5*df,height+.5*du+offset*gauge*dr/norm);
+                            double Across((int X,int Y,int Z) point)
+                            {
+                                var p=deck.Local(point.X-x,point.Y-y,point.Z-z);
+                                return ((p.U-height)*dr-(p.R-hip)*du)/(gauge*norm);
+                            }
+                            var gap=Rail(0);
+                            Probe(target,new Segment(gap.X,gap.Y,gap.Z,gap.X,gap.Y,gap.Z),-1);
+                            foreach(int rail in new[]{-1,1})
+                            {
+                                var p=Rail(rail*95);
+                                var q=Rail(rail*48);
+                                var shot=new Segment(p.X,p.Y,p.Z,q.X,q.Y,q.Z);
+                                if(!up) { Probe(target,shot,-1); continue; }
+                                double t=(rail*67-Across(p))/(Across(q)-Across(p));
+                                int part=5+(side<0 ? 0 : 4)+(rail<0 ? 0 : 1);
+                                Probe(target,shot,part,side<0 ? GuardBrace.Port : GuardBrace.Starboard,t);
+                            }
                         }
                     }
                     foreach(var target in new[]{ward,slope})
@@ -807,13 +937,6 @@ namespace Crossing
             catch(InvalidOperationException) { return; }
             catch(ArgumentOutOfRangeException) { return; }
             throw new InvalidOperationException("Accepted "+why);
-        }
-
-        internal void CheckLegacyFlightCut()
-        {
-            EnterPhase(RidgePhase.Travel);
-            try { RejectFlightProbe(BeginFlightContacts,"historical survey flight cut"); }
-            finally { EnterPhase(RidgePhase.Idle); }
         }
 
         // Deliberately overlapping stationary inputs isolate rank ties
@@ -890,7 +1013,7 @@ namespace Crossing
                 PrepareCandidates(RidgePhase.Combat);
                 var field=CurrentPassages;
 
-                void Probe(RidgeFlightSweep.Segment s,int owner,string label,int? expected=null,double? time=null,double duration=1)
+                RidgeFlightSweep.Hit Probe(RidgeFlightSweep.Segment s,int owner,string label,int? expected=null,double? time=null,double duration=1)
                 {
                     var result=RidgeFlightSweep.Terrain(s,field,out var first);
                     if(result==TerrainResult.Unsupported) throw new InvalidOperationException("Invalid fixture "+label);
@@ -907,7 +1030,7 @@ namespace Crossing
                         int z=field.Grade(x,y),endZ=field.Grade(u.MapX,u.MapY);
                         RidgeFlightSweep.Hit sample;
                         if(u.Kind==Hull.Patrol)
-                            sample=new GuardOracle(size).Sweep(s,u,x,y,z,endZ,duration);
+                            sample=new GuardOracle(size).Sweep(s,u,x,y,z,endZ,duration,field);
                         else
                             RidgeFlightSweep.Actor(s,RidgeBody.From(u.Kind,x,y,u.Heading,u.FaceX,u.FaceY,side,Scale),
                                 u.MapX-x,u.MapY-y,z,endZ,size.Height,out sample,duration);
@@ -925,6 +1048,7 @@ namespace Crossing
                         time.HasValue && !Same(at.Time,time.Value))
                         throw new InvalidOperationException($"{label} expected {expected}@{time:R}, exhaustive {id}@{first.Time:R}/{first.Part}, indexed {actual}@{at.Time:R}/{at.Part}");
                     probes++;
+                    return at;
                 }
 
                 foreach(var start in starts)
@@ -937,7 +1061,11 @@ namespace Crossing
                     int r=Scale.Sweep(u.Kind);
                     // No implicit target or source lookup. A launched round
                     // can outlive its owner. This invalid ID is deliberately absent.
-                    Probe(new RidgeFlightSweep.Segment(u.MapX,u.MapY,z,u.MapX,u.MapY,z),int.MaxValue,"occupied rank",u.Id,0);
+                    var frame=new GuardDeck(field,size,start.X,start.Y,FlightBearing(u.FaceX,u.FaceY));
+                    var core=frame.World(0,0,new GuardOracle(size).Mid);
+                    int cx=start.X+(int)Math.Round(core.X),cy=start.Y+(int)Math.Round(core.Y);
+                    int cz=field.Grade(start.X,start.Y)+(int)Math.Round(core.Z);
+                    Probe(new Segment(cx,cy,cz,cx,cy,cz),int.MaxValue,"occupied rank",u.Id,0);
                     var shortRay=new RidgeFlightSweep.Segment(start.X-r,start.Y,z,u.MapX+r,u.MapY,z);
                     Probe(shortRay,source,"forward");
                     Probe(new RidgeFlightSweep.Segment(shortRay.TX,u.MapY,z,shortRay.X,start.Y,z),source,"reverse");
@@ -965,25 +1093,46 @@ namespace Crossing
                     if(d<4 || d>=half || u.MapY!=y || u.FaceX<=0 || u.FaceY!=0 || !CombatBody(u).Core.Contains(u.MapX,y) ||
                         CombatBody(u).Core.Contains(u.MapX,y+1))
                         throw new InvalidOperationException($"Expected eastbound instant point, got {d},{u.MapY-y} facing {u.FaceX},{u.FaceY}");
-                    int back=x-(int)Math.Round(half)+d/2,front=x+(int)Math.Round(half)+d/2;
+                    var deck=new GuardDeck(field,size,x,y,FlightBearing(u.FaceX,u.FaceY));
+                    int dz=field.Grade(x+d,y)-baseZ;
                     int radius=(int)Math.Ceiling(2*w);
-                    double early=(radius-w)/(2*radius),late=1-w/(2*radius);
-                    // Final pose alone misses the first crossing. The initial
-                    // pose alone hits the late miss and misses the leading edge.
-                    Probe(new RidgeFlightSweep.Segment(back,y-radius,z,back,y+radius,z),source,"departing edge",ally,early);
-                    Probe(new RidgeFlightSweep.Segment(back,y+radius,z,back,y-radius,z),source,"reversed edge",ally,early);
-                    Probe(new RidgeFlightSweep.Segment(back,y-2*radius,z,back,y,z),source,"moved away",0);
-                    Probe(new RidgeFlightSweep.Segment(front,y-2*radius,z,front,y,z),source,"approaching edge",ally,late);
-                    Probe(new RidgeFlightSweep.Segment(front,y-2*radius,z,front,y,z),source,"expired before arrival",0,duration:.25);
-                    Probe(new RidgeFlightSweep.Segment(back,y-2*radius,z,back,y,z),source,"early trailing edge",ally,late,.25);
-                    int edge=y+(int)Math.Floor(w);
-                    Probe(new RidgeFlightSweep.Segment(x,edge,z,x+d,edge,z),source,"last occupied mm",ally,0);
-                    Probe(new RidgeFlightSweep.Segment(x,edge+1,z,x+d,edge+1,z),source,"first empty mm",0);
-                    int gap=baseZ+(int)Math.Round(150*fit.Up);
-                    Probe(new RidgeFlightSweep.Segment(x-radius,y,gap,x+d+radius,y,gap),source,"leg gap",0);
-                    Probe(new RidgeFlightSweep.Segment(x,y+size.HalfX+1,z,x+d,y+size.HalfX+1,z),source,"one mm wide",0);
-                    int high=Math.Max(baseZ,field.Grade(x+d,y))+size.Height+1;
-                    Probe(new RidgeFlightSweep.Segment(x,y,high,x+d,y,high),source,"one mm high",0);
+                    // Offset a cross-cut by half of the actual displacement.
+                    // The end pose alone misses the early trailing contact.
+                    // The starting pose alone misses the late leading one.
+                    Segment Cut(int end,int start,int finish)
+                    {
+                        var p=deck.World(start,end*half,510*fit.Up);
+                        var q=deck.World(finish,end*half,510*fit.Up);
+                        return new Segment(x+(int)Math.Round(p.X+d*.5),y+(int)Math.Round(p.Y),
+                            baseZ+(int)Math.Round(p.Z+dz*.5),x+(int)Math.Round(q.X+d*.5),
+                            y+(int)Math.Round(q.Y),baseZ+(int)Math.Round(q.Z+dz*.5));
+                    }
+                    var rear=Cut(-1,-2*radius,0);
+                    var nose=Cut(1,-2*radius,0);
+                    var early=Probe(Cut(-1,-radius,radius),source,"departing edge",ally);
+                    var reverse=Probe(Cut(-1,radius,-radius),source,"reversed edge",ally);
+                    Probe(rear,source,"moved away",0);
+                    var late=Probe(nose,source,"approaching edge",ally);
+                    Probe(nose,source,"expired before arrival",0,duration:.25);
+                    var shortHit=Probe(rear,source,"early trailing edge",ally,duration:.25);
+                    if(early.Time is <=0 or >=.5 || reverse.Time is <=0 or >=.5 ||
+                        late.Time is <=.5 or >=1 || shortHit.Elapsed is <=0 or >=.25)
+                        throw new InvalidOperationException("Guard contact escaped the expected movement interval");
+                    // Intersect the measured right face with a line parallel
+                    // to world Y. Carry the complete chassis motion, including
+                    // vertical travel, so exactly one mm changes the verdict.
+                    var mid=deck.World(0,0,510*fit.Up);
+                    int mx=(int)Math.Round(mid.X),mz=(int)Math.Round(mid.Z);
+                    int edge=(int)Math.Floor((w-deck.Local(mx,0,mz).R)/deck.Local(0,1,0).R);
+                    Segment Along(int across)=>new Segment(x+mx,y+across,baseZ+mz,x+mx+d,y+across,baseZ+mz+dz);
+                    Probe(Along(edge),source,"last occupied mm",ally,0);
+                    Probe(Along(edge+1),source,"first empty mm",0);
+                    var low=deck.World(0,0,150*fit.Up);
+                    int ax=x+(int)Math.Round(low.X),ay=y+(int)Math.Round(low.Y),az=baseZ+(int)Math.Round(low.Z);
+                    Probe(new Segment(ax,ay,az,ax+d,ay,az+dz),source,"leg gap",0);
+                    Probe(Along(edge+size.HalfX+1),source,"outside width",0);
+                    int high=Math.Max(baseZ,baseZ+dz)+size.Height+1;
+                    Probe(new Segment(x,y,high,x+d,y,high),source,"one mm high",0);
                     int far=field.Grade(victim.MapX,y)+Scale.For(sides[victim.Seat],victim.Kind).Height/4;
                     // Pass through the occupied core on the way to the
                     // tower. A line through empty clearance cannot occlude it.

@@ -6,14 +6,14 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        private int OtherEnd(Unit u) => layout.FreeSpans ? u.SpanFarY : u.SpanSite;
+        private int OtherEnd(Unit u) => layout.FreePlacement ? u.SpanFarY : u.SpanSite;
 
         // Two seats can independently choose the same empty accounting row.
         // Resolve only a newly observed conflict or a physical handoff. Never
         // move an anchor, an installed row, a repair or a paid first section.
         private void SeparateBridgeRow(Unit u,RidgeMap map,int occupied)
         {
-            if(!map.FreeSpans || u.Span<2 || u.WorkTicks!=u.ConstructionTicks ||
+            if(!map.FreePlacement || u.Span<2 || u.WorkTicks!=u.ConstructionTicks ||
                 ((map.BuiltMask|occupied)&(1<<u.Span))==0) return;
             if((map.BuiltMask&(1<<u.Span))!=0 && RidgeMap.DecksOverlap(u.SpanSite,u.SpanFarY,
                 map.SpanNearY(u.Span),map.SpanFarY(u.Span))) return;
@@ -33,7 +33,7 @@ namespace Crossing
 
         private static bool ConflictingBridge(RidgeMap map,int span,int site,int far)
         {
-            if(!map.FreeSpans) return RidgeBridgePermit.Unavailable(map,span,site,site);
+            if(!map.FreePlacement) return RidgeBridgePermit.Unavailable(map,span,site,site);
             if(map.Open(span)) return true;
             if((map.BuiltMask&(1<<span))!=0)
                 return map.SpanNearY(span)!=site || map.SpanFarY(span)!=far;
@@ -69,7 +69,7 @@ namespace Crossing
 
         private bool ApproachBridge(Unit u,int span,int bank,int west,int east)
         {
-            if(!layout.FreeSpans) return RidgeRoute(u,RidgeBridgePermit.StandX(layout,span,bank,u.Kind),west);
+            if(!layout.FreePlacement) return RidgeRoute(u,RidgeBridgePermit.StandX(layout,span,bank,u.Kind),west);
             for(int i=0;i<BridgeFaces;i++)
             {
                 var p=BridgeFace(bank,west,east,u.Kind,i);

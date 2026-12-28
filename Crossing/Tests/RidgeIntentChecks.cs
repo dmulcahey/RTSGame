@@ -451,8 +451,7 @@ namespace Crossing
         }
 
         private static Duel IntentRiver() => new Duel(Arena.Ridge, Side.Custodians, Side.FarShore,
-            RiverSettings(false), survey:RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds(),
-            worldScale:true);
+            RiverSettings(false), survey:RidgeMap.Generate(68231, false));
 
         internal static void InterruptedRally()
         {
@@ -488,79 +487,90 @@ namespace Crossing
 
         internal static void InterruptedMarch()
         {
-            foreach (bool between in new[] { false, true })
-            {
-                var d = IntentRiver();
-                using var capture = Scenario.Record(d, 90, 30, seed:68231);
-                CapacityStart(d);
-                int id = d.SpanFixture(0, Hull.Worker, 0, -16000, ore:true);
-                int x = OriginX + 18000, y = d.View(0).Layout.MainY;
-                const OrderFlags policy = Direct | Exact;
-                if (between)
-                    Require(d.Apply(0, new Directive(Maneuver.March, id, OriginX - 14000, y, flags:policy)),
-                        "Short near-bank leg rejected");
-                var first = new Directive(Maneuver.March, id, x, y, flags:between ? policy | Append : policy);
-                var last = new Directive(Maneuver.March, id, x + 4000, y, flags:policy | Append);
-                Require(d.Apply(0, first) && d.Apply(0, last), "Cross-bank queue");
-                Advance(d, 2);
-                d.CutBoth();
-                Advance(d, 3 * Rate);
-                var held = Actor(d, 0, id);
-                Require(held.RouteHeld && held.Standby == Standby.NoLane && held.TargetX == x && held.TargetY == y &&
-                    held.Orders.SequenceEqual(new[] { last }) && held.Flags == policy && held.Cargo == 7 &&
-                    d.View(0).Layout.OpenMask == 0,
-                    $"Cut between legs={between}, target ({held.TargetX},{held.TargetY}), {held.State}, {held.Orders.Length} queued");
-                var own = ShelterPacket(d, 0).Units.Single(c => c.Id == id);
-                var other = ShelterPacket(d, 1).Units.Single(c => c.Id == id);
-                Require(own.RouteHeld && own.State == Work.Blocked && own.TargetX == x && own.TargetY == y &&
-                    own.Orders.SequenceEqual(held.Orders) && !other.RouteHeld && other.Flags == OrderFlags.None &&
-                    other.Orders.Length == 0 && other.TargetX == other.X && other.TargetY == other.Y,
-                    "Held waypoint or pending route missing from owner packet or disclosed to opponent");
+            // A non-Direct leg can be held with only a pending queue, or
+            // already activated from that queue. The controller must keep
+            // both reservations through retry and release them on arrival.
+            foreach (var policy in new[] { Direct | Exact, OrderFlags.None })
+            foreach (bool between in new[] { false, true }) CheckInterruptedMarch(policy,between);
+            Console.WriteLine("PASS held direct and queued marches, restoration, stop, replacement and physical arrival");
+        }
 
-                var history = RecordedMatch.Read(capture.Capture().Encode());
-                history.Verify();
-                int heldTick=d.Tick;
-                var stopped = Scenario.Fork(history, d.Tick);
-                var replaced = Scenario.Fork(history, d.Tick);
-                Require(stopped.SaveState().SequenceEqual(d.SaveState()), "Held itinerary failed restoration");
-                Order(stopped, 0, Maneuver.Stop, id);
-                var alternate = new Directive(Maneuver.March, id, held.X - 1200, y, flags:policy);
-                Require(replaced.Apply(0, alternate) && !d.Apply(1, alternate) &&
-                    !d.Apply(0, new Directive(Maneuver.March, id, int.MaxValue, y, flags:policy)),
-                    "Replacement or authority check failed while held");
-                foreach (var branch in new[] { d, stopped, replaced })
-                {
-                    branch.RestoreIntentPassage();
-                    Advance(branch, Rate * 3);
-                }
-                Scenario.Isolated(() =>
-                {
-                    var scan=Scenario.Fork(history,heldTick);
-                    scan.CountDueWork(true);
-                    scan.RestoreIntentPassage();
-                    Advance(scan,Rate*3);
-                    Require(scan.SaveState().SequenceEqual(d.SaveState()), "Restored retry tick diverged from full scan");
-                });
-                var active = Actor(d, 0, id);
-                Require(!active.RouteHeld && active.TargetX == x && active.TargetY == y && active.X > held.X &&
-                    active.Orders.SequenceEqual(new[] { last }) && active.Cargo == 7,
-                    "Reopened crossing skipped a point, dropped cargo or stranded the queue");
-                Require(At(Actor(stopped, 0, id), (held.X, held.Y)) && At(Actor(replaced, 0, id), (alternate.X, alternate.Y)) &&
-                    new[] { stopped, replaced }.All(branch => Actor(branch, 0, id).Orders.Length == 0 &&
-                        !Actor(branch, 0, id).RouteHeld && Actor(branch, 0, id).State == Work.Idle),
-                    "Reopening resurrected a canceled or replaced route");
-                Until(d, Rate * 60, () => Actor(d, 0, id).Orders.Length == 0, "Second point never activated");
-                Require(At(Actor(d, 0, id), (x, y)), "Released the second point before physical arrival");
-                Until(d, Rate * 10, () => At(Actor(d, 0, id), (last.X, last.Y)), "Last waypoint never reached");
+        private static void CheckInterruptedMarch(OrderFlags policy,bool between)
+        {
+            var d = IntentRiver();
+            using var capture = Scenario.Record(d, 90, 30, seed:68231);
+            CapacityStart(d);
+            int id = d.SpanFixture(0, Hull.Worker, 0, -16000, ore:true);
+            int x = OriginX + 18000, y = d.View(0).Layout.MainY;
+            bool delegated=policy==OrderFlags.None;
+            var activePolicy=between && delegated ? Append : policy;
+            if (between)
+                Require(d.Apply(0, new Directive(Maneuver.March, id, OriginX - 14000, y, flags:policy)),
+                    "Short near-bank leg rejected");
+            var first = new Directive(Maneuver.March, id, x, y, flags:between ? policy | Append : policy);
+            var last = new Directive(Maneuver.March, id, x + 4000, y, flags:policy | Append);
+            Require(d.Apply(0, first) && d.Apply(0, last), "Cross-bank queue");
+            Advance(d, 2);
+            d.CutBoth();
+            Advance(d, 3 * Rate);
+            var held = Actor(d, 0, id);
+            Require(held.RouteHeld && held.Standby == Standby.NoLane && held.TargetX == x && held.TargetY == y &&
+                held.Orders.SequenceEqual(new[] { last }) && held.Flags == activePolicy && held.Cargo == 7 &&
+                d.View(0).Layout.OpenMask == 0,
+                $"Cut between legs={between}, target ({held.TargetX},{held.TargetY}), {held.State}, {held.Orders.Length} queued");
+            if(delegated) d.CheckMarchOffers(0,0,id);
+            var own = ShelterPacket(d, 0).Units.Single(c => c.Id == id);
+            var other = ShelterPacket(d, 1).Units.Single(c => c.Id == id);
+            Require(own.RouteHeld && own.State == Work.Blocked && own.TargetX == x && own.TargetY == y &&
+                own.Orders.SequenceEqual(held.Orders) && !other.RouteHeld && other.Flags == OrderFlags.None &&
+                other.Orders.Length == 0 && other.TargetX == other.X && other.TargetY == other.Y,
+                "Held waypoint or pending route missing from owner packet or disclosed to opponent");
+
+            var history = RecordedMatch.Read(capture.Capture().Encode());
+            history.Verify();
+            int heldTick=d.Tick;
+            var stopped = Scenario.Fork(history, d.Tick);
+            var replaced = Scenario.Fork(history, d.Tick);
+            Require(stopped.SaveState().SequenceEqual(d.SaveState()), "Held itinerary failed restoration");
+            Order(stopped, 0, Maneuver.Stop, id);
+            var alternate = new Directive(Maneuver.March, id, held.X - 1200, y, flags:policy);
+            Require(replaced.Apply(0, alternate) && !d.Apply(1, alternate) &&
+                !d.Apply(0, new Directive(Maneuver.March, id, int.MaxValue, y, flags:policy)),
+                "Replacement or authority check failed while held");
+            foreach (var branch in new[] { d, stopped, replaced })
+            {
+                branch.RestoreIntentPassage();
+                Advance(branch, Rate * 3);
             }
-            Console.WriteLine("PASS route cut during and between legs, restoration, Stop, replacement and physical arrival");
+            Scenario.Isolated(() =>
+            {
+                var scan=Scenario.Fork(history,heldTick);
+                scan.CountDueWork(true);
+                scan.RestoreIntentPassage();
+                Advance(scan,Rate*3);
+                Require(scan.SaveState().SequenceEqual(d.SaveState()), "Restored retry tick diverged from full scan");
+            });
+            if(delegated) d.CheckMarchOffers(0,0,id);
+            var active = Actor(d, 0, id);
+            Require(!active.RouteHeld && active.TargetX == x && active.TargetY == y && active.X > held.X &&
+                active.Orders.SequenceEqual(new[] { last }) && active.Cargo == 7,
+                "Reopened crossing skipped a point, dropped cargo or stranded the queue");
+            Require(At(Actor(stopped, 0, id), (held.X, held.Y)) && At(Actor(replaced, 0, id), (alternate.X, alternate.Y)) &&
+                new[] { stopped, replaced }.All(branch => Actor(branch, 0, id).Orders.Length == 0 &&
+                    !Actor(branch, 0, id).RouteHeld && Actor(branch, 0, id).State == Work.Idle),
+                "Reopening resurrected a canceled or replaced route");
+            Until(d, Rate * 60, () => Actor(d, 0, id).Orders.Length == 0, "Second point never activated");
+            Require(At(Actor(d, 0, id), (x, y)), "Released the second point before physical arrival");
+            if(delegated) d.CheckMarchOffers(0,0,id);
+            Until(d, Rate * 10, () => At(Actor(d, 0, id), (last.X, last.Y)), "Last waypoint never reached");
+            if(delegated) d.CheckMarchOffers(0,id);
         }
 
         private static Duel IntentMatch(bool fog = false)
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore,
-                RiverSettings(fog), solo:true, worldScale:true);
-            Require(game.Apply(0, Ready) && game.Apply(1, Ready) && game.View(0).Layout.WorldScale,
+                RiverSettings(fog), solo:true);
+            Require(game.Apply(0, Ready) && game.Apply(1, Ready) && ReferenceEquals(game.View(0).Layout.Scale,game.Scale),
                 "Tactical orders require a scaled Ridge match");
             return game;
         }
@@ -641,7 +651,7 @@ namespace Crossing
                 "Append changed the active leg or exposed private intent");
             Require(!d.Apply(1, second) && !d.Apply(0, new Directive(Maneuver.Attack, id, id, flags:Append)) &&
                 !d.Apply(0, new Directive(Maneuver.March, id, int.MaxValue, y, flags:Cautious)) &&
-                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March, id, first.X, y, flags:Direct | Cautious), true, true) &&
+                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March, id, first.X, y, flags:Direct | Cautious), true) &&
                 Actor(d, 0, id).Orders.SequenceEqual(waiting.Orders) && Actor(d, 0, id).Flags == first.Flags,
                 "Foreign or invalid order changed a paid or active route");
             d.Step();
@@ -712,8 +722,11 @@ namespace Crossing
             control.Step();
             var fighting = Actor(d, 0, id);
             Require(fighting.X == x && fighting.TargetX == x - 1600 && fighting.FiringAt == nearby &&
-                Actor(d, 0, nearby).Health < hp && Actor(control, 0, id).X < x,
-                "Attack-move did not pause for local fire or March was diverted");
+                Actor(d, 0, nearby).Health == hp && Actor(control, 0, id).X < x,
+                "Attack-move did not pause for launch or March was diverted");
+            var hit = CompleteGuardStrike(d, 0, id, nearby);
+            Require(hit.Damage > 0 && Actor(d, 0, nearby).Health == hp - hit.Damage,
+                "Attack-move round did not hit the nearby worker");
             d.StrikeSite(nearby);
             Until(d, Rate * 10, () => Actor(d, 0, id).X == x - 1600, "Attack-move lost original endpoint");
             Console.WriteLine("PASS attack-move pauses, fires through combat and resumes the route");
@@ -802,20 +815,15 @@ namespace Crossing
 
         private static void NorthernIntent()
         {
-            var survey = RidgeMap.Generate(68231).WithFrontier(true, true);
+            var survey = RidgeMap.Generate(68231);
             var d = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, RiverSettings(false),
-                survey:survey, worldScale:true);
+                survey:survey);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Northern readiness");
             using var capture = Scenario.Record(d, seed:68231);
-            int middle = (RidgeMap.ShelfEntry + RidgeMap.OldNorth) / 2;
-            int worker = d.SpanFixture(0, Hull.Worker, 0, 0, ore:true);
-            var start = survey.SurveyPoint(0, survey.GateRadius(0), middle + 12000);
-            d.StageReach(worker, start);
-            for (int i = 0; i < 2; i++)
-            {
-                int gun = d.SpanFixture(1, Hull.Patrol, 0, 0);
-                d.StageReach(gun, survey.SurveyPoint(0, survey.GateRadius(i), middle));
-            }
+            var start = d.View(0).HomeWorks.Ore(survey,0);
+            Require(!d.View(0).Layout.Blocked(start.X,start.Y),"Unsupported northern pickup");
+            int worker = d.FleetActor(0,Hull.Worker,start,loaded:true);
+            CoverWorker(d,0,worker,-1);
             int node = HomeNode(d.View(0).HomePad);
             int stock = d.View(0).Stock;
             Require(d.Apply(0, new Directive(Maneuver.Gather, worker, node, flags:Cautious)),
@@ -833,7 +841,7 @@ namespace Crossing
             Require(!moving.RouteHeld && !At(moving, start) && moving.Cargo == 7 &&
                 d.HarvestSample(worker).Receiver == recipient && d.View(0).Stock == stock,
                 "Northern safety review overrode the direct haul");
-            Console.WriteLine("PASS northern two-gate hold and explicit release with the original recipient");
+            Console.WriteLine("PASS northern covered pickup hold and explicit release with the original recipient");
         }
 
         private static void RallyIntent()

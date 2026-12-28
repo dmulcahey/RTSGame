@@ -10,7 +10,7 @@ Choose a faction, then **Skirmish vs AI**. Far Shore starts with Lintel. The Cus
 
 ### Keep a map
 
-Open **Map**, choose a coast or inland survey, then review cover and resources. Use **Save new copy**, give the map a local name and choose **Terrain only** or **Terrain + ore**. Press Enter to save. A new copy keeps older revisions, even if you reuse a title. Reopening starts a fresh match. Player positions and personal preferences stay private.
+Open **Map**, choose a size, then review the terrain, cover and resources. Use **Save new copy**, give the map a local name and choose **Terrain only** or **Terrain + ore**. Press Enter to save. A new copy keeps older revisions, even if you reuse a title. Reopening starts a fresh match. Player positions and personal preferences stay private.
 
 ### Your first delivery
 
@@ -32,7 +32,7 @@ Standard settings allow 64 ground sites and 128 mobile units per side. Buildings
 
 ### Field operations
 
-Select a worker, producer or specialist and press **L** for **Operations**. A worker shows building sites. A producer lists its crews, prices and requirements. Pick an action, then click an eligible target or choose one from the list. Right-click to back out of targeting. On older fixed-pad maps, start a fresh free-placement board to use the specialist sites.
+Select a worker, producer or specialist and press **L** for **Operations**. A worker shows building sites. A producer lists its crews, prices and requirements. Pick an action, then click an eligible target or choose one from the list. Right-click to back out of targeting.
 
 | Select | Custodians | Far Shore |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ An opponent must see both the producer and its bay to see the assembly. Scouting
 
 ### Work the coast
 
-Open **Map** and choose **Random each game** for a fresh coast at each start. To preview a map first, choose **Roll new map**. A reroll keeps the selected survey style. New coastal surveys are 710 m wide on Compact and 790 m on Standard. Saved maps and replays keep their original terrain.
+Open **Map** and choose **Random each game** for a fresh coast at each start. To preview a map first, choose **Roll new map**. Choose **Compact** or **Standard** and check the displayed dimensions. To use a specific layout again, open a current saved map.
 
 Scout the shoreline for landing sites, rare ore and shoals. Look for a sea route around the headland to the far shore. Ridges and trees affect what scouts can see and where crews can pass. Bring an empty worker to clear a path through woods, or go around them.
 
@@ -121,15 +121,15 @@ Open **Match** on the faction emblem for faction details and **Surrender**. On a
 
 ### Choose a map and opponent
 
-Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the crossing position and set the number of possible starts. **Save new copy** keeps the terrain locally. Use **Load latest**, **Previous** or **Next** to reopen it. Choose **Random each game** for fresh geography. Choose **Richer** to split the ore across more sites, **Larger** to add terrain or **Combined** for both. Both players start with an eligible home area. Saving the public terrain does not fix an opponent’s location or save an ongoing battle.
+Use **Map** in the lobby to roll a board, choose Compact or Standard, adjust the crossing position and set the number of possible starts. **Save new copy** keeps the terrain locally. Use **Load latest**, **Previous** or **Next** to reopen it. Choose **Random each game** for fresh geography. Both players start with an eligible home area. Saving the public terrain does not fix an opponent’s location or save an ongoing battle.
 
 For solo play, choose a strategy and a raid memory interval in **Admin → Solo opponent**. **Home patrol reaction** sets how often free patrols can respond to visible raiders on their bank. Zero follows the planning interval under **Opening**. Changing this setting leaves automatic fire and the Watch playback speed alone. Each new battle starts with fresh AI memory.
 
-To try physical Guard shots, open **Admin → Solo pilot** before starting a match. Use a relief map or choose **Prepare relief map** to change the current map draft. Choose **Transit** for physical rounds. **Braced** adds breakable Guard supports. **Grounded** also tilts the hit surfaces of both factions’ Guard hulls with the terrain and plants the Far Shore Guard’s deployed braces on the slope. That can change which part a round hits. Adjust the launch speed in millimetres per second. **Original** cancels the combat change. The map draft is separate. Save your previous draft first if you want to keep it. Return to the desk and choose **Skirmish vs AI**. The pilot applies once at the next fresh solo launch. Resuming restores the match’s own rules. Invited matches and normal Watch starts keep their existing rules.
+Guard rounds travel through the world. Terrain tilts each Guard’s hull and positions the Far Shore Guard’s deployed braces. To change launch speed for the next solo game, open **Admin → Solo Guard speed**, choose **Custom** and adjust the speed. Choose **Standard** to restore the default.
 
-In **Braced** and **Grounded**, a penetrating Guard round can break a deployed Guard’s port or starboard support while leaving the hull intact. Select your Guard to check its condition. Losing either support removes its own deployed cover. You can pack up and move, but you must repair the supports to deploy again. A Worker, Cradle or Workshop can repair one support per paid service cycle before restoring hull health.
+A penetrating Guard round can break a deployed Guard’s port or starboard support while leaving the hull intact. Select your Guard to check its condition. Losing either support removes its own deployed cover. You can pack up and move, but you must repair the supports to deploy again. A Worker, Cradle or Workshop can repair one support per paid service cycle before restoring hull health.
 
-For a human match, both players need the same build and native helper. DL34 checks that both players and the helper use matching physical dimensions and capacity limits. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
+For a human match, both players need the same build and native helper. The connection checks that both players and the helper use matching physical dimensions and capacity limits. Select **This Mac only** or a private LAN address, **Host 1v1**, then **Copy private link**. The other player copies the invitation and clicks **Join copied link**. The guest gets the other faction. Both players can position their HQ before committing. Choose **Review rules & ready**, review the shared settings, then choose **Accept rules & ready**. Anyone holding the invitation can claim the guest seat. Use only a trusted network. Traffic is unencrypted and reconnect is unavailable. **Rescue exercise** opens the original scenario.
 
 ### Watch a simulation
 
@@ -149,9 +149,9 @@ From the lobby, open **Saves & replays**. Select an unfinished solo game and cho
 
 Finished solo games, matches you host and AI games you watch through the result appear here as replays. Choose **Watch replay** to open one paused. Drag the timeline and release it to jump. **Space** plays or pauses, **,** goes back one tick and **.** steps forward. Use **‹** and **›** to inspect orders at a single tick. Press **1** for the full map when available, **2** for West and **3** for East. Each bank shows its own view.
 
-To try a different order, pause at a playable point after deployment and before the result. Choose **Practice · West**. You take the west side in a new solo game against the AI. Save it to keep your branch. The original match remains available. For a file that has moved, select **Refresh**. Incompatible entries need the game version that wrote them.
+To try a different order, pause at a playable point after deployment and before the result. Choose **Practice · West**. You take the west side in a new solo game against the AI. Save it to keep your branch. The original match remains available. For a file that has moved, select **Refresh**. If the game reports an unsupported file, choose a current recording or start a new match.
 
-Older compatible matches keep their original map, rules and placement model. New matches on a saved map use current dimensions. A replay that fails its integrity or compatibility checks stays on disk for review.
+A supported save restores its map and rules. Rejected saves and recordings stay untouched on disk.
 
 #### Capture a problem or make a test
 

@@ -10,6 +10,159 @@ from test_feature_evidence import BATCH
 
 
 class GraphicsReceipt(unittest.TestCase):
+    def test_receiver_camera_uses_admitted_fresh_map(self):
+        import watch
+        # Keep all camera samples bound to the measured widths.
+        # A swapped size would use the wrong plant and receiver budget.
+        for seed, compact, code in ((905595137, False, "46E751A8"), (615, True, "DCB48A8C"),
+                                    (68231, False, "347CF298"), (249806689, True, "B7E5A630")):
+            with self.subTest(seed=seed):
+                self.assertEqual(watch.landscape_board(seed, compact), (code, 3026 if compact else 3506, 1442))
+                for bad in ((seed, not compact), (seed, int(compact)), (str(seed), compact)):
+                    with self.assertRaisesRegex(ValueError, "Unexpected landscape seed or width"):
+                        watch.landscape_board(*bad)
+
+    # One wet view in a reveal might contain rocks and shadows alone.
+    # Keep this independent of launch costs and individual camera positions.
+    def test_reveal_transition_routing(self):
+        import watch
+        def route(direct=2, mirror=0, shared=0, colour=0, casts=3, camera=True, rows=5):
+            data=(f" components=4 directOnly={direct} reflectedOnly={mirror} shared={shared} "
+                  f"shadowOnly={4-direct-mirror-shared} crossShadows=1 rejectedAfterSelection=0 "
+                  f"submittedRows={rows} draws=2 indices=15 casterIndices=9 directColorIndices=6 "
+                  f"reflectedColorIndices={colour} directCasterIndices=6 reflectedCasterIndices={casts} ")
+            return watch.arc_routing(data, camera)[4]
+        self.assertFalse(route())
+        self.assertFalse(route(camera=False, casts=0))
+        self.assertTrue(route(mirror=1, colour=3))
+        self.assertTrue(route(shared=1, colour=3))
+        for change in (dict(camera=False), dict(mirror=1), dict(shared=1), dict(colour=3),
+                       dict(rows=4), dict(direct=0), dict(camera=False, mirror=1, colour=3)):
+            with self.subTest(**change), self.assertRaises(ValueError):
+                route(**change)
+
+    # Lens inputs are bound to their surveyed player table. Revisit these
+    # controls when the actual coast or the reveal route changes. The mask
+    # pass separately establishes whether a sheltered surface contributed.
+    def test_reveal_and_cliff_lenses(self):
+        import watch
+
+        def digest(data):
+            return watch.stops.sha((json.dumps(data, separators=(",", ":")) + "\n").encode())
+
+        start = [-12, 9.301083, 300, 35, 48, -22]
+        reveal = dict(name="overview", seed=905595137, pose=start, lift=0, arc="reveal-east-37")
+        self.assertEqual(digest(reveal), watch.REVEAL)
+        self.assertTrue(watch.surveyed_camera(watch.ROOT, reveal["seed"], digest(reveal)))
+        self.assertFalse(watch.surveyed_camera(watch.ROOT, 615, digest(reveal)))
+        self.assertEqual(list(watch.arc_camera(0, watch.REVEAL)[0]), start)
+        for i, expected in ((18, (23.5, 7.30081225, 322.25, 84, 47.5, -16)),
+                            (36, (130, 1.3, 389, 133, 47, -10))):
+            for actual, target in zip(watch.arc_camera(i, watch.REVEAL)[0], expected):
+                self.assertAlmostEqual(actual, target, places=6)
+        for i in (-1, 37):
+            with self.assertRaises(ValueError):
+                watch.arc_camera(i, watch.REVEAL)
+        for z in (1064.0, 1072.0):
+            shot = dict(name="command", seed=615, pose=[-250.0, 0.0, z, 34.992081, 37.112202, -100.144422],
+                        lift=1.092083)
+            self.assertTrue(watch.surveyed_camera(watch.ROOT, 615, digest(shot)))
+            self.assertFalse(watch.surveyed_camera(watch.ROOT, 905595137, digest(shot)))
+            if z == 1072.0:
+                with self.assertRaisesRegex(ValueError, "expected water reflection"):
+                    watch.landscape_receipt("", False, digest(shot))
+            shot["pose"][2] += 1
+            self.assertFalse(watch.surveyed_camera(watch.ROOT, 615, digest(shot)))
+
+    def test_compact_cliff_return(self):
+        import watch
+
+        start = [-250.0, 0.0, 1064.0, 34.992081, 37.112202, -100.144422]
+        entry = dict(name="command", seed=615, pose=start, lift=1.092083, arc="cliff-return-37")
+        digest = watch.stops.sha((json.dumps(entry, separators=(",", ":")) + "\n").encode())
+        self.assertEqual(digest, watch.CLIFF)
+        self.assertTrue(watch.surveyed_camera(watch.ROOT, 615, digest))
+        self.assertFalse(watch.surveyed_camera(watch.ROOT, 905595137, digest))
+        self.assertTrue(watch.motion_source(entry, digest, 615, True))
+        self.assertFalse(watch.motion_source(entry, digest, 615, False))
+        self.assertFalse(watch.motion_source(dict(entry, lift=0), digest, 615, True))
+        for i, y, z in ((0, 22.783083, 1064), (9, 23.867583, 1068),
+                        (18, 24.952083, 1072), (36, 22.783083, 1064)):
+            pose = watch.arc_camera(i, digest)[0]
+            self.assertEqual(pose[0], start[0])
+            self.assertAlmostEqual(pose[1], y)
+            self.assertEqual(pose[2], z)
+            self.assertEqual(list(pose[3:]), start[3:])
+        for i in (-1, 37):
+            with self.assertRaises(ValueError):
+                watch.arc_camera(i, digest)
+        rows = [dict(pixelsSha256=str(min(i, 36-i))) for i in range(37)]
+        watch.motion_pixels(rows, digest)
+        with self.assertRaises(ValueError):
+            watch.motion_pixels(rows, watch.REVEAL)
+        rows[35] = rows[0]
+        with self.assertRaises(ValueError):
+            watch.motion_pixels(rows, digest)
+
+    # Deliberately staged receipts. A plausible camera list or a mirror flag
+    # alone does not prove the submitted work on either side of the turn.
+    def test_cliff_mirror_witnesses(self):
+        import watch
+
+        history = [10 <= i <= 26 for i in range(37)]
+        lines = ["PILOT GROUND submitted frame=1 managed=1",
+                 "PILOT GROUND proved=2 scratch=released frame=2"]
+        for i, mirror in enumerate([history[0], *history]):
+            slots = (3, 0) if mirror else (0,)
+            frame = 3*i + 3
+            colour = 3 if mirror else 0
+            lines.extend([f"LANDSCAPE STATIC cube=False views={len(slots)} meshes=2",
+                          "PILOT PLANTS sites=4",
+                          f"PILOT PLANT ROUTING mirror={mirror} components=4 directOnly=2 "
+                          f"reflectedOnly={int(mirror)} shared=0 shadowOnly={2-int(mirror)} crossShadows=1 "
+                          "rejectedAfterSelection=0 submittedRows=5 draws=2 indices=15 casterIndices=9 "
+                          f"directColorIndices=6 reflectedColorIndices={colour} directCasterIndices=6 "
+                          f"reflectedCasterIndices={colour}",
+                          "PILOT PLANTS DIRECT rows=5 batches=2 indices=15 casters=9 "
+                          "allocatedPoseBytes=1 catalogueRows=0"])
+            for slot in slots:
+                lines.extend([f"PILOT CAMERA slot={slot} mirror={slot == 3} begin frame={frame}",
+                              f"PILOT CAMERA slot={slot} marker=sent frame={frame}"])
+            lines.extend(f"PILOT CAMERA slot={slot} proven=True frame={frame+1}" for slot in slots)
+        log = "\n".join(lines)
+        receipt = watch.landscape_receipt
+        self.assertEqual(len(receipt(log, history, watch.CLIFF)), 38)
+        for invalid in ([False]*37, [True]*37, history[:-1], history[:-1]+[True],
+                        [True]+history[1:], history[:18]+[False]+history[19:],
+                        history[:9]+[True]+history[10:], [int(v) for v in history], False):
+            with self.subTest(history=invalid), self.assertRaises(ValueError):
+                receipt(log, invalid, watch.CLIFF)
+        for bad in (log.replace("slot=3 proven=True", "slot=3 proven=False", 1),
+                    log.replace("ROUTING mirror=False", "ROUTING mirror=True", 1),
+                    log.replace("slot=0 marker=sent frame=3", "slot=0 marker=sent frame=4", 1),
+                    "\n".join(lines[:-1])):
+            with self.assertRaises(ValueError):
+                receipt(bad, history, watch.CLIFF)
+
+    def test_surveyed_cameras_require_exact_player_entry(self):
+        import watch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = root / "Crossing/Assets/Client/WatchLandscape.cs"
+            path.parent.mkdir(parents=True)
+            digest = "d" * 64
+            table = 'private const string StillSurvey = @"\n68231 ' + digest + '\n";'
+            path.write_text(table)
+            self.assertTrue(watch.surveyed_camera(root, 68231, digest))
+            self.assertFalse(watch.surveyed_camera(root, 68231, digest[:-1]))
+            self.assertFalse(watch.surveyed_camera(root, 615, digest))
+            self.assertFalse(watch.surveyed_camera(root, 68231, "a" * 64))
+            self.assertFalse(watch.surveyed_camera(root, 68231, watch.REVEAL))
+            for damaged in ("", table + table, table[:-2], table.replace("68231", "?")):
+                path.write_text(damaged)
+                with self.subTest(damaged=damaged), self.assertRaises(ValueError):
+                    watch.surveyed_camera(root, 68231, digest)
+
     def test_pass_selection_requires_one_untimed_sequence_and_family(self):
         import contextlib
         import io

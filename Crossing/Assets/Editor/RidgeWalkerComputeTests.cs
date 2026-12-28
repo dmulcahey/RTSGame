@@ -94,7 +94,7 @@ namespace Crossing.Editor
                 source.transform.position = new Vector3(0,ValleyFall.Water+8,-15);
                 source.transform.LookAt(new Vector3(0,ValleyFall.Water,5));
                 using var river = new RiverMirror(source,"WorkerCompute",wideRiver:true);
-                river.Prepare();
+                river.Prepare(RiverMirrorFormatTests.WaterAt(new Vector3(0, ValleyFall.Water, 5)));
                 Check(river.Lens.enabled,"River projection unavailable.");
                 Dispatch(source,river.Lens);
             }

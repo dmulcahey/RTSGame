@@ -1,6 +1,7 @@
 """Negative controls for the package gate and offscreen completion. Never start a player."""
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -68,10 +69,19 @@ class StageSmoke(unittest.TestCase):
                 smoke.graphics(invalid)
 
     @staticmethod
-    def menu_log(version):
+    def menu_log(survey):
+        catalogue = ",".join(f"{key}:{value}" for key, value in survey["localDefaults"].items())
         return (LOBBY+
-                f"Stage menu draws=-7,1 repeated=False board=A0001111 v={version} width=790 "
-                "relief=True pov=-1 rules=initial sky=Day quality=PC\n"
+                f"Stage geometry marginMm={survey['marginMm']} topMm={survey['topMm']} bottomMm={survey['bottomMm']} "
+                f"expectedWidth={survey['width']} expectedHeight={survey['height']} expectedBoard=A0001111 "
+                "sameSurvey=True expanded=True rich=True freePlacement=True mainReaches=9 channelDriftMm=52000 cliffWalls=31\n"
+                f"Stage defaults ordinary=True defaults=True standardRules=DEF01234 guardSpeedMmPerSecond={survey['guardSpeedMmPerSecond']} "
+                f"local={catalogue}\n"
+                f"Stage menu draws=-7,1 repeated=False board=A0001111 v={survey['version']} "
+                f"width={survey['width']} height={survey['height']} relief=True pov=-1 rules=DEF01234 sky=Day quality=PC\n"
+                f"Stage terrain bankVertices=84000 bankIndices=120000 bankTriangles=40000 bankWidthMm={survey['marginMm']*2} "
+                "channelVertices=32000 channelIndices=90000 channelTriangles=30000 "
+                f"channelEndMm={survey['basinEndMm']} channelSpanMm=131000 habitat=True heights=True foliage=True\n"
                 "Stage landform acrossMm=700 alongMm=1020 shoreRiseMm=3250 dry=True approach=-200000,-389000\n"
                 "Stage ground floor=True litter=True ballast=True shader=Crossing/ValleySurface\n"
                 "Stage inspection patrol=13 seat=0 at=-201000,-32000\n"
@@ -79,22 +89,35 @@ class StageSmoke(unittest.TestCase):
                 "Input System module state changed to: Shutdown.\n")
 
     @staticmethod
-    def recorded_menu(version):
-        return dict(BoardVersion=version, BoardCode="A0001111", WorldScale=True, Staged=False,
-                    rules="initial", StartTick=0, EndTick=541, InputCount=2, FinalFingerprint="A"*64)
+    def recorded_menu(survey):
+        return dict(BoardVersion=survey["version"], layoutVersion=survey["version"],
+                    BoardCode="A0001111", Seed=(-7 & 0x7fffffff),
+                    guardSpeedMmPerSecond=survey["guardSpeedMmPerSecond"],
+                    aimRevision=survey["aimRevision"], patrolGeometry=survey["patrolGeometry"],
+                    paired=True, FreeSites=True, CanWatch=True, Solo=False, Staged=False,
+                    rules="DEF01234", StartTick=0, EndTick=541, InputCount=2, FinalFingerprint="A"*64)
+
+    @staticmethod
+    def copy_menu_inputs(project):
+        for key in smoke.MENU_INPUTS:
+            item = project / key
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes((smoke.ROOT / key).read_bytes())
+            item.chmod((smoke.ROOT / key).stat().st_mode & 0o700)
 
     def test_ordinary_menu_needs_real_bank_materials(self):
         # A valid signed build can ship the assets but skip the floor or
         # either scan on a default roll. Keep this independent of Watch.
-        version = smoke.fresh_survey(smoke.ROOT)["version"]
-        text = self.menu_log(version)
+        survey = smoke.fresh_survey(smoke.ROOT)
+        version = survey["version"]
+        text = self.menu_log(survey)
         result = smoke.menu_result(text)
         self.assertEqual(result["draws"], [-7, 1])
         self.assertEqual(result["landform"]["alongMm"], 1020)
         self.assertEqual(result["inspection"]["patrol"], 13)
-        for old in (13, version-1):
+        for old in (version - 1, version + 1):
             with self.subTest(version=old), self.assertRaisesRegex(ValueError, "menu map"):
-                smoke.menu_result(self.menu_log(old))
+                smoke.menu_result(self.menu_log({**survey, "version": old}))
         repeat = text.replace("repeated=False", "repeated=True")
         self.assertTrue(smoke.menu_result(repeat, [-7, 1])["repeated"])
         with self.assertRaisesRegex(ValueError, "entropy"):
@@ -103,6 +126,7 @@ class StageSmoke(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "presentation fallback"):
                 smoke.menu_result(text.replace(key+"=True", key+"=False"))
         for original, changed in (("pov=-1", "pov=0"), ("relief=True", "relief=False"),
+                                  ("sky=Day", "sky=Night"),
                                   ("acrossMm=700", "acrossMm=0"), ("alongMm=1020", "alongMm=0"),
                                   ("shoreRiseMm=3250", "shoreRiseMm=0"), ("dry=True", "dry=False"),
                                   ("patrol=13", "patrol=0"), ("seat=0", "seat=-1"),
@@ -113,30 +137,164 @@ class StageSmoke(unittest.TestCase):
         with self.assertRaises(ValueError):
             smoke.menu_result(text+text)
 
-    def test_fresh_release_oracle_follows_promotion_not_newest_family(self):
-        # Stage owns delivery evidence. Exercise the real declaration shapes
-        # without a build, including an available but unselected successor.
+    def test_current_label_needs_standard_extents_and_live_geometry(self):
+        # No player launch. Even a consistent fake width in both runtime
+        # helpers, the bank atlas and the menu must fail the public limits.
+        survey = smoke.fresh_survey(smoke.ROOT)
+        text = self.menu_log(survey)
+        result = smoke.menu_result(text)
+        self.assertEqual(result["terrain"]["bankWidthMm"], survey["width"] * 1000)
+        self.assertEqual(result["height"], survey["height"])
+        for width in (0, 1, survey["width"] - 2, survey["width"] + 2):
+            with self.subTest(width=width), self.assertRaisesRegex(ValueError, "menu map"):
+                smoke.menu_result(self.menu_log({**survey, "width": width, "marginMm": width*500}))
+        for height in (0, 1, survey["height"] - 1, survey["height"] + 1):
+            with self.subTest(height=height), self.assertRaisesRegex(ValueError, "menu map"):
+                smoke.menu_result(self.menu_log({**survey, "height": height, "topMm": survey["bottomMm"] - height*1000}))
+        for prefix in ("Stage geometry ", "Stage defaults ", "Stage terrain "):
+            marker = next(row for row in text.splitlines(True) if row.startswith(prefix))
+            for replacement in ("", marker + marker, marker.replace("True", "False") + marker):
+                with self.subTest(prefix=prefix, duplicate=bool(replacement)), self.assertRaises(ValueError):
+                    smoke.menu_result(text.replace(marker, replacement))
+        bad = dict(marginMm=500, topMm=0, bottomMm=0, expectedWidth=1, expectedHeight=1, expectedBoard="F0001111",
+                   mainReaches=0, channelDriftMm=0, cliffWalls=0, bankVertices=0, bankWidthMm=1000,
+                   channelVertices=0, channelEndMm=0, channelSpanMm=51999, rules="AA000000",
+                   standardRules="ABC01234", guardSpeedMmPerSecond=survey["guardSpeedMmPerSecond"]+1)
+        for key in ("sameSurvey", "expanded", "rich", "freePlacement", "habitat", "heights", "foliage",
+                    "ordinary", "defaults"):
+            bad[key] = False
+        for key, value in bad.items():
+            changed, count = re.subn(rf"\b{key}=\S+", f"{key}={value}", text)
+            self.assertEqual(count, 1)
+            self.assertNotEqual(changed, text)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                smoke.menu_result(changed)
+        for end in (survey["basinEndMm"] - 1, survey["basinEndMm"] + survey["maxStationMm"] + survey["stationStepMm"]):
+            with self.subTest(end=end), self.assertRaisesRegex(ValueError, "terrain"):
+                smoke.menu_result(text.replace(f"channelEndMm={survey['basinEndMm']}", f"channelEndMm={end}"))
+
+    def test_current_label_needs_indexed_terrain(self):
+        # StageTerrain checks the bound MeshFilter after submission. Keep this
+        # CPU fixture while ValleyMesh and RiverBanks use triangle submeshes.
+        text = self.menu_log(smoke.fresh_survey(smoke.ROOT))
+        terrain = smoke.menu_result(text)["terrain"]
+        for surface in ("bank", "channel"):
+            self.assertEqual(terrain[surface+"Indices"], 3 * terrain[surface+"Triangles"])
+            def mesh(vertices, indices, triangles):
+                return re.sub(rf"{surface}Vertices=\d+ {surface}Indices=\d+ {surface}Triangles=\d+",
+                              f"{surface}Vertices={vertices} {surface}Indices={indices} {surface}Triangles={triangles}", text)
+            self.assertEqual(smoke.menu_result(mesh(3, 3, 1))["terrain"][surface+"Triangles"], 1)
+            for counts in ((1, 3, 1), (2, 3, 1), (84000, 0, 0), (3, 0, 1), (3, 4, 1), (3, 6, 1)):
+                with self.subTest(surface=surface, counts=counts), self.assertRaisesRegex(ValueError, surface+" terrain"):
+                    smoke.menu_result(mesh(*counts))
+            with self.assertRaisesRegex(ValueError, "Stage terrain"):
+                smoke.menu_result(re.sub(rf" {surface}Indices=\d+ {surface}Triangles=\d+", "", text))
+
+    def test_settings_must_be_effective_not_just_requested(self):
+        survey = smoke.fresh_survey(smoke.ROOT)
+        text = self.menu_log(survey)
+        quality = survey["localDefaults"]["quality"]
+        row = f"quality:{quality},"
+        for replacement in ("", row + row, f"quality:{quality+1},"):
+            with self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(row, replacement))
+        result = smoke.menu_result(text)
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp) / "settings.txt"
+            effective = "".join(f"{k}={v}\n" for k, v in result["localDefaults"].items())
+            settings.write_text(effective)
+            self.assertEqual(smoke.menu_settings(settings, result), smoke.sha(settings))
+            for invalid in (effective.replace(f"quality={quality}", f"quality={quality+1}"),
+                            effective.replace(f"quality={quality}\n", ""),
+                            effective + "hdr=0\n", effective + "extra=0\n", ""):
+                settings.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    smoke.menu_settings(settings, result)
+
+    def test_standard_dimensions_follow_the_sealed_world_limits(self):
+        # Exercise a changed width and height without retaining a predecessor
+        # map, reconstructing generation, or pinning a particular profile.
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve()
-            checks = project / "Crossing/Tests/BoardLibraryChecks.cs"
-            coast = project / "Crossing/Assets/Core/RidgeCoast.cs"
-            for path in (checks, coast):
-                path.parent.mkdir(parents=True)
-            coast.write_text("public const int EstuaryVersion=22, InletVersion=23, FutureVersion=24;")
-            def oracle(name):
-                return (f"regular.BoardVersion==RidgeMap.{name}Version && "
-                        f"regular.SameSurvey(basis.With{name}())")
-            for family, expected in (("Estuary", 22), ("Inlet", 23)):
-                checks.write_text("// "+oracle("Future")+"\n"+oracle(family))
-                self.assertEqual(smoke.fresh_survey(project), dict(family=family, version=expected))
-                self.assertEqual(smoke.menu_result(self.menu_log(expected), project=project)["survey"], expected)
-                for wrong in (expected-1, 24):
-                    with self.subTest(family=family, version=wrong), self.assertRaisesRegex(ValueError, "menu map"):
-                        smoke.menu_result(self.menu_log(wrong), project=project)
-            for bad in ("", oracle("Inlet")+oracle("Estuary"), oracle("Unknown"),
-                        oracle("Inlet").replace("WithInlet", "WithEstuary")):
-                checks.write_text(bad)
-                with self.subTest(oracle=bad), self.assertRaises(ValueError):
+            self.copy_menu_inputs(project)
+            original = smoke.fresh_survey(project)
+            for path, field in ((smoke.LAYOUT, "HomeDepth"), (smoke.FRONTIER, "BasinDepth")):
+                target = project / path
+                code, count = re.subn(rf"\b({field}\s*=\s*)([^,;]+)", r"\1(\2)+1000", target.read_text())
+                self.assertEqual(count, 1)
+                target.write_text(code)
+            changed = smoke.fresh_survey(project)
+            for key in ("width", "height"):
+                self.assertGreater(changed[key], original[key])
+            smoke.menu_result(self.menu_log(changed), project=project)
+            with self.assertRaisesRegex(ValueError, "menu map"):
+                smoke.menu_result(self.menu_log(original), project=project)
+
+    def test_current_label_cannot_hide_a_pinched_seaway(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            self.copy_menu_inputs(project)
+            expected = smoke.fresh_survey(project)
+            coast = project / smoke.COAST
+            original = coast.read_text()
+            for field, value in (("Offing", "0"), ("ReturnWidth", "FlankReach"), ("Reach", "ShelfReach")):
+                with self.subTest(field=field):
+                    code, count = re.subn(rf"\b({field}\s*=\s*)([^,;]+)", rf"\g<1>{value}", original)
+                    self.assertEqual(count, 1)
+                    coast.write_text(code)
+                    with self.assertRaisesRegex(ValueError, "turning clearance"):
+                        smoke.fresh_survey(project)
+            coast.write_text(original)
+            self.assertEqual(smoke.fresh_survey(project), expected)
+
+    def test_only_the_direct_production_roll_is_admitted(self):
+        # Stage compares the live plan to a separate generation from the
+        # random draw. Catch a source fallback before incurring a player run.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            self.copy_menu_inputs(project)
+            expected = smoke.fresh_survey(project)
+            board = project / smoke.BOARD
+            layout = project / smoke.LAYOUT
+            original = board.read_text()
+            code = layout.read_text()
+            promoted = expected["version"] + 1
+            updated, count = re.subn(r"(public const int Version\s*=\s*)\d+",
+                                     rf"\g<1>{promoted}", code)
+            self.assertEqual(count, 1)
+            layout.write_text("/* public const int Version = 1; */\n"+updated)
+            self.assertEqual(smoke.fresh_survey(project), {**expected, "version": promoted})
+            promoted_log = self.menu_log({**expected, "version": promoted})
+            self.assertEqual(smoke.menu_result(promoted_log, project=project)["survey"], promoted)
+            with self.assertRaisesRegex(ValueError, "menu map"):
+                smoke.menu_result(self.menu_log(expected), project=project)
+            for old, new in (("var board=GenerateSurvey(", "var board=Fallback("),
+                             ("seed&int.MaxValue,compact,cover", "0,compact,cover"),
+                             ("template?.Rich??true", "template?.Rich??false"),
+                             ("var board=GenerateSurvey(", "if(compact) return true; var board=GenerateSurvey("),
+                             ("revised=board;", "revised=template!;"),
+                             ("if(!board.Playable()) return false;", "if(!board.Playable()) return true;"),
+                             ("revised=board;", "revised=Fallback(board);"),
+                             ("template?.Capacity??MaxStarts);", "template?.Capacity??MaxStarts).WithOther();")):
+                self.assertIn(old, original)
+                board.write_text(original.replace(old, new) + "\n/*"+original+"*/")
+                with self.subTest(change=new), self.assertRaisesRegex(ValueError, "GenerateSurvey"):
+                    smoke.menu_result(promoted_log, project=project)
+            board.write_text(original)
+            for bad in (updated + "\npublic const int Version = 1;", ""):
+                layout.write_text(bad)
+                with self.assertRaises(ValueError):
+                    smoke.fresh_survey(project)
+            # Change the live draw or its consumer. A matching historical
+            # comment or neighbouring method cannot supply the contract.
+            for old, new in (("new RidgeMap(DrawSurvey(", "Fallback(DrawSurvey("),
+                             ("DrawSurvey(seed,compact,coverCount", "DrawSurvey(seed,false,coverCount"),
+                             ("sourceSeed=seed", "sourceSeed=0"),
+                             ("CurrentExtension(seed,expanded,rich)", "0"),
+                             ("return parameters;", "return Fallback(parameters);")):
+                self.assertIn(old, updated)
+                layout.write_text(updated.replace(old, new, 1) + "\n/*" + updated + "*/")
+                with self.subTest(change=new), self.assertRaisesRegex(ValueError, "survey"):
                     smoke.fresh_survey(project)
 
     def test_menu_exercise_binds_workspace_through_replay(self):
@@ -144,14 +302,9 @@ class StageSmoke(unittest.TestCase):
         # oracle or its decoder. Check these small inputs at each handoff.
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve()
-            for key in smoke.MENU_INPUTS:
-                item = project / key
-                item.parent.mkdir(parents=True, exist_ok=True)
-                item.write_bytes((smoke.ROOT / key).read_bytes())
-                item.chmod((smoke.ROOT / key).stat().st_mode & 0o700)
-            (project / smoke.FRESH_CHECKS).write_text("regular.BoardVersion==RidgeMap.InletVersion && "
-                                                       "regular.SameSurvey(basis.WithInlet())")
-            (project / smoke.COAST).write_text("public const int EstuaryVersion=22, InletVersion=23;")
+            self.copy_menu_inputs(project)
+            survey = smoke.fresh_survey(project)
+            version = survey["version"]
             seal = project / smoke.workspace.SEAL
             seal.write_text(json.dumps(dict(version=1, path=str(project), device=project.stat().st_dev,
                                             inode=project.stat().st_ino,
@@ -160,15 +313,15 @@ class StageSmoke(unittest.TestCase):
             path = project / "menu/menu.rcm"
             path.parent.mkdir()
             path.write_bytes(b"controlled recording")
-            report = dict(result=smoke.menu_result(self.menu_log(23), project=project),
+            report = dict(result=smoke.menu_result(self.menu_log(survey), project=project),
                           evidence={"menu.rcm": smoke.sha(path)})
             with patch.object(smoke, "ROOT", project), patch.object(smoke.release, "private", side_effect=lambda p:p), \
                     patch.object(smoke.isolation, "producer"), patch.object(smoke, "run_player", return_value=report) as run, \
-                    patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.recorded_menu(23))) as verify:
+                    patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.recorded_menu(survey))) as verify:
                 receipt = smoke.exercise(project, {}, 0, menu=True)
                 self.assertEqual(receipt["freshSurvey"]["sourceSealSHA256"], smoke.sha(seal))
-                verify.return_value = json.dumps(self.recorded_menu(22))
-                with self.assertRaisesRegex(ValueError, "BoardVersion: expected 23, saw 22"):
+                verify.return_value = json.dumps({**self.recorded_menu(survey), "BoardVersion": version-1})
+                with self.assertRaisesRegex(ValueError, f"BoardVersion: expected {version}, saw {version-1}"):
                     smoke.exercise(project, {}, 0, menu=True, project=project, installed=True)
                 run.reset_mock()
                 verify.reset_mock()
@@ -189,15 +342,15 @@ class StageSmoke(unittest.TestCase):
                 verify.assert_not_called()
                 def change_launcher(*args, **kwargs):
                     (project / smoke.SCENARIO).write_bytes(b"changed during replay")
-                    return json.dumps(self.recorded_menu(23))
+                    return json.dumps(self.recorded_menu(survey))
                 run.side_effect = None
                 verify.side_effect = change_launcher
                 with self.assertRaisesRegex(ValueError, "Changed sealed menu input"):
                     smoke.exercise(project, {}, 0, menu=True)
 
     def test_current_label_cannot_hide_older_recording(self):
-        # Both generations have relief and a dry approach. Require the
-        # recorded opening and replay to agree with the independent oracle.
+        # A relabelled log or an injected recording can have real relief.
+        # Bind the opening, physical profile, seed and entire replay together.
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp).resolve() / "menu.rcm"
             path.write_bytes(b"controlled recording")
@@ -205,17 +358,26 @@ class StageSmoke(unittest.TestCase):
             project = smoke.ROOT
             survey = smoke.fresh_survey(project)
             version = survey["version"]
-            result = smoke.menu_result(self.menu_log(version))
+            result = smoke.menu_result(self.menu_log(survey))
             report = dict(result=result, evidence={"menu.rcm": digest})
-            summary = self.recorded_menu(version)
+            summary = self.recorded_menu(survey)
             with patch.object(smoke.subprocess, "check_output", return_value=json.dumps(summary)) as verify:
                 self.assertEqual(smoke.verify_menu_recording(project, path, report),
                                  dict(**survey, verifiedRecordingSHA256=digest))
                 verify.assert_called_once_with([project / "Crossing/Tools/scenario.sh", "verify", path], cwd=project)
-                for key, bad in dict(BoardVersion=version-1, BoardCode="B0001111", WorldScale=False, Staged=True,
+                geometry = survey["patrolGeometry"]
+                stale = ("0" if geometry[0] != "0" else "1") + geometry[1:]
+                for key, bad in dict(BoardVersion=version-1, layoutVersion=version-1, BoardCode="B0001111",
+                                     Seed=-7, guardSpeedMmPerSecond=survey["guardSpeedMmPerSecond"]+1,
+                                     aimRevision=survey["aimRevision"]+1, patrolGeometry=stale,
+                                     paired=False, FreeSites=False, CanWatch=False, Solo=True, Staged=True,
                                      rules="other", StartTick=1, EndTick=540, InputCount=3, FinalFingerprint="B"*64).items():
                     verify.return_value = json.dumps({**summary, key: bad})
                     with self.subTest(field=key), self.assertRaisesRegex(ValueError, key):
+                        smoke.verify_menu_recording(project, path, report)
+                for key in ("Seed", "guardSpeedMmPerSecond", "aimRevision", "patrolGeometry", "FreeSites"):
+                    verify.return_value = json.dumps({k: v for k, v in summary.items() if k != key})
+                    with self.subTest(missing=key), self.assertRaisesRegex(ValueError, key):
                         smoke.verify_menu_recording(project, path, report)
                 path.write_bytes(b"different recording")
                 with self.assertRaisesRegex(ValueError, "Changed menu recording"):
@@ -225,11 +387,12 @@ class StageSmoke(unittest.TestCase):
         poses = [dict(frame=i, tick=i+1, applied=2, x=i-200 if i>89 else -200,
                       y=49, z=40, fov=39, range=65, scale=1, width=1920, height=1080,
                       qx=.35, qy=0, qz=0, qw=.94) for i in range(541)]
+        width = smoke.fresh_survey(smoke.ROOT)["width"]
         for i in (330, 540):
-            poses[i].update(range=1116, x=0)
+            poses[i].update(range=width+100, x=0)
         poses[390]["range"] = 35
         poses[462]["range"] = 5.9
-        report = dict(frames=541, applied=2, width=790)
+        report = dict(frames=541, applied=2, width=width)
         smoke.menu_poses(poses, report)
         for i, key, value in ((0,"range",1116), (0,"x",0), (89,"x",0), (269,"x",-200), (-1,"range",65),
                               (144,"x",-200), (204,"range",41), (330,"range",65), (390,"range",65),
@@ -281,3 +444,22 @@ class StageSmoke(unittest.TestCase):
                 self.assertEqual(env["HOME"], env["CFFIXED_USER_HOME"])
                 self.assertEqual(env["HOME"], env["DOTNET_CLI_HOME"])
                 self.assertFalse(Path(env["HOME"]).exists())
+
+                # A repeat supplies only the map and start draws. The signed
+                # live menu must never inherit a Watch scenario or saved profile.
+                metadata.write_bytes(b"\0StageMenu\0")
+                with patch.dict(os.environ, CROSSING_STAGE_DRAWS="9,8", CROSSING_WATCH_REPLAY="/unused"):
+                    for draws in (None, [-7, 1]):
+                        out = root / ("fresh" if draws is None else "repeat")
+                        out.mkdir()
+                        with self.assertRaises(TimeoutError):
+                            smoke.run_player(out, stamp, 0, True, draws, root, False)
+                        command, launch = run.call_args.args[0], run.call_args.kwargs["env"]
+                        self.assertEqual([arg for arg in command if str(arg).startswith("-crossing-")],
+                                         ["-crossing-stage-smoke", "-crossing-stage-menu"])
+                        self.assertEqual(launch.get("CROSSING_STAGE_DRAWS"), None if draws is None else "-7,1")
+                        allowed = {"CROSSING_WATCH_DEFAULTS"}
+                        if draws is not None:
+                            allowed.add("CROSSING_STAGE_DRAWS")
+                        self.assertEqual({k for k in launch if k.startswith("CROSSING_")}, allowed)
+                        self.assertNotIn("/unused", command)

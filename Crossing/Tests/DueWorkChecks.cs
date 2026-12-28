@@ -435,13 +435,13 @@ namespace Crossing
         // Closing their orders again must immediately suppress both scans.
         private static void RecordedFieldOrders()
         {
-            var board=RidgeMap.Generate(IndustrialSeed,false).WithFrontier(true,true).WithWilds().AtScale();
-            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,board,worldScale:true);
+            var board=RidgeMap.Generate(IndustrialSeed,false);
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,board);
             using var setup=Scenario.Record(game,seed:IndustrialSeed);
             CapacityStart(game);
             int builder=Own(game,0,Hull.Worker).Id, passenger=Own(game,1,Hull.Worker).Id, home=Own(game,1,Hull.Base).Id;
             int span=RidgeBridgePermit.NextSpan(game.View(0));
-            const int y=RidgeLayout.SouthY-156347;
+            int y=SkewWest(board);
             var place=RidgeBridgePermit.Place(builder,span,y,y+10501);
             var ready=setup.Capture();
             ready.Verify();
@@ -501,10 +501,10 @@ namespace Crossing
             // a paid spawn and a cooling cycle that becomes inactive.
             byte[] Run(bool scan)
             {
-                int duration=RidgeConfig.WorldSetting(GridField("Worker.ticks")).Min;
+                int duration=RidgeConfig.Setting(GridField("Worker.ticks")).Min;
                 var rules=CapacityRules(("Worker.ticks",duration),("deployTicks",0),("startAlloy",2000));
                 var game=CapacityGame(rules,solo:false,
-                    survey:RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true,true));
+                    survey:RidgeMap.Generate(ScenarioRules.DefaultSeed));
                 CapacityStart(game);
                 var spot=CivicGround(game.View(1));
                 int rim=game.CivicFixture(1,Hull.Eccentric,spot.X,spot.Y);

@@ -12,8 +12,9 @@ namespace Crossing
     {
         public const int Limit=8, OrdersPerActor=2;
         internal const int CompactOrders = byte.MaxValue+1, EncodedOrders = ushort.MaxValue;
-        internal const int LegacyBudget=OrdersPerActor*RidgeEconomy.Capacity;
-        private const int Extended=0x80, Wide=0x40;
+        // Use a distinct marker even for plain orders. A previous extended
+        // plan also used full-size directives, but had different admission.
+        private const int Format=0x20, Wide=0x40;
         internal const int MaximumBytes=1+Limit*(2*sizeof(int)+sizeof(ushort))+RidgeCapacity.Save.Orders*DirectiveCodec.Size;
         public readonly List<Directive> Orders=new List<Directive>();
         public int Revision, Foundation;
@@ -27,10 +28,9 @@ namespace Crossing
             if(!ok) throw new InvalidDataException("Invalid private plan.");
         }
 
-        // Validate the frame before preserving an extended gesture. Its
-        // target, ownership and costs can only be checked on Resume.
-        private static bool Valid(Directive order,bool extended) => Allowed(order.Action) &&
-            (extended ? DirectiveCodec.RidgeFrame(order,false,true) : !DirectiveCodec.Extended(order));
+        // Only Resume can check the target, ownership and cost.
+        private static bool Valid(Directive order) =>
+            Allowed(order.Action) && DirectiveCodec.RidgeFrame(order,false);
 
         // Copy synchronously while the desk owns the editable lists. The
         // helper's file writer must never enumerate a changing UI collection.
@@ -40,18 +40,16 @@ namespace Crossing
             Check(rows.Count<=Limit);
             using var buffer=new MemoryStream();
             using var writer=new BinaryWriter(buffer);
-            // A high bit cannot collide with a historical row count (0..8).
-            // The same encoding is used on the private save pipe and on disk.
-            bool extended=false, wide=false;
+            // Use one directive layout on the private save pipe and on disk.
+            bool wide=false;
             int size=0;
             foreach(var row in rows)
             {
                 Check(row.Orders.Count<=EncodedOrders && row.Orders.Count<=RidgeCapacity.Command.Orders-size);
                 size+=row.Orders.Count;
                 wide |= row.Orders.Count>CompactOrders;
-                if(size>LegacyBudget || row.Orders.Exists(DirectiveCodec.Extended)) extended=true;
             }
-            writer.Write((byte)(rows.Count | (extended ? Extended : 0) | (wide ? Wide : 0)));
+            writer.Write((byte)(rows.Count | Format | (wide ? Wide : 0)));
             int remaining=RidgeCapacity.Command.Orders;
             foreach(var row in rows)
             {
@@ -59,40 +57,41 @@ namespace Crossing
                 remaining-=row.Orders.Count;
                 writer.Write(row.Revision);
                 writer.Write(row.Foundation);
-                // The plan selects one width for every row. Compact extended
+                // The plan selects one width for every row. Compact
                 // rows use zero for 256, wide rows use their actual count.
                 if(wide) writer.Write(checked((ushort)row.Orders.Count));
                 else writer.Write((byte)(row.Orders.Count & byte.MaxValue));
                 foreach(var order in row.Orders)
                 {
-                    Check(Valid(order,extended) && order.Action==row.Orders[0].Action);
-                    DirectiveCodec.Write(writer,order,extended);
+                    Check(Valid(order) && order.Action==row.Orders[0].Action);
+                    DirectiveCodec.Write(writer,order);
                 }
             }
             return buffer.ToArray();
         }
 
-        public static PlanRow[] Read(BinaryReader file, bool allowExtended=true)
+        public static PlanRow[] Read(BinaryReader file)
         {
             int count=file.ReadByte();
-            bool extended=(count & Extended)!=0, wide=(count & Wide)!=0, needsWide=false;
-            int remaining=extended ? RidgeCapacity.Save.Orders : LegacyBudget;
-            count &= ~(Extended | Wide);
-            Check(count<=Limit && (!extended || allowExtended && count>0) &&
-                (!wide || extended && remaining>CompactOrders));
+            if(count==0) return Array.Empty<PlanRow>();
+            Check((count & Format)!=0);
+            bool wide=(count & Wide)!=0, needsWide=false;
+            int remaining=RidgeCapacity.Save.Orders;
+            count &= ~(Format | Wide);
+            Check(count>=1 && count<=Limit && (!wide || remaining>CompactOrders));
             var rows=new PlanRow[count];
             for(int i=0;i<count;i++)
             {
                 var row=new PlanRow{ Revision=file.ReadInt32(),Foundation=file.ReadInt32() };
                 int n=wide ? file.ReadUInt16() : file.ReadByte();
-                if(!wide && extended && n==0) n=CompactOrders;
+                if(!wide && n==0) n=CompactOrders;
                 needsWide |= n>CompactOrders;
                 Check(row.Revision>=0 && row.Foundation>=0 && n>0 && n<=remaining);
                 remaining-=n;
                 for(int j=0;j<n;j++)
                 {
-                    var order=DirectiveCodec.Read(file,extended);
-                    Check(Valid(order,extended) && (j==0 || order.Action==row.Orders[0].Action));
+                    var order=DirectiveCodec.Read(file);
+                    Check(Valid(order) && (j==0 || order.Action==row.Orders[0].Action));
                     row.Orders.Add(order);
                 }
                 rows[i]=row;

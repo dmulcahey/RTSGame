@@ -18,7 +18,7 @@ namespace Crossing
         // This fixed-width identity is public. It excludes presentation fits
         // and is sent once at admission, never with individual frames.
         private static readonly byte[] Physical = System.Text.Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision);
-        internal static readonly int CapabilityBytes = 5 * sizeof(int) + 3 * sizeof(byte) + Physical.Length;
+        internal static readonly int CapabilityBytes = 6 * sizeof(int) + 3 * sizeof(byte) + Physical.Length;
         // The declared output and source are both bounded before allocation.
         // Reserve an envelope for rules, geography, roster and ordered events
         // in addition to every contact carrying a full legal directive queue.
@@ -32,6 +32,9 @@ namespace Crossing
             w.Write(RidgeCapacity.Sites);
             w.Write(RidgeCapacity.Wire.Orders);
             w.Write(RidgeCapacity.Participants);
+            // A public plan can encode identical fields on peers which
+            // derive different terrain, resource locations or initial sites.
+            w.Write(RidgeMap.Version);
             w.Write(gzip ? Changes : Report);
             policy ??= ReportPolicy.Standard;
             w.Write(checked((byte)policy.Depth));
@@ -42,7 +45,7 @@ namespace Crossing
         internal static bool Compatible(BinaryReader r, out bool gzip, out ReportPolicy policy)
         {
             int version = r.ReadInt32(), mobile = r.ReadInt32(), sites = r.ReadInt32(), maximum = r.ReadInt32();
-            int participants = r.ReadInt32();
+            int participants = r.ReadInt32(), survey = r.ReadInt32();
             byte mode = r.ReadByte();
             gzip = mode == Changes;
             int depth = r.ReadByte(), percent = r.ReadByte();
@@ -51,6 +54,7 @@ namespace Crossing
             bool physical = true;
             foreach (byte expected in Physical) physical &= r.ReadByte() == expected;
             if (participants != RidgeCapacity.Participants) return false;
+            if (survey != RidgeMap.Version) return false;
             return valid && physical && (gzip || mode == Report) && version == RidgeCapacity.Default.Version && mobile == RidgeCapacity.Mobile &&
                 sites == RidgeCapacity.Sites && maximum == RidgeCapacity.Wire.Orders;
         }
@@ -69,7 +73,7 @@ namespace Crossing
         private const byte MarchPair = 254;
         internal static bool FormationMember(Directive d) =>
             d.Action == Maneuver.March && d.Heading == 0 && (d.Flags & (OrderFlags.Append | OrderFlags.Exact)) == 0 &&
-            DirectiveCodec.RidgeFrame(d, false, true);
+            DirectiveCodec.RidgeFrame(d, false);
 
         private static void ValidatePair(int epoch, long sequence, Directive first, Directive second)
         {
@@ -101,7 +105,7 @@ namespace Crossing
             BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
             if (outcomes.Length > DuelOrders.OutcomeLimit) throw new InvalidDataException();
-            if (view.Layout.WorldScale && view.Layout.Scale.PhysicalRevision != RidgeScale.Default.PhysicalRevision)
+            if (view.Layout.Scale.PhysicalRevision != RidgeScale.Default.PhysicalRevision)
                 throw new InvalidDataException("This match does not use the negotiated physical catalogue.");
             w.Write(Report);
             w.Write(epoch);
@@ -128,20 +132,15 @@ namespace Crossing
             }
         }
 
-        // Size the scratch row from the widest wire layout. Only the final
-        // SeenAfter field narrows on the original link.
-        private const int TransitMarkBytes = sizeof(long) + sizeof(int) + sizeof(long);
-        private const int MarkPrefix = TransitMarkBytes - sizeof(long);
-        private const int MarkBytes = MarkPrefix + sizeof(int);
+        private const int MarkBytes = sizeof(long) + sizeof(int) + sizeof(long);
+        private const int MarkPrefix = MarkBytes - sizeof(long);
 
         private static void WriteMark(Span<byte> mark, DuelView view, Contact actor)
         {
             ValidateSighting(view,actor);
             BinaryPrimitives.WriteInt64LittleEndian(mark, actor.Sighting);
             BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(sizeof(long)), actor.SeenFrom);
-            if (view.CombatRules.Travels())
-                BinaryPrimitives.WriteInt64LittleEndian(mark.Slice(MarkPrefix), actor.SeenAfter);
-            else BinaryPrimitives.WriteInt32LittleEndian(mark.Slice(MarkPrefix), checked((int)actor.SeenAfter));
+            BinaryPrimitives.WriteInt64LittleEndian(mark.Slice(MarkPrefix), actor.SeenAfter);
         }
 
         internal enum Section { Contact, Roster, Detail, Sighting }
@@ -163,17 +162,16 @@ namespace Crossing
                 case Section.Detail: DuelWire.WriteActorOperations(writer,view,actor); break;
                 case Section.Sighting:
                     if(view.Reports(actor)) break;
-                    int width=view.CombatRules.Travels() ? TransitMarkBytes : MarkBytes;
                     if(writer.BaseStream is IBufferWriter<byte> target)
                     {
-                        WriteMark(target.GetSpan(width),view,actor);
-                        target.Advance(width);
+                        WriteMark(target.GetSpan(MarkBytes),view,actor);
+                        target.Advance(MarkBytes);
                     }
                     else
                     {
-                        Span<byte> mark=stackalloc byte[TransitMarkBytes];
+                        Span<byte> mark=stackalloc byte[MarkBytes];
                         WriteMark(mark,view,actor);
-                        writer.Write(mark.Slice(0,width));
+                        writer.Write(mark);
                     }
                     break;
                 default: throw new InvalidDataException();
@@ -193,12 +191,11 @@ namespace Crossing
             private ReportImage.Part? part;
             private DuelView.ContactRows? previous;
             private RidgeConfig? rules;
-            private RidgeCombatRules combatRules;
             private Audience audience;
             private ulong[]? dirty;
             private long generation, published, serial;
             private int session, viewer=-1, tick, speed, pages, capacity;
-            private bool scaled, solo, disposed;
+            private bool solo, disposed;
             internal DuelWire.SiteLedger? Sites { get; set; }
             internal int Visited { get; private set; }
             internal int EncodedBytes { get; private set; }
@@ -216,7 +213,7 @@ namespace Crossing
             {
                 var rows=view.Units;
                 if(source==0 || source!=generation+1 || previous==null || current==null ||
-                    audience.Changed(view) || rules!=view.Config || scaled!=view.Layout.WorldScale ||
+                    audience.Changed(view) || rules!=view.Config ||
                     solo!=view.Solo || previous.Length!=rows.Length) return false;
                 var changes=rows.ChangesFrom(previous);
                 if(changes.Dense) return false;
@@ -245,7 +242,7 @@ namespace Crossing
                 if(disposed) throw new ObjectDisposedException(nameof(ReportBody));
                 if(staging!=null || epoch<=0 || revision<=published || view.PublicAudience ||
                     source<0 || (source!=0 || generation!=0) && source<=generation ||
-                    viewer!=-1 && (epoch!=session || viewer!=view.Seat || view.CombatRules!=combatRules ||
+                    viewer!=-1 && (epoch!=session || viewer!=view.Seat ||
                         view.GuardSpeedMmPerSecond!=speed || view.Tick<tick || view.EventSerial<serial))
                     throw new InvalidDataException("Stale or foreign report body.");
                 try
@@ -272,9 +269,7 @@ namespace Crossing
                     audience=new Audience(view);
                     previous=source==0 ? null : view.Units;
                     rules=view.Config;
-                    combatRules=view.CombatRules;
                     speed=view.GuardSpeedMmPerSecond;
-                    scaled=view.Layout.WorldScale;
                     solo=view.Solo;
                     return current;
                 }
@@ -413,8 +408,7 @@ namespace Crossing
         private static void ValidateSighting(DuelView view,Contact actor)
         {
             if (actor.Sighting <= 0 || (uint)actor.SeenFrom > view.Tick ||
-                actor.SeenAfter < 0 || actor.SeenAfter > view.EventSerial ||
-                !view.CombatRules.Travels() && actor.SeenAfter > int.MaxValue)
+                actor.SeenAfter < 0 || actor.SeenAfter > view.EventSerial)
                 throw new InvalidDataException("Invalid rival sighting.");
         }
 
@@ -577,7 +571,7 @@ namespace Crossing
                     {
                         actor.Sighting = r.ReadInt64();
                         actor.SeenFrom = r.ReadInt32();
-                        actor.SeenAfter = view.CombatRules.Travels() ? r.ReadInt64() : r.ReadInt32();
+                        actor.SeenAfter = r.ReadInt64();
                         ValidateSighting(view,actor);
                     }
                 outcomes = count == 0 ? Array.Empty<(long, RidgeOrderResult)>() :

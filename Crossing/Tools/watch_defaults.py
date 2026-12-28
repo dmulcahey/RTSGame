@@ -43,6 +43,7 @@ HOME = {"HOME", "CFFIXED_USER_HOME", "TMPDIR", "DOTNET_CLI_HOME"}
 
 
 def preflight(environment, args):
+    watch_experiment.check_plant_environment(environment)
     if CUE_TRACE in environment:
         from watch import is_measurement
         mode = environment[CUE_TRACE]
@@ -79,7 +80,7 @@ def invocation(folder, argv, environment, backend, architecture):
     overrides = {key: value for key, value in environment.items()
                  if key.startswith("CROSSING_WATCH_") or key in include}
     record = dict(command=list(map(str, argv)), environment=overrides, backend=backend, architecture=architecture)
-    if overrides.get("CROSSING_GPU_TAGS") == "1":
+    if overrides.get("CROSSING_GPU_TAGS") == "1" or overrides.get("CROSSING_WATCH_RIVER_QUEUE") == "queue-v1":
         import time
         clock = time.get_clock_info("monotonic")
         record["hostClock"] = dict(implementation=clock.implementation, resolution=clock.resolution)
@@ -96,7 +97,10 @@ def launched(folder, args):
     fields = {"backend", "architecture", "command", "environment"}
     if "hostClock" in run:
         fields.add("hostClock")
-        require(isinstance(run.get("environment"), dict) and run["environment"].get("CROSSING_GPU_TAGS") == "1",
+        require(isinstance(run.get("environment"), dict) and
+                (run["environment"].get("CROSSING_GPU_TAGS") == "1" or
+                 run["environment"].get("CROSSING_WATCH_RIVER_QUEUE") == "queue-v1" and
+                 config.get("river_queue") == "queue-v1" and config.get("landscape")),
                 "Unrequested Metal host clock")
     require(run.keys() == fields and
             (run["backend"], run["architecture"]) in (("IL2CPP", "arm64"), ("Mono", "unknown")),
@@ -875,15 +879,17 @@ def require_activation(native, *, crossfire=False):
 
 
 def diagnostic_run(args, backend, overrides):
-    return bool(overrides or args.verify_live_issues or not args.record or
+    return bool(getattr(args,"live_desk",False) or overrides or args.verify_live_issues or not args.record or
                 args.metal_walkers != "production" or backend != "IL2CPP" or
                 args.graphics not in ("native", "build"))
 
 
 def configuration(folder, args, run, text, runtime, device, differences):
     """Separate intentional controls from observed activation and unavailable evidence."""
+    plants = watch_experiment.direct_plants(text)
     paths, _, _ = watch_experiment.check_paths(
-        folder, dict(plants="brg", visibility="shared", wear="region", traces="mesh"), text)
+        folder, dict(visibility="shared", wear="region", traces="mesh"), text)
+    paths["plants"] = plants["path"]
     walkers = []
     previous = None
     upload = device["overrides"].get(watch_graphics.UPLOAD_KEY, watch_graphics.DEFAULT_UPLOAD)
@@ -920,7 +926,10 @@ def configuration(folder, args, run, text, runtime, device, differences):
         unknown.append("offlineCombatSignal")
     if run["architecture"] == "unknown":
         unknown.append("architecture")
-    executions = dict(**watch_experiment.execution(text, paths), walkerSnapshots=walkers)
+    executions = dict(**watch_experiment.execution(text, paths), walkerSnapshots=walkers,
+                      plants=plants["viewerRows"], plantProbeRows=plants["probeRows"])
+    if not plants["viewerRows"]:
+        unknown.append("plantSubmission")
     traces = native_traces(text, device["overrides"], args.cycles)
     if traces:
         executions["native"] = traces

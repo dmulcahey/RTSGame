@@ -28,7 +28,7 @@ namespace Crossing.Editor
         public void LightingFollowsThePublicPhaseClock()
         {
             int slot=RidgeConfig.IndexOf("weatherTicks");
-            var field=RidgeConfig.WorldSetting(slot);
+            var field=RidgeConfig.Setting(slot);
             int period=field.Step;
             Check(RidgeConfig.Standard.TrySet(slot,period,out var rules),"Short weather control");
             Check(rules.TrySet(slot,0,out var clear),"Fixed weather control");
@@ -137,6 +137,9 @@ namespace Crossing.Editor
                 catch (FormatException) { }
                 using (var bot = desk.CreateSession(true)) Opening(bot, true);
                 desk.CheckSoloPilot(profile, Check, launch:true);
+                // The Admin exercise chooses this seed. The speed change
+                // lasts one Solo only. The selected survey stays in force.
+                var selected=RidgeMap.Generate(68231,false,RidgeConfig.Standard.CoverCount).Blueprint();
                 using (var host = desk.CreateSession(false))
                 {
                     Wait(host, () => host.Link?.Status == "Waiting for opponent");
@@ -144,23 +147,24 @@ namespace Crossing.Editor
                     var east = Opening(guest, false);
                     var west = Opening(host, false);
                     Check(west.Seat != east.Seat, "Ridge seats coincide");
-                    Check(west.Layout.Blueprint() == east.Layout.Blueprint(), "Ridge guests saw different terrain");
-                    Check(west.CombatRules==RidgeCombatRules.Original && east.CombatRules==RidgeCombatRules.Original &&
-                        west.GuardSpeedMmPerSecond==0 && east.GuardSpeedMmPerSecond==0,"Solo draft reached a guest");
+                    Check(west.Layout.Blueprint() == selected && east.Layout.Blueprint() == selected,
+                        "Invitation replaced the selected terrain or disagreed across seats");
+                    Check(west.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
+                        east.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial,"Solo draft reached a guest");
                 }
                 // The invitation must neither use nor consume the one-shot draft.
                 var rule=Duel.GuardProjectileSpeed;
                 using (var pilot=desk.CreateSession(true))
                 {
                     var first=Opening(pilot,true);
-                    Check(first.CombatRules==RidgeCombatRules.Transit && first.Layout.Relief &&
+                    Check(first.Layout.Blueprint()==selected &&
                         first.GuardSpeedMmPerSecond==rule.Initial-rule.Step,"Pilot draft lost at Solo launch");
                 }
                 using (var next=desk.CreateSession(true))
                 {
                     var second=Opening(next,true);
-                    Check(second.CombatRules==RidgeCombatRules.Original && second.Layout.Relief &&
-                        second.GuardSpeedMmPerSecond==0,"Pilot persisted or reset the map draft");
+                    Check(second.Layout.Blueprint()==selected &&
+                        second.GuardSpeedMmPerSecond==rule.Initial,"Pilot persisted or reset the map draft");
                 }
             }
             finally
@@ -173,7 +177,7 @@ namespace Crossing.Editor
             {
                 Wait(session, () => session.Link?.Latest != null);
                 var view = session.Link!.Consume()!;
-                Check(view.Map == Arena.Ridge && view.Layout.WorldScale && view.Solo == solo, "Wrong Ridge session");
+                Check(view.Map == Arena.Ridge && view.Layout.Coast.Cuts.Length>0 && view.Solo == solo, "Wrong Ridge session");
                 // The opening crew is on its own bank. Use level ground as in the aperture
                 // tests to exercise real 3D poses without changing the Editor's scene.
                 var valley = (ValleyScene)FormatterServices.GetUninitializedObject(typeof(ValleyScene));

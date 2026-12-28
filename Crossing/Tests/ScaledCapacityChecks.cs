@@ -8,12 +8,10 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // Retain the original staged strip, actor order and survey wherever
-        // the full bank fits. Larger storage trials need a current survey.
+        // The strip is deliberate staging for focused reports. Use real
+        // clearances when filling the entire roster on both banks.
         private const int StripStart = 36000, StripPitch = 1950, StripRows = 11;
         private static int StripColumns(int count) => Math.Max(12,(count+StripRows-1)/StripRows);
-        internal static bool StripFits(RidgeMap map,int count) =>
-            StripStart + (long)(StripColumns(count)-1)*StripPitch <= map.Margin;
 
         // Only positions and the size of this test population are staged.
         // Use regular commands for admission, priority, refunds and studies.
@@ -81,7 +79,6 @@ namespace Crossing
 
         private void StorageSlots(int seat,Hull kind,int count)
         {
-            if(!layout.Extended) { CapacityFixture(seat,kind,count); return; }
             using var edit=new Scenario.Edit(this);
             if(kind==Hull.Worker)
             {
@@ -115,7 +112,7 @@ namespace Crossing
                 StorageSlots(seat,Hull.Tower,Capacity.Sites-Capacity.SiteCount(view));
                 StorageSlots(seat,Hull.Worker,Capacity.Mobile-RidgeRecruitment.From(view).Live);
             }
-            if(layout.Extended) CheckStagedBanks();
+            CheckStagedBanks();
         }
     }
 
@@ -146,20 +143,13 @@ namespace Crossing
         {
             var values = RidgeConfig.Standard.ToArray();
             foreach (var change in changes) values[GridField(change.Key)] = change.Value;
-            Require(RidgeConfig.TryCreate(values, true, out var config), "Invalid test settings");
+            Require(RidgeConfig.TryCreate(values, out var config), "Invalid test settings");
             return config;
         }
 
         private static Duel CapacityGame(RidgeConfig? config = null, bool solo = true, RidgeMap? survey = null) =>
             new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, config, solo,
-                survey:survey ?? RidgeMap.Generate(68231, extended:false), worldScale:true);
-
-        private static Duel FullStorageGame(RidgeConfig config)
-        {
-            var survey=RidgeMap.Generate(ScenarioRules.DefaultSeed,extended:false);
-            return Duel.StripFits(survey,Capacity.Mobile) ? CapacityGame(config,solo:false,survey:survey)
-                : MarchingField(config,dense:false);
-        }
+                survey:survey ?? RidgeMap.Generate(68231));
 
         private static void CapacityStart(Duel d)
         {
@@ -179,7 +169,6 @@ namespace Crossing
         private static void CapacitySettings()
         {
             var c = RidgeConfig.Standard;
-            var old = RidgeConfig.Default;
             Require(c.Capacity == Capacity.InitialMobile && c.QueueLimit == Capacity.InitialMobile &&
                 c.OuterLimit == Capacity.Outer && Capacity.Outer > 2 &&
                 c.BuildingLimit(Hull.Base) == Capacity.Sites && c.BuildingLimit(Hull.Dock) == Capacity.Sites &&
@@ -188,10 +177,7 @@ namespace Crossing
             foreach (var design in RidgeDesigns.All)
                 if (design.Limit > 0)
                     Require(c.BuildingLimit(design.Kind) == Capacity.Sites, $"Starting allowance changed for {design.Kind}");
-            Require(CapacityGame().Config.Equals(c) && CapacityGame(old).Config.Equals(old) &&
-                old.Capacity == 50 && old.QueueLimit == 5 && old.OuterLimit == 2 &&
-                old.BuildingLimit(Hull.Tower) == 6 && old.BuildingLimit(Hull.Crane) == 2,
-                "Explicit old preset replaced, or current match chose old limits");
+            Require(CapacityGame().Config.Equals(c),"Current match did not select the standard preset");
             var limited = CapacityRules(("outerLimit", 2), ("capacity", 51), ("queueLimit", 6),
                 ("depotLimit", 1), ("Substation.limit", 1), ("Crane.limit", 1));
             string disabled = RidgeAdvance.SetupExclusions(limited);
@@ -199,9 +185,9 @@ namespace Crossing
                 limited.OuterLimit == 2 && limited.Capacity == 51 && limited.QueueLimit == 6,
                 "Intentional restrictions must be visible without granting prerequisites");
             var high = CapacityRules(("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue));
-            Require(high.PresetVersion == RidgeConfig.WorldVersion && high.Hash != c.Hash &&
+            Require(high.Hash != c.Hash &&
                 CapacityGame(high, solo:false).Config.Equals(high), "Full preset did not reach host rules");
-            foreach (var config in new[] { c, old, limited, high })
+            foreach (var config in new[] { c, limited, high })
             {
                 string text = config.ExportText();
                 Require(RidgeConfig.TryParse(config.Encode(), out var parsed) && parsed.Equals(config) &&
@@ -210,33 +196,36 @@ namespace Crossing
             }
             for (int i = 0; i < RidgeConfig.Count; i++)
             {
-                var field = RidgeConfig.WorldSetting(i);
-                if (field.Max == RidgeConfig.Setting(i).Max) continue;
-                Require(c.TrySet(i,field.Min,true,out _) && !c.TrySet(i,field.Max + 1,true,out _) &&
-                    !old.TrySet(i,field.Max,false,out _), "Wrong capacity range on " + field.Key);
+                var field = RidgeConfig.Setting(i);
+                if (field.Stat!=RidgeStat.BuildingLimit && field.Key is not ("capacity" or "queueLimit" or "outerLimit")) continue;
+                Require(c.TrySet(i,field.Min,out var low) && low[i]==field.Min &&
+                    c.TrySet(i,field.Max,out var max) && max[i]==field.Max &&
+                    !c.TrySet(i,field.Max+1,out _) && !c.TrySet(i,field.Min-1,out _),
+                    "Wrong capacity range on " + field.Key);
             }
-            string tagged = c.ExportText().Replace($"version={RidgeConfig.WorldVersion}", $"version={RidgeConfig.Version}");
-            Require(!RidgeConfig.TryImportText(tagged, out _, out _) &&
-                !RidgeConfig.TryParse(RidgeConfig.Version + "," + string.Join(",", c.ToArray()), out _),
-                "Older format admitted out-of-range current limits");
+            int obsolete=RidgeConfig.Version-1;
+            string tagged=c.ExportText().Replace($"version={RidgeConfig.Version}",$"version={obsolete}");
+            Require(tagged!=c.ExportText() && !RidgeConfig.TryImportText(tagged,out _,out _) &&
+                !RidgeConfig.TryParse(obsolete + "," + string.Join(",",c.ToArray()),out _),
+                "Obsolete preset version accepted");
 
             var local = Directory.CreateTempSubdirectory("CrossingScaleRules-");
             try
             {
-                var presets = new RidgePresets(local.FullName, worldScale:true);
+                var presets = new RidgePresets(local.FullName);
                 Require(presets.TryBoot(out var first, out _) && first.Equals(c) &&
                     presets.TryReadEditable(out var draft, out _) && draft.Equals(c) &&
-                    presets.TrySetDefault(old, out _) && presets.TryBoot(out var kept, out _) && kept.Equals(old) &&
+                    presets.TrySetDefault(limited, out _) && presets.TryBoot(out var kept, out _) && kept.Equals(limited) &&
                     presets.TrySave("Limited", limited, out int slot, out _) &&
                     presets.TryRead(slot, out _, out _, out var reread, out _) && reread.Equals(limited) &&
                     presets.TrySave("Expanded", high, out int expanded, out _) &&
                     presets.TryRead(expanded, out _, out _, out var selected, out _) && selected.Equals(high) &&
                     presets.TrySetDefault(selected, out _) && presets.TryBoot(out var loaded, out _) && loaded.Equals(high) &&
                     presets.TryResetDefault(out _) && presets.TryBoot(out var reset, out _) && reset.Equals(c),
-                    "Modern first run, named copy or preservation of an explicit older default");
+                    "First run, named copy or preservation of an explicit restricted default");
             }
             finally { local.Delete(true); }
-            Console.WriteLine($"PASS current settings · {c.Capacity} mobile slots, host preset up to {high.Capacity}, {Capacity.Sites} sites, {Capacity.Outer} outer permits · old limits preserved");
+            Console.WriteLine($"PASS current settings · {c.Capacity} mobile slots, host preset up to {high.Capacity}, {Capacity.Sites} sites, {Capacity.Outer} outer permits · configured limits preserved");
         }
 
         private static void CapacityPaid()
@@ -289,7 +278,7 @@ namespace Crossing
             Order(d,0,Maneuver.Pause,1);
             foreach (int field in new[] {cap,queue})
             {
-                var setting = RidgeConfig.WorldSetting(field);
+                var setting = RidgeConfig.Setting(field);
                 var tune = new Directive(Maneuver.Tune,field,setting.Max,d.ConfigRevision);
                 Require(setting.Initial == Capacity.InitialMobile && setting.Max == Capacity.Mobile &&
                     !d.Apply(1,tune) && !d.Apply(0,new Directive(Maneuver.Tune,field,setting.Max+1,d.ConfigRevision)),
@@ -315,9 +304,9 @@ namespace Crossing
 
         private static void CapacityCustom()
         {
-            // A specific v16 preset is still a valid choice on a current
-            // survey. New limits may be raised later without losing overrides.
-            var d = CapacityGame(RidgeConfig.Default);
+            // A current custom preset may raise one limit without losing
+            // existing personal overrides or the other explicit restrictions.
+            var d = CapacityGame(CapacityRules(("capacity",50),("queueLimit",5),("outerLimit",2)));
             using var history = Scenario.Record(d, 5, 1, seed:68231);
             CapacityStart(d);
             int hq = Own(d,0,Hull.Base).Id, worker = Own(d,0,Hull.Worker).Id;
@@ -499,8 +488,8 @@ namespace Crossing
 
         private static void CapacityStorage()
         {
-            var d = FullStorageGame(CapacityRules(("fog", 0), ("startAlloy", 2000),
-                ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue)));
+            var d = MarchingField(CapacityRules(("fog", 0), ("startAlloy", 2000),
+                ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue)),dense:false);
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
             d.FillStorage();

@@ -178,9 +178,10 @@ namespace Crossing
                         "Movement origin differs from the worker's return point.");
                     int turn=checked(home.X+dx*leg);
                     var hq=Deployment!.Home(u.Seat).Site;
+                    var sea=layout.Coast;
                     Check(RidgeConvoy.Fits(CurrentPassages,u.Kind,turn,home.Y) &&
-                        !(layout.Coast is { } sea && (sea.Island(home.X,home.Y) || sea.Island(turn,home.Y) ||
-                            sea.Disconnected(home.X,home.Y,hq.X,hq.Y))) &&
+                        !sea.Island(home.X,home.Y) && !sea.Island(turn,home.Y) &&
+                        !sea.Disconnected(home.X,home.Y,hq.X,hq.Y) &&
                         ClearWatchLane(u.Seat,u.Kind,home.X,home.Y,turn,home.Y) &&
                         ClearWatchLane(u.Seat,u.Kind,turn,home.Y,home.X,home.Y),
                         "Blocked movement lane.");
@@ -251,9 +252,9 @@ namespace Crossing
             var cursor=saved.Open(0,0);
             var replay=cursor.Game;
             Check(replay.Participants.Paired && !replay.Solo && replay.CanWatch && replay.West==west &&
-                replay.StartDraw==starts && replay.BoardCode==board.Code && replay.BoardVersion==board.BoardVersion &&
+                replay.StartDraw==starts && replay.BoardCode==board.Code && replay.BoardVersion==RidgeMap.Version &&
                 replay.Config.Digest==game.Config.Digest &&
-                replay.CombatRules==game.CombatRules && replay.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond,
+                replay.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond,
                 "Wrong recorded Watch deployment.");
             decisions=0;
             int committed=0, planned=0;
@@ -280,9 +281,9 @@ namespace Crossing
             var full=Observe(All);
             fullHash=RidgeWatchWorkload.ObservationHash(full);
             Check(replay.Winner==Winner && replay.WatchDamage==WorkloadDamage &&
-                full.Paired && full.Layout.Code==board.Code && full.Layout.BoardVersion==board.BoardVersion &&
+                full.Paired && full.Layout.Code==board.Code &&
                 full.Config.Digest==game.Config.Digest &&
-                full.CombatRules==game.CombatRules && full.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond &&
+                full.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond &&
                 fullHash==RidgeWatchWorkload.ObservationHash(replay.WatchReport(All)),
                 "Live Watch Full observation differs from the verified replay.");
             return replay;
@@ -375,7 +376,7 @@ namespace Crossing
             Check(active>0 && (participants==RidgeCapacity.PairedSeats || participants==RidgeCapacity.Participants)
                 && ticks>0,"Missing or invalid workload counts.");
             source=RecordedMatch.Read(bytes);
-            Check(Staged && source.WorldScale && StartTick==1 && source.Marks[0].Applied==0 &&
+            Check(Staged && StartTick==1 && source.Marks[0].Applied==0 &&
                 EndTick-StartTick==ticks,"Expected a complete staged Watch cut from tick one.");
             Seed=source.Seed ?? throw new InvalidDataException("Missing workload seed.");
             // The default fork already includes that tick's orders. Verification
@@ -393,7 +394,7 @@ namespace Crossing
             Rules=game.Config.Digest;
             Controller=game.Participants[0].Controller.ToString();
             var initial=game.WatchReport(RidgeWatch.All);
-            Survey=initial.Layout.BoardVersion;
+            Survey=RidgeMap.Version;
             openingSerial=initial.EventSerial;
             foreach(var unit in initial.Contacts)
             {
@@ -523,7 +524,7 @@ namespace Crossing
         {
             Check(full.PublicAudience && full.Tick==EndTick && full.SeatCount==SeatCount &&
                 full.Winner==Winner && full.Paired==Paired && full.Layout.Code==Board &&
-                full.Layout.BoardVersion==Survey && full.Config.Digest==Rules && full.CombatRules==source.CombatRules &&
+                RidgeMap.Version==Survey && full.Config.Digest==Rules &&
                 full.GuardSpeedMmPerSecond==source.GuardSpeedMmPerSecond,
                 "Expected the final Full observation for this workload.");
         }
@@ -573,22 +574,15 @@ namespace Crossing
         internal static string ObservationHash(DuelView full)
         {
             Check(full.PublicAudience,"Expected a Full Watch observation.");
-            // Preserve prior digests. Even a quiet flight profile must
-            // identify the launch speed and mounted geometry in effect.
-            RidgeImpactResult.Validate(full.CombatRules);
-            bool typed=full.CombatRules!=RidgeCombatRules.Original;
-            bool transit=full.CombatRules.Travels();
-            Check(transit ? Duel.SupportsTransitSurvey(full.Layout) && Duel.GuardProjectileSpeed.Accepts(full.GuardSpeedMmPerSecond) :
-                full.GuardSpeedMmPerSecond==0,"Wrong projectile profile in Full observation.");
+            // Bind even a quiet observation to its launch speed and mount geometry.
+            Check(Duel.GuardProjectileSpeed.Accepts(full.GuardSpeedMmPerSecond),
+                "Invalid projectile speed in Full observation.");
             return Digest(w=>{
-                if(typed) w.Write((byte)full.CombatRules);
-                if(transit)
-                {
-                    w.Write(full.Layout.BoardVersion);
-                    w.Write(RidgeMountGeometry.AimRevision);
-                    w.Write(RidgeMountGeometry.Identity(full.CombatRules));
-                    w.Write(full.GuardSpeedMmPerSecond);
-                }
+                w.Write((byte)Duel.SimulationVersion);
+                w.Write(RidgeMap.Version);
+                w.Write(RidgeMountGeometry.AimRevision);
+                w.Write(RidgeMountGeometry.Identity());
+                w.Write(full.GuardSpeedMmPerSecond);
                 w.Write(full.Tick); w.Write(full.Winner); w.Write(full.ActiveMask);
                 w.Write(full.Layout.Code); w.Write(full.Config.Digest); w.Write(full.SeatCount);
                 foreach(var p in full.Participants)
@@ -601,7 +595,7 @@ namespace Crossing
                     w.Write(a.Id); w.Write(a.Seat); w.Write((int)a.Kind); w.Write((int)a.Detail.Mode);
                     w.Write(a.Detail.Target); w.Write(a.Detail.Left); w.Write(a.Detail.Total);
                     w.Write(a.Detail.Deployed); w.Write(a.Detail.Fitted); w.Write(a.Detail.Offline);
-                    if(full.CombatRules.HasBraces() && a.Kind==Hull.Patrol)
+                    if(a.Kind==Hull.Patrol)
                         w.Write((byte)a.Detail.DamagedBraces);
                     w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write(a.FaceX); w.Write(a.FaceY);
                     w.Write(a.Health); w.Write(a.Maximum); w.Write(a.TargetX); w.Write(a.TargetY);
@@ -609,29 +603,18 @@ namespace Crossing
                     w.Write(a.BuildTicks); w.Write(a.FieldStage); w.Write(a.QueueTicks); w.Write(a.Queued);
                     w.Write(a.WorkTicks); w.Write(a.Cargo); w.Write(a.CargoKind); w.Write(a.RepairId);
                 }
-                // Original and District hashed signed 32-bit cursors. Reject
-                // an impossible legacy value instead of truncating its high bits.
-                void Cursor(long value)
-                {
-                    if(transit) w.Write(value);
-                    else w.Write(checked((int)value));
-                }
-                Cursor(full.EventSerial); Cursor(full.EffectsThrough); w.Write(full.Events.Length);
+                w.Write(full.EventSerial); w.Write(full.EffectsThrough); w.Write(full.Events.Length);
                 foreach(var e in full.Events)
                 {
-                    Cursor(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
+                    w.Write(e.Serial); w.Write(e.Tick); w.Write(e.Source); w.Write(e.Target);
                     w.Write(e.X); w.Write(e.Y); w.Write(e.TX); w.Write(e.TY);
                     w.Write(e.Damage); w.Write(e.Repaired); w.Write(e.Lethal);
-                    if(typed) w.Write((byte)e.Outcome);
-                    if(full.CombatRules.HasBraces()) w.Write((byte)e.Brace);
-                    if(transit)
+                    w.Write((byte)e.Outcome); w.Write((byte)e.Brace);
+                    w.Write((byte)e.Phase); w.Write(e.LaunchSerial);
+                    w.Write(e.Z); w.Write(e.TZ);
+                    if(e.Phase==RidgeEventPhase.Launch)
                     {
-                        w.Write((byte)e.Phase); w.Write(e.LaunchSerial);
-                        w.Write(e.Z); w.Write(e.TZ);
-                        if(e.Phase==RidgeEventPhase.Launch)
-                        {
-                            w.Write(e.BoreX); w.Write(e.BoreY); w.Write(e.BoreZ);
-                        }
+                        w.Write(e.BoreX); w.Write(e.BoreY); w.Write(e.BoreZ);
                     }
                 }
             });

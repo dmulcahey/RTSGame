@@ -10,8 +10,8 @@ namespace Crossing
         // GridSalvage keeps the fallen unit's id. It does not publish an owner,
         // crew, carried inventory or paint. A freshly discovered frame therefore
         // has stripped metal until a different, witnessed loss replaces it.
-        private readonly Remains?[] remains = new Remains?[RidgeEconomy.Capacity];
-        private Dictionary<int, Loss> losses = new(RidgeEconomy.Capacity), observed = new(RidgeEconomy.Capacity);
+        private readonly Remains?[] remains = new Remains?[RidgeEconomy.WreckLimit];
+        private Dictionary<int, Loss> losses = new(RidgeEconomy.WreckLimit), observed = new(RidgeEconomy.WreckLimit);
         private DuelView? wreckReport;
         private int visibleWrecks;
 
@@ -41,7 +41,7 @@ namespace Crossing
             if (before == null || now.Tick <= before.Tick || now.EventSerial <= before.EventSerial ||
                 !w.Reusable || w.Kind is not (Hull.Patrol or Hull.Heavy) ||
                 !RidgeSelection.SamePerspective(before, now)) return default;
-            // GridSalvage keeps the victim ID and centre. A linked Transit
+            // GridSalvage keeps the victim ID and centre. A linked Guard
             // impact reports the swept contact instead. Never infer a shooter
             // or recover paint without the previously reported live victim.
             foreach (var shot in now.Events)
@@ -50,7 +50,7 @@ namespace Crossing
                     shot.Serial <= before.EventSerial || shot.Serial <= now.EffectsThrough ||
                     shot.Serial > now.EventSerial || shot.Tick < before.Tick || shot.Tick > now.Tick) continue;
                 if (shot.Phase != RidgeEventPhase.Instant &&
-                    (shot.Phase != RidgeEventPhase.Impact || !shot.ValidPayload(now.CombatRules))) continue;
+                    (shot.Phase != RidgeEventPhase.Impact || !shot.ValidPayload())) continue;
                 if ((shot.TX != w.X || shot.TY != w.Y) &&
                     (shot.Phase != RidgeEventPhase.Impact || shot.LaunchSerial == 0)) continue;
                 var victim = RidgeSelection.Find(before, w.Id);
@@ -107,7 +107,7 @@ namespace Crossing
             internal FallenMount(Side side, RidgeSize wreck, Vector3 socket,RidgeScaleSnapshot? scale=null)
             {
                 const float stock = RidgeCompany.Scale;
-                var fit = RidgeWalkerFit.For(side, Hull.Heavy, true,scale);
+                var fit = RidgeWalkerFit.For(side, Hull.Heavy,scale);
                 bool cu = side == Side.Custodians;
 
                 // Span of the fixed Heavy armour / span of the salvaged
@@ -195,11 +195,11 @@ namespace Crossing
                         // Apply a terminal crease once to the witnessed skin only.
                         if (loss.Paint is Side side) RidgeCondition.Broken(nextFrame,side);
                     }
-                    if (map.WorldScale) size = map.Scale.Get(style switch
+                    size = map.Scale.Get(style switch
                     {
                         1 => "Wreck-CU", 2 => "Wreck-FS", _ => "Wreck-Bare"
                     });
-                    nextFrame.localScale = map.WorldScale ? RidgeKit.Factor(size) : Vector3.one;
+                    nextFrame.localScale = RidgeKit.Factor(size);
                 }
                 if (frame != nextFrame)
                 {
@@ -214,7 +214,7 @@ namespace Crossing
                     race ??= RidgeKit.Place(site, "WreckRace", Vector3.zero, works);
                     var pin = Socket(frame!, "Bearing");
                     race.localPosition = pin;
-                    if (map.WorldScale && loss.Paint is Side side)
+                    if (loss.Paint is Side side)
                     {
                         var mount = new FallenMount(side, size, pin,map.Scale);
                         race.localScale = mount.Race;
@@ -244,7 +244,7 @@ namespace Crossing
                     cable ??= RidgeKit.Place(site, "WreckCable", Vector3.zero, works);
                     // The detachable coil keeps its own scale after stripping.
                     // Only its attachment follows the deformed chassis.
-                    cable.localScale = map.WorldScale ? RidgeKit.Factor("Wreck-cable",map.Scale) : Vector3.one;
+                    cable.localScale = RidgeKit.Factor("Wreck-cable",map.Scale);
                     cable.localPosition = frame != null ? Socket(frame, "Cable") : loss.Coil ?? Vector3.zero;
                     coil = cable.localPosition;
                 }

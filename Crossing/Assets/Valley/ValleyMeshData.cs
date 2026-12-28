@@ -28,35 +28,84 @@ namespace Crossing
             new(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 4)
         };
 
+        private static readonly int SurfaceStride=Marshal.SizeOf<SurfaceVertex>();
+
+        // Null-device verification exercises the CPU mesh layout only.
+        internal static long SurveyBufferLimit => SystemInfo.graphicsDeviceType==GraphicsDeviceType.Null
+            ? int.MaxValue : SystemInfo.maxGraphicsBufferSize;
+
+        internal static bool FitsBuffer(int count,int stride,long byteLimit) =>
+            count>0 && stride>0 && (long)count*stride<=Math.Min(byteLimit,int.MaxValue);
+
+        internal static bool FitsTerrainBuffers(int vertices,int elements,long byteLimit)
+        {
+            return elements%3==0 && FitsBuffer(vertices,SurfaceStride,byteLimit) &&
+                FitsBuffer(elements,vertices>ushort.MaxValue ? sizeof(int) : sizeof(ushort),byteLimit);
+        }
+
+        private void ValidateTerrain()
+        {
+            int count=VertexCount,elements=IndexCount;
+            if(count==0 || elements==0 || elements%3!=0 ||
+                survey==null && (normals.Count!=positions.Count || paints.Count!=positions.Count ||
+                edgeDistances.Count!=positions.Count))
+                throw new InvalidOperationException("Incomplete terrain mesh.");
+        }
+
         private void Prepare(Mesh.MeshData data)
         {
-            int count = positions.Count;
-            if (count == 0 || indices.Count == 0 || indices.Count % 3 != 0 ||
-                normals.Count != count || paints.Count != count || edgeDistances.Count != count)
-                throw new InvalidOperationException("Incomplete terrain mesh.");
-
+            ValidateTerrain();
+            int count=VertexCount,elements=IndexCount;
+            if(survey!=null || dryTail!=null)
+            {
+                long limit=SurveyBufferLimit;
+                if(!FitsTerrainBuffers(count,elements,limit))
+                    throw new InvalidOperationException($"Terrain buffers exceed {limit} bytes at {count} vertices and {elements} indices.");
+            }
             data.SetVertexBufferParams(count, TerrainLayout);
-            data.SetIndexBufferParams(indices.Count,
+            data.SetIndexBufferParams(elements,
                 count > ushort.MaxValue ? IndexFormat.UInt32 : IndexFormat.UInt16);
         }
 
-        // Check the full signed index before any narrowing conversion.
+        // Check the original local range before offsetting the dry picker.
         private int Index(int at)
         {
-            int index = indices[at];
-            if ((uint)index >= (uint)positions.Count)
+            if(dryTail!=null && at>=ElementCount)return checked(BaseCount+dryTail.Index(at-ElementCount));
+            int index=survey==null ? indices[at] : survey.Faces[at];
+            if ((uint)index >= (uint)BaseCount)
                 throw new InvalidOperationException($"Invalid terrain vertex {index} at index {at}.");
             return index;
+        }
+
+        // Fill the native buffers once in final draw order, without creating
+        // full-size staging channels for the source, picker or clipped mesh.
+        private void UploadSurvey(Mesh mesh,bool keepReadable)
+        {
+            var data=Mesh.AllocateWritableMeshData(1);
+            bool applied=false;
+            try
+            {
+                var tile=data[0];
+                Prepare(tile);
+                WriteTerrain(tile);
+                tile.subMeshCount=1;
+                tile.SetSubMesh(0,new SubMeshDescriptor(0,IndexCount));
+                Mesh.ApplyAndDisposeWritableMeshData(data,mesh);
+                applied=true;
+                if(SmoothSharedVertices)mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                mesh.UploadMeshData(!keepReadable);
+            }
+            finally
+            {
+                if(!applied)data.Dispose();
+            }
         }
 
         private void WriteTerrain(Mesh.MeshData data)
         {
             var vertices = data.GetVertexData<SurfaceVertex>();
-            for (int i = 0; i < vertices.Length; i++)
-                vertices[i] = new SurfaceVertex
-                {
-                    Position = positions[i], Normal = normals[i], Paint = paints[i], Edges = edgeDistances[i]
-                };
+            for(int i=0;i<vertices.Length;i++)vertices[i]=ReadVertex(i);
 
             if (data.indexFormat == IndexFormat.UInt32)
             {
@@ -113,7 +162,7 @@ namespace Crossing
             int vc = 0, ic = 0;
             checked
             {
-                foreach (var item in batch) { vc += item.source.positions.Count; ic += item.source.indices.Count; }
+                foreach (var item in batch) { vc += item.source.VertexCount; ic += item.source.IndexCount; }
             }
             const Allocator temp = Allocator.TempJob;
             const NativeArrayOptions raw = NativeArrayOptions.UninitializedMemory;
@@ -132,14 +181,15 @@ namespace Crossing
             {
                 var source = batch[i].source;
                 job.Starts[i] = new Vector2Int(v, ix);
-                for (int j = 0; j < source.positions.Count; j++, v++)
+                for (int j = 0; j < source.VertexCount; j++, v++)
                 {
-                    job.Positions[v] = source.positions[j];
-                    job.Normals[v] = source.normals[j];
-                    job.Colors[v] = source.paints[j];
-                    job.Edges[v] = source.edgeDistances[j];
+                    var vertex=source.ReadVertex(j);
+                    job.Positions[v] = vertex.Position;
+                    job.Normals[v] = vertex.Normal;
+                    job.Colors[v] = vertex.Paint;
+                    job.Edges[v] = vertex.Edges;
                 }
-                for (int j = 0; j < source.indices.Count; j++) job.Indices[ix++] = source.Index(j);
+                for (int j = 0; j < source.IndexCount; j++) job.Indices[ix++] = source.Index(j);
             }
             job.Schedule(batch.Length, 1).Complete();
         }
@@ -159,7 +209,7 @@ namespace Crossing
                 {
                     var tile = data[i];
                     tile.subMeshCount = 1;
-                    tile.SetSubMesh(0, new SubMeshDescriptor(0, batch[i].source.indices.Count));
+                    tile.SetSubMesh(0, new SubMeshDescriptor(0, batch[i].source.IndexCount));
                 }
                 for (int i = 0; i < batch.Length; i++) output[i] = new Mesh { name = batch[i].label };
                 Mesh.ApplyAndDisposeWritableMeshData(data, output);

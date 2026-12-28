@@ -11,14 +11,14 @@ namespace Crossing
         // owners build a dock and launch a real hull from it on the same coast.
         private static byte[] OutpostBerth(int seat,int speed)
         {
-            var map=RidgeMap.Generate(615,seat==1).WithFrontier(true,true).WithCoast();
+            var map=RidgeMap.Generate(615,seat==1);
             var sea=map.Coast!;
             int rival=1-seat;
             var config=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0),
                 (GridField("Dock.ticks"),90),(GridField("Skimmer.ticks"),90),(GridField("Cutter.ticks"),90),
                 (GridField("Skimmer.hp"),20),(GridField("Cutter.damage"),48),
                 (GridField("skimmerLoad"),17),(GridField("alloyRecovery"),125));
-            var watch=Scenario.Watch(Side.FarShore,config,map,0, speed:speed, worldScale: false);
+            var watch=Scenario.Watch(Side.FarShore,config,map,0, speed:speed);
             var d=watch.WatchFixture;
             var port=new[]{CoastPoint(map,0,40123),CoastPoint(map,1,40123)};
             var here=port[seat];

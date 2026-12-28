@@ -21,11 +21,11 @@ namespace Crossing
                         (GridField("Worker.hp"), 60), (GridField("repairAmount"), 96), (GridField("repairTicks"), far ? 6 : 3),
                         (GridField("worksSeat"), 30), (GridField("worksSpeed"), 4500), (GridField("kilnDuty"), 30),
                         (GridField("baseCompute"), 8));
-                    var board = RidgeMap.Generate(ProjectSeed, seat != 0).WithFrontier(true, true);
+                    var board = RidgeMap.Generate(ProjectSeed, seat != 0);
                     var defender = far ? Side.FarShore : Side.Custodians;
                     var rival = far ? Side.Custodians : Side.FarShore;
                     return new Duel(Arena.Ridge, seat == 0 ? defender : rival, seat == 1 ? defender : rival,
-                        cfg, false, far ? board.WithWilds() : board, worldScale:false); // Original v2 depot and gun positions.
+                        cfg, false, board);
                 }
 
                 // Branch immediately before buying research, after the same

@@ -206,16 +206,30 @@ namespace Crossing
                 int heavy=d.AtScreen(bank,bank,Hull.Heavy,1900,0);
                 int guard=d.AtScreen(bank,1-bank,Hull.Patrol,edge?300:3500,9000);
                 var victim=Actor(d,bank,heavy);
-                Order(d,bank,Maneuver.Face,heavy,victim.X+(sector==0?(2*bank-1)*2000:0),victim.Y+sector*2000);
+                // The facing command rejects a point in an obstruction.
+                // Keep the exact forward, side and rear bearings, choosing
+                // only the distance along that ray from the real survey.
+                var map=d.View(bank).Layout;
+                var (dx,dy)=d.ScreenFace(bank).Bearing(sector==0 ? 1 : 0,sector);
+                const int stride=RidgeMap.ReliefPitch/2;
+                int range=Enumerable.Range(1,cfg.Reach(Hull.Patrol)/stride)
+                    .Select(i=>i*stride).First(r=>RidgeTactics.CanFace(map,victim.X,victim.Y,
+                        victim.X+dx*r,victim.Y+dy*r));
+                Order(d,bank,Maneuver.Face,heavy,victim.X+dx*range,victim.Y+dy*range);
                 Order(d,1-bank,Maneuver.Attack,guard,heavy);
                 d.Step();
                 int pct=Math.Max(0,100+(sector>0?-cfg.FrontalGuard:sector<0?cfg.FlankExposure:0)-(edge?cfg.CoverGuard:0));
-                int damage=Math.Max(1,(cfg.Shot(Hull.Patrol,Hull.Heavy,25)*pct+50)/100);
+                int damage=(cfg.Shot(Hull.Patrol,Hull.Heavy,25)*pct+50)/100;
+                var firing=ShelterPacket(d,bank);
+                var intact=firing.Units.Single(c=>c.Id==heavy);
+                var angle=RidgeTactics.Incoming(firing,intact);
+                var hit=CompleteGuardStrike(d,1-bank,guard,heavy);
                 var result=ShelterPacket(d,bank);
                 var after=result.Units.Single(c=>c.Id==heavy);
-                var angle=RidgeTactics.Incoming(result,after);
-                Require(angle==(guard,sector,edge,pct) &&
-                    victim.Health-after.Health==damage && result.Events.Single(e=>e.Target==heavy).Damage==damage,
+                var impact=result.Events.Single(e=>e.Phase==RidgeEventPhase.Impact && e.Target==heavy);
+                Require(angle==(guard,sector,edge,pct) && intact.Health==victim.Health && hit.Tick>firing.Tick &&
+                    hit.Damage==damage && hit.Outcome==(damage==0?RidgeImpactOutcome.ZeroHull:RidgeImpactOutcome.Hull) &&
+                    victim.Health-after.Health==damage && impact.Damage==damage && impact.Outcome==hit.Outcome,
                     $"Incoming angle report {angle} vs {pct}% and damage {damage}");
             }
             Console.WriteLine($"PASS tactical bearing bank {bank}, armour and edge versus open incoming fire.");
@@ -234,10 +248,12 @@ namespace Crossing
             d.SetObserverFixture(target,(X(137),row));
             Order(d,bank,Maneuver.Attack,gun,target);
             d.Step();
+            var shot=CompleteGuardStrike(d,bank,gun,target);
             var low=ShelterPacket(d,other);
             var impact=low.Events.Single(e=>e.Target==target);
             var victim=low.Units.Single(c=>c.Id==target);
-            Require(low.Units.All(c=>c.Id!=gun) && impact.Source==-1 && impact.Damage>0 &&
+            Require(low.Units.All(c=>c.Id!=gun) && impact.Source==-1 && impact.LaunchSerial==0 &&
+                impact.Phase==RidgeEventPhase.Impact && impact.Damage==shot.Damage && impact.Damage>0 &&
                 impact.X==impact.TX && impact.Y==impact.TY && RidgeTactics.Incoming(low,victim)==default,
                 "Bearing or direction disclosed for a hidden uphill weapon");
             Console.WriteLine($"PASS bank {bank} hidden uphill fire has no disclosed origin or bearing.");
@@ -267,7 +283,9 @@ namespace Crossing
             Until(d,15*Duel.Rate,Visible,"Sight never opened over the lip");
             Order(d,bank,Maneuver.Attack,guard,rival);
             d.Step();
-            Require(ShelterPacket(d,bank).Events.Any(e=>e.Source==guard && e.Target==rival),
+            var firing=ShelterPacket(d,bank);
+            Require(firing.Units.Single(c=>c.Id==guard).FiringAt==rival &&
+                firing.Events.Any(e=>e.Phase==RidgeEventPhase.Launch && e.Source==guard && e.Tick==firing.Tick),
                 "Acquisition did not allow a shot");
             March(d,other,rival,(X(186),row));
             Until(d,15*Duel.Rate,()=>!Visible(),"Retreat did not break line of sight");
@@ -295,10 +313,7 @@ namespace Crossing
             int guard=Own(d,bank,Hull.Patrol).Id;
             d.CrewLane(guard,-direction*19500);
             for(int i=0;i<cfg.VeteranKills;i++)
-            {
-                d.EarnKill(bank);
-                d.Step();
-            }
+                EarnGuardCredit(d,bank);
             var start=Actor(d,bank,guard).Crew;
             string name=start.Name(d.View(bank).Own);
             Require(start.Rank>0 && start.Lineage==guard && start.Credits==cfg.VeteranKills,"No veteran");
@@ -415,8 +430,8 @@ namespace Crossing
         {
             var cfg=Preset((GridField("weatherTicks"),300),(GridField("rainSight"),50),
                 (GridField("repairTicks"),3),(GridField("magazine"),1),(GridField("Heavy.damage"),20));
-            var board=RidgeMap.Generate(68231).WithFrontier(true,true).WithCoast();
-            var watch=Scenario.Watch(Side.Custodians,cfg,board,0, speed:speed, worldScale: false);
+            var board=RidgeMap.Generate(68231);
+            var watch=Scenario.Watch(Side.Custodians,cfg,board,0, speed:speed);
             var d=watch.WatchFixture;
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Rain deployment");
             var guns=new int[2];

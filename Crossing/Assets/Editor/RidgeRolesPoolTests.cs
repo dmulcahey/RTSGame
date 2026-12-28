@@ -97,7 +97,7 @@ namespace Crossing.Editor
             var other=faction==Side.Custodians ? Side.FarShore : Side.Custodians;
             var roster=RidgeRoster.Pair(faction,other,false);
             DuelView Report(long seen,int seat=0) => DuelView.EditorAudience(roster,seat,new[] {
-                new Contact { Id=17,Kind=Hull.Worker,WorldScale=true,Health=1,Maximum=1,Sighting=seen } });
+                new Contact { Id=17,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=seen } });
             var view=Report(1);
             var lens=scene.Lens;
             var mirror=scene.Mirror;
@@ -236,7 +236,7 @@ namespace Crossing.Editor
             var roles=scene.Roles;
             var roster=RidgeRoster.Pair(faction,faction==Side.Custodians ? Side.FarShore : Side.Custodians,false);
             DuelView Report(int amount,int pack=0) => DuelView.EditorAudience(roster,0,new[] {
-                new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,WorldScale=true,Sighting=1,Cargo=amount,AmmoPack=pack } });
+                new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=1,Cargo=amount,AmmoPack=pack } });
             var loaded=Report(1);
             var empty=Report(0);
             var worker=empty.Units[0];
@@ -284,8 +284,8 @@ namespace Crossing.Editor
             Present(empty);
             Assert.AreEqual(1,roles.CollectorCount,"Expired handoff pinned the old tray");
             Assert.IsFalse(roles.TakeReceipt(empty,worker).HasValue);
-            var hidden=new Contact { Id=1,Kind=Hull.Worker,WorldScale=true,Health=1,Maximum=1,Sighting=1,AmmoPack=1,Cargo=1 };
-            var privateView=new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=new[]{hidden} }
+            var hidden=new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=1,AmmoPack=1,Cargo=1 };
+            var privateView=new DuelView { Layout=RidgeMap.Reference,Units=new[]{hidden} }
                 .PairedView(faction,faction==Side.Custodians ? Side.FarShore : Side.Custodians);
             privateView.SwitchPairedViewer(1);
             Present(privateView);
@@ -324,7 +324,7 @@ namespace Crossing.Editor
             }
             var units=new Contact[count];
             for (int i=0;i<count;i++)
-                units[i]=new Contact { Id=i+1,Seat=i%2,Health=1,Maximum=1,WorldScale=true,
+                units[i]=new Contact { Id=i+1,Seat=i%2,Health=1,Maximum=1,
                     Kind=Hull.Worker,Sighting=i+1 };
             var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
             var view=DuelView.EditorAudience(roster,0,units);
@@ -349,8 +349,8 @@ namespace Crossing.Editor
                     var deck=roles.Add(unit,key.Faction,position,rotation,travel,weight);
                     if (roles.ImmediateTrays) expected[i]=deck;
                     if (wrong && j==count-1) key=new RidgeActorKey(key.Id,key.Seat,key.Faction,key.Kind,key.Sighting+1);
-                    target.Add(key,position,rotation,travel,weight,deck,false,
-                        worldScale:true,snapshot:view.Layout.Scale);
+                    target.Add(key,position,rotation,travel,weight,deck,
+                        snapshot:view.Layout.Scale);
                 }
             }
             roles.ImmediateTrays=true;
@@ -417,11 +417,11 @@ namespace Crossing.Editor
             using var scene=new TrayScene();
             scene.Mirror.enabled=false;
             var roles=scene.Roles;
-            var worker=new Contact { Id=1,Kind=Hull.Worker,WorldScale=true,Health=1,Maximum=1,Sighting=1 };
-            var view=new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=new[]{worker} }.PairedView();
+            var worker=new Contact { Id=1,Kind=Hull.Worker,Health=1,Maximum=1,Sighting=1 };
+            var view=new DuelView { Layout=RidgeMap.Reference,Units=new[]{worker} }.PairedView();
             void Add() => roles.Add(worker,view.Own,Vector3.zero,Quaternion.identity,0,0);
             void Rider() => roles.Aboard(new RidgeActorKey(worker.Id,0,view.Own,Hull.Worker,1,2,1),
-                Vector3.zero,Quaternion.identity,0,0,true);
+                Vector3.zero,Quaternion.identity,0,0);
             scene.Begin(view);
             Add();
             Assert.Throws<ArgumentException>(Add);
@@ -517,8 +517,8 @@ namespace Crossing.Editor
                 var marks = new Vector3?[count];
                 for (int i=0;i<count;i++)
                     workers[i]=new Contact { Id=count+i,Kind=Hull.Worker,Sighting=1,Health=1,Maximum=1,
-                        WorldScale=true,AmmoPack=i==0 ? 1 : 0 };
-                var report = new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=workers }.PairedView();
+                        AmmoPack=i==0 ? 1 : 0 };
+                var report = new DuelView { Layout=RidgeMap.Reference,Units=workers }.PairedView();
                 Vector4 Add(int i) => roles.Add(workers[i],Side.Custodians,Vector3.right*i,
                     Quaternion.identity,i,1);
                 void Present(bool reverse=false,bool cold=false)
@@ -688,8 +688,8 @@ namespace Crossing.Editor
             {
                 using var roles = new RidgeRoles(owner.transform);
                 var groups = new RidgeMotion.ReportGroups();
-                var guard = new Contact { Id=1,Kind=Hull.Patrol,Health=1,Maximum=1,WorldScale=true };
-                var report = new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=new[]{guard} }.PairedView();
+                var guard = new Contact { Id=1,Kind=Hull.Patrol,Health=1,Maximum=1 };
+                var report = new DuelView { Layout=RidgeMap.Reference,Units=new[]{guard} }.PairedView();
                 var camera=new GameObject("Guard probe").AddComponent<Camera>();
                 camera.enabled=false;
                 camera.transform.SetParent(owner.transform,false);
@@ -715,7 +715,7 @@ namespace Crossing.Editor
                 Capture("CombatPatrolCU",2); // Seat and sliding barrel.
 
                 // The scout uses the same rig pool with an extra moving foil.
-                var scout = new Contact { Id=2,Seat=1,Kind=Hull.Scout,Health=1,Maximum=1,WorldScale=true };
+                var scout = new Contact { Id=2,Seat=1,Kind=Hull.Scout,Health=1,Maximum=1 };
                 var next = new DuelView { Layout=report.Layout,Units=new[]{scout} }.PairedView();
                 roles.Begin(next,groups);
                 roles.Add(scout,next.FactionOf(scout.Seat),Vector3.zero,Quaternion.identity,0,0);
@@ -743,9 +743,9 @@ namespace Crossing.Editor
                 var groups = new RidgeMotion.ReportGroups();
                 int health = RidgeStats.Hits(Hull.Worker);
                 var worker = new Contact { Id = 1, Kind = Hull.Worker, Health = health, Maximum = health,
-                    WorldScale = true, Sighting = 1 };
+                    Sighting = 1 };
                 var other = faction==Side.Custodians ? Side.FarShore : Side.Custodians;
-                var report = new DuelView { Layout=RidgeMap.Reference.AtScale(),
+                var report = new DuelView { Layout=RidgeMap.Reference,
                     Units=new[] {worker} }.PairedView(faction,other);
                 void Present(int amount=0, bool rare=false, int pack=0)
                 {
@@ -799,7 +799,7 @@ namespace Crossing.Editor
                     var rule=RidgeConfig.Setting(i);
                     if (rule.Key is "yieldPercent" or "alloyLoad" or "rareLoad") draft[i]=rule.Max;
                 }
-                Assert.IsTrue(RidgeConfig.TryCreate(draft,true,out var rich));
+                Assert.IsTrue(RidgeConfig.TryCreate(draft, out var rich));
                 Present(rich.Load(false));
                 Assert.IsTrue(Count("AssayAlloy")==2 && Count("AssayRare")==0,"Full alloy did not sit in a pair");
                 Present(rich.Load(true),rare:true);
@@ -818,9 +818,9 @@ namespace Crossing.Editor
         public void OnlyCurrentDisclosedRestraintsReachTheScout()
         {
             var groups=new RidgeMotion.ReportGroups();
-            var layout=RidgeMap.Reference.AtScale();
+            var layout=RidgeMap.Reference;
             var report=new DuelView { Layout=layout }.PairedView();
-            var bailiff=new Contact { Id=1,Kind=Hull.Bailiff,WorldScale=true,Health=1,
+            var bailiff=new Contact { Id=1,Kind=Hull.Bailiff,Health=1,
                 Detail=new FieldDetail { Mode=FieldOp.Dislodge,Target=2,Deployed=true } };
             bool Held()
             {
@@ -838,9 +838,9 @@ namespace Crossing.Editor
             bailiff.Health=0;
             Assert.IsFalse(Held());
             bailiff.Health=1;
-            report.Layout=layout.AtScale(false);
+            { var pose=bailiff.Detail; pose.Mode=FieldOp.Unload; bailiff.Detail=pose; }
             Assert.IsFalse(Held());
-            report.Layout=layout;
+            { var pose=bailiff.Detail; pose.Mode=FieldOp.Dislodge; bailiff.Detail=pose; }
             Assert.IsTrue(Held());
             groups.Clear();
             Assert.IsFalse(groups.Restrained(bailiff.Detail.Target));

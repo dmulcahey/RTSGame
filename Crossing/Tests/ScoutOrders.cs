@@ -81,10 +81,10 @@ namespace Crossing
         {
             const int span=2;
             int sign=2*seat-1, rival=1-seat;
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var map=RidgeMap.Generate(68231,false);
             var cfg=RiverSettings();
             var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.Custodians : Side.FarShore,
-                seat==0 ? Side.FarShore : Side.Custodians,cfg,false,map,freePlacement:true,worldScale:false);
+                seat==0 ? Side.FarShore : Side.Custodians,cfg,false,map,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Scout crossing readiness");
             (int X,int Y) BankPoint(int x,int dy=0)=>(OriginX+sign*x,HighField+dy);
             int rig=d.FleetActor(seat,Hull.Cradle,BankPoint(25750));

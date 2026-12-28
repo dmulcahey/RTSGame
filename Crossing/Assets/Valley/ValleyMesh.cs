@@ -34,18 +34,132 @@ namespace Crossing
             for(int i=0;i<positions.Count;i++)
             {
                 var point=positions[i];
-                point.y+=map.Relief ? map.Terrace(point.x,point.z) : RidgeLayout.Level(point.x);
+                point.y+=map.Terrace(point.x,point.z);
                 positions[i]=point;
             }
             if (Plants==null) return;
             for(int i=0;i<Plants.Count;i++)
             {
                 var (key,pose)=Plants[i];
-                pose.m13+=map.Relief ? map.Terrace(pose.m03,pose.m23) : RidgeLayout.Level(pose.m03);
+                pose.m13+=map.Terrace(pose.m03,pose.m23);
                 Plants[i]=(key,pose);
             }
         }
         private readonly List<int> indices = new List<int>();
+        // The public shoreline is a single ordered draw, not a single giant
+        // managed allocation. A terrain block holds 704 KiB at the native
+        // 44-byte stride. Previously each growing channel doubled separately.
+        internal sealed class Blocks<T> where T:struct
+        {
+            internal const int Width=1<<14;
+            private readonly List<T[]> blocks=new();
+            internal int Count { get; private set; }
+            internal int Largest => blocks.Count==0 ? 0 : Width;
+            internal T this[int i]
+            {
+                get => (uint)i<(uint)Count ? blocks[i/Width][i%Width] : throw new System.IndexOutOfRangeException();
+                set => blocks[i/Width][i%Width]=value;
+            }
+            internal void Add(T value)
+            {
+                int at=Count;
+                if(at/Width==blocks.Count)blocks.Add(new T[Width]);
+                this[at]=value;
+                Count=checked(at+1);
+            }
+            internal void Clear()=>Count=0;
+        }
+
+        // A dock clip reads the immutable source vertices and stores just
+        // the new intersections. A merged bank reads its dry picker last.
+        private sealed class Survey
+        {
+            internal readonly Blocks<SurfaceVertex> Points=new();
+            internal readonly Blocks<int> Faces=new();
+            internal readonly ValleyMesh? Source;
+            internal readonly int Prefix;
+            internal Survey(ValleyMesh? source)
+            {
+                Source=source;
+                Prefix=source?.VertexCount ?? 0;
+            }
+        }
+
+        private readonly Survey? survey;
+        private ValleyMesh? dryTail;
+        internal ValleyMesh() { }
+        private ValleyMesh(ValleyMesh? source) => survey=new Survey(source);
+        internal static ValleyMesh SurveySurface()=>new ValleyMesh(null);
+        private int BaseCount => survey==null ? positions.Count : checked(survey.Prefix+survey.Points.Count);
+        private int ElementCount => survey?.Faces.Count ?? indices.Count;
+        internal int VertexCount => checked(BaseCount+(dryTail?.VertexCount ?? 0));
+        internal int IndexCount => checked(ElementCount+(dryTail?.IndexCount ?? 0));
+        internal int LargestVertexPage => System.Math.Max(survey?.Points.Largest ?? positions.Capacity,
+            dryTail?.LargestVertexPage ?? survey?.Source?.LargestVertexPage ?? 0);
+        internal int LargestIndexPage => System.Math.Max(survey?.Faces.Largest ?? indices.Capacity,
+            dryTail?.LargestIndexPage ?? 0);
+
+        private SurfaceVertex ReadVertex(int i)
+        {
+            if(dryTail!=null && i>=BaseCount)return dryTail.ReadVertex(i-BaseCount);
+            if(survey==null)return new SurfaceVertex
+                {Position=positions[i],Normal=normals[i],Paint=paints[i],Edges=edgeDistances[i]};
+            return i<survey.Prefix ? survey.Source!.ReadVertex(i) : survey.Points[i-survey.Prefix];
+        }
+
+        private void PaintStone(int i,SurfaceVertex vertex)
+        {
+            if(survey==null)paints[i]=vertex.Paint;
+            else survey.Points[i]=vertex;
+        }
+
+        // Inland laminae have one authored normal, paint and three unique
+        // vertices per triangle. They never straddle pages or own a picker.
+        // The synchronous consumer must finish uploading or inspecting the
+        // borrowed mesh before returning. Only the backing storage is reused.
+        internal sealed class InlandPages
+        {
+            private readonly ValleyMesh page=new();
+            private readonly System.Action<ValleyMesh> consume;
+
+            internal InlandPages(System.Action<ValleyMesh> consume)
+            {
+                this.consume=consume ?? throw new System.ArgumentNullException(nameof(consume));
+                page.positions.Capacity=page.normals.Capacity=page.paints.Capacity=
+                    page.edgeDistances.Capacity=page.indices.Capacity=ushort.MaxValue;
+            }
+
+            internal ValleyMesh BeginTriangle()
+            {
+                if(page.VertexCount>ushort.MaxValue-3) Flush();
+                return page;
+            }
+
+            internal void Flush()
+            {
+                int count=page.VertexCount;
+                if(count==0 && page.IndexCount==0)return;
+                try
+                {
+                    if(count>ushort.MaxValue || count%3!=0 || page.IndexCount!=count ||
+                        page.normals.Count!=count || page.edgeDistances.Count!=count || page.paints.Count!=count)
+                        throw new System.InvalidOperationException("Incomplete inland rock triangle.");
+                    for(int i=0;i<count;i++)
+                        if(page.indices[i]!=i)
+                            throw new System.InvalidOperationException("Inland rock faces must use consecutive local vertices.");
+                    consume(page);
+                }
+                finally
+                {
+                    page.positions.Clear();
+                    page.normals.Clear();
+                    page.paints.Clear();
+                    page.edgeDistances.Clear();
+                    page.indices.Clear();
+                    page.swatches.Clear();
+                }
+            }
+        }
 
         // Distant terrain shares grid vertices and takes Unity's smoothed
         // normals. All other batches retain their authored edge normals.
@@ -72,6 +186,13 @@ namespace Crossing
 
         public int Add(Vector3 point, Vector3 normal, Color32 tint, Vector4 edges = default)
         {
+            if(dryTail!=null)throw new System.InvalidOperationException("Tidal bank is already assembled.");
+            if(survey!=null)
+            {
+                int at=BaseCount;
+                survey.Points.Add(new SurfaceVertex{Position=point,Normal=normal,Paint=tint,Edges=edges});
+                return at;
+            }
             int index = positions.Count;
             positions.Add(point);
             normals.Add(normal);
@@ -82,6 +203,12 @@ namespace Crossing
 
         public void Face(int a, int b, int c)
         {
+            if(dryTail!=null)throw new System.InvalidOperationException("Tidal bank is already assembled.");
+            if(survey!=null)
+            {
+                survey.Faces.Add(a);survey.Faces.Add(b);survey.Faces.Add(c);
+                return;
+            }
             indices.Add(a);
             indices.Add(b);
             indices.Add(c);
@@ -98,7 +225,8 @@ namespace Crossing
         // the shorter chord. Inland survey triangles have a fixed split.
         internal void SlopeFace(int a,int b,int c,int d)
         {
-            if (Mathf.Abs(positions[a].y-positions[c].y)>Mathf.Abs(positions[b].y-positions[d].y))
+            float Height(int i)=>survey==null ? positions[i].y : ReadVertex(i).Position.y;
+            if (Mathf.Abs(Height(a)-Height(c))>Mathf.Abs(Height(b)-Height(d)))
                 Face(b,c,d,a);
             else Face(a,b,c,d);
         }
@@ -162,23 +290,23 @@ namespace Crossing
         public void Triangle(Vector3 a, Vector3 b, Vector3 c, uint paint)
         {
             Vector3 normal = Vector3.Cross(b - a, c - a).normalized;
-            int start = positions.Count;
+            int start = VertexCount;
             Vertex(a, normal, paint);
             Vertex(b, normal, paint);
             Vertex(c, normal, paint);
-            indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
+            this.Face(start,start+1,start+2);
         }
 
         public void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, uint paint)
         {
             Vector3 normal = Vector3.Cross(b - a, c - a).normalized;
-            int start = positions.Count;
+            int start = VertexCount;
             Vertex(a, normal, paint);
             Vertex(b, normal, paint);
             Vertex(c, normal, paint);
             Vertex(d, normal, paint);
-            indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
-            indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
+            this.Face(start,start+1,start+2);
+            this.Face(start,start+2,start+3);
         }
 
         public void Box(float x, float y, float z, float width, float height, float depth,
@@ -207,14 +335,14 @@ namespace Crossing
                 // Per-face metric coordinates let the shader reveal abraded
                 // enamel on panel edges without tessellating every small bevel.
                 float w = u.magnitude * 2, h = v.magnitude * 2;
-                int start = positions.Count;
+                int start = VertexCount;
                 Vector3 n = offset.normalized;
                 Vertex(p - u - v, n, paint, new Vector4(0, 0, w, h));
                 Vertex(p + u - v, n, paint, new Vector4(w, 0, 0, h));
                 Vertex(p + u + v, n, paint, new Vector4(w, h, 0, 0));
                 Vertex(p - u + v, n, paint, new Vector4(0, h, w, 0));
-                indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
-                indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
+                this.Face(start,start+1,start+2);
+                this.Face(start,start+2,start+3);
             }
             Face(right, up, forward);
             Face(-right, forward, up);
@@ -235,13 +363,13 @@ namespace Crossing
             Vector3 u = Vector3.Cross(axis, Mathf.Abs(axis.y) > .94f ? Vector3.forward : Vector3.up).normalized;
             Vector3 v = Vector3.Cross(axis, u);
             Vector3 slope = axis * (radius * (1 - taper) / Mathf.Max(.001f, (end - start).magnitude));
-            int head = positions.Count;
+            int head = VertexCount;
             if (caps)
             {
                 Vertex(start, -axis, paint);
                 Vertex(end, axis, paint);
             }
-            int first = positions.Count;
+            int first = VertexCount;
             int stride = caps ? 4 : 2;
             for (int i = 0; i < sides; i++)
             {
@@ -310,7 +438,7 @@ namespace Crossing
         {
             Vector3 basePoint = center - Vector3.up * (height * .5f);
             Vector3 roof = basePoint + Vector3.up * height;
-            int firstCap = positions.Count;
+            int firstCap = VertexCount;
             Vertex(basePoint, Vector3.down, paint);
             Vertex(roof, Vector3.up, paint);
             for (int i = 0; i < sides; i++)
@@ -319,13 +447,13 @@ namespace Crossing
                 Vector3 b = Radial((i + 1) * 2 * Mathf.PI / sides);
                 Quad(basePoint + a * bottom, roof + a * top, roof + b * top,
                      basePoint + b * bottom, paint);
-                int start = positions.Count;
+                int start = VertexCount;
                 Vertex(basePoint + a * bottom, Vector3.down, paint);
                 Vertex(roof + a * top, Vector3.up, paint);
                 Vertex(basePoint + b * bottom, Vector3.down, paint);
                 Vertex(roof + b * top, Vector3.up, paint);
-                indices.Add(firstCap); indices.Add(start); indices.Add(start + 2);
-                indices.Add(firstCap + 1); indices.Add(start + 3); indices.Add(start + 1);
+                Face(firstCap,start,start+2);
+                Face(firstCap+1,start+3,start+1);
             }
         }
 
@@ -388,24 +516,17 @@ namespace Crossing
                 // a bad strata index could silently address a dry vertex.
                 static void Validate(ValleyMesh source)
                 {
-                    int count = source.positions.Count;
-                    if (count == 0 || source.indices.Count == 0 || source.indices.Count % 3 != 0 ||
-                        source.normals.Count != count || source.paints.Count != count ||
-                        source.edgeDistances.Count != count)
-                        throw new System.InvalidOperationException("Incomplete terrain mesh.");
-                    for (int i = 0; i < source.indices.Count; i++) source.Index(i);
+                    if(source.dryTail!=null || source.survey?.Source!=null)
+                        throw new System.ArgumentException("Expected separate source banks.");
+                    source.ValidateTerrain();
+                    int count=source.IndexCount;
+                    for(int i=0;i<count;i++) source.Index(i);
                 }
                 Validate(ground);
                 Validate(strata);
-                Ground = ground;
-                Surface = strata;
-                int offset = strata.positions.Count;
-                strata.positions.AddRange(ground.positions);
-                strata.normals.AddRange(ground.normals);
-                strata.paints.AddRange(ground.paints);
-                strata.edgeDistances.AddRange(ground.edgeDistances);
-                for (int i = 0; i < ground.indices.Count; i++)
-                    strata.indices.Add(checked(offset + ground.indices[i]));
+                Ground=ground;
+                Surface=strata;
+                strata.dryTail=ground;
             }
         }
 
@@ -476,20 +597,27 @@ namespace Crossing
         // Start from the immutable terrain batch. Keep the collider mesh intact.
         internal ValleyMesh WithoutAprons(List<Apron> sites)
         {
-            var m=new ValleyMesh();
-            m.positions.AddRange(positions);
-            m.normals.AddRange(normals);
-            m.paints.AddRange(paints);
-            m.edgeDistances.AddRange(edgeDistances);
-            m.indices.AddRange(indices);
+            var m=new ValleyMesh(this);
+            var final=m.survey!.Faces;
+            if(sites.Count==0)
+            {
+                int count=IndexCount;
+                for(int i=0;i<count;i++)final.Add(Index(i));
+                return m;
+            }
+            // Alternate complete index streams. Preserve the previous cut
+            // until its last triangle has been clipped into the next one.
+            var scratch=new Blocks<int>();
+            var result=sites.Count%2==1 ? final : scratch;
+            Blocks<int>? previous=null;
+            int Element(int at)=>previous==null ? Index(at) : previous[at];
             // Keep exact local plane coordinates alongside the world vertices.
             // Reprojecting an intersection can lose the equality used by walls.
             var polygon=new List<(int index,Vector3 point)>(8);
             var outside=new List<(int index,Vector3 point)>(8);
             var inside=new List<(int index,Vector3 point)>(8);
-            var result=new List<int>();
-            var fragments=new List<int>();
-            void Emit(List<(int index,Vector3 point)> face,List<int>? output=null)
+            var fragments=new Blocks<int>();
+            void Emit(List<(int index,Vector3 point)> face,Blocks<int>? output=null)
             {
                 output??=result;
                 for(int j=2;j<face.Count;j++)
@@ -497,7 +625,7 @@ namespace Crossing
                     output.Add(face[0].index);output.Add(face[j-1].index);output.Add(face[j].index);
                 }
             }
-            void Trim(int axis,float boundary,float sign,bool oriented,List<int>? output=null)
+            void Trim(int axis,float boundary,float sign,bool oriented,Blocks<int>? output=null)
             {
                 if(polygon.Count<3)return;
                 outside.Clear();inside.Clear();
@@ -512,10 +640,11 @@ namespace Crossing
                         var point=Vector3.Lerp(a.point,b.point,t);
                         point[axis]=boundary;
                         int u=a.index,v=b.index;
-                        var world=oriented ? Vector3.Lerp(m.positions[u],m.positions[v],t) : point;
-                        int k=m.Add(world,Vector3.Lerp(m.normals[u],m.normals[v],t).normalized,
-                            Color32.Lerp(m.paints[u],m.paints[v],t),
-                            Vector4.Lerp(m.edgeDistances[u],m.edgeDistances[v],t));
+                        var from=m.ReadVertex(u);
+                        var to=m.ReadVertex(v);
+                        var world=oriented ? Vector3.Lerp(from.Position,to.Position,t) : point;
+                        int k=m.Add(world,Vector3.Lerp(from.Normal,to.Normal,t).normalized,
+                            Color32.Lerp(from.Paint,to.Paint,t),Vector4.Lerp(from.Edges,to.Edges,t));
                         inside.Add((k,point));outside.Add((k,point));
                     }
                     if(sb<=0) outside.Add(b);
@@ -525,7 +654,7 @@ namespace Crossing
                 Emit(outside,output);
                 (polygon,inside)=(inside,polygon);
             }
-            void TrimPaving(Rect area,bool oriented,List<int> output)
+            void TrimPaving(Rect area,bool oriented,Blocks<int> output)
             {
                 Trim(0,area.xMin,1,oriented,output);Trim(0,area.xMax,-1,oriented,output);
                 Trim(2,area.yMin,1,oriented,output);Trim(2,area.yMax,-1,oriented,output);
@@ -534,11 +663,13 @@ namespace Crossing
             {
                 var bounds=apron.Bounds;
                 result.Clear();
-                for(int i=0;i<m.indices.Count;i+=3)
+                int end=previous?.Count ?? IndexCount;
+                for(int i=0;i<end;i+=3)
                 {
-                    int a=m.indices[i],b=m.indices[i+1],c=m.indices[i+2];
-                    Vector3 lo=Vector3.Min(m.positions[a],Vector3.Min(m.positions[b],m.positions[c]));
-                    Vector3 hi=Vector3.Max(m.positions[a],Vector3.Max(m.positions[b],m.positions[c]));
+                    int a=Element(i),b=Element(i+1),c=Element(i+2);
+                    Vector3 va=m.ReadVertex(a).Position,vb=m.ReadVertex(b).Position,vc=m.ReadVertex(c).Position;
+                    Vector3 lo=Vector3.Min(va,Vector3.Min(vb,vc));
+                    Vector3 hi=Vector3.Max(va,Vector3.Max(vb,vc));
                     if(hi.x<=bounds.xMin || lo.x>=bounds.xMax || hi.z<=bounds.yMin || lo.z>=bounds.yMax)
                     {
                         result.Add(a);result.Add(b);result.Add(c);continue;
@@ -548,7 +679,7 @@ namespace Crossing
                     // wings, including its exposed wall and picking floor.
                     bool Slab(int index)
                     {
-                        var uv=m.edgeDistances[index];
+                        var uv=m.ReadVertex(index).Edges;
                         return uv.w==21 && uv.y==0 && uv.x==-1;
                     }
                     bool rock=Slab(a) && Slab(b) && Slab(c);
@@ -568,9 +699,9 @@ namespace Crossing
                     {
                         result.Add(a);result.Add(b);result.Add(c);continue;
                     }
-                    var pa=apron.Local(m.positions[a]);
-                    var pb=apron.Local(m.positions[b]);
-                    var pc=apron.Local(m.positions[c]);
+                    var pa=apron.Local(va);
+                    var pb=apron.Local(vb);
+                    var pc=apron.Local(vc);
                     if(pier && apron.Firm is Rect firm)
                     {
                         // Two rectangles in the same bearing. Only fragments
@@ -599,7 +730,7 @@ namespace Crossing
                             for(int t=0;t<3;t++)
                             {
                                 int index=fragments[k+t];
-                                polygon.Add((index,apron.Local(m.positions[index])));
+                                polygon.Add((index,apron.Local(m.ReadVertex(index).Position)));
                             }
                             TrimPaving(site,apron.Oriented,result);
                         }
@@ -630,10 +761,11 @@ namespace Crossing
                     const float water=ValleyFall.Water;
                     foreach(var (index,point) in polygon)
                     {
-                        var lowered=m.positions[index]-Vector3.up*.94f;
-                        var data=m.edgeDistances[index];
+                        var sample=m.ReadVertex(index);
+                        var lowered=sample.Position-Vector3.up*.94f;
+                        var data=sample.Edges;
                         data.z=lowered.y-water;
-                        inside.Add((m.Add(lowered,m.normals[index],m.paints[index],data),point));
+                        inside.Add((m.Add(lowered,sample.Normal,sample.Paint,data),point));
                     }
                     Emit(inside);
                     // Keep the original submerged course. Detached slabs
@@ -648,7 +780,7 @@ namespace Crossing
                         if(!((p.x==q.x && (p.x==site.xMin || p.x==site.xMax)) ||
                              (p.z==site.yMin && q.z==site.yMin) ||
                              (p[apron.FrontAxis]==apron.Front && q[apron.FrontAxis]==apron.Front)))continue;
-                        Vector3 x=m.positions[u],y=m.positions[v];
+                        Vector3 x=m.ReadVertex(u).Position,y=m.ReadVertex(v).Position;
                         if(x.x==y.x && x.z==y.z)continue;
                         // Match the waterline strata projection. Reusing the
                         // upward-facing ground vertices here stretches one
@@ -657,15 +789,16 @@ namespace Crossing
                         if(normal.sqrMagnitude<.5f)continue;
                         int Wall(int index)
                         {
-                            Vector3 vertex=m.positions[index];
-                            return m.Add(vertex,normal,m.paints[index],new Vector4(0,0,vertex.y-water,21));
+                            var sample=m.ReadVertex(index);
+                            return m.Add(sample.Position,normal,sample.Paint,new Vector4(0,0,sample.Position.y-water,21));
                         }
                         int a0=Wall(u),a1=Wall(v),b1=Wall(inside[k].index),b0=Wall(inside[j].index);
                         result.Add(a0);result.Add(a1);result.Add(b1);
                         result.Add(a0);result.Add(b1);result.Add(b0);
                     }
                 }
-                m.indices.Clear();m.indices.AddRange(result);
+                previous=result;
+                result=ReferenceEquals(result,final) ? scratch : final;
             }
             return m;
         }
@@ -712,6 +845,11 @@ namespace Crossing
         // The caller owns the fresh output during upload, including on failure.
         internal void Upload(Mesh mesh, bool keepReadable)
         {
+            if(survey!=null || dryTail!=null)
+            {
+                UploadSurvey(mesh,keepReadable);
+                return;
+            }
             if (positions.Count > ushort.MaxValue) mesh.indexFormat = IndexFormat.UInt32;
             mesh.SetVertices(positions);
             if (!SmoothSharedVertices) mesh.SetNormals(normals);

@@ -10,20 +10,18 @@ namespace Crossing
         internal readonly RidgeSize Size;
         internal readonly Vector3 Scale;
         internal readonly float Width, Depth, Height;
-        internal readonly bool WorldScale;
 
         internal readonly RidgeScaleSnapshot Snapshot;
 
-        internal RidgeSpecialistFit(Hull kind, bool worldScale,RidgeScaleSnapshot? scale=null)
+        internal RidgeSpecialistFit(Hull kind,RidgeScaleSnapshot? scale=null)
         {
             Snapshot = scale ?? RidgeScale.Default;
             Size = Snapshot.Site(kind);
-            WorldScale = worldScale;
-            Width = (worldScale ? Size.Width : Size.SourceWidth) * .001f;
-            Depth = (worldScale ? Size.Depth : Size.SourceDepth) * .001f;
+            Width = Size.Width * .001f;
+            Depth = Size.Depth * .001f;
             float bearing = RidgeDesigns.Building(kind) ? RidgeIndustry.PadHeight : 0;
-            Height = Mathf.Max(.001f,(worldScale ? Size.Height : Size.SourceHeight) * .001f - bearing);
-            Scale = !worldScale || Size.Unchanged ? Vector3.one :
+            Height = Mathf.Max(.001f,Size.Height * .001f - bearing);
+            Scale = Size.Unchanged ? Vector3.one :
                 new Vector3(Size.ScaleX,Height / (Size.SourceHeight * .001f - bearing),Size.ScaleZ);
         }
 
@@ -57,12 +55,11 @@ namespace Crossing
 
         // Renderer.bounds is an axis-aligned broad phase. A long turned
         // carriage or boom can otherwise mask an entire adjacent lane.
-        internal static bool Hit(Renderer part,Ray ray,bool oriented,out float depth)
+        internal static bool Hit(Renderer part,Ray ray,out float depth)
         {
             depth = float.PositiveInfinity;
             if (!part.enabled || part.forceRenderingOff || !part.gameObject.activeInHierarchy ||
                 !part.bounds.IntersectRay(ray,out depth)) return false;
-            if (!oriented) return true;
             var inverse = part.worldToLocalMatrix;
             var direction = inverse.MultiplyVector(ray.direction);
             float length = direction.magnitude;
@@ -77,11 +74,11 @@ namespace Crossing
         // Its own dimensions survive either mount. Cancel only inherited scale.
         internal Vector3 SeatScale => new(Scale.z,Scale.y,Scale.x);
         internal Vector3 SkidOnMover(Hull payload) =>
-            RidgeKit.BeforeFit(new RidgeSpecialistFit(payload,WorldScale,Snapshot).Scale,SeatScale);
+            RidgeKit.BeforeFit(new RidgeSpecialistFit(payload,Snapshot).Scale,SeatScale);
 
         internal Vector3 PackedSize(Hull payload)
         {
-            var load = new RidgeSpecialistFit(payload, WorldScale,Snapshot).Scale;
+            var load = new RidgeSpecialistFit(payload,Snapshot).Scale;
             return new Vector3(RidgeKilnModel.PackedWidth * load.z,
                 RidgeKilnModel.PackedHeight * load.y,RidgeKilnModel.PackedLength * load.x);
         }

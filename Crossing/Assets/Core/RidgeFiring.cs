@@ -32,7 +32,7 @@ namespace Crossing
         private static int Extent(Hull kind,RidgeScaleSnapshot scale)
         {
             if(kind!=Hull.Dock) return scale.Sweep(kind);
-            var pier=RidgePier.For(true,scale);
+            var pier=RidgePier.For(scale);
             return Math.Max(pier.WetLength,pier.DryLength)+pier.DockHalf;
         }
 
@@ -71,8 +71,8 @@ namespace Crossing
             int w=size.HalfX,h=size.HalfY;
             int radius=RoundRadius(kind,w,h);
             if(radius>0) return Point(x,y,radius);
-            if(RidgeStats.Marine(kind)) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,true,scale),w);
-            var box=new RidgeSite(0,0,kind,x,y,w,h,heading,true,scale);
+            if(RidgeStats.Marine(kind)) return new RidgeBody(new RidgeSite(0,0,kind,x,y,0,h-w,heading,scale),w);
+            var box=new RidgeSite(0,0,kind,x,y,w,h,heading,scale);
             return new RidgeBody(box,slip:kind==Hull.Dock);
         }
 
@@ -81,13 +81,13 @@ namespace Crossing
         internal RidgeBody Part(int index)
         {
             if(!slip) return this;
-            var pier=RidgePier.For(Core.WorldScale,Core.Scale);
+            var pier=RidgePier.For(Core.Scale);
             int dry=pier.DryLength/2, wet=pier.WetLength/2;
             int arm=(pier.DockHalf-pier.SlipHalf)/2;
             int side=index==0 ? 0 : (index==1 ? -1 : 1)*(pier.SlipHalf+arm);
             var p=Core.ToWorld(side,index==0 ? pier.DryLength-dry : wet-pier.WetLength);
             return new RidgeBody(new RidgeSite(0,0,Hull.Dock,p.X,p.Y,
-                index==0?pier.DockHalf:arm,index==0?dry:wet,Core.Heading,true,Core.Scale));
+                index==0?pier.DockHalf:arm,index==0?dry:wet,Core.Heading,Core.Scale));
         }
 
         private bool Pivot => Core.LocalHalfX==0 && Core.LocalHalfY==0;
@@ -205,21 +205,16 @@ namespace Crossing
     {
         internal static RidgeShotLine Line(Contact source,Contact target)
         {
-            if(source.WorldScale || target.WorldScale)
-            {
-                if(RidgeBody.IsPoint(source.Kind) && RidgeBody.IsPoint(target.Kind))
-                    return new RidgeShotLine(source.X,source.Y,target.X,target.Y);
-                return RidgeBody.From(source).To(RidgeBody.From(target));
-            }
-            var p=Point(target.Kind,target.X,target.Y,target.FaceX,target.FaceY,source.X,source.Y,target.Scale);
-            return new RidgeShotLine(source.X,source.Y,p.X,p.Y);
+            if(RidgeBody.IsPoint(source.Kind) && RidgeBody.IsPoint(target.Kind))
+                return new RidgeShotLine(source.X,source.Y,target.X,target.Y);
+            return RidgeBody.From(source).To(RidgeBody.From(target));
         }
 
         // Both the firing solution and the approach bearings need this
         // exact visible support. It does not replace the obstacle footprint.
-        internal static RidgeFlightPlate? AimPlate(RidgeCombatRules rules,Hull gun,Hull kind,
+        internal static RidgeFlightPlate? AimPlate(Hull gun,Hull kind,
             Side side,bool building,in RidgeBody target) =>
-            rules.Travels() && gun==Hull.Patrol && kind==Hull.Dock
+            gun==Hull.Patrol && kind==Hull.Dock
                 ? target.Core.Scale.DockPlate(side,building) : null;
 
         internal static RidgeShotLine PlateLine(RidgeFlightPlate plate,in RidgeBody target,
@@ -229,10 +224,10 @@ namespace Crossing
         // Occupancy and a legal material hit can have different nearest
         // points. Use the visible construction stage and faction from this
         // report, including when the AI traverses its prepared body index.
-        internal static RidgeShotLine AimSurface(RidgeCombatRules rules,Hull gun,in RidgeBody origin,
+        internal static RidgeShotLine AimSurface(Hull gun,in RidgeBody origin,
             Hull kind,Side side,bool building,in RidgeBody target,out int up)
         {
-            var plate=AimPlate(rules,gun,kind,side,building,target);
+            var plate=AimPlate(gun,kind,side,building,target);
             if(plate!=null) return PlateLine(plate,target,origin.X,origin.Y,out up);
             up=0;
             return origin.To(target);
@@ -242,13 +237,12 @@ namespace Crossing
             in RidgeBody gun,in RidgeBody body)
         {
             Side side=target.Kind==Hull.Dock ? target.Faction??view.FactionOf(target.Seat) : default;
-            return AimSurface(view.CombatRules,source.Kind,gun,target.Kind,side,target.BuildTicks!=0,body,out _);
+            return AimSurface(source.Kind,gun,target.Kind,side,target.BuildTicks!=0,body,out _);
         }
 
         internal static RidgeShotLine FireLine(DuelView view,Contact source,Contact target)
         {
-            if(!source.WorldScale || !target.WorldScale ||
-                (RidgeBody.IsPoint(source.Kind) && RidgeBody.IsPoint(target.Kind)))
+            if(RidgeBody.IsPoint(source.Kind) && RidgeBody.IsPoint(target.Kind))
                 return Line(source,target);
             return FireLine(view,source,target,RidgeBody.From(source),RidgeBody.From(target));
         }
@@ -266,7 +260,7 @@ namespace Crossing
             PointLine(source,x,y).Within(map,reach);
 
         internal static RidgeShotLine PointLine(Contact source,int x,int y,Side? faction=null) =>
-            source.WorldScale && !RidgeBody.IsPoint(source.Kind) ? RidgeBody.From(source,faction).To(RidgeBody.Point(x,y)) :
+            !RidgeBody.IsPoint(source.Kind) ? RidgeBody.From(source,faction).To(RidgeBody.Point(x,y)) :
                 new RidgeShotLine(source.X,source.Y,x,y);
 
         internal static RidgeShotLine WorksLine(RidgeMap map,RidgeBody gun,CampusReport works,int seat,Side side)
@@ -285,14 +279,8 @@ namespace Crossing
                 var campus=view.WorksFor(owner);
                 if(campus.Health<=0) continue;
                 var side=view.FactionOf(owner);
-                if(view.Layout.WorldScale)
-                {
-                    if(WorksLine(view.Layout,RidgeBody.From(gun),campus,owner,side)
-                        .Within(view.Layout,gun.Reach)) return true;
-                    continue;
-                }
-                var p=campus.Face(view.Layout,owner,side,gun.X,gun.Y);
-                if(Within(view.Layout,gun,p.X,p.Y,gun.Reach)) return true;
+                if(WorksLine(view.Layout,RidgeBody.From(gun),campus,owner,side)
+                    .Within(view.Layout,gun.Reach)) return true;
             }
             return false;
         }
@@ -382,10 +370,10 @@ namespace Crossing
 
         // The support projected for range, movement and parallel ranking must
         // also be the launch point's intended target. A construction rack is
-        // the only material present before a Transit dock is commissioned.
+        // the only material present before a dock is commissioned.
         private RidgeShotLine AimSurface(Hull gun,in RidgeBody origin,Unit other,
             in RidgeBody target,out int up) =>
-            RidgeTargeting.AimSurface(CombatRules,gun,origin,other.Kind,sides[other.Seat],
+            RidgeTargeting.AimSurface(gun,origin,other.Kind,sides[other.Seat],
                 other.BuildTicks!=0,target,out up);
 
         private bool InWorksRange(Unit u,int seat) =>
@@ -404,6 +392,17 @@ namespace Crossing
         partial void ProjectedSurface(Unit gun);
         partial void SampledSurface(Unit gun,int ring,int x,int y);
 
+        private bool FiringPlaceTaken(Unit mover,int x,int y,CandidateGrid? bookings,Span<uint> rows)
+        {
+            if(bookings!=null) bookings.Obstructions(rows,this,mover,x,y,false);
+            bool taken=AssignedScan(mover,x,y,null,rows,firing:true);
+#if CROSSING_SPATIAL_SHADOW
+            if(bookings!=null && taken!=AssignedScan(mover,x,y,null,default,firing:true))
+                throw new InvalidOperationException($"Pursuit assignment mismatch for {mover.Id} at {Tick}.");
+#endif
+            return taken;
+        }
+
         // Search from the near wall itself, then sample each side. A long
         // Hall can expose a clear wall even though its pivot is behind cover.
         // Project back onto both real bodies before committing a route.
@@ -413,12 +412,17 @@ namespace Crossing
             var rows=scratch.Items;
             var known=TravelFor(u.Seat);
             var body=CombatBody(target);
+            if(u.Path?.Count>0)
+            {
+                if(FiringPlaceTaken(u,u.TargetX,u.TargetY,bookings,rows)) RidgeStop(u);
+                else if(CoversFrom(u,target,body,u.TargetX,u.TargetY,reach,known)) return;
+            }
             bool ship=RidgeStats.Marine(u.Kind);
             int room=ship ? known.Marine.HullRadius : Scale.Wall(u.Kind);
             int edge=ship ? Scale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
             int clearance=Gap(u,target);
             Span<(int X,int Y,double DX,double DY)> rays=stackalloc (int,int,double,double)[global::Crossing.RidgeSurfaceSearch.Spokes];
-            var plate=RidgeTargeting.AimPlate(CombatRules,u.Kind,target.Kind,sides[target.Seat],
+            var plate=RidgeTargeting.AimPlate(u.Kind,target.Kind,sides[target.Seat],
                 target.BuildTicks!=0,body);
             var search=new RidgeSurfaceSearch(u.MapX,u.MapY,body,reach,edge,room,
                 RidgeBody.BearingProbe(target.Kind,Scale),rays,plate);
@@ -428,18 +432,9 @@ namespace Crossing
                 SampledSurface(u,search.Ring,x,y);
                 if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&
                     RidgeSpan(body.X,body.Y,x,y)<=(long)clearance*clearance) continue;
-                if(bookings!=null)
-                {
-                    bookings.Obstructions(rows,this,u,x,y,false);
-                    bool taken=Assigned(u,x,y,rows:rows);
-#if CROSSING_SPATIAL_SHADOW
-                    if(taken!=Assigned(u,x,y))
-                        throw new InvalidOperationException($"Pursuit assignment mismatch for {u.Id} at {Tick}.");
-#endif
-                    if(taken) continue;
-                }
+                if(bookings!=null && FiringPlaceTaken(u,x,y,bookings,rows)) continue;
                 if(ship ? !RidgeFleet.Navigable(known,x,y,u.Seat) : !RidgeConvoy.Fits(known,u.Kind,x,y)) continue;
-                if(!CoversFrom(u,target,body,x,y,reach,known) || bookings==null && Assigned(u,x,y)) continue;
+                if(!CoversFrom(u,target,body,x,y,reach,known) || bookings==null && FiringPlaceTaken(u,x,y,null,rows)) continue;
                 if(RidgeRoute(u,x,y)) return;
             }
         }

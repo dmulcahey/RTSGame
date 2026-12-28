@@ -32,10 +32,10 @@ namespace Crossing
                 (39, 1800), (43, 1500), (44, 1800), (48, 1500), (54, 1800));
             foreach (var pair in new[]
             {
-                (Hull.Lead, Hull.Lead, RidgeLayout.SouthY),
-                (Hull.Worker, Hull.Worker, RidgeLayout.NorthY),
-                (Hull.Lead, Hull.Worker, RidgeLayout.SouthY),
-                (Hull.Patrol, Hull.Heavy, RidgeLayout.NorthY)
+                (Hull.Lead, Hull.Lead, RidgeMap.Reference.MainY),
+                (Hull.Worker, Hull.Worker, RidgeMap.Reference.BypassY),
+                (Hull.Lead, Hull.Worker, RidgeMap.Reference.MainY),
+                (Hull.Patrol, Hull.Heavy, RidgeMap.Reference.BypassY)
             })
             {
                 var d = Match(config);

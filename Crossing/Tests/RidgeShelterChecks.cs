@@ -13,14 +13,28 @@ namespace Crossing
             using var edit = new Scenario.Edit(this);
             var site = Find(siteId)!;
             var actor = Find(actorId)!;
-            var p = layout.ExitAt(site.Pad,slot);
-            // The home gun pad starts 1.7 m beyond the centre door. Keep
-            // this 1.5 m approach between the two public collision boxes.
-            int x = p.X + Math.Sign(p.X - site.X) * 1500;
-            if (!RidgeOpen(actor, x, p.Y) || !layout.Clear(x, p.Y, p.X, p.Y))
-                throw new Exception("Fixture needs a clear approach");
-            actor.X = x;
-            actor.Y = p.Y;
+            if((uint)slot>=RidgeSite.ExitCount) throw new ArgumentOutOfRangeException(nameof(slot));
+            // Approach a real opening on this host. A fixed X offset may
+            // put the crew inside a scaled or rotated foundation.
+            var shape=SiteOf(site);
+            const int approach=1500;
+            bool staged=false;
+            for(int i=0;i<RidgeSite.ExitCount;i++)
+            {
+                var p=SiteExit(site,(slot+i)%RidgeSite.ExitCount,actor.Kind);
+                if(!GroundDoorOpen(site,actor,actor.Kind,p,false) || Assigned(actor,p.X,p.Y,site)) continue;
+                var local=shape.ToLocal(p.X,p.Y);
+                bool vertical=Math.Abs(local.Y)-shape.LocalHalfY>Math.Abs(local.X)-shape.LocalHalfX;
+                var from=vertical ? shape.ToWorld(Round(local.X),Round(local.Y)+Math.Sign(local.Y)*approach) :
+                    shape.ToWorld(Round(local.X)+Math.Sign(local.X)*approach,Round(local.Y));
+                if(!RidgeOpen(actor,from.X,from.Y) ||
+                    !RidgeConvoy.Clear(CurrentPassages,actor.Kind,from.X,from.Y,p.X,p.Y)) continue;
+                actor.X=from.X;
+                actor.Y=from.Y;
+                staged=true;
+                break;
+            }
+            if(!staged) throw new InvalidOperationException($"No clear approach for {actor.Kind} at {site.Kind} #{siteId}");
             actor.Health -= 5;
             actor.Veteran = 1;
             RidgeStop(actor);
@@ -35,14 +49,23 @@ namespace Crossing
         {
             using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
-            var ids = new int[RidgeLayout.SlotCount];
-            for (int i = 0; i < ids.Length; i++)
+            // Occupy every usable physical opening. A broad body can
+            // cover multiple neighbouring stands. Keep the actual IDs.
+            var ids=new System.Collections.Generic.List<int>(RidgeSite.ExitCount);
+            for(int i=0;i<RidgeSite.ExitCount;i++)
             {
-                var exit = layout.ExitAt(host.Pad,i);
-                if (!RidgeOpen(host, exit.X, exit.Y)) throw new Exception("Fixture expected open exit");
-                ids[i] = RidgeAdd(host.Seat, Hull.Worker, exit).Id;
+                // A returning Patrol needs a wider opening than one Worker.
+                // Put a Patrol at the first exit, so removing that single
+                // body leaves room for either crew without moving neighbours.
+                var kind=ids.Count==0 ? Hull.Patrol : Hull.Worker;
+                var exit=SiteExit(host,i,kind);
+                if(GroundDoorOpen(host,host,kind,exit,false))
+                    ids.Add(RidgeAdd(host.Seat,kind,exit).Id);
             }
-            return ids;
+            if(ids.Count==0 || ReleaseDoor(host,host,Hull.Worker,false,out _) ||
+                ReleaseDoor(host,host,Hull.Patrol,false,out _))
+                throw new InvalidOperationException($"Fixture could not block the exits of #{siteId}");
+            return ids.ToArray();
         }
 
         internal void DamagePost(int id, int hp)
@@ -56,11 +79,29 @@ namespace Crossing
         {
             using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
-            int x = Round(host.X) + Math.Sign(RidgeLayout.OriginX - host.X) * 9000;
-            int y = Round(host.Y);
-            if (!RidgeOpen(host,x,y) || !layout.Visible(x,y,Round(host.X),y))
-                throw new Exception("Fixture needs a clear shot at the depot");
-            return RidgeAdd(1-host.Seat,Hull.Heavy,(x,y)).Id;
+            // Require an actual unoccupied Heavy footprint and a shot at
+            // this building, including on the opposite bank or a rotated lot.
+            var site=SiteOf(host);
+            var target=CombatBody(host);
+            for(int i=0;i<RidgeSite.ExitCount;i++)
+            {
+                var p=site.ExitAt(i,3500);
+                if(!OpenProjectStand(Hull.Heavy,p.X,p.Y)) continue;
+                var edge=target.Nearest(p.X,p.Y);
+                var gun=RidgeBody.From(Hull.Heavy,p.X,p.Y,0,0,0,sides[1-host.Seat],Scale);
+                if(CurrentPassages.FireLine(p.X,p.Y,edge.X,edge.Y) &&
+                    gun.To(target).Within(CurrentPassages,Config.Reach(Hull.Heavy)))
+                {
+                    // A visible face must not turn the post transparent.
+                    if(CurrentPassages.FireLine(p.X,p.Y,2*site.X-p.X,2*site.Y-p.Y))
+                        throw new InvalidOperationException($"Shot passed through {host.Kind} #{siteId}");
+                    var shooter=RidgeAdd(1-host.Seat,Hull.Heavy,p);
+                    if(!RidgeVisible(shooter.Seat,host) || !InFireRange(shooter,host))
+                        throw new InvalidOperationException($"Heavy cannot engage {host.Kind} #{siteId}");
+                    return shooter.Id;
+                }
+            }
+            throw new InvalidOperationException($"No clear Heavy shot at {host.Kind} #{siteId}");
         }
     }
 
@@ -165,11 +206,22 @@ namespace Crossing
                 "Parked Procession did not admit the same crew");
         }
 
+        // Stage only the completed facility at a legal free-placement site.
+        // Fixed permit boxes obstruct shots at a real depot's outer face.
+        private static (Duel Game,int Depot) SiegePost(RidgeConfig config,int seat,bool solo)
+        {
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,RidgeMap.Generate(68231));
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Siege readiness");
+            var lot=LotPoint(d,seat,Own(d,seat,Hull.Worker).Id,Hull.Depot,seat==0?1:-1);
+            return (d,d.StageLandmarkActor(seat,Hull.Depot,lot.X,lot.Y));
+        }
+
         private static void ShelterFireChecks()
         {
-            var d = Match(Preset((ShelterKey("Heavy.damage"),10), (ShelterKey("siege"),100),
-                (ShelterKey("coverPerGuard"),20)), solo:true);
-            int depot = d.ExtraWorks(0), guard = Own(d,0,Hull.Patrol).Id, worker = Own(d,0,Hull.Worker).Id;
+            var (d,depot)=SiegePost(Preset((ShelterKey("startAlloy"),RidgeConfig.Standard.Price(Hull.Depot)),
+                (ShelterKey("Heavy.damage"),10), (ShelterKey("siege"),100),
+                (ShelterKey("coverPerGuard"),20)),0,solo:true);
+            int guard = Own(d,0,Hull.Patrol).Id, worker = Own(d,0,Hull.Worker).Id;
             d.StageDoor(depot,guard);
             d.StageDoor(depot,worker,1,loaded:true);
             Order(d,0,Maneuver.Shelter,guard,depot);
@@ -210,7 +262,7 @@ namespace Crossing
         {
             var map = RidgeMap.Generate(615,true);
             for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
-            for (int index=0;index<RidgeConfig.Default.StartingGuards;index++)
+            for (int index=0;index<RidgeConfig.Standard.StartingGuards;index++)
             {
                 var d = Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5, freePlacement:false);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Opening shelter readiness");
@@ -316,7 +368,8 @@ namespace Crossing
             Require(returned.Health==before.Health*2 && returned.Veteran==1 && returned.Cargo==3 &&
                 returned.NodeId<0 && d.View(0).Stock==stock && d.View(0).Delivered==0 &&
                 d.View(0).Evacuated==1 && d.View(0).Residents.Length==0 &&
-                At(returned,d.View(0).Layout.ExitAt(Actor(d,0,hq).Pad,0)),
+                Enumerable.Range(0,RidgeSite.ExitCount).Any(i=>At(returned,
+                    RidgeConvoy.Door(new RidgeSite(Actor(d,0,hq)),returned.Kind,i))),
                 "Manual evacuation failed to override hold or changed cargo, rank, health or location");
 
             // Use the other seat's depot. The first safe exit must be the
@@ -352,9 +405,10 @@ namespace Crossing
             d.Step();
             Require(d.View(1).Residents.Single(r=>r.Leaving).Id==b && Actor(d,1,depot).BlockedExit,
                 "Hold failed to stop automatic evacuation or cancelled a manual exit");
-            d.StrikeSite(plugs[2]);
+            var opening = Actor(d,1,plugs[0]);
+            d.StrikeSite(opening.Id);
             d.Step();
-            Require(At(Actor(d,1,b),d.View(1).Layout.ExitAt(site.Pad,2)) &&
+            Require(At(Actor(d,1,b),(opening.X,opening.Y)) &&
                 d.View(1).Evacuated==1 && d.View(1).Residents.Single().Id==a &&
                 d.View(0).Evacuated==0, "Cleared doorway did not release only the requested passenger");
             Order(d,1,Maneuver.HoldPost,depot,0);

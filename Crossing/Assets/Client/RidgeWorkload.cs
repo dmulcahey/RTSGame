@@ -460,16 +460,36 @@ namespace Crossing
                 rig.Inset.Release(); // Ridge has no inset viewer. No speculative recreation on recovery.
         }
 
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+        // The isolated Watch surface is fixed at admission. An older direct
+        // frame can still sample it even after the reflected frame completes.
+        internal static void RequireFixedMirror(int width,int height,int nextWidth,int nextHeight)
+        {
+            if(width<=0 || height<=0 || width!=nextWidth || height!=nextHeight)
+                throw new InvalidOperationException("Watch cannot resize a reserved reflection surface.");
+        }
+#endif
+
         // RiverMirror.Prepare rebinds and renders this very frame. Never
         // reuse a previous eye, skip a reflection or modify the screen target.
         internal void ResizeMirror(Camera camera)
         {
             var target=camera.targetTexture;
-            if (!target || target==RenderTexture.active || Camera.current!=null) return;
+            if (!target || target==RenderTexture.active || Camera.current!=null)
+            {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                throw new InvalidOperationException("Unresolved Watch reflection target.");
+#else
+                return;
+#endif
+            }
             if (mirrorWidth==0) { mirrorWidth=target.width; mirrorHeight=target.height; }
             int width=Mathf.CeilToInt(mirrorWidth*Reflection);
             int height=Mathf.CeilToInt(mirrorHeight*Reflection);
             if (!adaptive) mirrorWidth=mirrorHeight=0;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            RequireFixedMirror(target.width,target.height,width,height);
+#else
             if (width==target.width && height==target.height) return;
             camera.enabled=false;
             camera.targetTexture=null;
@@ -477,6 +497,7 @@ namespace Crossing
             target.width=width;
             target.height=height;
             camera.targetTexture=target;
+#endif
         }
 
         // Only the redundant CPU copy of a completed public map upload is

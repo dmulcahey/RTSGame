@@ -221,7 +221,7 @@ namespace Crossing
                 float work = d.Total > 0 ? Mathf.Clamp01(1-(float)d.Left/d.Total) : 0;
                 float weight = loaded ? 1 : 0;
                 float captive = weight;
-                if (unit != null && unit.WorldScale && handling)
+                if (unit != null && handling)
                 {
                     if (d.Total > 0 && !unit.RouteHeld && !d.Offline)
                     {

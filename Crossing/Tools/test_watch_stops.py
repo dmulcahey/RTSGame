@@ -19,10 +19,11 @@ import watch_stops as stops
 import compare_measurements as pairs
 from test_feature_evidence import BATCH
 from test_watch import NATIVE, scene_log
+from test_watch_experiment import DIRECT_PLANTS
 
 
 RUNTIME = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
-           "Watch runtime backend=Mono device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH)
+           "Watch runtime backend=Mono device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH + DIRECT_PLANTS)
 
 
 class StopTests(unittest.TestCase):
@@ -102,7 +103,7 @@ class StopTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Ambiguous'):
             stops.backend_inputs(self.out)
 
-    def test_mono_requires_the_production_brg_assembly(self):
+    def test_mono_binds_the_compiled_plant_commands_assembly(self):
         folder = self.out/'Resources/Data/Managed'
         folder.mkdir(parents=True)
         paths = [folder/name for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll',
@@ -1104,7 +1105,7 @@ class StopTests(unittest.TestCase):
         self.assertEqual(result['binding'], dict(scope='sequence', player=player_hash))
         self.assertEqual(result['comparison']['binding'], result['binding'])
         original = (first/'identity.json').read_bytes()
-        for name in ('The Crossing','Assembly-CSharp.dll','Crossing.PlantCommands.dll','watch.py','WatchReadbacks.cs','WatchReadbackOrder.cs'):
+        for name in ('The Crossing','Assembly-CSharp.dll','Crossing.PlantCommands.dll','watch.py','watch_experiment.py','WatchReadbacks.cs','WatchReadbackOrder.cs'):
             self.assertIn(name, json.loads(original)['inputs'])
             changed = json.loads(original)
             changed['inputs'][name] = 'a'*64

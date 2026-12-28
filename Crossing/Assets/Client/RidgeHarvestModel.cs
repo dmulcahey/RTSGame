@@ -77,7 +77,7 @@ namespace Crossing
         // frame. A redacted, exhausted or released assignment gives no offset.
         internal static Quaternion Departure(DuelView view,Contact unit,float heading,float clock)
         {
-            if(!unit.WorldScale || unit.State!=Work.Return || unit.Cargo<=0 ||
+            if(unit.State!=Work.Return || unit.Cargo<=0 ||
                 (uint)unit.NodeId>=(uint)view.Layout.SiteTotal) return Quaternion.identity;
             float turn=Since(clock,unit.Detail.Charge,.4f);
             if(turn>=1) return Quaternion.identity;
@@ -91,7 +91,7 @@ namespace Crossing
         private float Volume(Contact u)
         {
             if(u.Cargo<=0) return 0;
-            int capacity=(u.ActorStats??RidgeConfig.Default).Load(rare);
+            int capacity=(u.ActorStats??RidgeConfig.Standard).Load(rare);
             return Mathf.Lerp(.12f,1f,u.Cargo/(float)Mathf.Max(1,capacity));
         }
 
@@ -212,13 +212,9 @@ namespace Crossing
             var load=Pile(Mount(bin,"BinLoad",BinLoad,surface));
             var outlet=Socket(bin,"Discharge");
             var stream=Stream(body,surface);
-            // Preserve the fixed centre stand for historical recordings.
-            int spacing=RidgeConvoy.Door(new RidgeSite(0,0,Hull.Sifter,0,0),Hull.Thimble,0).X;
-            var intake=RidgeKilnModel.Intake-Vector3.forward*(spacing*.001f);
-            bool world=false;
             discharge=receiver=>
             {
-                Vector3 start=world ? outlet.position : body.InverseTransformPoint(outlet.position);
+                Vector3 start=outlet.position;
                 Vector3 end=receiver.GetValueOrDefault();
                 for(int i=0;i<stream.Length;i++)
                 {
@@ -233,8 +229,7 @@ namespace Crossing
                     var point=Vector3.Lerp(start,end,t);
                     point.y=Mathf.Lerp(start.y,end.y,t*t);
                     var offset=Vector3.right*((i-1)*.06f);
-                    if(world) chunk.position=point+body.TransformVector(offset);
-                    else chunk.localPosition=point+offset;
+                    chunk.position=point+body.TransformVector(offset);
                 }
             };
             return (unit,clock,travel)=>
@@ -273,12 +268,10 @@ namespace Crossing
                 batch=volume;
                 flow=tipping ? Mathf.Clamp01(1-d.Left/Mathf.Min(.30f*d.Total,.60f*Duel.Rate)) : 0;
                 Ore(load,volume*(1-Ease(flow)),.014f);
-                world=unit.WorldScale;
                 // Reuse the discharge pieces for loose gravel on the working
                 // face only. Never fill the paid bin early or share a stream
                 // with the Thimble. Both stops and reseeks resolve in one pose.
                 if(cutting) Sift(stream,rake,screen,body.InverseTransformPoint(load.parent.position),dig);
-                else if(!world) Pour(intake);
                 else if(!tipping) Pour(null);
             };
         }

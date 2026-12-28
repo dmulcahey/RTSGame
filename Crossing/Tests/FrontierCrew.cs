@@ -23,40 +23,37 @@ namespace Crossing
     {
         // Reuse the FrontierRoutes obstruction fixture. Extend it past route
         // acceptance to measure one live worker and an assigned escort.
-        public static void CrewThrough() => CrewThrough(false);
-
-        public static void CrewThrough(bool wilds)
+        public static void CrewThrough()
         {
-            foreach (int seat in new[]{0,1})
-            foreach (int gate in new[]{0,1})
+            foreach (int seat in new[]{1,0})
+            foreach (int side in new[]{-1,1})
             {
-                var m=RidgeMap.Generate(68231,seat==1).WithFrontier(true,true);
-                if(wilds) m=m.WithWilds();
+                var m=RidgeMap.Generate(ProjectSeed,seat==1);
                 var cfg=Preset((GridField("worksSeat"),30),(GridField("startAlloy"),0));
-                var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,cfg,false,m, freePlacement:false);
+                var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,cfg,false,m);
                 Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"Ready");
-                Order(d,seat,Maneuver.Found,0,1);
-                Advance(d,30);
-                var ore=d.View(seat).HomeWorks.Ore(m,seat);
-                var eyes=d.View(seat).Units.Where(c=>c.Seat==seat&&c.Kind==Hull.Patrol).ToArray();
-                var guns=d.View(1-seat).Units.Where(c=>c.Seat!=seat&&c.Kind==Hull.Patrol).ToArray();
-                int middle=(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2, guard=eyes[2].Id;
-                int carrier=d.SpanFixture(seat,Hull.Worker,0,0,0,true);
-                d.StageReach(carrier,ore);
-                d.StageReach(guard,(ore.X,ore.Y-2500));
-                for(int i=0;i<2;i++)
-                {
-                    d.StageReach(guns[i].Id,m.SurveyPoint(seat,m.GateRadius(i),middle));
-                    d.StageReach(eyes[i].Id,m.SurveyPoint(seat,m.GateRadius(i),middle+12000));
-                }
+                Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                Advance(d,cfg.WorksSeat);
+                var v=d.View(seat);
+                var ore=v.HomeWorks.Ore(m,seat);
+                var home=RidgeHomestead.FoundingHQ(v,seat)!;
+                int guard=Own(d,seat,Hull.Patrol).Id;
+                int carrier=d.FleetActor(seat,Hull.Worker,ore,loaded:true);
+                int clearance=m.Scale.Gap(Hull.Worker,Hull.Patrol);
+                int spacing=clearance+Battlefield.CornerPad;
+                var escort=new[]{(X:ore.X+side*spacing,Y:ore.Y),(X:ore.X,Y:ore.Y+side*spacing),
+                    (X:ore.X-side*spacing,Y:ore.Y),(X:ore.X,Y:ore.Y-side*spacing)}
+                    .First(p=>d.OpenForStage(guard,p.X,p.Y) && v.Layout.FireLine(ore.X,ore.Y,p.X,p.Y));
+                d.StageReach(guard,escort);
+                var gun=CoverWorker(d,seat,carrier,-side);
                 Order(d,seat,Maneuver.Escort,guard,carrier);
                 Order(d,seat,Maneuver.Gather,carrier,HomeNode(d.View(seat).HomePad));
                 Advance(d,Duel.Rate/2);
                 var held=Actor(d,seat,carrier);
                 Require(held.RouteHeld && held.Cargo==7 && At(held,ore) && Actor(d,seat,guard).EscortId==carrier,"Escort during hold");
                 // Remove exactly one threat. No repositioning of either traveller.
-                d.StageReach(guns[gate].Id,(guns[gate].X,guns[gate].Y));
-                string label=$"{m.Code} seat={seat} gate={gate}";
+                d.StageReach(gun.Id,(gun.X,gun.Y));
+                string label=$"{m.Code} seat={seat} side={side}";
                 int workerSpeed=cfg.Speed(Hull.Worker,Side.FarShore), guardSpeed=cfg.Speed(Hull.Patrol,Side.FarShore);
                 int budget=Duel.Rate*2*(m.NorthEnd+m.Margin)/workerSpeed;
                 int allowance=cfg.EscortGap + workerSpeed/5 + 2;
@@ -69,11 +66,15 @@ namespace Crossing
                 void Trip(bool outbound)
                 {
                     int crossed=-1,escorted=-1,maxGap=0,t0=d.Tick;
+                    bool departed=false;
                     string leg=outbound ? "to ore" : "to receiver";
                     int Crossing(int x,int y)
                     {
-                        if(outbound ? y>SouthY-middle : y<SouthY-middle) return -1;
-                        Require(Math.Abs(Math.Abs(x-OriginX)-m.GateRadius(gate))<=RidgeMap.GateHalf,label+" wrong crossing");
+                        // The actual route can cross any contour. Independently
+                        // require both actors to pass the perpendicular bisector
+                        // of the two destinations on each leg.
+                        long near=Span(x,y,ore.X,ore.Y),far=Span(x,y,home.X,home.Y);
+                        if(outbound ? near>far : far>near) return -1;
                         return d.Tick;
                     }
                     var prev=d.CrewStepSample(carrier,guard);
@@ -81,10 +82,32 @@ namespace Crossing
                     {
                         d.Step();
                         var s=d.CrewStepSample(carrier,guard);
+                        if(d.Tick-t0==Duel.Rate && (s.X,s.Y)==(prev.X,prev.Y))
+                            Require(!Actor(d,seat,carrier).RouteHeld,
+                                $"{label} still held a second after the only threat left, {leg} at {s}");
+                        // A bare centreline can pass next to a tree while a
+                        // physical worker cannot. Check the issued trip once
+                        // at departure, before movement retries can hide it.
+                        if(!departed && (s.X,s.Y)!=(prev.X,prev.Y))
+                        {
+                            departed=true;
+                            var origin=(s.X,s.Y);
+                            foreach(var turn in d.OrderedNorth(carrier))
+                            {
+                                Require(v.Layout.TurnClear(Hull.Worker,origin.X,origin.Y,turn.X,turn.Y),
+                                    $"{label} {leg} worker cannot clear issued leg {origin} to {turn}");
+                                origin=turn;
+                            }
+                        }
                         long gap=Span(s.X,s.Y,s.GX,s.GY);
                         maxGap=Math.Max(maxGap,(int)Math.Ceiling(Math.Sqrt(gap)));
                         if(!s.InSight || s.Escort!=carrier || s.Status!=Standby.Ready || !s.Free ||
-                           gap<1700L*1700 || gap>(long)allowance*allowance ||
+                           !v.Layout.Clear(prev.X,prev.Y,s.X,s.Y) ||
+                           !v.Layout.Clear(prev.GX,prev.GY,s.GX,s.GY) ||
+                           // Check the sweep between successive reports as the
+                           // lead guard turns aside, including the return to ore.
+                           RidgeFleet.Obstructs(0,0,prev.X-prev.GX,prev.Y-prev.GY,
+                               s.X-s.GX,s.Y-s.GY,clearance) || gap>(long)allowance*allowance ||
                            Span(prev.X,prev.Y,s.X,s.Y)>workerStep*workerStep ||
                            Span(prev.GX,prev.GY,s.GX,s.GY)>guardStep*guardStep)
                             throw new InvalidOperationException($"CREW {label} {leg} tick={d.Tick} prev={prev} current={s} gap={Math.Sqrt(gap):F1} path={string.Join(" ",d.OrderedNorth(carrier))} guardPath={string.Join(" ",d.OrderedNorth(guard))}");
@@ -107,13 +130,13 @@ namespace Crossing
                 }
                 Trip(false);
                 // Reuse the same pair at the receiving lane for a real northern
-                // dispatch, with the other gate still covered and no restaging.
-                Order(d,seat,Maneuver.Found,carrier,6);
+                // dispatch with no restaging.
+                Order(d,seat,Maneuver.Found,carrier,(int)WorksAction.Harvest);
                 Trip(true);
                 Order(d,seat,Maneuver.Stop,guard);
                 Require(Actor(d,seat,guard).EscortId==0,"Failed manual override");
             }
-            Console.WriteLine($"PASS {(wilds?"Wilds":"Frontier")} escorts: both banks, both defended alternatives, seven paid once, real outbound dispatch, sight and clearance every tick.");
+            Console.WriteLine("PASS Frontier escorts: both banks, both defended alternatives, seven paid once, real outbound dispatch, sight and clearance every tick.");
         }
     }
 }

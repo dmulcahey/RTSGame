@@ -36,7 +36,7 @@ namespace Crossing
     {
         private static RidgeConfig RiverSettings(bool fog = true) =>
             Preset((GridField("fog"), fog ? 1 : 0), (GridField("startAlloy"), 1000),
-                (GridField("spanHP"), 100), (GridField("collapseTicks"), 30),
+                (GridField("outerLimit"), 2), (GridField("spanHP"), 100), (GridField("collapseTicks"), 30),
                 (GridField("Heavy.damage"), 48), (GridField("Heavy.periodTicks"), 12),
                 (GridField("siege"), 100),
                 (GridField("fs.repairBridge"), 60), (GridField("cu.repairBridge"), 80),

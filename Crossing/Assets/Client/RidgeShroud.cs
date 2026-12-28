@@ -326,7 +326,7 @@ namespace Crossing
         internal static Texture2D? BankHeights(RidgeMap map,out Vector4 bounds)
         {
             bounds=Vector4.zero;
-            if(!map.Headlands || map.Coast is not RidgeCoast coast) return null;
+            var coast=map.Coast;
             int near=map.Margin,far=0,top=map.ShelfTop,bottom=map.Top;
             for(int b=map.ShelfTop;b>map.Top;b-=Cell)
             for(int r=0;r<map.Margin;r+=Cell)
@@ -497,15 +497,16 @@ namespace Crossing
             }
         }
 
+        // A reported standing grove is one feature. Share this decision
+        // with its plant submission, never with free-standing neighbours.
+        internal static bool ReportedWoodlot(DuelView v,int feature) =>
+            (uint)feature<v.Features.Length && RidgeFeature.IsGrove(feature) &&
+            v.Features[feature].Seen && v.Features[feature].Health>0;
+
         private void ExposeWoodlot(RidgeMap map,int bank,int index)
         {
             foreach(var wood in map.GroveBodies(bank,index))
             {
-                if(!map.Estuary)
-                {
-                    Expose(wood.X,wood.Y,Math.Max(0,wood.Width-Cell),Math.Max(0,wood.Depth-Cell),false);
-                    continue;
-                }
                 // A cell touching a corner may be entirely centred on a path
                 // between lobes. Only expose samples within a reported body.
                 int x=wood.X-left, z=bottom-wood.Y;
@@ -526,8 +527,8 @@ namespace Crossing
             bool fs=(v.FactionOf(c.Seat))==Side.FarShore;
             float heading=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
                 RidgeFleetView.Heading(v.Layout,c,0);
-            ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs,c.WorldScale,c.Scale)*500,
-                RidgeFleetView.HalfLength(c.Kind,fs,c.WorldScale,c.Scale)*1000,heading);
+            ExposeOriented(c,RidgeFleetView.Beam(c.Kind,fs,c.Scale)*500,
+                RidgeFleetView.HalfLength(c.Kind,fs,c.Scale)*1000,heading);
         }
 
         private void ExposeOriented(Contact c,float half,float length,float heading) =>
@@ -554,9 +555,7 @@ namespace Crossing
         {
             if(report.Phase==SitePhase.None) return;
             var p=report.Point(v.Layout,bank);
-            if(report.WorldScale)
-                ExposeOriented(p.X,p.Y,report.Width(faction)*.5f,report.Depth(faction)*.5f,report.Heading*.1f);
-            else Expose(p.X,p.Y,report.Width(faction)/2,report.Depth(faction)/2,faction==Side.FarShore);
+            ExposeOriented(p.X,p.Y,report.Width(faction)*.5f,report.Depth(faction)*.5f,report.Heading*.1f);
             if(faction==Side.Custodians && !report.Independent)
             {
                 var wing=CampusReport.Service(bank,v.Layout);
@@ -684,25 +683,38 @@ namespace Crossing
             !fullMap && !state.PublicAudience && state.Config.Fog && state.Player(state.Seat);
 
         // A live seat receives contacts, not the replay's exploration plane.
-        // Both have the same local survey here. Borrow it only while preparing
-        // this frame, before apertures cut around currently visible objects.
+        // Both use the same local survey, before transient contact apertures.
         internal readonly ref struct Ground
         {
             internal readonly DuelView? View;
             internal readonly bool Changed;
-            private readonly ReadOnlySpan<byte> seen,sight;
-            private readonly int left,bottom,width,height;
-            private readonly float opaque;
+            internal readonly RootMask Roots;
 
             internal Ground(RidgeShroud owner,DuelView v,bool changed)
             {
                 View=v;
                 Changed=changed;
+                Roots=new RootMask(owner,v);
+            }
+        }
+
+        // Borrow just the two survey arrays through this frame's plant
+        // submissions. Resolve roots after culling. Never retain the view
+        // or carry a mask into another observation, frame or perspective.
+        internal readonly struct RootMask
+        {
+            private readonly byte[] seen,sight;
+            private readonly int west,south,width,height;
+            private readonly float opaque;
+            internal bool Active => sight!=null;
+
+            internal RootMask(RidgeShroud owner,DuelView v)
+            {
                 var sheet=owner.surveys[v.Seat];
                 seen=sheet.Seen;
                 sight=sheet.Sight;
-                left=owner.left;
-                bottom=owner.bottom;
+                west=OriginX-owner.left;
+                south=owner.bottom-v.Layout.MainY;
                 width=owner.width;
                 height=owner.height;
                 opaque=owner.opaqueCoverage;
@@ -710,9 +722,14 @@ namespace Crossing
 
             internal bool HiddenRoot(in Matrix4x4 pose)
             {
-                if(View==null) return false;
-                float x=(OriginX-left+pose.m03*1000)/Cell;
-                float y=(bottom-View.Layout.MainY+pose.m23*1000)/Cell;
+                if(!Active) return false;
+                float x=(west+pose.m03*1000)/Cell;
+                float y=(south+pose.m23*1000)/Cell;
+                // The public backdrop extends beyond the survey. An
+                // unseen edge texel cannot remove that entire forest. Clamp
+                // every interior tap as before, including both boundaries.
+                // The shader still masks fragments crossing into the bank.
+                if(x<0 || x>width || y<0 || y>height) return false;
                 return RidgeSurveyMask.UnknownWeight(sight,seen,width,height,x,y)>=opaque;
             }
         }
@@ -753,14 +770,13 @@ namespace Crossing
                     {
                         // Cut the visible quay and its two fingers into this
                         // frame only. The open slip grants no sight or memory.
-                        if(v.Layout.Coast is RidgeCoast coast && coast.TryDock(c.X,c.Y,out var shore,heading:c.WorldScale ? c.Heading : null))
+                        if(v.Layout.Coast.TryDock(c.X,c.Y,out var shore,heading:c.Heading))
                         {
                             void Strip(int start,int end,int half,int lateral)
                             {
                                 var p=shore.At((start+end)/2,lateral);
                                 int length=(end-start)/2;
-                                if(c.WorldScale) ExposeOriented(p.X,p.Y,half,length,shore.Heading*.1f);
-                                else Expose(p.X,p.Y,shore.DX==0?half:length,shore.DX==0?length:half,false);
+                                ExposeOriented(p.X,p.Y,half,length,shore.Heading*.1f);
                             }
                             var pier=shore.Pier;
                             Strip(-pier.DryLength,0,pier.DockHalf,0);
@@ -778,8 +794,7 @@ namespace Crossing
                     if(!RidgeStats.Mobile(c.Kind))
                     {
                         var site=new RidgeSite(c,bank:v.BankOf(c.Seat));
-                        if(site.WorldScale) ExposeOriented(site.X,site.Y,site.LocalHalfX,site.LocalHalfY,site.Heading*.1f);
-                        else Expose(site.X,site.Y,site.HalfX,site.HalfY,false);
+                        ExposeOriented(site.X,site.Y,site.LocalHalfX,site.LocalHalfY,site.Heading*.1f);
                         // The bay may straddle the edge of sight. Clear only
                         // the fitted sections authorized in this report, never
                         // the surrounding turn space or a remembered project.
@@ -796,7 +811,7 @@ namespace Crossing
                     {
                         var d=c.Scale.Site(c.Kind);
                         float angle=motion!=null && motion.Visible(c.Id) ? motion[c.Id].Heading :
-                            RidgeSpecialistView.Heading(v,c);
+                            RidgeSpecialistView.Heading(c);
                         if(c.Kind==Hull.Parasol && c.Detail.Deployed)
                         {
                             float half=RidgeSpecialistView.Radius(c)*1000;
@@ -818,29 +833,25 @@ namespace Crossing
                         if(v.Layout.WetNode(i))
                         {
                             int r=Mathf.CeilToInt(RidgeIndustry.WetRadius*1000);
-                            if(v.Layout.WorldScale)
-                                Expose(tray.X,tray.Y,Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleX),
-                                    Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleZ),true);
-                            else Expose(tray.X,tray.Y,r,r,true);
+                            Expose(tray.X,tray.Y,Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleX),
+                                Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleZ),true);
                         }
-                        else if(v.Layout.WorldScale)
+                        else
                         {
                             var size=v.Layout.Scale.DryOre(tray.Type);
                             Expose(tray.X,tray.Y,size.HalfX,size.HalfY,false);
                         }
-                        else Expose(tray.X,tray.Y,PadHalfX,NodeHalfZ,false);
                     }
                 // A tree patch hides its centre from the sight grid even
                 // when its edge is visible and can be attacked. Unmask only
                 // the reported patch. Do not write to sight or explored land.
-                if(v.Layout.Wilds)
-                    for(int bank=0;bank<RidgeMap.Banks;bank++)
-                    for(int j=0;j<v.Layout.GroveCount;j++)
-                    {
-                        int feature=RidgeFeature.Grove(bank,j);
-                        if(feature>=v.Features.Length || !v.Features[feature].Seen || v.Features[feature].Health<=0)continue;
-                        ExposeWoodlot(v.Layout,bank,j);
-                    }
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
+                for(int j=0;j<v.Layout.GroveCount;j++)
+                {
+                    int feature=RidgeFeature.Grove(bank,j);
+                    if(!ReportedWoodlot(v,feature)) continue;
+                    ExposeWoodlot(v.Layout,bank,j);
+                }
                 for(int seat=0;seat<v.SeatCount;seat++)
                     Campus(v,v.WorksFor(seat),v.BankOf(seat),v.FactionOf(seat));
                 // Write straight into level zero. Do not keep a native alias

@@ -30,7 +30,7 @@ namespace Crossing
                 (GridField("fog"),1),(GridField("weatherTicks"),0));
             var west=seat==0 ? side : side==Side.Custodians ? Side.FarShore : Side.Custodians;
             var east=west==Side.Custodians ? Side.FarShore : Side.Custodians;
-            return new Duel(Arena.Ridge,west,east,rules,false,ConvoyBoard(IndustrialSeed),worldScale:true);
+            return new Duel(Arena.Ridge,west,east,rules,false,ConvoyBoard(IndustrialSeed));
         }
 
         private static void IndustrialReady(Duel d,int seat,bool commissioned)
@@ -80,13 +80,13 @@ namespace Crossing
             var worker=Own(d,seat,Hull.Worker);
             var target=m.SurveyPoint(seat,166483,196729);
             const int heading=137;
-            var plant=CampusReport.Proposed(seat,start.Own,target.X,target.Y,false,true,heading);
+            var plant=CampusReport.Proposed(seat,start.Own,target.X,target.Y,false,heading);
             var door=CampusReport.DoorAt(m,start.Own,target.X,target.Y,heading:heading);
             Require(door==plant.ToWorld(0,plant.LocalHalfY+CampusReport.StandOff),"Rotated works door");
             var gap=plant.ToWorld(0,plant.LocalHalfY+RidgeScale.Site(Hull.Tower).HalfY+5);
-            var obstacle=new RidgeSite(true,99,seat,Hull.Tower,gap.X,gap.Y,heading);
+            var obstacle=new RidgeSite(99,seat,Hull.Tower,gap.X,gap.Y,heading);
             var sealedYard=m.WithSites(m.Structures.Append(obstacle).ToArray(),m.Supports);
-            Require(sealedYard.Blocked(door.X,door.Y) && CampusReport.Fits(sealedYard,plant,start.Own,false),
+            Require(sealedYard.Blocked(door.X,door.Y) && sealedYard.Fits(plant),
                 "A service door reserved open land outside the foundation");
             var sponsor=Own(d,seat,Hull.Base);
             var backup=m.SurveyPoint(seat,151000,143000);
@@ -177,7 +177,7 @@ namespace Crossing
             d.Step();
             var begun=d.View(seat);
             var edge=area.ToWorld(area.LocalHalfX+3000,0);
-            var beyond=new RidgeSite(0,seat,Hull.Tower,edge.X,edge.Y,1000,1000,heading,true);
+            var beyond=new RidgeSite(0,seat,Hull.Tower,edge.X,edge.Y,1000,1000,heading);
             Require(RidgeFabrication.Reserved(begun,area) && !RidgeFabrication.Reserved(begun,beyond) &&
                 begun.Units.Single(c=>c.Id==host).Jobs.Single().Equals(job),"Turning envelope still reserved");
             int other=begun.Units.Single(c=>c.Kind==producer.Kind && c.Seat==seat && c.Id!=host).Id;
@@ -220,7 +220,7 @@ namespace Crossing
             Until(d,2*d.Config.Duration(Hull.Workshop),()=>Actor(d,seat,mover).Detail.Load==source,"Pack workshop");
             var vehicle=Actor(d,seat,mover);
             Require(vehicle.Detail.Destination==near && vehicle.Detail.Mode==FieldOp.None &&
-                !RidgeActions.PadReserved(d.View(seat),new RidgeSite(original)),"Direct lift silently chose an address");
+                !RidgeFabrication.Reserved(d.View(seat),new RidgeSite(original)),"Direct lift silently chose an address");
             int replacement=d.StageLandmarkActor(seat,Hull.Radiator,original.X,original.Y);
             var returning=Scenario.Fork(capture.Capture(),d.Tick);
             var sendHome=new Directive(Maneuver.Operate,mover,(int)FieldOp.Return,flags:OrderFlags.Direct);
@@ -281,7 +281,7 @@ namespace Crossing
         // last blocked millimetre clears the body but would trap its owner.
         private static void IndustrialWall()
         {
-            var survey=ConvoyBoard(IndustrialSeed).WithEstuary();
+            var survey=ConvoyBoard(IndustrialSeed);
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
             for(int seat=0;seat<RidgeMap.Banks;seat++)
             {
@@ -291,9 +291,9 @@ namespace Crossing
                 var patrol=v.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Patrol)
                     .OrderByDescending(u=>sign*u.X).First();
                 int wall=scale.Wall(patrol.Kind);
-                var sample=CampusReport.Proposed(seat,v.Own,0,0,true,true,scale:scale);
+                var sample=CampusReport.Proposed(seat,v.Own,0,0,true,scale:scale);
                 RidgeSite AtGap(int gap)=>CampusReport.Proposed(seat,v.Own,
-                    patrol.X+sign*(sample.HalfX+gap),patrol.Y,true,true,scale:scale);
+                    patrol.X+sign*(sample.HalfX+gap),patrol.Y,true,scale:scale);
                 var limit=AtGap(wall);
                 Require(scale.MaximumFoundationExtent>=wall &&
                     !Duel.IndustryOverlap(limit,v,patrol) && !game.IndustrialFootprintClear(limit) &&

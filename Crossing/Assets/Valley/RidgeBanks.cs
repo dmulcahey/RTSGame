@@ -12,11 +12,12 @@ namespace Crossing
         internal static void WeatherTidalStone(TidalBank bank)
         {
             var surface = bank.Surface;
-            int count = surface.positions.Count - bank.Ground.positions.Count;
+            int count = surface.VertexCount - bank.Ground.VertexCount;
             const float lip = RidgeCoast.BankHeight * .001f - ValleyFall.Water;
             for (int i = 0; i < count; i++)
             {
-                Vector4 edge = surface.edgeDistances[i];
+                var sample=surface.ReadVertex(i);
+                Vector4 edge = sample.Edges;
                 // Tag 21, face only. -1 is detached rock, [0,1] is the
                 // shingle fraction on the cut. Exclude folded inlet walls.
                 if (edge.w != 21 || edge.y != 0 || edge.z <= 0 ||
@@ -28,17 +29,18 @@ namespace Crossing
                 // One dipping bed through neighbouring cuts and outcrops.
                 // Local faults shift the damp line. Leave the shader's
                 // lichen, roughness and immersion response in charge.
-                Vector3 p = surface.positions[i];
+                Vector3 p = sample.Position;
                 float vein = Mathf.PerlinNoise(17 + .19f*p.x + .09f*p.z,
                     53 + .22f*p.z - .36f*p.x + .37f*height);
                 float chalk = Mathf.SmoothStep(0, 1, (vein - .32f)*2.9f);
                 float dry = Mathf.SmoothStep(0, 1, (height - .08f - .21f*vein)*3.8f);
                 float weight = (1 - Mathf.Max(0, edge.x))*Mathf.Clamp01((top - height)*6);
-                Color32 c = surface.paints[i];
+                Color32 c = sample.Paint;
                 c.r = Stain(c.r, .57f + .65f*chalk, 1.03f + .53f*chalk, dry, weight);
                 c.g = Stain(c.g, .65f + .58f*chalk, .87f + .56f*chalk, dry, weight);
                 c.b = Stain(c.b, .67f + .46f*chalk, .72f + .58f*chalk, dry, weight);
-                surface.paints[i] = c;
+                sample.Paint = c;
+                surface.PaintStone(i,sample);
             }
 
             static byte Stain(byte channel, float wet, float dry, float exposure, float weight)
@@ -58,8 +60,7 @@ namespace Crossing
         private readonly ValleyMesh stone, leaves;
         private readonly Random random;
         private readonly RiverBanks? islands;
-        private bool clearIntake;
-        private RidgeMap? survey;
+        private readonly RidgeMap survey;
         private readonly Vector3[] rim = new Vector3[9];
         private readonly Vector3[] crown = new Vector3[9];
         private readonly Vector3[] foot = new Vector3[9];
@@ -69,10 +70,11 @@ namespace Crossing
         private readonly Random weather = new Random(21446);
         private float Weather(float a, float b) => Mathf.Lerp(a, b, (float)weather.NextDouble());
 
-        private RidgeBanks(ValleyMesh stone, ValleyMesh leaves, int seed, RiverBanks? islands = null)
+        private RidgeBanks(ValleyMesh stone, ValleyMesh leaves, int seed, RidgeMap survey, RiverBanks? islands = null)
         {
             this.stone = stone;
             this.leaves = leaves;
+            this.survey = survey;
             this.islands = islands;
             random = new Random(seed);
         }
@@ -80,20 +82,20 @@ namespace Crossing
         private float Range(float a, float b) => Mathf.Lerp(a, b, (float)random.NextDouble());
         private static float Span(float z) => Mathf.Min(Mathf.Abs(z), Mathf.Abs(z - 26));
 
-        internal static void Dress(ValleyMesh cliffs, ValleyMesh leaves, bool districts = true, RidgeMap? survey = null)
+        internal static void Dress(ValleyMesh cliffs, ValleyMesh leaves, RidgeMap survey)
         {
-            var shelf = new RidgeBanks(cliffs, leaves, 81931) { clearIntake = districts, survey = survey };
+            var shelf = new RidgeBanks(cliffs, leaves, 81931, survey);
             shelf.Bank(-1);
             shelf.Bank(1);
         }
 
         internal static void Bars(ValleyMesh cliffs, ValleyMesh leaves, RiverBanks banks,
-                                  float mouth=float.PositiveInfinity,bool free=false,RidgeMap? survey=null)
+                                  float mouth,RidgeMap survey)
         {
-            var shelf = new RidgeBanks(cliffs, leaves, 31843, banks) { survey=survey };
-            foreach (var bar in RiverBanks.BarsFor(free,survey))
+            var shelf = new RidgeBanks(cliffs, leaves, 31843, survey, banks);
+            foreach (var bar in RiverBanks.BarsFor(survey))
                 if (RiverBanks.KeepBar(bar.z,bar.radius,mouth))
-                    shelf.Outcrop(bar.x,bar.z,bar.radius,(free || survey?.Relief==true) && RiverBanks.FollowsBend(bar.z,survey));
+                    shelf.Outcrop(bar.x,bar.z,bar.radius,RiverBanks.FollowsBend(bar.z,survey));
             // Former central skerry. Keep the crossing pool open, with
             // sunken shale on the low saddle rather than another whitecap.
             for (int i = 0; i < 27; i++)
@@ -150,12 +152,9 @@ namespace Crossing
                 float lip=ValleyTerrain.Shore(side,z);
                 float run=side*(outer-lip)/ValleyTerrain.WetRun;
                 if (run<.85f) continue;
-                if (survey?.Relief==true)
-                {
-                    outer=ValleyTerrain.RiverToe(side,z,float.PositiveInfinity,false,survey);
-                    lip=Lip(side,z);
-                    run=side*(outer-lip)/ValleyTerrain.WetRun;
-                }
+                outer=ValleyTerrain.RiverToe(side,z,float.PositiveInfinity,false,survey);
+                lip=Lip(side,z);
+                run=side*(outer-lip)/ValleyTerrain.WetRun;
                 float bound = Span(z) - 5.69f;
                 float pitch = Range(-.32f, .26f);
                 float crest = .31f * Mathf.Sin(z * .74f + side);
@@ -325,12 +324,10 @@ namespace Crossing
                     crown[i].y += Weather(-.25f, .89f) * (crown[i].y - rim[i].y);
                 }
             }
-            bool landing = bank && ValleyTerrain.PermitCut(centre.z, width + length, survey);
-            if (landing || (clearIntake && bank && centre.x > 0 && Mathf.Abs(centre.z - ValleyTerrain.IntakeZ) < 6))
+            if (bank && ValleyTerrain.PermitCut(centre.z, width + length, survey))
             {
                 // Check the actual fractured rings after every original
-                // random draw. Use the same dry cut under the surveyed
-                // landing as under the stair. Detached bars stay untouched.
+                // random draw. Detached bars stay untouched.
                 var bounds = new Bounds(centre, Vector3.zero);
                 for (int i = 0; i < rim.Length; i++)
                 {
@@ -343,12 +340,8 @@ namespace Crossing
                     bounds.Encapsulate(rim[i]);
                     bounds.Encapsulate(crown[i]);
                 }
-                float bed = landing ? ValleyTerrain.PermitBed : ValleyTerrain.IntakeBed;
-                if (bounds.max.y > bed && (landing
-                    ? ValleyTerrain.PermitCut(bounds.center.z, bounds.extents.z, survey)
-                    : bounds.max.z >= ValleyTerrain.IntakeZ - ValleyTerrain.IntakeHalfWidth &&
-                    bounds.min.z <= ValleyTerrain.IntakeZ + ValleyTerrain.IntakeHalfWidth &&
-                    bounds.min.x <= ValleyTerrain.IntakeHead + .05f && bounds.max.x >= ValleyTerrain.IntakeHead - 3.85f))
+                const float bed = ValleyTerrain.PermitBed;
+                if (bounds.max.y > bed && ValleyTerrain.PermitCut(bounds.center.z, bounds.extents.z, survey))
                 {
                     // The same affine map about the water plane on every
                     // point preserves the crossing of every submerged edge.

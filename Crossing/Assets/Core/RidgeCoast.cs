@@ -8,70 +8,12 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        public const int CoastVersion=11, FlankVersion=12, BightVersion=13, ReliefVersion=14, CapeVersion=15, HeadlandVersion=16;
-        public const int GullyVersion=17, OutcropVersion=18, ForelandVersion=19, TerraceVersion=20, FoldVersion=21;
-        public const int EstuaryVersion=22;
-        public bool Estuary=>ProfileOffset==EstuaryOffset;
-        public bool Folded=>ProfileOffset==FoldOffset || Estuary;
-        public bool Terraces=>ProfileOffset==TerraceOffset || Folded;
-        public bool Foreland=>ProfileOffset==ForelandOffset || Terraces;
-        public bool Outcrops=>ProfileOffset==OutcropOffset || Foreland;
-        public bool Gullies=>ProfileOffset==GullyOffset || Outcrops;
-        public bool Headlands=>ProfileOffset==HeadlandOffset || Gullies;
-        public bool Capes=>ProfileOffset==CapeOffset || Headlands;
-        public bool Relief=>ProfileOffset is ReliefInlandOffset or ReliefCoastOffset || Capes;
-        public bool Bights=>ProfileOffset is BightOffset or ReliefCoastOffset || Capes;
-        public bool Flanks=>ProfileOffset==FlankOffset || Bights;
-        public bool Coastal=>ProfileOffset==CoastOffset || Flanks;
-        public RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
+        public RidgeMarine Marine=>Scale.Marine;
         private RidgeCoast? coast;
         // The first terrain assembly creates this once. Physical and reported
         // maps share public contours, never a list of occupied berths.
-        public RidgeCoast? Coast=>!Coastal ? null : (Volatile.Read(ref Survey.coast) ??
-            PublishGeometry(ref Survey.coast,new RidgeCoast(Survey,WildRange)));
-
-        // Upgrade an accepted Frontier or feeder survey explicitly. Loading or
-        // changing the density of an older board cannot add a sea to that board.
-        public RidgeMap WithCoast()
-        {
-            if(Coastal) return this;
-            if(!Frontier || Wilds && !FeederWoods)
-                throw new InvalidOperationException("Choose a Frontier or feeder survey first.");
-            return WithProfile(Relief ? ReliefCoastOffset : CoastOffset);
-        }
-
-        public RidgeMap WithRelief()
-        {
-            if(Relief) return this;
-            if(!FeederWoods) throw new InvalidOperationException("Choose a feeder or coastal survey first.");
-            return WithProfile(Coastal ? ReliefCoastOffset : ReliefInlandOffset);
-        }
-
-        // A distinct public profile preserves the old shoreline on saved
-        // surveys even when their density, scale or district size changes.
-        public RidgeMap WithFlanks()=>ShoreProfile(FlankOffset);
-        public RidgeMap WithBights()=>ShoreProfile(BightOffset);
-        public RidgeMap WithCapes()=>ShoreProfile(CapeOffset);
-        public RidgeMap WithHeadlands()=>ShoreProfile(HeadlandOffset);
-        public RidgeMap WithGullies()=>ShoreProfile(GullyOffset);
-        public RidgeMap WithOutcrops()=>ShoreProfile(OutcropOffset);
-        public RidgeMap WithForeland()=>ShoreProfile(ForelandOffset);
-        public RidgeMap WithTerraces()=>ShoreProfile(TerraceOffset);
-        public RidgeMap WithFolds()=>ShoreProfile(FoldOffset);
-        public RidgeMap WithEstuary()=>ShoreProfile(EstuaryOffset);
-        private RidgeMap ShoreProfile(int offset)
-        {
-            if(!Coastal) throw new InvalidOperationException("Choose a coastal survey first.");
-            return ProfileOffset>=offset ? this : WithProfile(offset);
-        }
-
-        private RidgeMap WithProfile(int offset)
-        {
-            if(ProfileOffset==offset) return this;
-            var raw=(int[])plan.Clone();
-            raw[Extension]+=(offset-ProfileOffset)*ShelfVariants;
-            return Revised(raw);
-        }
+        public RidgeCoast Coast=>Volatile.Read(ref Survey.coast) ??
+            PublishGeometry(ref Survey.coast,new RidgeCoast(Survey,WildRange));
     }
 
     // One public turning disc covers every ship and faction. Preserve
@@ -82,15 +24,18 @@ namespace Crossing
         internal readonly int Extra, HalfBeam, HalfLength;
         public int HullRadius=>RidgeCoast.HullRadius+Extra;
         public int Separation=>RidgeFleet.Separation+2*Extra;
-        public int StandOff=>RidgeCoast.StandOff+Extra;
-        public int FerryDistance=>RidgeCoast.FerryDistance+Extra;
+        private readonly int draftExtra;
+        public int StandOff=>RidgeCoast.StandOff+draftExtra;
+        public int FerryDistance=>StandOff+(RidgeCoast.FerryDistance-RidgeCoast.StandOff);
         public int LandingHalf=>Math.Max(RidgeCoast.SlipHalf,HalfBeam);
         public int LandingDepth=>FerryDistance+HalfLength;
-        internal static RidgeMarine Legacy=>new(RidgeCoast.HullRadius,RidgeCoast.HullBeam/2,RidgeCoast.HullLength/2);
-
         internal RidgeMarine(int radius,int halfBeam,int halfLength)
         {
             Extra=Math.Max(0,radius-RidgeCoast.HullRadius);
+            // Sounding uses a square. At a diagonal the same draft
+            // therefore needs sqrt(2) times the horizontal setback.
+            draftExtra=Math.Max(Extra,radius+(int)Math.Ceiling(Math.Sqrt(2)*RidgeCoast.DraftSetback)
+                -RidgeCoast.StandOff);
             HalfBeam=halfBeam;
             HalfLength=halfLength;
         }
@@ -106,7 +51,7 @@ namespace Crossing
         public int BerthDistance { get; }
         public int ExitDistance { get; }
 
-        public RidgePier(RidgeSize size) : this(size,RidgeMarine.Legacy) { }
+        public RidgePier(RidgeSize size) : this(size,RidgeScale.Default.Marine) { }
         private RidgePier(RidgeSize size,RidgeMarine marine)
         {
             if(size.Kind!=Hull.Dock) throw new ArgumentException(nameof(size));
@@ -116,66 +61,72 @@ namespace Crossing
             WetLength=2*size.HalfY-DryLength;
             // A long pier can already accommodate a larger turn. Keep its
             // sockets and move only stops short of the required clearance.
-            BerthDistance=marine.Extra==0 ? WetLength/2 : Math.Max(WetLength/2,RidgeCoast.BerthDistance+marine.Extra);
+            BerthDistance=marine.StandOff==RidgeCoast.StandOff ? WetLength/2 :
+                Math.Max(WetLength/2,marine.StandOff+(RidgeCoast.BerthDistance-RidgeCoast.StandOff));
             ExitDistance=WetLength+Math.Max(RidgeCoast.ExitDistance-RidgeCoast.WetLength,marine.HullRadius+2);
         }
 
-        public static RidgePier For(bool worldScale,RidgeScaleSnapshot? scale=null)
+        public static RidgePier For(RidgeScaleSnapshot? scale=null)
         {
             scale??=RidgeScale.Default;
-            var design=scale.Site(Hull.Dock);
-            return worldScale ? new RidgePier(design,scale.Marine) :
-                new RidgePier(design.Resized(design.SourceWidth,design.SourceDepth,design.SourceHeight));
+            return new RidgePier(scale.Site(Hull.Dock),scale.Marine);
         }
     }
 
-    // Absolute millimetres. The outward unit normal is the local +Z of a
+    // Absolute millimetres. The outward bank direction is the local +Z of a
     // dock. Starboard becomes world (+X,0,0) when facing due north.
     public readonly struct ShoreSite
     {
-        // DX/DY stay the bank normal. The installed axis is independent of
-        // the survey and also locates the berth, service stand and launch.
+        // DX/DY are integer direction ratios. Never multiply them by a
+        // distance. Normal is the unit vector perpendicular to the bank.
+        // The installed axis locates the berth, service stand and launch.
         public readonly int X,Y,DX,DY,Region,Heading;
-        public readonly bool WorldScale;
         private readonly RidgeScaleSnapshot? scale;
         public RidgeScaleSnapshot Scale => scale ?? RidgeScale.Default;
         private readonly double east,south;
-        internal ShoreSite(int x,int y,int dx,int dy,int region,bool worldScale=false,int? heading=null,
+        internal ShoreSite(int x,int y,int dx,int dy,int region,int? heading=null,
             RidgeScaleSnapshot? scale=null)
         {
             this.scale=scale;
             X=x; Y=y; DX=dx; DY=dy; Region=region;
-            WorldScale=worldScale;
-            Heading=heading ?? (dx>0 ? RidgeHeading.QuarterTurn : dx<0 ? 3*RidgeHeading.QuarterTurn :
-                dy>0 ? RidgeHeading.HalfTurn : 0);
+            Heading=heading ?? RidgeConvoy.Bearing(dx,dy);
             if(heading.HasValue)
             {
                 ref readonly var axis=ref RidgeHeading.At(Heading);
                 east=axis.SiteSin;
                 south=-axis.SiteCos;
             }
-            else { east=dx; south=dy; }
+            else (east,south)=Unit(dx,dy);
+        }
+        internal static (double X,double Y) Unit(int dx,int dy)
+        {
+            double length=Math.Sqrt((long)dx*dx+(long)dy*dy);
+            return (dx/length,dy/length);
+        }
+        public (double X,double Y) Normal=>Unit(DX,DY);
+        internal RidgeSite Strip(int from,int to,int half)
+        {
+            var p=At((from+to)/2);
+            return new RidgeSite(0,0,Hull.Dock,p.X,p.Y,half,(to-from+1)/2,Heading,Scale);
         }
         public (int X,int Y) At(int forward,int lateral=0)=>
-            WorldScale ? (X+(int)Math.Round(east*forward-south*lateral),
-                          Y+(int)Math.Round(south*forward+east*lateral)) :
-                         (X+DX*forward-DY*lateral,Y+DY*forward+DX*lateral);
+            (X+(int)Math.Round(east*forward-south*lateral),
+             Y+(int)Math.Round(south*forward+east*lateral));
         public double Along(double x,double y)=>(x-X)*east+(y-Y)*south;
         public double Across(double x,double y)=>(y-Y)*east-(x-X)*south;
-        public RidgePier Pier=>RidgePier.For(WorldScale,Scale);
+        public RidgePier Pier=>RidgePier.For(Scale);
         public (int X,int Y) Service=>At(-Pier.ServiceDistance);
         public (int X,int Y) Berth=>At(Pier.BerthDistance);
         public (int X,int Y) Exit=>At(Pier.ExitDistance);
-        public RidgeMarine Marine=>WorldScale ? Scale.Marine : RidgeMarine.Legacy;
+        public RidgeMarine Marine=>Scale.Marine;
         public (int X,int Y) LandingBerth=>At(Marine.FerryDistance);
-        public int Step=>WorldScale ? RidgeGangway.StepFor(Scale) :
-            RidgeCoast.StepDistance;
+        public int Step=>RidgeGangway.StepFor(Scale);
         public (int X,int Y) Landing=>At(-Step);
         public (int L,int T,int R,int B) Bounds(int from,int to,int half)
         {
             var a=At(from,-half);
             var b=At(to,half);
-            if(WorldScale && Heading%RidgeHeading.QuarterTurn!=0)
+            if(Heading%RidgeHeading.QuarterTurn!=0)
             {
                 var c=At(from,half);
                 var d=At(to,-half);
@@ -194,30 +145,42 @@ namespace Crossing
     {
         public readonly int X,Y,DX,DY,Length,Region;
         private readonly RidgeScaleSnapshot? scale;
-        private readonly bool worldScale;
-        internal ShoreEdge(int x,int y,int dx,int dy,int length,int region,bool worldScale=false,
+        internal ShoreEdge(int x,int y,int dx,int dy,int length,int region,
             RidgeScaleSnapshot? scale=null)
         {
             X=x; Y=y; DX=dx; DY=dy; Length=length; Region=region;
-            this.worldScale=worldScale;
             this.scale=scale;
         }
         public ShoreSite At(int along)
         {
             if((uint)along>Length) throw new ArgumentOutOfRangeException(nameof(along));
-            return new ShoreSite(X-DY*along,Y+DX*along,DX,DY,Region,worldScale,scale:scale);
+            return new ShoreSite(X-DY*along,Y+DX*along,DX,DY,Region,scale:scale);
         }
     }
 
     public sealed partial class RidgeCoast
     {
+        // Both water meshes, their bed and the coastal chart meet on these
+        // two exact survey columns. Independent of the lower bridge and wake.
+        public const int MouthHalf=22*RidgeMap.ReliefPitch;
+        internal const int MouthShoulder=MouthHalf+2*RidgeMap.ReliefPitch;
         public const int Water=-4000, BankHeight=Water+750;
-        public const int Apron=100000, Slope=65000, Basin=248000, Reach=Apron+Basin;
-        public const int ReturnWidth=156000;
+        public const int Apron=100000, Slope=65000, Basin=248000;
+        // The physical shelf and return banks keep their authored extent.
+        // Expose enough open water beyond them for a complete turning
+        // disc to clear both a cape and the playable limit simultaneously.
+        internal const int ShelfReach=Apron+Basin, FlankReach=156000;
+        private const int SoundingMargin=SoundingRange+2*RidgeMap.StationStep;
+        // A hull needs clearance on both sides. Choose the first whole
+        // survey step beyond tangency, which is still a blocked sweep.
+        private const int TransitGap=(2*StandOff/RidgeMap.StationStep+1)*RidgeMap.StationStep;
+        internal const int Offing=TransitGap-SoundingMargin;
+        public const int Reach=ShelfReach+Offing, ReturnWidth=FlankReach+Offing;
         public const int SeamCount=4, ShoalCount=6;
         public const int DockHalf=12000, DryLength=9000, WetLength=21000, ServiceDistance=11000;
         public const int BerthDistance=WetLength/2, ExitDistance=32000, SlipHalf=5500;
         public const int HullLength=17000, HullBeam=7500, Draft=900;
+        internal const int DraftSetback=(Draft*2+2)/3;
         // Half-diagonal 9.29 m, with 0.21 m of turning room. Another 0.70 m
         // keeps a turning stern off the submerged lip. A ship can reverse
         // from a 10.5 m berth before turning in open water.
@@ -236,22 +199,23 @@ namespace Crossing
 
         private readonly (int L,int T,int R,int B)[] land,wet,rocks,sailing;
         private readonly int firstIsland;
-        private readonly Dictionary<int,int>? islandRows;
-        private readonly RidgeMap? relief;
+        private readonly Dictionary<int,int> islandRows;
+        private readonly RidgeMap relief;
         private readonly int[] components;
         private readonly bool divided;
         // Survey and resolved turning clearance own this immutable prefix.
         // Moving exclusions and seat-specific docks stay outside the index.
         private readonly Battlefield.WallIndex? sailingIndex;
-        private readonly (int X,int Y)[] seams=new (int,int)[SeamCount],shoals=new (int,int)[ShoalCount];
         private readonly ShoreEdge[] shores;
         // Owned by the published survey. Only cell membership is quantized.
         internal RidgeTileRanges LandIndex { get; }
         internal RidgeTileRanges WaterIndex { get; }
-        private readonly bool worldScale;
         private readonly RidgeScaleSnapshot scale;
         internal RidgePier Pier { get; }
         internal RidgeMarine Marine { get; }
+        // Candidate search only. The full deck, bearing, draft and exit
+        // checks remain authoritative at every point on a short frontage.
+        public int DockFrontHalf=>Math.Min(Pier.DockHalf,Marine.LandingHalf);
         public ReadOnlySpan<ShoreEdge> Shores=>shores;
         public ReadOnlySpan<(int L,int T,int R,int B)> Land=>land;
         public ReadOnlySpan<(int L,int T,int R,int B)> WaterBoxes=>wet;
@@ -259,789 +223,795 @@ namespace Crossing
         public ReadOnlySpan<(int L,int T,int R,int B)> Rocks=>rocks;
         // Public geology only. Stocks, knowledge and reservations belong to
         // the match. Each pair is ordered west, east irrespective of faction.
-        public ReadOnlySpan<(int X,int Y)> Seams=>seams;
-        public ReadOnlySpan<(int X,int Y)> Shoals=>shoals;
+        public ReadOnlySpan<(int X,int Y)> Seams=>relief.SurveySeams;
+        public ReadOnlySpan<(int X,int Y)> Shoals=>relief.SurveyShoals;
 
         internal RidgeCoast(RidgeMap map,Func<int,int,int,int> draw)
         {
-            if(map.Relief)
-            {
-                relief=map;
-                islandRows=new Dictionary<int,int>();
-            }
-            worldScale=map.WorldScale;
+            relief=map;
+            islandRows=new Dictionary<int,int>();
             scale=map.Scale;
-            Pier=RidgePier.For(worldScale,scale);
+            Pier=RidgePier.For(scale);
             Marine=map.Marine;
             Left=OriginX-map.Margin; Right=OriginX+map.Margin;
             Top=map.Top; ShelfTop=map.ShelfTop;
-            Bottom=map.Flanks ? map.Bottom : ShelfTop;
+            Bottom=map.Bottom;
             SideStart=map.LandMargin;
             var boxes=new List<(int L,int T,int R,int B)>();
             var edges=new List<ShoreEdge>();
             var stone=new List<(int,int,int,int)>();
             int Roll(int lane,int min,int max)=>draw(640+lane,min,max);
 
-            // A working face fixes a station. Between them the exposed and
-            // sheltered sides use different lengths and different secondary
-            // forms. Each chord of the cubic profile owns a surveyed half
-            // cell. Ship, worker, sight and the rendered mesh share it.
+            // The land and sea use the same surveyed shoreline chords.
             var contours=new List<ShoreCut>();
-            if(map.Relief)
-            {
-                if(map.Headlands) spurs=new Spur[RidgeMap.Banks];
-                northern=new Shoulder(OriginX-SideStart,OriginX+SideStart,map.Estuary);
-                western=new Shoulder(ShelfTop,Bottom,map.Estuary);
-                eastern=new Shoulder(ShelfTop,Bottom,map.Estuary);
-            }
+            spurs=new Spur[RidgeMap.Banks];
+            northern=new Shoulder(OriginX-SideStart,OriginX+SideStart);
+            western=new Shoulder(ShelfTop,Bottom);
+            eastern=new Shoulder(ShelfTop,Bottom);
             int wind=Roll(7,0,100)/100;
-            const int workingHalf=DockHalf+500;
-            // On an estuary the headland on one flank shelters a drowned
-            // valley on the other. Sample the same longshore current at the
+            // Sample the same longshore current at the
             // river, the two outer capes and the island bars. None of these
             // choices depend on where a player or a dock will be placed.
-            int shelter=map.Estuary ? Roll(4210,0,100)/100 : 0;
-            int tide=map.Estuary ? Roll(4211,-4900,4900) : 0;
-
-            void Arc(int key,int a,int ha,int b,int hb,Action<int,int,int,int> strip)
+            int shelter=Roll(4210,0,100)/100;
+            // Keep the boundary of the sea at full sounding. Tidal cuts and
+            // island cuts can now occupy the same northing at different
+            // longitudes. They no longer divide the chart into two bands.
+            const int openSea=ShelfReach-SoundingMargin;
+            const int beach=7*RidgeMap.ReliefPitch;
+            const int openFlank=FlankReach-SoundingMargin;
+            int Along(int bank,int u)
             {
-                int length=b-a,rise=hb-ha;
-                if(length<=0) throw new InvalidOperationException("Overlapping shore stations.");
-                int along=a,level=ha;
-                int n=length+Math.Abs(rise)>42000 ? 5 : 3;
-                // Short facets across bedding, long sweeps along the lee
-                // slope. Preserve monotonicity so the authority and the sea
-                // triangulation partition each inlet without overlapping.
-                if(map.Estuary) n=Math.Clamp((length+Math.Abs(rise)+4700)/9400,2,10);
-                for(int i=1;i<n;i++)
-                {
-                    int t=10000*i/n+Roll(key+i,-500,500);
-                    int at=a+(int)((long)length*t/10000);
-                    int u=t;
-                    if(map.Estuary)
-                    {
-                        int sweep=Roll(10000+key,-4700,4700);
-                        u+=(int)((long)t*(10000-t)*sweep/100000000);
-                    }
-                    int y=ha+(int)((long)rise*u*u*(30000-2*u)/1000000000000L);
-                    if(at<=along || at>=b || y==level || y==hb) continue;
-                    strip(along,level,at,y);
-                    along=at;
-                    level=y;
-                }
-                strip(along,level,b,hb);
+                // A smooth shift of the same strike beneath the mainland
+                // and its drowned continuations. Strictly increasing.
+                int warp=Roll(4211+bank,-3100,3100);
+                int slip=(int)((long)warp*u*(10000-u)/100000000);
+                return (int)((long)SideStart*(u+slip)/10000);
             }
 
-            // The tide flares asymmetrically below the existing river grade.
-            // At its toe both walls meet the original 20 m crossing channel.
+            // The tide flares asymmetrically below the inland river.
+            // Both banks meet the same surveyed outlet at the toe.
             void Mouth(int bank,int radius,int lip)
             {
-                int sign=bank==0 ? -1 : 1,key=3740+bank*16;
+                int sign=bank==0 ? -1 : 1;
                 int rim=OriginX+sign*radius;
-                int toe=ShelfTop-Slope-Draft;
-                int length=toe-lip,gap=radius-RidgeMap.ThirdHalf;
+                int toe=ShelfTop-Roll(144770+bank,5200,9600);
+                int length=toe-lip,gap=radius-MouthHalf;
                 int x=rim,y=lip;
                 void Bend(int next,int at)
                 {
-                    int u=OriginX+sign*(RidgeMap.ThirdHalf+next),v=lip+at;
+                    int u=OriginX+sign*(MouthHalf+next),v=lip+at;
                     int inner=sign<0 ? Math.Min(x,u) : Math.Max(x,u);
                     if(inner!=rim) boxes.Add((Math.Min(inner,rim),y,Math.Max(inner,rim),v));
                     contours.Add(sign<0 ? new ShoreCut(x,y,u,v,bank) : new ShoreCut(u,v,x,y,bank));
                     x=u; y=v;
                 }
-                bool bar=bank==wind;
-                Bend(gap*Roll(key,5600,7400)/10000,length/42);
-                Bend(gap*Roll(key+1,2100,3900)/10000,length*Roll(key+2,1400,2400)/10000);
-                Bend(gap*Roll(key+3,900,1800)/10000,length*Roll(key+4,3400,4100)/10000);
-                Bend(gap*(bar ? Roll(key+5,2900,4600) : Roll(key+5,200,700))/10000,
-                    length*Roll(key+6,5900,7100)/10000);
-                Bend(gap*(bar ? Roll(key+7,800,1800) : Roll(key+7,1200,2000))/10000,
-                    length*Roll(key+8,8300,8900)/10000);
+                // One intervening rock shoulder and the back of a drowned
+                // tributary form the mouth. A wave-cut bank retreats early,
+                // the lee carries a longer spit. Separate longitudinal draws
+                // prevent a zip of aligned corners across the two banks.
+                bool lee=bank==shelter;
+                int key=144700+bank*32;
+                int elbow=lee ? Roll(key,2100,3800) : Roll(key,4500,6300);
+                int spit=Roll(key+1,1800,3600);
+                int pocket=spit+Roll(key+2,1800,3200);
+                int turn=elbow+Roll(key+3,1100,2300);
+                void End(int u,int v)=>Bend(gap*u/10000,length*v/10000);
+                End(Roll(key+4,7400,9300),elbow*Roll(key+5,2400,5200)/10000);
+                End(spit+Roll(key+6,500,2000),elbow*Roll(key+7,6800,8600)/10000);
+                End(spit,elbow);
+                End(pocket,turn);
+                End(pocket-Roll(key+8,500,1200),turn+(10000-turn)*Roll(key+9,1700,3500)/10000);
+                End(Roll(key+10,700,1900),turn+(10000-turn)*Roll(key+11,6300,8800)/10000);
                 Bend(0,length);
                 boxes.Add((Math.Min(x,rim),toe,Math.Max(x,rim),ShelfTop));
             }
 
-            void NorthProfile(int bank,int[] x,int[] north)
+            // A monotone sweep in the chart axis keeps every tide cut
+            // disjoint. Short erosion facets break a longer tilted arc.
+            // Emit these as actual shoreline cells shared by land and sea.
+            void Strand(int stream,List<(int Along,int Rise)> line,Action<int,int,int,int,int> emit,int maxDepth=openSea,int maxSide=openFlank)
             {
-                bool west=bank==0,exposed=bank==wind;
-                int key=3000+bank*100;
+                var path=new List<(int Along,int Rise)> { line[0] };
+                for(int index=1;index<line.Count;index++)
+                {
+                    var (a,h)=line[index-1];
+                    var (b,k)=line[index];
+                    int run=b-a,climb=k-h;
+                    // Equal macro depths still erode across a long beach.
+                    int count=Math.Clamp((run+Math.Abs(climb)+6500)/13200,1,22);
+                    int key=stream+index*80;
+                    int bow=Roll(key,-3500,3500);
+                    // A drowned side valley or an interlocking spur breaks
+                    // the long new arms. Its two flanks are seldom equal.
+                    // Vary the strike over the whole available embayment.
+                    // Leave the shared corner tie unmodified.
+                    bool north=h<0;
+                    int shift=Roll(key+54,2600,7400);
+                    int reach=Math.Min(north ? Roll(key+56,5300,36800) : 23800,Math.Max(0,run-22500)/3);
+                    int slip=Roll(key+55,0,100)==0 ? -reach : reach;
+                    if(north)
+                    {
+                        int room=slip<0 ? Math.Min(h,k)-ShelfTop+maxDepth : ShelfTop-beach-Math.Max(h,k);
+                        slip=Math.Sign(slip)*Math.Min(reach,room*3/4);
+                    }
+                    int earlier=a,last=h;
+                    for(int step=1;step<count;step++)
+                    {
+                        int fraction=(10000*step+Roll(key+step,-2200,2200))/count;
+                        long bell=(long)fraction*(10000-fraction);
+                        int t=fraction+(int)(bow*bell/100000000);
+                        int u=(int)((long)t*t*(30000-2*t)/100000000);
+                        int x=a+(int)((long)run*fraction/10000);
+                        int y=h+(int)((long)climb*(3*u+t)/40000);
+                        int flank=fraction<shift ? fraction*10000/shift : (10000-fraction)*10000/(10000-shift);
+                        int width=(int)((long)flank*flank*(30000-2*flank)/100000000);
+                        y+=(int)((long)slip*width/10000);
+                        int scale=Math.Min(4800,(Math.Abs(climb)+reach)/7);
+                        y+=Roll(key+30+step,-scale,scale);
+                        if(north)
+                        {
+                            // Reuse the relief columns on the long arcs.
+                            // Adding an arbitrary sea column extends all
+                            // the way through the water mesh.
+                            const int pitch=RidgeMap.ReliefPitch;
+                            int column=(x+pitch/2)/pitch*pitch;
+                            if(column>earlier && column<b)x=column;
+                            y=Math.Clamp(y,ShelfTop-maxDepth,ShelfTop-beach);
+                        }
+                        else y=Math.Clamp(y,SideStart+7200,SideStart+maxSide);
+                        // Horizontal facets belong to an actual beach.
+                        if(x<=earlier || y==last || y==k) continue;
+                        path.Add((x,y));
+                        earlier=x; last=y;
+                    }
+                    path.Add((b,k));
+                }
+                // Sweep an asymmetric sequence of exposed beds in true
+                // along-shore distance. A broken nose stands out to sea
+                // before the ramp returns to a sheltered gravel runout.
+                // Sample the front *before* publishing the wet/dry chart,
+                // so the same face carries a ramp, a keel and the rock.
+                bool top=path[0].Rise<0;
+                int outward=top ? -1 : 1;
+                int limit=top ? ShelfTop-maxDepth : SideStart+maxSide;
+                int keyRock=3000000+stream*100;
+                int begin=0,tip=0,heel=0,next=0,thrust=0,lip=0;
+                int Platform(int s)
+                {
+                    while(s>=next)
+                    {
+                        begin=next;
+                        int ramp=Roll(keyRock++,9200,26300);
+                        int scarp=Roll(keyRock++,2700,7300);
+                        bool lee=Roll(keyRock++,0,100)==0;
+                        tip=begin+(lee ? ramp : scarp);
+                        lip=tip+Roll(keyRock++,1700,6200);
+                        heel=lip+(lee ? scarp : ramp);
+                        next=heel+Roll(keyRock++,3500,19700);
+                        thrust=Roll(keyRock++,4300,11200);
+                    }
+                    if(s>=heel)return 0;
+                    if(s<tip)return Blend(0,thrust,RollOver(s,begin,tip));
+                    if(s<=lip)return Blend(thrust,thrust*4/5,RollOver(s,tip,lip));
+                    return Blend(thrust*4/5,0,RollOver(s,lip,heel));
+                }
+                int distance=0,previousDepth=0;
+                var front=path[0];
+                void Erode(int a,int p,int b,int q,bool last,bool tie)
+                {
+                    const int pitch=RidgeMap.ReliefPitch;
+                    int run=b-a,climb=q-p;
+                    int span=(int)Math.Sqrt((long)run*run+(long)climb*climb);
+                    int offset=0;
+                    void Station(int x)
+                    {
+                        int at=(int)((long)span*(x-a)/run);
+                        int baseY=p+(int)((long)climb*(x-a)/run);
+                        int rise=baseY;
+                        int projection=Platform(distance+at);
+                        if(!tie && !(last && x==b) && projection>0)
+                        {
+                            int add=Math.Min(projection*2,(int)((long)projection*span/run));
+                            int y=baseY+outward*add;
+                            // Reuse the chart half-pitch rows. Each new row
+                            // crosses the water mesh even far from the bed.
+                            const int grain=pitch/2;
+                            y=(y+outward*(grain/2))/grain*grain;
+                            int cap=Math.Max(0,outward*(limit-baseY));
+                            rise+=outward*Math.Clamp(outward*(y-baseY),0,cap);
+                            if(rise==front.Rise && rise!=baseY)
+                                rise-=outward*Math.Min(grain,Math.Abs(rise-baseY));
+                        }
+                        int depth=outward*(rise-baseY);
+                        if(x!=b && depth==0 && previousDepth==0)return;
+                        int apron=(int)((long)(depth+previousDepth)*run/(2*span));
+                        emit(front.Along,front.Rise,x,rise,apron);
+                        front=(x,rise);
+                        previousDepth=depth;
+                    }
+                    // Add only the major course breaks on the existing
+                    // terrain columns. Retain the original station ties.
+                    while(!tie && offset<span)
+                    {
+                        Platform(distance+offset);
+                        int edge=tip>distance+offset ? tip : heel>distance+offset ? heel : next;
+                        offset=edge-distance;
+                        if(offset>=span)break;
+                        int x=a+(int)((long)run*offset/span);
+                        x=(x+(x<0 ? -pitch/2 : pitch/2))/pitch*pitch;
+                        if(x-front.Along>=pitch && b-x>=pitch)
+                            Station(x);
+                    }
+                    Station(b);
+                    distance+=span;
+                }
+
+                // Remove saw teeth where unequal station spacings meet.
+                // Blend only the cross-shore offset, leaving the ordered
+                // survey, the endpoint ties and the relief columns intact.
+                var prev=path[0];
+                for(int i=1;i<path.Count;i++)
+                {
+                    var (at,h)=path[i];
+                    bool beddingTie=i==1 && prev.Rise==SideStart;
+                    if(i+1<path.Count && !beddingTie)
+                    {
+                        var (a,p)=path[i-1];
+                        var (b,q)=path[i+1];
+                        int chord=p+(int)((long)(q-p)*(at-a)/(b-a));
+                        h+=(chord-h)*2/5;
+                        // One new off-grid row crosses the entire chart.
+                        // Use the same half-pitch stations on longer arcs.
+                        const int half=RidgeMap.ReliefPitch/2;
+                        int station=(h+(h<0 ? -half/2 : half/2))/half*half;
+                        if(station!=prev.Rise && station!=q)h=station;
+                    }
+                    Erode(prev.Along,prev.Rise,at,h,i+1==path.Count,beddingTie);
+                    prev=(at,h);
+                }
+            }
+
+            // Where resistant beds overlap they form one high shoulder
+            // instead of dropping to the same shoreline between peaks.
+            // Cut one oblique gully through the shoulder, then let Strand
+            // erode the smaller facets. Both axes use fractions of 10000.
+            List<(int U,int Height)> Divides(int key,int first,int last,int count)
+            {
+                var knots=new List<(int,int)>();
+                int summit=Roll(key,1600,8200);
+                int sign=summit<5000 ? 1 : -1;
+                int limb=summit+sign*Roll(key+1,3100,5400);
+                int back=Roll(key+2,1100,8700);
+                int cut=summit+sign*Roll(key+3,700,2700);
+                int incision=Roll(key+4,900,5900);
+                int steps=12+count;
+                // A blunt rock cap, followed by two independently tilted
+                // flanks. Make the broad slopes continuous between samples.
+                int Bed(int x,int lane,int centre,int top,int apron)
+                {
+                    int distance=Math.Max(0,Math.Abs(x-centre)-top);
+                    int reach=Roll(lane+(x<centre ? 0 : 1),apron,2*apron);
+                    int f=Math.Max(0,10000-distance*10000/reach);
+                    return (int)((long)f*f*(30000-2*f)/100000000);
+                }
+                int crest=Roll(key+5,500,1380);
+                int spur=Roll(key+6,3300,8500);
+                int fault=Roll(key+7,800,1700);
+                int bench=Roll(key+8,1800,4400);
+                for(int i=1;i<=steps;i++)
+                {
+                    int u=i==steps ? 10000 : (i*10000+Roll(key+20+i,-1900,1900))/steps;
+                    int rock=Bed(u,key+10,summit,crest,1600);
+                    if(count>=2) rock=Math.Max(rock,spur*Bed(u,key+12,limb,440,1250)/10000);
+                    if(count>=3) rock=Math.Max(rock,bench*Bed(u,key+14,back,530,1100)/10000);
+                    rock-=incision*Bed(u,key+16,cut,100,fault)/10000;
+                    int level=Roll(key+50+i,18000,130000)/100+Math.Max(0,rock)*85/100;
+                    knots.Add((first+(last-first)*u/10000,level));
+                }
+                return knots;
+            }
+
+            // Project the same exposed beds along both coastlines. The
+            // more nearly they follow a bank, the longer the barrier that
+            // survives there. A cross-strike end can die back before the
+            // estuary, while a long ridge screens the river on both banks.
+            const int inlet=208000;
+            int promontory=Along(shelter,Roll(inlet,1000,3900));
+            int leeward=Along(1-shelter,Roll(inlet+1,400,3450));
+            int drift=(int)(10000*Math.Abs(map.Geology.East));
+            int exposure=Roll(inlet+5,3400,10000);
+            int sweep=RollOver(drift*exposure/10000,500,8600);
+            int prow=Blend(promontory*2/3,-leeward,sweep);
+            int haven=Roll(inlet+2,67900,125000);
+            int neck=haven+Roll(inlet+3,13400,25300);
+            int brow=Roll(inlet+4,222000,284000);
+
+            // Smooth coordinates in ten-thousandths. Heights and profile
+            // stations stay in the integer millimetres of the survey.
+            static int RollOver(int u,int a,int b)
+            {
+                long f=Math.Clamp((long)(u-a)*10000/(b-a),0,10000);
+                return (int)(f*f*(30000-2*f)/100000000);
+            }
+            static int Blend(int a,int b,int f)=>a+(int)((long)(b-a)*f/10000);
+            static int Rib(int u,int centre,int before,int after)=>
+                u<centre ? RollOver(u,centre-before,centre) : 10000-RollOver(u,centre,centre+after);
+            // Sweep two faces from the pointed tip to a shared dry root.
+            // Each chord owns a separate box on the survey grid, whether
+            // the ridge turns along the estuary or the side sound.
+            void Barrier(int key,int start,int end,int bay,int tie,int top,int depth,
+                Action<int,int,int,int,int,int> emit)
+            {
+                const int pitch=RidgeMap.ReliefPitch;
+                int run=Math.Abs(end-start);
+                int steps=Math.Clamp((run+7600)/15300,Math.Min(12,run/(2*pitch)),64);
+                int bend=Roll(key,1700,7300);
+                int point=Roll(key+1,1200,3900);
+                int spine=Roll(key+2,5500,8600);
+                int ravine=Roll(key+3,1900,7900);
+                int root=Roll(key+4,6900,9000);
+                int core=Roll(key+5,2200,7400);
+                int arch=Roll(key+6,1400,7800);
+                int bulwark=Roll(key+7,2700,5400);
+                int bite=Roll(key+8,1900,4300);
+                int slab=Roll(key+9,900,3000);
+                int Height(int fraction)=>Blend(bay,depth,fraction);
+                int r=start,low=Height(core),high=low;
+                for(int i=1;i<=steps;i++)
+                {
+                    int sample=key+10+5*i;
+                    bool last=i==steps;
+                    int f=last ? 10000 : (10000*i+Roll(sample,-2100,2100))/steps;
+                    int x=Blend(start,end,f);
+                    if(!last)
+                    {
+                        int station=(x+(x<0 ? -pitch/2 : pitch/2))/pitch*pitch;
+                        if(Math.Min(r,end)<station && station<Math.Max(r,end))x=station;
+                    }
+                    // Separate the inside of the bend from the eroded face.
+                    // Offshore rock shoulders survive where the intervening
+                    // ribs have been worn down to a narrow saddle.
+                    int arching=Rib(f,bend,Math.Min(bend,5000),3900);
+                    int axis=Blend(Blend(core,2500+slab,f),arch,arching);
+                    int pad=RollOver(f,-250,1800);
+                    int body=Math.Max(Rib(f,point,point,slab),Rib(f,spine,3400,2600));
+                    int crest=Blend(slab,bulwark,body);
+                    int slot=Blend(0,bite,Rib(f,ravine,1260,680));
+                    int rise=axis+Blend(0,crest,pad)-slot+Roll(sample+1,-400,400);
+                    int back=axis-Blend(0,slab/2+body/5,pad)+Roll(sample+2,-320,320);
+                    int join=RollOver(f,root,10000);
+                    // Keep both envelopes of each chord disjoint. A point
+                    // tip shares a dry vertex with its first full section.
+                    int floor=Math.Clamp(back,1100,7350);
+                    int crown=Math.Clamp(rise,floor+1650,10000);
+                    int inner=Blend(Math.Max(Height(floor),tie+pitch),tie,join);
+                    int outer=Blend(Height(crown),top,join);
+                    if(!last)
+                    {
+                        inner=Math.Min(inner,Math.Min(high,top)-pitch);
+                        outer=Math.Max(outer,low+pitch);
+                    }
+                    if(Math.Min(high,outer)<Math.Max(low,inner))
+                        throw new InvalidOperationException("Drowned ridge faces cross in the same survey cell.");
+                    if(r<x)emit(r,low,high,x,inner,outer);
+                    else emit(x,inner,outer,r,low,high);
+                    r=x; low=inner; high=outer;
+                }
+            }
+
+            // Project the actual inland divide through the tidal zone.
+            // Resistant ridges carry farther into the sound. Let exposed
+            // low ground retreat between them on the same bedrock.
+            int BedStrength(int east,int north)=>
+                RollOver(map.ReliefSurface.Headland(east,north),4000,34500);
+            void NorthProfile(int bank,int outerLip)
+            {
+                bool west=bank==0,attached=bank==shelter;
                 int X(int r)=>OriginX+(west ? -r : r);
-                int At(int i)=>Math.Abs(x[west ? x.Length-1-i : i]-OriginX);
-                int Lip(int i)=>north[west ? north.Length-1-i : i];
-                void Strip(int a,int t,int b,int u)
+                void Strip(int a,int t,int b,int u,int apron)
                 {
-                    northern!.Trace(X(a),ShelfTop-t,X(b),ShelfTop-u);
-                    if(west) Section(bank,X(b),u,ShelfTop,X(a),t,ShelfTop,false);
-                    else Section(bank,X(a),t,ShelfTop,X(b),u,ShelfTop,false);
+                    northern.Trace(X(a),ShelfTop-t,X(b),ShelfTop-u);
+                    if(west) Section(bank,X(b),u,ShelfTop,X(a),t,ShelfTop,false,apron);
+                    else Section(bank,X(a),t,ShelfTop,X(b),u,ShelfTop,false,apron);
                 }
-                int mouth=map.Estuary ? (exposed ? Roll(key,23100,27000) : Roll(key,14000,17900)) :
-                    exposed ? Roll(key,23300,26700) : Roll(key,15000,17900);
-                int along=mouth,level=Lip(0);
-                // Let the river eat into the end of the landing. The dry
-                // working frontage begins beyond a sloping, flared throat.
-                // Keep the bend below the original crossing grade and the
-                // mineral pickup lane above it clear on both sides.
-                if(map.Estuary)
-                    level+=exposed ? Roll(key+70,7200,12300) : Roll(key+70,10400,16200);
-                Mouth(bank,mouth,level);
-                void To(int r,int y,int offset)
+                int stream=140000+bank*2000;
+                int throat=MouthHalf+(attached ? Roll(stream,23600,40300) : Roll(stream,54400,117900));
+                int lip=ShelfTop-Blend(0,haven,attached ? Roll(stream+1,5900,8900) :
+                    Roll(stream+1,3000,4700));
+                Mouth(bank,throat,lip);
+
+                int key=161000+bank*10000;
+                int turn=attached ? promontory : Math.Max(throat,-prow)+Roll(key,49300,165900);
+                int ledge=attached ? neck : Roll(key+1,beach,41000);
+                var line=new List<(int Along,int Rise)> { (throat,lip) };
+                foreach(var (u,h) in Divides(key+10,0,8900,2))
                 {
-                    Arc(key+offset,along,level,r,y,Strip);
-                    along=r; level=y;
+                    int edge=Blend(beach,haven,h);
+                    // Widen the root into the adjacent bank. The back of
+                    // the fold and the exposed face reach it obliquely.
+                    int curve=RollOver(u,6200,10000);
+                    line.Add((Blend(throat,turn,u),ShelfTop-Blend(edge,ledge,curve)));
                 }
-                void Face(int end)
-                {
-                    Strip(along,level,end,level);
-                    along=end;
-                }
-                if(map.Estuary)
-                {
-                    // Three surveyed work sites, separated by tidal cuts.
-                    // The central one straddles the exposed ridge of rock.
-                    // Only working faces stay straight. The long spit and
-                    // the highest bluff need not occur on the same shore.
-                    int bed=(At(1)+At(2))/2;
-                    int last=SideStart-2*workingHalf;
-                    int station=bed+Roll(key+1,-4200,4200);
-                    int inside=station-workingHalf;
-                    int high=BaseY-(bank==shelter ? Roll(key+2,25200,34100) : Roll(key+2,36800,49600))-tide;
-                    int spare=inside-along-2*workingHalf;
-                    int turn=Math.Min(spare*2/3,Roll(key+71,6800,12900));
-                    To(mouth+turn,Lip(0),72);
-                    Face(along+2*workingHalf);
-                    int run=inside-along;
-                    if(run>16000)
+                line.Add((turn,ShelfTop-ledge));
+                Strand(key+500,line,Strip,neck);
+                if(attached)
+                    Barrier(inlet+20,prow,turn,haven,neck,brow,openSea,(r,low,high,x,inner,outer)=>
                     {
-                        int nose=along+run*Roll(key+3,2100,5400)/10000;
-                        int bluff=exposed ? Roll(key+4,5500,11000) : -Roll(key+4,9200,18100);
-                        To(nose,BaseY+bluff,10);
-                    }
-                    To(inside,high,20);
-                    Face(station+workingHalf);
-                    run=last-along;
-                    // A drowned channel and a long eroding promontory.
-                    // Vary the station of the bay, not just the heights of
-                    // a repeated row of peaks. Hold the outer working lip.
-                    int throat=along+run*(bank==shelter ? Roll(key+5,3600,5100) : Roll(key+5,5900,7400))/10000;
-                    int inlet=BaseY+(bank==shelter ? Roll(key+6,16700,24400) : Roll(key+6,5200,14100));
-                    if(bank!=shelter)
-                    {
-                        int shelf=along+(throat-along)*Roll(key+7,3900,5600)/10000;
-                        To(shelf,high+Roll(key+8,4600,12700),30);
-                    }
-                    To(throat,inlet,40);
-                    if(bank==shelter && last-throat>34000)
-                        To(throat+(last-throat)*2/5,inlet-Roll(key+9,4300,15200),50);
-                    To(last,Lip(3),60);
-                    Face(SideStart);
-                    return;
-                }
-                // Keep a level inlet and working cape on both banks. The
-                // wave-cut point runs out beyond the screened rock, while
-                // the lee cape turns before it into a broader embayment.
-                Face(exposed ? Roll(key+1,53400,55400) : Roll(key+1,44900,48400));
-                int ridge=(At(1)+At(2))/2;
-                int quay=SideStart-((SideStart-At(3))/2+workingHalf);
-                if(exposed)
+                        int a=X(r),b=X(x);
+                        if(a<b) Section(bank,a,ShelfTop-high,ShelfTop-low,b,ShelfTop-outer,ShelfTop-inner,true);
+                        else Section(bank,b,ShelfTop-outer,ShelfTop-inner,a,ShelfTop-high,ShelfTop-low,true);
+                    });
+                line.Clear();
+                line.Add((turn,ShelfTop-(attached ? brow : ledge)));
+                // The same regional dip leaves a broad continuous upland
+                // exposed on one bank and a flooded basin on the other.
+                // Each scarp rises abruptly across strike, then tails away
+                // along its own tilted bed. A resistant fold deflects the
+                // whole coastline before smaller faults cut into its face.
+                int inside=attached ? brow : ledge;
+                int outside=ShelfTop-outerLip;
+                int first=Roll(key+2,1400,4100);
+                int last=Roll(key+3,5600,8200);
+                int dip=Roll(key+4,-119000,126000);
+                int wall=Roll(key+5,480,1650);
+                int shoulder=Roll(key+6,2100,4300);
+                bool innerScarp=Roll(key+7,0,100)==0;
+                int level=attached ? Roll(key+8,47000,122000) : Roll(key+8,198000,290000);
+                int fault=Roll(key+9,1700,9400);
+                int depth=Roll(key+100,49000,140000);
+                int shear=Roll(key+101,3600,8600);
+                int slipFace=Roll(key+102,69000,129000);
+                int rim=innerScarp ? wall : shoulder;
+                int fall=innerScarp ? shoulder : wall;
+                int span=innerScarp ? first : 10000-last;
+                int point=Blend(0,span,shear);
+                int steps=Math.Max(14,(SideStart-turn)/40600);
+                for(int i=1;i<steps;i++)
                 {
-                    int centre=Math.Min(quay-38000,ridge+Roll(key+2,33100,49100));
-                    int knuckle=Math.Min(centre-workingHalf-11000,ridge-Roll(key+3,5100,10800));
-                    To(knuckle,BaseY-Roll(key+4,22300,28400),10);
-                    To(centre-workingHalf,BaseY-Roll(key+5,49800,55900),20);
-                    Face(centre+workingHalf);
-                    int run=quay-along;
-                    if(run>42000)
-                        To(along+run*Roll(key+6,4900,6600)/10000,BaseY+Roll(key+7,1900,7200),30);
-                    else
-                        To(along+run*Roll(key+6,3900,5700)/10000,BaseY-Roll(key+7,31600,38800),30);
+                    int sample=key+200+4*i;
+                    int f=(10000*i+Roll(sample,-1750,1750))/steps;
+                    int station=Blend(turn,SideStart,f);
+                    int east=X(station)-OriginX;
+                    int near=BedStrength(east,SouthY-ShelfTop+43000);
+                    int far=BedStrength(east,SouthY-ShelfTop+227000);
+                    int rock=(near+far*2)/3;
+                    int slip=(rock-4200)/7+Roll(sample+1,-210,210);
+                    int skew=f+(attached ? -slip : slip);
+                    int a=RollOver(skew,Math.Max(0,first-rim),first+rim);
+                    int b=10000-RollOver(skew,last-fall,Math.Min(10000,last+fall));
+                    int tilt=Blend(-dip/2,dip/2,f);
+                    int datum=Blend(inside,outside,f);
+                    // The adjacent displaced block climbs halfway back
+                    // toward the high shelf. Carry it to an eroded point
+                    // on only one side of the cut.
+                    int step=innerScarp ? f : 10000-f;
+                    int spur=Blend(0,slipFace,Rib(step,point,point,span-point/2));
+                    int cover=a*b/10000;
+                    int coast=Blend(datum+(attached ? -spur : spur),level+tilt,cover);
+                    int bed=Blend(-3200,99800,rock);
+                    int split=Blend(0,depth,Rib(f,fault,1560,600));
+                    int bias=bed-split+Roll(sample+2,-18500,18500);
+                    int end=Math.Min(RollOver(f,0,920),10000-RollOver(f,9070,10000));
+                    int crest=Blend(datum,coast+bias,end);
+                    if(crest<beach)crest=beach+(beach-crest)/3;
+                    // When the fold meets the deep sounding, the exposed
+                    // end turns back along strike. Preserve the varying
+                    // erosion of its face even at the outermost reach.
+                    if(crest>openSea)crest=openSea-(crest-openSea)*2/3;
+                    line.Add((station,ShelfTop-crest));
                 }
+                line.Add((SideStart,outerLip));
+                Strand(key+5200,line,Strip);
+            }
+
+            // The orientation of the flanking headland follows the dip
+            // of the outer range, independently of the estuary current.
+            int returnBank=map.Geology.North<0 ? 0 : 1;
+            void ReturnProfile(int bank,int start,Action<int,int,int,int,int> strip)
+            {
+                int key=182000+bank*5000;
+                int sign=bank==0 ? -1 : 1;
+                int X(int reach)=>OriginX+sign*(SideStart+reach);
+                var line=new List<(int Along,int Rise)> { (start,SideStart) };
+                // ValleyCoast locates the shared bedding tie at this offset.
+                int lip=SideStart+(bank==wind ? DryLength : DockHalf);
+                line.Add((start+Roll(key,2600,5200),lip));
+                int cape=Roll(key+5,1200,8600);
+                int necking=cape<5000 ? Roll(key+6,5600,7400) : Roll(key+6,1800,4400);
+                int thrust=Roll(key+7,4600,8800);
+                int split=Roll(key+8,740,1600);
+                int shoulder=Roll(key+9,1350,3470);
+                int rise=Roll(key+10,85000,132000);
+                int heel=Roll(key+11,13400,67200);
+                void Ridge(int a,int b,int depth)
+                {
+                    int steps=Math.Max(8,(b-a)/57000);
+                    for(int i=1;i<steps;i++)
+                    {
+                        int lane=key+130+4*i;
+                        int u=(10000*i+Roll(lane,-1300,1300))/steps;
+                        int spur=Rib(u,cape,thrust,thrust*2/3);
+                        int ledge=Rib(u,10000-cape,shoulder,2700);
+                        int gully=Rib(u,necking,split,split*2);
+                        int y=Blend(a,b,u);
+                        int reach=Math.Max(Blend(12000,openFlank,spur),Blend(8300,rise,ledge));
+                        int rock=BedStrength(X(reach)-OriginX,SouthY-y);
+                        int width=Blend(reach,9800,gully)+Roll(lane+1,-11700,11700);
+                        width+=Blend(-15400,39700,rock);
+                        if(width>openFlank)width=openFlank-(width-openFlank)/3;
+                        if(width<8200)width=8200+(8200-width)/2;
+                        line.Add((y,SideStart+width));
+                    }
+                    line.Add((b,SideStart+depth));
+                    Strand(key+500,line,strip);
+                }
+                // A high cross-strike face breaks straight into the
+                // ocean. A fold running along the return can survive as a
+                // hooked ridge with a recessed, sheltered channel.
+                int length=RollOver((int)(10000*Math.Abs(map.Geology.North)),2100,9300);
+                if(bank!=returnBank || length<2000) Ridge(start,Bottom,heel);
                 else
                 {
-                    int centre=Math.Max(72900,ridge-Roll(key+2,21500,34300));
-                    To(centre-workingHalf,BaseY-Roll(key+3,27500,35100),10);
-                    Face(centre+workingHalf);
-                    int shoulder=Math.Max(along+7800,ridge+Roll(key+4,6100,12200));
-                    To(shoulder,BaseY-Roll(key+5,20500,25500),20);
-                    int run=quay-along,start=along;
-                    if(run>69000)
+                    // Flood a side valley behind the high outer rib.
+                    // Let either end of that rib descend into the sound.
+                    bool north=Roll(key+12,0,100)==0;
+                    int at=north ? Roll(key+1,2800,5900) : Roll(key+1,4200,7300);
+                    int foot=Blend(start,Bottom,at);
+                    int far=north ? start : Bottom;
+                    int tip=Blend(foot,far,Blend(2100,Roll(key+2,3100,5900),length));
+                    int lagoon=Roll(key+3,25600,49300),root=lagoon+5800;
+                    int bluff=Roll(key+4,95000,133000);
+                    if(!north)
                     {
-                        To(start+run*Roll(key+6,2100,2600)/10000,BaseY+Roll(key+7,1900,8000),30);
-                        To(start+run*Roll(key+8,4500,5600)/10000,BaseY-Roll(key+9,4100,10200),40);
-                        To(start+run*Roll(key+50,6900,7800)/10000,BaseY+Roll(key+51,7700,13900),50);
+                        Ridge(start,foot,bluff);
+                        line.Clear();
+                        line.Add((foot,SideStart+root));
                     }
-                    else To(start+run*Roll(key+6,4600,6100)/10000,BaseY+Roll(key+7,3800,11200),30);
-                }
-                To(quay,Lip(3),60);
-                Face(SideStart);
-            }
-
-            void ReturnProfile(int bank,int[] stations,int[] levels,int[] homes,int fishing,int fishY,
-                Action<int,int,int,int> strip)
-            {
-                int stream=3300+bank*160;
-                bool exposed=bank==wind;
-                int along=stations[0],radius=SideStart;
-                for(int i=0;i<levels.Length;i++)
-                {
-                    int lane=stream+i*16;
-                    int l=stations[i],r=stations[i+1],level=levels[i];
-                    int home=i-(levels.Length-homes.Length);
-                    bool work=home>=0 || i==fishing || i==(exposed ? 2 : 3);
-                    int centre=home>=0 ? homes[home] : i==fishing ? fishY :
-                        l+(r-l)*Roll(lane,3700,6800)/10000;
-                    int first=work ? centre-workingHalf : centre;
-                    int last=work ? centre+workingHalf : centre;
-                    if(home>=0 && i==fishing)
+                    int from=north ? start+6100 : foot,to=north ? foot : Bottom;
+                    foreach(var (u,h) in Divides(key+20,0,9100,3))
                     {
-                        first=Math.Min(first,fishY-workingHalf);
-                        last=Math.Max(last,fishY+workingHalf);
+                        int low=Blend(8200,lagoon,h);
+                        int toe=RollOver(north ? u : 10000-u,6500,10000);
+                        line.Add((Blend(from,to,u),SideStart+Blend(low,root,toe)));
                     }
-                    if(!map.Estuary && i==levels.Length-1) last=r;
-                    if(i!=fishing && home<0)
+                    line.Add((to,SideStart+(north ? root : Math.Min(heel,lagoon))));
+                    Strand(key+3000,line,strip,maxSide:root);
+                    Barrier(key+2200,tip,foot,lagoon,root,bluff,openFlank,(a,inner,outer,b,low,high)=>
                     {
-                        // Preserve the surveyed ore strip, ship turning
-                        // clearance and rear deployment sectors. Exposed
-                        // points turn earlier and shelter a longer inlet.
-                        bool outer=exposed ? i==0 || i==3 || i==5 : i==1 || i==4;
-                        level=SideStart+(outer ? Roll(lane+1,92300,109000) : Roll(lane+1,60400,74400));
-                        if(map.Estuary)
+                        int l=X(Math.Max(inner,low)),r=X(Math.Min(outer,high));
+                        boxes.Add((Math.Min(l,r),a,Math.Max(l,r),b));
+                        void Face(int p,int q,int normal)
                         {
-                            // A divide runs into the sea on one bank, a
-                            // flooded basin opens on the other. Stay beyond
-                            // the shared side slope, the ore loading road
-                            // and the fairway for a fully loaded hull.
-                            // Follow a drainage basin across several
-                            // stations. The other bank has a broad spur
-                            // opposite the channel and erodes from behind.
-                            bool lee=bank==shelter;
-                            int reach=(i,lee) switch
-                            {
-                                (0,true)=>Roll(lane+1,82200,101400),
-                                (0,false)=>Roll(lane+1,79300,90100),
-                                (1,true)=>Roll(lane+1,91600,108300),
-                                (1,false)=>Roll(lane+1,67100,75800),
-                                (2,true)=>Roll(lane+1,80600,92200),
-                                (2,false)=>Roll(lane+1,45800,56600),
-                                (3,true)=>Roll(lane+1,54300,69800),
-                                (3,false)=>Roll(lane+1,69400,93700),
-                                (4,true)=>Roll(lane+1,46100,57700),
-                                (4,false)=>Roll(lane+1,99600,114300),
-                                (_,true)=>Roll(lane+1,64100,83900),
-                                _=>Roll(lane+1,88300,95800)
-                            };
-                            if(work) reach=Math.Min(reach,ReturnWidth-Pier.ExitDistance-Marine.StandOff-Draft);
-                            int vein=seams[2+bank].Y;
-                            if(vein>=l-DockHalf && vein<=r+DockHalf) reach=Math.Max(reach,SideRun+2*DockHalf);
-                            level=SideStart+reach;
+                            if(p==q) edges.Add(new ShoreEdge(p,normal>0 ? a : b,normal,0,b-a,bank,scale));
+                            else contours.Add(normal>0 ? new ShoreCut(p,a,q,b,bank) : new ShoreCut(q,b,p,a,bank));
                         }
-                    }
-                    if(i==0)
+                        Face(X(outer),X(high),sign);
+                        Face(X(inner),X(low),-sign);
+                    });
+                    if(north)
                     {
-                        int run=first-along,rise=level-radius;
-                        int a=along+run/8,b=along+run*2/5,c=along+run*7/10;
-                        int u=radius+rise*Roll(lane+2,3200,4300)/10000;
-                        int v=radius+rise*Roll(lane+3,6100,7500)/10000;
-                        int w=radius+rise*Roll(lane+4,8600,9200)/10000;
-                        if(map.Capes)
-                        {
-                            // The first return runs mostly across the bank.
-                            // Follow the radius here so short chords can
-                            // resolve a point, an eroded cove and its far
-                            // shoulder. Rejoin the original approach at b.
-                            // Leave the entire working face and its rear
-                            // bearing in place, including the lee corner.
-                            long tilt=0;
-                            void Across(int x,int t,int z,int s)
-                            {
-                                strip(t,x,s,z);
-                                // Every chord lies seaward of the steepest
-                                // line from the quay end through a vertex.
-                                if(spurs!=null)
-                                    tilt=Math.Max(tilt,((s-along)*Unit+z-radius-1)/(z-radius));
-                            }
-                            int point=radius+(exposed ? DryLength : DockHalf);
-                            int lip=along+(a-along)*(point-radius)/(2*(u-radius));
-                            int hollow=point+Math.Min(DryLength,(u-point)*2/3);
-                            int depth=Math.Min(DryLength/2,(b-along)*(exposed ? 5 : 7)/10);
-                            Arc(lane+4,radius,along,point,lip,Across);
-                            Arc(lane+8,point,lip,hollow,along+depth,Across);
-                            Arc(lane+11,hollow,along+depth,v,b,Across);
-                            if(spurs!=null)
-                                spurs[bank]=new Spur(along,tilt,(point+hollow)/2-radius,
-                                    Math.Min(v-radius,SideRun),map.Gullies);
-                        }
-                        else
-                        {
-                            strip(along,radius,a,u);
-                            strip(a,u,b,v);
-                        }
-                        strip(b,v,c,w);
-                        // Ease the last radial reach into the return.
-                        // One unit outward per three alongshore avoids a
-                        // hooked tip without moving either working face.
-                        int shoulder=(first-c)/2;
-                        int tip=level-shoulder/3;
-                        strip(c,w,first-shoulder,tip);
-                        strip(first-shoulder,tip,first,level);
-                    }
-                    else
-                    {
-                        // One secondary point or pool can interrupt a long
-                        // valley. Never introduce a step between two berths.
-                        int span=first-along;
-                        if(span>56000 || span>36000 && Math.Abs(radius-level)<15000 && home<0)
-                        {
-                            int at=along+span*Roll(lane+2,3500,6700)/10000;
-                            int bar=SideStart+((radius+level)/2>SideStart+81000 ?
-                                Roll(lane+3,60800,71500) : Roll(lane+3,84600,103000));
-                            int room=span*2/5,centreRadius=(radius+level)/2;
-                            bar=Math.Clamp(bar,centreRadius-room,centreRadius+room);
-                            if(map.Estuary)
-                            {
-                                // Fragment the long slope, without forcing
-                                // a second cape between every pair of docks.
-                                int drift=Math.Min(span/5,2*DryLength);
-                                bar=radius+(level-radius)*(at-along)/span+Roll(lane+3,-drift,drift);
-                                bar=Math.Clamp(bar,SideEnd+Draft,SideStart+ReturnWidth-Pier.ExitDistance-Marine.StandOff-Draft);
-                                if(Math.Abs(at-seams[2+bank].Y)<2*DockHalf)
-                                    bar=Math.Max(bar,SideEnd+2*DockHalf);
-                            }
-                            Arc(lane+4,along,radius,at,bar,strip);
-                            along=at; radius=bar;
-                        }
-                        Arc(lane+10,along,radius,first,level,strip);
-                    }
-                    if(last>first) strip(first,level,last,level);
-                    along=last; radius=level;
-                    if(map.Estuary && i==levels.Length-1 && r>last)
-                    {
-                        // Turn the rear beach toward the uplands beyond
-                        // the last slip, instead of extruding its seawall.
-                        int sweep=Math.Min(level-SideStart-SideRun-Draft,(r-last)*(exposed ? 3 : 2)/2);
-                        Arc(lane+8,last,level,r,level-sweep,strip);
+                        line.Clear();
+                        line.Add((foot,SideStart+bluff));
+                        Ridge(foot,Bottom,heel);
                     }
                 }
+                spurs[bank]=new Spur(start,Unit/3,lip-SideStart+3200,SideRun);
             }
 
-            void Section(int region,int l,int t,int b,int r,int u,int v,bool island)
+            void Section(int region,int l,int t,int b,int r,int u,int v,bool island,int apron=0)
             {
                 boxes.Add((l,Math.Max(t,u),r,Math.Min(b,v)));
-                if(t==u) edges.Add(new ShoreEdge(l,t,0,-1,r-l,region,worldScale,scale));
-                else contours.Add(new ShoreCut(l,t,r,u,region));
+                if(t==u) edges.Add(new ShoreEdge(l,t,0,-1,r-l,region,scale));
+                else contours.Add(new ShoreCut(l,t,r,u,region,apron));
                 if(!island) return;
-                if(b==v) edges.Add(new ShoreEdge(r,b,0,1,r-l,region,worldScale,scale));
+                if(b==v) edges.Add(new ShoreEdge(r,b,0,1,r-l,region,scale));
                 else contours.Add(new ShoreCut(r,v,l,b,region));
             }
 
-            // Keep the central rock and real landing stations, with a long
-            // lee arm and a shorter, broken seaward face. Each wing has its
-            // own line of strike within the two open shipping corridors.
-            void IslandProfile(int region,int[] x,int[] north,int[] south)
+            // The resistant remnant in a drowned valley can stand well
+            // inshore of the neighbouring mainland cape. Find the surveyed
+            // water available over its full span, including the acute ends
+            // of the mainland cuts. Never stack two cuts in one chart cell.
+            void Archipelago()
             {
-                int key=3900+region*80;
-                int left=x[0],right=x[x.Length-1];
-                int t=Math.Min(north[0],north[1]),b=Math.Max(south[0],south[1]);
-                bool central=region==2;
-                int direction=(region+wind)%2==0 ? 1 : -1;
-                int mid=(left+right)/2;
-                if(!central)
+                int region=RidgeMap.Banks;
+                const int pitch=RidgeMap.ReliefPitch;
+                // The upper support of each foreground shore chord is a
+                // conservative limit even where two ribbons face a bay.
+                int Mainland(int left,int right)
                 {
-                    int shift=direction*Roll(key,8000,17000);
-                    mid+=shift; left+=shift; right+=shift;
-                    int set=direction*Roll(key+1,4400,9100);
-                    t=Math.Max(BaseY-180000,t+set);
-                    b=Math.Min(BaseY-106000,b+set);
+                    int reach=0;
+                    foreach(var part in contours)
+                    {
+                        if(part.Region>=RidgeMap.Banks)continue;
+                        var p=part.Bounds;
+                        if(p.R>=left && p.L<=right)reach=Math.Max(reach,ShelfTop-p.T);
+                    }
+                    foreach(var face in edges)
+                    {
+                        int end=face.X-face.DY*face.Length;
+                        if(face.Region<RidgeMap.Banks && Math.Max(face.X,end)>=left && Math.Min(face.X,end)<=right)
+                            reach=Math.Max(reach,ShelfTop-face.Y);
+                    }
+                    return reach;
                 }
-                int beach=central ? workingHalf : SlipHalf+900;
-                Section(region,mid-beach,t,b,mid+beach,t,b,true);
-                for(int sign=-1;sign<=1;sign+=2)
+
+                void Remnants(int bank)
                 {
-                    int lane=key+(sign<0 ? 10 : 30);
-                    bool tail=sign==direction;
-                    int extra=tail ? Roll(lane,5500,13300) : Roll(lane,-4200,1300);
-                    int tip=(sign<0 ? left : right)+sign*extra;
-                    if(!central && sign*(mid-OriginX)<0)
+                    int sign=bank==0 ? -1 : 1;
+                    int stream=198000+bank*4000;
+                    int along=Roll(stream,0,100)==0 ? -1 : 1;
+                    int Snap(int r)=>(r+pitch/2)/pitch*pitch;
+                    int X(int r)=>OriginX+sign*r;
+                    // Fit the high core to a real drowned lowland. Keep
+                    // navigable cuts to either side of it. A calved stack
+                    // then follows the strike across a shorter passage.
+                    int root=0,tip=0;
+                    int weather=Roll(stream+1,0,10000);
+                    const int passage=2*StandOff+2*pitch;
+                    for(int part=0;part<2;part++)
                     {
-                        // The inward arm must leave the central island's
-                        // actual bill clear by a full loaded turning width.
-                        int stop=2*(StandOff+Battlefield.CornerPad);
-                        foreach(var cape in contours)
-                            if(cape.Region==2)
-                                tip=sign<0 ? Math.Max(tip,cape.X+stop) : Math.Min(tip,cape.X-stop);
+                        bool stack=part!=0;
+                        if(stack && (tip==0 || weather<5000))break;
+                        int key=stream+200+part*1500;
+                        int width=Snap(stack ? Roll(key,46000,114000) :
+                            bank==shelter ? Roll(key,176000,386000) : Roll(key,104000,281000));
+                        int thickness=stack ? Roll(key+1,33000,78000) : Roll(key+1,93000,197000);
+                        int gap=Roll(key+2,passage,61000);
+                        int anchor=0,offset=0,depth=0,best=int.MinValue;
+                        for(int trial=0;trial<3 && anchor==0;trial++)
+                        {
+                            if(trial>0)width=Snap(2*width/3);
+                            for(int r=120000;r+width<SideStart-passage;r+=12*pitch)
+                            {
+                                int dist=Math.Max(root-r-width,r-tip);
+                                if(stack && dist<passage)continue;
+                                // Include the sides of both tips. A steep
+                                // cape just outside the dry interval can
+                                // otherwise close the intended passage.
+                                int left=X(sign>0 ? r : r+width)-passage;
+                                int right=X(sign>0 ? r+width : r)+passage;
+                                int start=Mainland(left,right)+gap;
+                                int rise=Math.Min(thickness,openSea-start);
+                                if(rise<(stack ? 24000 : 64000))continue;
+                                int score=rise+Roll(key+10+r/(12*pitch),0,37000);
+                                if(stack)score-=dist/2;
+                                if(score<=best)continue;
+                                best=score; anchor=r; offset=start; depth=rise;
+                            }
+                        }
+                        if(anchor==0)break;
+                        root=anchor;
+                        tip=anchor+width;
+                        int sections=Math.Clamp((width+9500)/19000,4,15);
+                        int fork=Roll(key+90,200,(sections-2)*100)/100;
+                        int keel=Roll(key+91,3100,6800);
+                        int tilt=along*Roll(key+92,1200,4900);
+                        int erosion=5500-42*weather/100;
+                        int Core(int index)
+                        {
+                            // A pointed tip shares its adjacent rib's
+                            // backbone, keeping the zero-width end box
+                            // joined to the first substantial dry parcel.
+                            index=Math.Clamp(index,1,sections-1);
+                            int knot=keel+tilt*(2*index-sections)/(2*(sections-2));
+                            int chip=Roll(key+101+8*index,-800,800);
+                            return Math.Clamp(knot+chip,500,9500);
+                        }
+                        int bed=Core(0);
+                        int x=X(anchor),t=ShelfTop-offset-(int)((long)depth*bed/10000),b=t;
+                        islandRows.Add(region,boxes.Count);
+                        // The backbone bends under the two eroded faces.
+                        // Enclose both adjacent backbone points in each
+                        // rib, so consecutive dry boxes share a dry core.
+                        for(int i=1;i<=sections;i++)
+                        {
+                            int lane=key+100+i*8;
+                            bool end=i==sections;
+                            int f=end ? 10000 : (10000*i+Roll(lane,-1700,1700))/sections;
+                            int next=X(anchor+Snap((int)((long)width*f/10000)));
+                            int spine=Core(i),toe=end ? spine : Core(i+1);
+                            int taper=Math.Min(10000,Math.Min(f,10000-f)*4);
+                            int front=(i==fork ? erosion : Roll(lane+2,5700,10000))*taper/10000;
+                            int back=Roll(lane+3,4300,10000)*taper/10000;
+                            int high=end ? spine : Math.Max(bed,Math.Max(spine,toe));
+                            int low=end ? spine : Math.Min(bed,Math.Min(spine,toe));
+                            high+=(10000-high)*front/10000;
+                            low-=low*back/10000;
+                            int a=ShelfTop-offset-(int)((long)depth*high/10000);
+                            int z=ShelfTop-offset-(int)((long)depth*low/10000);
+                            int breadth=Math.Abs(next-x);
+                            int height=Math.Min(z,b)-Math.Max(a,t);
+                            if(breadth>=15000 && height>=22000 && i==sections/2)
+                            {
+                                int cx=(next+x)/2,cy=(Math.Max(a,t)+Math.Min(z,b))/2;
+                                stone.Add((cx-breadth/4,cy-height/5,cx+breadth/4,cy+height/5));
+                            }
+                            if(sign>0)Section(region,x,t,b,next,a,z,true);
+                            else Section(region,next,a,z,x,t,b,true);
+                            x=next;t=a;b=z;bed=spine;
+                        }
+                        region++;
                     }
-                    int y=t+(b-t)*(tail ? Roll(lane+1,6600,8100) : Roll(lane+1,2100,3900))/10000;
-                    int start=mid+sign*beach;
-                    int at=start,a=t,z=b;
-                    void Turn(int step,int high,int low)
-                    {
-                        int next=start+(tip-start)*step/10000;
-                        int top=Math.Max(BaseY-180000,t+(y-t)*high/10000);
-                        int below=Math.Min(BaseY-106000,b-(b-y)*low/10000);
-                        if(sign>0) Section(region,at,a,z,next,top,below,true);
-                        else Section(region,next,top,below,at,a,z,true);
-                        at=next; a=top; z=below;
-                    }
-                    Turn(Roll(lane+2,2100,2600),tail ? 900 : -800,tail ? -1100 : 900);
-                    Turn(Roll(lane+3,4700,5500),tail ? 3600 : -1600,tail ? -2200 : 3500);
-                    Turn(Roll(lane+4,7300,7900),tail ? 4400 : 700,tail ? 1600 : 3900);
-                    Turn(Roll(lane+5,9100,9600),Roll(lane+6,5300,6600),Roll(lane+7,4800,6100));
-                    Turn(10000,10000,10000);
                 }
+                Remnants(shelter);
+                Remnants(1-shelter);
             }
 
-            // Carve the turns in the public land itself. Keep a working
-            // face in each reach and spend its spare length on the two
-            // shoulders. Both coast axes use the same bounded construction.
-            void Bight(int stream,int[] cuts,int[] levels,Action<int,int,int> emit,
-                int[]? homes=null,int fishing=-1,int fishY=0)
-            {
-                const int berth=DockHalf+500;
-                bool side=homes!=null;
-                // Reuse cross-sections on both banks. A sounding also marks
-                // the lines at +/- Draft in the shared ground and sea grid.
-                int origin=side ? SideStart+Roll(stream+14,60000,61100) : Top;
-                int pitch=side ? Draft*4 : Draft;
-                int axis=side ? Top : Left;
-                int Snap(int n)=>origin+(n-origin+Math.Sign(n-origin)*(pitch/2))/pitch*pitch;
-                int Align(int n)=>axis+(n-axis+Draft*5/2)/(Draft*5)*(Draft*5);
-                int cursor=cuts[0], prior=levels[0];
-                for(int i=0;i<levels.Length;i++)
-                {
-                    int lane=stream+16*i;
-                    int l=cuts[i],r=cuts[i+1],level=levels[i];
-                    if(side) level=Snap(level);
-                    int spare=Math.Max(0,(r-l)/2-berth);
-                    int first=Math.Clamp(Align(l+spare*Roll(lane,6100,9900)/10000),l,l+spare);
-                    int last=Math.Clamp(Align(r-spare*Roll(lane+1,6100,9900)/10000),r-spare,r);
-                    // Protect every possible deployment berth, even those
-                    // at empty basins. Also leave the fishing slip intact.
-                    bool beach=homes!=null && i>=levels.Length-homes.Length;
-                    if(beach)
-                    {
-                        int centre=homes![i-(levels.Length-homes.Length)];
-                        // Trim a headland from its projecting side. At a
-                        // recessed beach a longer neighbour would occupy
-                        // part of a ferry's turning disc, so retain the
-                        // entire old face up to that neighbour.
-                        first=levels[i-1]>level ? l : centre-berth;
-                        last=i+1<levels.Length && levels[i+1]>level ? r : centre+berth;
-                    }
-                    if(i==fishing)
-                    {
-                        first=Math.Min(first,fishY-berth);
-                        last=Math.Max(last,fishY+berth);
-                    }
-                    if(i==0)
-                    {
-                        // Fold the exposed end of the outer spit back into
-                        // the return, instead of a single 60–90 m corner.
-                        if(side)
-                        {
-                            prior=SideStart+Roll(lane+2,14500,23100);
-                            first=Align(l+(r-l)*Roll(lane+3,4800,6400)/10000);
-                        }
-                        else first=l;
-                    }
-                    if(i==levels.Length-1) last=r;
-                    int run=first-cursor,rise=level-prior;
-                    int steps=beach ? Math.Min(3,Math.Min(run/1200,Math.Abs(rise)/5700)) :
-                        Math.Min(side?3:2,Math.Min(run/2700,Math.Abs(rise)/8700));
-                    if(steps==0 && run>22000 && Math.Abs(rise)>=7000) steps=1;
-                    if(steps==0) first=cursor;
-                    else
-                    {
-                        int edge=cursor;
-                        for(int j=1;j<=steps;j++)
-                        {
-                            int along=j==steps ? first : cursor+
-                                run*(1000*j+Roll(lane+3+j,-200,200))/(1000*steps);
-                            if(j!=steps && run>=steps*8000) along=Align(along);
-                            int height=prior+rise*(1000*j+Roll(lane+8+j,-200,200))/(1000*(steps+1));
-                            emit(edge,along,Snap(height));
-                            edge=along;
-                        }
-                    }
-                    emit(first,last,level);
-                    cursor=last;
-                    prior=level;
-                }
-            }
-
-            // Column joins have a real seaward face. Trace the perimeter of
-            // the union, omitting seams and the cropped sides of the board.
-            void Outline(int region,int[] x,int[] north,int[]? south=null)
-            {
-                if(map.Relief)
-                {
-                    if(south!=null)
-                    {
-                        islandRows!.Add(region,boxes.Count);
-                        IslandProfile(region,x,north,south);
-                    }
-                    else NorthProfile(region,x,north);
-                    return;
-                }
-                // Expose smaller tidal shelves on either shoulder of a
-                // headland. Keep the long face for berths. The cut, chart,
-                // worker and ship all see the same eroded outline.
-                if(map.Bights && south==null)
-                {
-                    var breaks=new List<int>{x[0]};
-                    var front=new List<int>();
-                    Bight(3000+region*100,x,north,(_,end,level)=>
-                    {
-                        breaks.Add(end);
-                        front.Add(level);
-                    });
-                    x=breaks.ToArray();
-                    north=front.ToArray();
-                }
-                else if(map.Flanks)
-                {
-                    var breaks=new List<int>{x[0]};
-                    var front=new List<int>();
-                    var back=new List<int>();
-                    void Column(int end,int first,int last)
-                    {
-                        breaks.Add(end);
-                        front.Add(first);
-                        if(south!=null) back.Add(last);
-                    }
-                    for(int i=0;i<north.Length;i++)
-                    {
-                        int l=x[i], r=x[i+1], t=north[i], b=south?[i]??ShelfTop;
-                        bool island=south!=null;
-                        int width=r-l, offset=90+region*32+i*6;
-                        int edge=Math.Min(width/(island ? 4 : 5),Roll(offset,5700,10400));
-                        int Rise(int d)=>Math.Min(13400,Math.Max(0,d)*2/5);
-                        int Side(int j,bool outer)
-                        {
-                            if(j<0 || j>=north.Length) return island ? Math.Min(10600,(b-t)/3) : 0;
-                            return outer ? Rise(north[j]-t) : island ? Rise(b-south![j]) : 0;
-                        }
-                        int left=Side(i-1,true),right=Side(i+1,true);
-                        int lower=Side(i-1,false),upper=Side(i+1,false);
-                        if(left+lower>0) Column(l+edge,t+left,b-lower);
-                        if(right+upper>0)
-                        {
-                            Column(r-edge,t,b);
-                            Column(r,t+right,b-upper);
-                        }
-                        else Column(r,t,b);
-                    }
-                    x=breaks.ToArray();
-                    north=front.ToArray();
-                    if(south!=null) south=back.ToArray();
-                }
-                void Face(int at,int a,int b,int direction)
-                {
-                    if(a==b) return;
-                    edges.Add(new ShoreEdge(at,direction>0?Math.Min(a,b):Math.Max(a,b),
-                        direction,0,Math.Abs(b-a),region,worldScale,scale));
-                }
-                for(int i=0;i<north.Length;i++)
-                {
-                    int l=x[i],r=x[i+1],t=north[i],b=south?[i]??ShelfTop;
-                    boxes.Add((l,t,r,b));
-                    edges.Add(new ShoreEdge(l,t,0,-1,r-l,region,worldScale,scale));
-                    if(i>0) Face(l,north[i-1],t,north[i-1]<t?1:-1);
-                    if(south==null) continue;
-                    edges.Add(new ShoreEdge(r,b,0,1,r-l,region,worldScale,scale));
-                    if(i==0) Face(l,t,b,-1);
-                    else Face(l,south[i-1],b,south[i-1]>b?1:-1);
-                    if(i==north.Length-1) Face(r,t,b,1);
-                }
-            }
-
-            // The tidal inlet is continuous with the old river. The two
-            // approaches have the same frontage and resource budget. Switch
-            // the leading beach and the windward rock independently of starts.
-            int a=Roll(0,60000,74000), b=a+Roll(1,44000,56000);
-            int c=SideStart-Roll(2,26500,34000);
-            int cape=Roll(3,38000,47000), spit=Roll(4,22000,31000);
-            int beach=Roll(5,-4000,3000), cove=Roll(6,6500,12000);
-            int OuterLip(int bank)=>map.Estuary ? BaseY-(bank==shelter ?
-                Roll(4212,40800,61200) : Roll(4213,16300,25600)) :
-                BaseY-(map.Relief && bank==1 ? Roll(3700,8700,15400) : spit);
+            int OuterLip(int bank)=>ShelfTop-(bank==shelter ?
+                Roll(144040,176000,278000) : Roll(146040,31300,97900));
             for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 int sign=bank==0?-1:1;
                 int X(int r)=>OriginX+sign*r;
-                var x=new[]{X(RidgeMap.ThirdHalf),X(a),X(b),X(c),X(SideStart)};
-                var y=new[]{BaseY-(bank==wind?beach:cove),BaseY-cape,
-                    BaseY-(bank==wind?cove:beach),OuterLip(bank)};
-                if(bank==0) { Array.Reverse(x); Array.Reverse(y); }
-                Outline(bank,x,y);
+                NorthProfile(bank,OuterLip(bank));
 
                 void Rock(int r,int n,int hx,int hy)
                 {
-                    int cx=X(r), cy=ShelfTop-n;
+                    int cx=X(r);
+                    int run=openSea;
+                    foreach(var part in boxes)
+                        if(part.B==ShelfTop && part.R>=cx-hx && part.L<=cx+hx)
+                            run=Math.Min(run,ShelfTop-part.T);
+                    if(run<2*hy+RidgeMap.ReliefPitch)return;
+                    int cy=ShelfTop-Math.Min(n,run-hy-RidgeMap.ReliefPitch);
                     stone.Add((cx-hx,cy-hy,cx+hx,cy+hy));
                 }
-                // Paired flanking routes down the slope and a screened cape.
-                int phase=bank==wind?1:-1;
-                Rock(Roll(8,58000,76000),Roll(9,21000,30000)+phase*3600,
-                     Roll(10,6400,10800),Roll(11,4200,7300));
-                Rock(Roll(12,122000,146000),Roll(13,39000,48000)-phase*3600,
-                     Roll(14,5300,9700),Roll(15,7000,11200));
-                Rock((a+b)/2,Apron+Roll(16,7600,11300),Roll(17,3200,6100),Roll(18,4000,6300));
-
-                seams[bank]=(X(Roll(19,31200,45300)),ShelfTop-Roll(20,72100,75900));
-                shoals[bank]=(X(Roll(23,31000,45800)),BaseY-Roll(24,71500,75900));
-                if(!map.Flanks)
-                {
-                    seams[2+bank]=(X(Roll(21,157000,173000)),ShelfTop-Roll(22,72100,75900));
-                    shoals[2+bank]=(X(Roll(25,154000,173000)),BaseY-Roll(26,76500,81400));
-                    shoals[4+bank]=(X(Roll(27,22600,40000)),BaseY-Roll(28,207000,225000));
-                }
+                // Exposed beds between bays. Keep each rock on its own
+                // surveyed piece of solid land, even on a short bank.
+                int key=148000+bank*100;
+                Rock(Roll(key,72000,87000),Roll(key+1,18800,24800),
+                    Roll(key+2,4600,7700),Roll(key+3,3300,6400));
+                Rock(Roll(key+4,122000,166000),Roll(key+5,14900,22900),
+                    Roll(key+6,5600,9500),Roll(key+7,3900,6300));
             }
 
-            // A lee passage and an open-water passage run all the way across
-            // the survey. No island reaches either lane. Connected side bays
-            // admit landings, and the central island has a real sight break.
             firstIsland=boxes.Count;
-            int half=Roll(29,38000,48500), shoulder=Roll(30,13600,21000);
-            int top=BaseY-Roll(31,166000,175000), bottom=BaseY-Roll(32,120000,128000);
-            int inset=Roll(33,5200,11400);
-            Outline(2,new[]{OriginX-half,OriginX-shoulder,OriginX+shoulder,OriginX+half},
-                new[]{top+inset,top,top+inset},new[]{bottom-inset,bottom,bottom-inset});
-            int middle=(top+bottom)/2;
-            stone.Add((OriginX-6500,middle-4200,OriginX+6500,middle+4200));
-            int radial=Roll(34,126000,144000), arm=Roll(35,18800,24600);
+            Archipelago();
+            int islandCount=boxes.Count-firstIsland;
+            // This closes the sailing chart at the river mouth. On foot
+            // the river, passes and bridges still own this area.
+            boxes.Add((OriginX-SideStart,ShelfTop,OriginX+SideStart,Bottom));
             for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 int sign=bank==0?-1:1;
-                int center=OriginX+sign*radial;
-                int t=BaseY-Roll(36,157000,173000);
-                int s=BaseY-Roll(37,118000,128000);
-                int step=Roll(38,6200,10900);
-                int delta=sign*Roll(39,-7000,7000);
-                Outline(3+bank,new[]{center-arm,center+delta,center+arm},
-                    new[]{t+(bank==wind?step:0),t+(bank==wind?0:step)},
-                    new[]{s-(bank==wind?0:step),s-(bank==wind?step:0)});
-            }
-            int islandCount=boxes.Count-firstIsland;
-            if(map.Flanks)
-            {
-                // This closes the sailing chart at the river mouth. On foot
-                // the original river, passes and bridges still own this area.
-                boxes.Add((OriginX-SideStart,ShelfTop,OriginX+SideStart,Bottom));
-                // Keep the first coastal pair at the original working inlet.
-                // Both banks get the same sector for each remote shoal, with
-                // independent soundings. No new claims, budgets or slot IDs.
-                int fleetBay=5+Roll(490,0,300)/100;
-                int offshore=Roll(491,50000,SideStart-3000);
-                int shelfVein=Roll(492,ShelfTop+34000,SouthY-RidgeMap.Street-16000);
-                for(int bank=0;bank<RidgeMap.Banks;bank++)
+                int inner=OriginX+sign*SideStart;
+                void Side(int t,int start,int b,int end,int apron)
                 {
-                    int sign=bank==0?-1:1, key=40+bank*20;
-                    int sample=500+bank*8;
-                    // Keep the vein and all pickup lanes on the narrowest
-                    // 18 m strand, clear of the grade break and through road.
-                    seams[2+bank]=(OriginX+sign*(SideEnd+Roll(sample,7200,12300)),
-                        shelfVein+Roll(sample+1,-5500,5500));
-                    shoals[4+bank]=(OriginX+sign*(offshore+Roll(sample+2,-15000,15000)),
-                        BaseY-Roll(sample+3,202000,225000));
-                    // The public basin centres leave a usable beach behind
-                    // every possible home, independent of the private draw.
-                    int home=map.RearStation(bank,0),u=map.RearStation(bank,1),v=map.RearStation(bank,2);
-                    int ridge=SouthY-RidgeMap.ShelfEntry;
-                    var cuts=new[]{OuterLip(bank),BaseY+Roll(key,11000,23000),
-                        ShelfTop-Roll(key+1,24000,41000),ShelfTop+Roll(key+2,14000,25000),
-                        (ShelfTop+ridge)/2+Roll(key+3,-10000,10000),ridge,MinY,
-                        (home+Math.Min(u,v))/2,(home+Math.Max(u,v))/2,Bottom};
-                    // Walk the return in rows. Each change of radius exposes
-                    // a real cross-shore face. Never expose an internal seam.
-                    int inner=OriginX+sign*SideStart,previous=inner;
-                    int[]? radii=map.Bights ? new int[cuts.Length-1] : null;
-                    for(int i=0;i<cuts.Length-1;i++)
-                    {
-                        bool point=(i+bank+wind)%2==0;
-                        int r=SideStart+(point ? Roll(key+4+i,77000,90000) : Roll(key+4+i,60000,73000));
-                        if(map.Estuary && i>=cuts.Length-4)
-                        {
-                            // The three rear slips sit along one continuous
-                            // strand. Carry a common drift through the whole
-                            // beach instead of alternating rock walls at
-                            // the sides of each public start.
-                            int reach=Roll(4280+bank,70100,81100);
-                            int rake=Roll(4282+bank,3400,6600)*(bank==shelter ? -1 : 1);
-                            r=SideStart+reach+(i-(cuts.Length-3))*rake+Roll(key+4+i,-1450,1450);
-                        }
-                        if(i==fleetBay)
-                            shoals[2+bank]=(OriginX+sign*(r+Roll(sample+4,35000,46500)),
-                                Roll(sample+5,cuts[i]+12500,cuts[i+1]-12500));
-                        if(radii!=null)
-                        {
-                            radii[i]=r;
-                            continue;
-                        }
-                        int t=cuts[i], s=cuts[i+1];
-                        // Vary the long uninhabited reaches. The open
-                        // beaches behind the three starts stay continuous.
-                        if(s-t>64000 && s<=MinY)
-                        {
-                            int neck=t+(s-t)*(Roll(key+13+i,2800,4700)/100)/100;
-                            Return(t,neck,r);
-                            int shoal=neck+(s-neck)*2/5;
-                            Return(neck,shoal,SideStart+Roll(256+key+i,60400,87600));
-                            t=shoal;
-                            r=SideStart+Roll(306+key+i,62100,89400);
-                        }
-                        Return(t,s,r);
-                    }
-                    if(map.Relief)
-                    {
-                        void Side(int t,int start,int b,int end)
-                        {
-                            (sign<0 ? western : eastern)!.Trace(t,start-SideStart,b,end-SideStart);
-                            int x=OriginX+sign*start,z=OriginX+sign*end;
-                            int outside=OriginX+sign*Math.Min(start,end);
-                            boxes.Add((Math.Min(outside,inner),t,Math.Max(outside,inner),b));
-                            if(x==z) edges.Add(new ShoreEdge(x,sign>0?t:b,sign,0,b-t,bank,worldScale,scale));
-                            else contours.Add(sign>0 ? new ShoreCut(x,t,z,b,bank) : new ShoreCut(z,b,x,t,bank));
-                        }
-                        ReturnProfile(bank,cuts,radii!,new[]{Math.Min(u,v),home,Math.Max(u,v)},
-                            fleetBay,shoals[2+bank].Y,Side);
-                    }
-                    else if(radii!=null)
-                        Bight(3300+bank*160,cuts,radii,Return,
-                            new[]{Math.Min(u,v),home,Math.Max(u,v)},fleetBay,shoals[2+bank].Y);
-                    void Return(int t,int s,int r)
-                    {
-                        int x=OriginX+sign*r;
-                        boxes.Add((Math.Min(x,inner),t,Math.Max(x,inner),s));
-                        int dy=(x-previous)*sign>0 ? -1 : 1;
-                        if(previous!=x) edges.Add(new ShoreEdge(dy<0?Math.Min(previous,x):Math.Max(previous,x),t,
-                            0,dy,Math.Abs(x-previous),bank,worldScale,scale));
-                        edges.Add(new ShoreEdge(x,sign>0?t:s,sign,0,s-t,bank,worldScale,scale));
-                        previous=x;
-                    }
+                    (sign<0 ? western : eastern).Trace(t,start-SideStart,b,end-SideStart);
+                    int x=OriginX+sign*start,z=OriginX+sign*end;
+                    int outside=OriginX+sign*Math.Min(start,end);
+                    boxes.Add((Math.Min(outside,inner),t,Math.Max(outside,inner),b));
+                    if(x==z) edges.Add(new ShoreEdge(x,sign>0?t:b,sign,0,b-t,bank,scale));
+                    else contours.Add(sign>0 ? new ShoreCut(x,t,z,b,bank,apron) : new ShoreCut(z,b,x,t,bank,apron));
                 }
+                ReturnProfile(bank,OuterLip(bank),Side);
             }
-            this.cuts=contours.ToArray();
-            if(this.cuts.Length!=0)
-            {
-                northern!.Finish(this,0,wind);
-                western!.Finish(this,-1,wind);
-                eastern!.Finish(this,1,wind);
-                var patches=Array.ConvertAll(this.cuts,cut=>cut.Bounds);
-                foreach(var p in patches)
-                    if(p.B>ShelfTop-Slope && p.L<OriginX+SideEnd && p.R>OriginX-SideEnd)
-                        throw new InvalidOperationException("A tidal cut would cross the inland grade.");
-                cutIndex=new RidgeTileRanges(Left,Top,Right,Bottom,patches);
-            }
+            cuts=contours.ToArray();
+            // These rock seams shape the public coast. ResourceFields
+            // chooses actual deposits after terrain and woodland formation.
+            int shelfVein=Roll(492,ShelfTop+34000,SouthY-RidgeMap.Street-16000);
+            int SideVein(int bank)=>shelfVein+Roll(501+bank*8,-5500,5500);
+            northern.Finish(this,0,wind,Roll(19,31200,45300));
+            western.Finish(this,-1,wind,SideVein(0));
+            eastern.Finish(this,1,wind,SideVein(1));
+            var patches=Array.ConvertAll(cuts,cut=>cut.Bounds);
+            foreach(var p in patches)
+                if(p.B>ShelfTop && p.L<OriginX+SideStart && p.R>OriginX-SideStart)
+                    throw new InvalidOperationException("A tidal cut would cross the inland grade.");
+            cutIndex=new RidgeTileRanges(Left,Top,Right,Bottom,patches);
             shores=edges.ToArray();
             rocks=stone.ToArray();
             land=boxes.ToArray();
-            wet=WaterRects(map.Bights);
+            wet=WaterRects();
             LandIndex=new RidgeTileRanges(Left,Top,Right,Bottom,land);
             WaterIndex=new RidgeTileRanges(Left,Top,Right,Bottom,wet);
             (components,divided)=ConnectLand(LandIndex,firstIsland,islandCount,ShelfTop);
             sailing=new (int,int,int,int)[land.Length];
             for(int i=0;i<land.Length;i++) sailing[i]=Inflate(land[i],Marine.StandOff);
             sailingIndex=Battlefield.WallIndex.Build(sailing);
-            if(map.Outcrops) (beds,outcropPeaks)=CompileBeds(wind,map);
+            (beds,outcropPeaks)=CompileBeds(wind);
+            outer=new CoastalRelief(this,map,Roll);
         }
 
         private static (int L,int T,int R,int B) Inflate((int L,int T,int R,int B) b,int d)=>
@@ -1084,14 +1054,13 @@ namespace Crossing
             foreach(int id in new RidgeTileRanges.Candidates(LandIndex,x,y,x,y))
                 if((!islandsOnly || (uint)(id-firstIsland)<(uint)components.Length) &&
                     RidgeTileRanges.Meets(land[id],(x,y,x,y))) return id;
-            if(cutIndex!=null)
-                foreach(int id in new RidgeTileRanges.Candidates(cutIndex,x,y,x,y))
-                {
-                    ref readonly var cut=ref cuts[id];
-                    if(!cut.Meets(x,y,x,y,true)) continue;
-                    if(islandRows!.TryGetValue(cut.Region,out int row)) return row;
-                    if(!islandsOnly) return 0;
-                }
+            foreach(int id in new RidgeTileRanges.Candidates(cutIndex,x,y,x,y))
+            {
+                ref readonly var cut=ref cuts[id];
+                if(!cut.Meets(x,y,x,y,true)) continue;
+                if(islandRows.TryGetValue(cut.Region,out int row)) return row;
+                if(!islandsOnly) return 0;
+            }
             return -1;
         }
 
@@ -1101,9 +1070,8 @@ namespace Crossing
         // belong to the seat map. Wet, off-map and river positions are unknown.
         private int Ground(int x,int y)
         {
-            if(x<Left || x>Right || y<Top || y>MaxY ||
-                y>=ShelfTop && Math.Abs(x-OriginX)<=RidgeMap.ThirdHalf) return -1;
-            if(y>Bottom) return 0;
+            if(x<Left || x>Right || y<Top || y>Bottom ||
+                y>=ShelfTop && Math.Abs(x-OriginX)<=(y==ShelfTop ? MouthHalf : RidgeMap.ThirdHalf)) return -1;
             int id=LandRow(x,y,false);
             return id<0 ? -1 : Component(components,id-firstIsland);
         }
@@ -1122,7 +1090,7 @@ namespace Crossing
 
         // Exact inclusive millimetre complement. Islands are accessible on
         // foot only after a real landing. These water boxes never block sight.
-        private (int,int,int,int)[] WaterRects(bool compact)
+        private (int,int,int,int)[] WaterRects()
         {
             var pieces=new List<(int L,int T,int R,int B)>{(Left,Top,Right,Bottom)};
             // A cut owns its complete patch. The two triangular halves
@@ -1144,20 +1112,16 @@ namespace Crossing
             }
             // Column cuts can split a single wet wall into many strips.
             // Coalesce only exactly contiguous spans with identical ends.
-            // Saved surveys retain their original wall order.
-            if(compact)
+            pieces.Sort((a,b)=>(a.T,a.B,a.L).CompareTo((b.T,b.B,b.L)));
+            int n=0;
+            for(int i=0;i<pieces.Count;i++)
             {
-                pieces.Sort((a,b)=>(a.T,a.B,a.L).CompareTo((b.T,b.B,b.L)));
-                int n=0;
-                for(int i=0;i<pieces.Count;i++)
-                {
-                    var p=pieces[i];
-                    if(n>0 && pieces[n-1].T==p.T && pieces[n-1].B==p.B && pieces[n-1].R+1==p.L)
-                        pieces[n-1]=(pieces[n-1].L,p.T,p.R,p.B);
-                    else pieces[n++]=p;
-                }
-                pieces.RemoveRange(n,pieces.Count-n);
+                var p=pieces[i];
+                if(n>0 && pieces[n-1].T==p.T && pieces[n-1].B==p.B && pieces[n-1].R+1==p.L)
+                    pieces[n-1]=(pieces[n-1].L,p.T,p.R,p.B);
+                else pieces[n++]=p;
             }
+            pieces.RemoveRange(n,pieces.Count-n);
             return pieces.ToArray();
         }
         internal void AddWaterWalls(List<(int,int,int,int)> walls)
@@ -1178,7 +1142,8 @@ namespace Crossing
         public bool Wet(int x,int y)=>InBounds(x,y) && !LandIndex.Contains(x,y) &&
             !IntersectsCut(x,y,x,y,true);
 
-        internal bool OverlapsWater(in RidgeSite site)
+        internal bool OverlapsWater(in RidgeSite site)=>OverlapsWater(site,-1);
+        private bool OverlapsWater(in RidgeSite site,int contact)
         {
             foreach(int id in new RidgeTileRanges.Candidates(WaterIndex,site.X-site.HalfX,site.Y-site.HalfY,
                 site.X+site.HalfX,site.Y+site.HalfY))
@@ -1186,13 +1151,13 @@ namespace Crossing
                 var w=wet[id];
                 if(site.OverlapsBox(w.L,w.T,w.R,w.B)) return true;
             }
-            return OverlapsCut(site,false);
+            return OverlapsCut(site,false,contact:contact);
         }
 
         public bool Dry(int x,int y,int halfX,int halfY)
         {
             if(halfX<0 || halfY<0 || x<Left+(long)halfX || x>Right-(long)halfX ||
-               y<Top+(long)halfY || y>MaxY-(long)halfY) return false;
+               y<Top+(long)halfY || y>Bottom-(long)halfY) return false;
             return !WaterIndex.Intersects((x-halfX,y-halfY,x+halfX,y+halfY)) &&
                 !IntersectsCut(x-halfX,y-halfY,x+halfX,y+halfY,false);
         }
@@ -1214,44 +1179,215 @@ namespace Crossing
                 d=Math.Min(d,Math.Max(Math.Max(p.L-x,x-p.R),Math.Max(p.T-y,y-p.B)));
                 if(d<=0) return 0;
             }
-            if(cutIndex!=null)
-                foreach(int id in new RidgeTileRanges.Candidates(cutIndex,x-d+1,y-d+1,x+d-1,y+d-1))
-                    d=Math.Min(d,cuts[id].Distance(x,y));
+            foreach(int id in new RidgeTileRanges.Candidates(cutIndex,x-d+1,y-d+1,x+d-1,y+d-1))
+                d=Math.Min(d,cuts[id].Distance(x,y));
             return Sounding(d);
         }
         public int Grade(int x,int y)=>Wet(x,y) ? Water : DryGrade(x,y);
 
-        internal int DryGrade(int x,int y)
+        // An oblique piece of coast can meet the sea on three sides.
+        // Compile the true distance to those edges once on the terrain
+        // pitch. This replaces the independent cardinal apron weights,
+        // which flattened a cape as soon as either one reached its toe.
+        private readonly CoastalRelief outer;
+        internal int Maximum=>outer.Maximum;
+
+        private sealed class CoastalRelief
         {
-            if(relief!=null)
+            private const int Pitch=RidgeMap.ReliefPitch, Range=42000;
+            private readonly int left,top,columns,rows;
+            private readonly int[] samples;
+            internal int Maximum { get; }
+
+            internal CoastalRelief(RidgeCoast chart,RidgeMap map,Func<int,int,int,int> roll)
             {
-                // Ease to a level apron at each working face. Both slopes
-                // meet the clamped inland sample without a corner crease.
-                long north=Weight(ShelfTop-y,northern!.At(x));
-                int r=Math.Abs(x-OriginX)-SideStart;
-                long east=Weight(r,SideToe(x,y)-SideStart);
-                if(spurs!=null && y<ShelfTop)
+                left=chart.Left;
+                top=chart.Top;
+                columns=(chart.Right-left+Pitch-1)/Pitch+1;
+                rows=(chart.Bottom-top+Pitch-1)/Pitch+1;
+                samples=new int[columns*rows];
+                // Reuse the distance buffer for finished heights. Only
+                // the portion of a fold within the surf belt needs a
+                // shore distance. Project onto the segment, not its box.
+                Array.Fill(samples,Range*Range);
+                void Trace(int x,int y,int u,int v)
                 {
-                    var spur=spurs[x<OriginX ? 0 : 1];
-                    if(r<0 && y>ShelfTop-Slope) north=Lift(north,spur.Woodland(-r,ShelfTop-y));
-                    if(r<0 && y<=ShelfTop-Slope && beds!=null)
+                    int a=Math.Max(0,(Math.Min(x,u)-Range-left)/Pitch);
+                    int b=Math.Min(columns-1,(Math.Max(x,u)+Range-left)/Pitch);
+                    int c=Math.Max(0,(Math.Min(y,v)-Range-top)/Pitch);
+                    int d=Math.Min(rows-1,(Math.Max(y,v)+Range-top)/Pitch);
+                    long dx=u-x,dy=v-y,length=dx*dx+dy*dy;
+                    if(length==0)return;
+                    for(int j=c;j<=d;j++)
+                    for(int i=a;i<=b;i++)
                     {
-                        int rise=OutcropRise(x,y);
-                        if(rise>0)return BankHeight+rise;
+                        int px=left+i*Pitch-x,py=top+j*Pitch-y;
+                        long t=Math.Clamp(px*dx+py*dy,0,length);
+                        long ex=px-dx*t/length,ey=py-dy*t/length;
+                        long distance=ex*ex+ey*ey;
+                        int k=j*columns+i;
+                        if(distance<samples[k]) samples[k]=(int)distance;
                     }
-                    if(r>0 && north==0) return BankHeight+spur.Rise(r,y,ShelfTop-northern.At(x));
                 }
-                if(north==0 || east==0) return BankHeight;
-                return Elevation(relief.InlandGrade(x,y),north,east);
+                foreach(var cut in chart.Cuts) Trace(cut.X,cut.Y,cut.EndX,cut.EndY);
+                foreach(var edge in chart.Shores)
+                {
+                    var end=edge.At(edge.Length);
+                    Trace(edge.X,edge.Y,end.X,end.Y);
+                }
+
+                // Tilt the beds in plan. A broad divide carries subsidiary
+                // spurs with it, while the softer seams widen into shingle.
+                // All terms use public survey millimetres.
+                static int Mix(int a,int b,int t)=>a+(int)((long)(b-a)*t/10000);
+                static int Ease(int value,int end)
+                {
+                    long t=Math.Clamp((long)value*10000/end,0,10000);
+                    return (int)(t*t*(30000-2*t)/100000000);
+                }
+                int Field(int key,int u,int v,int span)
+                {
+                    u+=1000000; v+=1000000;
+                    // A rotated outer cape can cross the procedural origin
+                    // on a broad map. Keep negative cells and local fractions
+                    // continuous instead of clamping the first metre to zero.
+                    int i=u<0 ? (u-span+1)/span : u/span;
+                    int j=v<0 ? (v-span+1)/span : v/span;
+                    // At 9.7 m a rotated 3.494 km survey visits more
+                    // than 256 cells per row. Separate rows and octaves.
+                    const int stride=1024;
+                    int cell=key+i+stride*j;
+                    int tx=Ease(u-i*span,span),ty=Ease(v-j*span,span);
+                    int Row(int r)=>Mix(roll(r,0,10000),roll(r+1,0,10000),tx);
+                    return Mix(Row(cell),Row(cell+stride),ty);
+                }
+                var source=map.ReliefSurface.Headland;
+                var rock=map.Geology;
+                int strike=roll(149900,-8000,8000);
+                for(int j=0;j<rows;j++)
+                for(int i=0;i<columns;i++)
+                {
+                    int x=left+i*Pitch,y=top+j*Pitch,k=j*columns+i;
+                    int r=Math.Abs(x-OriginX)-chart.SideStart,n=chart.ShelfTop-y;
+                    int outward=Math.Max(r,n);
+                    if(outward<=0)
+                    {
+                        samples[k]=outward==0 ? map.InlandGrade(x,y) : BankHeight;
+                        continue;
+                    }
+                    // Extend the dry profile through all three samples
+                    // of a crossing triangle. A clipped edge can use any
+                    // of them, including the one just seaward of the cut.
+                    bool crossing=samples[k]<=2*Pitch*Pitch+4*Pitch;
+                    if(!crossing && chart.Wet(x,y))
+                    {
+                        samples[k]=BankHeight;
+                        continue;
+                    }
+                    int distance=(int)Math.Sqrt(samples[k]);
+                    int px=x-OriginX,pz=y-chart.ShelfTop;
+                    int shore=BankHeight;
+                    if(distance<6*Pitch)
+                    {
+                        // Lower alluvium over several metres rather than
+                        // losing the whole step in the last wet half metre.
+                        // Exposed beds hold a scarp where the same strike
+                        // continues under the water. Keep the inlet, inland
+                        // tie and far return on their shared edge samples.
+                        int mineral=(int)(10000*rock.Mineral(px*.001,(map.MainY-y)*.001)+.5);
+                        int joint=Field(3000000,px,pz,15800);
+                        int weather=Field(3500000,px,pz,63000);
+                        // Cross joints are lines of weakness. Scour the
+                        // exposed seam before the small blocks break off.
+                        int blocklet=Field(4000000,px,pz,7100);
+                        int shelf=Ease(mineral+(5000-joint)*3/5+(weather-5000)/2+(blocklet-5000)/4-4300,3900);
+                        int relief=Mix(68+blocklet/147,683+weather/23+blocklet/49,shelf);
+                        int span=Mix(6*Pitch,2*Pitch,shelf);
+                        int toeHeight=Mix(Water+relief,BankHeight,Ease(distance,span));
+                        int mouth=Math.Max(n-Slope,Math.Abs(px)-MouthHalf-Pitch);
+                        int tie=Math.Min(outward,Math.Min(chart.Bottom-y,mouth));
+                        shore=Mix(BankHeight,toeHeight,Ease(tie,3*Pitch));
+                    }
+                    if(crossing)
+                    {
+                        samples[k]=shore;
+                        continue;
+                    }
+                    int along=px+(int)((long)strike*pz/10000);
+                    int across=pz-(int)((long)strike*px/10000);
+                    int broad=Field(500000,along,across,87000);
+                    int twist=Field(1000000,along,across,51000)-5000;
+                    across+=twist*4;
+                    int spur=Field(1500000,along/2,across,27000);
+                    int cut=Field(2000000,along,across,9700);
+                    // The inland watershed continues across the seam. Only
+                    // the measured distance from a real tidal edge cuts the
+                    // headlands down into beaches, not a cardinal apron.
+                    int north=SouthY-y;
+                    int upland=source(px,north);
+                    const int collar=6*Pitch;
+                    if(outward<collar)
+                    {
+                        // Transfer local post-erosion offsets at the wet
+                        // outlet and the half-pitch tie. Continue the fold
+                        // itself at full slope instead of extruding a rim.
+                        int dx=Math.Sign(px)*Math.Max(0,r),dz=Math.Max(0,n);
+                        int delta=map.InlandGrade(x-dx,y+dz)-source(px-dx,north-dz);
+                        upland+=Mix(delta,0,Ease(outward,collar));
+                    }
+
+                    // A broad fractured headland yields to a low sediment
+                    // fan along the same inlet. Rock and tidal wear follow
+                    // the same strike around corners and detached islands.
+                    int district=Field(2500000,along+twist*5,across+twist*2,271000);
+                    int strength=Ease(district+spur/3+cut/5-3500,5600);
+                    int block=Ease(2*spur+broad+cut/3-12400,7900);
+                    int face=Mix(36700,12500,strength)-Mix(0,4900,block);
+                    int exposure=Ease(distance-Pitch,Math.Min(face,distance-Pitch+outward));
+                    int tread=Ease(distance-Pitch,Math.Min(face*2/3,distance-Pitch+outward));
+                    int rise=Math.Max(0,upland-BankHeight);
+                    int apron=Mix(rise/8,rise/3,strength);
+                    int lip=apron+Mix(0,rise-apron,Ease(block,10000));
+                    int toe=Mix(0,lip,tread)+Mix(0,rise-lip,exposure);
+                    int remnant=Mix(0,Mix(1100,19500,block),strength);
+                    // Across the drowned northern beds, buried rock breaks
+                    // through the alluvium on an irregular front. Fade the
+                    // offset at the river and the flanking returns.
+                    int run=48000,buried=0;
+                    if(n>0 && r<0)
+                    {
+                        int reach=Ease(Math.Min(-r,Math.Abs(px)-MouthHalf-62000),110000);
+                        int wash=Ease(broad+twist/2+(10000-district)/2-4900,6600);
+                        buried=Mix(0,Mix(0,71000,wash),reach);
+                        run=Mix(run,Mix(57000,18900,strength),reach);
+                    }
+                    int exposed=Mix(0,remnant,Ease(outward-buried,run))+chart.RockRise(x,y);
+                    samples[k]=shore+toe+Mix(0,exposed,exposure);
+                }
+                int peak=BankHeight;
+                foreach(int h in samples) peak=Math.Max(peak,h);
+                Maximum=peak;
             }
-            int ground=Bottom!=ShelfTop ? RidgeMap.InlandGrade(x,y,true,true) : RidgeMap.ShelfRise;
-            int distance=Math.Clamp(ShelfTop-y,0,Slope);
-            int elevation=ground-(ground-BankHeight)*distance/Slope;
-            if(Bottom==ShelfTop) return elevation;
-            int radial=Math.Clamp(Math.Abs(x-OriginX),SideStart,SideEnd);
-            int side=ground-(ground-BankHeight)*(radial-SideStart)/(SideEnd-SideStart);
-            return Math.Min(elevation,side);
+
+            // Same NW-SE diagonal as the inland survey. The shared row
+            // itself is sampled from that survey by the caller.
+            internal int At(int x,int y)
+            {
+                int u=Math.Clamp(x-left,0,(columns-1)*Pitch);
+                int v=Math.Clamp(y-top,0,(rows-1)*Pitch);
+                int col=Math.Min(u/Pitch,columns-2),row=Math.Min(v/Pitch,rows-2);
+                int a=u-col*Pitch,b=v-row*Pitch,k=row*columns+col;
+                long h=a>b ? (long)(Pitch-a)*samples[k]+(long)(a-b)*samples[k+1]+(long)b*samples[k+columns+1] :
+                    (long)(Pitch-b)*samples[k]+(long)(b-a)*samples[k+columns]+(long)a*samples[k+columns+1];
+                return (int)((h+(h<0 ? -Pitch/2 : Pitch/2))/Pitch);
+            }
         }
+
+        // Terrain that has already been clipped to the dry polygon
+        // uses this extension through the adjacent interpolation cell.
+        public int DryGrade(int x,int y)=>
+            y>=ShelfTop && Math.Abs(x-OriginX)<=SideStart ? relief.InlandGrade(x,y) : outer.At(x,y);
+
         public int Bed(int x,int y)=>Wet(x,y)?Water-Depth(x,y):Grade(x,y);
 
         private bool Bound(double x,double y)=>x>=Left+Marine.StandOff && x<=Right-Marine.StandOff &&
@@ -1293,7 +1429,7 @@ namespace Crossing
 
         public bool TryDock(int x,int y,out ShoreSite site,int reach=0,int? heading=null)
         {
-            if(!worldScale || reach!=0 || !heading.HasValue)
+            if(reach!=0 || !heading.HasValue)
                 return Contact(x,y,false,reach,out site,heading);
             uint hash=unchecked((uint)x*73856093u ^ (uint)y*19349663u ^ (uint)heading.Value*83492791u);
             int slot=(int)((hash^(hash>>16))&(DockBuckets-1))*DockWays;
@@ -1316,49 +1452,134 @@ namespace Crossing
         public bool TryLanding(int x,int y,out ShoreSite site,int reach=0)=>
             Contact(x,y,true,reach,out site);
 
-        // For a pointer preview only, reach allows projection perpendicular
-        // to the bank. The committed order uses reach zero at the exact lip.
-        private bool Contact(int x,int y,bool landing,int reach,out ShoreSite site,int? heading=null)
+        // Ground crews and ferry planners sample the same real shores as
+        // a pointer. The proposed centre is only a candidate. Revalidate
+        // the exact lip, draft and dry approach under the survey's scale.
+        public List<ShoreSite> Beaches(int bank,int x,int y,bool dock)
         {
-            site=default;
-            if(reach<0 || !InBounds(x,y) || worldScale && heading.HasValue && !DirectiveCodec.Bearing(heading.Value))
-                return false;
-            var pier=Pier;
-            int half=landing?Marine.LandingHalf:pier.DockHalf, dry=landing?3000:pier.DryLength;
-            long best=(long)reach+1;
+            var options=new List<ShoreSite>();
+            int margin=dock ? DockFrontHalf : Marine.LandingHalf;
+            void Offer((int X,int Y) p)
+            {
+                ShoreSite site;
+                if((dock ? TryDock(p.X,p.Y,out site) : TryLanding(p.X,p.Y,out site)) &&
+                    site.Region==bank) options.Add(site);
+            }
+            void Sweep(double projection,int length,Func<int,(int X,int Y)> at)
+            {
+                int nearest=Math.Clamp((int)Math.Round(projection),margin,length-margin);
+                Offer(at(nearest));
+                // The slip width is a clearance, not the spacing of
+                // usable ramps. A short, level landing between two cliffs
+                // can occupy only part of one relief face. Keep the exact
+                // requested projection first, then sample both endpoints.
+                int spacing=dock ? margin : Math.Min(margin,RidgeMap.ReliefPitch/2);
+                int centre=length/2,last=length-margin;
+                if(centre!=nearest && (centre-margin)%spacing!=0) Offer(at(centre));
+                for(int a=margin;a<=last;a+=spacing)
+                    if(a!=nearest) Offer(at(a));
+                if(!dock && last!=nearest && last!=centre && (last-margin)%spacing!=0) Offer(at(last));
+            }
             foreach(var edge in shores)
             {
-                int dx=x-edge.X,dy=y-edge.Y;
-                int along=dy*edge.DX-dx*edge.DY;
-                if(worldScale && !landing ? (uint)along>edge.Length : along<half || along>edge.Length-half) continue;
-                int distance=Math.Abs(dx*edge.DX+dy*edge.DY);
-                if(distance>=best) continue;
-                var p=edge.At(along);
-                if(worldScale && !landing)
-                {
-                    p=new ShoreSite(p.X,p.Y,p.DX,p.DY,p.Region,true,heading,scale);
-                    if(!DockBearing(p)) continue;
-                    site=p;
-                    best=distance;
-                    continue;
-                }
-                var apron=p.Bounds(-dry,0,half);
-                var slip=p.Bounds(1,worldScale ? Marine.LandingDepth : pier.WetLength,half);
-                if(apron.L<Left || apron.R>Right || apron.T<Top || apron.B>Bottom) continue;
-                if(WaterIndex.Intersects(apron) || LandIndex.Intersects(slip) ||
-                    IntersectsCut(apron.L,apron.T,apron.R,apron.B,false) ||
-                    IntersectsCut(slip.L,slip.T,slip.R,slip.B,true)) continue;
-                bool fits=true;
-                var door=landing?p.Landing:p.Service;
-                foreach(var rock in rocks) if(RidgeTileRanges.Meets(rock,apron) ||
-                    RidgeTileRanges.Meets(Inflate(rock,Clearance),(door.X,door.Y,door.X,door.Y))) { fits=false;break; }
-                var start=landing?p.LandingBerth:p.Berth; var end=p.Exit;
-                if(!fits || !Dry(door.X,door.Y,Clearance,Clearance) ||
-                   !(worldScale ? Navigable(start.X,start.Y) : Clear(start.X,start.Y,end.X,end.Y))) continue;
-                site=p;
-                best=distance;
+                if(edge.Region!=bank || edge.Length<2*margin) continue;
+                Sweep((y-edge.Y)*edge.DX-(x-edge.X)*edge.DY,edge.Length,
+                    a=>(edge.X-edge.DY*a,edge.Y+edge.DX*a));
             }
-            return best<=reach;
+            foreach(var cut in cuts)
+            {
+                if(cut.Region!=bank || cut.Length<2*margin) continue;
+                Sweep(cut.Along(x,y),(int)cut.Length,a=>cut.At(a));
+            }
+            return options;
+        }
+
+        // Reversing a rounded approach by projecting a second time can
+        // land one station away. Undo the same integer displacement and
+        // demand the exact berth, even when another shore is nearer.
+        internal bool TryRamp(int x,int y,out ShoreSite site)=>
+            Contact(x,y,true,Marine.FerryDistance+1,out site,ramp:true);
+
+        // Pointer previews alone may move to the projected lip. Orders
+        // always use reach zero and cannot be shifted to a nearby station.
+        private bool Contact(int x,int y,bool landing,int reach,out ShoreSite site,int? heading=null,bool ramp=false)
+        {
+            site=default;
+            if(reach<0 || !InBounds(x,y) || heading.HasValue && !DirectiveCodec.Bearing(heading.Value))
+                return false;
+            long best=(long)reach*reach+1;
+            ShoreSite found=default;
+            void Offer(int px,int py,int dx,int dy,int region,int cut)
+            {
+                long u=px-x,v=py-y,d=u*u+v*v;
+                if(d>=best) return;
+                var p=new ShoreSite(px,py,dx,dy,region,landing ? null : heading??RidgeConvoy.Bearing(dx,dy),scale);
+                if(ramp && p.LandingBerth!=(x,y)) return;
+                if(landing ? !LandingFits(p,cut) : !DockBearing(p)) return;
+                best=d;
+                found=p;
+            }
+            int half=Marine.LandingHalf;
+            foreach(var edge in shores)
+            {
+                int along=(y-edge.Y)*edge.DX-(x-edge.X)*edge.DY;
+                if(!landing ? (uint)along>edge.Length : along<half || along>edge.Length-half) continue;
+                Offer(edge.X-edge.DY*along,edge.Y+edge.DX*along,edge.DX,edge.DY,edge.Region,-1);
+            }
+            int radius=Math.Min(reach,Math.Max(Right-Left,Bottom-Top));
+            foreach(int id in new RidgeTileRanges.Candidates(cutIndex,x-radius,y-radius,x+radius,y+radius))
+            {
+                ref readonly var cut=ref cuts[id];
+                int dx=cut.EndY-cut.Y,dy=cut.X-cut.EndX;
+                int ax=x,ay=y;
+                if(ramp)
+                {
+                    var normal=ShoreSite.Unit(dx,dy);
+                    ax-=(int)Math.Round(normal.X*Marine.FerryDistance);
+                    ay-=(int)Math.Round(normal.Y*Marine.FerryDistance);
+                }
+                double along=cut.Along(ax,ay);
+                if(landing ? along<half || along>cut.Length-half : along<0 || along>cut.Length) continue;
+                var p=reach==0 || ramp ? cut.Lip(cut.AlongX ? ax : ay) : cut.At(along);
+                Offer(p.X,p.Y,dx,dy,cut.Region,id);
+                // Rounding toward dry land shifts the nearest pointer
+                // station by up to one lattice step. The adjacent anchors
+                // must still be exact legal contacts using their own span.
+                if(reach==0 || ramp || best==0) continue;
+                for(int step=-1;step<=1;step+=2)
+                {
+                    var q=cut.Lip((cut.AlongX ? p.X : p.Y)+step);
+                    double distance=cut.Along(q.X,q.Y);
+                    if(landing ? distance<half || distance>cut.Length-half : distance<0 || distance>cut.Length) continue;
+                    Offer(q.X,q.Y,dx,dy,cut.Region,id);
+                }
+            }
+            site=found;
+            return best<=(long)reach*reach;
+        }
+
+        private bool LandingFits(ShoreSite p,int contact)
+        {
+            // The bank chord itself divides the two strips along their
+            // shared edge. Do not test a rotated, millimetre-rounded strip
+            // against its own edge. All neighbouring cuts remain blockers.
+            int half=Marine.LandingHalf;
+            var apron=p.Strip(-3000,0,half);
+            var slip=p.Strip(1,Marine.LandingDepth,half);
+            if(!InBounds(apron.X-apron.HalfX,apron.Y-apron.HalfY) ||
+               !InBounds(apron.X+apron.HalfX,apron.Y+apron.HalfY) || OverlapsWater(apron,contact)) return false;
+            foreach(int id in new RidgeTileRanges.Candidates(LandIndex,slip.X-slip.HalfX,slip.Y-slip.HalfY,
+                slip.X+slip.HalfX,slip.Y+slip.HalfY))
+            {
+                var box=land[id];
+                if(slip.OverlapsBox(box.L,box.T,box.R,box.B)) return false;
+            }
+            if(OverlapsCut(slip,true,contact:contact)) return false;
+            var door=p.Landing;
+            foreach(var rock in rocks) if(apron.OverlapsBox(rock.L,rock.T,rock.R,rock.B) ||
+                RidgeTileRanges.Meets(Inflate(rock,Clearance),(door.X,door.Y,door.X,door.Y))) return false;
+            var start=p.LandingBerth;
+            return Dry(door.X,door.Y,Clearance,Clearance) && Navigable(start.X,start.Y);
         }
 
         // A shore anchor carries a solid bearing on the rear half of the
@@ -1369,24 +1590,23 @@ namespace Crossing
         {
             if(s.Along(s.X+s.DX,s.Y+s.DY)<=0) return false;
             var pier=s.Pier;
-            RidgeSite Strip(int from,int to,int half)
-            {
-                var p=s.At((from+to)/2);
-                return new RidgeSite(0,0,Hull.Dock,p.X,p.Y,half,(to-from+1)/2,s.Heading,true,scale);
-            }
-            var body=Strip(-pier.DryLength,pier.WetLength,pier.DockHalf);
+            var body=s.Strip(-pier.DryLength,pier.WetLength,pier.DockHalf);
             if(!InBounds(body.X-body.HalfX,body.Y-body.HalfY) ||
                !InBounds(body.X+body.HalfX,body.Y+body.HalfY)) return false;
-            var bearing=Strip(-pier.DryLength,-pier.DryLength/2,pier.DockHalf);
+            var bearing=s.Strip(-pier.DryLength,-pier.DryLength/2,pier.DockHalf);
             if(OverlapsWater(bearing)) return false;
             foreach(var rock in rocks) if(body.OverlapsBox(rock.L,rock.T,rock.R,rock.B)) return false;
             // Shifting the centre cannot make a short or narrow slip fit.
             if(pier.WetLength/2<Marine.HalfLength || pier.SlipHalf<Marine.HalfBeam) return false;
-            var slip=Strip(pier.BerthDistance-Marine.HalfLength,pier.WetLength,pier.SlipHalf);
+            var slip=s.Strip(pier.BerthDistance-Marine.HalfLength,pier.WetLength,pier.SlipHalf);
             // Depth rises at 3:2 in the first 900 mm off the dry mesh.
-            int setback=(Draft*2+2)/3;
-            foreach(var coast in land)
+            const int setback=DraftSetback;
+            int hx=slip.HalfX+setback,hy=slip.HalfY+setback;
+            foreach(int id in new RidgeTileRanges.Candidates(LandIndex,slip.X-hx,slip.Y-hy,slip.X+hx,slip.Y+hy))
+            {
+                var coast=land[id];
                 if(slip.OverlapsBox(coast.L-setback,coast.T-setback,coast.R+setback,coast.B+setback)) return false;
+            }
             return !OverlapsCut(slip,true,setback);
         }
     }

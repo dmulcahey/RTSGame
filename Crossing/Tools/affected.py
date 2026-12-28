@@ -140,7 +140,7 @@ def reference(folder, plan):
     if suites:
         receipt = folder / "suites/receipt.json"
         batch = runner.read(receipt)
-        verified, rows = scenario.reference(receipt, batch["target"], retry=True)
+        verified, rows = scenario.reference(receipt, batch["target"])
         if summary["suiteReceipt"] != verified or batch["assembly"] != plan["assembly"]:
             raise ValueError("Affected suite receipt or assembly changed")
         if ([r["key"] for r in rows] != suites or any(
@@ -272,7 +272,7 @@ def validate_suites(folder, plan, summary, results):
     """Re-evaluate the original raw assertions and histories with today's verifier."""
     receipt = folder / "suites/receipt.json"
     batch = runner.read(receipt)
-    verified, rows = scenario.reference(receipt, batch["target"], retry=True)
+    verified, rows = scenario.reference(receipt, batch["target"])
     build = runner.read(folder / "suites/build.json")
     expected = [key for key in results if plan["inventory"][key]["provider"] in ("managed", "native")
                 and "origin" not in results[key]]

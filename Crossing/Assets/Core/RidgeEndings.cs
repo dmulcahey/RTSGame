@@ -102,44 +102,7 @@ namespace Crossing
                 if (RidgeAim(u, true) != null) return false;
                 if (fleets == 0) continue;
                 int reach = Config.Fog ? Math.Min(u.Range, FieldSight(u, true)) : u.Range;
-                if(layout.WorldScale)
-                {
-                    if(CoastalShotPossible(u,reach)) return false;
-                    continue;
-                }
-                if (!RidgeStats.Marine(u.Kind))
-                {
-                    // Even an unarmed boat could still enter a shore gun's arc.
-                    if ((fleets & HostileMask(u.Seat)) != 0 &&
-                        SeaWithinReach(u.MapX, u.MapY, reach)) return false;
-                    continue;
-                }
-                foreach (var target in units)
-                {
-                    if (!Hostile(u.Seat,target.Seat)) continue;
-                    if (RidgeStats.Marine(target.Kind))
-                    {
-                        // Give both independently rounded hull centres room.
-                        if (reach + 2 >= RidgeFleet.Separation) return false;
-                        continue;
-                    }
-                    if (target.Kind == Hull.Dock)
-                    {
-                        var pier = SiteOf(target);
-                        if (SeaWithinReach(pier.X, pier.Y, reach, exclusion: RidgeFleet.Buffer(pier))) return false;
-                        continue;
-                    }
-                    if (RidgeDesigns.Added(target.Kind))
-                    {
-                        // A built specialist site exposes its nearest face.
-                        var site = SiteOf(target);
-                        if (SeaWithinReach(site.X, site.Y, reach, site.HalfX, site.HalfY)) return false;
-                    }
-                    else if (SeaWithinReach(target.MapX, target.MapY, reach)) return false;
-                }
-                foreach (var site in CurrentPassages.Supports)
-                    if (Hostile(u.Seat,site.Seat) && works[site.Seat].Health > 0 &&
-                        SeaWithinReach(site.X, site.Y, reach, site.HalfX, site.HalfY)) return false;
+                if(CoastalShotPossible(u,reach)) return false;
             }
             return true;
         }
@@ -258,10 +221,9 @@ namespace Crossing
         // target. Check the survey's actual navigable millimetres, including
         // the inlet walls omitted from the list of landing beaches.
         private bool SeaWithinReach(int x, int y, int reach, int halfX = 0, int halfY = 0,
-            (int L, int T, int R, int B)? exclusion = null,RidgeBody? body=null,int hull=0,RidgeSite? dock=null)
+            RidgeBody? body=null,int hull=0,RidgeSite? dock=null)
         {
             var sea = layout.Coast;
-            if (sea == null) return true;
             int gap = sea.Marine.StandOff;
             int search=reach+hull+(body?.Radius??0);
             int left = Math.Max(sea.Left + gap, x - halfX - search);
@@ -273,7 +235,6 @@ namespace Crossing
             bool Reaches(int sx, int sy)
             {
                 if (sx < left || sx > right || sy < top || sy > bottom) return false;
-                if (exclusion is { } box && sx >= box.L && sx <= box.R && sy >= box.T && sy <= box.B) return false;
                 if(body is RidgeBody shape)
                     return (dock==null || dock.Value.Distance(sx,sy)>sea.Marine.HullRadius) &&
                         RidgeBody.Point(sx,sy,hull).To(shape).Square<=(long)reach*reach && sea.Navigable(sx,sy);
@@ -300,7 +261,6 @@ namespace Crossing
                 if(body.HasValue)
                     for(int i=0;i<4;i++)
                         if(Reaches(sx,Math.Clamp(Corner(i).Y,top,bottom))) return true;
-                if (exclusion is { } box && (Reaches(sx, box.T - 1) || Reaches(sx, box.B + 1))) return true;
                 foreach (var land in sea.Land)
                     if (sx >= land.L - gap && sx <= land.R + gap &&
                         (Reaches(sx, land.T - gap - 1) || Reaches(sx, land.B + gap + 1))) return true;
@@ -342,7 +302,6 @@ namespace Crossing
                     var stand=lot.ExitAt(i,sea.Marine.HullRadius+1);
                     if(stand.X>=left && stand.X<=right && Reaches(stand.X,stand.Y)) return true;
                 }
-            if (exclusion is { } pier && (Column(pier.L - 1) || Column(pier.R + 1))) return true;
             foreach (var land in sea.Land)
                 if (Column(land.L - gap - 1) || Column(land.R + gap + 1)) return true;
             foreach(var cut in sea.Cuts)
@@ -352,9 +311,10 @@ namespace Crossing
                 if(Column(p.L-gap-1) || Column(p.R+gap+1)) return true;
                 int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
                 bool alongX=Math.Abs(dx)>=Math.Abs(dy);
-                int shift=gap*Math.Sign(alongX ? dy : -dx);
-                int lo=alongX ? Math.Max(left,p.L+shift) : Math.Max(top,p.T+shift);
-                int hi=alongX ? Math.Min(right,p.R+shift) : Math.Min(bottom,p.B+shift);
+                // The disc-supported diagonal meets the expanded chart
+                // bounds away from the old square's translated endpoints.
+                int lo=alongX ? Math.Max(left,p.L-gap) : Math.Max(top,p.T-gap);
+                int hi=alongX ? Math.Min(right,p.R+gap) : Math.Min(bottom,p.B+gap);
                 if(Frontier(cut,alongX,lo,hi)) return true;
             }
             return false;

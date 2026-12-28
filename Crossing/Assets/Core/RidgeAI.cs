@@ -145,7 +145,7 @@ namespace Crossing
             var clock=new WorldClock(this);
             var view=patrol ? new DuelView
             {
-                Tick=Tick,Map=map,CombatRules=CombatRules,Config=Config,Seat=seat,Fit=study[seat].Fit,NetworkActive=NetworkOn(seat),
+                Tick=Tick,Map=map,Config=Config,Seat=seat,Fit=study[seat].Fit,NetworkActive=NetworkOn(seat),
                 GuardSpeedMmPerSecond=GuardSpeedMmPerSecond,
                 Layout=ReportedPassages(seat,false,null,null,out _,sight)
             }.WithRoster(Participants,ActiveMask) : new PlanningBalance(this,seat).Rules(clock);
@@ -615,7 +615,7 @@ namespace Crossing
             internal struct Choice
             {
                 internal int Goal,Slot;
-                internal bool Reset,Blocked;
+                internal bool Reset;
             }
 
             internal struct Lookout
@@ -809,7 +809,7 @@ namespace Crossing
                 private static int CivicExtent(RidgeMap map,Hull kind)
                 {
                     if(!RidgeDesigns.Building(kind)) return map.Scale.Radius(kind);
-                    var site=new RidgeSite(map.WorldScale,0,0,kind,0,0,scale:map.Scale);
+                    var site=new RidgeSite(0,0,kind,0,0,scale:map.Scale);
                     return Math.Max(site.HalfX,site.HalfY);
                 }
 
@@ -831,7 +831,7 @@ namespace Crossing
                             int range=PressureRange(view,c,enemy);
                             data[i].RangeSquared=Squared(range);
                             radius=Math.Abs((long)range);
-                            if(enemy && c.WorldScale) radius+=RidgeBody.Bound(c.Kind,c.Scale);
+                            if(enemy) radius+=RidgeBody.Bound(c.Kind,c.Scale);
                         }
                         data[i].Radius=radius;
                         largest=Math.Max(largest,radius);
@@ -861,7 +861,7 @@ namespace Crossing
                     {
                         var kind=rows[i].Kind;
                         long radius=RidgeStats.Mobile(kind) ? (long)extent+
-                            (site.WorldScale ? site.Scale.Wall(kind) : site.Scale.Radius(kind)) : 0;
+                            site.Scale.Wall(kind) : 0;
                         data[i].Radius=radius;
                         largest=Math.Max(largest,radius);
                     }
@@ -1011,6 +1011,32 @@ namespace Crossing
                 }
             }
 
+            // A single far-bank objective otherwise pulls the whole wave
+            // through the same shortest lane. Find the nearest two usable
+            // exits once per wave, excluding fire in this seat's report.
+            private (int Main,int Wing) PatrolCrossings(Decision plan,int bank,int objective)
+            {
+                var map=plan.View.Layout;
+                uint open=(uint)map.OpenMask;
+                if (!map.FreePlacement || objective<0 || open==0 || (open&(open-1))==0) return (-1,-1);
+                var goal=search[objective].Point;
+                if (HomeBank(bank,goal.X)) return (-1,-1);
+                int first=-1,second=-1,best=int.MaxValue,next=int.MaxValue;
+                while (open!=0)
+                {
+                    int i=RidgeBits.TakeBit(ref open);
+                    var from=map.BridgeAnchor(i,bank);
+                    var to=map.BridgeAnchor(i,1-bank);
+                    int gap=Math.Abs(goal.Y-to.Y);
+                    if (gap>=next || !RidgeConvoy.Clear(map,Hull.Patrol,from.X,from.Y,to.X,to.Y) ||
+                        plan.UnderFire(from.X,from.Y) || plan.UnderFire(to.X,to.Y) ||
+                        plan.UnderFire(RidgeLayout.OriginX,map.SpanY(i))) continue;
+                    if (gap<best) { second=first; next=best; first=i; best=gap; }
+                    else { second=i; next=gap; }
+                }
+                return (first,second);
+            }
+
             static partial void CheckLanes(DuelView view,int[] assigned,int total,int alloy,int home,int reserve,int mine);
 
             static partial void CheckWave(DuelView view,Contact[] army,ReadOnlySpan<byte> roles,int screen,
@@ -1051,7 +1077,7 @@ namespace Crossing
                         }
                         Areas.Reserve(owner,CandidateWords(input.Foreign));
                     }
-                    if(input.Foreign>=CandidateGrid.MinRoster && input.Rules.Layout.WorldScale)
+                    if(input.Foreign>=CandidateGrid.MinRoster)
                         Branches.Reserve(owner,checked(2*input.Foreign));
                     // Publish the sight bound only after all allocations
                     // have succeeded, including on single-seat retries.
@@ -1123,8 +1149,11 @@ namespace Crossing
                 return dx * dx + dy * dy;
             }
 
+            private static long ChaseSquare(DuelView view,Contact unit) =>
+                Squared(RidgeAdvance.Sight(view,unit.Kind)+ChaseSeconds*unit.Speed);
+
             private static long CombatGap(Contact a,Contact b) =>
-                a.WorldScale ? RidgeTargeting.Line(a,b).Square : Distance(a,b.X,b.Y);
+                RidgeTargeting.Line(a,b).Square;
 
             private static RidgeSite ReportedSite(DuelView view,Contact contact) =>
                 new RidgeSite(contact,bank:view.BankOf(contact.Seat));
@@ -1250,17 +1279,11 @@ namespace Crossing
 
                 // Known gun envelopes only. A crew can cross unscouted ground
                 // on its own bank. Never consult hidden contacts or parked units.
-                bool SafeApproach(Contact w,(int X,int Y) goal)
-                {
-                    if(view.Layout.Frontier) return FrontierCampus.TryPlan(view,w,goal)!=null;
-                    if(!raid) return true;
-                    var route=view.Layout.Route(w.X,w.Y,goal.X,goal.Y);
-                    return route!=null && FrontierCampus.Safe(view,w.Speed,w.X,w.Y,route);
-                }
+                bool SafeApproach(Contact w,(int X,int Y) goal) => FrontierCampus.TryPlan(view,w,goal)!=null;
                 bool SendCrew(WorksAction action,int fee,bool localOnly=false)
                 {
                     if(plan.Alloy<fee) return false;
-                    var goal=site.CrewGoal(view.Layout,homeBank,action);
+                    var goal=site.CrewGoal(view.Layout,homeBank,view.Own,action);
                     if(Exposed(goal.X,goal.Y)) return false;
                     if(action==WorksAction.Harvest)
                     {
@@ -1318,25 +1341,12 @@ namespace Crossing
                     int defence=cfg.Price(Hull.Tower);
                     if(shop)
                     {
-                        // A stopped or disabled crawler can be between anchor bays.
-                        if(!free && !site.AtBerth)
-                        {
-                            bool outer=RidgeMap.BayOuter-site.Radial<=site.Radial-RidgeMap.BayInner;
-                            var action=outer?WorksAction.Reverse:WorksAction.TravelOrBuild;
-                            apply(seat,new Directive(Maneuver.Found,0,(int)action));
-                            return;
-                        }
                         // Cold processing holds all receipts. Only a well supplied
                         // defensive opening can cover a depot and a local screen.
                         bool improve=cfg.AIStyle==2 && !raid && workers.Length>=2 &&
                             cfg.WorksPrime>cfg.WorksStock && plan.Alloy>=cfg.Price(Hull.Depot)+defence+cfg.Price(Hull.Patrol);
-                        if (free)
-                        {
-                            if (improve && !CampusReport.PrimeAt(view.Layout,site.X,site.Y) && ChooseWorks(true)) return;
-                            if (CampusReport.AnchorPreview(view).Length!=0) { ChooseWorks(false); return; }
-                        }
-                        else if (improve && site.Radial==RidgeMap.BayOuter &&
-                            apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.TravelOrBuild))) return;
+                        if (improve && !CampusReport.PrimeAt(view.Layout,site.X,site.Y) && ChooseWorks(true)) return;
+                        if (CampusReport.AnchorPreview(view).Length!=0) { ChooseWorks(false); return; }
                     }
                     else if(!raid && workers.Length>=2)
                     {
@@ -1346,7 +1356,7 @@ namespace Crossing
                         bool useful=cfg.WorksReserve>0 && demand>output-cfg.WorksReserve;
                         if(brownout || (cfg.AIStyle==2 && useful && plan.Alloy>=cfg.WorksBuildPrice+defence))
                         {
-                            if(free ? ChooseWorks(true) : SendCrew(WorksAction.TravelOrBuild,cfg.WorksBuildPrice)) return;
+                            if(ChooseWorks(true)) return;
                         }
                     }
                     apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission));
@@ -1425,15 +1435,17 @@ namespace Crossing
                 bool yardOpen = !free && Operational(yard), frontOpen = !free && Operational(reserve);
                 bool holdYard = yardOpen && !Overrun(yard);
                 bool holdFront = frontOpen && !Overrun(reserve);
+                bool commissioning=false;
                 // The finite northern deposit pays at the works door. Give it
                 // a nearby hand, a surplus lane or the last available ore crew.
-                if(hasRack && site.Builder==0 && (!raid || view.Layout.Frontier))
+                if(hasRack && site.Builder==0)
                 {
                     bool spare=workers.Length>RidgeLayout.SlotCount && plan.Alloy<view.Config.Price(Hull.Depot);
                     SendCrew(WorksAction.Harvest,0,source && !spare);
                 }
-                if (free && view.Layout.Coast is RidgeCoast coast)
+                if (free)
                 {
+                    var coast=view.Layout.Coast;
                     // One treasury and population ledger. A hired hand or
                     // boarding guard must not get a second order this pass.
                     var embarked=FleetOrders(plan,coast,army,apply);
@@ -1452,13 +1464,14 @@ namespace Crossing
                                 workers.Any(c=>c.Cargo>0 || c.NodeId>=0) && logistics!.Mills>0)
                                 plan.Alloy=Math.Max(0,plan.Alloy-view.Config.Price(Hull.Dock));
                             var ship=OrderShip(plan,ours,army,apply,out int shipReserve);
+                            commissioning=ship==Hull.Skimmer;
                             if(!ship.HasValue && shipReserve>0 && workers.Any(c=>c.Cargo>0 || c.NodeId>=0))
                                 plan.Alloy=Math.Max(0,plan.Alloy-shipReserve);
                         }
                     }
                 }
                 if (logistics!=null)
-                    logistics.FieldOrders(seen,ref workers,ref army,ref scouts,ref plan.Alloy,ref plan.Roster,apply);
+                    logistics.FieldOrders(bridgeAccess,seen,ref workers,ref army,ref scouts,ref plan.Alloy,ref plan.Roster,apply);
                 // Only the seat's last observed losses justify diverting a
                 // crew. Leave a working economy, a rebuilding HQ and every
                 // active job intact. An idle worker on either bank can mend
@@ -1490,22 +1503,14 @@ namespace Crossing
                             for (int i=0; i<view.Passages.Length; i++)
                             {
                                 bool field=RidgeBridgePermit.IsField(i);
-                                if (field && !free && !view.Layout.Wilds || view.Passages[i].Builder!=0) continue;
+                                if (view.Passages[i].Builder!=0) continue;
                                 var quote=RidgeBridgePermit.Preview(view,i);
                                 if (plan.Alloy<quote.Alloy || !quote.CanSelect(worker)) continue;
                                 var point=view.Layout.Approach(i,bank);
                                 if (quote.ChooseSite)
                                 {
-                                    if (free)
-                                    {
-                                        if (!view.Layout.TryBridgeSite(i,worker.Y,out int y)) continue;
-                                        point.Y=y;
-                                    }
-                                    else
-                                    {
-                                        var band=view.Layout.BridgeBand(i);
-                                        point.Y=Math.Max(band.Min,Math.Min(band.Max,worker.Y));
-                                    }
+                                    if (!view.Layout.TryBridgeSite(i,worker.Y,out int y)) continue;
+                                    point.Y=y;
                                 }
                                 if (Exposed(point.X,point.Y)) continue;
                                 if (field && (quote.UnavailableAtBank(worker) ||
@@ -1515,7 +1520,7 @@ namespace Crossing
                                                            : new Directive(Maneuver.Engineer,worker.Id,i);
                                 if (!RidgeBridgePermit.Allows(view,order)) continue;
                                 double walk=Math.Sqrt(Distance(worker,point.X,point.Y));
-                                double score=free || view.Layout.Wilds ? walk*Rate/worker.Speed+quote.Ticks : walk;
+                                double score=walk*Rate/worker.Speed+quote.Ticks;
                                 if (score>best || score==best && fitter!=null &&
                                     (i>bridge.X || i==bridge.X && worker.Id>=fitter.Id)) continue;
                                 best=score;
@@ -1856,9 +1861,20 @@ namespace Crossing
                 // Switch a paid job's allocation without stopping its queue.
                 // Defence is useful only with a live target in a tower's arc.
                 bool towerContact = canPowerTower && plan.TowerContact();
+                // On a long expansion the first collector can overlap
+                // paid research. Give its production a turn when the
+                // two cannot run together, then resume the lab automatically.
+                // Never change a site's priority or cancel either ticket.
+                var grid=view.Config;
+                bool launch=studying>0 && canPowerStudy && free && !raid &&
+                    view.PowerSupply>=grid.TrainPower && view.ComputeSupply>=grid.TrainCompute &&
+                    (view.PowerSupply<grid.TrainPower+grid.StudyPower ||
+                     view.ComputeSupply<grid.TrainCompute+grid.StudyCompute) &&
+                    (commissioning || ours.Any(c=>LaunchingDock(c) && c.Next==Hull.Skimmer &&
+                        RidgeGrid.DrawsProduction(c.Queued,c.QueueTicks,c.DeployTicks)));
                 Prioritise(workforce == 0 && working > 0 ? RidgeGrid.Production :
                     towerContact ? RidgeGrid.Defence :
-                    studying > 0 && canPowerStudy ? RidgeGrid.Research : RidgeGrid.Production);
+                    studying > 0 && canPowerStudy && !launch ? RidgeGrid.Research : RidgeGrid.Production);
 
                 // Commit a wave by strength, never elapsed time. Losses on the
                 // approach do not send the survivors marching back and forth.
@@ -1879,6 +1895,8 @@ namespace Crossing
                 // commands. Reuse those bytes for the settled group roles.
                 Span<byte> roles=scratch==null ? new byte[army.Length] : scratch.Tags.Span.Slice(0,army.Length);
                 wave.Assign(view,army,roles,writer,scratch?.Guards);
+                var (main,wing)=advancing ? PatrolCrossings(plan,homeBank,wave.Destination) : (-1,-1);
+                int patrol=0;
                 GuardBerths? berths=null;
                 bool hostileWorks=false;
                 for (int owner=0; owner<view.SeatCount; owner++)
@@ -1895,8 +1913,44 @@ namespace Crossing
                     bool wait=plan.WaitForPatrol(unit);
                     if (wait && unit.AttackId > 0) continue;
                     var foe=wait ? null : plan.SettledTarget(unit,defend);
+                    // A remote spotter can report a high-priority target across
+                    // a mountain range. Keep the target ranking, but close on it
+                    // in surveyed legs before requesting exact firing positions.
+                    bool distant=free && !defend && foe!=null && unit.Speed>0 &&
+                        CombatGap(unit,foe)>Math.Max(Squared(unit.Reach),ChaseSquare(view,unit));
+                    // A sweeper without a contact can scout the approach
+                    // too. Its actual sweep, duty and escort remain explicit.
+                    bool exploring=free && !defend && foe==null && unit.AttackId<0 &&
+                        unit.Duty==Duty.Off && unit.EscortId==0 && (unit.Kind==Hull.Patrol ||
+                        unit.Kind==Hull.Eccentric && unit.Detail.Mode==FieldOp.None &&
+                        unit.BoardingId==0 && unit.Flags==OrderFlags.None && !unit.RouteHeld);
+                    // Commit alternate patrols to the other entrance. Keep a
+                    // march already en route when ranks or objectives change.
+                    // Beyond midstream resume the normal assault. A nearby
+                    // target or a threat on our bank still takes priority.
+                    if (main>=0 && !defend && unit.Kind==Hull.Patrol && OnBank(unit) &&
+                        (foe==null || !OnBank(foe) &&
+                        CombatGap(unit,foe)>ChaseSquare(view,unit)))
+                    {
+                        var a=view.Layout.BridgeAnchor(main,1-homeBank);
+                        var b=wing<0 ? a : view.Layout.BridgeAnchor(wing,1-homeBank);
+                        var entry=(patrol++&1)==0 ? a : b;
+                        if (unit.State==Work.Move && unit.TargetX==a.X && (unit.TargetY==a.Y || unit.TargetY==b.Y)) continue;
+                        if(!exploring && !distant || SurveyLeg(view,unit,ref entry.X,ref entry.Y))
+                        {
+                            if(!Reposition(view,unit,entry.X,entry.Y) ||
+                                apply(seat,new Directive(Maneuver.March,unit.Id,entry.X,entry.Y))) continue;
+                        }
+                    }
                     if (foe != null)
                     {
+                        if(distant)
+                        {
+                            int x=foe.X,y=foe.Y;
+                            if(SurveyLeg(view,unit,ref x,ref y,approach:true) && Reposition(view,unit,x,y))
+                                apply(seat,new Directive(Maneuver.March,unit.Id,x,y));
+                            continue;
+                        }
                         if (unit.Kind==Hull.Eccentric && TrySweep(view,unit,foe,apply)) continue;
                         if (unit.AttackId != foe.Id)
                             apply(seat, new Directive(Maneuver.Attack, unit.Id, foe.Id));
@@ -1927,6 +1981,7 @@ namespace Crossing
                         : guard ? view.Layout.StartAt(homeBank, home, 0)
                         : Reserve(view,wave.ReservePad,i);
                     if(blocked) Retry(view,wave.Destination);
+                    if(exploring && (blocked || !SurveyLeg(view,unit,ref point.X,ref point.Y))) continue;
                     if (Reposition(view,unit,point.X,point.Y))
                         apply(seat, new Directive(Maneuver.March, unit.Id, point.X, point.Y));
                 }
@@ -2001,11 +2056,6 @@ namespace Crossing
                             if(step.Goal>=0) claims!.Add(step.Goal);
                             order=step.Slot<0 ? default : orders[step.Slot];
                         }
-                        if(step.Blocked)
-                        {
-                            Retry(view,step.Goal);
-                            changed=true;
-                        }
                         if(step.Slot>=0 && !apply(view.Seat,order) && free)
                         {
                             Retry(view,step.Goal);
@@ -2021,38 +2071,98 @@ namespace Crossing
                 }
             }
 
+            // Survey towards distant objectives through shared local
+            // lookouts. A long straight line through intervening mountains
+            // is not a reason to order an exhaustive route across the map.
+            // Re-evaluate from this seat's reported terrain, never the host.
+            private static bool SurveyLeg(DuelView view,Contact unit,ref int x,ref int y,bool approach=false)
+            {
+                var map=view.Layout;
+                int sx=unit.X,sy=unit.Y;
+                var portals=map.ConvoyWalls(unit.Kind).Portals;
+                bool Valid(int a,int b)=>RidgeConvoy.Fits(map,unit.Kind,a,b) &&
+                    portals?.Disconnected(map,sx,sy,a,b)!=true;
+                int sight=RidgeAdvance.Sight(view,unit.Kind);
+                long remaining=Squared(x-sx)+Squared(y-sy);
+                // A hostile building is an objective, never a waypoint.
+                // Only the actual destination must admit this hull.
+                if(sight<=0 || remaining<=Squared(sight)) return Valid(x,y);
+                if(!approach && !Valid(x,y)) return false;
+                // Let an accepted leg finish unless it no longer advances
+                // towards this objective. The movement system owns detours.
+                if(unit.State==Work.Move && (sx!=unit.TargetX || sy!=unit.TargetY) &&
+                    Squared(x-unit.TargetX)+Squared(y-unit.TargetY)<remaining &&
+                    Valid(unit.TargetX,unit.TargetY))
+                {
+                    x=unit.TargetX; y=unit.TargetY;
+                    return true;
+                }
+                // Align nearby units to the same public survey grid.
+                // Half a sight radius retains overlap between observations.
+                int pitch=Math.Max(RidgeMap.ReliefPitch,sight/2);
+                int gridX=RidgeLayout.OriginX+(int)Math.Round((sx-RidgeLayout.OriginX)/(double)pitch)*pitch;
+                int gridY=map.MainY+(int)Math.Round((sy-map.MainY)/(double)pitch)*pitch;
+                int reach=(sight+pitch-1)/pitch;
+                int bestX=0,bestY=0;
+                long best=remaining;
+                bool direct=false;
+                for(int j=-reach;j<=reach;j++)
+                for(int i=-reach;i<=reach;i++)
+                {
+                    int px=gridX+i*pitch,py=gridY+j*pitch;
+                    long gap=Squared(x-px)+Squared(y-py);
+                    if(gap>=remaining || direct && gap>=best ||
+                        Squared(px-sx)+Squared(py-sy)>Squared(sight) || !Valid(px,py)) continue;
+                    bool clear=RidgeConvoy.Clear(map,unit.Kind,sx,sy,px,py);
+                    if(!clear && (direct || gap>=best)) continue;
+                    best=gap;bestX=px;bestY=py;direct=clear;
+                }
+                if(best==remaining) return false;
+                x=bestX;y=bestY;
+                return true;
+            }
+
             private ScoutBatch.Choice ScoutChoice(DuelView view,Contact scout,HashSet<int>? claimed,
                 Span<ScoutBatch.Lookout> sites,out Directive order)
             {
                 order=default;
-                int next=Destination(view,scout,claimed);
-                bool reset=next<0;
-                if(reset)
+                HashSet<int>? unavailable=null;
+                bool reset=false;
+                while(true)
                 {
-                    claimed?.Clear();
-                    next=Destination(view,scout);
-                }
-                var choice=new ScoutBatch.Choice { Goal=next,Reset=reset,Slot=-1 };
-                if(next<0) return choice;
-                claimed?.Add(next);
+                    int next=Destination(view,scout,claimed,unavailable);
+                    if(next<0 && !reset)
+                    {
+                        reset=true;
+                        claimed?.Clear();
+                        next=Destination(view,scout,null,unavailable);
+                    }
+                    var choice=new ScoutBatch.Choice { Goal=next,Reset=reset,Slot=-1 };
+                    if(next<0) return choice;
 
-                // Scouts use formation index zero and the same effective
-                // sight for this seat and tick. A blocked fallback depends
-                // on the individual position. Never cache that position.
-                var site=sites.IsEmpty ? default : sites[next];
-                if(!site.Known)
-                {
-                    var point=Lookout(view,scout,next,0,out site.Blocked);
-                    if(!site.Blocked) (site.X,site.Y)=point;
-                    site.Known=true;
-                    if(!sites.IsEmpty) sites[next]=site;
+                    // Only the lookout is common to all scouts in this report.
+                    // Keep failed legs local to this one ordered search. A cold
+                    // controller can make the same choice from the same report.
+                    var site=sites.IsEmpty ? default : sites[next];
+                    if(!site.Known)
+                    {
+                        var point=Lookout(view,scout,next,0,out site.Blocked);
+                        if(!site.Blocked) (site.X,site.Y)=point;
+                        site.Known=true;
+                        if(!sites.IsEmpty) sites[next]=site;
+                    }
+                    int x=site.X,y=site.Y;
+                    if(site.Blocked || view.Layout.FreePlacement && !SurveyLeg(view,scout,ref x,ref y))
+                    {
+                        (unavailable??=new HashSet<int>()).Add(next);
+                        continue;
+                    }
+                    claimed?.Add(next);
+                    if(!Reposition(view,scout,x,y)) return choice;
+                    order=new Directive(Maneuver.March,scout.Id,x,y);
+                    choice.Slot=0;
+                    return choice;
                 }
-                choice.Blocked=site.Blocked;
-                int x=site.Blocked ? scout.X : site.X, y=site.Blocked ? scout.Y : site.Y;
-                if(!Reposition(view,scout,x,y)) return choice;
-                order=new Directive(Maneuver.March,scout.Id,x,y);
-                choice.Slot=0;
-                return choice;
             }
 
             // Every neutral bay has the same public geometry, occupied or not.
@@ -2075,9 +2185,10 @@ namespace Crossing
             // Recon checks the least surveyed terrain first, nearest first
             // among unknowns. Combatants investigate observed sites or follow
             // the same sweep if the scout was lost. No opposing start key.
-            internal int Destination(DuelView view, Contact? scout,HashSet<int>? claimed=null)
+            internal int Destination(DuelView view, Contact? scout,HashSet<int>? claimed=null,
+                HashSet<int>? unavailable=null)
             {
-                if (view.Layout.FreePlacement) return ScoutTerrain(scout,claimed);
+                if (view.Layout.FreePlacement) return ScoutTerrain(scout,claimed,unavailable);
                 int best = -1;
                 long shortest = long.MaxValue;
                 int oldest = int.MaxValue;
@@ -2104,6 +2215,7 @@ namespace Crossing
                 return view.Layout.Blocked(x, y) ? view.Layout.Muster(pad, index) : (x, y);
             }
 
+            // A refused live order can succeed after traffic moves.
             private void Retry(DuelView view,int objective) =>
                 search[objective].RetryAfter=view.Tick+view.Config.ThinkTicks;
 

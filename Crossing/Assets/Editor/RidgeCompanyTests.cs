@@ -135,7 +135,7 @@ namespace Crossing.Editor
             internal void Add(int id,float x = 0,int seat = 0,long sighting = 1,float loss = .25f,
                 int host = 0,int slot = 0,Hull kind = Hull.Worker) =>
                 Company.Add(new RidgeActorKey(id,seat,Side.Custodians,kind,sighting,host,slot),
-                    new Vector3(x,0,1),Quaternion.identity,id,.5f,Vector4.one,false,Vector4.one,Vector4.one,loss);
+                    new Vector3(x,0,1),Quaternion.identity,id,.5f,Vector4.one,Vector4.one,Vector4.one,loss);
 
             private void Capture(RenderParams draw,Mesh mesh,int n)
             {
@@ -347,7 +347,7 @@ namespace Crossing.Editor
             Assert.AreEqual((0,1),company.DirtyRange(0));
             Assert.AreEqual((3,1),company.DirtyRange(1));
             var reordered = batch.Commands[0];
-            float stride = RidgeWalkerFit.For(Side.Custodians,Hull.Worker,false).Stride;
+            float stride = RidgeWalkerFit.For(Side.Custodians,Hull.Worker).Stride;
             for (int i = 0; i < reordered.Count; i++)
                 Assert.AreEqual((reordered.Serial[i] + 1) / stride,reordered.Old[i].x);
             Sample(1,4,2,3);

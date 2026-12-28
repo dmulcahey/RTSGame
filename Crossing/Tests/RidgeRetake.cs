@@ -8,13 +8,14 @@ namespace Crossing
     public static partial class DuelChecks
     {
         // A wounded hostile and two empty workers stand on the main deck.
-        // The normal volley creates the hull. No fixture awards a recovery.
+        // An instant Heavy hit creates the hull on the volley tick.
+        // No fixture awards a recovery.
         private static (int HullId, int Worker, int Rival) RetakeSite(Duel d, int seat, Hull kind)
         {
             int sign = seat == 0 ? -1 : 1;
             int worker = d.SpanFixture(seat, Hull.Worker, 0, sign * 1800);
             int rival = d.SpanFixture(1 - seat, Hull.Worker, 0, -sign * 1800);
-            int gun = d.SpanFixture(seat, Hull.Patrol, 0, sign * 5000);
+            int gun = d.SpanFixture(seat, Hull.Heavy, 0, sign * 5000);
             int id = d.SpanFixture(1 - seat, kind, 0, 0);
             d.DamagePost(id, 1);
             Order(d, seat, Maneuver.Attack, gun, id);
@@ -70,7 +71,7 @@ namespace Crossing
                     winner.Stock == settings.StartAlloy - 35 && loser.Stock == settings.StartAlloy &&
                     winner.Wrecks.Length + loser.Wrecks.Length == 0 && Actor(d, other, rival).State == Work.Idle &&
                     !d.Apply(seat, request), "Contested recovery duplicated a hull, crew, payment or order");
-                int counter = d.SpanFixture(other, Hull.Patrol, 0, seat == 0 ? 5000 : -5000);
+                int counter = d.SpanFixture(other, Hull.Heavy, 0, seat == 0 ? 5000 : -5000);
                 d.DamagePost(built.Id, 1);
                 Order(d, other, Maneuver.Attack, counter, built.Id);
                 d.Step();
@@ -144,6 +145,7 @@ namespace Crossing
             d = Match(Preset((GridField("startRare"), 100), (GridField("progression"), 0),
                 (GridField("captureTicks"), 3)), solo: true);
             heavy = RetakeSite(d, 0, Hull.Heavy);
+            int shooter = Own(d, 0, Hull.Heavy).Id;
             var refit = new Directive(Maneuver.Recover, heavy.Worker, heavy.HullId, 1);
             Require(Preview(d, 0, heavy.Worker) == Standby.Research && !d.Apply(0, refit),
                 "Heavy assembled with no qualified works");
@@ -153,7 +155,7 @@ namespace Crossing
             d.Step();
             Adjust(d, GridField("capturePercent"), 100);
             Advance(d, 2);
-            var recovered = Own(d, 0, Hull.Heavy);
+            var recovered = d.View(0).Units.Single(u => u.Seat == 0 && u.Kind == Hull.Heavy && u.Id != shooter);
             Require(recovered.Health == 63 && recovered.Rounds == 0 && d.View(0).Rare == 85 &&
                 d.View(0).Stock == d.Config.StartAlloy - 63, "Heavy ammunition, quote rounding or price drift");
 
@@ -173,7 +175,7 @@ namespace Crossing
                 (GridField("salvagePercent"), 50), (GridField("captureTicks"), 3));
             foreach (int seat in new[] { 0, 1 })
             {
-                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, worldScale: false);
+                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg);
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Free match readiness");
                 int home = Own(d, seat, Hull.Base).Id, resident = Own(d, seat, Hull.Worker).Id;
                 Order(d, seat, Maneuver.Shelter, resident, home);
@@ -225,9 +227,9 @@ namespace Crossing
             int first = 0;
             // One living attacker and casualty per tick. Reuse the same firing
             // lane and keep everyone under observation until the span breaks.
-            for (int i = 0; i <= RidgeEconomy.Capacity; i++)
+            for (int i = 0; i <= RidgeEconomy.WreckLimit; i++)
             {
-                int gun = d.SpanFixture(0, Hull.Patrol, 0, -5000);
+                int gun = d.SpanFixture(0, Hull.Heavy, 0, -5000);
                 int id = d.SpanFixture(1, Hull.Patrol, 0, 0);
                 if (i == 0) first = id;
                 d.DamagePost(id, 1);
@@ -236,7 +238,7 @@ namespace Crossing
                 d.StrikeSite(gun);
             }
             var sites = ShelterPacket(d, 0).Wrecks;
-            Require(sites.Length == RidgeEconomy.Capacity && sites.Any(w => w.Id == first) &&
+            Require(sites.Length == RidgeEconomy.WreckLimit && sites.Any(w => w.Id == first) &&
                 sites.Select(w => w.Id).Distinct().Count() == sites.Length, "Visible worksite evicted or duplicated");
             d.CutBoth();
             d.Step();

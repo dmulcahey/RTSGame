@@ -218,8 +218,8 @@ namespace Crossing
         {
             var map=view.Layout;
             if (host.Kind==Hull.Dock)
-                return RidgeStats.Marine(kind) && map.Coast!=null &&
-                    map.Coast.TryDock(host.X,host.Y,out var dock,heading:host.WorldScale ? host.Heading : null) && dock.Berth==at;
+                return RidgeStats.Marine(kind) &&
+                    map.Coast.TryDock(host.X,host.Y,out var dock,heading:host.Heading) && dock.Berth==at;
             if (RidgeStats.Marine(kind)) return false;
             var site=new RidgeSite(host,bank:view.BankOf(host.Seat));
             if (receipt && kind==Hull.Worker)
@@ -289,7 +289,7 @@ namespace Crossing
             Color tone=load.Scrap>0 ? Steel : load.CargoKind==1 ? Brass : Arc;
             var center=field.Member(receiver);
             var from=field.Member(empty)-center;
-            if (load.Kind==Hull.Worker && receiver.WorldScale && receiver.Kind is Hull.Base or Hull.Depot)
+            if (load.Kind==Hull.Worker && receiver.Kind is Hull.Base or Hull.Depot)
             {
                 // One clamp for this delivery lane. The common work light can
                 // be a storey above it and several carriers may arrive together.

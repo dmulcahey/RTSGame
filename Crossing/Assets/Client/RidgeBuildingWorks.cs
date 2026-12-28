@@ -139,7 +139,7 @@ namespace Crossing
             }
             else
             {
-                var survey = new RidgeSite(true,0,receiver.Seat,receiver.Kind,0,0,scale:receiver.Scale,bank:bank);
+                var survey = new RidgeSite(0,receiver.Seat,receiver.Kind,0,0,scale:receiver.Scale,bank:bank);
                 float best = float.PositiveInfinity;
                 seat = default;
                 for (int i=0;i<PortCount;i++)
@@ -183,7 +183,7 @@ namespace Crossing
 
             private void Assemble(Transform shell, Material works, Material foliage, RidgeBuildingCabin lifts)
             {
-                var survey = new RidgeSite(true,0,Seat,Kind,0,0,scale:fit.Scale,bank:Bank);
+                var survey = new RidgeSite(0,Seat,Kind,0,0,scale:fit.Scale,bank:Bank);
                 FinishApron(skirt,survey,fit.City);
                 if (fit.Watch)
                 {

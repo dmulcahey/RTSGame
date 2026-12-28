@@ -12,12 +12,57 @@ int _RidgeApertureCount;
 // crown survives even when it projects over the same pixel. The wood tag
 // comes from the native limb vertices, never interpolated equipment alpha.
 float4 _RidgePlantAperture;
-void RidgePlantAperture(float3 world, float2 pixel, float limb)
+
+// Direct orbit camera only. Near radius squared, depth to stop, and
+// horizontal and vertical half angles expressed as tangents.
+// ValleyBlades defines _Surface as a macro to share just the actor cut.
+// Keep the procedural grass intact right up to its own near plane.
+float4 _RidgePlantClearance;
+// A trunk and all its attached sprays share the planting origin. Test
+// that vertical line once per vertex, rather than fading an image-space
+// ellipse through unrelated branches. Roots near or behind the inspected
+// subject stay intact. Never suppress a whole visible ground-level plant.
+float RidgeForegroundStand(float3 root)
+{
+    float4 sight = _RidgePlantClearance;
+    if (sight.y < 8) return 0;
+    float3 foot = TransformWorldToView(root);
+    float3 up = mul((float3x3)UNITY_MATRIX_V, float3(0,1,0));
+    // Where a vertical trunk crosses the eye's central horizontal plane.
+    if (up.y < .32 || foot.y >= 0) return 0;
+    float stem = -foot.y / up.y;
+    float z = -foot.z - up.z * stem;
+    float baseDepth = max(-foot.z, .01);
+    float halfWidth = 2.4 + .39 * sight.z * max(z,0);
+    float gap = abs(foot.x + up.x * stem);
+    bool offFoot = -foot.y > .84 * sight.w * baseDepth;
+    return offFoot && z > -1.5 && z < sight.y && gap < halfWidth ? 1 : 0;
+}
+
+void RidgePlantAperture(float3 world, float2 pixel, float limb, float stand = 0)
 {
     float4 area = _RidgePlantAperture;
-    UNITY_BRANCH if (area.w > 0 && _FlushDeck > .5 && _RidgeEquipment < .5 &&
+    UNITY_BRANCH if (_FlushDeck > .5 && _RidgeEquipment < .5 &&
                      (_Surface == 3 || (_Surface == 2 && limb < -.999)))
     {
+        #if !defined(_Surface)
+            // The direct passes share one decision. Catch an overhanging
+            // twig even when its parent is entirely out of the frame.
+            if (stand > .5) discard;
+            float4 sight = _RidgePlantClearance;
+            UNITY_BRANCH if (sight.y > 0)
+            {
+                float3 local = TransformWorldToView(world);
+                float z = -local.z;
+                UNITY_BRANCH if (z > 0 && z < sight.y)
+                {
+                    float2 q = local.xy / max(z * sight.zw,.001);
+                    float width = lerp(.29,.08,smoothstep(.46,1,z/sight.y));
+                    if (dot(local,local) < .69 * sight.x || dot(q,q) < width * width) discard;
+                }
+            }
+        #endif
+        if (area.w <= 0) return;
         float3 eye = TransformWorldToView(world);
         float depth = -eye.z;
         if (depth <= 0 || depth >= area.z) return;

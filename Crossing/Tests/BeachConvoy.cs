@@ -14,7 +14,7 @@ namespace Crossing
         {
             foreach (bool compact in new[] { false, true })
             {
-                var chart = RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds().WithCoast();
+                var chart = RidgeMap.Generate(68231,compact);
                 foreach (int seat in new[] { 0, 1 }) BeachConvoy(chart,seat);
             }
         }
@@ -22,7 +22,7 @@ namespace Crossing
         private static void BeachConvoy(RidgeMap chart,int seat)
         {
             var cfg = Preset((GridField("startAlloy"),500));
-            var d = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,freePlacement:true,worldScale:false);
+            var d = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,freePlacement:true);
             var map = d.View(seat).Layout;
             var coast = map.Coast ?? throw new InvalidOperationException("Missing coastal survey");
             int rival = 1-seat;

@@ -46,7 +46,7 @@ namespace Crossing
             var first=new GuardRound {
                 Tick=Tick-1, Source=high, Seat=0, Fringe=-1, StationX=x, StationY=y,
                 FaceX=1, FaceY=0, AimX=aim.TX, AimY=aim.TY, AimZ=aim.TZ,
-                Reach=reach, Path=path, Launch=Config.CaptureLaunch(Hull.Patrol,Config.Damage(Hull.Patrol),CombatRules),
+                Reach=reach, Path=path, Launch=Config.CaptureLaunch(Hull.Patrol,Config.Damage(Hull.Patrol)),
                 Links=new FlightLinks { All=retired+1,A=retired+1 }
             };
             var second=first;
@@ -54,7 +54,7 @@ namespace Crossing
             second.Links.All=second.Links.A=retired+2;
             // A legal counter can round to zero. The direct shot itself
             // must still originate from a working Patrol weapon.
-            second.Launch=Config.CaptureLaunch(Hull.Patrol,1,CombatRules);
+            second.Launch=Config.CaptureLaunch(Hull.Patrol,1);
             if(second.Launch.structure!=0) throw new InvalidOperationException("Missing zero structure counter.");
             flights=new FlightLedger { rounds=new[]{first,second,default},count=2 };
 
@@ -73,7 +73,7 @@ namespace Crossing
                     writer.Write(item.Reach); writer.Write(speed);
                     writer.Write(item.FaceX); writer.Write(item.FaceY);
                     writer.Write(item.AimX); writer.Write(item.AimY); writer.Write(item.AimZ);
-                    writer.Write((byte)item.Launch.Attacker); writer.Write((byte)item.Launch.Rules);
+                    writer.Write((byte)item.Launch.Attacker);
                     writer.Write(item.Launch.Damage); writer.Write(item.Launch.special); writer.Write(item.Launch.structure);
                     writer.Write(item.Links.All); writer.Write(item.Links.A); writer.Write(item.Links.B);
                 }
@@ -155,11 +155,9 @@ namespace Crossing
             }
             invalid=second; invalid.Source=nextId[0]; Reject(invalid,"unissued source");
             invalid=second; invalid.Source=FoundingId(0); Reject(invalid,"headquarters firing patrol weapon");
-            invalid=second; invalid.Launch=new RidgeLaunchContext(Hull.Patrol,0,CombatRules,0,0);
+            invalid=second; invalid.Launch=new RidgeLaunchContext(Hull.Patrol,0,0,0);
             Reject(invalid,"without direct damage");
-            invalid=second; invalid.Launch=Config.CaptureLaunch(Hull.Patrol,1,RidgeCombatRules.District);
-            Reject(invalid,"with another launch profile");
-            invalid=second; invalid.Launch=new RidgeLaunchContext(Hull.Patrol,1,CombatRules,int.MaxValue,0);
+            invalid=second; invalid.Launch=new RidgeLaunchContext(Hull.Patrol,1,int.MaxValue,0);
             Reject(invalid,"with an impossible counter");
             invalid=second; invalid.Links.All=first.Links.All; Reject(invalid,"with duplicate Full link");
             invalid=first; invalid.Links.A=retired; Reject(invalid,"with a revoked link",replaceFirst:true);
@@ -210,42 +208,37 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        // Independent archive and packet oracle. Transit and Braced
-        // recorded this launch fit before Grounded bound contact as well.
+        // Independent archive and packet oracle. The old fit digest is only
+        // an invalid control. A stale payload has the same width as today's.
         private const int FittedAimRevision=2;
         private const string LaunchGeometry="73e907a47130865906b68a7c39a5ae8b9b0f384cd2bc7b09c7f7a3aadbc4ebc4";
-        private static string RecordedGeometry(RidgeCombatRules rules) =>
-            rules==RidgeCombatRules.Grounded ? RidgeScaleData.GroundedGeometry : LaunchGeometry;
-
-        private static int GeometryOffset(ReadOnlySpan<byte> bytes,RidgeCombatRules rules)
+        private static int GeometryOffset(ReadOnlySpan<byte> bytes)
         {
-            int index=bytes.IndexOf(System.Text.Encoding.ASCII.GetBytes(RecordedGeometry(rules)));
+            int index=bytes.IndexOf(System.Text.Encoding.ASCII.GetBytes(RidgeScaleData.GroundedGeometry));
             Require(index>=sizeof(int) && BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(index-sizeof(int)))==FittedAimRevision,
-                $"Missing {rules} geometry or changed launch revision");
+                "Missing contact geometry or changed launch revision");
             return index;
         }
 
-        private static void ReplaceGeometry(Span<byte> bytes,RidgeCombatRules from,RidgeCombatRules to) =>
-            System.Text.Encoding.ASCII.GetBytes(RecordedGeometry(to)).AsSpan().CopyTo(bytes.Slice(GeometryOffset(bytes,from)));
+        private static void ReplaceGeometry(Span<byte> bytes) =>
+            System.Text.Encoding.ASCII.GetBytes(LaunchGeometry).AsSpan().CopyTo(bytes.Slice(GeometryOffset(bytes)));
 
         // Same seed, distinct public surveys. Reopen all after storing the
         // newer game to catch a reader rerolling terrain or sharing its cache.
         // Keep this small resume check with the save owner on survey changes.
-        private static void SurveySaves(string folder,int seed,RidgeCombatRules combat)
+        private static void SurveySaves(string folder,int seed)
         {
-            var prior=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithBights();
             var library=new MatchLibrary(folder);
-            var games=new[]{prior,prior.WithRelief(),prior.WithCapes(),prior.WithHeadlands(),prior.WithGullies(),prior.WithOutcrops(),
-                prior.WithForeland(),prior.WithTerraces(),prior.WithFolds(),prior.WithEstuary()}.Select(map=>
+            var games=new[]{RidgeMap.Generate(seed),RidgeMap.Generate(seed,true)}.Select(map=>
             {
-                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,combatRules:combat);
+                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map);
                 using var record=game.Record(Duel.Rate,Duel.Rate,watch:true);
                 Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Survey save deployment");
                 Advance(game,Duel.Rate);
                 Order(game,0,Maneuver.Pause,1);
                 Order(game,0,Maneuver.Step,0);
                 var match=record.Capture();
-                var entry=library.Store("Survey "+map.BoardVersion,match);
+                var entry=library.Store("Survey "+map.Code,match);
                 return (game,map,match,entry);
             }).ToArray();
             Require(games.Select(row=>row.entry.Board).Distinct().Count()==games.Length,
@@ -258,17 +251,15 @@ namespace Crossing
                 var cut=loaded.Open(loaded.EndTick,loaded.InputCount);
                 var resumed=cut.Game;
                 var bytes=loaded.Encode();
-                Require(loaded.CombatRules==combat && cut.Game.CombatRules==combat &&
-                    loaded.Fork(loaded.StartTick,0).CombatRules==combat &&
-                    resumed.View(0).CombatRules==combat && resumed.View(1).CombatRules==combat &&
-                    match.BufferedArchive(out _).SequenceEqual(bytes),
-                    "Survey, compression or seek changed combat rules");
+                Require(match.BufferedArchive(out _).SequenceEqual(bytes) &&
+                    loaded.Fork(loaded.StartTick,0).GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial,
+                    "Survey, compression or seek changed launch speed");
                 // The simulation rule occupies the third Int32 in both
                 // envelopes. Reject even a correctly digested mixed version.
                 const int rulesOffset=2*sizeof(int);
-                Require(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(rulesOffset))==(int)combat,
+                Require(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(rulesOffset))==Duel.SimulationVersion,
                     "Envelope lost combat identity");
-                foreach(int bad in new[]{0,257,combat==RidgeCombatRules.Original ? 2 : 1})
+                foreach(int bad in new[]{0,256+Duel.SimulationVersion,Duel.SimulationVersion-1})
                 {
                     byte[] mismatched=(byte[])bytes.Clone();
                     BinaryPrimitives.WriteInt32LittleEndian(mismatched.AsSpan(rulesOffset),bad);
@@ -277,12 +268,12 @@ namespace Crossing
                     RejectRecording(()=>RecordedMatch.Decode(mismatched),"mixed archive combat rules");
                 }
                 var state=game.SaveState();
-                Require(Duel.RestoreState(state).CombatRules==combat,"Save lost immutable rules");
+                Require(Duel.RestoreState(state).SaveState().SequenceEqual(state),"Save lost immutable rules");
                 BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(rulesOffset),257);
                 RejectRecording(()=>Duel.RestoreState(state),"narrowed combat version");
                 Require(entry.CanResume && entry.Board==map.Code && loaded.Seed==seed &&
                     loaded.Encode().SequenceEqual(match.Encode()) && cut.RestoredTick==game.Tick &&
-                    resumed.View(0).Layout.SameSurvey(map.AtScale()) && resumed.StepPending,
+                    resumed.View(0).Layout.SameSurvey(map) && resumed.StepPending,
                     "Saved survey, checkpoint or pending step changed");
                 game.Step();
                 resumed.Step();
@@ -292,51 +283,39 @@ namespace Crossing
                     ObservationBytes(resumed.View(1)).SequenceEqual(ObservationBytes(game.View(1))),
                     "Restored survey changed the next tick, player packet or bot observation");
             }
-            Console.WriteLine($"PASS {combat} shared seed {seed}, isolated solo saves {string.Join(", ",games.Select(row=>row.map.Code))}");
+            Console.WriteLine($"PASS shared seed {seed}, isolated solo saves {string.Join(", ",games.Select(row=>row.map.Code))}");
         }
 
-        // A quiet opening shares the preset, survey, seat and cursor.
-        // Only simulation identity can distinguish the two issue sources.
+        // A mismatched simulation word alone invalidates an issue note.
         private static void CombatIssues(string folder)
         {
-            var original=CaptureImpact(0,false);
-            var district=ScenarioCommand.RecordCombat(original.Encode(),RidgeCombatRules.District);
-            bool refused=false;
-            try { ScenarioCommand.RecordCombat(district.Encode(),RidgeCombatRules.District); }
-            catch(InvalidDataException) { refused=true; }
-            Require(refused,"District replay recycled as its own Original baseline");
-            var old=original.Window(0,0,0,0);
-            var next=district.Window(0,0,0,0);
+            var impact=CaptureImpact(0,false);
+            var quiet=impact.Window(0,0,0,0);
             var library=new MatchLibrary(Path.Combine(folder,"issues"));
             static string Serialize(MatchIssue issue) => JsonSerializer.Serialize(issue,
                 new JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true });
             static MatchIssue Note(RecordedMatch source) => new MatchIssue(
                 source.Open(source.EndTick,source.InputCount).Observe(0),0,Array.Empty<int>(),0,IssueTest.None,source.InputCount);
-            foreach(var (source,other) in new[]{(old,next),(next,old)})
-            {
-                string id=library.StageIssue(source);
-                var wrong=Note(other);
-                Require(wrong.eventSerial==0 && Note(source).eventSerial==0,"Expected quiet issue controls");
-                RejectRecording(()=>library.FinishIssue(id,wrong,Serialize),"quiet issue from another simulation");
-                Require(wrong.sourceSha256=="" && wrong.finalFingerprint=="","Assigned a mismatched archive");
-                library.FinishIssue(id,Note(source),Serialize);
-            }
-            static string Full(RecordedMatch source) =>
-                RidgeWatchWorkload.ObservationHash(source.Fork(source.EndTick).AudienceView());
-            Require(Full(old)!=Full(next),"Full Watch lost quiet simulation identity");
+            string id=library.StageIssue(quiet);
+            var wrong=Note(quiet);
+            wrong.simulation=Duel.SimulationVersion-1;
+            Require(wrong.eventSerial==0,"Expected quiet issue control");
+            RejectRecording(()=>library.FinishIssue(id,wrong,Serialize),"quiet issue from another simulation");
+            Require(wrong.sourceSha256=="" && wrong.finalFingerprint=="","Assigned a mismatched archive");
+            library.FinishIssue(id,Note(quiet),Serialize);
 
             // Reuse the paid, unstaged pilot to check the actual private export.
-            var note=Note(district);
-            string key=library.StageIssue(district);
+            var note=Note(impact);
+            string key=library.StageIssue(impact);
             library.FinishIssue(key,note,Serialize);
             using var json=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,MatchLibrary.IssueFolder,key,"issue.json")));
             var fields=json.RootElement;
-            Require(fields.GetProperty("simulation").GetInt32()==(int)RidgeCombatRules.District &&
+            Require(fields.GetProperty("simulation").GetInt32()==Duel.SimulationVersion &&
                 fields.GetProperty("events").EnumerateArray().Any(e=>e.GetProperty("outcome").GetString()=="ZeroHull" &&
                     e.GetProperty("damage").GetInt32()==0 && e.GetProperty("repaired").GetInt32()==0),
                 "Issue lost the zero-hull contact or rules");
-            var replay=district.Fork(district.EndTick);
-            using var recent=JsonDocument.Parse(ScenarioFiles.Json(ScenarioFiles.Recent(district,replay)));
+            var replay=impact.Fork(impact.EndTick);
+            using var recent=JsonDocument.Parse(ScenarioFiles.Json(ScenarioFiles.Recent(impact,replay)));
             Require(recent.RootElement.GetProperty("simulation").GetInt32()==fields.GetProperty("simulation").GetInt32() &&
                 recent.RootElement.GetProperty("seats")[0].GetProperty("events").EnumerateArray()
                     .Any(e=>e.GetProperty("Outcome").GetString()=="ZeroHull"),"Failure diagnostics lost combat identity");
@@ -354,40 +333,24 @@ namespace Crossing
         // writer/reader mistake must still fail before historical replay.
         private static void ArchiveEventGrammar(Duel game)
         {
-            bool transit=game.CombatRules.Travels();
             var item=new BattleEvent {
-                Tick=game.Tick, Serial=transit ? (long)uint.MaxValue+2 : int.MaxValue,
+                Tick=game.Tick, Serial=(long)uint.MaxValue+2,
                 Source=-1, Target=1, X=600, Y=-700, TX=600, TY=-700, Damage=1,
-                Outcome=game.CombatRules==RidgeCombatRules.Original ? RidgeImpactOutcome.None : RidgeImpactOutcome.Hull
+                Outcome=RidgeImpactOutcome.Hull, Phase=RidgeEventPhase.Impact,
+                Z=800, TZ=800, LaunchSerial=(long)uint.MaxValue+1
             };
-            if(transit)
-            {
-                item.Phase=RidgeEventPhase.Impact;
-                item.LaunchSerial=item.Serial-1;
-                item.Z=item.TZ=800;
-            }
             using var bytes=new MemoryStream();
             using var w=new BinaryWriter(bytes);
             w.Write(1);
-            if(transit) w.Write(item.Serial);
-            else w.Write(checked((int)item.Serial));
+            w.Write(item.Serial);
             w.Write(item.Tick); w.Write(item.Source); w.Write(item.Target);
             w.Write(item.X); w.Write(item.Y); w.Write(item.TX); w.Write(item.TY);
             w.Write(item.Damage); w.Write(item.Repaired); w.Write(item.Lethal);
-            if(game.CombatRules!=RidgeCombatRules.Original) w.Write((byte)item.Outcome);
-            if(transit)
-            {
-                w.Write((byte)item.Phase); w.Write(item.LaunchSerial); w.Write(item.Z); w.Write(item.TZ);
-            }
+            w.Write((byte)item.Outcome);
+            w.Write((byte)item.Phase); w.Write(item.LaunchSerial); w.Write(item.Z); w.Write(item.TZ);
             var expected=bytes.ToArray();
             Require(game.WriteArchiveEvents(item).SequenceEqual(expected) && game.ReadArchiveEvent(expected).Equals(item),
-                "Wrong saved event grammar for "+game.CombatRules);
-            if(!transit)
-            {
-                item.Serial++;
-                RejectRecording(()=>game.WriteArchiveEvents(item),"narrowed historical event cursor");
-                return;
-            }
+                "Wrong saved event grammar");
             var invalid=expected.AsSpan(expected.Length-2*sizeof(int)-sizeof(long));
             BinaryPrimitives.WriteInt64LittleEndian(invalid,item.Serial+1);
             RejectRecording(()=>game.ReadArchiveEvent(expected),"future launch reference");
@@ -415,21 +378,22 @@ namespace Crossing
                 "Wide cursor changed through checkpoint, clip or private observation");
         }
 
-        // Replay the paid coastal opening's placement and hold orders on
-        // its v15 survey. Branch before the dock order with two explicit
-        // attacks. Use the minimum legal speed to observe a full travel cut.
-        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null,RidgeCombatRules rules=RidgeCombatRules.Transit)
+        // Use legal placement and hold orders on a fresh surveyed opening.
+        // The minimum launch speed leaves a multi-tick mid-flight cut.
+        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null)
         {
             const int seed=ScenarioRules.DefaultSeed,west=17,east=16;
-            var map=RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithCapes();
+            var map=RidgeMap.Generate(seed);
             var config=CapacityRules(("startAlloy",310),("weatherTicks",40*Duel.Rate));
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:map,
-                combatRules:rules,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
+                guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
             using var history=Scenario.Record(game,1,1,watch:true,seed:seed);
-            PlaceBridgeCrew(game,0,5,-218950,-428000);
-            PlaceBridgeCrew(game,1,east,-235150,-436900);
-            PlaceBridgeCrew(game,0,15,-8600,-11000);
-            PlaceBridgeCrew(game,0,west,-242550,-436900);
+            // Anchor the two shots to the surveyed main crossing. Preserve
+            // the 7.4 m separation without depending on a retired coastline.
+            const int halfSeparation=3700;
+            int y=map.SpanY(0);
+            PlaceBridgeCrew(game,1,east,RidgeLayout.OriginX+halfSeparation,y);
+            PlaceBridgeCrew(game,0,west,RidgeLayout.OriginX-halfSeparation,y);
             Scenario.Order(game,0,Ready);
             Scenario.Order(game,1,Ready);
             Order(game,1,Maneuver.Stance,east,(int)FirePolicy.Hold);
@@ -445,17 +409,17 @@ namespace Crossing
                 observe?.Invoke(game);
             }
             var tape=history.Capture();
-            Require(!tape.Staged && tape.InputCount==10 && tape.EndTick==ticks &&
+            Require(!tape.Staged && tape.InputCount==2*4 && tape.EndTick==ticks &&
                 tape.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted) &&
-                game.BoardVersion==RidgeMap.CapeVersion && game.BoardCode=="C2376D5A" && game.Config.Digest=="1109314F",
-                $"Unexpected coastal opening {game.BoardCode}/{game.Config.Digest}, {tape.InputCount} inputs, tick {game.Tick}");
+                game.BoardCode==map.Code && game.Config.Equals(config),
+                $"Unexpected crossing opening {game.BoardCode}/{game.Config.Digest}, {tape.InputCount} inputs, tick {game.Tick}");
             return tape;
         }
 
         // A clip made after a segment must carry both shots. Starting the
         // clip here prevents a reader silently recreating missing
         // rounds by replaying the commands or loading a later checkpoint.
-        private static void LiveFlightArchive(string folder,RidgeCombatRules rules)
+        private static void LiveFlightArchive(string folder)
         {
             var live=new List<(byte[] state,string full,byte[] west,byte[] east)>();
             int cut=-1;
@@ -471,21 +435,16 @@ namespace Crossing
                     live.Add((state,RidgeWatchWorkload.ObservationHash(full),
                         ObservationBytes(game.View(0)),ObservationBytes(game.View(1))));
                 }
-            },rules);
-            Require(tape.CombatRules==rules && cut>0 && cut<tape.EndTick,"Missing simultaneous in-flight cut");
+            });
+            Require(cut>0 && cut<tape.EndTick,"Missing simultaneous in-flight cut");
             // The last live round ends with Full and each seat's launch link.
             // A newer segment is within the cursor and still strictly ordered,
             // but it cannot stand in for that launch.
             var intact=live[0].state;
             var inFlight=Duel.RestoreState(intact);
-            foreach(var label in new[]{RidgeCombatRules.Transit,RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
-            {
-                if(label==rules) continue;
-                var relabelled=(byte[])intact.Clone();
-                ReplaceGeometry(relabelled,rules,label); // Reach the flight ledger with a valid header.
-                BinaryPrimitives.WriteInt32LittleEndian(relabelled.AsSpan(2*sizeof(int)),(int)label);
-                RejectRecording(()=>Duel.RestoreState(relabelled),$"{rules} flight relabelled as {label}");
-            }
+            var relabelled=(byte[])intact.Clone();
+            BinaryPrimitives.WriteInt32LittleEndian(relabelled.AsSpan(2*sizeof(int)),Duel.SimulationVersion-1);
+            RejectRecording(()=>Duel.RestoreState(relabelled),"flight relabelled with retired combat rules");
             Require(inFlight.Tick==cut && inFlight.SaveState().SequenceEqual(intact),"Valid launch links failed restore");
             for(int pov=RidgeWatch.All;pov<inFlight.SeatCount;pov++)
             {
@@ -557,14 +516,14 @@ namespace Crossing
                     "Launch bearing did not match its flight.");
                 var bad=start;
                 bad.BoreX=bad.BoreY=bad.BoreZ=0;
-                Require(!bad.ValidPayload(rules),"Zero launch bearing");
+                Require(!bad.ValidPayload(),"Zero launch bearing");
                 bad.BoreY=short.MinValue;
-                Require(!bad.ValidPayload(rules),"Unrepresentable launch bearing");
+                Require(!bad.ValidPayload(),"Unrepresentable launch bearing");
                 bad.BoreX=bad.BoreY=short.MaxValue;
-                Require(!bad.ValidPayload(rules),"Oversized launch bearing");
+                Require(!bad.ValidPayload(),"Oversized launch bearing");
                 bad=span;
                 bad.BoreX=1;
-                Require(!bad.ValidPayload(rules),"Nonlaunch exposed a bearing");
+                Require(!bad.ValidPayload(),"Nonlaunch exposed a bearing");
             }
             var ends=events.Where(e=>e.Phase is RidgeEventPhase.Impact or RidgeEventPhase.Expire).ToArray();
             Require(starts.Length==2 && starts.Select(e=>e.Source).Distinct().Count()==2 &&
@@ -590,7 +549,7 @@ namespace Crossing
                     "missing completed Guard terminal");
                 var bad=(BattleEvent[])retained.Clone();
                 bad[index].LaunchSerial=replacement;
-                Require(bad[index].ValidPayload(rules),"invalid terminal control row");
+                Require(bad[index].ValidPayload(),"invalid terminal control row");
                 RejectRecording(()=>settled.WriteArchiveEvents(bad),reason+" written");
                 int link=startOfBlock+position+row.Length-2*sizeof(int)-sizeof(long);
                 var changed=(byte[])completed.Clone();
@@ -602,45 +561,40 @@ namespace Crossing
             var preceding=retained.Last(e=>e.Serial<ends[0].Serial && e.Phase==RidgeEventPhase.Segment);
             Mislink(ends[0],preceding.Serial,"completed impact linked to retained segment");
             Mislink(ends[1],ends[0].LaunchSerial,"second completed impact for one launch");
-            Console.WriteLine($"PASS legal {rules} Guard solo save at {cut}, clip, seek and both seats through {tape.EndTick}, impacts {ends[0].Tick}/{ends[1].Tick}");
+            Console.WriteLine($"PASS legal Guard solo save at {cut}, clip, seek and both seats through {tape.EndTick}, impacts {ends[0].Tick}/{ends[1].Tick}");
         }
 
         // This tests persistence and audience scope, independently of the
         // physical exposure and repair checks. Start at a played deployment.
         // Stage one field only so a missing condition cannot hide behind
         // a different posture, health, clock or event cursor.
-        private static void BracedArchive(RecordedMatch candidate,RecordedMatch other,RecordedMatch transit,MatchLibrary library)
+        private static void BracedArchive(RecordedMatch candidate,MatchLibrary library)
         {
-            var profile=candidate.CombatRules;
-            var saved=library.Store(profile.ToString(),candidate);
+            var saved=library.Store("Brace condition",candidate);
             var loaded=new MatchLibrary(library.Folder).Read(saved.Id);
             loaded.Verify();
             var game=loaded.Fork(loaded.EndTick);
-            Require(!loaded.Staged && saved.CanResume && saved.CombatRules==profile && game.CombatRules==profile &&
-                loaded.Encode().SequenceEqual(candidate.Encode()) && game.GuardSpeedMmPerSecond==transit.GuardSpeedMmPerSecond &&
-                game.View(0).CombatRules==profile && game.View(1).CombatRules==profile,$"Lost {profile} save profile");
+            Require(!loaded.Staged && saved.CanResume && loaded.Encode().SequenceEqual(candidate.Encode()) &&
+                game.GuardSpeedMmPerSecond==candidate.GuardSpeedMmPerSecond, "Lost saved contact or speed");
             var full=game.AudienceView();
             var note=new MatchIssue(game.View(0),0,Array.Empty<int>(),0,IssueTest.None,loaded.InputCount);
             const int simulation=2*sizeof(int);
             var untouched=game.SaveState();
             string quiet=RidgeWatchWorkload.ObservationHash(full);
-            // The earlier Grounded trial used the same ID, aim and speed
-            // with only the launch fit. Refuse it and the inverse mismatch
-            // even when the archive checksums are valid.
-            string geometry=RecordedGeometry(profile);
+            string geometry=RidgeScaleData.GroundedGeometry;
             var stale=(byte[])untouched.Clone();
-            ReplaceGeometry(stale,profile,other.CombatRules);
-            RejectRecording(()=>Duel.RestoreState(stale),$"{profile} with foreign contact geometry");
+            ReplaceGeometry(stale);
+            RejectRecording(()=>Duel.RestoreState(stale),"foreign contact geometry");
             int last=Array.FindLastIndex(candidate.Marks,m=>m.State!=null && m.Tick>0);
-            Require(last>0,$"Missing later {profile} checkpoint");
+            Require(last>0,"Missing later checkpoint");
             var mark=candidate.Marks[last];
             var bytes=mark.State!.ToArray();
-            ReplaceGeometry(bytes,profile,other.CombatRules);
+            ReplaceGeometry(bytes);
             candidate.Marks[last]=new MatchMark(mark.Tick,mark.Applied,MatchRecording.Fingerprint(bytes),bytes);
             try
             {
-                RejectRecording(()=>RecordedMatch.Decode(candidate.Encode()),$"{profile} with stale geometry in a later mark");
-                RejectRecording(()=>library.Store("Stale",candidate),$"{profile} save with stale geometry");
+                RejectRecording(()=>RecordedMatch.Decode(candidate.Encode()),"stale geometry in a later mark");
+                RejectRecording(()=>library.Store("Stale",candidate),"save with stale geometry");
             }
             finally { candidate.Marks[last]=mark; }
 
@@ -650,55 +604,28 @@ namespace Crossing
             var initial=File.ReadAllBytes(file);
             var changed=(byte[])initial.Clone();
             int size=BinaryPrimitives.ReadInt32LittleEndian(changed);
-            ReplaceGeometry(changed.AsSpan(sizeof(int),size),profile,other.CombatRules);
+            ReplaceGeometry(changed.AsSpan(sizeof(int),size));
             SHA256.HashData(changed.AsSpan(sizeof(int),size),changed.AsSpan(sizeof(int)+size));
             try
             {
                 File.WriteAllBytes(file,changed);
                 Require(library.List().Single(e=>e.Id==saved.Id).Error.Length>0,"Listed a stale contact profile as playable");
-                RejectRecording(()=>library.Read(saved.Id),$"{profile} with stale summary geometry");
+                RejectRecording(()=>library.Read(saved.Id),"stale summary geometry");
             }
             finally { File.WriteAllBytes(file,initial); }
 
-            // Same legal opening and speed. Only the simulation word and
-            // its fixed-width geometry binding may differ before contact.
-            foreach(var witness in new[]{transit,other})
-            {
-                var alternate=witness.Fork(witness.EndTick);
-                var expected=alternate.SaveState();
-                Require(BinaryPrimitives.ReadInt32LittleEndian(expected.AsSpan(simulation))==(int)witness.CombatRules &&
-                    quiet!=RidgeWatchWorkload.ObservationHash(alternate.AudienceView()),"Quiet flight identity lost");
-                ReplaceGeometry(expected,witness.CombatRules,profile);
-                BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(simulation),(int)profile);
-                Require(untouched.SequenceEqual(expected),$"Quiet {profile} checkpoint changed layout");
-                RejectRecording(()=>note.Bind(witness,"wrong"),$"{profile} issue on {witness.CombatRules} history");
-
-                // Substitute a correctly digested foreign mark. A seek may
-                // skip it, so the archive and save both check the profile.
-                var foreign=witness.Marks.Last(m=>m.State!=null && m.Tick>0);
-                int index=Array.FindLastIndex(candidate.Marks,m=>m.State!=null && m.Tick==foreign.Tick && m.Applied==foreign.Applied);
-                Require(index>0,$"Missing {profile} checkpoint");
-                var original=candidate.Marks[index];
-                candidate.Marks[index]=foreign;
-                try
-                {
-                    RejectRecording(()=>RecordedMatch.Decode(candidate.Encode()),$"{profile} recording with {witness.CombatRules} mark");
-                    RejectRecording(()=>library.Store("Mixed",candidate),$"{profile} save with {witness.CombatRules} mark");
-                }
-                finally { candidate.Marks[index]=original; }
-            }
-            Require(note.simulation==(int)profile && note.aimRevision==RidgeMountGeometry.AimRevision &&
+            Require(note.simulation==Duel.SimulationVersion && note.aimRevision==RidgeMountGeometry.AimRevision &&
                 note.patrolGeometry==geometry && note.guardSpeedMmPerSecond==game.GuardSpeedMmPerSecond,
                 "Issue lost flight identity");
-            note.patrolGeometry=RecordedGeometry(other.CombatRules);
-            RejectRecording(()=>note.Bind(loaded,"stale"),$"{profile} issue with foreign geometry");
+            note.patrolGeometry=LaunchGeometry;
+            RejectRecording(()=>note.Bind(loaded,"stale"),"issue with foreign geometry");
             note.patrolGeometry=geometry;
             note.Bind(loaded,"right");
             foreach(var report in new[]{ScenarioFiles.Summary(loaded),ScenarioFiles.Recent(loaded,game)})
             {
                 using var details=JsonDocument.Parse(ScenarioFiles.Json(report));
                 Require(details.RootElement.GetProperty("patrolGeometry").GetString()==geometry &&
-                    details.RootElement.GetProperty("simulation").GetInt32()==(int)profile,"Inspector changed contact profile");
+                    details.RootElement.GetProperty("simulation").GetInt32()==Duel.SimulationVersion,"Inspector changed contact profile");
             }
             ArchiveEventGrammar(game);
 
@@ -721,15 +648,11 @@ namespace Crossing
             bad[flag]=4;
             RejectRecording(()=>Duel.RestoreState(bad),"unassigned actor condition bit");
             bad=(byte[])damaged.Clone();
-            ReplaceGeometry(bad,profile,RidgeCombatRules.Transit);
-            foreach(int invalid in new[]{(int)RidgeCombatRules.Transit,6,256+(int)profile})
+            foreach(int invalid in new[]{Duel.SimulationVersion-1,Duel.SimulationVersion+1,256+Duel.SimulationVersion})
             {
                 BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(simulation),invalid);
-                RejectRecording(()=>Duel.RestoreState(bad),$"brace on legacy or unknown profile {invalid}");
+                RejectRecording(()=>Duel.RestoreState(bad),$"brace on retired or unknown simulation {invalid}");
             }
-            var legacy=transit.Fork(transit.EndTick);
-            legacy.StageArchivedBraces(id,GuardBrace.Port);
-            RejectRecording(()=>legacy.SaveState(),"saving Transit brace");
             var wrong=Duel.RestoreState(untouched);
             wrong.StageArchivedBraces(game.View(0).Units.First(u=>u.Seat==0 && u.Kind==Hull.Worker).Id,GuardBrace.Port);
             RejectRecording(()=>wrong.SaveState(),"saving worker brace");
@@ -753,86 +676,57 @@ namespace Crossing
             Check(damagedAt,GuardBrace.Both);
             Check(staged.InputCount,GuardBrace.None);
             var fixture=staged.Inputs.First(i=>i.Origin==InputOrigin.Fixture).Data!;
-            ReplaceGeometry(fixture,profile,other.CombatRules);
-            BinaryPrimitives.WriteInt32LittleEndian(fixture.AsSpan(simulation),(int)other.CombatRules);
+            ReplaceGeometry(fixture);
             RejectRecording(()=>RecordedMatch.Read(staged.Encode()),"same-width fixture changed contact rules");
-            Console.WriteLine($"PASS {profile} save, mixed profile refusal, staged same-tick condition, Full and hidden seat");
+            Console.WriteLine("PASS condition save, mismatched geometry refusal, staged same-tick condition, Full and hidden seat");
         }
 
-        // Transit v1 aimed at Dock clearance. Its otherwise valid packets,
-        // checkpoints and issue notes must never adopt the fitted surfaces.
+        // A discarded clearance-only aim must never pass as a fitted shot.
         private const int ClearanceAimRevision=1;
 
         // Quiet legal orders expose metadata drift even before any Patrol
         // shoots. Keep this with the archive reader when launch fields change.
-        private static void TransitArchive(string folder)
+        private static void ProjectileArchive(string folder)
         {
-            const RidgeCombatRules transit=RidgeCombatRules.Transit;
             var speed=Duel.GuardProjectileSpeed;
-            var prior=RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true,true).WithCoast().WithBights();
-            var relief=prior.WithRelief();
-            Duel Start(RidgeMap map,RidgeCombatRules rules,int? value=null) =>
-                new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,
-                    combatRules:rules,guardProjectileSpeed:value);
-            static void Refuse(Func<Duel> start)
+            var relief=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            Duel Start(RidgeMap map,int? value=null) =>
+                new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map,guardProjectileSpeed:value);
+            static void Refuse(Func<Duel> start,string field)
             {
                 try { start(); }
-                catch(ArgumentException e) when(e.ParamName is "combatRules" or "guardProjectileSpeed") { return; }
-                throw new Exception("Admitted invalid Transit setup");
+                catch(ArgumentException error) when(error.ParamName==field) { return; }
+                throw new Exception("Admitted invalid projectile setup");
             }
-            Refuse(()=>Start(prior,transit));
-            // A positive fitted port can still lack a usable arc. The
-            // catalogue owns the exact geometric boundaries and proof.
+            // A positive fitted port can still lack a usable arc.
             var collapsed=RidgeScale.Default.With(new RidgeScaleEdit("FS-Patrol",height:3));
-            Refuse(()=>Start(relief.WithScale(collapsed),transit));
-            Refuse(()=>Start(relief,RidgeCombatRules.Original,speed.Initial));
-            Refuse(()=>Start(relief,RidgeCombatRules.District,speed.Initial));
+            Refuse(()=>Start(relief.WithScale(collapsed)),"survey");
             foreach(int bad in new[]{speed.Min-speed.Step,speed.Min+1,speed.Max+speed.Step})
-                Refuse(()=>Start(relief,transit,bad));
+                Refuse(()=>Start(relief,bad),"guardProjectileSpeed");
             using var json=JsonDocument.Parse(ScenarioRules.Describe(RidgeConfig.Standard,speed.Key,null));
-            foreach(var inactive in new[]{RidgeCombatRules.Original,RidgeCombatRules.District,(RidgeCombatRules)byte.MaxValue})
-            {
-                try { _=RidgeMountGeometry.Identity(inactive); }
-                catch(ArgumentOutOfRangeException) { continue; }
-                throw new InvalidOperationException($"Assigned a flight fit to {inactive}");
-            }
-            var profiles=json.RootElement.GetProperty("profiles").EnumerateArray().ToArray();
-            var fit=RecordedGeometry(RidgeCombatRules.Grounded);
+            var fit=RidgeScaleData.GroundedGeometry;
             Require(fit!=LaunchGeometry && fit.Length==LaunchGeometry.Length &&
-                fit.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f'),"Missing distinct Grounded contact identity");
-            Require(profiles.Select(row=>row.GetProperty("simulation").GetInt32()).SequenceEqual(new[]{
-                (int)RidgeCombatRules.Transit,(int)RidgeCombatRules.Braced,(int)RidgeCombatRules.Grounded}),
-                "Launch rules must list only Transit, Braced and Grounded");
-            foreach(var row in profiles)
-            {
-                var rules=(RidgeCombatRules)row.GetProperty("simulation").GetInt32();
-                Require(row.GetProperty("name").GetString()==rules.ToString() &&
-                    row.GetProperty("patrolGeometry").GetString()==RecordedGeometry(rules),$"Wrong {rules} fit in rules");
-            }
+                fit.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f') &&
+                json.RootElement.GetProperty("patrolGeometry").GetString()==fit, "Wrong contact geometry in rules");
             var field=json.RootElement.GetProperty("fields")[0];
             Require(field.GetProperty("initial").GetInt32()==speed.Initial &&
                 !field.GetProperty("live").GetBoolean() && field.GetProperty("unit").GetString()?.Trim()=="mm/s" &&
                 json.RootElement.GetProperty("aimRevision").GetInt32()==RidgeMountGeometry.AimRevision,
                 "Launch rules lost launch scope or geometry");
 
-            RecordedMatch Original(RidgeMap map)
+            RecordedMatch Played(RidgeMap map,int? value=null)
             {
-                var game=Start(map,RidgeCombatRules.Original);
+                var game=Start(map,value);
                 using var record=game.Record(1,1,watch:true);
-                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Transit control deployment");
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Projectile control deployment");
                 game.Step();
                 return record.Capture();
             }
-            RejectRecording(()=>ScenarioCommand.RecordCombat(Original(prior).Encode(),transit),"non-relief Transit baseline");
-            var source=Original(relief);
-            var baseline=source.Encode();
-            var usual=ScenarioCommand.RecordCombat(baseline,transit);
-            var fast=ScenarioCommand.RecordCombat(baseline,transit,speed.Max);
-            ArchiveEventGrammar(source.Fork(source.EndTick));
-            ArchiveEventGrammar(Start(relief,RidgeCombatRules.District));
+            var usual=Played(relief);
+            var fast=Played(relief,speed.Max);
             ArchiveEventGrammar(fast.Fork(fast.EndTick));
-            WideArchiveFence(Start(relief,transit));
-            var flying=Start(relief.WithCapes(),transit,speed.Min);
+            WideArchiveFence(Start(relief));
+            var flying=Start(relief,speed.Min);
             using(var ledger=flying.Record(watch:true))
             {
                 Require(flying.Apply(0,Ready) && flying.Apply(1,Ready),"Flight archive deployment");
@@ -843,26 +737,20 @@ namespace Crossing
                 Require(flightClip.Staged && flightClip.Fork(flightClip.EndTick).SaveState().SequenceEqual(flying.SaveState()),
                     "Replaying a staged ledger changed a flight");
             }
-            Require(source.GuardSpeedMmPerSecond==0 && usual.GuardSpeedMmPerSecond==speed.Initial &&
-                fast.GuardSpeedMmPerSecond==speed.Max,"Record selected the wrong Transit speed");
-            RejectRecording(()=>ScenarioCommand.RecordCombat(fast.Encode(),transit),"Transit as its own baseline");
+            Require(usual.GuardSpeedMmPerSecond==speed.Initial && fast.GuardSpeedMmPerSecond==speed.Max,
+                "Record selected the wrong projectile speed");
             var library=new MatchLibrary(Path.Combine(folder,"transit"));
-            var saved=library.Store("Transit",fast);
+            var saved=library.Store("Fast projectiles",fast);
             var entry=library.List().Single();
             var match=library.Read(saved.Id);
             match.Verify();
             var end=match.Fork(match.EndTick);
-            Require(entry.CombatRules==transit && entry.GuardSpeedMmPerSecond==speed.Max &&
+            Require(entry.GuardSpeedMmPerSecond==speed.Max &&
                 match.Fork(0,0).GuardSpeedMmPerSecond==speed.Max && end.GuardSpeedMmPerSecond==speed.Max &&
                 end.View(0).GuardSpeedMmPerSecond==speed.Max && end.View(1).GuardSpeedMmPerSecond==speed.Max &&
                 end.AudienceView().GuardSpeedMmPerSecond==speed.Max &&
                 match.Encode().SequenceEqual(fast.Encode()),"Resume or seek changed the launch profile");
-            var braced=ScenarioCommand.RecordCombat(baseline,RidgeCombatRules.Braced,speed.Max);
-            var grounded=ScenarioCommand.RecordCombat(baseline,RidgeCombatRules.Grounded,speed.Max);
-            Require(braced.CombatRules==RidgeCombatRules.Braced && grounded.CombatRules==RidgeCombatRules.Grounded,
-                "Re-recording changed the requested contact law");
-            BracedArchive(braced,grounded,fast,library);
-            BracedArchive(grounded,braced,fast,library);
+            BracedArchive(fast,library);
             var quiet=usual.Fork(0,0);
             var other=fast.Fork(0,0);
             Require(RidgeWatchWorkload.ObservationHash(quiet.AudienceView())!=
@@ -872,127 +760,86 @@ namespace Crossing
             var window=usual.Window(0,0,0,0);
             int revision=note.aimRevision;
             note.aimRevision=ClearanceAimRevision;
-            RejectRecording(()=>note.Bind(window,"stale"),"v1 Transit issue with current recording");
+            RejectRecording(()=>note.Bind(window,"stale"),"stale aim issue with current recording");
             note.aimRevision=revision;
             note.Bind(window,"right");
-            Require(note.boardVersion==relief.BoardVersion && note.aimRevision==RidgeMountGeometry.AimRevision &&
-                note.guardSpeedMmPerSecond==speed.Initial && note.patrolGeometry==LaunchGeometry,
-                "Lost Transit profile in issue");
+            Require(note.boardVersion==RidgeMap.Version && note.aimRevision==RidgeMountGeometry.AimRevision &&
+                note.guardSpeedMmPerSecond==speed.Initial && note.patrolGeometry==fit,
+                "Lost projectile profile in issue");
 
-            var capes=relief.WithCapes();
-            var coast=ScenarioCommand.RecordCombat(Original(capes).Encode(),transit,speed.Max);
-            var savedCoast=library.Store("Capes",coast);
+            var compact=RidgeMap.Generate(ScenarioRules.DefaultSeed,true);
+            var coast=Played(compact,speed.Max);
+            var savedCoast=library.Store("Compact",coast);
             var reopened=library.Read(savedCoast.Id);
             reopened.Verify();
             var headland=reopened.Fork(reopened.EndTick);
-            Require(saved.Board==relief.Code && savedCoast.Board==capes.Code && saved.Board!=savedCoast.Board &&
-                end.BoardVersion==RidgeMap.ReliefVersion && headland.BoardVersion==RidgeMap.CapeVersion &&
-                end.View(0).Layout.SameSurvey(relief.AtScale()) && headland.View(0).Layout.SameSurvey(capes.AtScale()) &&
-                reopened.Encode().SequenceEqual(coast.Encode()),"Lost exact Transit survey on restore");
+            SeatPacket(headland.View(0),out var packet);
+            Require(saved.Board==relief.Code && savedCoast.Board==compact.Code && saved.Board!=savedCoast.Board &&
+                end.View(0).Layout.SameSurvey(relief) && headland.View(0).Layout.SameSurvey(compact) &&
+                packet.Layout.SameSurvey(compact) && reopened.Encode().SequenceEqual(coast.Encode()),
+                "Lost exact survey on restore or publication");
             using var summary=JsonDocument.Parse(ScenarioFiles.Json(ScenarioFiles.Summary(reopened)));
             var fields=summary.RootElement;
-            Require(fields.GetProperty("BoardVersion").GetInt32()==capes.BoardVersion &&
-                fields.GetProperty("BoardCode").GetString()==capes.Code &&
+            Require(fields.GetProperty("BoardVersion").GetInt32()==RidgeMap.Version &&
+                fields.GetProperty("BoardCode").GetString()==compact.Code &&
                 fields.GetProperty("aimRevision").GetInt32()==RidgeMountGeometry.AimRevision &&
-                fields.GetProperty("patrolGeometry").GetString()==LaunchGeometry &&
+                fields.GetProperty("patrolGeometry").GetString()==fit &&
                 fields.GetProperty("guardSpeedMmPerSecond").GetInt32()==speed.Max,
                 "Recording summary lost survey or launch profile");
 
-            // The gully family crosses the byte boundary. Use real orders
-            // and a fresh library reader so a narrowed survey cannot pass
-            // through a cached entry, a shared board code or a rebuilt map.
-            var lastShape=RidgeMap.Generate(RidgeMap.ShelfVariants-1);
-            var firstShape=RidgeMap.Generate(615,true);
-            var bank=relief.WithHeadlands();
-            foreach(var (map,extension) in new[]{
-                (bank,bank[RidgeMap.Fields-1]),
-                (lastShape.WithFrontier(false,true).WithCoast().WithGullies(),(int)byte.MaxValue),
-                (firstShape.WithFrontier(true,false).WithCoast().WithGullies(),byte.MaxValue+1),
-                (lastShape.WithFrontier(true,true).WithCoast().WithGullies(),265),
-                (firstShape.WithFrontier(false,false).WithCoast().WithOutcrops(),266),
-                (lastShape.WithFrontier(true,true).WithCoast().WithOutcrops(),285),
-                (firstShape.WithFrontier(false,false).WithCoast().WithForeland(),286),
-                (lastShape.WithFrontier(true,true).WithCoast().WithForeland(),305),
-                (firstShape.WithFrontier(false,false).WithCoast().WithTerraces(),306),
-                (lastShape.WithFrontier(true,true).WithCoast().WithTerraces(),325),
-                (firstShape.WithFrontier(false,false).WithCoast().WithFolds(),326),
-                (lastShape.WithFrontier(true,true).WithCoast().WithFolds(),345),
-                (firstShape.WithFrontier(false,false).WithCoast().WithEstuary(),346),
-                (lastShape.WithFrontier(true,true).WithCoast().WithEstuary(),365) })
-            {
-                var test=ScenarioCommand.RecordCombat(Original(map).Encode(),transit);
-                var item=library.Store("Transit "+map.Code,test);
-                var reload=new MatchLibrary(library.Folder).Read(item.Id);
-                reload.Verify();
-                var restored=reload.Fork(reload.EndTick);
-                SeatPacket(restored.View(0),out var packet);
-                Require(item.Board==map.Code && reload.Encode().SequenceEqual(test.Encode()) &&
-                    restored.CombatRules==transit && restored.BoardVersion==map.BoardVersion &&
-                    packet.CombatRules==transit && packet.Layout.SameSurvey(map.AtScale()) &&
-                    packet.Layout.Headlands && packet.Layout.Gullies==(map!=bank) &&
-                    packet.Layout.Outcrops==(map.BoardVersion>=RidgeMap.OutcropVersion) &&
-                    packet.Layout.Foreland==(map.BoardVersion>=RidgeMap.ForelandVersion) &&
-                    packet.Layout.Terraces==(map.BoardVersion>=RidgeMap.TerraceVersion) &&
-                    packet.Layout.Folded==(map.BoardVersion>=RidgeMap.FoldVersion) &&
-                    packet.Layout.Estuary==(map.BoardVersion==RidgeMap.EstuaryVersion) &&
-                    packet.Layout[RidgeMap.Fields-1]==extension,
-                    $"Lost Transit survey {map.Code} at extension {extension}");
-            }
-
             // Corrupt inner data while regenerating the outer digests. The
             // alternate valid speed must also fail on a skipped mark or edit.
-            static int Geometry(byte[] state) => GeometryOffset(state,RidgeCombatRules.Transit);
             static void ChangeSpeed(byte[] state,int value) => BinaryPrimitives.WriteInt32LittleEndian(
-                state.AsSpan(Geometry(state)+LaunchGeometry.Length),value);
+                state.AsSpan(GeometryOffset(state)+RidgeScaleData.GroundedGeometry.Length),value);
             static void ChangeRevision(byte[] state,int value)
             {
-                var field=state.AsSpan(Geometry(state)-sizeof(int));
+                var field=state.AsSpan(GeometryOffset(state)-sizeof(int));
                 Require(BinaryPrimitives.ReadInt32LittleEndian(field)==RidgeMountGeometry.AimRevision,
-                    "Missing current Transit aim revision");
+                    "Missing current projectile aim revision");
                 BinaryPrimitives.WriteInt32LittleEndian(field,value);
             }
             var current=end.SaveState();
-            Require(Duel.RestoreState(current).SaveState().SequenceEqual(current),"Current Transit checkpoint changed");
+            Require(Duel.RestoreState(current).SaveState().SequenceEqual(current),"Current projectile checkpoint changed");
             foreach(int invalid in new[]{ClearanceAimRevision,RidgeMountGeometry.AimRevision+1})
             {
                 var altered=(byte[])current.Clone();
                 ChangeRevision(altered,invalid);
-                RejectRecording(()=>Duel.RestoreState(altered),$"Transit aim revision {invalid}");
+                RejectRecording(()=>Duel.RestoreState(altered),$"projectile aim revision {invalid}");
             }
             var badState=end.SaveState();
-            ReplaceGeometry(badState,transit,RidgeCombatRules.Grounded);
-            RejectRecording(()=>Duel.RestoreState(badState),"Grounded fit on Transit");
+            ReplaceGeometry(badState);
+            RejectRecording(()=>Duel.RestoreState(badState),"stale Patrol fit");
             badState=end.SaveState();
-            badState[Geometry(badState)]^=1;
+            badState[GeometryOffset(badState)]^=1;
             RejectRecording(()=>Duel.RestoreState(badState),"unknown Patrol mount geometry");
             badState=end.SaveState();
             ChangeSpeed(badState,speed.Min+1);
             RejectRecording(()=>Duel.RestoreState(badState),"off-step Guard speed");
             int last=Array.FindLastIndex(match.Marks,m=>m.State!=null && m.Tick>0);
-            Require(last>0,"Missing later Transit checkpoint");
+            Require(last>0,"Missing later projectile checkpoint");
             var old=match.Marks[last];
             var stale=old.State!.ToArray();
             ChangeRevision(stale,ClearanceAimRevision);
             match.Marks[last]=new MatchMark(old.Tick,old.Applied,MatchRecording.Fingerprint(stale),stale);
-            RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"v1 Transit checkpoint in current history");
+            RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"Obsolete aim checkpoint in current history");
             var alternate=coast.Marks.Single(m=>m.Tick==old.Tick && m.Applied==old.Applied && m.State!=null);
             match.Marks[last]=alternate;
-            RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"mixed Transit surveys");
+            RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"mixed surveys");
             RejectRecording(()=>library.Store("Cross survey",match),"save with a changed relief survey");
             var mixed=old.State!.ToArray();
             ChangeSpeed(mixed,speed.Initial);
             match.Marks[last]=new MatchMark(old.Tick,old.Applied,MatchRecording.Fingerprint(mixed),mixed);
-            RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"mixed Transit speeds");
-            RejectRecording(()=>library.Store("Mixed",match),"save with mixed Transit speeds");
+            RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"mixed projectile speeds");
+            RejectRecording(()=>library.Store("Mixed",match),"save with mixed projectile speeds");
 
-            var staged=Start(relief,transit,speed.Min);
+            var staged=Start(relief,speed.Min);
             using var edit=staged.Record(1,1,watch:true);
             using(new Scenario.Edit(staged)) { }
             var fixture=RecordedMatch.Read(edit.Capture().Encode());
-            Require(fixture.GuardSpeedMmPerSecond==speed.Min,"Lost minimum Transit speed");
+            Require(fixture.GuardSpeedMmPerSecond==speed.Min,"Lost minimum projectile speed");
             ChangeSpeed(fixture.Inputs.Single(i=>i.Origin==InputOrigin.Fixture).Data!,speed.Max);
             RejectRecording(()=>RecordedMatch.Read(fixture.Encode()),"fixture changed the launch speed");
-            Console.WriteLine("PASS scaled relief Transit replay, save, Watch, issue, mount and speed controls");
+            Console.WriteLine("PASS projectile replay, save, Watch, issue, mount and speed controls");
         }
 
         internal static void CombatArchive()
@@ -1000,24 +847,11 @@ namespace Crossing
             var temporary=Directory.CreateTempSubdirectory("Crossing-CombatSave-");
             try
             {
-                SurveySaves(Path.Combine(temporary.FullName,"district"),ScenarioRules.DefaultSeed,RidgeCombatRules.District);
                 CombatIssues(temporary.FullName);
-                LiveFlightArchive(Path.Combine(temporary.FullName,"travelling"),RidgeCombatRules.Transit);
-                LiveFlightArchive(Path.Combine(temporary.FullName,"braced"),RidgeCombatRules.Braced);
-                LiveFlightArchive(Path.Combine(temporary.FullName,"grounded"),RidgeCombatRules.Grounded);
-                TransitArchive(temporary.FullName);
+                LiveFlightArchive(Path.Combine(temporary.FullName,"travelling"));
+                ProjectileArchive(temporary.FullName);
             }
             finally { temporary.Delete(true); }
-            foreach(var mode in new[]{(RidgeCombatRules)0,(RidgeCombatRules)6,RidgeCombatRules.District,RidgeCombatRules.Transit,
-                RidgeCombatRules.Braced,RidgeCombatRules.Grounded})
-            {
-                try
-                {
-                    _=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,worldScale:false,combatRules:mode);
-                    throw new Exception("Invalid rules reached an unscaled host");
-                }
-                catch(ArgumentException ex) when(ex.ParamName is "rules" or "combatRules") {}
-            }
         }
 
         internal static void MatchLibraryChecks()
@@ -1046,9 +880,9 @@ namespace Crossing
                     "Opening an empty library created files");
                 Reject<ArgumentException>(() => new MatchLibrary("local"), "relative folder");
                 const int seed = 68231;
-                SurveySaves(Path.Combine(root,"survey"),seed,RidgeCombatRules.Original);
+                SurveySaves(Path.Combine(root,"survey"),seed);
                 var live = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true,
-                    survey:RidgeMap.Generate(seed).WithFrontier(true, true), deployments:7);
+                    survey:RidgeMap.Generate(seed), deployments:7);
                 using var recording = live.Record(30, 12, watch:true);
                 Require(live.Apply(0, Ready), "Solo deployment");
                 var waiting = recording.Capture();
@@ -1274,32 +1108,34 @@ namespace Crossing
                 reopenedPlan.Orders.Add(new Directive(Maneuver.Stop,4));
                 Reject<InvalidDataException>(() => PlanRow.Encode(rows),"command budget");
 
-                // Recreate the v1 envelope around the same body. Only the
-                // absent draft count and library version differ.
-                int slot = 4 + size - System.Text.Encoding.UTF8.GetByteCount(title) - 1;
-                Require(bytes[slot]==0, "unexpected old save layout");
-                byte[] legacy = bytes.Take(slot).Concat(bytes.Skip(slot+1)).ToArray();
-                BinaryPrimitives.WriteInt32LittleEndian(legacy, size-1);
-                BinaryPrimitives.WriteInt32LittleEndian(legacy.AsSpan(8),1);
-                SHA256.HashData(legacy.AsSpan(4,size-1),legacy.AsSpan(3+size,SHA256.HashSizeInBytes));
-                File.WriteAllBytes(probe, legacy);
-                var retired = reopened.List().Single(e => e.Id == again.Id);
-                Require(!retired.CanResume && !retired.CanWatch && retired.Error.Contains("Incompatible"),
-                    "Offered a retired library format");
-                Reject<InvalidDataException>(() => reopened.Read(again.Id), "retired library format");
-                var imported = reopened.UpgradeCopy(again.Id, legacy, out byte[] converted);
-                Require(converted.SequenceEqual(bytes) && imported.FinalFingerprint == saved.FinalFingerprint &&
-                    File.ReadAllBytes(probe).SequenceEqual(legacy), "v1 save recovery");
-                var current = File.ReadAllBytes(FileFor(copy));
-                reopened.UpgradeCopy(copy.Id, current, out byte[] unchanged);
-                Require(unchanged.SequenceEqual(current), "Current save upgrade changed a draft");
-                Reject<InvalidDataException>(() => reopened.UpgradeCopy(first.Id, legacy, out _), "renamed old save");
-                legacy[4+size-1] ^= 1;
-                Reject<InvalidDataException>(() => reopened.UpgradeCopy(again.Id, legacy, out _), "bad old summary");
-                legacy[4+size-1] ^= 1;
-                legacy[^1] ^= 1;
-                Reject<InvalidDataException>(() => reopened.UpgradeCopy(again.Id, legacy, out _), "bad old payload");
-                Console.WriteLine("PASS offline v1 solo save, pending gestures, confirmation boundary and invalid draft rejection");
+                // Refuse both unmarked and retired extended layouts. The
+                // old extended marker could otherwise admit a plain Stop.
+                var retired=PlanRow.Encode(new[]{new PlanRow { Orders={new Directive(Maneuver.Stop,5)} }});
+                foreach(byte marker in new byte[]{1,0x81,0xc1})
+                {
+                    retired[0]=marker;
+                    RejectRecording(()=>PlanRow.Read(new BinaryReader(new MemoryStream(retired))),"obsolete plan layout");
+                }
+                // Digest every negative control. A failed listing or read must
+                // neither upgrade the file in place nor remove it.
+                foreach(var (offset,limit) in new[]{(2*sizeof(int),MatchLibrary.FormatVersion),
+                    (4*sizeof(int),RecordedMatch.FileVersion),(5*sizeof(int),Duel.SimulationVersion),
+                    (6*sizeof(int),Duel.StateFormat),(7*sizeof(int),RidgeConfig.Version),(8*sizeof(int),RidgeMap.Version)})
+                    for(int version=0;version<limit;++version)
+                    {
+                        altered=bytes.ToArray();
+                        BinaryPrimitives.WriteInt32LittleEndian(altered.AsSpan(offset),version);
+                        Sign(altered);
+                        File.WriteAllBytes(probe,altered);
+                        var unavailable=reopened.List().Single(e=>e.Id==again.Id);
+                        Require(!unavailable.CanResume && !unavailable.CanWatch && unavailable.Error.Length>0,
+                            $"Offered retired save header {offset}/{version}");
+                        RejectRecording(()=>reopened.Read(again.Id),$"retired save header {offset}/{version}");
+                        Require(File.ReadAllBytes(probe).SequenceEqual(altered),"Rejected save changed");
+                    }
+                File.WriteAllBytes(probe,bytes);
+                Require(reopened.Read(again.Id).Encode().SequenceEqual(saved.Encode()),
+                    "Current save stopped loading after format refusals");
                 Console.WriteLine($"PASS library {valid.Length} full replays, seed {seed}, board {first.Board}, " +
                     "resume, finished play, eligibility, integrity, version, path and retention checks");
             }

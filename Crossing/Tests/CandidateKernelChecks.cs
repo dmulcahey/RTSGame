@@ -147,7 +147,7 @@ namespace Crossing
             // The effective reach belongs to this cut. Reuse the same input
             // columns and kernel through increases, decreases and restoration.
             int field=RidgeConfig.IndexOf("Scout.sightMm");
-            var spec=RidgeConfig.WorldSetting(field);
+            var spec=RidgeConfig.Setting(field);
             var rules=RidgeConfig.Standard;
             int original=rules[field],cell=rules.Sight(Hull.Scout);
             for(int i=1;i<=w;i++) { xs[i]=(i-1)*cell; ys[i]=xs[i]-1; }

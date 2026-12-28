@@ -1,5 +1,6 @@
 """Exercise one receipt-bound, ordinary signed Stage under a fresh offscreen profile."""
 import argparse
+import ast
 import csv
 import json
 import math
@@ -12,10 +13,12 @@ import sys
 import tempfile
 
 import feature_evidence
+from multiplayer import TRIVIA
 import player_native
 import toolchain
 import workspace
 from unity_log import check_shutdown
+from watch_defaults import settings_map
 from watch_graphics import MODES
 from workspace import require, sha, unique
 
@@ -24,10 +27,25 @@ sys.path[:0] = [str(ROOT / ".agents/skills/crossing-release/scripts"), str(ROOT 
 import isolation
 import release
 
-FRESH_CHECKS = "Crossing/Tests/BoardLibraryChecks.cs"
+BOARD = "Crossing/Assets/Core/RidgeBoard.cs"
+LAYOUT = "Crossing/Assets/Core/RidgeLayout.cs"
+FRONTIER = "Crossing/Assets/Core/RidgeFrontier.cs"
 COAST = "Crossing/Assets/Core/RidgeCoast.cs"
+DUEL = "Crossing/Assets/Core/Duel.cs"
+MOUNT = "Crossing/Assets/Core/RidgeScale.cs"
+SCALE_DATA = "Crossing/Assets/Core/RidgeScaleData.cs"
+LOCAL = "Crossing/Assets/Client/RidgeLocalSettings.cs"
+DEFAULTS = {"ReportPolicy": "Crossing/Assets/Link/ReportChanges.cs",
+            "MatchIssue": "Crossing/Assets/Core/MatchIssue.cs",
+            "RidgeFormation": "Crossing/Assets/Core/RidgeFormation.cs"}
+STAGE = "Crossing/Assets/Client/StageSmoke.cs"
 SCENARIO = "Crossing/Tools/scenario.sh"
-MENU_INPUTS = (FRESH_CHECKS, COAST, SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh")
+MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
+               "Crossing/Assets/Core/RidgeShelf.cs", "Crossing/Assets/Core/RidgeConfig.cs",
+               LOCAL, *DEFAULTS.values(),
+               "Crossing/Assets/Client/RidgeBoardMenu.cs", "Crossing/Assets/Client/RidgeSpectator.cs",
+               "Crossing/Tests/ScenarioFiles.cs", "Crossing/Tests/ScenarioCommand.cs",
+               SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh")
 
 
 def built(log):
@@ -90,43 +108,176 @@ def results(text):
                 display=feature_evidence.display(text, scope="offscreen"))
 
 
+def survey_bounds(*sources):
+    # Public wire limits are independent of Width, Height and the player's
+    # SurveyDimensions helper. Resolve only the integer arithmetic they use.
+    terms = {}
+    for declaration in re.findall(r"constint([^;]+);", "".join(sources)):
+        for field in declaration.split(","):
+            key, _, expression = field.partition("=")
+            terms.setdefault(key, []).append(expression)
+
+    def value(key, path=()):
+        require(key not in path and len(terms.get(key, ())) == 1, f"Unresolved survey limit {key}")
+        expression = re.sub(r"\b(?:RidgeMap|RidgeCoast|RidgeLayout)\.", "", terms[key][0])
+        def integer(node):
+            if isinstance(node, ast.Name):
+                return value(node.id, path + (key,))
+            if isinstance(node, ast.Constant) and type(node.value) is int:
+                return node.value
+            if isinstance(node, ast.BinOp):
+                a, b = integer(node.left), integer(node.right)
+                if isinstance(node.op, ast.Add):
+                    return a + b
+                if isinstance(node.op, ast.Sub):
+                    return a - b
+                if isinstance(node.op, ast.Mult):
+                    return a * b
+                # Physical dimensions are nonnegative. C# integer division
+                # rounds a partial survey step down before adding clearance.
+                if isinstance(node.op, ast.Div) and a >= 0 and b > 0:
+                    return a // b
+            raise ValueError(f"Unsupported survey limit {key}")
+        try:
+            return integer(ast.parse(expression, mode="eval").body)
+        except SyntaxError as error:
+            raise ValueError(f"Invalid survey limit {key}") from error
+
+    left, right, top, bottom = map(value, ("MinX", "MaxX", "LowestY", "MaxY"))
+    width, height = right - left, bottom - top
+    require(left + right == 2 * value("OriginX") and min(width, height) > 1000 and
+            width % 1000 == height % 1000 == 0 and value("BasinEnd") > value("MaxStation") >= 0 and
+            value("StationStep") > 0, "Invalid standard survey bounds")
+    # A falsely labelled survey with the unextended limits strands
+    # skimmers when a headland fills its shelf. Check the chart itself.
+    step, offing = value("StationStep"), value("Offing")
+    clearance = value("SoundingMargin") + offing
+    require(offing >= 0 and offing % step == 0 and
+            value("Reach") == value("ShelfReach") + offing and
+            value("ReturnWidth") == value("FlankReach") + offing and
+            2 * value("StandOff") < clearance <= 2 * value("StandOff") + step,
+            "Invalid coastal turning clearance")
+    return dict(width=width // 1000, height=height // 1000, marginMm=width // 2, topMm=top, bottomMm=bottom,
+                basinEndMm=value("BasinEnd"), stationStepMm=value("StationStep"), maxStationMm=value("MaxStation"))
+
+
 def fresh_survey(project):
-    """Resolve the independent fresh-roll assertion in the selected build's sources."""
+    """Bind an ordinary fresh roll and its physical replay profile to the sealed build."""
     def source(name):
         path = project / name
         require(path.is_file() and path.resolve() == path, f"Missing or linked survey source: {name}")
-        return re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(encoding="utf-8-sig"), flags=re.S)
+        # The same C# token filter as preflight. Ignore examples in strings
+        # and comments. Keep only the identity and catalogue key literals.
+        def literal(m):
+            if m[0].startswith("/"):
+                return " "
+            if name == LOCAL and re.fullmatch(r'"\w+"', m[0]):
+                return m[0]
+            return m[0] if name == SCALE_DATA and re.fullmatch(r'"[a-f0-9]{64}"', m[0]) else '""'
+        return "".join(TRIVIA.sub(literal, path.read_text(encoding="utf-8-sig")).split())
 
-    # BoardLibraryChecks independently reconstructs the required fresh coast.
-    # Older families can remain available for saves. A higher version can
-    # exist before promotion. Neither the roll nor the menu sets this oracle.
-    checks = source(FRESH_CHECKS)
-    names = re.findall(r"\bregular\.BoardVersion\s*==\s*RidgeMap\.(\w+)Version\b", checks)
-    require(len(names) == 1, "Need one fresh survey assertion in BoardLibraryChecks")
-    name = names[0]
-    require(re.search(rf"\bregular\.SameSurvey\(\s*basis\.With{name}\(\s*\)\s*\)", checks),
-            "Fresh survey assertion disagrees with its independent construction")
-    coast = source(COAST)
-    versions = re.findall(rf"\b{name}Version\s*=\s*([1-9]\d*)\s*[,;]", coast)
-    require(len(versions) == 1, f"Need one declared {name}Version in RidgeCoast")
-    return dict(family=name, version=int(versions[0]))
+    def one(code, pattern, field):
+        found = re.findall(pattern, code)
+        require(len(found) == 1, f"Need one current {field} declaration")
+        return found[0]
+
+    # Only a playable result of this exact draw may become the new map.
+    # Failed validation must leave the caller's prior map untouched.
+    body = r"\([^{};]*\)\{((?:[^{}]|\{[^{}]*\})*)\}"
+    roll = one(source(BOARD), "publicstaticboolTryRollBoard" + body, "RidgeMap.TryRollBoard")
+    direct = ("revised=template!;if(!RidgeConfig.Setting(RidgeConfig.CoverIndex).Accepts(cover))returnfalse;"
+              "try{varboard=GenerateSurvey(seed&int.MaxValue,compact,cover,template?.Expanded??true,"
+              "template?.Rich??true,template?.Capacity??MaxStarts);"
+              "if(!board.Playable())returnfalse;revised=board;returntrue;}"
+              "catch(UnsupportedOpening){returnfalse;}")
+    require(roll == direct,
+            "Fresh board must use the direct GenerateSurvey result")
+    layout = source(LAYOUT)
+    # The draw is also the production replay contract. Check direct
+    # forwarding independently of the draw body. A block search starting
+    # at an expression-bodied wrapper can accidentally read the next method.
+    construct = ("privatestaticRidgeMapGenerateSurvey(intseed,boolcompact,intcoverCount,"
+                 "boolexpanded,boolrich,intcapacity)=>newRidgeMap(DrawSurvey("
+                 "seed,compact,coverCount,expanded,rich,capacity)){sourceSeed=seed};")
+    require(layout.count(construct) == 1 and layout.count("privatestaticRidgeMapGenerateSurvey(") == 1,
+            "Missing direct current survey construction")
+    draw = one(layout, r"internalstaticint\[\]DrawSurvey" + body, "RidgeMap.DrawSurvey")
+    require(draw.count("return") == 1 and draw.endswith(
+        "parameters[Extension]=CurrentExtension(seed,expanded,rich);returnparameters;"),
+        "Missing current survey draw")
+    version = one(layout.partition("publicsealedpartialclassRidgeMap{")[2],
+                  r"publicconstintVersion=([1-9]\d*)[,;]", "RidgeMap.Version")
+    speed = one(source(DUEL), r'GuardProjectileSpeed=newRidgeSetting\("","","",([1-9][\d_]*),',
+                "Duel.GuardProjectileSpeed")
+    mount = source(MOUNT)
+    aim = one(mount, r"internalconstintAimRevision=([1-9]\d*);", "RidgeMountGeometry.AimRevision")
+    require("Identity()=>RidgeScaleData.GroundedGeometry;" in mount, "Missing Grounded mount identity")
+    geometry = one(source(SCALE_DATA), r'internalconststringGroundedGeometry="([a-f0-9]{64})";',
+                   "RidgeScaleData.GroundedGeometry")
+    # Compare the printed catalogue and effective profile to the sealed
+    # defaults. Reading only those two observations permits coordinated drift.
+    local = source(LOCAL)
+    owners = {owner: source(path) for owner, path in DEFAULTS.items()}
+    def initial(value):
+        if value == "(int)HdrPreference.Auto":
+            return int(one(local, r"enumHdrPreference\{Auto=(\d+),", value))
+        if value.isdecimal():
+            return int(value)
+        owner, _, key = value.partition(".")
+        require(owner in owners and key.isidentifier(), f"Unknown local default {value}")
+        return int(one(owners[owner], r"(?:constint|,)" + key + r"=(\d+)[,;]", value))
+    fields = re.findall(r'=Define\("(\w+)","[^"]*",([^,]+),', local)
+    require(fields and len(fields) == local.count("=Define("), "Incomplete local defaults")
+    defaults = unique((key, initial(value)) for key, value in fields)
+    return dict(version=int(version), guardSpeedMmPerSecond=int(speed), aimRevision=int(aim),
+                patrolGeometry=geometry, localDefaults=defaults, **survey_bounds(layout, source(FRONTIER), source(COAST)))
 
 
 def menu_result(text, draws=None, *, project=None):
     mode = graphics(text)
     def one(pattern):
-        found = re.findall("^"+pattern+"$", text, re.M)
-        require(len(found) == 1, "Missing or duplicate menu evidence: "+pattern.split("(")[0])
-        return found[0]
-    entropy, repeat, board, survey, width, relief, rules, sky, quality = one(
+        prefix = pattern.partition("=")[0] + "="
+        rows = [line for line in lines if line.startswith(prefix)]
+        match = len(rows) == 1 and re.fullmatch(pattern, rows[0])
+        require(match, "Missing, malformed or duplicate menu evidence: " + prefix)
+        return match.groups()
+    lines = [line for line in text.splitlines() if line.startswith("Stage ")]
+    entropy, repeat, board, survey, width, height, relief, rules, sky, quality = one(
         r"Stage menu draws=(-?\d+,-?\d+) repeated=(True|False) board=([A-F0-9]{8}) v=(\d+) "
-        r"width=(\d+) relief=(True|False) pov=-1 rules=(\S+) sky=(\w+) quality=(.+)")
+        r"width=(\d+) height=(\d+) relief=(True|False) pov=-1 rules=([A-F0-9]{8}) sky=(\w+) quality=(.+)")
     require((repeat == "True") == (draws is not None) and
             (draws is None or entropy == ",".join(map(str, draws))), "Wrong entropy source")
     expected = fresh_survey(project or ROOT)
-    require(survey == str(expected["version"]) and relief == "True" and sky == "Day",
-            f"Unexpected menu map or opening light: expected {expected['family']} v{expected['version']} "
-            f"with relief and Day, saw v{survey} relief={relief} sky={sky}")
+    require(survey == str(expected["version"]) and (int(width), int(height)) == (expected["width"], expected["height"])
+            and relief == "True" and sky == "Day",
+            f"Unexpected menu map or opening light: expected v{expected['version']} {expected['width']}x{expected['height']} "
+            f"with relief and Day, saw v{survey} {width}x{height} relief={relief} sky={sky}")
+    margin, top, bottom, full_width, full_height, fresh, reaches, drift, cliffs = one(
+        r"Stage geometry marginMm=(\d+) topMm=(-?\d+) bottomMm=(-?\d+) "
+        r"expectedWidth=(\d+) expectedHeight=(\d+) expectedBoard=([A-F0-9]{8}) "
+        r"sameSurvey=True expanded=True rich=True freePlacement=True "
+        r"mainReaches=([1-9]\d*) channelDriftMm=([1-9]\d*) cliffWalls=([1-9]\d*)")
+    require((int(margin), int(top), int(bottom)) == (expected["marginMm"], expected["topMm"], expected["bottomMm"])
+            and (full_width, full_height, fresh) == (width, height, board) and int(drift) < int(margin),
+            "Menu geometry differs from the sealed bounds or independent roll")
+    bank, bank_indices, bank_triangles, bank_width, channel, channel_indices, channel_triangles, end, span = map(int, one(
+        r"Stage terrain bankVertices=(\d+) bankIndices=(\d+) bankTriangles=(\d+) bankWidthMm=(\d+) "
+        r"channelVertices=(\d+) channelIndices=(\d+) channelTriangles=(\d+) "
+        r"channelEndMm=(\d+) channelSpanMm=(\d+) habitat=True heights=True foliage=True"))
+    # Matching bounds and live materials alone can describe an empty draw.
+    for name, vertices, indices, triangles in (("bank", bank, bank_indices, bank_triangles),
+                                                ("channel", channel, channel_indices, channel_triangles)):
+        require(vertices >= 3 and triangles > 0 and indices == 3 * triangles,
+                f"Invalid {name} terrain mesh: {vertices} vertices, {indices} indices, {triangles} triangles")
+    station = expected["basinEndMm"] - end
+    require(bank_width == 2 * int(margin) and int(drift) <= span <= bank_width
+            and end > 0 and abs(station) <= expected["maxStationMm"] and station % expected["stationStepMm"] == 0,
+            "Rendered terrain does not cover the active catchment")
+    standard, speed, catalogue = one(
+        r"Stage defaults ordinary=True defaults=True standardRules=([A-F0-9]{8}) guardSpeedMmPerSecond=(\d+) local=(\S+)")
+    defaults = settings_map(catalogue)
+    require(standard == rules and int(speed) == expected["guardSpeedMmPerSecond"] and defaults == expected["localDefaults"],
+            "Wrong menu rules, speed or defaults")
     across, along, rise, dry, x, y = one(
         r"Stage landform acrossMm=(\d+) alongMm=(\d+) shoreRiseMm=(\d+) dry=(True|False) approach=(-?\d+),(-?\d+)")
     require(min(int(across), int(along), int(rise)) > 0 and dry == "True",
@@ -142,7 +293,12 @@ def menu_result(text, draws=None, *, project=None):
     require(floor == litter == ballast == "True",
             f"Ordinary presentation fallback: floor={floor} litter={litter} ballast={ballast}")
     return dict(draws=list(map(int, entropy.split(","))), repeated=draws is not None, board=board,
-                survey=int(survey), width=int(width), rules=rules, sky=sky, quality=quality, shader=shader,
+                survey=int(survey), width=int(width), height=int(height), rules=rules, sky=sky, quality=quality,
+                shader=shader, localDefaults=defaults,
+                terrain=dict(mainReaches=int(reaches), channelDriftMm=int(drift), cliffWalls=int(cliffs),
+                             bankVertices=bank, bankIndices=bank_indices, bankTriangles=bank_triangles, bankWidthMm=bank_width,
+                             channelVertices=channel, channelIndices=channel_indices, channelTriangles=channel_triangles,
+                             channelEndMm=end, channelSpanMm=span),
                 landform=dict(acrossMm=int(across), alongMm=int(along), shoreRiseMm=int(rise), approach=[int(x), int(y)]),
                 inspection=dict(patrol=int(patrol), seat=int(seat), at=[int(gx), int(gy)]),
                 frames=int(frames), tick=int(tick), applied=int(applied), replay=digest, graphics=mode,
@@ -175,8 +331,19 @@ def menu_poses(poses, result):
                 for k in ("x","y","z","range","qx","qy","qz","qw")), "Overview did not return")
 
 
+def menu_settings(path, result):
+    require(path.is_file() and not path.is_symlink(), "Missing or linked effective settings")
+    digest = sha(path)
+    rows = path.read_text(encoding="utf-8-sig").splitlines()
+    require(rows and all(re.fullmatch(r"\w+=\d+", row) for row in rows), "Malformed effective settings")
+    effective = unique((key, int(value)) for key, value in (line.split("=") for line in rows))
+    require(effective == result["localDefaults"] and sha(path) == digest, "Changed ordinary menu settings")
+    return digest
+
+
 def menu_files(folder, result):
     from PIL import Image
+    settings = menu_settings(folder / "settings.txt", result)
     with (folder / "frames.csv").open() as rows:
         poses = list(csv.DictReader(rows))
     menu_poses(poses, result)
@@ -188,7 +355,7 @@ def menu_files(folder, result):
                     any(b>a for a, b in image.getextrema()), f"Invalid frame {path.name}")
         images[path.name] = sha(path)
     require(len(set(images.values())) > 1, "Static menu sequence")
-    return {**images, **{name: sha(folder/name) for name in ("settings.txt", "frames.csv", "menu.rcm")}}
+    return {**images, "settings.txt": settings, **{name: sha(folder/name) for name in ("frames.csv", "menu.rcm")}}
 
 
 def verify_menu_recording(project, path, report):
@@ -202,9 +369,15 @@ def verify_menu_recording(project, path, report):
     require(sha(path) == digest and isinstance(replay, dict), "Invalid or changed menu recording")
     result = report["result"]
     expected = fresh_survey(project)
-    require(result["survey"] == expected["version"], "Changed fresh survey contract")
-    for key, value in dict(BoardVersion=expected["version"], BoardCode=result["board"], WorldScale=True,
-                           Staged=False, rules=result["rules"], StartTick=0, EndTick=result["tick"],
+    require(result["survey"] == expected["version"] and
+            all(result.get(key) == expected[key] for key in ("width", "height", "localDefaults")),
+            "Changed fresh survey contract")
+    for key, value in dict(BoardVersion=expected["version"], layoutVersion=expected["version"],
+                           BoardCode=result["board"], Seed=result["draws"][0] & 0x7fffffff,
+                           guardSpeedMmPerSecond=expected["guardSpeedMmPerSecond"],
+                           aimRevision=expected["aimRevision"], patrolGeometry=expected["patrolGeometry"],
+                           paired=True, FreeSites=True, CanWatch=True, Solo=False, Staged=False,
+                           rules=result["rules"], StartTick=0, EndTick=result["tick"],
                            InputCount=result["applied"], FinalFingerprint=result["replay"]).items():
         require(type(replay.get(key)) is type(value) and replay[key] == value,
                 f"Menu recording {key}: expected {value}, saw {replay.get(key)}")
@@ -227,6 +400,7 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
                         bool(path.stat().st_mode & 0o111) == (key in seal["executables"]),
                         f"Changed sealed menu input: {key}")
         verify_inputs()
+        fresh_survey(project)  # Refuse an obsolete roll or profile before player admission.
         report = run_player(out, expected, wait, menu, draws, project, installed)
         verify_inputs()
         report["freshSurvey"] = verify_menu_recording(project, out/"menu/menu.rcm", report)

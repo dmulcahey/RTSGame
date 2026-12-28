@@ -67,10 +67,10 @@ namespace Crossing
             if(reason.Length!=0 || !Landmark(kind)) return reason;
             var duplicate=v.ExistingLandmark(kind);
             if(duplicate!=LandmarkStatus.None) return duplicate==LandmarkStatus.Deployed ? "Already in the field." : "Already in production.";
-            // A scaled producer pays against the caller's precise position.
             // Eligibility is independent of the optional automatic search.
-            bay=v.Layout.WorldScale ? (byte)1 : RidgeFabrication.Choose(v,producer);
-            return bay==0 ? "Clear a full-size assembly bay beside the producer." : "";
+            // The exact placement is checked against the caller's position.
+            bay=1;
+            return "";
         }
 
         public static string Eligible(DuelView v,Contact producer,Hull kind) =>
@@ -94,7 +94,7 @@ namespace Crossing
         public static string Eligible(DuelView v,Contact producer,Hull kind,Directive order)
         {
             string reason=Eligible(v,producer,kind);
-            if(reason!="" || !v.Layout.WorldScale || !Landmark(kind)) return reason;
+            if(reason!="" || !Landmark(kind)) return reason;
             if((order.Flags&OrderFlags.Exact)!=0) return RidgeFabrication.AssemblyNeed(v,producer,kind,order);
             return RidgeFabrication.Choose(v,producer)!=0 ? "" : "Choose an assembly position.";
         }
@@ -229,7 +229,7 @@ namespace Crossing
                 !RidgeStanding.Valid(order.Action,order.Unit,order.X,order.Y)) return "Choose a valid operation.";
             var op=(FieldOp)order.X;
             string reason=Need(v,actor,op,order.Y);
-            if(reason!="" || !v.Layout.WorldScale) return reason;
+            if(reason!="") return reason;
             if(actor.Kind==Hull.Mover && (order.Flags&OrderFlags.Cautious)!=0)
             {
                 int crane=op switch
@@ -286,7 +286,7 @@ namespace Crossing
             {
                 bool eligible=RidgeActions.CanOperate(sides[u.Seat],u.Kind,u.Health,u.BuildTicks);
                 if(RidgeActions.CrewNeed(eligible,u.Kind,u.Detail,u.State,op,target)!="" ||
-                    layout.WorldScale && RidgeActions.InvalidExact(u.Kind,op,order.Flags)) return false;
+                    RidgeActions.InvalidExact(u.Kind,op,order.Flags)) return false;
                 // Only a scout changes its optics. Keep confirmed contacts
                 // across unrelated posture orders issued at the same tick.
                 if(u.Kind!=Hull.Scout)
@@ -303,7 +303,7 @@ namespace Crossing
                     u.Detail=new FieldDetail { Mode=op, Deployed=true };
                     // A field report extends sight before the next order,
                     // even when the simulation clock is paused.
-                    if(u.Kind==Hull.Scout && layout.WorldScale && Config.Fog)
+                    if(u.Kind==Hull.Scout && Config.Fog)
                     {
                         ObservePassages();
                         ObserveBuildings();

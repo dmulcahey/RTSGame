@@ -15,18 +15,46 @@ namespace Crossing
             private readonly RidgeRoster roster;
             internal RidgeMap Survey => maps[0];
 
-            internal Layers(MatchStream stream, RidgeMap? source, bool scaled, RidgeScaleSnapshot scale, RidgeRoster roster)
+            internal Layers(MatchStream stream, RidgeMap? source, RidgeScaleSnapshot scale, RidgeRoster roster,
+                RidgeMap? survey=null)
             {
                 io = stream;
                 this.roster = roster;
+                if(survey!=null)
+                {
+                    MatchStream.Check(io.Reading && source==null && survey.Survey==survey &&
+                        ReferenceEquals(survey.Scale,scale), "Invalid checkpoint survey source.");
+                    // Share public geography only. Transfer below reconstructs
+                    // every occupied, cleared, destroyed and remembered layer.
+                    CheckSurvey(io,survey);
+                    maps.Add(survey);
+                    return;
+                }
                 int[] values = source?.plan ?? new int[Fields];
                 io.Fixed(values);
-                maps.Add(source?.Survey ?? new RidgeMap(values, scaled, scale));
+                try { maps.Add(source?.Survey ?? new RidgeMap(values, scale)); }
+                catch (ArgumentException error) when (io.Reading)
+                { throw new System.IO.InvalidDataException("Invalid saved survey.",error); }
             }
 
-            internal static void CheckSurvey(MatchStream io, RidgeMap survey)
+            // Reading a journal header must not materialize a whole landscape.
+            // The first plan uses the constructor's own admission check. A
+            // later plan must match exactly, including any skipped positions.
+            internal static int[] ReadPlan(MatchStream io)
             {
-                foreach (int value in survey.plan)
+                var values=new int[Fields];
+                io.Fixed(values);
+                try { ValidatePlan(values); }
+                catch (ArgumentException error)
+                { throw new System.IO.InvalidDataException("Invalid saved survey.",error); }
+                return values;
+            }
+
+            internal static void CheckSurvey(MatchStream io, RidgeMap survey) => CheckSurvey(io,survey.plan);
+
+            internal static void CheckSurvey(MatchStream io, int[] plan)
+            {
+                foreach (int value in plan)
                     MatchStream.Check(io.Number() == value, "Deployment survey changed during replay.");
             }
 
@@ -44,8 +72,7 @@ namespace Crossing
                 // to the number of buildings and supports in the saved layer.
                 if (io.Reading) layer = null;
                 if (!io.Flag(layer != null)) return null;
-                MatchStream.Check(io.Reading || layer!.WorldScale == maps[0].WorldScale &&
-                    layer.Scale.PhysicalRevision == maps[0].Scale.PhysicalRevision, "Mixed terrain scales.");
+                MatchStream.Check(io.Reading || layer!.Scale.PhysicalRevision == maps[0].Scale.PhysicalRevision, "Mixed terrain scales.");
                 int id = io.Reading ? 0 : maps.IndexOf(layer!);
                 id = io.Number(id < 0 ? maps.Count : id);
                 MatchStream.Check(id >= 0 && id <= maps.Count, "Invalid terrain reference.");
@@ -73,7 +100,7 @@ namespace Crossing
                     MatchStream.Check((built & ~valid) == 0 && (open & ~built) == 0 &&
                         (built & OriginalPassages) == OriginalPassages && (cable & (~built | OriginalPassages)) == 0,
                         "Invalid bridge masks.");
-                    if (survey.WorldScale && (deck != null || built != survey.BuiltMask || cleared != 0))
+                    if (deck != null || built != survey.BuiltMask || cleared != 0)
                     {
                         // Replay the map's own footing checks without adding
                         // stale seat obstacles or replacing stored arrays.
@@ -117,15 +144,11 @@ namespace Crossing
                     // HalfX/Y are the enclosing world axes. Rotating those
                     // again after restoring a diagonal building expands it.
                     int halfX = io.Number(site.LocalHalfX), halfY = io.Number(site.LocalHalfY);
-                    bool scaled = maps[0].WorldScale;
-                    int heading = scaled ? io.Number(site.Heading) : 0;
-                    if (scaled)
-                    {
-                        MatchStream.Check(DirectiveCodec.Point(x,y) &&
-                            halfX > 0 && halfY > 0 && halfX <= maps[0].Margin && halfY <= maps[0].Margin &&
-                            DirectiveCodec.Bearing(heading), "Invalid oriented footprint.");
-                    }
-                    if (items != null) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading, scaled,
+                    int heading = io.Number(site.Heading);
+                    MatchStream.Check(DirectiveCodec.Point(x,y) &&
+                        halfX > 0 && halfY > 0 && halfX <= maps[0].Margin && halfY <= maps[0].Margin &&
+                        DirectiveCodec.Bearing(heading), "Invalid oriented footprint.");
+                    if (items != null) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading,
                         maps[0].Scale, bank:roster[seat].Bank);
                 }
                 return items != null ? new Rows<RidgeSite>(items) : source.GetValueOrDefault();

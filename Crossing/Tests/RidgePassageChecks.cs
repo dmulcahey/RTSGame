@@ -126,7 +126,8 @@ namespace Crossing
             foreach (int station in new[]{-RidgeMap.StationSteps,RidgeMap.StationSteps})
             foreach (int inset in new[]{0,RidgeMap.CompactInset})
             {
-                var plan=new int[RidgeMap.Fields];
+                var plan=Enumerable.Range(0,RidgeMap.Fields).Select(i=>RidgeMap.Reference[i]).ToArray();
+                plan[RidgeMap.LandFields+1]=0; // Spacing control uses the default crossing interval.
                 plan[0]=inset;
                 plan[63]=station;
                 var survey=new RidgeMap(plan);

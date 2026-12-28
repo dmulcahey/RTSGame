@@ -128,22 +128,22 @@ namespace Crossing
                 "<CandidateKernel>k__BackingField" or
                 "flightContacts" or "candidates" or "focusOrigins" or "travelOrigins" or "marchBatch" or "focusLines" or "impacts" or "engagements" or "sightings" or "observedIds" or
                 "gridPreview" or "civicTeams" or "clinicForecast";
-            // restoreCoast remembers an unsaved editor toggle. The board
-            // version already encodes the deployed shoreline profile.
-            // Public pads, deposits and pickup rows derive from that plan
-            // and the installed scale. Stock and claims stay with the match.
-            // The public profile selects all height samples and shore cuts.
-            // TravelCuts aliases Coast on a relief survey. Both are rebuilt
-            // before the first restored movement or sight query.
-            if (owner == typeof(RidgeMap)) return field is "pads" or "resources" or
-                "sourceSeed" or "restoreCoast" or "coast" or "bridgeRuns" or
-                "reliefSurface" or "TravelCuts" or "river" or
-                "woodland" or "woodShapes" or "woodIndex" or "woodOrder" or "<GroveCount>k__BackingField" or
-                "shores" or "convoyWalls" or "valleyCuts" or "terrain" or "footprints" or "walls" or
+            // Public topography, courses, tile indexes and deposits derive
+            // from the board. Stock, claims and private sightings stay in
+            // the match. CheckSurveyStorage guards the omitted data shapes.
+            if (owner == typeof(RidgeMap)) return field is "pads" or "resources" or "fieldSurvey" or
+                "sourceSeed" or "coast" or "bridgeRuns" or
+                "inlandTravel" or "coastalTravel" or "forestStems" or "trimmed" or "hints" or "surfaces" or "access" or
+                "failedPickups" or "pickupCursor" or "failedFaces" or "faceCursor" or
+                "reliefSurface" or "river" or "course" or "tributaries" or "tidal" or "cliffs" or
+                "woodland" or "woodShapes" or "woodIndex" or "woodOrder" or "succession" or "<GroveCount>k__BackingField" or
+                "shores" or "convoyWalls" or "terrain" or "footprints" or "walls" or
                 "ground" or "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
             // The controller clears and repopulates this list from the seat
             // report before it reads it, including after a cold restore.
-            return owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent" && field == "waitingCarriers";
+            // Bridge reachability is memoized from a survey and an observed rig pose.
+            return owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent" &&
+                field is "waitingCarriers" or "bridgeAccess";
         }
 
         private static string Name(Type type)
@@ -205,7 +205,7 @@ namespace Crossing
         {
             int entries=Verify();
             DuelChecks.CapacityBudgets();
-            Console.WriteLine($"PASS match schema {entries} entries, paired state v{Duel.StateFormat}, combat v{(int)RidgeCombatRules.Original}/v{(int)RidgeCombatRules.District}/v{(int)RidgeCombatRules.Transit}/v{(int)RidgeCombatRules.Braced}/v{(int)RidgeCombatRules.Grounded}");
+            Console.WriteLine($"PASS match schema {entries} entries, state v{Duel.StateFormat}, simulation v{Duel.SimulationVersion}");
         }
 
         // Excluding the outer cache must not silently exempt a new
@@ -214,15 +214,132 @@ namespace Crossing
         {
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
             var map=typeof(RidgeMap);
+            var ai=typeof(Duel).GetNestedType("RidgeOpponent",BindingFlags.NonPublic);
+            var bridgeMemo=ai?.GetField("bridgeAccess",fields);
+            if(bridgeMemo==null || !bridgeMemo.IsPrivate || !bridgeMemo.IsInitOnly ||
+                !bridgeMemo.FieldType.IsSealed || !bridgeMemo.FieldType.IsNestedPrivate || bridgeMemo.FieldType.DeclaringType!=ai ||
+                bridgeMemo.FieldType.GetFields(fields).Length!=3 ||
+                bridgeMemo.FieldType.GetField("terrain",fields)?.FieldType!=typeof(WeakReference<RidgeMap>) ||
+                bridgeMemo.FieldType.GetField("origin",fields)?.FieldType!=typeof((Hull,int,int,int)) ||
+                bridgeMemo.FieldType.GetField("reached",fields) is not { IsInitOnly:true } reached ||
+                reached.FieldType!=typeof(Dictionary<(int,int),bool>))
+                throw new InvalidOperationException("Review bridge survey reachability and match persistence.");
+            // The survey holds only positions derived from the catchment.
+            // Deposit amounts come from the host rules. Remaining stock,
+            // discoveries and claims belong to the persisted match.
+            var survey=map.GetField("fieldSurvey",fields);
+            if(survey==null || !survey.IsInitOnly || !survey.FieldType.IsSealed ||
+                survey.FieldType.DeclaringType!=map || survey.FieldType.GetFields(fields).Length!=3 ||
+                survey.FieldType.GetFields(fields).Any(f=>!f.IsInitOnly || f.FieldType!=typeof((int,int)[]) ||
+                    f.Name is not ("Inland" or "Seams" or "Shoals")))
+                throw new InvalidOperationException("Review derived mineral fields and match persistence.");
+            // Succession caches grass and canopy at public survey nodes.
+            // Forest clearing by players stays in the map's ClearedMask.
+            var forest=map.GetField("succession",fields)?.FieldType;
+            if(forest==null || !forest.IsSealed || forest.DeclaringType!=map || forest.GetFields(fields).Length!=6 ||
+                forest.GetFields(fields).Any(f=>!f.IsInitOnly || (f.Name=="cells" ?
+                    f.FieldType!=typeof((ushort,ushort)[]) : f.FieldType!=typeof(int) ||
+                    f.Name is not ("left" or "top" or "right" or "bottom" or "columns"))))
+                throw new InvalidOperationException("Review derived woodland storage and match persistence.");
             var relief=map.GetField("reliefSurface",fields)?.FieldType;
-            var travel=map.GetField("TravelCuts",fields);
-            if (travel?.FieldType!=typeof(RidgeCoast) || !travel.IsInitOnly ||
+            var coast=map.GetField("coast",fields);
+            // Millimetre peaks can exceed Int16. The river cut recomputes
+            // Maximum once the final heights are known.
+            if (coast?.FieldType!=typeof(RidgeCoast) ||
                 relief==null || relief!=typeof(RidgeMap.ReliefGrid) || !relief.IsSealed ||
-                relief.GetFields(fields).Length!=7 ||
-                relief.GetFields(fields).Any(f=>!f.IsInitOnly ||
-                    (f.Name=="samples" ? f.FieldType!=typeof(short[]) :
-                    f.FieldType!=typeof(int) || f.Name is not ("Left" or "Top" or "Right" or "Bottom" or "Maximum" or "columns"))))
+                typeof(RidgeMap.Bedrock).GetFields(fields).Length!=4 ||
+                typeof(RidgeMap.Bedrock).GetFields(fields).Any(f=>!f.IsInitOnly || f.FieldType!=typeof(float) ||
+                    f.Name is not ("East" or "North" or "Along" or "Across")) ||
+                // Drowned shelf heights are derived once before the survey is published.
+                relief.GetFields(fields).Length!=11 ||
+                relief.GetFields(fields).Any(f=>f.Name=="<Maximum>k__BackingField" ? f.FieldType!=typeof(int) :
+                    f.Name=="south" ? f.FieldType!=typeof(int[]) :
+                    !f.IsInitOnly || (f.Name switch {
+                        "samples" => f.FieldType!=typeof(int[]),
+                        "Rock" => f.FieldType!=typeof(RidgeMap.Bedrock),
+                        "Headland" => f.FieldType!=typeof(Func<int,int,int>),
+                        "Left" or "Top" or "Right" or "Bottom" or "columns" or "drainageY" => f.FieldType!=typeof(int),
+                        _ => true
+                    })))
                 throw new InvalidOperationException("Review derived relief storage and match persistence.");
+            // Only static heights and root geometry are shared across seats.
+            // A layout's pruning lookup comes from its own immutable site rows.
+            var travel=map.GetField("inlandTravel",fields)?.FieldType;
+            var stems=map.GetField("forestStems",fields)?.FieldType;
+            if(travel==null || !travel.IsSealed || travel.DeclaringType!=map ||
+                map.GetField("coastalTravel",fields)?.FieldType!=travel ||
+                travel.GetFields(fields).Length!=9 || travel.GetFields(fields).Any(f=>!f.IsInitOnly ||
+                    (f.Name switch {
+                        "left" or "top" or "right" or "bottom" or "columns" or "rows" => f.FieldType!=typeof(int),
+                        "land" => f.FieldType!=relief,
+                        "coast" => f.FieldType!=typeof(RidgeCoast),
+                        "steepest" => f.FieldType!=typeof(long[]),
+                        _ => true
+                    })) ||
+                stems==null || !stems.IsSealed || stems.DeclaringType!=map ||
+                stems.GetFields(fields).Length!=2 || stems.GetFields(fields).Any(f=>!f.IsInitOnly ||
+                    (f.Name switch {
+                        "Plants" => f.FieldType!=typeof((int,int,int,int)[]),
+                        "Index" => f.FieldType!=typeof(RidgeTileRanges),
+                        _ => true
+                    })) ||
+                map.GetField("trimmed",fields)?.FieldType!=typeof(HashSet<(int,int)>))
+                throw new InvalidOperationException("Review derived slope and root storage in match persistence.");
+            // Public grading, fixed works and connected sites are rebuilt
+            // before publication. Persist actual stock, cut trees and live
+            // occupations separately. No seat-private state goes here.
+            // A miss key describes a static terrain search on this exact
+            // report. It must never carry a threat, route, claim or actor.
+            var failed=map.GetField("failedPickups",fields)?.FieldType;
+            var miss=failed?.GetElementType();
+            if(miss==null || failed!=miss.MakeArrayType() || miss.DeclaringType!=map || !miss.IsSealed ||
+               map.GetField("pickupCursor",fields)?.FieldType!=typeof(int) ||
+               map.GetField("failedFaces",fields)?.FieldType!=failed ||
+               map.GetField("faceCursor",fields)?.FieldType!=typeof(int) ||
+               miss.GetFields(fields).Length!=1 || miss.GetField("Trip",fields) is not { IsInitOnly:true } trip ||
+               trip.FieldType!=typeof((Hull,int,double,double,int,int)))
+                throw new InvalidOperationException("Review terrain-only pickup failures and persistence.");
+            var approaches=typeof(RidgeMap.CrossingApproach).GetFields(fields);
+            // Public route hints include natural legs. The physical roads
+            // are their engineered subset. Both derive from the same plan.
+            bool ApproachArray(string name)=>map.GetField(name,fields) is { IsPrivate:true } part &&
+                part.FieldType==typeof(RidgeMap.CrossingApproach[]);
+            if(!ApproachArray("hints") || !ApproachArray("surfaces") ||
+               approaches.Length!=7 || approaches.Any(f=>!f.IsInitOnly || (f.Name switch {
+                   "Span" or "X" or "Y" or "TX" or "TY" or "HalfWidth" => f.FieldType!=typeof(int),
+                   "Natural" => f.FieldType!=typeof(bool),
+                   _ => true
+               })))
+                throw new InvalidOperationException("Review public crossing geometry and match persistence.");
+            var access=map.GetField("access",fields)?.FieldType;
+            if(access==null || !access.IsSealed || access.DeclaringType!=map ||
+                access.GetFields(fields).Length!=10 || access.GetFields(fields).Any(f=>f.Name switch {
+                    "works" => !f.IsInitOnly || f.FieldType!=typeof(RidgeSite[]),
+                    "complete" => f.FieldType!=typeof(bool),
+                    "map" => !f.IsInitOnly || f.FieldType!=map,
+                    "obstacles" => !f.IsInitOnly || f.FieldType!=typeof(RidgeTileRanges),
+                    "columns" or "rows" => !f.IsInitOnly || f.FieldType!=typeof(int),
+                    "connected" => !f.IsInitOnly || f.FieldType!=typeof(System.Collections.BitArray),
+                    "primary" or "larger" => f.FieldType!=typeof(System.Collections.BitArray),
+                    "<BanksWithChoices>k__BackingField" => f.FieldType!=typeof(int),
+                    _ => true
+                }))
+                throw new InvalidOperationException("Review derived mainland access and match persistence.");
+            var reach=typeof(RidgeMap.InletReach).GetFields(fields);
+            var tiles=typeof(RidgeTileRanges).GetFields(fields);
+            if(map.GetField("course",fields)?.FieldType!=typeof(int[]) ||
+                map.GetField("tributaries",fields)?.FieldType!=typeof(RidgeMap.InletReach[]) ||
+                map.GetField("tidal",fields)?.FieldType!=typeof(RidgeTileRanges) ||
+                map.GetField("cliffs",fields)?.FieldType!=typeof(RidgeTileRanges) ||
+                reach.Length!=4 || reach.Any(f=>!f.IsInitOnly || f.FieldType!=typeof(int) ||
+                    f.Name is not ("X" or "Low" or "High" or "Group")) ||
+                tiles.Length!=8 || tiles.Any(f=>!f.IsInitOnly || (f.Name switch {
+                    "boxes" => f.FieldType!=typeof((int,int,int,int)[]),
+                    "offsets" or "ids" => f.FieldType!=typeof(int[]),
+                    "minX" or "minY" or "maxX" or "maxY" or "stride" => f.FieldType!=typeof(int),
+                    _ => true
+                })))
+                throw new InvalidOperationException("Review derived drainage and tile indexes in match persistence.");
             // Both banks are interpolated from the public survey alone.
             // A changed edge or a mutable contact must be reviewed before
             // it can be excluded from persisted state and fingerprints.
@@ -274,7 +391,7 @@ namespace Crossing
             Fields(typeof(RidgeFlightPath),(typeof(RidgeFlightSweep.Segment),"Ray"),
                 (typeof(int),"speed,Steps"),(typeof(double),"scaledLength"));
             Fields(typeof(RidgeFlightSweep.Segment),(typeof(int),"X,Y,Z,TX,TY,TZ"));
-            Fields(typeof(RidgeLaunchContext),(typeof(Hull),"Attacker"),(typeof(RidgeCombatRules),"Rules"),
+            Fields(typeof(RidgeLaunchContext),(typeof(Hull),"Attacker"),
                 (typeof(int),"Damage,special,structure"));
         }
 
@@ -431,59 +548,16 @@ namespace Crossing
             Duel.CheckActorOrderCodec();
             Visit(typeof(Duel));
             Visit(typeof(Directive));
-            // Keep the entire historical graph pinned independently. These
-            // additions are the reviewed combat delta. The
-            // simulation word selects the event payload at each checkpoint.
-            int storedCount=schema.Count;
-            void Combat(string key,string contract)
-            {
-                if(!schema.TryGetValue(key,out var actual) || actual!=contract || !schema.Remove(key))
-                    throw new InvalidOperationException($"Review combat state contract {key} ({actual}).");
-            }
-            Combat("Crossing.Duel.<CombatRules>k__BackingField","Crossing.RidgeCombatRules");
-            Combat("Crossing.RidgeCombatRules","System.Byte:Original=1,District=2,Transit=3,Braced=4,Grounded=5");
-            Combat("Crossing.Duel.<GuardSpeedMmPerSecond>k__BackingField","System.Int32");
-            Combat("Crossing.Duel.flights","Crossing.Duel+FlightLedger");
-            Combat("Crossing.BattleEvent.Outcome","Crossing.RidgeImpactOutcome");
-            Combat("Crossing.RidgeImpactOutcome","System.Byte:None=0,ZeroHull=1,Hull=2,BraceHit=3,BraceRepair=4");
-            Combat("Crossing.GuardBrace","System.Byte:None=0,Port=1,Starboard=2,Both=3");
-            Combat("Crossing.FieldDetail.DamagedBraces","Crossing.GuardBrace");
-            Combat("Crossing.BattleEvent.Brace","Crossing.GuardBrace");
-            Combat("Crossing.BattleEvent.Phase","Crossing.RidgeEventPhase");
-            Combat("Crossing.RidgeEventPhase","System.Byte:Instant=0,Launch=1,Segment=2,Impact=3,Expire=4");
-            Combat("Crossing.BattleEvent.LaunchSerial","System.Int64");
-            Combat("Crossing.BattleEvent.Z","System.Int32");
-            Combat("Crossing.BattleEvent.TZ","System.Int32");
-            Combat("Crossing.BattleEvent.BoreX","System.Int16");
-            Combat("Crossing.BattleEvent.BoreY","System.Int16");
-            Combat("Crossing.BattleEvent.BoreZ","System.Int16");
-            // All in-memory event cursors are Int64. Preserve the exact
-            // Original and District logical contract under the pinned digest.
-            void Cursor(string key,bool array=false)
-            {
-                Combat(key,array ? "System.Int64[]" : "System.Int64");
-                schema.Add(key,array ? "System.Int32[]" : "System.Int32");
-            }
-            Cursor("Crossing.BattleEvent.Serial");
-            Cursor("Crossing.Duel.shotSerial",true);
-            Cursor("Crossing.Duel.retiredEffects",true);
-            Cursor("Crossing.Duel.audienceSerial");
+            // State 5 has one physical survey and launch model. The
+            // independent event and flight byte oracles also check wire widths.
             string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));
             string actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields)));
-            // V2 state carries local extents, bearings, bridge endpoints,
-            // queued commands, labs and the private deployment outcome. Site
-            // trigonometry and preset version derive from those inputs. The
-            // legacy byte sequence is checked independently in ScaleWire.
-            // Only brace profiles assign the prior reserved actor byte. The
-            // retired site/owner arrays never contributed bytes on Ridge.
-            // Explicit rosters persist participant declarations, permissions,
-            // active seats and exact surveyed starts. Restore rebuilds home
-            // geometry, site banks, team masks and the support scratch list.
-            // Include those derived shapes here to flag contract drift.
-            const string expected = "8AFCB91F34B96441157FA36A69656B8FF6926A9B4720FFB7DC3BC921FDAA9A5F";
+            // EscortEnded appends one distinct owner-only standby value.
+            // The archive field and the packet byte retain their original widths.
+            const string expected = "11F14026FA59BE77573C2C5944FCB4705557881E77388EA16D9FE1F65F627763";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
-            return storedCount;
+            return schema.Count;
         }
     }
 }

@@ -124,7 +124,7 @@ namespace Crossing
             });
             if(ids.Count==0) return default;
             if(!shift) selected.Clear();
-            if(selectHosts || aboard==ids.Count && !view.Layout.WorldScale) selected.UnionWith(hosts);
+            if(selectHosts) selected.UnionWith(hosts);
             else foreach(int id in ids)
                 if(riders==null || !riders.ContainsKey(id)) selected.Add(id);
             return (aboard,passengers);
@@ -238,6 +238,11 @@ namespace Crossing
         private static float AssistPixels(Camera lens) =>
             Mathf.Max(5,9*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
 
+        // A public estimate can mark a known location. Only direct observation
+        // permits physical stock, its depletion state or a corresponding shadow.
+        internal static int ObservedStock(DuelView view,int id) =>
+            view.Observed(id) && KnownNode(view,id) ? view.Remaining[id] : -1;
+
         // Shared by picking, label placement and dispatch. Neutral map
         // footprints never reveal which opposing bay is in use.
         internal static bool KnownNode(DuelView v,int id)
@@ -274,9 +279,9 @@ namespace Crossing
         {
             if (kind!=Hull.Dock && kind!=Hull.Ferry) return SiteAt(field,pixel);
             var coast=v.Layout.Coast;
-            if (coast==null || !field.CoastPick(pixel,out int x,out int y,shore:true)) return default;
+            if (!field.CoastPick(pixel,out int x,out int y,shore:true)) return default;
             ShoreSite site;
-            bool fit=kind==Hull.Dock ? coast.TryDock(x,y,out site,RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DryLength) :
+            bool fit=kind==Hull.Dock ? coast.TryDock(x,y,out site,RidgePier.For(v.Layout.Scale).DryLength) :
                 coast.TryLanding(x,y,out site,v.Layout.Marine.LandingHalf);
             if (!fit) return default;
             return new Target(kind==Hull.Dock ? Subject.Ground : Subject.Shore,-1,site.X,site.Y);
@@ -318,7 +323,7 @@ namespace Crossing
                 Pad=u.Pad;
                 Shell=RidgeSpecialistView.PicksShell(u);
                 if(RidgeDesigns.Added(Kind) || RidgeStats.Marine(Kind) || Kind==Hull.Dock) return;
-                Mounted=u.WorldScale && u.Kind!=Hull.Lead;
+                Mounted=u.Kind!=Hull.Lead;
                 if(Mounted) Bearing=field.CameraPath.Bearing(view,u);
                 else if(RidgeStats.Mobile(u.Kind)) Radius=RidgeField.Radius(view,u);
                 else
@@ -622,13 +627,13 @@ namespace Crossing
             internal void WorldBox(Bounds world) => parts.Add(new Shape
                 { Inverse=Matrix4x4.identity,Local=world,World=world,Broad=true });
 
-            internal void Part(Renderer part,bool oriented,int seat=-1)
+            internal void Part(Renderer part,int seat=-1)
             {
                 if(!part.enabled || part.forceRenderingOff || !part.gameObject.activeInHierarchy) return;
                 var bounds=part.bounds;
                 if(!GeometryUtility.TestPlanesAABB(frustum,bounds)) return;
-                parts.Add(new Shape { Inverse=oriented ? part.worldToLocalMatrix : Matrix4x4.identity,
-                    Local=oriented ? part.localBounds : bounds,World=bounds,Broad=true,SupportSeat=seat });
+                parts.Add(new Shape { Inverse=part.worldToLocalMatrix,
+                    Local=part.localBounds,World=bounds,Broad=true,SupportSeat=seat });
             }
 
             internal void Fitting(Bounds world,Renderer part,Mesh mesh,Dictionary<Mesh,RidgeIndustry.PickMesh> cache)
@@ -876,12 +881,8 @@ namespace Crossing
             for (int id=0;id<v.Layout.SiteTotal;id++)
             {
                 if (!Known(id) || v.Layout.WetNode(id)) continue;
-                var p=v.Layout.Site(id);
-                var ore=v.Layout.Scale.DryOre(p.Type);
-                float h=RidgeIndustry.SiteHeight*(v.Layout.WorldScale ? ore.ScaleY : 1);
-                var body=v.Layout.WorldScale ? new Vector3(ore.WidthM,2*h,ore.DepthM)
-                    : new Vector3(.002f*RidgeLayout.PadHalfX,2*h,.002f*RidgeLayout.NodeHalfZ);
-                Consider(Subject.Node,id,field.Ground(p.X,p.Y)+Vector3.up*h,0,body);
+                var ore=field.OreBounds(v.Layout,id);
+                Consider(Subject.Node,id,ore.center,0,ore.size);
             }
             // Only own empty pads are actionable. A hidden opposing building
             // and its empty pad must produce exactly the same local answer.
@@ -896,13 +897,13 @@ namespace Crossing
             }
             if (best.What!=Subject.None) return best;
             if (assisted.What!=Subject.None) return assisted;
-            if (v.Layout.Coastal && field.CoastPick(pixel,out int x,out int y))
+            if (field.CoastPick(pixel,out int x,out int y))
             {
                 // Pick the actual ore ring in the water plane, after an
                 // occupying ship has had the first chance at a hull hit.
                 float radius=1000*RidgeIndustry.WetRadius;
-                float rx=v.Layout.WorldScale ? radius*v.Layout.Scale.WetOre.ScaleX : radius;
-                float ry=v.Layout.WorldScale ? radius*v.Layout.Scale.WetOre.ScaleZ : radius;
+                float rx=radius*v.Layout.Scale.WetOre.ScaleX;
+                float ry=radius*v.Layout.Scale.WetOre.ScaleZ;
                 for (int id=0;id<v.Layout.SiteTotal;id++)
                 {
                     if (!v.Layout.WetNode(id) || !Known(id)) continue;

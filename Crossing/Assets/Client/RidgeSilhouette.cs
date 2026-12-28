@@ -37,7 +37,7 @@ namespace Crossing
         internal bool TryPickKit(DuelView report,Contact contact,out PickKit? kit)
         {
             kit=null;
-            if (!contact.WorldScale || contact.Health<=0 || perspective==null ||
+            if (contact.Health<=0 || perspective==null ||
                 !RidgeSelection.SamePerspective(perspective,report) || report.Tick<tick || report.Config.Fog!=fog ||
                 survey!=report.Layout.Survey) return false;
             if (RidgeDesigns.Added(contact.Kind))
@@ -45,7 +45,7 @@ namespace Crossing
                 kit=ground.StructureParts(contact,pickMeshes);
                 return kit!=null;
             }
-            if (!buildings.TryGetValue(contact.Id,out var building) || !building.WorldScale || !contact.SameSighting(building.Observed) ||
+            if (!buildings.TryGetValue(contact.Id,out var building) || !contact.SameSighting(building.Observed) ||
                 building.Faction!=(report.FactionOf(contact.Seat))) return false;
             if (!pickKits.TryGetValue(building,out kit))
             {

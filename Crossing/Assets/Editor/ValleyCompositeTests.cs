@@ -18,17 +18,26 @@ namespace Crossing.Editor
             if (!valid) throw new InvalidOperationException(message);
         }
 
+        // GPU controls render a bounded central strip at the production
+        // pitch. Check the full landscape rectangle separately in Plan.
         private const int Width=1024, South=128;
         private static RidgeMap Chart(bool compact)
         {
-            var survey=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithCoast().WithBights();
-            Check(survey.BoardVersion==13 && survey.Code==(compact?"83A0B02B":"58C578EC"),"Unexpected survey.");
-            return survey.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var survey=RidgeMap.Generate(68231,compact);
+            Check(survey.Coast!.Cuts.Length>0 &&
+                (survey.Width,survey.Height)==RidgeMap.SurveyDimensions(compact),"Unexpected survey.");
+            return survey.WithSites(Array.Empty<RidgeSite>());
         }
 
         private static int Height(RidgeMap map) => South+(map.NorthEnd+RidgeMap.MaxStation)/500+16;
-        private static Vector4 Roads(RidgeMap map) =>
-            new Vector4(Width*.5f,(Height(map)+RidgeCoast.Apron/500)*.5f,Width*.25f,South*.5f);
+        private static Vector4 Extent(RidgeMap map,int width=Width) =>
+            new Vector4(width*.5f,(Height(map)+RidgeCoast.Reach/500)*.5f,width*.25f,South*.5f);
+        private static int Levels(int width,int height)
+        {
+            int count=1;
+            for(int side=Math.Max(width,height);side>1;side/=2) count++;
+            return count;
+        }
 
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
@@ -46,25 +55,30 @@ namespace Crossing.Editor
                 var map=Chart(compact);
                 Check(ValleyScene.SameSurvey(map,Chart(compact)) && !ValleyScene.SameSurvey(map,Chart(!compact))
                     && !ValleyScene.SameSurvey(map,map.Survey),"Survey reset or placement mode was lost.");
-                var full=new ValleyComposite.Plan(Width,Height(map),Roads(map),Height(map)*.5f,Mode.Reference);
-                var half=new ValleyComposite.Plan(Width,Height(map),Roads(map),Height(map)*.5f,Mode.Mip1);
-                Check(full.Area.Equals(half.Area) && half.Area.xMin==-256 && half.Area.yMin==-64 &&
-                    half.Area.xMax==256 && half.Area.yMax==341 && full.Pitch==.5f && half.Pitch==1 &&
-                    half.Rows==405 && half.Columns==512,"Road apron or mip changed field registration.");
+                // Round the survey and its 17 m shoulder to 64 m blocks on
+                // either bank. No full-landscape textures are allocated here.
+                int width=256*((map.Margin+17000+63999)/64000),height=Height(map);
+                var extent=Extent(map,width);
+                var full=new ValleyComposite.Plan(width,height,extent,height*.5f,Mode.Reference);
+                var half=new ValleyComposite.Plan(width,height,extent,height*.5f,Mode.Mip1);
+                int north=(map.NorthEnd+RidgeMap.MaxStation)/1000+8;
+                Check(full.Area.Equals(half.Area) && half.Area.xMin==-width/4 && half.Area.yMin==-64 &&
+                    half.Area.xMax==width/4 && half.Area.yMax==north && full.Pitch==.5f && half.Pitch==1 &&
+                    half.Rows==height/2 && half.Columns==width/2,"Tidal apron or mip changed field registration.");
                 Check(half.Area.Overlaps(new Rect(-90,100,80,100)) &&
                     half.Area.Overlaps(new Rect(-90,200,80,100)) &&
-                    !half.Area.Overlaps(new Rect(-90,341,80,45)) &&
-                    !half.Area.Overlaps(new Rect(256,100,80,100)),"Dropped a neighbor or admitted an exterior tile.");
+                    !half.Area.Overlaps(new Rect(-90,north,80,45)) &&
+                    !half.Area.Overlaps(new Rect(width/4,100,80,100)),"Dropped a neighbor or admitted an exterior tile.");
                 long bytes=0;
-                for (int j=0;j<10;j++) bytes+=8L*(512>>j)*Math.Max(1,405>>j);
-                Check(half.PairBytes(half.FirstMip)==bytes && full.PairBytes(0)==bytes+8L*Width*Height(map),
+                for(int j=1;j<Levels(width,height);j++) bytes+=8L*Math.Max(1,width>>j)*Math.Max(1,height>>j);
+                Check(half.PairBytes(half.FirstMip)==bytes && full.PairBytes(0)==bytes+8L*width*height,
                     "Incorrect non-power-of-two mip chain.");
             }
         }
 
         private static IEnumerable<Mesh> Shelf(RidgeMap map,List<Object> owned)
         {
-            foreach (var tile in ValleyTerrain.Hinterland(false,true,map).Skip(1).Take(2))
+            foreach (var tile in ValleyTerrain.Hinterland(map).Skip(1).Take(2))
             {
                 var mesh=tile.Stone.Bake(tile.Name,true);
                 owned.Add(mesh);
@@ -217,11 +231,10 @@ namespace Crossing.Editor
                     owned.Add(stone);
                     stone.SetFloat("_Surface",1);
                     stone.SetFloat("_FlushDeck",1);
-                    stone.SetVector("_RouteExtent",Roads(map));
-                    stone.SetVector("_LandscapeRim",new Vector4(ValleyTerrain.EstuaryFlank*.001f,-ValleyTerrain.DivideReach,
+                    stone.SetVector("_RouteExtent",Extent(map));
+                    stone.SetVector("_LandscapeRim",new Vector4(ValleyTerrain.FlankLimit(map)*.001f,-ValleyTerrain.DivideReach,
                         map.LandMargin*.001f,(map.MainY-map.ShelfTop)*.001f));
                     stone.SetFloat("_BypassZ",map.BypassZ);
-                    stone.SetVector("_WardDriveSize",new Vector4(RidgeSettlements.DriveHalfWidth,RidgeSettlements.DriveReach,0,0));
                     foreach (var (slot,scan) in new[]{("Stone","rock_face_03"),("Soil","rocky_terrain_02"),("Asphalt","worn_asphalt")})
                         foreach (var (channel,suffix) in new[]{("","Diffuse"),("Bump","nor_gl"),("Rough","Rough")})
                         {
@@ -233,19 +246,8 @@ namespace Crossing.Editor
                         }
                     stone.SetTexture("_Canopy",Resources.Load<Texture2D>("Valley/Canopy"));
                     stone.SetFloat("_CanopyMix",1);
-                    // Isolate the two tiles from roads. The unpaved control
-                    // retains the actual drainage, parcels, groves and fields.
-                    int roadRows=Height(map)+RidgeCoast.Apron/500;
-                    var roads=new byte[Width*roadRows];
-                    Array.Fill(roads,byte.MaxValue);
-                    var routes=new Texture2D(Width,roadRows,TextureFormat.R8,false,true)
-                        { wrapMode=TextureWrapMode.Clamp, filterMode=FilterMode.Bilinear };
-                    owned.Add(routes);
-                    routes.SetPixelData(roads,0);
-                    routes.Apply(false,false);
-                    stone.SetTexture("_RouteMap",routes);
-                    // SurveyRoad samples the R8 route with sampler_Verge.
-                    // Keep its clamped sampler and the neutral zero border.
+                    // Supply a neutral border while retaining the current
+                    // public drainage, parcels, groves and field channels.
                     var verge=new Texture2D(4,4,TextureFormat.RGBA32,true,true)
                         { wrapMode=TextureWrapMode.Clamp, filterMode=FilterMode.Trilinear };
                     owned.Add(verge);
@@ -253,7 +255,7 @@ namespace Crossing.Editor
                     verge.Apply(true,false);
                     stone.SetTexture("_Verge",verge);
                     Texture2D? parcels=null, soil=null;
-                    var habitat=ValleyTerrain.BindParcels(map,roads,Width,Height(map),South,stone,ref parcels,ref soil,owned);
+                    var habitat=ValleyTerrain.BindParcels(map,Width,Height(map),South,stone,ref parcels,ref soil,owned);
                     float roots=habitat.Growth(map.Dress(0),-56,200);
                     var ridges=new List<(MeshCollider,Rect)>();
                     foreach (var mesh in Shelf(map,owned))
@@ -280,7 +282,7 @@ namespace Crossing.Editor
                         ridges.Add((collider,Rect.MinMaxRect(b.min.x,b.min.z,b.max.x,b.max.z)));
                     }
                     RenderTexture? tint=null, relief=null;
-                    void Compose(Mode mode) => ValleyComposite.Compose(mode,map,stone,parcels,soil,ridges,owned,ref tint,ref relief);
+                    void Compose(Mode mode) => ValleyComposite.Compose(mode,stone,parcels,soil,ridges,owned,ref tint,ref relief);
                     void Detached(string stage) => Check(stone.GetFloat("_ParcelLod")==0 &&
                         stone.GetTexture("_ParcelTint")==null && stone.GetTexture("_ParcelRelief")==null &&
                         (tint==null || !tint.IsCreated()) && (relief==null || !relief.IsCreated()),
@@ -299,7 +301,7 @@ namespace Crossing.Editor
                         "ParcelSurvey failed to compile.");
                     var extent=stone.GetVector("_RouteExtent");
                     var depth=stone.GetFloat("_ParcelDepth");
-                    Check(extent==Roads(map) && depth==405 && stone.GetFloat("_Cultivated")==1,"Wrong field projection.");
+                    Check(extent==Extent(map) && depth==Height(map)*.5f && stone.GetFloat("_Cultivated")==1,"Wrong field projection.");
                     Debug.Log($"Survey {map.Code} pipeline={RenderPipelineManager.currentPipeline?.GetType().Name} " +
                         $"supported={stone.shader.isSupported} enabled={stone.GetShaderPassEnabled("CrossingParcelSurvey")} " +
                         $"extent={extent} depth={depth} rim={stone.GetVector("_LandscapeRim")}");
@@ -326,7 +328,7 @@ namespace Crossing.Editor
                     }
                     finally { Shader.SetGlobalVector(bias,priorBias); }
                     FromViewer(Mode.Reference,Vector4.zero);
-                    Check(stone.GetFloat("_ParcelLod")==.5f && tint!.mipmapCount==11,"Missing native survey.");
+                    Check(stone.GetFloat("_ParcelLod")==.5f && tint!.mipmapCount==Levels(Width,Height(map)),"Missing native survey.");
                     Check(tint!.depth==0 && relief!.depth==0,"Resident survey retained a depth attachment.");
                     var drawn=Read(tint!,0);
                     int covered=0;
@@ -339,7 +341,7 @@ namespace Crossing.Editor
                     }
                     Debug.Log($"Ground {map.Code} immediate and command masks match, covered={covered}");
                     Check(drawn.SequenceEqual(control),"First survey inherited an uninitialized camera mip bias.");
-                    var source=Enumerable.Range(1,10).Select(m=>(color:Read(tint!,m),slope:Read(relief!,m))).ToArray();
+                    var source=Enumerable.Range(1,Levels(Width,Height(map))-1).Select(m=>(color:Read(tint!,m),slope:Read(relief!,m))).ToArray();
                     byte Coverage(int x,int z) => source[0].color[(z*512+x)*4+3];
                     Debug.Log($"Ground {map.Code} pass={pass} precompiled={ready} format={tint!.graphicsFormat} " +
                         $"uvTop={SystemInfo.graphicsUVStartsAtTop} seam={Coverage(200,263)}/{Coverage(200,264)} " +
@@ -361,15 +363,13 @@ namespace Crossing.Editor
                             return $"{nonzero} [{x0},{y0}..{x1},{y1}]";
                         }
                         throw new InvalidOperationException($"Missing shelf seam or unmasked river. {map.Code} " +
-                            $"mip0={BoundsOf(Read(tint!,0),1024,810)} mip1={BoundsOf(source[0].color,512,405)} " +
-                            $"opposite rows={Coverage(200,141)}/{Coverage(200,140)} " +
+                            $"mip0={BoundsOf(Read(tint!,0),Width,Height(map))} mip1={BoundsOf(source[0].color,Width/2,Height(map)/2)} " +
+                            $"opposite rows={Coverage(200,Height(map)/2-264)}/{Coverage(200,Height(map)/2-265)} " +
                             $"tiles={ridges[0].Item2},{ridges[1].Item2}");
                     }
 
-                    // An observed entrance or viewer wear must not enter
+                    // An observed footing or viewer wear must not enter
                     // the cached public pair, even on a fresh bake.
-                    stone.SetVector("_WardDriveWest",new Vector4(-62,199,202,1));
-                    stone.SetVector("_WardDriveSize",new Vector4(2,14,0,0));
                     stone.SetTexture("_WearCells",Texture2D.whiteTexture);
                     stone.SetTexture("_WearPatches",Texture2D.whiteTexture);
                     stone.SetVector("_WearGrid",new Vector4(-64,196,.125f,16));
@@ -387,8 +387,8 @@ namespace Crossing.Editor
                     {
                         FromViewer(Mode.Mip1,repeat==0 ? new Vector4(-1,.5f,0,0) : new Vector4(1,2,0,0));
                         Check(owned.Count==count && stone.GetFloat("_ParcelLod")==1 &&
-                            tint!.width==512 && tint.height==405 && tint.mipmapCount==10 &&
-                            relief!.mipmapCount==10 && tint.depth==0 && relief.depth==0,
+                            tint!.width==Width/2 && tint.height==Height(map)/2 && tint.mipmapCount==source.Length &&
+                            relief!.mipmapCount==source.Length && tint.depth==0 && relief.depth==0,
                             "Unexpected resident resources, persistent depth or wrong pitch.");
                         for (int m=0;m<source.Length;m++)
                         {
@@ -410,7 +410,7 @@ namespace Crossing.Editor
                     Compose(Mode.Reference);
                     var nativeTint=tint;
                     var nativeRelief=relief;
-                    ValleyComposite.Compose(Mode.Reference,map,stone,null,soil,ridges,owned,ref tint,ref relief);
+                    ValleyComposite.Compose(Mode.Reference,stone,null,soil,ridges,owned,ref tint,ref relief);
                     Detached("missing survey source");
                     Compose(Mode.Reference);
                     Check(stone.GetFloat("_ParcelLod")==.5f && owned.Count==count &&
@@ -422,7 +422,7 @@ namespace Crossing.Editor
                         stone.GetTexture("_Parcels")==parcels,"Replaced or changed the source habitat.");
                     ValleyComposite.Release(stone,tint,relief);
                     Detached("scene unload");
-                    Debug.Log($"PASS ground {map.Code} full-resolution public survey and all 10 retained mip pairs");
+                    Debug.Log($"PASS ground {map.Code} public strip at native pitch and all {source.Length} retained mip pairs");
                 }
                 finally
                 {

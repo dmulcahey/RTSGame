@@ -162,9 +162,8 @@ namespace Crossing
         private static Peak ContentionStart(int pair, int scheduled)
         {
             if (pair == 5) return DeliveryPeak(scheduled);
-            var map = pair == 2 ? RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds().WithCoast() :
-                pair == 7 ? RidgeMap.Generate(68231) : RidgeMap.Reference;
-            var d = new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RidgeConfig.Standard,false,map,worldScale:true);
+            var map = pair is 2 or 7 ? RidgeMap.Generate(68231) : RidgeMap.Reference;
+            var d = new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RidgeConfig.Standard,false,map);
             Scenario.Record(d,watch:true);
             if (pair == 7) return EconomyPeak(d,scheduled);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready), "Contention admission");

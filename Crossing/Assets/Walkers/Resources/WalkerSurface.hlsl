@@ -163,7 +163,24 @@ struct FinishData
     float roughness;
     float visibility;
     float emission;
+    float weatherGrain;
 };
+
+void WalkerWeather(WalkerVarying i, inout FinishData f)
+{
+    // Respect inspection, lenses, illuminated elements, badges and
+    // ownership stripes at every detail tier. Lower rigid parts carry
+    // rain-darkened road dirt through the stride in rest coordinates.
+    float kind = round(i.detail.y);
+    UNITY_BRANCH if (_ValleySun.w > .5 && _RidgeClimate.y > .001 && f.emission == 0 &&
+        i.surface.z == 0 && (kind < 3 || kind == 6 || kind == 7))
+    {
+        float leg = 1-smoothstep(.04,.57,i.local.y+.16*(.5-f.weatherGrain));
+        float soil = leg*((kind == 2 || kind == 6) ? .69 : .39);
+        RidgeWeatherCoat(i.world.y,f.normal.y,RidgeOpenSky(i.world),f.weatherGrain,soil,
+            f.paint,f.metal,f.roughness);
+    }
+}
 
 // The volume behind a real spherical element, seen through its physical rim.
 // Eye displacement is measured in the lens plane. The pupil shifts with the
@@ -350,6 +367,7 @@ void FinishWalker(WalkerVarying i, float3 v, inout FinishData f)
     float film = saturate((dot(weight, coarse) - .034) * 13.6);
     float fleck = saturate((dot(weight, fine) - .051) * 12.5);
     float grain = fleck - .48;
+    f.weatherGrain = saturate(.72*(1-film)+.28*fleck);
 
     float enamel = (kind == 1 || kind == 7) ? 1 : 0;
     float rubber = (kind == 2 || kind == 6) ? 1 : 0;
@@ -495,6 +513,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     f.metal = i.surface.y;
     f.roughness = i.surface.x;
     f.emission = i.surface.w;
+    f.weatherGrain = .5;
     // Ground occlusion uses animated height. A swinging foot leaves the dark
     // contact zone and the landing pad returns to it at the end of each stride.
     float contact = .29 + .71 * smoothstep(.002, .172, i.rest.w);
@@ -504,6 +523,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     // lighting model. The distant rescue silhouettes retain their cheap path.
     if (i.local.w > 1.5 && _HeavyFinish < .5)
     {
+        WalkerWeather(i,f);
         RidgeScar(i.local.xyz,_RidgeScar,i.identity.z,f.paint,f.metal,f.roughness);
         if (_ValleySun.w > .5)
         {
@@ -536,6 +556,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
         ambient = lerp(ambient, diffuseProbe, .52);
     }
 
+    WalkerWeather(i,f);
     if (f.emission == 0 && i.detail.y != 8)
         RidgeScar(i.local.xyz,_RidgeScar,i.identity.z,f.paint,f.metal,f.roughness);
 

@@ -61,7 +61,7 @@ namespace Crossing
             var area = Directory.CreateTempSubdirectory("crossing-roster-");
             string path = Path.Combine(area.FullName, "roster.rcm");
             ScenarioFiles.Save(path, source.Encode());
-            static JsonElement Query(bool valid, params string[] args)
+            static JsonElement Query(string? refusal, params string[] args)
             {
                 var stdout = Console.Out;
                 var stderr = Console.Error;
@@ -75,45 +75,64 @@ namespace Crossing
                     code = ScenarioCommand.Run(args);
                 }
                 finally { Console.SetOut(stdout); Console.SetError(stderr); }
-                Require(code == (valid ? 0 : 2), $"Unexpected replay result for {args[0]}: {error}");
-                if (!valid)
+                Require(code == (refusal == null ? 0 : 2), $"Unexpected replay result for {args[0]}: {error}");
+                if (refusal != null)
                 {
-                    Require(text.ToString().Length == 0 && error.ToString().Contains("seat", StringComparison.OrdinalIgnoreCase),
-                        "Invalid seat produced output or failed for a different reason");
+                    Require(text.ToString().Length == 0 && error.ToString().Contains(refusal, StringComparison.OrdinalIgnoreCase),
+                        $"{args[0]} produced output or failed for a different reason. Expected {refusal}, got {error}");
                     return default;
                 }
                 return JsonSerializer.Deserialize<JsonElement>(text.ToString());
             }
 
-            // Perspective-only inspection omits selectors. The historical
-            // empty actors object must fail when the case is compiled.
+            // The recorder must reject old survey and combat selectors before
+            // creating output. Launch speed still applies in both live modes.
+            string launch = Path.Combine(area.FullName, "launch.rcm");
+            foreach (string option in new[]{"--folds", "--grounded"})
+                Query("Unexpected option " + option, "record", "--output", launch, option, "1");
+            var speed = Duel.GuardProjectileSpeed;
+            Query("guardProjectileSpeed", "record", "--output", launch, "--guard-projectile-speed",
+                (speed.Max+1).ToString(), "--ticks", "0");
+            Require(!File.Exists(launch), "Rejected launch created a recording");
+            foreach (bool solo in new[] {false, true})
+            {
+                string file = solo ? launch : Path.Combine(area.FullName, "watch.rcm");
+                var result = Query(null, "record", "--output", file, "--solo", solo ? "1" : "0",
+                    "--guard-projectile-speed", speed.Max.ToString(), "--ticks", "0");
+                var restored = RecordedMatch.Read(ScenarioFiles.Read(file)).Fork(0);
+                Require(result.GetProperty("guardSpeedMmPerSecond").GetInt32() == speed.Max &&
+                    restored.GuardSpeedMmPerSecond == speed.Max && restored.Solo == solo && restored.CanWatch == !solo,
+                    "Guard launch speed or audience lost in recording");
+            }
+
+            // Perspective-only inspection omits selectors. Empty actor maps fail.
             const string lens = @"{""version"":2,""tick"":1,""perspective"":3,""steps"":[{""expect"":{""view.Tick"":1}}]}";
             RejectRecording(() => ScenarioScript.Opening(lens.Replace(@"""steps""", @"""actors"":{},""steps""")),
                 "an empty actor selector object");
             string casePath = Path.Combine(area.FullName, "lens.json");
             File.WriteAllText(casePath, lens);
-            var cursor = Query(true, "replay", path, "--case", casePath).GetProperty("cursor");
+            var cursor = Query(null, "replay", path, "--case", casePath).GetProperty("cursor");
             Require(cursor.GetProperty("pov").GetInt32() == last && !cursor.GetProperty("actors").EnumerateObject().Any(),
                 "Perspective-only replay selected actors or changed seat");
 
-            var summary = Query(true, "verify", path);
+            var summary = Query(null, "verify", path);
             var participants = summary.GetProperty("participants");
             Require(!summary.GetProperty("paired").GetBoolean() && participants.GetArrayLength() == game.SeatCount &&
                 summary.GetProperty("StartDraw").ValueKind == JsonValueKind.Null &&
                 participants[last].GetProperty("Bank").GetInt32() == game.BankOf(last) &&
                 participants[last].GetProperty("X").GetInt32() == game.Deployment![last].X,
                 "Missing roster identity or start in summary");
-            var recent = Query(true, "replay", path).GetProperty("observations");
+            var recent = Query(null, "replay", path).GetProperty("observations");
             Require(recent.GetProperty("seats")[last].GetProperty("seat").GetInt32() == last &&
                 recent.GetProperty("ActiveMask").GetInt32() == game.ActiveMask, "Recent report lost a participant");
-            var work = Query(true, "replay", path, "--work-from", "1", "--seat", "3");
+            var work = Query(null, "replay", path, "--work-from", "1", "--seat", "3");
             Require(work.GetProperty("outputs").GetProperty("final").GetString() == source.FinalFingerprint &&
                 work.GetProperty("seek").GetProperty("suffix").GetProperty("ticks").GetInt32() == 1 &&
                 work.GetProperty("windowMarks").GetInt32() == 1,
                 "Last-seat workload failed to reach the recording endpoint");
             // One bounded CLI query distinguishes a decoded opening from
             // its warm fork without treating a public checkpoint as a load.
-            var endpoint = Query(true, "replay", path, "--work-from", "2", "--seat", "3", "--sample-forks", "1");
+            var endpoint = Query(null, "replay", path, "--work-from", "2", "--seat", "3", "--sample-forks", "1");
             var cold = endpoint.GetProperty("seek");
             var warm = endpoint.GetProperty("allocations").GetProperty("seeks")[0];
             var expectedView = ScenarioFiles.Hash(System.Security.Cryptography.SHA256.HashData(SeatPacket(game.View(last))));
@@ -130,17 +149,17 @@ namespace Crossing
                 warm.GetProperty("validation").GetProperty("marks").GetInt32() == 1 &&
                 warm.GetProperty("validation").GetProperty("ticks").GetInt32() == 0,
                 "Cold replay or sampled fork lost a private report, checkpoint validation or actual load");
-            var why = Query(true, "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "3");
+            var why = Query(null, "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "3");
             Require(why.GetProperty("seat").GetInt32() == last && !why.TryGetProperty("observations", out _) &&
                 !why.TryGetProperty("seek", out _) && !why.TryGetProperty("restoredBytes", out _),
                 "Scoped replay included private reports");
-            Query(false, "replay", path, "--work-from", "1", "--seat", "4");
-            Query(false, "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "4");
+            Query("seat", "replay", path, "--work-from", "1", "--seat", "4");
+            Query("seat", "replay", path, "--why", lead.Id.ToString(), "--field", "Health", "--seat", "4");
 
             string fork = Path.Combine(area.FullName, "fork.rcm");
             foreach (string policy in new[] { "both", "east", "west", "3,3", "4" })
-                Query(false, "fork", path, "--at", "1", "--ai", policy, "--output", fork);
-            Query(true, "fork", path, "--at", "1", "--ticks", "1", "--ai", "3", "--output", fork);
+                Query("seat", "fork", path, "--at", "1", "--ai", policy, "--output", fork);
+            Query(null, "fork", path, "--at", "1", "--ticks", "1", "--ai", "3", "--output", fork);
             var branch = RecordedMatch.Read(ScenarioFiles.Read(fork));
             Require(branch.EndTick == game.Tick && branch.InputCount > 0 && branch.Inputs.All(i => i.Seat == last),
                 "Fresh branch drove a different participant");
@@ -160,7 +179,7 @@ namespace Crossing
             Require(!pair.SameFixture(game) && !game.SameFixture(pair), "Paired and roster fixtures were interchangeable");
             string pairPath = Path.Combine(area.FullName, "pair.rcm");
             ScenarioFiles.Save(pairPath, paired.Capture().Encode());
-            Query(false, "replay", pairPath, "--work-from", "0", "--seat", "2");
+            Query("seat", "replay", pairPath, "--work-from", "0", "--seat", "2");
             const string bad = @"{""version"":2,""tick"":0,""steps"":[{""expect"":{""count.2.*"":0}}]}";
             try { ScenarioScript.Run(bad, paired.Capture()); throw new Exception("A nonexistent seat counted as empty"); }
             catch (InvalidDataException e) when (e.Message.Contains("seat 2")) { }

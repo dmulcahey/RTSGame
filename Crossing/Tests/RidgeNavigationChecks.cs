@@ -26,6 +26,7 @@ namespace Crossing
             CornerReuse();
             LongerDetour();
             EnclosedDestination();
+            ClosedBasin();
             LocalWallWords();
             WallQueries();
             RouteClearance();
@@ -37,7 +38,7 @@ namespace Crossing
         private static void LongerDetour()
         {
             const int x=OriginX-92000;
-            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             var barrier=(x-8,-240,x+8,240);
             var distant=Enumerable.Range(1,32).Select(i=>(x-400-i*40,300,x-390-i*40,310));
             var walls=distant.Prepend(barrier).ToArray();
@@ -58,7 +59,7 @@ namespace Crossing
         private static void EnclosedDestination()
         {
             const int x=OriginX-92000;
-            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             var divider=(x-3,-45,x+3,45);
             var distant=Enumerable.Range(1,32).Select(i=>(x-400-i*40,300,x-390-i*40,310));
             var walls=distant.Prepend(divider).ToArray();
@@ -88,6 +89,77 @@ namespace Crossing
                 Require(Travel(-140)!=null,"Leaving traffic did not reopen the approach");
             }
             finally { Battlefield.PassSample=null; Battlefield.RoutingSample=null; }
+        }
+
+        // The paired renewal's worker 249 requested six pickups outside
+        // its basin. Keep a real failed request and a cold-solve witness
+        // across the same slopes. Regenerate both if the survey changes.
+        private static void ClosedBasin()
+        {
+            const int people=256;
+            var game=RosterOpening(people,RidgeCapacity.PairedSeats,computers:false,bankTeams:false);
+            CommitRoster(game);
+            game.StageWatchRoster(people,false,RenewalOpeningTicks(game,2*RenewalWindow),maneuvers:true);
+            var map=game.View(1).Layout;
+            const int x=58342,y=-974232;
+            var target=map.PickupAt(7,0);
+            var layer=map.ConvoyWalls(Hull.Worker);
+            Require(RidgeConvoy.Fits(map,Hull.Worker,x,y) &&
+                RidgeConvoy.Fits(map,Hull.Worker,target.X,target.Y) &&
+                layer.Portals is { } portals && !portals.Disconnected(map,x,y,target.X,target.Y) &&
+                !map.GroundPassage(x,y,target.X,target.Y,layer.HalfX,layer.HalfY),
+                "Expected two legal endpoints across steep terrain with the main crossing open");
+            using(var clearance=new Battlefield.ClearanceSample(layer,false))
+            {
+                // The straight leg fails the grade check before wall lookup.
+                // Only the two endpoint checks should reach installed walls.
+                Require(RidgeConvoy.Plan(game,map,Hull.Worker,x,y,target.X,target.Y)==null &&
+                    clearance.Selected==2 && clearance.Unindexed==0,
+                    "Closed terrain pocket admitted a path or retried the terrain and corner searches");
+            }
+            (int X,int Y)[] expected={ (54342,-966232),(52342,-958232),(58342,-954232),
+                (110342,-960232),(128342,-950232),(140342,-952232),(144342,-954232),(168342,-974232) };
+            int tx=expected[^1].X,ty=expected[^1].Y;
+            Require(!Battlefield.CornerRows.WithinReach(x,y,tx,ty) &&
+                !map.GroundPassage(x,y,tx,ty,layer.HalfX,layer.HalfY),
+                "Expected a nonlocal route around unsupported ground");
+            var blocked=new List<(int,int,int,int)>{(x-100,y-100,x+100,y+100)};
+            Require(RidgeConvoy.Plan(game,map,Hull.Worker,x,y,tx,ty,blocked)==null,
+                "Occupied start bypassed clearance");
+            foreach(var terrain in new[]{map,map.WithPassages(1)})
+            {
+                var path=RidgeConvoy.Plan(game,terrain,Hull.Worker,x,y,tx,ty);
+                Require(path!=null && path.SequenceEqual(expected),
+                    "Terrain proof changed the legal detour after traffic or a deck update");
+            }
+
+            // Stage demand on the actual Watch workers. Different starts
+            // and one valid destination must not reopen a whole-map corner
+            // search per actor or let a refusal poison the next detour.
+            var pair=game.View(1).Units.Where(u=>u.Seat==1 && u.Kind==Hull.Worker)
+                .OrderBy(u=>Math.Abs(u.X-x)+Math.Abs(u.Y-y)).ThenBy(u=>u.Id).Take(2).ToArray();
+            Require(pair.Length==2 && pair[0].X==x && pair[0].Y==y &&
+                (pair[1].X!=x || pair[1].Y!=y),"Missing distinct Watch workers in the closed basin");
+            void March(int gx,int gy,bool reachable)
+            {
+                var orders=pair.Select(u=>new Directive(Maneuver.March,u.Id,gx,gy,flags:OrderFlags.Direct)).ToArray();
+                var before=game.PreparedMarchWork;
+                game.BeginPreparedMarch(1,orders);
+                try
+                {
+                    foreach(var order in orders)
+                        Require(game.Apply(1,order)==reachable,"Prepared basin order changed its result");
+                }
+                finally { game.EndPreparedMarch(); }
+                var work=game.PreparedMarchWork;
+                Require(work.Used-before.Used==pair.Length && work.Aliases==before.Aliases &&
+                    work.NoPath-before.NoPath==(reachable ? 0 : pair.Length) && work.Scans==before.Scans,
+                    "Grouped basin orders repeated a corner search or bypassed the prepared result");
+            }
+            March(target.X,target.Y,false);
+            March(tx,ty,true);
+            Require(game.DeliveredTurns(pair[0].Id).SequenceEqual(expected),
+                "Grouped basin detour changed its ordered turns");
         }
 
         // The local range belongs to one immutable index. Exercise both
@@ -193,7 +265,7 @@ namespace Crossing
         private static void CornerWork()
         {
             const int x=OriginX-92000;
-            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             var walls=new[] { (x-40,-15,x+40,15), (x-150,-65,x-145,65) };
             Stack<(int,int)>? Route()=>Battlefield.Route(x-100,0,x+100,0,
                 null,map,walls,halfX:0,halfY:0);
@@ -214,7 +286,7 @@ namespace Crossing
         private static void CornerReuse()
         {
             const int x=OriginX-92000;
-            RidgeMap Board()=>RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            RidgeMap Board()=>RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             var map=Board();
             var walls=new[] { (x-20,-20,x+20,20), (x-1,-31,x+1,-29) };
             void Check(int goal, bool reused, List<(int,int,int,int)>? parked=null, int size=0)
@@ -248,7 +320,7 @@ namespace Crossing
             // generated terrain. Equivalent-length approaches to the same
             // corner must retain the old distance-then-index predecessor.
             const int x=OriginX-92000;
-            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             var tie=new[] { (x,-80,x+60,0), (x-120,-10,x-40,50),
                 (x-90,-20,x-50,60), (x-100,-10,x-20,50) };
             var expected=new[] { (x-128,-18), (x-98,-28), (x-12,-18), (x-8,8), (x+130,0) };
@@ -307,7 +379,7 @@ namespace Crossing
             Check(map,walls,0,-28);
 
             // Replace only the site generation. The broad test box is unchanged.
-            RidgeSite Site(int y)=>new RidgeSite(1,0,Hull.Base,x,y,1,2,worldScale:true);
+            RidgeSite Site(int y)=>new RidgeSite(1,0,Hull.Base,x,y,1,2);
             var known=map.WithSites(new[] { Site(-31) });
             var report=known;
             var lots=Enumerable.Repeat(centre,report.Terrain().Length+1).ToArray();
@@ -337,8 +409,8 @@ namespace Crossing
             Check(edited,boxes,0,-28,axis:0);
 
             // Equal wall arrays can belong to different bridge snapshots.
-            var open=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds()
-                .AtScale().WithSites(Array.Empty<RidgeSite>());
+            var open=RidgeMap.Generate(68231,false)
+                .WithSites(Array.Empty<RidgeSite>());
             int top=open.MainY;
             var barrier=new[] { (OriginX-Bank,top+8,OriginX+Bank,top+5000) };
             Stack<(int,int)>? Across(RidgeMap ground)=>Battlefield.Route(
@@ -353,8 +425,8 @@ namespace Crossing
 
         private static void RouteClearance()
         {
-            var ground=ConvoyBoard(68231).AtScale(true).WithSites(Array.Empty<RidgeSite>());
-            const int west=SouthY-156347,east=west+10501;
+            var ground=ConvoyBoard(68231).WithSites(Array.Empty<RidgeSite>());
+            const int west=HighField,east=west+10501;
             var map=ground.WithGround(7,2,west,0,farY:east);
             int worker=map.Scale.Wall(Hull.Worker);
             int heavy=map.Scale.Wall(Hull.Heavy);
@@ -372,7 +444,7 @@ namespace Crossing
         private static void HiddenWithdrawal()
         {
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
-                RiverSettings(true),survey:RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds(),worldScale:true);
+                RiverSettings(true),survey:RidgeMap.Generate(68231,false));
             using var capture=Scenario.Record(game,30,10,seed:68231);
             CapacityStart(game);
             game.StageScaleDuel();

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -20,6 +21,15 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Stage only the serializer boundary. Salvage and visibility behavior
+        // belong to gameplay checks. A larger count must fail before transfer.
+        internal void FillSavedWrecks(int count)
+        {
+            wrecks.Clear();
+            for(int i=0;i<count;i++)
+                wrecks.Add(new Wreck { Id=i+1, Kind=Hull.Patrol, X=RidgeLayout.OriginX, Y=layout.MainY });
+        }
+
         // Measure on a private copy so the first worker slot remains clear
         // for the full formation. A raw sample is never a recording source.
         internal int SampleWorkerBytes()
@@ -66,6 +76,24 @@ namespace Crossing
                 admit(limit);
                 RejectRecording(()=>admit((long)limit+1),name);
             }
+            Scenario.Isolated(()=>
+            {
+                var game=CapacityGame();
+                byte[] empty=game.SaveState();
+                game.FillSavedWrecks(RidgeEconomy.WreckLimit);
+                byte[] full=game.SaveState();
+                Require(Duel.RestoreState(full).SaveState().SequenceEqual(full),"Lost full salvage list");
+                // Only the wreck list changed. Locate its length from the two
+                // actual checkpoints and forge one extra row without padding.
+                int offset=0;
+                while(offset<empty.Length && empty[offset]==full[offset]) ++offset;
+                Require(BinaryPrimitives.ReadInt32LittleEndian(full.AsSpan(offset))==RidgeEconomy.WreckLimit,
+                    "Wrong salvage list length");
+                BinaryPrimitives.WriteInt32LittleEndian(full.AsSpan(offset),RidgeEconomy.WreckLimit+1);
+                RejectRecording(()=>Duel.RestoreState(full),"oversized salvage list in checkpoint");
+                game.FillSavedWrecks(RidgeEconomy.WreckLimit+1);
+                RejectRecording(()=>game.SaveState(),"oversized live salvage list");
+            });
             Last(Duel.CheckStateSize,Duel.StateLimit,"oversized state");
             Last(RecordedMatch.CheckBodySize,RecordedMatch.MaximumBytes,"oversized archive body");
             Last(RecordedMatch.CheckFileSize,RecordedMatch.FileLimit,"oversized archive file");
@@ -121,6 +149,16 @@ namespace Crossing
         {
             Scenario.Isolated(CapacityEnvelope);
             CapacityDecisions();
+        }
+
+        // The whole-roster checks need both banks on a current playable
+        // survey. Use the same spread formation as the movement controls.
+        private static Duel FullStorageGame(RidgeConfig config)
+        {
+            var game=MarchingField(config,dense:false,perSeat:RidgeCapacity.Mobile);
+            Require(!game.Solo && game.Participants.Paired && game.Config.Capacity==RidgeCapacity.Mobile,
+                "Storage fixture requires the full two-bank population");
+            return game;
         }
 
         private static void CapacityEnvelope()

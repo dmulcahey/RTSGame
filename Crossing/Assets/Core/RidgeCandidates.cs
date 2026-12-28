@@ -37,7 +37,7 @@ namespace Crossing
             public int Changed,Escaped,Moved,Overflow,DirectQueries,OverflowQueries,PendingQueries,EscapeQueries;
             // Blocked advances can queue or try passing. Mask hits save
             // actual queries. Clipped counts cleared bits, not visits saved.
-            public int Blocked,Passing,Passed,MaskHits,MaskChanges;
+            public int Blocked,Passing,Passed,SecondPassed,MaskHits,MaskChanges;
             // Subsets of EscapeQueries, not additional grid queries.
             public int EscapeFiltered,EscapePrepared,EscapePopulated;
             public long Gathered,Visits,Sweeps,ClipRequests,Clipped;
@@ -867,6 +867,10 @@ namespace Crossing
                 }
                 internal ushort Traffic;
 
+                // A short cached horizon limits both rebuilds and the
+                // number of speculative neighbors in a dense crossing.
+                internal const int PassingStrides=4;
+
                 internal TravelBox(Unit u,int distance,bool moves,double sx,double sy)
                 {
                     int x=Round(sx),y=Round(sy);
@@ -876,7 +880,21 @@ namespace Crossing
                     // Round outward only where the continuous centre needs
                     // it. Integer bounds contain both raw and rounded poses.
                     // A step leaving this interval invalidates nearby lists.
-                    var (tx,ty)=moves && u.Path?.Count>0 ? u.Path.Peek() : (x,y);
+                    bool routed=moves && u.Path?.Count>0;
+                    var (tx,ty)=routed ? u.Path!.Peek() : (x,y);
+                    // A sidestep can continue on either side. Cache only
+                    // the next few strides, bounded by the waypoint's
+                    // longest axis and the grid horizon. Any departure
+                    // still goes through Moved before the next reader.
+                    if(routed && u.Turn!=0 && !RidgeStats.Marine(Kind))
+                    {
+                        long goal=Math.Max(Math.Abs((long)tx-x),Math.Abs((long)ty-y));
+                        int steps=(int)Math.Ceiling((double)PassingStrides*u.Speed/Rate+.5);
+                        int reach=(int)Math.Min(Math.Min(distance,steps),Math.Max(1,goal));
+                        L=x-reach; T=y-reach;
+                        width=height=checked((ushort)(2*reach));
+                        return;
+                    }
                     L=Math.Max(x-distance,Math.Min(sx<x ? x-1 : x,tx));
                     width=checked((ushort)(Math.Min(x+distance,Math.Max(sx>x ? x+1 : x,tx))-L));
                     T=Math.Max(y-distance,Math.Min(sy<y ? y-1 : y,ty));
@@ -1113,13 +1131,13 @@ namespace Crossing
                 var scale=routeMap!.Scale;
                 int r=Pad(scale,box.Kind);
                 Query(rows,box.L-r,box.T-r,box.R+r,box.B+r);
+                RemoveRank(rows,slot);
                 var scan=new CandidateRows(rows,marchCount+Passengers,OtherMedium(false));
                 var ranks=NeighborRow(slot);
                 int count=0,first=-1;
                 visited=0;
                 for(int i=scan.Next();i>=0 && i<marchCount;i=scan.Next())
                 {
-                    if(i==slot) continue;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                     ++visited;
 #endif
@@ -1293,7 +1311,7 @@ namespace Crossing
                 }
                 CountBuild(phase);
                 passengers.Clear();
-                if(travel && game.layout.WorldScale)
+                if(travel)
                     foreach(var room in game.quarters)
                         if(RampPassenger(room) is Unit rider) passengers.Add(rider);
                 // A valid match counts field and housed actors together.
@@ -1327,7 +1345,7 @@ namespace Crossing
                 // already owns each live actor. Never lend travel rows, a
                 // private audience or a partially gathered index.
                 bool eyes=phase==RidgePhase.Combat && game.Phase==phase && game.candidates==this &&
-                    Sensors && game.Config.Fog && game.layout.WorldScale;
+                    Sensors && game.Config.Fog;
                 var profiles=eyes ? BeginOrigins(game,null) : default;
                 var classifications=targets.Span;
                 var points=pointTargets.Span;
@@ -1578,13 +1596,13 @@ namespace Crossing
             }
 
             // Pursuit owns the same cells before travel. Mark assigned
-            // endpoints only, including the destinations of idle movers.
-            // Rebooking adds the new cells. The exact test reads the current
-            // endpoint, so a previous reservation cannot block its old slot.
+            // endpoints and current centres. Pursuit can change reservations
+            // but cannot move a body. Mark positions once and append only
+            // changed targets. Exact tests discard obsolete bookings.
             internal void BuildBookings(Duel game)
             {
                 Reset(game,true);
-                for(int i=0;i<game.units.Count;i++) AddBooking(game,i);
+                for(int i=0;i<game.units.Count;i++) AddBooking(game,i,includePosition:true);
                 SealRanges();
             }
 
@@ -1594,13 +1612,19 @@ namespace Crossing
                 AddBooking(game,index);
             }
 
-            private void AddBooking(Duel game,int index)
+            private void AddBooking(Duel game,int index,bool includePosition=false)
             {
                 var u=game.units[index];
                 if(!RidgeStats.Mobile(u.Kind)) return;
                 int r=Pad(game.Scale,u.Kind);
                 double x=u.TargetX,y=u.TargetY;
                 Mark(index,Column(x-r),Row(y-r),Column(x+r),Row(y+r));
+                if(includePosition && (u.MapX!=x || u.MapY!=y))
+                {
+                    x=u.MapX;
+                    y=u.MapY;
+                    Mark(index,Column(x-r),Row(y-r),Column(x+r),Row(y+r));
+                }
             }
 
             // One ordered mover can try the forward sweep and both tangents.
@@ -1639,10 +1663,10 @@ namespace Crossing
                     sweep ? Math.Max(x,from.X)+r : x+r,sweep ? Math.Max(y,from.Y)+r : y+r);
             }
 
-            internal bool Obstructions(Span<uint> rows,Duel game,Hull kind,(double X,double Y) from,
+            internal bool Obstructions(Span<uint> rows,Duel game,Unit mover,(double X,double Y) from,
                 double x,double y,bool sweep,ref SweepMask mask)
             {
-                var cells=ObstructionBounds(game,kind,from,x,y,sweep);
+                var cells=ObstructionBounds(game,mover.Kind,from,x,y,sweep);
                 if(mask.Reach>0 && Math.Abs(x-from.X)<=mask.Reach && Math.Abs(y-from.Y)<=mask.Reach)
                 {
                     if(mask.Cells==cells) return true;
@@ -1653,11 +1677,19 @@ namespace Crossing
                 }
                 else mask.Cells=null;
                 Query(rows,cells);
+                // The forward step and both tangents have the same mover.
+                // Remove it once per fresh query, including overlong probes.
+                // Never confuse a packed row or a detached guest with a rank.
+                var hot=game.units.Hot;
+                if(mover.Key.Owner==hot) RemoveRank(rows,hot.Rank(mover.Row));
                 return false;
             }
 
             // Clearing a leaf does not change iteration order. Its summary
             // may still ask the next probe to inspect a now empty word.
+            private void RemoveRank(Span<uint> rows,int rank) =>
+                rows[summary+(rank>>5)]&=~(1u<<(rank&31));
+
             internal void Clip(Span<uint> rows,int i)
             {
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -1670,7 +1702,7 @@ namespace Crossing
                     (rows[roots+group]&(1u<<(word&31)))!=0 &&
                     (rows[summary+word]&(1u<<(i&31)))!=0) ++TrafficWork.Clipped;
 #endif
-                rows[summary+(i>>5)]&=~(1u<<(i&31));
+                RemoveRank(rows,i);
             }
 
             // Each waiting body already covers its own pad. Adding the
@@ -1983,7 +2015,7 @@ namespace Crossing
                 // the live pursuit, travel or combat pass owns the scratch.
                 (redirect || Phase is not (RidgePhase.Pursuit or RidgePhase.Travel or RidgePhase.Combat)) &&
                 units.Count>=CandidateGrid.MinRoster;
-            if (!Config.Fog || !layout.WorldScale || !eligible ||
+            if (!Config.Fog || !eligible ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             var grid=candidates??=new CandidateGrid();
             if(!redirect || !grid.SharedOrigins(this)) grid.BuildSensors(this,seat);
@@ -2100,7 +2132,7 @@ namespace Crossing
         // caller owns its selection words and rechecks exact live geometry.
         private CandidateGrid? PositionCandidates()
         {
-            if(!layout.WorldScale || units.Count<CandidateGrid.MinRoster ||
+            if(units.Count<CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count) || candidates?.Blockers==false ||
                 Phase is RidgePhase.Pursuit or RidgePhase.Travel or RidgePhase.Combat) return null;
             if(sightings?[0] is Sightings known && !known.Pending(this))
@@ -2128,7 +2160,7 @@ namespace Crossing
             // aiming. Avoid filling even an eligible grid for idle fields.
             const int minActive=12;
             bool travel=phase==RidgePhase.Travel;
-            if (!layout.WorldScale || units.Count < CandidateGrid.MinRoster ||
+            if (units.Count < CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count)) return;
             if (travel)
             {

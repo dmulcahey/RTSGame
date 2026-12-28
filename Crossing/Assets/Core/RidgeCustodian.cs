@@ -52,8 +52,8 @@ namespace Crossing
         // against the observer's geometry on orders and live geometry on arrival.
         internal static bool CivicReach(RidgeMap map, Hull a, int x, int y, Hull b, int tx, int ty, int reach)
         {
-            var first = new RidgeSite(map.WorldScale, 0, 0, a, x, y, scale:map.Scale);
-            var last = new RidgeSite(map.WorldScale, 0, 0, b, tx, ty, scale:map.Scale);
+            var first = new RidgeSite(0, 0, a, x, y, scale:map.Scale);
+            var last = new RidgeSite(0, 0, b, tx, ty, scale:map.Scale);
             bool site = RidgeDesigns.Building(a), targetSite = RidgeDesigns.Building(b);
             long dx = Math.Max(0, Math.Abs((long)tx - x) - (site ? first.HalfX : 0) - (targetSite ? last.HalfX : 0));
             long dy = Math.Max(0, Math.Abs((long)ty - y) - (site ? first.HalfY : 0) - (targetSite ? last.HalfY : 0));

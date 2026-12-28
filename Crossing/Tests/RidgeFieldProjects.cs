@@ -27,7 +27,11 @@ namespace Crossing
             while (amount>0)
             {
                 int load=Math.Min(Config.Load(mineral),amount);
-                var point=layout.DeliveryAt(Find(depot)!.Pad,2,mineral);
+                var receiver=Find(depot)!;
+                var point=layout.FreePlacement
+                    ? SiteOf(receiver).WorkFrontage(CurrentPassages)
+                        .First(p=>CurrentPassages.Visible(p.X,p.Y,receiver.MapX,receiver.MapY))
+                    : layout.DeliveryAt(receiver.Pad,2,mineral);
                 carrier.X=point.X; carrier.Y=point.Y;
                 RidgeStop(carrier);
                 carrier.NodeId=carrier.LoadNode=node;
@@ -37,6 +41,11 @@ namespace Crossing
                 carrier.State=Work.Return;
                 carrier.Returning=true;
                 carrier.Receiver=depot;
+                if(layout.FreePlacement)
+                {
+                    carrier.DeliveryX=point.X;carrier.DeliveryY=point.Y;
+                    carrier.DropOnly=true;
+                }
                 RidgeWork(carrier);
                 if (load<=0 || carrier.Cargo!=0) throw new Exception("Staged receipt failed");
                 RidgeStop(carrier);
@@ -54,19 +63,55 @@ namespace Crossing
             RidgeStop(u);
         }
 
-        internal int FieldWitness(int seat)
+        internal (int X,int Y) FieldFrontage(int depot)
         {
-            using var edit = new Scenario.Edit(this);
-            var p=layout.Pad(Yard(seat));
-            int dir=seat==0?-1:1;
-            int original=p.X+dir*(Config.Sight(Hull.Depot)+1);
-            int x=p.X+dir*22000;
-            Console.WriteLine($"Network witness {p.X}->{original} grade {RidgeTactics.Ground(original)-RidgeTactics.Ground(p.X)}mm returnsight {RidgeTactics.Downhill(Config,original,p.X,Config.Sight(Hull.Worker))} shift {x}");
-            if(!layout.FireLine(p.X,p.Y,x,p.Y) || RidgeTactics.Downhill(Config,x,p.X,Config.Sight(Hull.Worker))>=22000)
-                throw new Exception("Network witness has a reciprocal observer");
-            if (layout.Blocked(x,p.Y) || !layout.Visible(p.X,p.Y,x,p.Y) || RidgeVisible(seat,x,p.Y))
-                throw new Exception("Need a clear, unobserved point beyond normal depot sight");
-            return RidgeAdd(1-seat,Hull.Worker,(x,p.Y)).Id;
+            var site=SiteOf(Find(depot)!);
+            return site.WorkFrontage(CurrentPassages)
+                .First(p=>OpenProjectStand(Hull.Worker,p.X,p.Y) && CurrentPassages.FireLine(p.X,p.Y,site.X,site.Y));
+        }
+
+        // Keep the sight boundary 1 mm beyond an unfitted scout. Neither
+        // elevation nor another observer may reveal this worker early.
+        internal int FieldScoutWitness(int seat,int depot)
+        {
+            var site=Find(depot)!;
+            int range=Config.Sight(Hull.Scout);
+            foreach(int offset in new[]{3*range,2*range})
+            foreach(var (dx,dy) in new[]{(1,0),(-1,0),(0,1),(0,-1)})
+            {
+                int x=site.MapX+dx*offset, y=site.MapY+dy*offset;
+                int tx=x+dx*(range+1), ty=y+dy*(range+1);
+                if(!OpenProjectStand(Hull.Scout,x,y) || !OpenProjectStand(Hull.Worker,tx,ty) ||
+                    !CurrentPassages.FireLine(x,y,tx,ty) || RidgeVisible(seat,tx,ty) ||
+                    RidgeTactics.Elevated(Config,layout,x,y,tx,ty,range)>range) continue;
+                StageLandmarkActor(seat,Hull.Scout,x,y);
+                return StageLandmarkActor(1-seat,Hull.Worker,tx,ty);
+            }
+            throw new InvalidOperationException($"No clear scout witness for seat {seat}");
+        }
+
+        // A rival can see a physical wall before the centre. Survey the
+        // replacement primary together with a truly one-way observation line.
+        internal (int Depot,int X,int Y) FieldRelay(int seat,int builder)
+        {
+            var v=View(seat);
+            var home=v.Units.First(c=>c.Seat==seat && c.Kind==Hull.Base);
+            int normal=Config.Sight(Hull.Depot), linked=normal*(100+Config.NetworkPercent)/100;
+            for(int i=2;i<=6;i++)
+            foreach(int dir in new[]{-1,1})
+            foreach(int shift in new[]{0,-1,1,-2,2})
+            {
+                int x=home.X+normal*shift,y=home.Y+dir*i*normal,ty=y+dir*linked;
+                if(RidgeSiting.Probe(v,builder,Hull.Depot,x,y)!="" ||
+                    !OpenProjectStand(Hull.Worker,x,ty) || !CurrentPassages.FireLine(x,y,x,ty) ||
+                    RidgeVisible(seat,x,ty) || RidgeVisible(1-seat,x,y)) continue;
+                var site=RidgeSiting.Site(layout,0,seat,Hull.Depot,x,y,bank:BankOf(seat));
+                int wall=y+dir*site.HalfY;
+                if(RidgeTactics.Elevated(Config,layout,x,ty,x,wall,Config.Sight(Hull.Worker))>=linked-site.HalfY ||
+                    units.Exists(u=>u.Health>0 && OnFootprint(layout,site,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY))) continue;
+                return (StageLandmarkActor(seat,Hull.Depot,x,y),x,ty);
+            }
+            throw new InvalidOperationException($"No clear network witness for seat {seat}");
         }
     }
 
@@ -75,7 +120,7 @@ namespace Crossing
         private static void FieldProjectChecks()
         {
             var cfg=Preset((GridField("fog"),1),(GridField("startAlloy"),2000),
-                (GridField("startRare"),500),(GridField("doctrine.ticks"),30),
+                (GridField("startRare"),500),(GridField("worksSeat"),30),(GridField("doctrine.ticks"),30),
                 (GridField("doctrine.requiredAlloy"),10),(GridField("doctrine.requiredRare"),5),
                 (GridField("fit.ticks"),30),(GridField("fit.alloy"),100),(GridField("fit.rare"),10),
                 (GridField("fit.requiredAlloy"),20),(GridField("fit.requiredRare"),10),
@@ -83,12 +128,28 @@ namespace Crossing
                 (GridField("network.requiredAlloy"),30),(GridField("network.requiredRare"),15),
                 (GridField("repairTicks"),30),(GridField("toolsPercent"),25),
                 (GridField("opticsPercent"),25),(GridField("networkPercent"),25));
+            var map=RidgeMap.Generate(68231);
             for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                var d=Match(cfg);
-                int branch=seat+1, sign=seat==0 ? -1 : 1;
-                bool front=seat==1;
-                int lab=d.FieldDepot(seat,front);
+                // Stage completed buildings on surveyed lots. Support, delivery
+                // credit, research and service still use ordinary game rules.
+                int Depot(Duel game)
+                {
+                    int builder=Own(game,seat,Hull.Worker).Id;
+                    var p=LotPoint(game,seat,builder,Hull.Depot,seat==0?1:-1);
+                    return game.StageLandmarkActor(seat,Hull.Depot,p.X,p.Y);
+                }
+                (Duel Game,int Lab) Start()
+                {
+                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                    Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Field readiness");
+                    Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                    Advance(game,cfg.WorksSeat);
+                    Require(game.View(seat).HomeWorks.Online,"Field supply not commissioned");
+                    return (game,Depot(game));
+                }
+                var (d,lab)=Start();
+                int branch=seat+1;
                 DuelView V() => d.View(seat);
                 bool Study(int project) => d.Apply(seat,new Directive(Maneuver.Research,lab,project));
                 void Supply(int alloy,int rare)
@@ -96,11 +157,17 @@ namespace Crossing
                     d.FieldDelivery(seat,lab,false,alloy);
                     d.FieldDelivery(seat,lab,true,rare);
                 }
-                var uncommitted=Match(cfg);
-                int paid=uncommitted.FieldDepot(seat,front);
-                uncommitted.FieldDepot(seat,!front);
+                var (uncommitted,paid)=Start();
+                Depot(uncommitted);
+                var empty=uncommitted.View(seat);
                 uncommitted.FieldDelivery(seat,paid,false,30);
                 uncommitted.FieldDelivery(seat,paid,true,15);
+                var supplied=uncommitted.View(seat);
+                // A live Custodian rack adds raw alloy to each worker return.
+                int receipts=30+empty.HomeWorks.Rack-supplied.HomeWorks.Rack;
+                Require(supplied.NetworkReady && supplied.Delivered==receipts && supplied.DeliveredRare==15 &&
+                    supplied.Stock==empty.Stock+receipts && supplied.Rare==empty.Rare+15,
+                    "Uncommitted doctrine control lacked paid deliveries or a partner");
                 foreach(int project in new[]{4,5,6})
                     Require(!uncommitted.Apply(seat,new Directive(Maneuver.Research,paid,project)),
                         "Completed sites and deliveries bypassed permanent doctrine");
@@ -111,8 +178,7 @@ namespace Crossing
                 Supply(10,4);
                 Require(!Study(4),"Fit accepted insufficient rare delivery");
                 Supply(0,1);
-                d.SpanFixture(seat,Hull.Scout,0,sign*13000);
-                int witness=d.SpanFixture(1-seat,Hull.Worker,0,-sign*13001);
+                int witness=d.FieldScoutWitness(seat,lab);
                 bool Seen() => V().Units.Any(c=>c.Id==witness);
                 var before=V();
                 Require(!Seen() && !d.Apply(1-seat,new Directive(Maneuver.Research,lab,4)) &&
@@ -141,13 +207,13 @@ namespace Crossing
                 Require(Actor(d,seat,worker).Cargo>0,"Tools did not complete a real pickup");
                 Order(d,seat,Maneuver.Stop,worker);
 
-                int partner=d.FieldDepot(seat,!front);
+                int partner=Depot(d);
                 Require(V().NetworkReady && !Study(6),"Network ignored delivered requirements");
                 Supply(10,5);
                 d.StrikeSite(partner);
                 d.Step();
                 Require(!V().NetworkReady && !Study(6),"Single depot started network");
-                partner=d.FieldDepot(seat,!front);
+                partner=Depot(d);
                 void Stage(int expected)
                 {
                     var snapshot=ShelterPacket(d,seat);
@@ -156,7 +222,7 @@ namespace Crossing
                         $"Network stage {expected} mismatch at seat {seat}, tick {d.Tick}");
                     var site=depots.FirstOrDefault(c=>c.Id==lab)??depots[0];
                     var observer=Actor(d,1-seat,witness);
-                    d.SetObserverFixture(witness,V().Layout.ExitAt(site.Pad,0));
+                    d.SetObserverFixture(witness,d.FieldFrontage(site.Id));
                     var other=ShelterPacket(d,1-seat);
                     var visible=other.Units.Single(c=>c.Id==site.Id);
                     Require(visible.FieldStage==expected && other.Research==0 && other.ResearchTicks==0 &&
@@ -165,7 +231,7 @@ namespace Crossing
                         "Observed works lacked a public phase or exposed private terms");
                     d.SetObserverFixture(witness,(observer.X,observer.Y));
                     Require(!ShelterPacket(d,1-seat).Units.Any(c=>c.Id==site.Id),
-                        "Report followed a depot outside sight");
+                        $"Report followed a depot outside sight at seat {seat}, stage {expected}, tick {d.Tick}");
                 }
                 Stage(0);
                 var funded=V();
@@ -178,7 +244,8 @@ namespace Crossing
                 Require(V().Research==0 && !V().NetworkBuilt && !d.Apply(seat,cancel) &&
                     V().Stock==funded.Stock-200 && V().Rare==funded.Rare-20,"Lost primary paid out or completed");
                 Stage(0);
-                lab=d.FieldDepot(seat,front);
+                (int Depot,int X,int Y) relay=seat==0 ? d.FieldRelay(seat,worker) : (Depot(d),0,0);
+                lab=relay.Depot;
                 Require(Study(6),"Replacement primary cannot commission network");
                 Advance(d,7);
                 var started=V();
@@ -187,8 +254,8 @@ namespace Crossing
                 Require(V().Research==6 && V().ResearchTicks==started.ResearchTicks &&
                     !V().NetworkReady && !V().NetworkBuilt,"Partner loss did not suspend work");
                 Stage(2);
-                partner=d.FieldDepot(seat,!front);
-                int spot=seat==0 ? d.FieldWitness(seat) : 0;
+                partner=Depot(d);
+                int spot=seat==0 ? d.StageLandmarkActor(1-seat,Hull.Worker,relay.X,relay.Y) : 0;
                 Advance(d,started.ResearchTicks-1);
                 Require(V().ResearchTicks==1 && !V().NetworkActive && V().Units.All(c=>c.Id!=spot),
                     "Partner replacement reset paid work or granted early sight");
@@ -206,7 +273,8 @@ namespace Crossing
                 else
                 {
                     int mechanic=active.Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Cargo==0).Id;
-                    d.PatchSite(mechanic,lab);
+                    d.DamagePost(lab,Actor(d,seat,lab).Health-3*cfg.RepairAmount);
+                    d.SetObserverFixture(mechanic,d.FieldFrontage(lab));
                     int health=Actor(d,seat,lab).Health;
                     Order(d,seat,Maneuver.Repair,mechanic,lab);
                     Advance(d,23);
@@ -223,7 +291,7 @@ namespace Crossing
                     "Network persisted through territorial loss");
                 Stage(4);
                 var offline=V();
-                d.FieldDepot(seat,!front);
+                Depot(d);
                 d.Step();
                 Require(V().NetworkActive && !Study(6) && V().Stock==offline.Stock && V().Rare==offline.Rare,
                     "Recovery charged a second fee");

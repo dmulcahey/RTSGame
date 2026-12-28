@@ -130,8 +130,8 @@ namespace Crossing
             if((cells&31)!=0)
                 MatchStream.Check((words[words.Length-1]>>(cells&31))==0,"Clip survey exceeds map bounds.");
 
-            // A free-placement survey already owns remembered lots. Legacy
-            // fixed sites may persist outside current sight after a loss.
+            // A deployed layer owns its remembered lots. On raw terrain a
+            // fixed site can persist outside current sight after a loss.
             var current=land.Buildings;
             int count=io.Count(current.Length,RidgeCapacity.Save.SiteLayerCapacity);
             var places=io.Reading ? new RidgeExploration.Building[count] : null;
@@ -191,29 +191,7 @@ namespace Crossing
 
     public sealed partial class RecordedMatch
     {
-        // These are live layouts. Unscaled arenas, standard Ridge and changed
-        // physical profiles all record today. A caller cannot select a writer.
-        internal const int UnscaledFileVersion = 2;
-        public const int FileVersion = 3;
-        public const int ProfileFileVersion = 4;
-        public const int RosterFileVersion = 5;
-
-        private static int ArchiveFor(int state) => state switch
-        {
-            Duel.UnscaledStateFormat => UnscaledFileVersion,
-            Duel.StateFormat => FileVersion,
-            Duel.ProfileStateFormat => ProfileFileVersion,
-            Duel.RosterStateFormat => RosterFileVersion,
-            _ => throw new InvalidDataException("Unsupported checkpoint format.")
-        };
-        internal static int ArchiveState(int archive, RidgeScaleSnapshot scale)
-        {
-            int state = archive == RosterFileVersion ? Duel.RosterStateFormat :
-                Duel.StateFor(archive != UnscaledFileVersion, scale);
-            MatchStream.Check(archive == ArchiveFor(state),
-                "Incompatible match format or physical profile. Open it with its original game version.");
-            return state;
-        }
+        public const int FileVersion = 6;
         public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
         private const int HashLength = 32;
@@ -269,7 +247,7 @@ namespace Crossing
                 writer.Write(i.Tick);
                 writer.Write((byte)i.Origin);
                 writer.Write(i.Seat);
-                DirectiveCodec.Write(writer, i.Order, WorldScale);
+                DirectiveCodec.Write(writer, i.Order);
                 writer.Write(i.Accepted);
                 Block(writer, i.Data);
             }
@@ -389,7 +367,7 @@ namespace Crossing
             using var writer = new BinaryWriter(output,System.Text.Encoding.UTF8,true);
             writer.Write(Magic);
             writer.Write(SourceVersion);
-            writer.Write((int)CombatRules);
+            writer.Write(Duel.SimulationVersion);
             writer.Write(StateVersion);
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
@@ -424,13 +402,12 @@ namespace Crossing
         {
             if (scale == null) throw new ArgumentNullException(nameof(scale));
             using var reader = OpenEnvelope(file);
-            int stateVersion = ArchiveState(reader.ReadInt32(), scale);
-            using var input = OpenBody(file, reader, stateVersion, out var combat);
+            using var input = OpenBody(file, reader);
             var io = new MatchStream(input);
             MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
             byte flags=io.Byte();
             MatchStream.Check((flags&~(StagedFlag|WindowFlag))==0,"Invalid match history flags.");
-            return ReadHistory(input,stateVersion,(flags&StagedFlag)!=0,scale,expectedRules,combat,(flags&WindowFlag)!=0);
+            return ReadHistory(input,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0);
         }
 
         private static BinaryReader OpenEnvelope(byte[] file)
@@ -441,14 +418,13 @@ namespace Crossing
             return reader;
         }
 
-        private static BinaryReader OpenBody(byte[] file, BinaryReader reader, int stateVersion, out RidgeCombatRules combat)
+        private static BinaryReader OpenBody(byte[] file, BinaryReader reader)
         {
             int end = file.Length - HashLength;
-            combat=Duel.ReadCombatRules(reader.ReadInt32(),stateVersion);
-            MatchStream.Check(
-                reader.ReadInt32() == stateVersion && reader.ReadInt32() == RidgeConfig.Version &&
+            MatchStream.Check(reader.ReadInt32() == FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
+                reader.ReadInt32() == Duel.StateFormat && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
-                "Incompatible match. Open it with its original version of The Crossing.");
+                "Incompatible match recording.");
             MatchStream.Check(ArchiveDigest(file, end).SequenceEqual(file.Skip(end)), "Damaged match file.");
             int length = reader.ReadInt32();
             CheckBodySize(length);
@@ -483,17 +459,15 @@ namespace Crossing
             }
         }
 
-        private static RecordedMatch ReadHistory(BinaryReader input, int stateVersion, bool staged,
-            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,RidgeCombatRules combat,bool window=false)
+        private static RecordedMatch ReadHistory(BinaryReader input, bool staged,
+            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window)
         {
             int length = (int)input.BaseStream.Length;
-            bool scaled = stateVersion != Duel.UnscaledStateFormat;
             var io = new MatchStream(input);
             int snapshot = io.Number(), frequency = io.Number();
             MatchStream.Check(snapshot > 0 && frequency > 0, "Invalid recording intervals.");
             int? seed = io.Flag() ? io.Number() : null;
-            int orderSize = scaled ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
-            int count = io.Count(0, Math.Min(MaximumEntries, length / (InputBytes + orderSize)));
+            int count = io.Count(0, Math.Min(MaximumEntries, length / (InputBytes + DirectiveCodec.Size)));
             var events = new MatchInput[count];
             int prior = 0;
             for (int i = 0; i < events.Length; ++i)
@@ -501,7 +475,7 @@ namespace Crossing
                 int tick = io.Number();
                 var kind = (InputOrigin)io.Byte();
                 int seat = io.Number();
-                var action = DirectiveCodec.Read(input, scaled);
+                var action = DirectiveCodec.Read(input);
                 bool ok = io.Flag();
                 var payload = Block(input, kind == InputOrigin.Fixture ? Duel.StateLimit : Duel.BlockLimit);
                 MatchStream.Check(tick >= prior, "Unordered input history.");
@@ -523,7 +497,7 @@ namespace Crossing
                 var state = Block(input, Duel.StateLimit);
                 MatchStream.Check(i > 0 || state != null && applied == 0, "Incomplete opening checkpoint.");
                 if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
-                    Duel.InspectCheckpoint(state,scale,i==0 ? expectedRules : null,ref opening)==stateVersion && opening.Combat==combat,
+                    Duel.InspectCheckpoint(state,scale,i==0 ? expectedRules : null,ref opening)==Duel.StateFormat,
                     "Damaged or incompatible checkpoint.");
                 marks[i] = new MatchMark(tick, applied, hash, state);
                 lastTick = tick;
@@ -535,17 +509,14 @@ namespace Crossing
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
             // Inputs precede the opening mark on disk. Validate against that
             // exact roster, including records a later checkpoint could skip.
-            int seats = opening.Deployment?.Roster.Count ?? RidgeCapacity.PairedSeats;
+            int seats = opening.Roster!.Count;
             for (int i = 0; i < events.Length; ++i)
             {
                 events[i].Validate(i, seats);
                 if (events[i].Origin == InputOrigin.Controller && events[i].Data != null)
-                {
-                    MatchStream.Check(scaled,"Scout preparation requires a current survey.");
                     new MarchPlan(events[i].Data).Check(events.AsSpan(i));
-                }
                 if (events[i].Origin == InputOrigin.Fixture)
-                    MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!,scale,null,ref opening)==stateVersion,
+                    MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!,scale,null,ref opening)==Duel.StateFormat,
                         "Fixture format changed during replay.");
             }
             return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale,knowledge);

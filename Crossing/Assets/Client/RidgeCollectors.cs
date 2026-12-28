@@ -280,7 +280,7 @@ namespace Crossing
 
                 internal Kit(Side side,RidgeScaleSnapshot scale)
                     : this(RidgeKit.RequirePrefab(Workers.TrayKey(side)).GetComponent<LODGroup>(),
-                        side,Hull.Worker,RidgeWalkerFit.For(side,Hull.Worker,true,scale)) { }
+                        side,Hull.Worker,RidgeWalkerFit.For(side,Hull.Worker,scale)) { }
 
                 internal Kit(LODGroup group,Side side,Hull kind,RidgeWalkerFit fit,int part=0,Transform? joint=null)
                 {
@@ -349,7 +349,7 @@ namespace Crossing
 
                 internal Survey(RidgeRoles roles,Side side)
                 {
-                    var pool=roles.PoolFor(Hull.Scout,side,true);
+                    var pool=roles.PoolFor(Hull.Scout,side);
                     var template=pool.Get();
                     try
                     {
@@ -376,7 +376,7 @@ namespace Crossing
                 internal void Pose(ref Instrument row,bool deployed,float seconds)
                 {
                     row.ArmTier=row.LensTier=-1;
-                    row.Posture.Advance(deployed,seconds,true,out float raise,out float sweep);
+                    row.Posture.Advance(deployed,seconds,out float raise,out float sweep);
                     if (raise==0)
                     {
                         row.Arm=foldedArm;

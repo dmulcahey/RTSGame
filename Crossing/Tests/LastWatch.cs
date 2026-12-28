@@ -6,8 +6,29 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // NoForces already places two powered posts 10 m apart with cooldowns,
-        // away from any other observer. Stage only the light just before dawn.
+        // Sight is measured from the observer to the near face. Using
+        // 10 m between pivots would overlap today's 12 m tower footprints.
+        internal const int WatchFaceDistance=10000;
+        private void StageWatchTowers()
+        {
+            var field=CurrentPassages;
+            var size=Scale.Site(Hull.Tower);
+            int span=WatchFaceDistance+size.HalfX;
+            int right=RidgeLayout.OriginX+field.Margin-size.HalfX;
+            for(int x=RidgeLayout.OriginX+RidgeLayout.Bank+size.HalfX;x+span<right;x+=size.HalfX)
+            for(int y=field.Top+size.HalfY;y+size.HalfY<field.Bottom;y+=size.HalfY)
+            {
+                var a=new RidgeSite(0,0,Hull.Tower,x,y,scale:Scale);
+                var b=new RidgeSite(0,1,Hull.Tower,x+span,y,scale:Scale);
+                if(!field.Fits(a) || !field.Fits(b) || a.Overlaps(b) || !field.FireLine(x,y,b.X,y) ||
+                    Math.Abs(field.Grade(x,y)-field.Grade(b.X,y))>=RidgeLayout.FirstRise) continue;
+                RidgeAdd(0,Hull.Tower,(a.X,y)).Cooldown=3;
+                RidgeAdd(1,Hull.Tower,(b.X,y)).Cooldown=3;
+                return;
+            }
+            throw new InvalidOperationException("No supported tower pair with clear mutual fire");
+        }
+
         internal static Duel LastWatchFixture(RidgeConfig weather,int tick)
         {
             var d=NoForces(-1,true,null,true);
@@ -26,9 +47,9 @@ namespace Crossing
             var cfg=Preset((phase,300),(night,50));
             int dawn=3*cfg.WeatherTicks;
             var d=Duel.LastWatchFixture(cfg,dawn-6);
-            int radius=cfg.Sight(Hull.Tower);
-            Require(cfg.Fog && cfg.Range(Hull.Tower)>=10000 &&
-                RidgeTactics.Ambient(cfg,dawn-1,radius)<10000 && RidgeTactics.Ambient(cfg,dawn,radius)>=10000,
+            int radius=cfg.Sight(Hull.Tower),face=Duel.WatchFaceDistance;
+            Require(cfg.Fog && cfg.Range(Hull.Tower)>=face &&
+                RidgeTactics.Ambient(cfg,dawn-1,radius)<face && RidgeTactics.Ambient(cfg,dawn,radius)>=face,
                 "Watch needs an in-range target beyond current night vision");
             while(d.Tick<dawn-1)
             {

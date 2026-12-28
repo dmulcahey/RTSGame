@@ -36,31 +36,44 @@ namespace Crossing
                     for (int seat = 0; seat < 2; seat++)
                         Require(d.View(seat).Units.Count(c => c.Seat != seat) == 1, "First contact was not isolated");
                 }
+                var guards=new[]{Own(ab,0,Hull.Patrol).Id,Own(ab,1,Hull.Patrol).Id};
+                var shots=new long[guards.Length];
+                var struck=new bool[guards.Length];
                 int decisions = ab.View(0).Config.ThinkTicks + 1;
                 for (int i = 0; i < decisions; i++)
                 {
                     ab.WatchTick();
                     ba.WatchTick(true);
                     Require(ab.Tick == i + 2 && ab.Tick == ba.Tick, "Decision clock diverged");
-                    if (i == 0)
-                        Require(ab.WatchReport(-1).Events.Count(e => e.Tick == ab.Tick && e.Damage > 0) >= 2,
-                            "First contact needs real reciprocal fire");
+                    var events=ab.WatchReport(-1).Events;
+                    for(int seat=0;seat<guards.Length;seat++)
+                    {
+                        if(i==0)
+                        {
+                            var launch=events.Single(e=>e.Tick==ab.Tick && e.Phase==RidgeEventPhase.Launch &&
+                                e.Source==guards[seat]);
+                            Require(launch.Damage==0 && launch.Target==-1,"Damage disclosed at launch");
+                            shots[seat]=launch.Serial;
+                        }
+                        else struck[seat]|=events.Any(e=>e.Tick==ab.Tick && e.Phase==RidgeEventPhase.Impact &&
+                            e.LaunchSerial==shots[seat] && e.Target==guards[1-seat] && e.Damage>0);
+                    }
                     for (int seat = 0; seat < 2; seat++)
                         Require(SeatPacket(ab.View(seat)).SequenceEqual(SeatPacket(ba.View(seat))),
                             $"First-contact order changed {west}, tick {ab.Tick}, seat {seat}");
                 }
+                Require(struck.All(hit=>hit),"First contact needs real reciprocal hits");
                 Console.WriteLine($"PASS first contact {west} both AI evaluation orders, reciprocal fire and both reports through tick {ab.Tick}");
             }
 
             SharedWatchRows();
-            HeldVolleys(false);
-            HeldVolleys(true);
+            HeldVolleys();
         }
 
         private static void SharedWatchRows()
         {
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
-                RidgeConfig.Standard,worldScale:true);
+                RidgeConfig.Standard);
             Scenario.Audience(game);
             game.WatchTick();
             var patrol=Own(game,0,Hull.Patrol);
@@ -123,7 +136,7 @@ namespace Crossing
                 Row(next[west],worker.Id).BoardingId==0,"Shared shelter facts escaped their seat or tick");
         }
 
-        private static void HeldVolleys(bool scaled)
+        private static void HeldVolleys()
         {
             // Same 70-guard simultaneous volley and paid service as the real
             // host transport check. Step without AI so neither fixture can
@@ -132,12 +145,13 @@ namespace Crossing
             const int delayMs = 50;
             int window = Duel.Rate * RidgeWatch.Maximum * delayMs / (1000 * RidgeWatch.Scale);
             Require(window == 12, "Update the observation window if the clock changes");
-            var frequent = Duel.RidgeVolleyFixture(repair: true, scaled: scaled);
-            var skipped = Duel.RidgeVolleyFixture(repair: true, scaled: scaled);
-            // Keep both original observation windows. Under the larger
-            // history allowance, continue until every perspective rolls over
-            // or the fixture has had time to expend a full guard's health.
-            int minimum=scaled ? 16 : 8;
+            var frequent = Duel.RidgeVolleyFixture(repair: true);
+            var skipped = Duel.RidgeVolleyFixture(repair: true);
+            // Observe at least sixteen windows, then continue until every
+            // perspective exceeds the full contact count or the guards
+            // exhaust their health. The larger storage reserve includes
+            // in-flight segments and is not a sustained volley threshold.
+            const int minimum=16;
             int volleys=skipped.Config.Hits(Hull.Patrol) / skipped.Config.Damage(Hull.Patrol) + 1;
             int maximum=minimum + volleys * skipped.Config.Period(Hull.Patrol) / window;
             Scenario.Audience(frequent);
@@ -150,7 +164,7 @@ namespace Crossing
             var seen = new long[3];
             int[] repairs = new int[3], deaths = new int[3];
             int frames = 0;
-            for (; frames < minimum || (frames < maximum && seen.Min() <= BattleEvent.HistoryLimit(scaled)); frames++)
+            for (; frames < minimum || (frames < maximum && seen.Min() <= BattleEvent.Limit); frames++)
             {
                 var expected = new[] { new List<BattleEvent>(), new List<BattleEvent>(), new List<BattleEvent>() };
                 for (int i = 0; i < window; i++)
@@ -198,8 +212,8 @@ namespace Crossing
                         "Viewing the same tick reissued an event");
                 }
             }
-            Require(seen.Min() > BattleEvent.HistoryLimit(scaled) && deaths.Min() >= 1,
-                $"No sustained pressure or lethal event, scaled {scaled}, seen {seen.Min()}, lethal {deaths.Min()}");
+            Require(seen.Min() > BattleEvent.Limit && deaths.Min() >= 1,
+                $"No sustained pressure or lethal event, seen {seen.Min()}, lethal {deaths.Min()}");
             Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
             Console.WriteLine($"PASS {4*frames} held-tick perspective switches, no stale cues, next volleys and private histories intact");
             Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x{frames}, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}");

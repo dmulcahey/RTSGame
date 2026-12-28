@@ -7,23 +7,28 @@ internal static partial class NetworkChecks
 {
     // Use the public shoreline and the ordering seat's own report. Neither
     // opening coordinates nor a list of pre-approved plots is sent to the host.
-    private static ShoreSite DockChoice(DuelView v,int worker)
+    private static (ShoreSite Anchor,ShoreSite Neighbour) DockChoice(DuelView v,int worker)
     {
-        var coast=v.Layout.Coast ?? throw new InvalidOperationException("Missing shoreline");
-        foreach(var edge in coast.Shores)
+        var hand=Actor(v,worker);
+        var map=v.Layout;
+        int bank=v.BankOf(v.Seat);
+        bool Reach(ShoreSite p)
         {
-            if(edge.Region!=v.Seat) continue;
-            int first=RidgeCoast.DockHalf+317;
-            for(int along=first;along<edge.Length-RidgeCoast.DockHalf;along+=3059)
-            {
-                var a=edge.At(along);
-                var b=edge.At(along+1);
-                if(coast.TryDock(a.X,a.Y,out _) && coast.TryDock(b.X,b.Y,out _) &&
-                    RidgeSiting.Probe(v,worker,Hull.Dock,a.X,a.Y).Length==0 &&
-                    RidgeSiting.Probe(v,worker,Hull.Dock,b.X,b.Y).Length==0) return a;
-            }
+            var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
+            return RidgeSiting.WorkFaces(map,lot).Any(q=>map.MainlandAccess(bank,q.X,q.Y) &&
+                RidgeConvoy.Plan(map,hand.Kind,hand.X,hand.Y,q.X,q.Y,heading:hand.Heading)!=null);
         }
-        throw new InvalidOperationException($"No reachable dock on bank {v.Seat} of {v.Layout.Code}");
+        // A one-millimetre step along a rounded diagonal can change both
+        // coordinates. Require two exact lips one wire unit apart instead.
+        foreach(var a in DuelChecks.DockCandidates(v,hand))
+        foreach(var delta in new[]{(1,0),(0,1),(-1,0),(0,-1)})
+        {
+            if(!map.Coast.TryDock(a.X+delta.Item1,a.Y+delta.Item2,out var b,heading:a.Heading) ||
+                b.Region!=bank || !DuelChecks.DockAvailable(v,worker,b) ||
+                !Reach(a) || !Reach(b)) continue;
+            return (a,b);
+        }
+        throw new InvalidOperationException($"No neighbouring reachable docks on bank {bank} of {map.Code}");
     }
 
     // Exercise packet validation separately from the native order receipts.
@@ -32,14 +37,12 @@ internal static partial class NetworkChecks
     {
         var frame=RoundTrip(source);
         int last=frame.Remaining.Length-1;
-        Require(last==31 && frame.Layout.WetNode(last),"missing upper shoal");
+        Require(last==RidgeLayout.MaxSites-1 && last==sizeof(ulong)*8-1 && frame.Layout.WetNode(last),"missing upper shoal");
         frame.Remaining[last]=7;
         Invalid(frame,"hidden shoal reported stock");
         frame.ObservedSeams|=1UL<<last;
         var visible=RoundTrip(frame);
         Require(visible.Observed(last) && visible.Remaining[last]==7,"upper shoal lost");
-        frame.ObservedSeams|=1UL<<63;
-        Invalid(frame,"out-of-survey observation bit");
 
         // A worker may still be approaching a grove after losing sight.
         // Once stopped it must no longer carry that target.
@@ -55,16 +58,19 @@ internal static partial class NetworkChecks
 
         var memory=RoundTrip(source);
         const int id=5001;
-        var dock=RidgeSiting.Site(memory.Layout,id,1-memory.Seat,Hull.Dock,lip.X,lip.Y);
+        var dock=RidgeSiting.Site(memory.Layout,id,1-memory.Seat,Hull.Dock,lip.X,lip.Y,lip.Heading);
         memory.Layout=memory.Layout.WithSites(new[]{dock},memory.Layout.Supports);
         var prior=RoundTrip(memory);
         var site=prior.Layout.Structures.FirstOrDefault(s=>s.Id==id);
-        var box=lip.DockBounds;
         Require(!prior.Units.Exists(c=>c.Id==id) && site.Kind==Hull.Dock &&
-            (site.X-site.HalfX,site.Y-site.HalfY,site.X+site.HalfX,site.Y+site.HalfY)==box,
+            site.SameOccupancy(dock) && DuelChecks.DockFootprint(prior.Layout,site,lip),
             "remembered dock lost its axes or disclosed a live contact");
-        var shifted=lip.At(1);
-        memory.Layout=memory.Layout.WithSites(new[]{new RidgeSite(id,dock.Seat,Hull.Dock,shifted.X,shifted.Y)});
+        // Move the remembered centre by the same offset as an illegal
+        // offshore lip, keeping the real dimensions and bearing intact.
+        var sea=lip.At(1);
+        var shifted=new RidgeSite(id,dock.Seat,Hull.Dock,dock.X+sea.X-lip.X,dock.Y+sea.Y-lip.Y,
+            dock.Heading,memory.Layout.Scale);
+        memory.Layout=memory.Layout.WithSites(new[]{shifted},memory.Layout.Supports);
         Invalid(memory,"invalid remembered dock centre");
     }
 
@@ -73,12 +79,12 @@ internal static partial class NetworkChecks
         var initial=owner.Latest!;
         int worker=Opening(initial,1).Id;
         int alloy=initial.Config.Price(Hull.Dock),rare=initial.Config.RareCost(Hull.Dock);
-        var a=DockChoice(initial,worker);
+        var (a,b)=DockChoice(initial,worker);
         CoastReceipt(initial,a);
         var sea=a.At(1);
-        var b=a.At(0,1);
-        Require(alloy>0 && !initial.Layout.Coast!.TryDock(sea.X,sea.Y,out _) &&
-            owner.Send(new Directive(Maneuver.PlaceDock,worker,sea.X,sea.Y)) &&
+        Require(Math.Abs(a.X-b.X)+Math.Abs(a.Y-b.Y)==1 && a.Heading==b.Heading,"not a one-millimetre shift");
+        Require(alloy>0 && !initial.Layout.Coast.TryDock(sea.X,sea.Y,out _) &&
+            owner.Send(new Directive(Maneuver.PlaceDock,worker,sea.X,sea.Y,a.Heading)) &&
             owner.Send(new Directive(Maneuver.Land,worker,a.X,a.Y)) &&
             owner.Send(new Directive(Maneuver.Train,Headquarters(initial).Id,(int)Hull.Skimmer)) &&
             owner.Send(new Directive(Maneuver.Reserve,0,RidgeStanding.ReserveStep,0)),"dock negative orders");
@@ -87,14 +93,16 @@ internal static partial class NetworkChecks
         Require(!Actor(denied,worker).Placement && denied.Stock==initial.Stock && denied.Rare==initial.Rare &&
             Headquarters(denied).Queued==0,"offshore building, invalid landing or land-based ship training accepted");
 
-        foreach(var point in new[]{(X:a.X,Y:a.Y),b})
+        foreach(var point in new[]{a,b})
         {
-            Require(owner.Send(new Directive(Maneuver.PlaceDock,worker,point.X,point.Y)),"dock order");
+            var start=Actor(owner.Latest!,worker);
+            Require(owner.Send(new Directive(Maneuver.PlaceDock,worker,point.X,point.Y,point.Heading)),"dock order");
             Wait(()=>Actor(owner.Latest!,worker).Placement,"dock reservation");
             var paid=owner.Latest!;
             var plan=Actor(paid,worker);
             Require(plan.State==Work.Build && plan.PlannedKind==Hull.Dock && plan.FoundationId==0 &&
-                plan.PlannedX==point.X && plan.PlannedY==point.Y && plan.PaidAlloy==alloy &&
+                plan.PlannedX==point.X && plan.PlannedY==point.Y && plan.PlannedHeading==point.Heading &&
+                !plan.RouteHeld && plan.PaidAlloy==alloy &&
                 plan.PaidRare==rare && paid.Stock==initial.Stock-alloy && paid.Rare==initial.Rare-rare,
                 "dock snapped, committed early or used the wrong price");
             int prior=peer.Latest!.KeepAlloy;
@@ -106,7 +114,12 @@ internal static partial class NetworkChecks
             PrivateView(remote);
             Require(!remote.Units.Exists(c=>c.Id==worker || c.Kind==Hull.Dock) &&
                 !remote.Layout.Structures.Any(s=>s.Kind==Hull.Dock),"undisclosed dock reservation");
-            Wait(()=>owner.Latest!.Tick>remote.Tick,"foreign stop receipt");
+            Wait(()=>
+            {
+                var current=owner.Latest!;
+                var hand=Actor(current,worker);
+                return current.Tick>remote.Tick && (hand.X,hand.Y)!=(start.X,start.Y);
+            },"no builder travel after the foreign stop");
             Require(Actor(owner.Latest!,worker).Placement && owner.Latest!.Stock==paid.Stock,
                 "foreign stop cancelled a dock");
             Require(owner.Send(new Directive(Maneuver.Stop,worker)),"owner dock cancellation");
@@ -115,83 +128,72 @@ internal static partial class NetworkChecks
         }
     }
 
-    // Use the local Solo launch contract and actual host. No invite or
-    // historical map may turn a draft speed into a live rule change.
+    // A custom launch speed belongs only to a fresh Solo game.
     private static void TransitSolo(string exe)
     {
         const string address="127.0.0.1";
         var config=RidgeConfig.Standard;
-        var original=RidgeMap.Generate(68231,false,config.CoverCount).WithFrontier(true,true).WithCoast().WithBights();
-        Require(!original.Relief && original.Playable(),"Original coastal launch board");
-        var chart=original.WithCapes();
-        Require(RidgeMap.TryRollBoard(68231,false,config.CoverCount,null,out var current) &&
-            current.Estuary && current.SameSurvey(original.WithEstuary()),"Default coastal launch board");
+        Require(RidgeMap.TryRollBoard(68231,false,config.CoverCount,null,out var survey),"Solo launch board");
         var rule=Duel.GuardProjectileSpeed;
-        string Option(int speed) => rule.Key+"="+speed.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        Require(!DuelSession.ValidTransit(false,chart,rule.Initial) &&
-            !DuelSession.ValidTransit(true,original,rule.Initial) &&
-            !DuelSession.ValidTransit(true,null,rule.Initial) &&
-            !DuelSession.ValidTransit(true,chart,rule.Min+1) &&
-            !DuelSession.ReadTransit(true,chart,Option(rule.Max+rule.Step),out _,out _) &&
-            !DuelSession.ReadTransit(true,chart,Option(rule.Min-rule.Step),out _,out _) &&
-            !DuelSession.ReadTransit(true,chart,Option(rule.Min)+" ",out _,out _) &&
-            !DuelSession.ReadTransit(true,chart,"speed=1",out _,out _) &&
-            !DuelSession.ReadTransit(false,chart,Option(rule.Min),out _,out _) &&
-            DuelSession.ReadTransit(true,chart,Option(rule.Max),out int hi,out var pilot) &&
-            hi==rule.Max && pilot==RidgeCombatRules.Transit &&
-            !DuelSession.ReadTransit(false,chart,"braced."+Option(rule.Max),out _,out _) &&
-            !DuelSession.ReadTransit(true,chart,"braced.braced."+Option(rule.Max),out _,out _) &&
-            !DuelSession.ReadTransit(true,original,"braced."+Option(rule.Max),out _,out _) &&
-            DuelSession.ReadTransit(true,chart,"braced."+Option(rule.Min),out var lo,out pilot) &&
-            lo==rule.Min && pilot==RidgeCombatRules.Braced &&
-            !DuelSession.ReadTransit(false,chart,"grounded."+Option(rule.Min),out _,out _) &&
-            !DuelSession.ReadTransit(true,original,"grounded."+Option(rule.Min),out _,out _) &&
-            !DuelSession.ReadTransit(true,chart,"grounded.braced."+Option(rule.Min),out _,out _) &&
-            !DuelSession.ReadTransit(true,chart,"grounded."+Option(rule.Min+1),out _,out _) &&
-            DuelSession.ReadTransit(true,chart,"grounded."+Option(rule.Max),out hi,out pilot) &&
-            hi==rule.Max && pilot==RidgeCombatRules.Grounded,"Solo pilot boundary");
-        foreach(var invalid in new[]{(RidgeCombatRules.District,rule.Min),(RidgeCombatRules.Grounded,rule.Min+1)})
+        string Option(int speed) => "grounded."+rule.Key+"="+speed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Require(!DuelSession.ValidTransit(false,rule.Initial) &&
+            !DuelSession.ValidTransit(true,rule.Min+1) &&
+            !DuelSession.ReadTransit(true,null,Option(rule.Max),out _) &&
+            !DuelSession.ReadTransit(true,survey,Option(rule.Max+rule.Step),out _) &&
+            !DuelSession.ReadTransit(true,survey,Option(rule.Min-rule.Step),out _) &&
+            !DuelSession.ReadTransit(true,survey,Option(rule.Min)+" ",out _) &&
+            !DuelSession.ReadTransit(true,survey,"speed=1",out _) &&
+            !DuelSession.ReadTransit(false,survey,Option(rule.Min),out _) &&
+            !DuelSession.ReadTransit(true,survey,rule.Key+"="+rule.Min,out _) &&
+            !DuelSession.ReadTransit(true,survey,"braced."+rule.Key+"="+rule.Min,out _) &&
+            !DuelSession.ReadTransit(true,survey,"grounded."+Option(rule.Min),out _) &&
+            !DuelSession.ReadTransit(true,survey,Option(rule.Min+1),out _) &&
+            DuelSession.ReadTransit(true,survey,Option(rule.Min),out int lo) && lo==rule.Min &&
+            DuelSession.ReadTransit(true,survey,Option(rule.Max),out int hi) && hi==rule.Max,
+            "Solo speed boundary or retired pilot option");
+        try
         {
-            try
-            {
-                _=new DuelSession.GuardPilot(invalid.Item1,invalid.Item2);
-                throw new Exception("Invalid Solo pilot accepted");
-            }
-            catch(ArgumentOutOfRangeException) {}
+            _=new DuelSession.GuardPilot(rule.Min+1);
+            throw new Exception("Invalid Solo speed accepted");
         }
-        foreach(var (survey,profile) in new[]{(chart,RidgeCombatRules.Transit),(chart,RidgeCombatRules.Braced),
-            (chart,RidgeCombatRules.Grounded),(current,RidgeCombatRules.Grounded)})
-        {
-            using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,survey,
-                pilot:new DuelSession.GuardPilot(profile,rule.Min));
-            Wait(()=>{solo.Poll();return solo.Link?.Latest!=null;},"Solo Transit launch");
-            var lobby=solo.Link!.Latest!;
-            Require(lobby.Solo && lobby.Layout.Blueprint()==survey.Blueprint() && lobby.Layout.WorldScale &&
-                lobby.CombatRules==profile && lobby.GuardSpeedMmPerSecond==rule.Min &&
-                lobby.Config.Equals(config) && lobby.ConfigRevision==0 && solo.Invite=="" &&
-                solo.Link.Send(new Directive(Maneuver.Commit,1)),"Solo pilot startup rule missing");
-            Wait(()=>{solo.Poll();return solo.Link?.Latest?.Tick>2;},"Solo Transit start");
-            var running=solo.Link.Latest!;
-            Require(running.GuardSpeedMmPerSecond==rule.Min && running.CombatRules==profile &&
-                running.Config.Equals(config),"Solo pilot setting changed on commit");
-        }
+        catch(ArgumentOutOfRangeException) {}
+        using var solo=new DuelSession(exe,Side.FarShore,Arena.Ridge,true,address,config,survey,
+            pilot:new DuelSession.GuardPilot(rule.Min));
+        WaitForHost(solo, link => link.Latest != null, "Solo Guard launch");
+        var lobby=solo.Link!.Latest!;
+        Require(lobby.Solo && lobby.Layout.Blueprint()==survey.Blueprint() &&
+            lobby.GuardSpeedMmPerSecond==rule.Min &&
+            lobby.Config.Equals(config) && lobby.ConfigRevision==0 && solo.Invite=="" &&
+            solo.Link.Send(new Directive(Maneuver.Commit,1)),"Solo speed setting missing");
+        Wait(() => solo.Link!.Latest?.Tick > 2, "Solo Guard start");
+        var running=solo.Link.Latest!;
+        Require(running.GuardSpeedMmPerSecond==rule.Min && running.Config.Equals(config),
+            "Solo speed setting changed on commit");
         Console.WriteLine("PASS native Solo Guard launch, relief map, saved preset boundaries and actual progress");
     }
 
     internal static void CoastHost(string exe)
     {
         TransitSolo(exe);
-        var values=RidgeConfig.Default.ToArray();
+        var values=RidgeConfig.Standard.ToArray();
         for(int i=0;i<values.Length;i++)
             if(RidgeConfig.Setting(i).Key is "startAlloy" or "startRare") values[i]=RidgeConfig.Setting(i).Max;
         Require(RidgeConfig.TryCreate(values,out var config),"coastal funding");
+        // A full catchment fills the observation word. On a lean survey the
+        // first unused bit is still representable and must be refused.
+        var lean=RidgeMap.Generate(68231,false,config.CoverCount,expanded:false,rich:false);
+        var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:lean);
+        var frame=RoundTrip(control.View(0));
+        Require(frame.Layout.SiteTotal<RidgeLayout.MaxSites,"expected a reduced resource survey");
+        frame.ObservedSeams|=1UL<<frame.Layout.SiteTotal;
+        Invalid(frame,"out-of-survey observation bit");
         foreach(bool compact in new[]{false,true})
         {
-            var map=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds().WithCoast();
-            Require(RidgeMap.TryBlueprint(map.Blueprint(),out var loaded) && loaded.Coastal &&
-                loaded.BoardVersion==11 && loaded.SiteTotal==32,"coastal save and load");
+            var map=RidgeMap.Generate(68231,compact,config.CoverCount);
+            Require(RidgeMap.TryBlueprint(map.Blueprint(),out var loaded) &&
+                loaded.SameSurvey(map) && loaded.SiteTotal==RidgeLayout.MaxSites,"coastal save and load");
             using var host=new DuelSession(exe,Side.FarShore,Arena.Ridge,false,"127.0.0.1",config,loaded);
-            Wait(()=>{host.Poll();return host.Link?.Status=="Waiting for opponent";},"coastal host");
+            WaitForLobby(host, "coastal host");
             using var guest=DuelSession.Join(Side.Custodians,host.Invite);
             var a=host.Link!;
             var b=guest.Link!;

@@ -16,12 +16,15 @@ namespace Crossing
         private Texture2D? insetLand;
         private int insetCode;
         private ulong insetCleared;
-        private bool insetLarge, insetFree, insetScaled;
+        private bool insetLarge, insetFree;
         private SurveyBounds insetBounds;
         private RidgeMap? insetSurvey;
         private readonly Vector2[] insetCorners = new Vector2[4];
         private static readonly Color SurveyLens=new Color32(177,228,255,255);
         private static readonly Color SurveyWater = new Color(.085f,.325f,.403f);
+        // Shallow inland cuts must remain distinct from a blocked shoulder
+        // and the muted marine chart at the compact survey scale.
+        private static readonly Color SurveyShallows = new Color(.105f,.485f,.575f);
         private static readonly Color SurveyRidge = new Color(.085f,.16f,.195f);
         private static readonly Color SurveyRoad = new Color(.46f,.525f,.49f);
 
@@ -155,12 +158,11 @@ namespace Crossing
             }
         }
 
-        // WithSites removes occupants but keeps the report's bridge decks.
-        // In v14 the narrower waterline exposes blocked rock under those
-        // decks. Cache neutral banks and the observed woodland mask only.
+        // Start from the public survey so a reported bridge, building or
+        // remembered obstruction cannot leak into another seat's ground.
         internal static RidgeMap InsetGround(RidgeMap source)
         {
-            var map=source.Relief ? source.Survey : source;
+            var map=source.Survey;
             if(source.FreePlacement) map=map.WithSites(System.Array.Empty<RidgeSite>());
             return map.ClearedMask==source.ClearedMask ? map : map.WithClearings(source.ClearedMask);
         }
@@ -168,36 +170,50 @@ namespace Crossing
         private void CacheSurvey(RidgeMap source)
         {
             if (insetLand && insetCode == source.Fingerprint && insetCleared==source.ClearedMask &&
-                insetFree == source.FreePlacement && insetScaled==source.WorldScale) return;
-            insetScaled=source.WorldScale;
+                insetFree == source.FreePlacement) return;
             if (insetLand) Destroy(insetLand);
+            var pixels=SurveyPixels(source,out int w,out int h);
+            insetLand = new Texture2D(w,h,TextureFormat.RGBA32,false)
+                { name="Ridge public survey", filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp };
+            insetLand.SetPixels32(pixels);
+            insetLand.Apply(false,true);
+            insetCode = source.Survey.Fingerprint;
+            insetCleared=source.ClearedMask;
+            insetFree=source.FreePlacement;
+        }
+
+        internal static Color32[] SurveyPixels(RidgeMap source,out int w,out int h)
+        {
             // Use the original neutral survey even when the first frame we
             // paint happens to be after demolition. Paths below are public.
             var map = source.Survey;
             // Never cache a visible or remembered building in the shared
             // land texture. Retain the seat's observed woodland clearances.
             var ground=InsetGround(source);
-            int w = 2 * map.Margin / 1000, h = (map.Bottom-map.Top)/1000;
+            w = 2 * map.Margin / 1000;
+            h = (map.Bottom-map.Top)/1000;
+            int WireX(int col) => OriginX - map.Margin + col*1000 + 500;
+            int WireY(int row) => map.Top + row*1000 + 500;
             var coast=map.Coast;
             var pixels = new Color32[w*h];
             int top = (h-1)*w;
             for (int col=0;col<w;col++)
             {
-                int x = OriginX - map.Margin + col*1000 + 500;
+                int x = WireX(col);
                 for (int row=0;row<h;row++)
                 {
-                    int y = map.Top + row*1000 + 500;
+                    int y = WireY(row);
                     Color32 tint;
-                    if (coast!=null && (y<=coast.ShelfTop || map.Flanks && Mathf.Abs(x-OriginX)>map.LandMargin))
+                    if (y<=coast.ShelfTop || Mathf.Abs(x-OriginX)>map.LandMargin)
                     {
                         if (coast.Wet(x,y))
                             tint=Color.Lerp(new Color(.14f,.45f,.495f),SurveyWater,
                                             coast.Depth(x,y)/(float)RidgeCoast.Draft*.28f);
                         else if (ground.Blocked(x,y)) tint=SurveyRidge;
                         else tint=Color.Lerp(new Color(.31f,.36f,.265f),new Color(.2f,.31f,.27f),
-                            Mathf.InverseLerp(RidgeCoast.BankHeight,map.Relief ? map.HighGround : RidgeMap.ShelfRise,coast.Grade(x,y)));
+                            Mathf.InverseLerp(RidgeCoast.BankHeight,map.HighGround,coast.Grade(x,y)));
                     }
-                    else if (map.RiverWet(x,y)) tint = SurveyWater;
+                    else if (map.RiverWet(x,y)) tint = SurveyShallows;
                     else if (ground.Blocked(x,y)) tint = SurveyRidge;
                     else
                     {
@@ -207,29 +223,7 @@ namespace Crossing
                     pixels[top-row*w+col] = tint;
                 }
             }
-            // SetPixels32 coordinates begin at bottom left. Map Y grows south.
-            var area = new Rect(0,0,w,h);
-            for (int side=0;side<RidgeMap.Banks;side++)
-            foreach (var (x,y,tx,ty) in (source.FreePlacement ? source : map).Roads(side))
-            {
-                var a = InsetPoint(map,area,x,y);
-                var b = InsetPoint(map,area,tx,ty);
-                int n = Mathf.Max(1,Mathf.CeilToInt((b-a).magnitude));
-                for(int i=0;i<=n;i++)
-                {
-                    var pt = Vector2.Lerp(a,b,i/(float)n);
-                    int col=(int)pt.x,row=(int)pt.y;
-                    if ((uint)col<w && (uint)row<h && Mathf.Abs(col-w*.5f)>Bank*.001f)
-                        pixels[top-row*w+col] = SurveyRoad;
-                }
-            }
-            insetLand = new Texture2D(w,h,TextureFormat.RGBA32,false)
-                { name="Ridge public survey", filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp };
-            insetLand.SetPixels32(pixels);
-            insetLand.Apply(false,true);
-            insetCode = map.Fingerprint;
-            insetCleared=source.ClearedMask;
-            insetFree=source.FreePlacement;
+            return pixels;
         }
 
         // One chart for drawing, hit testing and inverse projection. A wide
@@ -483,7 +477,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                         Projected++;
 #endif
-                        var position=map.WorldScale && actor.Kind==Hull.Dock ?
+                        var position=actor.Kind==Hull.Dock ?
                             RidgeFleetView.FootprintCentre(map,actor) : (actor.X,actor.Y);
                         var at=InsetPoint(map,box,position.X,position.Y);
                         bool mobile=RidgeStats.Mobile(actor.Kind);
@@ -497,7 +491,7 @@ namespace Crossing
                                 !Contains(ink,hud.Actual(InsetArm(at,size,false))) ||
                                 !Contains(ink,hud.Actual(InsetArm(at,size,true))) :
                                 !Contains(ink,hud.Actual(Center(at,size)));
-                        if(paint || selected || map.WorldScale && !mobile)
+                        if(paint || selected || !mobile)
                             Marks.Add((i,at,size,selected,paint));
                     }
                 }
@@ -799,8 +793,7 @@ namespace Crossing
             for (int i=0;i<v.Passages.Length;i++)
             {
                 var span = v.Passages[i];
-                int y = ReportedBridgeY(v,i);
-                if(map.FreeSpans)
+                if(map.FreePlacement)
                 {
                     bool pending=span.Builder>0 && (span.Side==v.Seat || span.Seen);
                     if(!span.Built && !pending && (!planning || PlannedEngineer(i)==0)) continue;
@@ -819,6 +812,7 @@ namespace Crossing
                     }
                     continue;
                 }
+                int y = ReportedBridgeY(v,i);
                 Vector2 a = InsetPoint(map,box,OriginX-Bank,y);
                 Vector2 b = InsetPoint(map,box,OriginX+Bank,y);
                 Color tint = span.Warning>0 ? Amber : span.Seen ? White : Quiet;
@@ -827,17 +821,17 @@ namespace Crossing
                 insetNotes.Add(new Rect(a.x,a.y-h*.5f,b.x-a.x,h));
                 if (span.Open)
                     ui.Fill(new Rect(a.x,a.y-h*.5f,b.x-a.x,h),tint);
-                else if (map.Wilds ? span.Built || span.Builder>0 : (RidgeMap.OriginalPassages & (1<<i))!=0 || span.LastSeen>=0)
+                else if (span.Built || span.Builder>0)
                 {
                     ui.Fill(new Rect(a.x,a.y-h*.5f,stub,h),tint);
                     ui.Fill(new Rect(b.x-stub,a.y-h*.5f,stub,h),tint);
                 }
             }
-            // Only legacy fixed lanes have public end markings. A movable
-            // works icon comes exclusively from this seat's current report.
-            for (int side=0;side<RidgeMap.Banks;side++)
+            // Only fixed lanes have public end markings. A movable works
+            // icon comes exclusively from this seat's current report.
+            if(!map.FreePlacement)
             {
-                if(map.Extended && !map.FreePlacement)
+                for (int side=0;side<RidgeMap.Banks;side++)
                 {
                     var outer = map.Campus(side,0);
                     var inner = map.Campus(side,1);
@@ -883,7 +877,7 @@ namespace Crossing
                 var (rowIndex,at,size,chosen,paint)=insetMarks.Marks[i];
                 var actor=v.Units[rowIndex];
                 bool friendly=!v.Hostile(actor.Seat);
-                if(map.WorldScale) InsetBearing(v,box,actor,at,friendly,chosen && RidgeSelection.CanSelect(v,actor));
+                InsetBearing(v,box,actor,at,friendly,chosen && RidgeSelection.CanSelect(v,actor));
                 if(chosen && actor.Seat==v.Seat) ui.Edge(Center(at,size+4),White);
                 if(!paint) continue;
                 ui.Fill(Center(at,size+1),Ink);

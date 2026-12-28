@@ -69,14 +69,12 @@ namespace Crossing
             live!=null ? live.HarvestSafe(Seat,Layout,speed,x,y,path) :
                 FrontierCampus.Safe(Layout,Config,hostiles,contacts,speed,x,y,path);
 
-        internal Stack<(int X,int Y)>? Approach(RidgeMap board,Contact mover,Contact? source,int x,int y,
-            List<(int L,int T,int R,int B)>? traffic)
+        internal Stack<(int X,int Y)>? Approach(RidgeMap board,Contact mover,Contact? source,int x,int y)
         {
-            if(board.WorldScale && source!=null && (mover.X,mover.Y)!=(x,y))
+            if(source!=null && (mover.X,mover.Y)!=(x,y))
                 return RidgeActions.ToChute(live,board,new RidgeSite(source,bank:Bank),mover.Kind,
                     mover.X,mover.Y,x,y,mover.Heading,null);
-            return RidgeConvoy.Plan(live,board,mover.Kind,mover.X,mover.Y,x,y,traffic,
-                board.WorldScale ? mover.Heading : -1);
+            return board.PickupApproach(live,mover.Kind,mover.X,mover.Y,x,y,mover.Heading);
         }
 
         internal int Count => count;
@@ -87,7 +85,7 @@ namespace Crossing
             {
                 var s=stands[index];
                 if(!RidgeStanding.Producer(s.Kind)) return false;
-                site=new RidgeSite(Layout.WorldScale,s.Id,Seat,s.Kind,s.X,s.Y,s.Heading,Layout.Scale,bank:Bank);
+                site=new RidgeSite(s.Id,Seat,s.Kind,s.X,s.Y,s.Heading,Layout.Scale,bank:Bank);
             }
             else
             {
@@ -100,8 +98,8 @@ namespace Crossing
 
         internal static bool Blocks(RidgeMap layout,Contact mover,Contact? source,int x,int y,Stand s)
         {
-            if(s.Id==mover.Id || !Stand.Reserves(s.Kind) || layout.WorldScale && s.Id==source?.Id) return false;
-            long gap=layout.WorldScale ? layout.Scale.Gap(mover.Kind,s.Kind) : Duel.Gap(mover.Kind,s.Kind,layout.Scale);
+            if(s.Id==mover.Id || !Stand.Reserves(s.Kind) || s.Id==source?.Id) return false;
+            long gap=layout.Scale.Gap(mover.Kind,s.Kind);
             long dx=s.X-x,dy=s.Y-y;
             return dx*dx+dy*dy<gap*gap;
         }
@@ -135,9 +133,9 @@ namespace Crossing
         private Contact HarvestContact(Unit u) => new Contact
         {
             Id=u.Id, Seat=u.Seat, Kind=u.Kind, Health=u.Health, BuildTicks=u.BuildTicks,
-            X=u.MapX, Y=u.MapY, Heading=u.Heading, WorldScale=layout.WorldScale, Scale=Scale,
+            X=u.MapX, Y=u.MapY, Heading=u.Heading, Scale=Scale,
             Detail=u.Detail, State=u.State, Speed=u.Speed, Cargo=u.Cargo,
-            NodeId=u.DropOnly ? -1 : u.NodeId, Flags=layout.WorldScale ? u.Flags : OrderFlags.None
+            NodeId=u.DropOnly ? -1 : u.NodeId, Flags=u.Flags
         };
 
         // Harvest and formation reservations must agree with the reported

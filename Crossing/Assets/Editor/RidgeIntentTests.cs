@@ -135,7 +135,7 @@ namespace Crossing.Editor
         public void DelegatedSailChecksTheOwnersBerth()
         {
             Assert.IsTrue(RidgeMap.TryRollBoard(68231,false,RidgeConfig.Standard.CoverCount,null,out var chart));
-            var map=chart.AtScale();
+            var map=chart;
             var report=new DuelView { Seat=0,Tick=1,Map=Arena.Ridge }.WithRoster(DelegatedRoster());
             foreach(var edge in map.Coast!.Shores)
             {

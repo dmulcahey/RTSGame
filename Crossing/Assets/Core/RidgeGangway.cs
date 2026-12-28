@@ -14,7 +14,12 @@ namespace Crossing
         public const int OpenTicks=(StowedAngle*Duel.Rate+DegreesPerSecond-1)/DegreesPerSecond;
         public const int Stations=RidgeConfig.MaxFerryCapacity;
         public static int Step=>StepFor(RidgeScale.Default);
-        public static int StepFor(RidgeScaleSnapshot scale)=>Math.Max(RidgeCoast.StepDistance,scale.Wall(Hull.Heavy)+2);
+        // The ground route tests an axis-aligned square. On diagonal banks
+        // its corner reaches sqrt(2) times the axis clearance. Use that dry
+        // handoff within the apron for every bearing so packet and simulation
+        // share the same walk length. Allow for both rounded shore stations.
+        public static int StepFor(RidgeScaleSnapshot scale)=>Math.Max(RidgeCoast.StepDistance,
+            (int)Math.Ceiling(Math.Sqrt(2)*scale.Wall(Hull.Heavy))+2);
         public static int Landing=>LandingFor(RidgeScale.Default);
         public static int LandingFor(RidgeScaleSnapshot scale)=>scale.Marine.FerryDistance+StepFor(scale);
 
@@ -83,7 +88,6 @@ namespace Crossing
 
         private bool FerryCrossing(Unit u)
         {
-            if(!layout.WorldScale) return false;
             if(u.Kind==Hull.Ferry) return u.Room is Quarters room && CrossingGuest(room)!=null;
             if(u.State!=Work.Board || u.Path?.Count!=1) return false;
             var ship=Find(u.Receiver);
@@ -128,7 +132,7 @@ namespace Crossing
 
         private bool RampOccupied(Hull kind,int x,int y)
         {
-            if(!layout.WorldScale || RidgeStats.Marine(kind)) return false;
+            if(RidgeStats.Marine(kind)) return false;
             foreach(var room in quarters)
             {
                 if(RampPassenger(room) is not Unit guest) continue;
@@ -188,7 +192,7 @@ namespace Crossing
         // gate backs to the reserved place before the hull actually moves.
         private void CancelRamp(Unit ship)
         {
-            if(!layout.WorldScale || ship.Kind!=Hull.Ferry) return;
+            if(ship.Kind!=Hull.Ferry) return;
             foreach(var u in units)
                 if(Boarding(u,ship.Id)) CancelBoarding(u);
             var room=ship.Room;
@@ -280,6 +284,10 @@ namespace Crossing
             if(!active.Leaving) return;
             if(!Ramp(ship,out var landing)) { active.Manual=false; return; }
             var lip=landing.Landing;
+            // The integer berth and dry socket were both measured from
+            // the shore. Adding the full walk to a rounded oblique berth
+            // can miss the validated handoff by a millimetre.
+            if(crew.WorkTicks==length) (crew.X,crew.Y)=lip;
             if(Conflict(crew,crew.MapX,crew.MapY,false)!=null ||
                crew.WorkTicks==length && !RidgeOpen(crew,lip.X,lip.Y))
             {

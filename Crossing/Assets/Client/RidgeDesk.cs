@@ -174,7 +174,7 @@ namespace Crossing
 
         private void ShowAdmin()
         {
-            if (!planning && view?.Layout.WorldScale==true) CancelBuild();
+            if (!planning && view!=null) CancelBuild();
             ClearBridgeSite();
             ClearCampusSite();
             if (planning) { Notice($"Resume your plan with {Shortcut(RidgeKey.Plan)} before opening Admin."); return; }
@@ -188,7 +188,7 @@ namespace Crossing
         private void ConfirmConcede()
         {
             CloseMatch();
-            if (view?.Layout.WorldScale==true) CancelBuild();
+            if (view!=null) CancelBuild();
             ClearBridgeSite();
             ClearCampusSite();
             if (view==null || view.Winner>=0 || adminOpen) return;
@@ -308,7 +308,7 @@ namespace Crossing
             { Notice("Check cost, queue space and unit capacity."); return; }
             if(displayed is { } prior && (order.Unit!=prior.Unit || order.X!=prior.X || order.Y!=prior.Y))
             { Notice("Production changed. Check the new order."); return; }
-            if (v.Layout.WorldScale && RidgeDesigns.Landmark(kind))
+            if (RidgeDesigns.Landmark(kind))
             {
                 BeginOperationSite(v,order);
                 return;
@@ -356,8 +356,7 @@ namespace Crossing
         {
             if (!CanCommand) return;
             var v=view!;
-            if (RidgeSelection.Find(v,siteId) is not Contact site ||
-                !v.Layout.WorldScale && (v.Research!=paintedProject || siteId!=paintedSite)) return;
+            if (RidgeSelection.Find(v,siteId) is not Contact site) return;
             int project=RidgeAdvance.StudyAt(v,site).Id;
             if (RidgeOrders.CancelStudy(v,selected,siteId,Send))
                 Acknowledge($"Cancellation requested   ·   {RidgeAdvance.Name(v.Own,project)}");
@@ -405,7 +404,7 @@ namespace Crossing
             if (!CanCommand) return;
             CancelBuild();
             var v=view!;
-            int count=RidgeOrders.Stop(v,selected,d=>Send(reset && v.Layout.WorldScale ?
+            int count=RidgeOrders.Stop(v,selected,d=>Send(reset ?
                 new Directive(d.Action,d.Unit,flags:OrderFlags.Reset) : d));
             if (count>0) Acknowledge((reset ? "Stop and reset" : "Stop")+$" requested   ·   {count} of {selected.Count}");
         }
@@ -452,12 +451,12 @@ namespace Crossing
 
         private RidgeOrders.Order ResolveRidge(DuelView v,Vector2 pixel)
         {
-            var gesture=v.Layout.WorldScale && !placement.HasValue ? Gesture : FieldGesture.Context;
+            var gesture=!placement.HasValue ? Gesture : FieldGesture.Context;
             var target=placement.HasValue && v.Layout.FreePlacement ? PlacementTarget(v,pixel,placement.Value) :
                 gesture==FieldGesture.Context ? RidgeTarget(v,pixel) : BareGround(pixel);
             int heading=placement.HasValue ? PlacementHeading(v,placement.Value,target) : 0;
             var order=RidgeOrders.Resolve(v,selected,target,placement,heading);
-            if (!v.Layout.WorldScale || !order.Allowed) return order;
+            if (!order.Allowed) return order;
             if (gesture==FieldGesture.AttackMove && order.Action!=Maneuver.March)
                 return new RidgeOrders.Order("Choose mobile crews to attack-move.");
             return order.WithIntent(IntentFlags(order.Action,gesture));
@@ -466,14 +465,13 @@ namespace Crossing
         private string RidgeHint(DuelView v)
         {
             if (PlacingCampus) return CampusSiteHint;
-            if (PlacingBridge) return v.Layout.FreeSpans ? FreeBridgeHint : BridgeSiteHint;
-            const string help="Shift-click toggles    1–9 recall    Ctrl/Cmd + number saves    Add Shift to detach selected";
+            if (PlacingBridge) return v.Layout.FreePlacement ? FreeBridgeHint : BridgeSiteHint;
             var pixel=FieldPixel;
             if (dragging || !ridge!.Lens.pixelRect.Contains(pixel) || ui.Hit(Pointer,false))
-                return v.Layout.WorldScale ? "Shift + right-click queues    Alt moves    "+Shortcut(RidgeKey.AttackMove)+" attack-moves    "+Shortcut(RidgeKey.Orders)+" order options" : help;
+                return "Shift + right-click queues    Alt moves    "+Shortcut(RidgeKey.AttackMove)+" attack-moves    "+Shortcut(RidgeKey.Orders)+" order options";
             var order=ResolveRidge(v,pixel);
             if (!order.Allowed) return order.Hint;
-            if (v.Layout.WorldScale && !placement.HasValue)
+            if (!placement.HasValue)
             {
                 string label=CommandLabel(order);
                 string how=(order.Flags&OrderFlags.Append)!=0 ? "Queue" : keyboardAim ? "Enter" : "Right-click";
@@ -534,7 +532,7 @@ namespace Crossing
                 Maneuver.Shelter=>"Boarding", _=>order.Action.ToString()
             };
             string label=CommandLabel(order);
-            if (v.Layout.WorldScale && label.Length>0) action=label;
+            if (label.Length>0) action=label;
             if ((order.Flags&OrderFlags.Append)!=0) action="Queue "+action;
             if (formation is { } move && (move.Unassigned.Count!=0 || move.Displaced.Count!=0))
             {
@@ -544,7 +542,7 @@ namespace Crossing
                 if (selected.Count>move.Eligible) detail+=$"   ·   {selected.Count-move.Eligible} ineligible";
                 Acknowledge($"{action}   ·   {move.Sent} sent{detail}");
             }
-            else if (v.Layout.WorldScale && (n<order.Eligible || order.Eligible<selected.Count))
+            else if ((n<order.Eligible || order.Eligible<selected.Count))
             {
                 Acknowledge($"{action}   ·   {n} sent   ·   {order.Eligible-n} unsent   ·   {selected.Count-order.Eligible} ineligible");
             }
@@ -675,9 +673,9 @@ namespace Crossing
             var pixel=FieldPixel;
             bool blocked=ui.Hit(pointer,false) || !fieldView.Lens.pixelRect.Contains(pixel);
             siteOverHud=blocked;
-            if (!chord && v.Layout.WorldScale && AdjustAim(v,pixel)) return;
+            if (!chord && AdjustAim(v,pixel)) return;
             if (!chord) fieldView.Navigate(blocked,keys,keyboardAim);
-            if (!chord && v.Layout.WorldScale)
+            if (!chord)
             {
                 if(keys.Down(RidgeKey.Append))
                 { stickyQueue=!stickyQueue; Notice(stickyQueue ? "Queue and add on." : "Queue and add off."); return; }
@@ -704,7 +702,7 @@ namespace Crossing
             if (TargetingField && input.Events.Pressed)
             { DrainFieldPointer(v,fieldView,input.Events); return; }
             if (TargetInput(v,pixel,blocked,chord)) return;
-            if ((!blocked || ConfirmPinned) && placement is Hull kind && (RidgeDesigns.Added(kind) || v.Layout.WorldScale))
+            if ((!blocked || ConfirmPinned) && placement is Hull kind)
             {
                 if (!chord && ConfirmPoint)
                 { DispatchRidge(v,pixel); return; }
@@ -1044,7 +1042,7 @@ namespace Crossing
                 bool ready=v.Plan==0;
                 ui.Button(ready ? new Rect(x+18,y+101,142,49) : new Rect(x+32,y+101,202,49),"Leave lobby",Leave);
                 if (ready)
-                    ui.Button(new Rect(x+168,y+101,162,49),v.Layout.WorldScale ? "HQ and crew" : "Place HQ",BeginHomestead,
+                    ui.Button(new Rect(x+168,y+101,162,49),"HQ and crew",BeginHomestead,
                         enabled:v.Layout.FreePlacement && !homePending);
                 var accept=ready ? new Rect(x+338,y+101,284,49) : new Rect(x+250,y+101,358,49);
                 if (v.Plan==0 && v.Solo)
@@ -1069,7 +1067,7 @@ namespace Crossing
             OpeningChoices(x,y);
             if(session==null)
             {
-                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random estuary   ›":$"Map   ·   {board.Capacity} possible homes   ·   {board.Width} m  ›",
+                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random map   ›":$"Map   ·   {board.Capacity} possible homes   ·   {board.Width} m  ›",
                     ()=>boardOpen=!boardOpen,active:boardOpen);
                 if(boardOpen) BoardMenu(y);
             }

@@ -229,11 +229,8 @@ namespace Crossing
             return true;
         }
 
-        private int SiteExitCount => layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount;
         private (int X,int Y) SiteExit(Unit site,int index,Hull kind=Hull.Worker) =>
-            layout.WorldScale ? RidgeConvoy.Door(SiteOf(site),kind,index) :
-            site.Kind==Hull.Procession ? RidgeConvoy.Door(SiteOf(site),Hull.Worker,index) :
-            layout.FreePlacement ? SiteOf(site).Exit(index) : layout.ExitAt(site.Pad,index);
+            RidgeConvoy.Door(SiteOf(site),kind,index);
 
         // Evacuation and training use the same physical openings. A rally
         // influences the door, never whether a crew can get out. A route
@@ -244,25 +241,19 @@ namespace Crossing
             if(RidgeConvoy.Large(kind) || RidgeConvoy.Large(host.Kind))
                 return ConvoyDoor(host,occupant,kind,protect,out exit);
             exit=default;
-            bool directs=layout.FreePlacement && host.HasRally;
+            bool directs=host.HasRally;
             int x=host.RallyX,y=host.RallyY;
-            if(layout.FreePlacement && kind==Hull.Worker && host.RallyNode>=0)
+            if(kind==Hull.Worker && host.RallyNode>=0)
             {
                 (x,y)=layout.PickupAt(host.RallyNode,RidgeLayout.SlotCount/2);
                 directs=true;
             }
             bool clear=false;
             double best=double.PositiveInfinity;
-            for(int i=0;i<SiteExitCount;i++)
+            for(int i=0;i<RidgeSite.ExitCount;i++)
             {
                 var door=SiteExit(host,i,kind);
-                if (layout.WorldScale)
-                {
-                    if (!GroundDoorOpen(host,occupant,kind,door,protect)) continue;
-                }
-                else if (!RidgeOpen(occupant,door.X,door.Y) ||
-                         layout.FreePlacement && Assigned(occupant,door.X,door.Y) ||
-                         protect && Threat(host.Seat,door.X,door.Y)) continue;
+                if (!GroundDoorOpen(host,occupant,kind,door,protect)) continue;
                 if(!clear) { exit=door; clear=true; }
                 if(!directs) return true;
                 double dx=door.X-x,dy=door.Y-y;
@@ -297,7 +288,7 @@ namespace Crossing
                 return;
             }
             if (!FarProduction(producer)) { ProductionWait(producer,"cooling"); return; }
-            bool assembly = layout.WorldScale && job.Bay!=0;
+            bool assembly = job.Bay!=0;
             RidgeSite area=default;
             if (assembly)
             {
@@ -323,7 +314,6 @@ namespace Crossing
             (int X,int Y) exit=(area.X,area.Y);
             // AssemblyClear tested the actual oriented body at this tick.
             bool clear=assembly || (producer.Kind==Hull.Dock ? LaunchDoor(producer,out exit) :
-                job.Bay!=0 ? ConvoyDoor(producer,producer,kind,false,out exit,job.Bay) :
                 ReleaseDoor(producer,job.Donor ?? producer,kind,job.Returning,out exit));
             if (!clear)
             {
@@ -349,7 +339,7 @@ namespace Crossing
                     var forward=area.ToWorld(0,-1000000);
                     SetHull(child,forward.X-area.X,forward.Y-area.Y);
                 }
-                else if (layout.WorldScale && RidgeConvoy.Large(child.Kind))
+                else if (RidgeConvoy.Large(child.Kind))
                     child.Heading=TravelHeading(child);
                 child.SalvageBasis = job.Alloy;
                 if(job.Kind==Hull.Thimble && job.Alloy==0) SpendSurveyor(producer.Seat);

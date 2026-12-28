@@ -9,7 +9,7 @@ namespace Crossing
     {
         internal bool OpenProjectStand(Hull kind, int x, int y) =>
             RidgeConvoy.Fits(CurrentPassages, kind, x, y) &&
-            !units.Exists(u => TargetOverlap(kind, x, y, u.Kind, Round(u.X), Round(u.Y)));
+            !units.Exists(u => TargetOverlap(kind, x, y, u.Kind, u.MapX, u.MapY, Scale));
 
         // Isolate a late-game road. Stage researched actors on legal ground.
         // Movement, occupation, grid allocation and all orders use the game.
@@ -23,11 +23,15 @@ namespace Crossing
             }
             else
             {
-                var site = new RidgeSite(0, seat, kind, x, y);
-                if (!CurrentPassages.Fits(site) || units.Exists(c => OccupiesSite(site, c.Kind, c.X, c.Y)))
+                var site = new RidgeSite(0, seat, kind, x, y, scale: Scale, bank: BankOf(seat));
+                if (!CurrentPassages.Fits(site) || units.Exists(c => c.Health > 0 && OnFootprint(layout, site,
+                    sides[c.Seat], c.Kind, c.MapX, c.MapY, c.Heading, c.FaceX, c.FaceY)))
                     throw new InvalidOperationException($"Illegal {kind} fixture at {x},{y}");
             }
             var u = RidgeAdd(seat, kind, (x, y));
+            // Match ordinary vehicle release before the first march. The
+            // doorway and the swept hull must agree at rest as well.
+            if (RidgeConvoy.Large(kind)) u.Heading = TravelHeading(u);
             if (!RidgeStats.Mobile(kind)) RefreshBuildings();
             return u.Id;
         }
@@ -41,36 +45,68 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private const int ServiceLane = 8000, WorkshopApproach = 21000;
+
         private static (Duel Game, int Unit, int Near, int Far, int Lot) ProjectRoad(
             int seat, Hull kind, Hull payload = Hull.Radiator, bool fog = false, bool river = false, bool solo = false)
         {
             bool custodians = kind == Hull.Procession;
-            var map = RidgeMap.Generate(68231, false).WithFrontier(true, true)
-                .WithWilds(RidgeMap.FeederVersion).WithCoast();
+            // This survey has an occupied west footing at full width and
+            // an east one on compact land. Both use the current generator.
+            var map = RidgeMap.Generate(68231,river && seat==1);
             var config = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 500),
                 (GridField("fog"), fog ? 1 : 0), (GridField("weatherTicks"), 0));
             bool firstCU = (seat == 0) == custodians;
             var d = Scenario.Open(Arena.Ridge, firstCU ? Side.Custodians : Side.FarShore,
-                firstCU ? Side.FarShore : Side.Custodians, config, solo, map, freePlacement: true, worldScale: false);
+                firstCU ? Side.FarShore : Side.Custodians, config, solo, map, freePlacement: true);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Project readiness");
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Advance(d, config.WorksSeat);
             Require(d.View(seat).HomeWorks.Online, "Commission project supply");
             d.StageProjectCharter(seat, seat + 1);
             int sign = seat == 0 ? -1 : 1;
-            int x = OriginX + sign * (river ? 38000 : 150000);
-            int y = river ? HighField : SouthY - 120000;
             Hull station = custodians ? Hull.Substation : Hull.Crane;
-            int near = d.StageLandmarkActor(seat, station, x, y);
-            int far = d.StageLandmarkActor(seat, station, OriginX + sign * 150000,
-                SouthY - (custodians ? 198000 : 170000));
-            int lot = custodians ? 0 : d.StageLandmarkActor(seat, payload, x + sign * (river ? -18000 : 18000), y);
-            var gate = new RidgeSite(near, seat, station, x, y);
-            var roads = d.View(seat).Layout;
-            var p = Enumerable.Range(0, RidgeSite.ExitCount).Select(i => RidgeConvoy.Door(gate, kind, i))
-                .First(a => (river || a.Y < y) && RidgeConvoy.Fits(roads, kind, a.X, a.Y));
-            int unit = d.StageLandmarkActor(seat, kind, p.X, p.Y);
-            return (d, unit, near, far, lot);
+            var initial=d.View(seat);
+            var ground=initial.Layout;
+            int bank=initial.BankOf(seat),pitch=RidgeMap.ReliefPitch;
+            // The two freight lots below overlap a real ramp. Keep the
+            // crane at its full working reach and find a separate receiver.
+            int x=river ? OriginX+sign*((bank==0?18000:16000)+RidgeActions.CraneReach) : OriginX+sign*150000;
+            int y=river ? (bank==0 ? -48750 : -49750) : SouthY-120000;
+            // Translate ordinary roads as a pair. Preserve 78 m between
+            // substations and 50 m between cranes on the loaded routes.
+            for(int ring=0;ring<=HomeDepth/pitch;ring++)
+            for(int dx=-ring;dx<=ring;dx++)
+            for(int dy=-ring;dy<=ring;dy++)
+            {
+                if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=ring) continue;
+                int px=river?x:x+dx*pitch,py=river?y:y+dy*pitch;
+                if((px-OriginX)*sign<=0) continue;
+                var b=new RidgeSite(0,seat,station,OriginX+sign*150000+dx*pitch,
+                    SouthY-(custodians?198000:170000)+dy*pitch,scale:d.Scale,bank:bank);
+                if(!ground.Fits(b) || (b.X-OriginX)*sign<=0) continue;
+                var a=new RidgeSite(0,seat,station,px,py,scale:d.Scale,bank:bank);
+                if(!ground.Fits(a)) continue;
+                var lotSite=new RidgeSite(0,seat,payload,px+sign*(river?-RidgeActions.CraneReach:18000),py,scale:d.Scale,bank:bank);
+                if(!custodians && (!ground.Fits(lotSite) ||
+                    RidgeActions.LiftReach(b.X,b.Y,lotSite.X,lotSite.Y))) continue;
+                var structures=ground.Structures.Append(a).Append(b);
+                if(!custodians) structures=structures.Append(lotSite);
+                var roads=ground.WithSites(structures.ToArray());
+                for(int i=0;i<RidgeSite.ExitCount;i++)
+                {
+                    var point=RidgeConvoy.Door(a,kind,i);
+                    if((!river && point.Y>=py) || !RidgeConvoy.Fits(roads,kind,point.X,point.Y)) continue;
+                    if(custodians && (!RidgeConvoy.Clear(roads,kind,point.X,point.Y,point.X,point.Y-ServiceLane) ||
+                        !RidgeConvoy.Fits(roads,Hull.Worker,point.X+WorkshopApproach,point.Y))) continue;
+                    int near=d.StageLandmarkActor(seat,station,a.X,a.Y);
+                    int far=d.StageLandmarkActor(seat,station,b.X,b.Y);
+                    int lot=custodians?0:d.StageLandmarkActor(seat,payload,lotSite.X,lotSite.Y);
+                    int unit=d.StageLandmarkActor(seat,kind,point.X,point.Y);
+                    return (d,unit,near,far,lot);
+                }
+            }
+            throw new InvalidOperationException($"No {kind} test road on bank {bank} for {ground.Code}");
         }
 
         private static void ProjectOp(Duel d, int seat, int id, FieldOp op, int target = 0) =>
@@ -84,9 +120,9 @@ namespace Crossing
             var (d, car, _, far, _) = ProjectRoad(seat, Hull.Procession);
             var start = Actor(d, seat, car);
             var substation = Actor(d, seat, far);
-            int lane = start.Y - 8000;
+            int lane = start.Y - ServiceLane;
             Require(!Go(d, seat, car, start.X, lane), "Parked concourse took a route");
-            int worker = d.StageLandmarkActor(seat, Hull.Worker, start.X + 21000, start.Y);
+            int worker = d.StageLandmarkActor(seat, Hull.Worker, start.X + WorkshopApproach, start.Y);
             int hp = Actor(d, seat, worker).Maximum - 4;
             d.DamagePost(worker, hp);
             var before = d.View(seat);
@@ -105,6 +141,14 @@ namespace Crossing
             Require(Actor(d, seat, worker).Health > hp && d.View(seat).Stock == before.Stock - d.Config.RepairCost,
                 "Missing paid workshop service");
             Order(d, seat, Maneuver.Shelter, worker, car);
+            var assigned=Actor(d,seat,worker);
+            int bearing=RidgeConvoy.Bearing(start.FaceX,start.FaceY);
+            var body=RidgeConvoy.SweepBody(start.Kind,start.X,start.Y,start.X,start.Y,bearing,d.Scale);
+            var wall=d.Scale.Wall(Hull.Worker);
+            Require(start.Heading==bearing &&
+                !body.IntersectsPath(assigned.X,assigned.Y,assigned.TargetX,assigned.TargetY,wall,wall,false) &&
+                body.IntersectsPath(assigned.X,assigned.Y,start.X,start.Y,wall,wall,false),
+                "Boarding crossed the parked chassis or an empty body was accepted");
             Until(d, 180, () => d.View(seat).Residents.Any(r => r.Id == worker && r.Host == car),
                 "Procession did not board a real worker");
             March(d, seat, car, (start.X, lane));
@@ -135,11 +179,12 @@ namespace Crossing
 
         private static void PartialLiftCheck(int seat)
         {
-            var (d, id, _, far, lot) = ProjectRoad(seat, Hull.Mover);
+            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
             Require(RidgeActions.FarCooling(d.View(seat)) == 2, "Missing secondary cooling before packing");
             Require(RejectProject(d, seat, id, FieldOp.MoveShop, Own(d, seat, Hull.Base).Id),
                 "Packed the founding plant");
-            ProjectOp(d, seat, id, FieldOp.MoveShop, lot);
+            Require(d.Apply(seat, new Directive(Maneuver.Operate, id, (int)FieldOp.MoveShop, lot,
+                flags: OrderFlags.Cautious)), "Cautious lift denied at a clear crane");
             Advance(d, 22);
             var pack = Actor(d, seat, id).Detail;
             Require(pack.Mode == FieldOp.Pack && pack.Load == 0 && Actor(d, seat, lot).Detail.Offline &&
@@ -149,20 +194,35 @@ namespace Crossing
             var crawler = Actor(d, seat, id);
             Require(!Go(d, seat, id, crawler.X, crawler.Y - 1000) && RejectProject(d, seat, id, FieldOp.MoveShop, lot),
                 "An in-progress lift accepted another job");
-            var end = Actor(d, seat, far);
-            d.StageLandmarkActor(1 - seat, Hull.Worker, end.X + 11000, end.Y);
+            // A remote outage cannot reverse a local lift. A visible
+            // threat at this crane suspends cautious handling without
+            // discarding time. Only the player's return reverses the lift.
+            d.DamagePost(far, 0);
             d.Step();
+            var working = Actor(d, seat, id).Detail;
+            Require(working.Mode == FieldOp.Pack && working.Left == pack.Left - 1,
+                "Losing the remote crane interrupted a local lift");
+            var hook = Actor(d, seat, near);
+            int rival = d.StageLandmarkActor(1 - seat, Hull.Heavy, hook.X + (seat == 0 ? 11500 : -11500), hook.Y);
+            Order(d, 1 - seat, Maneuver.Stance, rival, (int)FirePolicy.Hold);
+            d.Step();
+            var paused = Actor(d, seat, id);
+            Require(paused.RouteHeld && paused.Detail.Mode == FieldOp.Pack && paused.Detail.Left == working.Left &&
+                paused.Standby == Standby.NoReceiver, "Cautious lift ran under a visible gun");
+            ProjectOp(d, seat, id, FieldOp.Return);
             var reverse = Actor(d, seat, id).Detail;
             Require(reverse.Mode == FieldOp.Unload && reverse.Returning && reverse.Load == 0 &&
-                Actor(d, seat, lot).Detail.Offline && reverse.Total == pack.Total - pack.Left,
-                "Occupied landing failed to reverse elapsed work");
+                Actor(d, seat, lot).Detail.Offline && reverse.Total == working.Total - working.Left,
+                "Return failed to reverse the elapsed lifting work");
             Advance(d, reverse.Left - 1);
             Require(Actor(d, seat, lot).Detail.Offline && RidgeActions.FarCooling(d.View(seat)) == 1,
                 "Last secondary yard restarted before unlatching");
             d.Step();
             Require(!Actor(d, seat, lot).Detail.Offline && RidgeActions.FarCooling(d.View(seat)) == 2 &&
                 Actor(d, seat, id).Detail.Mode == FieldOp.None &&
-                RejectProject(d, seat, id, FieldOp.MoveShop, lot), "Lost lift did not restore one shop");
+                !d.Apply(seat, new Directive(Maneuver.Operate, id, (int)FieldOp.MoveShop, lot, flags: OrderFlags.Cautious)) &&
+                d.Apply(seat, new Directive(Maneuver.Operate, id, (int)FieldOp.MoveShop, lot, flags: OrderFlags.Direct)),
+                "A restored shop lost local authority or ignored the selected risk policy");
         }
 
         private static FieldDetail DispatchShop(Duel d, int seat, int id, int lot)
@@ -176,10 +236,9 @@ namespace Crossing
             Require(owned.Equals(load) && load.Payload == site.Kind && load.Health == site.Health && load.Maximum == site.Maximum &&
                 RidgeActions.FarCooling(v) == 1 &&
                 !v.Units.Any(c => c.Id == lot) && !v.Layout.Structures.Any(c => c.Id == lot) &&
-                RidgeSiting.Count(v, site.Kind) == 1 && RidgeActions.PadReserved(v, new RidgeSite(site)) &&
-                RidgeSiting.Probe(v, Own(d, seat, Hull.Worker).Id, Hull.Tower, site.X, site.Y) == "Reserved return pad." &&
-                !d.Apply(seat, new Directive(Maneuver.PlaceTower, Own(d, seat, Hull.Worker).Id, site.X, site.Y)) &&
-                RejectProject(d, seat, id, FieldOp.MoveShop, lot), "Detached shop duplicated its permit or lost its origin");
+                RidgeSiting.Count(v, site.Kind) == 1 && !RidgeFabrication.Reserved(v, new RidgeSite(site)) &&
+                v.Layout.Fits(new RidgeSite(site)) && (load.OriginX, load.OriginY) == (site.X, site.Y) &&
+                RejectProject(d, seat, id, FieldOp.MoveShop, lot), "Freight lost its origin, occupied a free pad or duplicated its permit");
             if (!v.Config.Fog)
             {
                 var seen = ShelterPacket(d, 1 - seat).Units.Single(c => c.Id == id).Detail;
@@ -189,6 +248,16 @@ namespace Crossing
                     "Exposed freight revealed its destination, origin, identity or condition");
             }
             return load;
+        }
+
+        // A full-size mover can still be on a clear leg when a fixed
+        // timeout expires. Budget the surveyed loaded trip and the actual
+        // transfer time separately, with one second for arrival.
+        private static int HaulTicks(Duel d,int seat,int id)
+        {
+            var mover=Actor(d,seat,id);
+            var distance=SurveyRoute(d.View(seat).Layout,(mover.X,mover.Y),(mover.TargetX,mover.TargetY),mover.Kind);
+            return (int)Math.Ceiling(distance*Rate/mover.Speed)+Rate;
         }
 
         private static void HouseTripCheck(int seat)
@@ -205,15 +274,19 @@ namespace Crossing
             Order(d, seat, Maneuver.Stop, id);
             var stopped = Actor(d, seat, id);
             Require(stopped.Detail.Load == lot && stopped.Detail.Offline && stopped.RouteHeld &&
-                RidgeActions.PadReserved(d.View(seat), new RidgeSite(home)), "Stop erased freight or reserved pad");
+                !RidgeFabrication.Reserved(d.View(seat), new RidgeSite(home)), "Stop erased freight or reserved its origin");
             March(d, seat, id, (stopped.X, stopped.Y - 1000));
             Advance(d, 60);
             Require(Actor(d, seat, id).Detail.Load == lot && !Actor(d, seat, id).Detail.Offline,
                 "Manual detour discarded freight");
             ProjectOp(d, seat, id, FieldOp.Relocate, far);
-            Until(d, 1000, () => Actor(d, seat, id).Detail.Mode == FieldOp.Unload, "No unloading");
+            Until(d,HaulTicks(d,seat,id),()=>Actor(d,seat,id).Detail.Mode==FieldOp.Unload,"No unloading");
+            d.Step();
             var opening = Actor(d, seat, id).Detail;
-            Require(RejectProject(d, seat, id, FieldOp.Unload), "Unloading could be restarted");
+            var repeat = new Directive(Maneuver.Operate, id, (int)FieldOp.Relocate, far, Actor(d, seat, id).PlannedHeading,
+                OrderFlags.Exact | OrderFlags.Direct, opening.SurveyX, opening.SurveyY);
+            Require(opening.Left < opening.Total && d.Apply(seat, repeat) &&
+                Actor(d, seat, id).Detail.Left == opening.Left, "Repeating an exact destination restarted unloading");
             Advance(d, opening.Left - 1);
             Require(!d.View(seat).Units.Any(c => c.Id == lot), "Restored a shop early");
             d.Step();
@@ -221,7 +294,7 @@ namespace Crossing
             var crane = Actor(d, seat, far);
             Require(end.Health == home.Health - 29 && !end.Detail.Offline && (end.X, end.Y) != (home.X, home.Y) &&
                 RidgeActions.LiftReach(end.X, end.Y, crane.X, crane.Y) && Actor(d, seat, id).Detail.Load == 0 &&
-                !RidgeActions.PadReserved(d.View(seat), new RidgeSite(home)) &&
+                !RidgeFabrication.Reserved(d.View(seat), new RidgeSite(home)) &&
                 d.View(seat).Layout.Structures.Count(s => s.Id == lot) == 1, "Shop identity, damage or release");
         }
 
@@ -238,18 +311,24 @@ namespace Crossing
             Order(d, 1 - seat, Maneuver.Attack, attacker, far);
             d.Step();
             var turn = Actor(d, seat, id);
-            Require(!d.View(seat).Units.Any(c => c.Id == far) &&
-                turn.Y < start.Y - 7000 && turn.Detail.Load == lot && turn.Detail.Mode == FieldOp.Return &&
-                turn.Detail.Destination == near && !d.View(seat).Units.Any(c => c.Id == lot),
-                "Lost landing teleported freight home or failed to return");
+            Require(!d.View(seat).Units.Any(c => c.Id == far) && turn.Y < start.Y - 7000 &&
+                turn.RouteHeld && turn.Standby == Standby.NoReceiver && turn.Detail.Mode == FieldOp.None &&
+                turn.Detail.Load == lot && !d.View(seat).Units.Any(c => c.Id == lot) &&
+                RejectProject(d, seat, id, FieldOp.Relocate, far),
+                "Lost landing teleported freight or allowed another delivery to a destroyed crane");
+            ProjectOp(d, seat, id, FieldOp.Return);
+            var returning = Actor(d, seat, id).Detail;
+            Require(returning.Mode == FieldOp.Return && returning.Destination == near &&
+                returning.Returning && returning.Load == lot, "Explicit return lost its origin or cargo");
             Until(d, 1100, () => Actor(d, seat, id).Detail.Mode == FieldOp.Unload, "No return unloading");
             var landing = Actor(d, seat, id);
             Require(landing.Y > turn.Y && landing.Detail.Returning && landing.Detail.Load == lot, "No physical return");
             Advance(d, landing.Detail.Left);
             var end = Actor(d, seat, lot);
             Require((end.X, end.Y) == (origin.X, origin.Y) && !end.Detail.Offline &&
-                RidgeSiting.Count(d.View(seat), end.Kind) == 1 && RejectProject(d, seat, id, FieldOp.MoveShop, lot),
-                "Return required a far crane or allowed a fresh one-crane departure");
+                RidgeSiting.Count(d.View(seat), end.Kind) == 1 &&
+                d.Apply(seat, new Directive(Maneuver.Operate, id, (int)FieldOp.MoveShop, lot, flags: OrderFlags.Direct)),
+                "Returning or repacking required an unrelated far crane");
         }
 
         private static void FreightLossCheck(int seat)
@@ -270,7 +349,7 @@ namespace Crossing
             Order(d, 1 - seat, Maneuver.Attack, attacker, id);
             d.Step();
             var v = d.View(seat);
-            Require(!v.Units.Any(c => c.Id == lot || c.Id == id) && !RidgeActions.PadReserved(v, new RidgeSite(home)) &&
+            Require(!v.Units.Any(c => c.Id == lot || c.Id == id) && !RidgeFabrication.Reserved(v, new RidgeSite(home)) &&
                 RidgeSiting.Count(v, home.Kind) == 0, "Lost cargo duplicated a site or kept a permit");
         }
 
@@ -280,14 +359,19 @@ namespace Crossing
             var crane = Actor(d, seat, near);
             ProjectOp(d, seat, id, FieldOp.MoveShop, lot);
             Advance(d, 24);
+            var pack = Actor(d, seat, id).Detail;
+            Require(pack.Mode == FieldOp.Pack && pack.Left < pack.Total, "No lift progress to recover");
             d.DamagePost(near, 0);
             Advance(d, 48);
             var interrupted = Actor(d, seat, id);
             Require(interrupted.Detail.Offline && interrupted.RouteHeld && interrupted.Detail.Load == 0 &&
-                interrupted.Detail.Left == 24 && Actor(d, seat, lot).Detail.Offline,
+                interrupted.Detail.Mode == FieldOp.Pack && interrupted.Detail.Left == pack.Left && Actor(d, seat, lot).Detail.Offline,
                 "Missing local crane did not hold the partly folded yard");
+            ProjectOp(d, seat, id, FieldOp.Return);
+            var reverse = Actor(d, seat, id).Detail;
+            Require(reverse.Returning && reverse.Left == pack.Total - pack.Left, "Wrong amount to reverse");
             d.StageLandmarkActor(seat, Hull.Crane, crane.X, crane.Y);
-            Advance(d, interrupted.Detail.Left);
+            Advance(d, reverse.Left);
             Require(!Actor(d, seat, lot).Detail.Offline && Actor(d, seat, id).Detail.Mode == FieldOp.None,
                 "Replacement origin did not complete reversal");
             ProjectOp(d, seat, id, FieldOp.MoveShop, lot);
@@ -312,44 +396,54 @@ namespace Crossing
             var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover);
             var origin = new RidgeSite(Actor(d, seat, lot));
             DispatchShop(d, seat, id, lot);
-            Until(d, 1000, () => Actor(d, seat, id).Detail.Mode == FieldOp.Unload, "No receiving hook");
+            Until(d,HaulTicks(d,seat,id),()=>Actor(d,seat,id).Detail.Mode==FieldOp.Unload,"No receiving hook");
             var landing = Actor(d, seat, id).Detail;
             Advance(d, landing.Left - 1);
             int worker = d.StageLandmarkActor(seat, Hull.Worker, landing.SurveyX, landing.SurveyY);
             d.Step();
             var waiting = Actor(d, seat, id);
             Require(waiting.Standby == Standby.NoLane && waiting.RouteHeld && waiting.Detail.Load == lot &&
-                RidgeActions.PadReserved(d.View(seat), origin) && !d.View(seat).Units.Any(c => c.Id == lot),
+                !RidgeFabrication.Reserved(d.View(seat), origin) && waiting.Detail.Mode == FieldOp.Unload &&
+                waiting.Detail.Left == 1 && (waiting.Detail.SurveyX, waiting.Detail.SurveyY) == (landing.SurveyX, landing.SurveyY) &&
+                !d.View(seat).Units.Any(c => c.Id == lot),
                 "An occupied pad swallowed a worker or duplicated a shop");
+            Advance(d, 3);
+            Require(Actor(d, seat, id).Detail.Left == 1 && !d.View(seat).Units.Any(c => c.Id == lot),
+                "Blocked unloading consumed work or produced a second shop");
             d.DamagePost(worker, 0);
             d.Step();
-            ProjectOp(d, seat, id, FieldOp.Unload);
-            Advance(d, Actor(d, seat, id).Detail.Left);
-            Require(!Actor(d, seat, lot).Detail.Offline && RidgeActions.FarCooling(d.View(seat)) == 2 &&
-                !RidgeActions.PadReserved(d.View(seat), origin),
+            var released = Actor(d, seat, lot);
+            Require(!released.Detail.Offline && (released.X, released.Y) == (landing.SurveyX, landing.SurveyY) &&
+                Actor(d, seat, id).Detail.Load == 0 && RidgeActions.FarCooling(d.View(seat)) == 2 &&
+                !RidgeFabrication.Reserved(d.View(seat), origin),
                 "Clearing the landing failed to recover waiting cargo");
         }
 
         private static void FreightBridgeCheck(int seat)
         {
             var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover, fog: true, river: true);
+            var origin=new RidgeSite(Actor(d,seat,lot));
+            int landing=origin.Y;
+            Require(RidgeMap.MeetsLanding(landing,landing,origin) && !d.View(seat).Layout.CanBridge(2,landing),
+                "Loaded lot never occupied the bridge footing");
             DispatchShop(d, seat, id, lot);
             Order(d, seat, Maneuver.Stop, id);
             int other = 1 - seat;
             var chart = d.View(seat).Layout;
-            Require(chart.CanBridge(2, HighField), "Empty pad persisted as an artificial physical wall");
-            int rival = d.StageLandmarkActor(other, Hull.Worker, chart.Approach(2, other).X, HighField);
-            int crew = d.StageLandmarkActor(seat, Hull.Worker, chart.Approach(2, seat).X, HighField);
-            var order = new Directive(Maneuver.SiteBridge, crew, 2, HighField);
-            CheckPermit(d, seat, order, false);
-            int stock = d.View(other).Stock;
-            CheckPermit(d, other, new Directive(Maneuver.SiteBridge, rival, 2, HighField), true);
-            d.Step();
-            Require(Actor(d, other, rival).Standby == Standby.NoLane && d.View(other).Stock == stock &&
-                Actor(d, seat, id).Detail.Load == lot, "Hidden reservation failed at the physical handoff");
-            d.DamagePost(id, 0);
-            d.Step();
+            Require(chart.CanBridge(2, landing), "Empty pad persisted as an artificial physical wall");
+            int rival = d.StageLandmarkActor(other, Hull.Worker, RidgeBridgePermit.StandX(chart,2,other,Hull.Worker), landing);
+            int crew = d.StageLandmarkActor(seat, Hull.Worker, RidgeBridgePermit.StandX(chart,2,seat,Hull.Worker), landing);
+            var order = new Directive(Maneuver.SiteBridge, crew, 2, landing);
+            // A detached building makes no invisible bridge reservation.
+            // Both seats may commit, and only the first real crew retains
+            // its payment when the competing jobs meet on the same deck.
+            int stock = d.View(seat).Stock;
             CheckPermit(d, seat, order, true);
+            CheckPermit(d, other, new Directive(Maneuver.SiteBridge, rival, 2, landing), true);
+            d.Step();
+            Require(Actor(d, seat, crew).Standby == Standby.NoLane && d.View(seat).Stock == stock &&
+                d.View(other).Passages[2].Builder == rival && Actor(d, seat, id).Detail.Load == lot,
+                "Freight reserved the empty origin or prevented the competing crew's refund");
         }
 
         private static void RelocatedSurveyCheck(int seat)
@@ -363,7 +457,8 @@ namespace Crossing
             d.DamagePost(observer, 0);
             d.Step();
             DispatchShop(d, seat, id, lot);
-            Until(d, 1400, () => Actor(d, seat, id).Detail.Load == 0, "Surveyed freight failed to arrive");
+            Until(d,HaulTicks(d,seat,id)+d.Config.Duration(old.Kind),
+                ()=>Actor(d,seat,id).Detail.Load==0,"Surveyed freight failed to arrive");
             var moved = Actor(d, seat, lot);
             var before = ShelterPacket(d, rival);
             Require(before.Layout.Structures.Single(s => s.Id == lot).Y == old.Y &&
@@ -391,7 +486,7 @@ namespace Crossing
                 FreightBridgeCheck(seat);
                 RelocatedSurveyCheck(seat);
                 Console.WriteLine($"PASS landmark road {seat}, service, evacuation, contested packing, private freight, " +
-                    "detour, damaged arrival, return, loss, local recovery, blocked landing and bridge reservation");
+                    "detour, damaged arrival, return, loss, local recovery, blocked landing and shared bridge access");
             }
         }
     }

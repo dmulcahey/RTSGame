@@ -79,7 +79,6 @@ namespace Crossing
         internal static string Ready(RuleQuery v,int worker,Hull kind,out RidgeReason code)
         {
             code=RidgeReason.Prerequisite;
-            if(kind==Hull.Dock && !v.Layout.Coastal) return "This chart has no coast.";
             if(RidgeDesigns.Added(kind))
             {
                 string reason=RidgeDesigns.Need(v,kind);
@@ -91,7 +90,7 @@ namespace Crossing
             var crew=Worker(v,worker);
             if(crew==null) return "Select a worker.";
             code=RidgeReason.Capacity;
-            if(v.Layout.WorldScale && RidgeCapacity.SiteCount(v,worker)>=v.Layout.Scale.Profile.Sites)
+            if(RidgeCapacity.SiteCount(v,worker)>=v.Layout.Scale.Profile.Sites)
                 return $"Site capacity {v.Layout.Scale.Profile.Sites} reached.";
             if(Count(v,kind,worker)>=cap) return $"Building limit {cap} reached.";
             code=RidgeReason.Budget;
@@ -119,8 +118,8 @@ namespace Crossing
         }
 
         // One pointer position, one seat report. A nearer worker may be on
-        // an island or across a closed span. Check routes in preference order
-        // and stop at the first reachable crew, including on paid resumes.
+        // an island or across a closed span. Check each crew's eligibility.
+        // Dispatch keeps the paid order if no route is available yet.
         public static Contact? SelectBuilder(DuelView v,IReadOnlyCollection<int> selected,
             Hull kind,int x,int y,out string reason,int foundation=0,int heading=0)
         {
@@ -168,7 +167,7 @@ namespace Crossing
         internal static RidgeMap ForPlacement(RuleQuery v,RidgeSite lot)
         {
             var map=v.Layout;
-            if(!map.WorldScale || !v.Config.Fog) return map;
+            if(!v.Config.Fog) return map;
             List<RidgeSite>? retained=null;
             for(int i=0;i<map.Structures.Length;i++)
             {
@@ -186,20 +185,19 @@ namespace Crossing
         }
 
         // Fit is common to the group. A reservation can be released only
-        // by its own worker, and reachability depends on the worker's bank.
+        // by its own worker. Access is a separate dispatch decision.
         private static string CheckPosition(RuleQuery v,Contact crew,Hull kind,int x,int y,
             ref RidgeSite? checkedSite,out bool sharedBlock,int heading=0)
         {
             sharedBlock=true;
-            if(!DirectiveCodec.Bearing(heading) || heading!=0 && !v.Layout.WorldScale || !v.Layout.Contains(x,y))
+            if(!DirectiveCodec.Bearing(heading) || !v.Layout.Contains(x,y))
                 return "Position or heading outside this map.";
             var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading,v.BankOf(v.Seat));
             sharedBlock=!checkedSite.HasValue && !ForPlacement(v,site).Fits(site);
             if(sharedBlock) return kind==Hull.Dock ?
-                v.Layout.WorldScale ? "The dock needs a supported shore and deep water." : "Needs a clear shore, service face and launch lane." :
-                v.Layout.WorldScale ? "The foundation needs unoccupied, supported ground." : "Needs clear, level land.";
-            if(RidgeActions.PadReserved(v,site)) return RidgeFabrication.Reserved(v,site) ?
-                "Reserved assembly bay." : "Reserved return pad.";
+                "The dock needs a supported shore and deep water." :
+                "The foundation needs unoccupied, supported ground.";
+            if(RidgeFabrication.Reserved(v,site)) return "Reserved assembly bay.";
             checkedSite=site;
             int worker=crew.Id;
             if(RidgeBridgePermit.ReservesGround(v,worker,site)) return "Conflicts with a bridge crew.";
@@ -207,10 +205,10 @@ namespace Crossing
             {
                 if(c.Seat!=v.Seat || c.Id==worker || !c.Placement || c.FoundationId!=0) continue;
                 var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,v.BankOf(v.Seat));
-                if(v.Layout.WorldScale ? site.Overlaps(other) : Math.Abs(other.X-site.X)<=site.HalfX+other.HalfX && Math.Abs(other.Y-site.Y)<=site.HalfY+other.HalfY)
+                if(site.Overlaps(other))
                     return "Another worker has reserved this site.";
             }
-            return v.Layout.WorldScale ? "" : Access(v,crew,site,out sharedBlock);
+            return "";
         }
 
         public static string ResumeProbe(DuelView v,int worker,int id) =>
@@ -227,29 +225,7 @@ namespace Crossing
                 if(c.Id==id && c.BuildTicks>0 && !RidgeStats.Mobile(c.Kind)) foundation=c;
                 if(c.Id!=worker && c.Placement && c.FoundationId==id) return "A worker is already building here.";
             }
-            return foundation==null ? "Choose an unfinished building." : v.Layout.WorldScale ? "" :
-                Access(v,crew,Site(v.Layout,id,v.Seat,foundation.Kind,foundation.X,foundation.Y,foundation.Heading,v.BankOf(v.Seat)),out _);
-        }
-
-        private static string Access(RuleQuery v,Contact crew,RidgeSite site,out bool noFace)
-        {
-            // Check cheap geometry first. A narrow approach can be enough.
-            // Moving actors and unreported rivals cannot reserve land by
-            // causing a global connectivity test to fail.
-            var map=v.Layout;
-            // No land route crosses the sea. Use the public shore boxes to
-            // avoid a full corner search for each member of a stranded group.
-            var sea=map.Coast;
-            bool offshore=sea!=null && sea.Island(crew.X,crew.Y);
-            noFace=true;
-            foreach(var p in WorkFaces(map,site))
-            {
-                noFace=false;
-                if(sea!=null && sea.Island(p.X,p.Y)!=offshore) continue;
-                if(map.Clear(crew.X,crew.Y,p.X,p.Y) || v.WorkerRoute(map,crew,p.X,p.Y)!=null)
-                    return "";
-            }
-            return "No reachable work face.";
+            return foundation==null ? "Choose an unfinished building." : "";
         }
 
         // A transient occupant may leave before the builder arrives. Only
@@ -260,9 +236,8 @@ namespace Crossing
         internal static bool InUse(RuleQuery v,RidgeSite site,int builder)
         {
             foreach(var u in v.Visible)
-                if(u.Id!=builder && u.Health>0 && (site.WorldScale ?
-                    Duel.OnFootprint(v.Layout,site,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading,u.FaceX,u.FaceY) :
-                    Duel.OccupiesSite(site,u.Kind,u.X,u.Y))) return true;
+                if(u.Id!=builder && u.Health>0 &&
+                    Duel.OnFootprint(v.Layout,site,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading,u.FaceX,u.FaceY)) return true;
             foreach(var wreck in v.Wrecks)
                 if(site.Contains(wreck.X,wreck.Y)) return true;
             return false;
@@ -273,14 +248,7 @@ namespace Crossing
     {
         private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,u.MapX,u.MapY,u.Heading,BankOf(u.Seat));
 
-        private bool SiteVisible(int seat,RidgeSite site,MapSight sight)
-        {
-            if(layout.WorldScale) return BodyVisible(seat,site,sight);
-            if(RidgeSiting.TryShore(layout,site,out var shore))
-                return RidgeVisible(seat,shore.X,shore.Y);
-            if(RidgeDesigns.Added(site.Kind)) return BodyVisible(seat,site.Kind,site.X,site.Y);
-            return RidgeVisible(seat,site.X,site.Y);
-        }
+        private bool SiteVisible(int seat,RidgeSite site,MapSight sight) => BodyVisible(seat,site,sight);
 
         // Physical and remembered walls are immutable map layers. Do not
         // mutate the survey or attach the opponent’s plans to a travel map.
@@ -394,20 +362,17 @@ namespace Crossing
             // Geometry comes from the newly published seat layer only. The
             // new map has dropped the old footprint, including on rotation.
             // A removal by itself cannot obstruct an existing path.
-            if(known.WorldScale)
-            {
-                siteBuffer.Clear();
-                ChangedSites(previous.Structures,known.Structures,siteBuffer);
-                ChangedSites(previous.Supports,known.Supports,siteBuffer);
-                if(siteBuffer.Count==0) return;
-            }
+            siteBuffer.Clear();
+            ChangedSites(previous.Structures,known.Structures,siteBuffer);
+            ChangedSites(previous.Supports,known.Supports,siteBuffer);
+            if(siteBuffer.Count==0) return;
             foreach(var u in units)
             {
                 if(u.Seat!=seat || u.Health<=0 || u.Speed<=0 || RidgeStats.Marine(u.Kind) || !(u.Path?.Count>0)) continue;
                 double x=u.X,y=u.Y;
                 foreach(var p in u.Path)
                 {
-                    if(known.WorldScale && !AffectedSite(siteBuffer,known.Scale.Wall(u.Kind),x,y,p.X,p.Y) ||
+                    if(!AffectedSite(siteBuffer,known.Scale.Wall(u.Kind),x,y,p.X,p.Y) ||
                         RidgeConvoy.Clear(known,u.Kind,x,y,p.X,p.Y)) { x=p.X; y=p.Y; continue; }
                     RouteObserved?.Invoke(u.Id,RidgeRouteSignal.SiteInvalidated);
                     var route=FieldRoute(u,u.TargetX,u.TargetY);
@@ -472,7 +437,6 @@ namespace Crossing
                 site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y,order.Heading,BankOf(worker.Seat));
             }
             bool routed=RouteBuilder(worker,site);
-            if(!routed && !layout.WorldScale) return false;
             ReleaseTask(worker);
             worker.Escrow=resume ? 0 : Config.Price(site.Kind);
             worker.RareEscrow=resume ? 0 : Config.RareCost(site.Kind);
@@ -546,7 +510,7 @@ namespace Crossing
             int radius=FaceRadius(worker.Kind,grid);
             foreach(var p in ConstructionFaces(map,site))
             {
-                if(layout.WorldScale ? !OccupiedFace(worker,p.X,p.Y,grid,rows,radius) : !Assigned(worker,p.X,p.Y))
+                if(!OccupiedFace(worker,p.X,p.Y,grid,rows,radius))
                     faces.Add((p.X,p.Y,Distance2(worker,p.X,p.Y)));
             }
             faces.Sort((a,b)=>a.D!=b.D?a.D.CompareTo(b.D):a.X!=b.X?a.X.CompareTo(b.X):a.Y.CompareTo(b.Y));
@@ -567,24 +531,14 @@ namespace Crossing
             worker.Standby=Standby.Ready;
         }
 
-        internal static bool OccupiesSite(RidgeSite site,Hull kind,double x,double y)
-        {
-            if(!RidgeStats.Mobile(kind)) return false;
-            return RidgeStats.Marine(kind) ?
-                Math.Abs(x-site.X)<=site.HalfX+site.Marine.HullRadius &&
-                Math.Abs(y-site.Y)<=site.HalfY+site.Marine.HullRadius :
-                RidgeConvoy.Blocks(site,kind,x,y);
-        }
-
         // A normal land unit always starts a route with the same wall
         // clearance it uses in transit. Seating a foundation across that
         // clearance can strand a physically separate unit permanently.
         // Large convoys have an aligned exit at their parked bearing.
-        // Earlier survey generations retain their recorded site outcomes.
-        internal static bool BlocksFoundation(RidgeMap map,RidgeSite site,Side side,Hull kind,
+        internal static bool BlocksFoundation(RidgeSite site,Side side,Hull kind,
             int x,int y,int heading) =>
             IndustryOverlap(site,side,kind,x,y,heading) ||
-            map.Estuary && map.WorldScale && RidgeStats.Mobile(kind) &&
+            RidgeStats.Mobile(kind) &&
             !RidgeStats.Marine(kind) && !RidgeConvoy.Large(kind) && RidgeConvoy.Blocks(site,kind,x,y);
 
         // The preview can warn only about disclosed bodies. The builder
@@ -592,7 +546,7 @@ namespace Crossing
         internal static bool OnFootprint(RidgeMap map,RidgeSite site,Side side,Hull kind,
             int x,int y,int heading,int fx,int fy)
         {
-            if(!RidgeStats.Marine(kind)) return BlocksFoundation(map,site,side,kind,x,y,heading);
+            if(!RidgeStats.Marine(kind)) return BlocksFoundation(site,side,kind,x,y,heading);
             var ship=RidgeBody.From(kind,x,y,heading,fx,fy,side,map.Scale);
             var structure=RidgeSiting.TryShore(map,site,out var pier)
                 ? RidgeBody.From(Hull.Dock,pier.X,pier.Y,site.Heading,pier.DX,pier.DY,null,map.Scale)
@@ -611,9 +565,9 @@ namespace Crossing
             {
                 EconomicBody(false);
                 var actor=units[i];
-                if(actor.Health>0 && (layout.WorldScale ?
+                if(actor.Health>0 &&
                     OnFootprint(layout,site,sides[actor.Seat],actor.Kind,actor.MapX,actor.MapY,
-                        actor.Heading,actor.FaceX,actor.FaceY) : OccupiesSite(site,actor.Kind,actor.X,actor.Y))) return false;
+                        actor.Heading,actor.FaceX,actor.FaceY)) return false;
             }
             foreach(var wreck in wrecks) if(site.Contains(wreck.X,wreck.Y)) return false;
             return true;

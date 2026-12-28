@@ -6,14 +6,112 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        internal int AtScreen(int bank,int owner,Hull kind,int dx,int dy,bool relay=false)
+        // Private staged rules controls use one real edge for all offsets
+        // in a group. A surveyed stand can be above a cut, beside another
+        // stand or at the limit of the map. Seek a free flank on that bank.
+        // Scouts probing the innermost fringe must stand outside the
+        // closed collision wall. Leave the long and exact edge probes alone.
+        private int ScreenDistance(Hull kind,int dx) =>
+            kind==Hull.Scout ? Math.Max(dx,Scale.Wall(kind)+1) : dx;
+
+        internal readonly struct WoodlandFace
         {
-            using var edit = new Scenario.Edit(this);
-            int direction=bank==0?-1:1;
-            var p=layout.Cover(bank,relay?1:0);
-            int x=relay?layout.ServicePoint(bank).X-direction*dx:p.X+direction*(p.Width+dx);
-            if(layout.Blocked(x,p.Y+dy)) throw new Exception($"Bad site {x},{p.Y+dy}");
-            var u=RidgeAdd(owner,kind,(x,p.Y+dy));
+            internal readonly int Id;
+            private readonly int x,y,normal,tangent;
+            private readonly bool alongY;
+
+            internal WoodlandFace(int id,int x,int y,int normal,int tangent,bool alongY)
+            {
+                Id=id;
+                this.x=x;
+                this.y=y;
+                this.normal=normal;
+                this.tangent=tangent;
+                this.alongY=alongY;
+            }
+
+            internal (int X,int Y) Bearing(int outwards,int along) => alongY
+                ? (along*tangent,outwards*normal)
+                : (outwards*normal,along*tangent);
+
+            internal (int X,int Y) At(int outwards,int along=0)
+            {
+                var direction=Bearing(outwards,along);
+                return (x+direction.X,y+direction.Y);
+            }
+        }
+
+        internal WoodlandFace ScreenFace(int bank,Func<WoodlandFace,bool>? supports=null)
+        {
+            var map=CurrentPassages;
+            int outward=bank==0 ? -1 : 1;
+            int edge=Config.EdgeDepth,scan=Config.ScanRadius;
+            // Rigid rotations and reflections keep every bearing and range
+            // on one real flank without moving the test to another map.
+            for(int reverse=1;reverse>=-1;reverse-=2)
+            for(int axis=0;axis<2;axis++)
+            for(int flank=0;flank<2;flank++)
+            for(int i=0;i<map.CoverCount;i++)
+            {
+                int id=bank*RidgeFeature.PerBank+i;
+                if(!HasFeature(id) || FeatureHealth(id)<=0)continue;
+                var body=map.Cover(bank,i);
+                int side=flank==0 ? outward : -outward;
+                bool alongY=axis!=0;
+                int span=alongY ? body.Width : body.Depth;
+                const int stride=RidgeMap.ReliefPitch/8;
+                for(int step=0;step<=2*(span/stride);step++)
+                {
+                    int offset=((step+1)/2)*(step%2==0 ? -stride : stride);
+                    int x=body.X+(alongY ? offset : side*body.Width);
+                    int y=body.Y+(alongY ? side*body.Depth : offset);
+                    var face=new WoodlandFace(id,x,y,side,reverse,alongY);
+                    var probe=face.At(edge);
+                    var eye=face.At(scan);
+                    // Choose one physical edge before placing any actor.
+                    // The signal pair and the two armour bearings must fit
+                    // the same opening as the long and close sight controls.
+                    bool Fits(Hull kind,int dx,int dy=0)
+                    {
+                        var site=face.At(ScreenDistance(kind,dx),dy);
+                        return RidgeConvoy.Fits(map,kind,site.X,site.Y);
+                    }
+                    if(!Fits(Hull.Scout,edge)) continue;
+                    if(supports!=null)
+                    {
+                        if(!supports(face)) continue;
+                    }
+                    else if(!Fits(Hull.Scout,scan) ||
+                        !Fits(Hull.Scout,edge+Config.CloseDetect) ||
+                        !Fits(Hull.Scout,1000) || !Fits(Hull.Scout,1000,3000) ||
+                        !Fits(Hull.Scout,5300) || !Fits(Hull.Patrol,8200) || !Fits(Hull.Scout,13500) ||
+                        !Fits(Hull.Heavy,1900) || !Fits(Hull.Patrol,300,9000) ||
+                        !Fits(Hull.Patrol,3500,9000) || !map.FireLine(probe.X,probe.Y,eye.X,eye.Y))continue;
+                    if(map.WoodedEdge(edge,probe.X,probe.Y,key=>FeatureHealth(key)>0)!=id)continue;
+                    return face;
+                }
+            }
+            throw new InvalidOperationException($"No woodland firing lane on {map.Code} bank {bank}.");
+        }
+        internal int AtScreen(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
+        {
+            int direction=bank==0 ? -1 : 1;
+            (int x,int y) Site()
+            {
+                if(!relay)
+                {
+                    var face=lane??ScreenFace(bank);
+                    return face.At(ScreenDistance(kind,dx),dy);
+                }
+                var p=layout.ServicePoint(bank);
+                return (p.X-direction*dx,p.Y+dy);
+            }
+            var (x,y)=Site();
+            var probe=new Unit(0,owner,kind,x,y,sides[owner]);
+            if(!RidgeOpen(probe,x,y))
+                throw new InvalidOperationException($"No {kind} room at {x},{y} on {layout.Code} bank {bank} offset={dx},{dy} relay={relay}.");
+            using var edit=new Scenario.Edit(this);
+            var u=RidgeAdd(owner,kind,(x,y));
             if(RidgeStanding.Armed(kind)) u.Fire=FirePolicy.Hold;
             return u.Id;
         }
@@ -27,7 +125,6 @@ namespace Crossing
             foreach(int bank in new[]{0,1})
             {
                 var rival=1-bank;
-                int id=bank*RidgeFeature.PerBank;
                 foreach(bool flank in new[]{false,true})
                 {
                     var d=Match(settings);
@@ -36,16 +133,18 @@ namespace Crossing
                     var victim=Actor(d,bank,tip);
                     Order(d,rival,Maneuver.Attack,gun,tip);
                     d.Step();
+                    var hit=CompleteGuardStrike(d,rival,gun,tip);
                     int raw=settings.Shot(Hull.Patrol,Hull.Worker,25);
                     int scaled=flank?raw:(raw*80+50)/100;
-                    Require(Actor(d,bank,tip).Health==victim.Health-scaled &&
+                    Require(hit.Damage==scaled && Actor(d,bank,tip).Health==victim.Health-scaled &&
                         ShelterPacket(d,rival).Events.Single(q=>q.Target==tip).Damage==scaled,"Soft edge failed side test");
                 }
                 var edge=Match(settings);
                 int agent=edge.AtScreen(bank,bank,Hull.Scout,1900,0);
                 int shooter=edge.AtScreen(bank,rival,Hull.Patrol,300,9000);
                 var map=edge.View(bank).Layout;
-                var p=map.Cover(bank,0);
+                int id=edge.ScreenFace(bank).Id;
+                var p=map.Cover(bank,id%RidgeFeature.PerBank);
                 bool Hidden()=>ShelterPacket(edge,rival).Units.All(c=>c.Id!=agent);
                 Require(Hidden() && Actor(edge,bank,agent).Concealed &&
                     !edge.Apply(rival,new Directive(Maneuver.Attack,shooter,agent)),"Concealment bypass");

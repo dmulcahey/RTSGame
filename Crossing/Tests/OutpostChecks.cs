@@ -9,8 +9,9 @@ namespace Crossing
     {
         public static void OutpostChecks()
         {
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-            Require(RidgeMap.TryBlueprint(map.Blueprint(),out var board) && board.Coastal && board.Code==map.Code,
+            var map=RidgeMap.Generate(68231,false);
+            Require(RidgeMap.TryBlueprint(map.Blueprint(),out var board) && board.Code==map.Code &&
+                board.SameSurvey(map) && board.Coast!.Shoals.Length==RidgeMap.MaxWaterShoals,
                 "The outpost survey did not reopen");
             foreach(int seat in new[]{0,1})
             {
@@ -52,7 +53,7 @@ namespace Crossing
                 (GridField("network.requiredAlloy"),10),(GridField("network.requiredRare"),0),
                 (GridField("doctrine.ticks"),60),(GridField("network.ticks"),60));
             bool solo=seat==0;
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,board,worldScale:false);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,board);
             foreach(int s in new[]{0,1})
             {
                 var home=Own(d,s,Hull.Base);

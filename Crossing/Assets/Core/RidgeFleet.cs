@@ -72,15 +72,12 @@ namespace Crossing
 
         internal static (int L,int T,int R,int B) Buffer(RidgeSite d)
         {
-            int r=d.Marine.HullRadius;
+            int r=d.Scale.Marine.HullRadius;
             return (d.X-d.HalfX-r,d.Y-d.HalfY-r,d.X+d.HalfX+r,d.Y+d.HalfY+r);
         }
 
-        private static bool Inside((int L,int T,int R,int B) b,double x,double y)=>
-            x>=b.L-.5 && y>=b.T-.5 && x<=b.R+.5 && y<=b.B+.5;
-
-        private static bool Inside(RidgeSite dock,double x,double y)=>dock.WorldScale ?
-            dock.Distance(x,y)<=dock.Marine.HullRadius : Inside(Buffer(dock),x,y);
+        private static bool Inside(RidgeSite dock,double x,double y)=>
+            dock.Distance(x,y)<=dock.Scale.Marine.HullRadius;
 
         public static bool CanLaunch(RidgeMap known,ShoreSite site,int seat)=>
             Clear(known,seat,site.Berth.X,site.Berth.Y,site.Exit.X,site.Exit.Y);
@@ -95,7 +92,7 @@ namespace Crossing
 
         public static bool Navigable(RidgeMap known,int x,int y,int seat=-1)
         {
-            if(known.Coast?.Navigable(x,y)!=true) return false;
+            if(!known.Coast.Navigable(x,y)) return false;
             foreach(var dock in known.Structures)
             {
                 if(dock.Kind!=Hull.Dock || !Inside(dock,x,y)) continue;
@@ -107,41 +104,33 @@ namespace Crossing
 
         public static bool TryLanding(RidgeMap known,int x,int y,out ShoreSite site)
         {
-            site=default;
-            if(known.Coast==null || !known.Coast.TryLanding(x,y,out site)) return false;
+            if(!known.Coast.TryLanding(x,y,out site)) return false;
             var p=site.LandingBerth;
-            if(known.WorldScale)
-                return !known.Blocked(site.Landing.X,site.Landing.Y) && Clear(known,-1,p.X,p.Y,p.X,p.Y);
-            var exit=site.Exit;
-            return !known.Blocked(site.Landing.X,site.Landing.Y) && Clear(known,-1,p.X,p.Y,exit.X,exit.Y);
+            return !known.Blocked(site.Landing.X,site.Landing.Y) && Clear(known,-1,p.X,p.Y,p.X,p.Y);
         }
 
         // Resolve the shore again from the actual position, including a
         // ship stopped after an interrupted trip. No last-order teleport.
         public static bool TryRamp(RidgeMap known,int x,int y,out ShoreSite site)
         {
-            site=default;
-            return known.Coast!=null && known.Coast.TryLanding(x,y,out site,known.Marine.FerryDistance)
-                && site.LandingBerth==(x,y);
+            return known.Coast.TryRamp(x,y,out site);
         }
 
         // Only an axial trip can use the 11 m slip. An arriving ship turns
         // in open water. A departing ship first backs down that same line.
-        private static bool Axial(ShoreSite s,double x,double y) => s.WorldScale ?
-            Math.Abs(s.Across(x,y))<=1 && s.Along(x,y)>=s.Pier.BerthDistance-1 :
-            Math.Abs((x-s.X)*s.DY-(y-s.Y)*s.DX)<.5 &&
-            (x-s.X)*s.DX+(y-s.Y)*s.DY>=RidgeCoast.BerthDistance-.5;
+        private static bool Axial(ShoreSite s,double x,double y) =>
+            Math.Abs(s.Across(x,y))<=1 && s.Along(x,y)>=s.Pier.BerthDistance-1;
 
         internal static bool Clear(RidgeMap field,int seat,double x,double y,double tx,double ty)
         {
-            if(field.Coast?.Clear(x,y,tx,ty)!=true) return false;
+            if(!field.Coast.Clear(x,y,tx,ty)) return false;
             foreach(var dock in field.Structures)
             {
                 if(dock.Kind!=Hull.Dock) continue;
                 var box=Buffer(dock);
                 if(Math.Min(x,tx)>box.R+.5 || Math.Max(x,tx)<box.L-.5 ||
                     Math.Min(y,ty)>box.B+.5 || Math.Max(y,ty)<box.T-.5) continue;
-                if(field.WorldScale && !dock.IntersectsPath(x,y,tx,ty,
+                if(!dock.IntersectsPath(x,y,tx,ty,
                    field.Marine.HullRadius,field.Marine.HullRadius,false)) continue;
                 if(dock.Seat!=seat || !RidgeSiting.TryShore(field,dock,out var s) ||
                    !Axial(s,x,y) || !Axial(s,tx,ty)) return false;
@@ -156,15 +145,14 @@ namespace Crossing
             List<(int L,int T,int R,int B)>? traffic=null,Duel? game=null)
         {
             var coast=known.Coast;
-            if(coast==null || !Navigable(known,tx,ty,seat)) return null;
+            if(!Navigable(known,tx,ty,seat)) return null;
             var goal=(X:tx,Y:ty);
             (int X,int Y)? reverse=null;
             List<RidgeSite>? piers=null;
             foreach(var dock in known.Structures)
             {
                 if(dock.Kind!=Hull.Dock) continue;
-                if(known.WorldScale) (piers??=new List<RidgeSite>()).Add(dock);
-                else (traffic??=new List<(int,int,int,int)>()).Add(Buffer(dock));
+                (piers??=new List<RidgeSite>()).Add(dock);
                 bool start=Inside(dock,x,y),end=Inside(dock,tx,ty);
                 if(!start && !end) continue;
                 if(seat>=0 && dock.Seat!=seat || !RidgeSiting.TryShore(known,dock,out var s)) return null;
@@ -211,12 +199,7 @@ namespace Crossing
                     ? RidgeRouteSignal.Failed : RidgeRouteSignal.DestinationInvalid);
                 return false;
             }
-            if(u.Kind==Hull.Ferry)
-            {
-                if(layout.WorldScale) CancelRamp(u);
-                else if(u.Room is Quarters q)
-                    foreach(var rider in q.Guests) rider.Manual=rider.Blocked=false;
-            }
+            if(u.Kind==Hull.Ferry) CancelRamp(u);
             u.SetPath(path);
             u.TargetX=x;u.TargetY=y;u.Retry=u.Stalled=u.AvoidId=u.Turn=0;
             return RouteResult(u,RidgeRouteSignal.Planned,true);
@@ -275,10 +258,10 @@ namespace Crossing
         // happens later in ShelterStep, after simultaneous fire and deaths.
         private void SeaArrival(Unit u)
         {
-            if(layout.WorldScale && RidgeFleet.Slip(CurrentPassages,u.X,u.Y,out var slip))
+            if(RidgeFleet.Slip(CurrentPassages,u.X,u.Y,out var slip))
             {
                 var axis=slip.At(1000000);
-                int sign=u.FaceX*slip.DX+u.FaceY*slip.DY>0?1:-1;
+                int sign=slip.Along(slip.X+u.FaceX,slip.Y+u.FaceY)>0?1:-1;
                 SetHull(u,sign*(axis.X-slip.X),sign*(axis.Y-slip.Y));
             }
             if(u.Path?.Count>0) return;
@@ -288,11 +271,11 @@ namespace Crossing
                 if(Distance2(u,u.TargetX,u.TargetY)>1 ||
                     !RidgeFleet.TryRamp(CurrentPassages,u.MapX,u.MapY,out var land)) return;
                 SetHull(u,-land.DX,-land.DY);
-                if(layout.WorldScale) u.ServiceAt=Tick+RidgeGangway.OpenTicks;
+                u.ServiceAt=Tick+RidgeGangway.OpenTicks;
                 var q=u.Room;
                 if(q!=null) foreach(var g in q.Guests) g.Manual=true;
             }
-            else if(layout.WorldScale && u.Kind==Hull.Ferry &&
+            else if(u.Kind==Hull.Ferry &&
                 RidgeFleet.TryRamp(CurrentPassages,u.MapX,u.MapY,out var parked))
             {
                 // An ordinary move to the same physical anchorage opens

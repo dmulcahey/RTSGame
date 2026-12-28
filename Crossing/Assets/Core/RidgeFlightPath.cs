@@ -16,7 +16,7 @@ namespace Crossing
         private readonly double scaledLength;
         internal int Speed => speed;
 
-        // The pilot has a straight, unguided path. A round leaves play at
+        // A Guard fires along a straight, unguided path. A round leaves play at
         // the edge of the survey or the horizontal firing envelope. Give
         // very steep missed shots at most one diameter of that envelope
         // in 3D travel. A steeper bore cannot acquire an unlimited tail.
@@ -45,7 +45,7 @@ namespace Crossing
             in Segment ray,out RidgeFlightPath path)
         {
             path=default;
-            if(!map.Relief || !Inside(map,x,y) || !Inside(map,ray.X,ray.Y) ||
+            if(!Inside(map,x,y) || !Inside(map,ray.X,ray.Y) ||
                 !Inside(map,ray.TX,ray.TY) || reach<=0 || reach>RidgeConfig.MaximumGuardReach ||
                 !Duel.GuardProjectileSpeed.Accepts(speed)) return false;
             long radius=(long)reach*reach,run=Travel(reach);
@@ -84,7 +84,7 @@ namespace Crossing
             in Segment bore,out RidgeFlightPath path)
         {
             path=default;
-            if(speed<=0 || reach<=0 || !map.Relief || !Inside(map,x,y) ||
+            if(speed<=0 || reach<=0 || !Inside(map,x,y) ||
                 !Inside(map,bore.X,bore.Y) || !Inside(map,bore.TX,bore.TY)) return false;
             long limit=(long)reach*reach;
             long mx=bore.X-x,my=bore.Y-y,ax=bore.TX-x,ay=bore.TY-y;

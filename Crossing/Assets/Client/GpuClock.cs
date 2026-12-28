@@ -44,6 +44,9 @@ namespace Crossing
             public int ring, renderWidth, renderHeight, pending;
             public long events, polls, mirrors, failed, frameEdges, probeBegins, probeEnds;
             public string frameScope="Watch update through end of frame on Unity Metal queue";
+            public string riverDigest="";
+            public int riverTurns,riverPairs,unavailableEdges;
+            internal string Prefix=>riverTurns==0 ? "" : "river-";
         }
 
         private struct Tag
@@ -73,6 +76,39 @@ namespace Crossing
         private bool tail, disposed;
         private string? failure;
         private ProfilerRecorder setPass, allocated, memory;
+        // Turn indexes the camera path (zero is settle). Only actual mirrors
+        // increment the dense native ticket and completed-pair counters.
+        private int pairedFrame=-1, riverTurn;
+        internal bool VariableMirror=>RidgeField.VariableMirror(info.riverDigest);
+        internal bool River=>info.riverTurns>0;
+
+        // Private landmark route only. The launcher owns the exclusive
+        // measurement lease and the ordinary player stop. The still path
+        // does not open a plugin or emit tags. These brackets include idle
+        // and synchronization on Unity's queue, not exclusive GPU busy time.
+        internal static GpuClock? OpenRiver(string folder,RidgeField field)
+        {
+            string? key=Environment.GetEnvironmentVariable("CROSSING_WATCH_RIVER_QUEUE");
+            string? tags=Environment.GetEnvironmentVariable("CROSSING_GPU_TAGS");
+            if((tags!=null && tags!="0") || Environment.GetEnvironmentVariable("CROSSING_GPU_CONTROL")!=null)
+                throw new InvalidOperationException("Landscape does not accept general GPU tags.");
+            if(key==null) return null;
+            var digest=Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_SHA256");
+            if(key!="queue-v1" || !Application.isBatchMode ||
+                SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Metal ||
+                Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE")==null || digest==null || digest.Length!=64)
+                throw new InvalidOperationException("Unbound private river queue request.");
+            // The landscape owner validates this digest against both the
+            // actual camera file and the approved map before the first draw.
+            var water=field.EffectMirror.targetTexture;
+            var info=new Info {
+                riverDigest=digest, riverTurns=(digest==RidgeField.ConfluenceDigest || RidgeField.VariableMirror(digest)) ? RidgeField.ConfluenceCount+1 : 2,
+                frameScope="Watch river mirror request on Unity Metal queue", coverage="mirror request only",
+                target="Watch river RenderTexture", renderWidth=water.width,renderHeight=water.height,
+                format=water.graphicsFormat.ToString()
+            };
+            return OpenTrace(folder,field,info);
+        }
 
         internal static GpuClock? Open(string folder, RidgeField field)
         {
@@ -83,17 +119,24 @@ namespace Crossing
             if (!requested) return null;
             var target=field.Lens.targetTexture;
             var info=new Info { triplet=control!=null, renderWidth=target.width, renderHeight=target.height, format=target.graphicsFormat.ToString() };
+            return OpenTrace(folder,field,info);
+        }
+
+        private static GpuClock OpenTrace(string folder,RidgeField field,Info info)
+        {
+            if(!field.Lens || !field.EffectMirror || field.Lens==field.EffectMirror)
+                throw new InvalidDataException("Watch GPU lenses must be distinct.");
             try
             {
                 var callback=CrossingGpuEvent(out int token, Marshal.SizeOf<Reply>(), out info.ring);
-                if (callback==IntPtr.Zero || info.ring<=0)
+                if(callback==IntPtr.Zero || info.ring<=0 || info.ring<4*info.riverTurns)
                     throw new InvalidOperationException("Metal command buffer diagnostics unavailable in this player.");
                 info.plugin="IUnityGraphicsMetalV2";
                 return new GpuClock(folder,field,info,callback,token);
             }
             catch
             {
-                File.WriteAllText(Path.Combine(folder,"gpu-info.json"),JsonUtility.ToJson(info));
+                File.WriteAllText(Path.Combine(folder,info.Prefix+"gpu-info.json"),JsonUtility.ToJson(info));
                 throw;
             }
         }
@@ -109,22 +152,61 @@ namespace Crossing
             this.token=token;
             // One outstanding tag per native slot. The CSV worker owns only
             // completed values, with bounded backlog independent of run length.
-            pending=new Tag[info.ring];
-            completed=new BlockingCollection<Tag>(info.ring);
+            int capacity=River ? 4*info.riverTurns : info.ring;
+            pending=new Tag[capacity];
+            completed=new BlockingCollection<Tag>(capacity);
             command=new CommandBuffer { name="Watch GPU tag" };
             if(!info.triplet)
             {
-                if(!lens || !mirror || lens==mirror)
-                    throw new InvalidDataException("Watch GPU lenses must be distinct.");
                 // A recorder can be absent on a particular player. These are
                 // latest observations only, never a GPU source-frame clock.
-                setPass=ProfilerRecorder.StartNew(ProfilerCategory.Render,"SetPass Calls Count");
-                allocated=ProfilerRecorder.StartNew(ProfilerCategory.Memory,"GC Allocated In Frame");
-                memory=ProfilerRecorder.StartNew(ProfilerCategory.Memory,"Total Used Memory");
+                if(!River)
+                {
+                    setPass=ProfilerRecorder.StartNew(ProfilerCategory.Render,"SetPass Calls Count");
+                    allocated=ProfilerRecorder.StartNew(ProfilerCategory.Memory,"GC Allocated In Frame");
+                    memory=ProfilerRecorder.StartNew(ProfilerCategory.Memory,"Total Used Memory");
+                }
                 RenderPipelineManager.beginCameraRendering+=Starting;
                 RenderPipelineManager.endCameraRendering+=Rendered;
             }
             writer=Task.Run(Write);
+        }
+
+        internal void OpenMirror(Camera camera,Camera direct)
+        {
+            if(!River || camera!=mirror || direct!=lens || !mirror.isActiveAndEnabled ||
+                info.polls!=info.riverPairs || riverTurn>=info.riverTurns || pairedFrame>=Time.frameCount)
+                throw new InvalidDataException("Unbound or repeated mirror turn.");
+            Begin(riverTurn==0 ? 0 : 1,riverTurn);
+            Mark(mirror,false);
+        }
+
+        internal void CloseMirror(Camera camera)
+        {
+            if(!River || camera!=mirror || order!=2 || failure!=null || info.probeBegins!=0 || info.probeEnds!=0)
+                throw new InvalidDataException(failure ?? "Missing or repeated mirror callback.");
+            Mark(mirror,true);
+            tick=0;
+            Issue(null,true);
+            pairedFrame=frame;
+            frame=-1;
+        }
+
+        internal void ConfirmRiverPair(Camera direct,Camera reflected,bool submitted)
+        {
+            // Watch validated every requested camera callback and queued its
+            // witness. A dry turn has no clock edges, including a dry settle.
+            if(!River || direct!=lens || reflected!=mirror || submitted!=mirror.isActiveAndEnabled ||
+                riverTurn>=info.riverTurns || frame!=-1 || expected!=null || rendering!=null || failure!=null ||
+                (submitted ? pairedFrame!=Time.frameCount :
+                    !VariableMirror || pairedFrame>=Time.frameCount ||
+                    RidgeField.MirrorRequired(info.riverDigest,Math.Max(0,riverTurn-1))) ||
+                info.polls!=info.riverPairs+(submitted ? 1 : 0) || info.frameEdges!=2*info.polls ||
+                info.mirrors!=info.polls || info.events!=2*info.polls)
+                throw new InvalidDataException("Missing paired river presentation.");
+            if(submitted) info.riverPairs++;
+            pairedFrame=Time.frameCount;
+            riverTurn++;
         }
 
         internal void Begin(int cycle, int poll)
@@ -233,12 +315,13 @@ namespace Crossing
             if(boundary)
             {
                 info.frameEdges++;
-                if(after)
+                if(after && !River)
                 {
                     t.setPass=Latest(setPass);
                     t.allocated=Latest(allocated);
                     t.memory=Latest(memory);
                 }
+                else if(River) t.setPass=t.allocated=t.memory=-1;
             }
             else
             {
@@ -265,6 +348,7 @@ namespace Crossing
                     throw new InvalidDataException("Stale Metal clock ticket.");
                 t.row=result;
                 if (result.result!=1 || result.unityQueue!=1) info.failed++;
+                if(River && t.boundary && result.probe!=1) info.unavailableEdges++;
                 if (!completed.TryAdd(t)) throw new InvalidDataException("Metal clock writer backlog full.");
                 head=(head+1)%pending.Length;
                 count--;
@@ -273,8 +357,8 @@ namespace Crossing
 
         private void Write()
         {
-            using var output=new StreamWriter(Path.Combine(folder,"metal.csv"),false);
-            using var frames=info.triplet?null:new StreamWriter(Path.Combine(folder,"frame-gpu.csv"),false);
+            using var output=new StreamWriter(Path.Combine(folder,info.Prefix+"metal.csv"),false);
+            using var frames=info.triplet?null:new StreamWriter(Path.Combine(folder,info.Prefix+"frame-gpu.csv"),false);
             frames?.WriteLine("ticket,cycle,i,frame,edge,tick,cameras,order,result,status,error,unityQueue,buffer,registry,issued,event,gpuStart,gpuEnd,complete,probe,firstTick,lastTick,anchorGpu,anchorCpu,anchorLowNs,anchorHighNs,witness,signpost,setPass,allocated,memory");
             string controls=info.triplet?",load,threads,gpuRounds,cpuRounds,cpuNs,first,last,cpuHash":"";
             output.WriteLine("serial,name,stage,i,frame,camera,edge,width,height,phase,result,issued,event,buffer,registry,thread,mainThread,unityQueue,encoder,status,error,gpuStart,gpuEnd,complete"+controls);
@@ -305,13 +389,17 @@ namespace Crossing
                     throw new TimeoutException("Outstanding Watch command buffers.");
                 yield return null;
             }
-            if (info.events==0 || info.failed!=0 || info.events!=2*(info.polls+info.mirrors))
+            if(River && (frame!=-1 || riverTurn!=info.riverTurns || info.polls!=info.riverPairs ||
+                info.frameEdges!=2*info.polls || info.mirrors!=info.polls || failure!=null))
+                throw new InvalidDataException(failure ?? "Incomplete river queue trace.");
+            if (info.events==0 || info.failed!=0 || info.events!=2*(River ? info.mirrors : info.polls+info.mirrors))
                 throw new InvalidDataException("Incomplete Metal command buffer evidence.");
             info.sealedTrace=true;
         }
 
         public void Dispose()
         {
+            if(disposed) return;
             // Also runs when CheckedWatch closes an interrupted iterator.
             // Callbacks retain only native slots, never managed output storage.
             disposed=true;
@@ -319,9 +407,12 @@ namespace Crossing
             {
                 RenderPipelineManager.beginCameraRendering-=Starting;
                 RenderPipelineManager.endCameraRendering-=Rendered;
-                setPass.Dispose();
-                allocated.Dispose();
-                memory.Dispose();
+                if(!River)
+                {
+                    setPass.Dispose();
+                    allocated.Dispose();
+                    memory.Dispose();
+                }
             }
             bool written=false;
             try
@@ -336,7 +427,7 @@ namespace Crossing
                 completed.Dispose();
                 info.pending=count;
                 info.sealedTrace &= written;
-                File.WriteAllText(Path.Combine(folder,"gpu-info.json"),JsonUtility.ToJson(info));
+                File.WriteAllText(Path.Combine(folder,info.Prefix+"gpu-info.json"),JsonUtility.ToJson(info));
             }
         }
     }

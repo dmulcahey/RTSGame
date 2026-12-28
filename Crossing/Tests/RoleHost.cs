@@ -11,7 +11,7 @@ internal static partial class NetworkChecks
     // escrow, collision, queues and refits on the ordinary player path.
     private static RidgeConfig RoleRules(bool fog)
     {
-        var fields=RidgeConfig.Default.ToArray();
+        var fields=RidgeConfig.Standard.ToArray();
         for(int i=0;i<fields.Length;i++)
         {
             var setting=RidgeConfig.Setting(i);
@@ -32,31 +32,44 @@ internal static partial class NetworkChecks
 
     private static RidgeMap RoleBoard()
     {
-        var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-        Require(RidgeMap.TryBlueprint(map.Blueprint(),out var loaded) && loaded.Coastal &&
+        var map=RidgeMap.Generate(68231,false);
+        Require(RidgeMap.TryBlueprint(map.Blueprint(),out var loaded) && loaded.Coast.Shores.Length>0 &&
             loaded.Code==map.Code,"paired workshop coast did not reopen");
         return loaded;
     }
 
-    // Both openings are private. Find a site and a pair of usable exits
-    // from this player's public survey and visible contacts alone.
+    // Search a public neighbourhood around the actual builder. Eight rays
+    // from HQ miss legal clearings on oblique terrain. Require two distinct
+    // product exits and a clear working approach before placing a paid site.
     private static RidgeSite RoleLot(DuelView v,int worker,Hull kind,Hull product)
     {
-        var home=Headquarters(v);
-        for(int r=17391;r<=50000;r+=3181)
-        foreach(var (dx,dy) in new[]{(1,0),(-1,0),(0,-1),(0,1),(1,1),(1,-1),(-1,1),(-1,-1)})
+        var crew=Actor(v,worker);
+        var map=v.Layout;
+        int bank=v.BankOf(v.Seat);
+        bool Free(Hull hull,(int X,int Y) point) =>
+            RidgeConvoy.Fits(map,hull,point.X,point.Y) &&
+            !v.Units.Exists(c=>c.Id!=worker && c.Speed>0 && !RidgeStats.Marine(c.Kind) &&
+                RidgeFleet.Obstructs(c.X,c.Y,point.X,point.Y,point.X,point.Y,map.Scale.Gap(hull,c.Kind)));
+        // Leave room to put the opening patrol on a working face without
+        // displacing the builder or moving the foundation.
+        int apron=map.Scale.Service(Hull.Worker)+map.Scale.Gap(Hull.Worker,Hull.Patrol);
+        const int pitch=2*RidgeLayout.Clearance;
+        for(int ring=1;ring*pitch<=3*RidgeHomestead.Radius;ring++)
+        for(int dx=-ring;dx<=ring;dx++)
+        for(int dy=-ring;dy<=ring;dy++)
         {
-            var site=RidgeSiting.Site(v.Layout,0,v.Seat,kind,home.X+r*dx,home.Y+r*dy);
-            if(RidgeSiting.InUse(v,site,worker) || site.Blocks(Actor(v,worker).X,Actor(v,worker).Y) ||
-               RidgeSiting.Probe(v,worker,kind,site.X,site.Y)!="") continue;
+            if(Math.Abs(dx)!=ring && Math.Abs(dy)!=ring) continue;
+            var site=RidgeSiting.Site(map,0,v.Seat,kind,crew.X+pitch*dx,crew.Y+pitch*dy,bank:bank);
+            if(site.Blocks(crew.X,crew.Y,apron) || RidgeSiting.Probe(v,worker,kind,site.X,site.Y)!="" ||
+                RidgeSiting.InUse(v,site,worker)) continue;
             int doors=0;
             for(int slot=0;slot<4;slot++)
-            {
-                var p=RidgeConvoy.Door(site,product,slot);
-                if(RidgeConvoy.Fits(v.Layout,product,p.X,p.Y) && ++doors==2) return site;
-            }
+                if(Free(product,RidgeConvoy.Door(site,product,slot)) && ++doors==2) break;
+            if(doors<2) continue;
+            if(RidgeSiting.WorkFaces(map,site).Any(p=>Free(Hull.Worker,p) &&
+                RidgeConvoy.Clear(map,Hull.Worker,crew.X,crew.Y,p.X,p.Y))) return site;
         }
-        throw new InvalidOperationException($"No reachable {kind} with exits for {product} on {v.Layout.Code} bank {v.Seat}");
+        throw new InvalidOperationException($"No reachable {kind} with exits for {product} on {map.Code} bank {bank} pad {v.HomePad}");
     }
 
     private static void RoleOrders(RidgeMap map,RidgeConfig rules,Side west,Func<int,DuelView> view,
@@ -253,52 +266,68 @@ internal static partial class NetworkChecks
         }
     }
 
-    // Regression from an actual two-client timeout on draw 1. Patrol #19
-    // was parked on the preferred side of the workshop. An alternative
-    // face is open. Keep both the patrol and the original payment in place.
+    // Use the opening's own accepted order to identify the preferred
+    // approach. On a fresh copy of that draw, park a patrol there through
+    // the normal deployment order. Only the worker's destination may change.
     internal static void OccupiedWorkshopApproach()
     {
         var rules=RoleRules(true);
-        var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,false,RoleBoard(),1,worldScale:true);
+        var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,false,RoleBoard(),1);
         using var history=Scenario.Record(game,60,30);
-        // Today's recommendation keeps the central ore lanes clear. Choose
-        // the original patrol position explicitly through the deployment UI.
-        Require(game.Apply(0,new Directive(Maneuver.FoundHome,19,-204282,8800,flags:OrderFlags.Exact)),
-            "Could not restore the original occupied workshop approach");
-        void Both(Maneuver action,int id,int x=0)
+        void Commission(Duel d)
         {
-            foreach(int seat in new[]{0,1})
-                Require(game.Apply(seat,new Directive(action,id,x)),$"draw 1 {action} seat {seat}");
+            void Both(Maneuver action,int id,int x=0)
+            {
+                foreach(int seat in new[]{0,1})
+                    Require(d.Apply(seat,new Directive(action,id,x)),$"draw 1 {action} seat {seat}");
+            }
+            Both(Maneuver.Commit,1);
+            d.Step();
+            Both(Maneuver.Found,0,(int)WorksAction.Commission);
+            Scenario.Advance(d,Duel.Rate);
+            Both(Maneuver.Reserve,0,RidgeStanding.ReserveStep);
+            d.Step();
         }
-        Both(Maneuver.Commit,1);
-        game.Step();
-        Both(Maneuver.Found,0,(int)WorksAction.Commission);
-        Scenario.Advance(game,30);
-        Both(Maneuver.Reserve,0,RidgeStanding.ReserveStep);
-        game.Step();
+        var control=Scenario.Fork(history.Capture(),0);
+        Commission(control);
+        var west=control.View(0);
+        var east=control.View(1);
+        int builder=Opening(west,1).Id,opponent=Opening(east,1).Id;
+        var lot=RoleLot(west,builder,Hull.Workshop,Hull.Thimble);
+        var hall=RoleLot(east,opponent,Hull.Hall,Hull.Cradle);
+        var build=new Directive(Maneuver.PlaceWorkshop,builder,lot.X,lot.Y);
+        Require(control.Apply(0,build),"Unobstructed workshop order");
+        var preferred=Actor(control.View(0),builder);
+        var guard=west.Units.Last(c=>c.Seat==0 && c.Kind==Hull.Patrol);
+        Require(!preferred.RouteHeld && preferred.Placement &&
+            game.Apply(0,new Directive(Maneuver.FoundHome,guard.Id,preferred.TargetX,preferred.TargetY,flags:OrderFlags.Exact)),
+            $"Could not occupy the preferred workshop approach {preferred.TargetX}/{preferred.TargetY} with #{guard.Id}");
+        Commission(game);
         var before=RoundTrip(game.View(0));
-        var guard=Actor(before,19);
-        var build=new Directive(Maneuver.PlaceWorkshop,5,-204282,3309);
-        int gap=RidgeScale.Gap(Hull.Worker,guard.Kind);
-        Require(game.Tick==32 && guard.Kind==Hull.Patrol && guard.Seat==0 &&
-            RidgeFleet.Obstructs(guard.X,guard.Y,-202482,8609,-202482,8609,gap) &&
-            game.Apply(0,build) && game.Apply(1,new Directive(Maneuver.PlaceHall,6,199331,-31191)),
-            "The original parked workshop approach was not reproduced");
-        var paid=RoundTrip(game.View(0));
-        Require(Actor(paid,5).Placement && paid.Stock==before.Stock-rules.Price(Hull.Workshop),
-            "Missing workshop payment");
+        var blocking=Actor(before,guard.Id);
+        int gap=before.Layout.Scale.Gap(Hull.Worker,blocking.Kind);
+        Require(game.Tick==control.Tick && blocking.Kind==Hull.Patrol && blocking.Seat==0 &&
+            RidgeFleet.Obstructs(blocking.X,blocking.Y,preferred.TargetX,preferred.TargetY,preferred.TargetX,preferred.TargetY,gap) &&
+            game.Apply(0,build) && game.Apply(1,new Directive(Maneuver.PlaceHall,opponent,hall.X,hall.Y)),
+            "Occupied workshop approach was not reproduced");
+        var paid=RoundTrip(game.View(0),previous:before);
+        var redirected=Actor(paid,builder);
+        Require(redirected.Placement && !redirected.RouteHeld &&
+            !RidgeFleet.Obstructs(blocking.X,blocking.Y,redirected.TargetX,redirected.TargetY,redirected.TargetX,redirected.TargetY,gap) &&
+            paid.Stock==before.Stock-rules.Price(Hull.Workshop),"Missing alternate approach or workshop payment");
+        int paidTick=game.Tick;
         Scenario.Until(game,600,()=>game.View(0).Units.Exists(u=>u.Seat==0 && u.Kind==Hull.Workshop && u.BuildTicks==0),"Workshop with an occupied approach");
-        var after=RoundTrip(game.View(0));
+        var after=RoundTrip(game.View(0),previous:paid);
         var site=after.Units.Find(u=>u.Seat==0 && u.Kind==Hull.Workshop)!;
         var parked=Actor(after,guard.Id);
         Require(site.X==build.X && site.Y==build.Y && after.Stock==paid.Stock &&
-            (parked.X,parked.Y)==(guard.X,guard.Y),"Moved the site or parked patrol, or charged twice");
+            (parked.X,parked.Y)==(blocking.X,blocking.Y),"Moved the site or parked patrol, or charged twice");
         var recorded=RecordedMatch.Decode(history.Capture().Encode());
         recorded.Verify();
-        var resume=recorded.Fork(32);
-        Scenario.Advance(resume,game.Tick-32);
+        var resume=recorded.Fork(paidTick);
+        Scenario.Advance(resume,game.Tick-paidTick);
         Require(game.SaveState().AsSpan().SequenceEqual(resume.SaveState()),"Workshop restore drift");
-        Console.WriteLine($"PASS {WireLabel} occupied workshop approach, original patrol and payment, tick {game.Tick}");
+        Console.WriteLine($"PASS {WireLabel} occupied workshop approach, parked patrol #{guard.Id} and payment, tick {game.Tick}");
     }
 
     // Every private start pair must support the same script before handing
@@ -307,7 +336,6 @@ internal static partial class NetworkChecks
     {
         OccupiedWorkshopApproach();
         var map=RoleBoard();
-        foreach(bool scaled in new[]{false,true})
         foreach(bool fog in new[]{false,true})
         {
             Side west=fog ? Side.FarShore : Side.Custodians;
@@ -316,7 +344,7 @@ internal static partial class NetworkChecks
             for(int start=0;start<RidgeMap.PairedDrawCount;start++)
             {
                 var d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,
-                    freePlacement:true,worldScale:scaled);
+                    freePlacement:true);
                 var orders=new[]{new Queue<Directive>(),new Queue<Directive>()};
                 // Deliver one stream a few steps late. A negative control
                 // cannot pass just because we read the pre-order frame.
@@ -326,7 +354,8 @@ internal static partial class NetworkChecks
                     if(orders[seat].Count==0 && seat==start%2) lag[seat]=2;
                     orders[seat].Enqueue(order);
                 }
-                DuelView View(int seat)=>RoundTrip(d.View(seat));
+                var previous=new DuelView?[orders.Length];
+                DuelView View(int seat)=>previous[seat]=RoundTrip(d.View(seat),previous:previous[seat]);
                 void WaitFor(Func<bool> test,string why)
                 {
                     int limit=600;
@@ -345,7 +374,7 @@ internal static partial class NetworkChecks
                 RoleOrders(map,rules,west,View,Send,WaitFor);
                 last=Math.Max(last,d.Tick);
             }
-            Console.WriteLine($"PASS {WireLabel} paired survey {map.Code}, scaled {scaled}, {west} west, fog {fog}, every draw through tick {last}");
+            Console.WriteLine($"PASS {WireLabel} paired survey {map.Code}, {west} west, fog {fog}, every draw through tick {last}");
         }
     }
 
@@ -357,7 +386,7 @@ internal static partial class NetworkChecks
             Side west=fog ? Side.FarShore : Side.Custodians;
             var rules=RoleRules(fog);
             using var host=new DuelSession(exe,west,Arena.Ridge,false,"127.0.0.1",rules,map);
-            Wait(()=>{host.Poll();return host.Link?.Status=="Waiting for opponent";},"workshop lobby");
+            WaitForLobby(host, "workshop lobby");
             using var guest=DuelSession.Join(fog ? Side.Custodians : Side.FarShore,host.Invite);
             var links=new[]{host.Link!,guest.Link!};
             Wait(()=>links[0].Latest!=null && links[1].Latest!=null,"workshop admission");

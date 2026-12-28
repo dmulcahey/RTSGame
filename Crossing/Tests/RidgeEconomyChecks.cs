@@ -151,7 +151,7 @@ namespace Crossing
             March(d, 0, lost, (hostile.X, hostile.Y - 8500));
             Until(d, TravelTicks(d, 0, lost, (hostile.X, hostile.Y - 8500)) + 3000,
                 () => !d.View(0).Units.Any(c => c.Id == lost), "Worker raid did not take a loss");
-            Require(!Go(d, 0, lost, 6000, 4000) && d.View(0).Events.Count(e =>
+            Require(!Go(d, 0, lost, RidgeLayout.OriginX, d.View(0).Layout.MainY) && d.View(0).Events.Count(e =>
                 e.Target == lost && e.Lethal) == 1, "Casualty accepted orders or lost terminal hit");
 
             int[] producers = { Own(d, 0, Hull.Base).Id, Own(d, 1, Hull.Base).Id };

@@ -6,6 +6,23 @@ namespace Crossing
 {
     internal static partial class ValleyTerrain
     {
+        public const float ParcelPitch=.5f;
+        internal const int ParcelStep=(int)(1000*ParcelPitch);
+
+        // The tidal apron extends the survey beyond the two ground textures.
+        internal static int SurveyRows(int parcelRows) => parcelRows+RidgeCoast.Reach/ParcelStep;
+
+        // Use the same keyed, local draws for fields and their tree cohorts.
+        internal static uint PlantMix(uint key, int index)
+        {
+            unchecked
+            {
+                uint h = key + (uint)index*0x9e3779b9u;
+                h = (h^(h>>16))*0x7feb352du;
+                h = (h^(h>>15))*0x846ca68bu;
+                return h^(h>>16);
+            }
+        }
         // Sample this survey's root cover only while placing low foliage.
         // The very same linear texels feed the turf shader. No GPU readback,
         // camera position, player report or per-frame vegetation query.
@@ -20,31 +37,35 @@ namespace Crossing
                 extent=new Vector4(width*pitch,height*pitch,width*.5f*pitch,south*pitch);
             }
 
-            public float Growth(int climate,float x,float z)
+            public float Growth(int climate,float x,float z) => Profile(climate,x,z).a;
+
+            public Color Profile(int climate,float x,float z)
             {
-                if (soil==null) return Hollow(climate,x,z);
-                float u=(x+extent.z)/extent.x, v=(z+extent.w)/extent.y;
-                return u>0 && u<1 && v>0 && v<1
-                    ? soil.GetPixelBilinear(u,v).a : Hollow(climate,x,z);
+                if (soil!=null)
+                {
+                    float u=(x+extent.z)/extent.x, v=(z+extent.w)/extent.y;
+                    if (u>0 && u<1 && v>0 && v<1) return soil.GetPixelBilinear(u,v);
+                }
+                float wet=Hollow(climate,x,z);
+                return new Color(wet,wet,1-wet,wet);
             }
         }
 
-        // One plan per public bank. Field colour, planting and the turning
-        // ends share local metres with the road mask. Nothing here reads a
+        // One plan per public bank. Field colour and planting share
+        // local metres with the terrain. Nothing here reads a
         // faction, occupied pad, observer, chosen crossing or clearance state.
         private readonly struct FieldPlan
         {
-            private const float CutJitter = .28f;
             // Above the wet margin and below the onset of drilled rows,
             // in metres of nominal material fade in ValleySurface.
             private const float GrassRim = 1.1f;
             private readonly int climate;
             private readonly Habitat habitat;
-            public float Growth(float x,float z) => habitat.Growth(climate,x,z);
+            public Color Profile(Vector2 p) => habitat.Profile(climate,p.x,p.y);
             private readonly RidgeMap survey;
             private readonly uint district;
             private readonly bool longFields;
-            private readonly float bankEdge, skew, breadth, phase;
+            private readonly float skew, phase;
 
             // A river-side haul road on one bank, a hill-side haul road on
             // the other. The extent of wear varies with the local holdings.
@@ -58,74 +79,28 @@ namespace Crossing
             // curvature. Both the planted stalks and the ground use metres.
             public const float PlantingPhase = 13;
             public static readonly Vector4 Drill = new Vector4(.54f,.14f,.78f,.127f);
-            public Vector2 Plant(Vector2 p, byte crop, float maturity, int row, float along, float scatter)
-            {
-                Vector2 across = (crop<128 ? new Vector2(1,-skew) : new Vector2(skew,1)).normalized;
-                Vector2 bearing = new Vector2(-across.y,across.x);
-                float station = Vector2.Dot(p,bearing);
-                float spacing = Drill.x+Drill.y*maturity;
-                float Bend(float at) => Drill.z*Mathf.Sin(at*Drill.w+maturity*PlantingPhase);
-                float middle = Vector2.Dot(p,across)+phase;
-                float centre = (Mathf.Floor((middle+Bend(station))/spacing)+row+.5f)*spacing;
-                return p + bearing*along + across*(centre-middle-Bend(station+along)+scatter);
-            }
-
             public FieldPlan(RidgeMap map, int bank, Habitat habitat=default)
             {
                 this.habitat=habitat;
                 climate = map.Dress(bank);
                 survey = map;
-                bankEdge = map.NearEdge*.001f;
                 // Alternate long riverside holdings with shorter cross-slope
                 // fields. Even equal dressing rolls give different banks.
                 longFields = ((map.Dress(0)^map.Dress(1))&1) == bank;
-                district = Mix(unchecked((uint)climate),bank+1);
+                district = PlantMix(unchecked((uint)climate),bank+1);
                 skew = ((district >> 8)&31)*.018f-.28f;
-                breadth = (longFields ? 20f : 29f) + (district&7);
                 phase = (district >> 16)&255;
-            }
-
-            private static uint Mix(uint key, int index)
-            {
-                unchecked
-                {
-                    uint h = key + (uint)index*0x9e3779b9u;
-                    h = (h^(h>>16))*0x7feb352du;
-                    h = (h^(h>>15))*0x846ca68bu;
-                    return h^(h>>16);
-                }
-            }
-
-            // Displace each shared cut by at most 28% of the mean spacing.
-            // The nearest nominal cut and one neighbour then bracket the
-            // sample, including at negative coordinates and across tile edges.
-            private static float Cut(int i, float spacing, uint key) =>
-                (i + ((Mix(key,i)&255)*(2*CutJitter/255)-CutJitter))*spacing;
-
-            private static float Division(float p, float spacing, uint key, out int index, out float size)
-            {
-                int i = Mathf.FloorToInt(p/spacing+.5f);
-                float line = Cut(i,spacing,key);
-                float d = p-line;
-                index = d < 0 ? i-1 : i;
-                float other = Cut(d < 0 ? i-1 : i+1,spacing,key);
-                size = Mathf.Abs(line-other);
-                return Mathf.Min(Mathf.Abs(d),Mathf.Abs(p-other));
             }
 
             // Signed distance to the same flood ribbon and swales for
             // both the sharp property cuts and the much broader soil beds.
             private float Drainage(float x,float z,out float bend,out float hollow,out float rise,
-                out float eroded,out float catchment)
+                out float eroded,out float catchment,out Vector2 grade)
             {
                 bend = Mathf.PerlinNoise(19+phase+x*.012f,55+z*.011f)-.5f;
                 hollow = Hollow(climate,x,z)-.5f;
                 rise = survey.Terrace(x,z)-RidgeMap.ShelfRise*.001f;
-                if (survey.Estuary) return Bench(x,z,bend,hollow,rise,out eroded,out catchment);
-                eroded=catchment=0;
-                float flood = Mathf.Abs(x)-bankEdge-12-bend*29-hollow*5;
-                float swale = 10+rise*1.35f-bend*28-hollow*36;
-                return Mathf.Min(flood,swale);
+                return Bench(x,z,bend,hollow,rise,out eroded,out catchment,out grade);
             }
 
             // In the estuary the limits of a worked bench follow the relief.
@@ -134,19 +109,23 @@ namespace Crossing
             // at the same height. Work in metres, before any viewer's roads,
             // holdings or live canopy can affect the public substrate.
             private float Bench(float x,float z,float bend,float hollow,float rise,
-                out float eroded,out float catchment)
+                out float eroded,out float catchment,out Vector2 grade)
             {
                 const float span=3*RidgeMap.ReliefPitch*.001f;
                 float left=survey.Terrace(x-span,z),right=survey.Terrace(x+span,z);
                 float near=survey.Terrace(x,z-span),far=survey.Terrace(x,z+span);
                 float level=rise+RidgeMap.ShelfRise*.001f;
                 float dx=(right-left)/(2*span), dz=(far-near)/(2*span);
-                float slope=Mathf.Sqrt(dx*dx+dz*dz);
+                grade=new Vector2(dx,dz);
+                float slope=grade.magnitude;
+                // A high shoulder sheds water and a depression retains it.
+                // Let a low roll keep its soil. A six metre sample must not
+                // turn each slight inflection into bare stone and marsh.
                 float bowl=(left+right+near+far-4*level)/(4*span);
-                float fold=Mathf.Clamp(bowl*19,-1,1);
+                float fold=ReliefResponse(bowl,.078f);
                 float run=SlopeRunoff(slope,fold,out eroded);
                 float flood=1-Smooth(.3f,3.3f,level-.8f*bend);
-                catchment=Mathf.Clamp01(.27f+.51f*fold+.38f*flood+.40f*hollow+.24f*bend-.21f*run);
+                catchment=Mathf.Clamp01(.35f+.26f*fold+.41f*flood+.23f*hollow+.27f*bend-.24f*run);
                 // Work only drained, gently sloping pockets above the wash.
                 // One continuous contour replaces the cadastral grid. A
                 // negative margin puts both planted stalks and rows outside.
@@ -154,108 +133,64 @@ namespace Crossing
                 return Mathf.Min(usable,Mathf.Min(7-88*slope,4*(level-.45f)));
             }
 
-            public Color32 Soil(float x,float z,float road,Color32 plot)
+            // Signed topographic position in slope units. A planar incline
+            // has no convergence, even when its runoff is fast.
+            internal static float ReliefResponse(float grade,float shoulder)
+                => grade/Mathf.Sqrt(grade*grade+shoulder*shoulder);
+
+            public Color32 Soil(float x,float z,Color32 plot)
             {
-                float dry=Drainage(x,z,out float bend,out float hollow,out float rise,
-                    out float eroded,out float basin);
+                Drainage(x,z,out float bend,out float hollow,out float rise,
+                    out float eroded,out float basin,out var grade);
                 float cover=plot.a*(1f/255);
                 float humus=cover*Mathf.Max(0,1-plot.b*(2f/255));
                 float rut=cover*Mathf.Max(0,plot.b*(2f/255)-1);
-                if (survey.Estuary)
-                {
-                    // Read the broader shoulders as well as the local fold.
-                    // A convex spur exposes coarse stone. Its foot collects
-                    // mineral fines and moist litter under the same roots.
-                    const float reach=10*RidgeMap.ReliefPitch*.001f;
-                    float riseAtFoot=(survey.Terrace(x-reach,z)+survey.Terrace(x+reach,z)+
-                        survey.Terrace(x,z-reach)+survey.Terrace(x,z+reach))*.25f
-                        -(rise+RidgeMap.ShelfRise*.001f);
-                    float toe=Mathf.Clamp(riseAtFoot/reach*12,-1,1);
-                    float pool=Mathf.Clamp01(basin+.31f*toe);
-                    float outcrop=Mathf.Clamp01(.18f+.49f*eroded-.21f*toe-.17f*pool
-                        -.21f*humus+.07f*Smooth(0,5,rise)-.32f*hollow+.21f*bend);
-                    // A graded road sheds water into its soft shoulders.
-                    // Carry the same damp verge into rooted low growth and
-                    // the material. Neither uses live traffic or occupants.
-                    float bank=road-ServiceRoadHalfWidth(survey,x,z);
-                    float ditch=Smooth(.08f,.89f,bank)*(1-Smooth(1.42f,4.12f,bank))
-                        *(1-rut)*(1-.53f*outcrop);
-                    float water=Mathf.Clamp01(.39f+.52f*pool+.56f*hollow+.18f*humus-.17f*outcrop+.23f*ditch);
-                    float growth=Mathf.Clamp01(.21f+.95f*water+.12f*humus-.20f*outcrop)
-                        *(.62f+.38f*Smooth(2,6,road))*(1-.56f*rut);
-                    return new Color(water,pool,outcrop,growth);
-                }
-                // The public terrace, in metres. The steeper banks shed
-                // fines. Their feet are sheltered and hold water longer.
-                float dx=survey.Terrace(x+3,z)-survey.Terrace(x-3,z);
-                float dz=survey.Terrace(x,z+3)-survey.Terrace(x,z-3);
-                float grade=Smooth(.045f,.64f,dx*dx+dz*dz);
-                float flow=1-Smooth(-4,13,dry);
-                float stone=Mathf.Clamp01(.19f+.48f*grade+.19f*Smooth(-2,3,rise)
-                    +.24f*bend-.28f*hollow-.16f*flow-.12f*humus);
-                float wet=Mathf.Clamp01(.49f+.83f*hollow+.21f*flow+.11f*humus-.12f*stone);
-                float roots=Mathf.Clamp01(.16f+.83f*wet-.15f*stone+.08f*flow)
-                    *(.73f+.27f*Smooth(2,6,road))*(1-.44f*rut);
-                // R available water, G drainage, B mineral exposure,
-                // A viable ground cover. Agriculture, litter and hard wear
-                // stay on the existing higher resolution parcel survey.
-                return new Color(wet,flow,stone,roots);
+                // Follow the local contour across the slope and a longer
+                // profile through the toe. These replace the second axial
+                // stencil, with the same four public survey reads at bake.
+                // Flat benches have no aspect. A broad meander there avoids
+                // choosing a different drainage axis on each side of a crest.
+                const float span=10*RidgeMap.ReliefPitch*.001f;
+                float level=rise+RidgeMap.ShelfRise*.001f;
+                float slope=grade.magnitude;
+                var axis=slope>.0001f ? grade/slope : Vector2.right;
+                float acrossX=axis.y*span, acrossZ=-axis.x*span;
+                float trench=(survey.Terrace(x+acrossX,z+acrossZ)+survey.Terrace(x-acrossX,z-acrossZ)
+                    -2*level)/ (2*span);
+                const float reach=1.72f*span;
+                float alongX=axis.x*reach, alongZ=axis.y*reach;
+                float foot=(survey.Terrace(x+alongX,z+alongZ)+survey.Terrace(x-alongX,z-alongZ)
+                    -2*level)/(2*reach);
+                float toe=ReliefResponse(.64f*trench+.36f*foot,.089f)*Smooth(.004f,.062f,slope);
+                float flush=Hollow(climate,.30f*x+11*bend+17,.27f*z-7*bend-7)-.5f;
+                float pool=Mathf.Clamp01(basin+.37f*toe+.42f*flush);
+                float outcrop=Mathf.Clamp01(.15f+.63f*eroded-.27f*toe-.13f*pool
+                    -.21f*humus+.09f*Smooth(3,22,rise)-.16f*hollow+.13f*bend-.33f*flush);
+                float water=Mathf.Clamp01(.34f+.56f*pool+.28f*hollow+.19f*humus-.18f*outcrop);
+                float growth=Mathf.Clamp01(.25f+.90f*water+.18f*humus-.33f*outcrop+.27f*flush)
+                    *(1-.56f*rut);
+                return new Color(water,pool,outcrop,growth);
             }
 
-            // Return the true planting distance. Green stores how far the
-            // cultivated material develops. Cap it inside idle grassland,
-            // without turning that entire surface into a planted hedge.
-            public float Sample(float x, float z, out byte crop, out float cultivated)
+            // Share the exact surveyed height used by the drainage model
+            // with the ground alpha. Dry shelves can cross the old axis.
+            public float BenchSample(float x,float z,out byte crop,out float cultivated,out float aboveWater)
             {
-                float dry = Drainage(x,z,out float bend,out float hollow,out _,out _,out _);
-                if (survey.Estuary)
-                {
-                    // Keep a single local drill direction through each
-                    // bank's broken holdings. No crop or phase discontinuity
-                    // can cut a line through grass or a grove.
-                    int maturity=46+(int)((district>>8)%54);
-                    crop=(byte)(longFields ? 127-maturity : 128+maturity);
-                    cultivated=Mathf.Clamp(dry,0,5);
-                    return Mathf.Abs(dry);
-                }
-                float u = x-skew*z + bend*26 + hollow*1.6f;
-                float v = z+skew*x - bend*14 + hollow*2.1f;
-                float cross = longFields ? u : v, run = longFields ? v : u;
-                float side = Division(cross+phase,breadth,district,out int strip,out float width);
-                uint row = Mix(district,strip);
-                float shear = ((row>>8)&31)*.019f-.29f;
-                float spacing = (longFields ? 43f : 23f) + row%17;
-                float end = Division(run+cross*shear+((row>>16)&63),spacing,row,out int lot,out float length);
-                uint farm = Mix(row,lot);
-
-                // A continuous unploughed ribbon widens into the same wet
-                // hollows that carry the nursery clusters. It crosses property
-                // lines. Higher, drier ground keeps longer planted reaches.
-                float edge = dry < 0 ? -dry : Mathf.Min(dry,Mathf.Min(side,end));
-                bool grass = dry < 0 || (farm>>24) < (longFields ? 38u : 63u);
-                cultivated = grass ? Mathf.Min(edge,GrassRim) : edge;
-                if (!grass && LayeredGrowth(survey))
-                {
-                    // Wet hollows reclaim the low end of a holding. On the
-                    // exposed side the seed thins into loose mineral soil.
-                    // Both plant placement and the ground map read this same
-                    // depth. Keep the actual verge and every drill axis fixed.
-                    float drained=Smooth(1,10,dry);
-                    float rooted=Smooth(-.31f,-.06f,hollow+.27f*bend);
-                    cultivated=Mathf.Min(edge,Mathf.Lerp(GrassRim,5,drained*rooted));
-                }
-
-                // R controls both maturity and furrow direction. Keep it
-                // constant within a holding and work its longer dimension.
-                int age = longFields ? 40+(int)((farm>>8)%88) : 7+(int)((farm>>8)%80);
-                bool north = longFields ? length>=width : width>length;
-                crop = (byte)(north ? 127-age : 128+age);
-                return edge;
+                float dry=Drainage(x,z,out float bend,out float hollow,out float rise,out _,out _,out _);
+                aboveWater=rise+(RidgeMap.ShelfRise-RidgeCoast.Water)*.001f;
+                // Keep a single local drill direction through each
+                // bank's broken holdings. No crop or phase discontinuity
+                // can cut a line through grass or a grove.
+                int maturity=46+(int)((district>>8)%54);
+                crop=(byte)(longFields ? 127-maturity : 128+maturity);
+                // Drainage permits cultivation. Only the longer dry
+                // stretches carry grain. Avoid drilling every level
+                // yard and allow meadow to cross a disused headland.
+                float tended=Smooth(.03f,.20f,bend-.64f*hollow);
+                cultivated=Mathf.Clamp(dry,0,Mathf.Lerp(GrassRim,5,tended));
+                return Mathf.Abs(dry);
             }
         }
-
-        internal static float ParcelEdge(RidgeMap map, float x, float z) =>
-            map.Wilds ? new FieldPlan(map,x<0 ? 0:1).Sample(x,z,out _,out _) : 100;
 
         // The passable flanks run near 15%. A constant incline sheds
         // some loam but does not expose an entire sheet of bedrock.
@@ -321,10 +256,57 @@ namespace Crossing
             return (Pack(blocked/8),Pack(.5f+concavity/8));
         }
 
-        // Bights introduced the surveyed mainland cuts used by the bank
-        // surface. A different elevation or sight profile is not required.
-        // The floor and its scans must activate and retire together.
-        internal static bool BankSurface(RidgeMap map) => map.Survey.Bights;
+        // HighlandStand and the two ground textures use the same public stems.
+        // Deposit a soft skirt under each crown, swept downslope with a small
+        // keyed drift on level ground. The root stays put. Overlapping skirts
+        // join into a bed without counting how many trees remain standing.
+        // Work in metres at both pitches and touch only the footprint. No
+        // resident stem list, visibility query or change to the terrain.
+        private static void HighlandLitter(RidgeMap survey,Texture2D target,
+            float x0,float z0,float stepX,float stepZ,int[]? bankGrade=null)
+        {
+            int width=target.width, height=target.height;
+            var texels=target.GetPixelData<byte>(0);
+            foreach (var (x,y,radius,seed) in survey.HighlandForest())
+            {
+                float cx=(x-RidgeLayout.OriginX)*.001f-x0, cz=(survey.MainY-y)*.001f-z0;
+                float crown=radius*.001f, reach=crown+CopseFalloff;
+                int left=Mathf.Max(0,Mathf.FloorToInt((cx-reach)/stepX));
+                int right=Mathf.Min(width,Mathf.CeilToInt((cx+reach)/stepX));
+                int start=Mathf.Max(0,Mathf.FloorToInt((cz-reach)/stepZ));
+                int end=Mathf.Min(height,Mathf.CeilToInt((cz+reach)/stepZ));
+                if (left>=right || start>=end) continue;
+
+                var up=StandUp(survey,x,y,radius/2);
+                uint draw=PlantMix((uint)seed,0);
+                float angle=(draw&65535)*(2*Mathf.PI/65536);
+                var fall=new Vector2(up.x+.14f*Mathf.Cos(angle),up.z+.14f*Mathf.Sin(angle)).normalized;
+                float curl=((draw>>16)/65535f-.5f)*1.2f/reach;
+                float bed=.62f+.36f*survey.WoodlandDensity(x,y)*.001f;
+                float core=.44f*crown;
+                for (int row=start;row<end;row++)
+                for (int col=left;col<right;col++)
+                {
+                    int index=row*width+col, k=4*index;
+                    // Dry receiving ground only. Preserve prepared tracks
+                    // and aprons on the positive side of the wear channel.
+                    if (bankGrade!=null ? bankGrade[index]<=RidgeCoast.Water :
+                        texels[k+3]==0 || texels[k+2]>128) continue;
+                    float dx=(col+.5f)*stepX-cx, dz=(row+.5f)*stepZ-cz;
+                    float d2=dx*dx+dz*dz;
+                    if (d2>=reach*reach) continue;
+                    float run=dx*fall.x+dz*fall.y, uphill=Mathf.Min(0,run);
+                    float side=dz*fall.x-dx*fall.y+curl*run*run;
+                    float distance=Mathf.Sqrt(d2+.73f*side*side+.92f*uphill*uphill);
+                    float skirt=1-Smooth(core,reach,distance);
+                    float weight=skirt*Mathf.Lerp(1,bed,Smooth(core,crown,distance));
+                    if (bankGrade!=null)
+                        texels[k+1]=(byte)Mathf.Max(texels[k+1],Mathf.RoundToInt(255*weight));
+                    else
+                        texels[k+2]=(byte)Mathf.Min(texels[k+2],Mathf.RoundToInt(128*(1-weight)));
+                }
+            }
+        }
 
         // The inland textures stop before the northern woods. Preserve their
         // original grids and mips. The coastal strip carries the same wet
@@ -346,12 +328,12 @@ namespace Crossing
             const int strike=RidgeCoast.RockStrike;
             float basis=1/Mathf.Sqrt(strike*strike+1);
             stone.SetVector("_BankAxes",new Vector4(strike*basis,basis,basis,-strike*basis));
-            if (!BankSurface(survey) || survey.Coast is not { } coast) return;
+            var coast=survey.Coast;
 
             // The estuary wraps the public bank material down both flanks.
             // Starting at ShelfTop dropped their moisture, fines and roots.
             // Keep one rectangle and its existing two-metre sampling pitch.
-            int south=survey.Estuary ? coast.Bottom : coast.ShelfTop;
+            int south=coast.Bottom;
             int tip=coast.BaseY;
             foreach (var cut in coast.Cuts)
                 if (cut.Region<RidgeMap.Banks) tip=Mathf.Min(tip,cut.Bounds.T);
@@ -420,40 +402,32 @@ namespace Crossing
                 for (int i=0;i<survey.GroveCount;i++)
                     foreach (var body in survey.GroveBodies(bank,i)) Understory(body,true);
             }
+            HighlandLitter(survey,floor,x0,z0,stepX,stepZ,grade);
             floor.Apply(true,true);
             stone.SetTexture("_BankFloor",floor);
             stone.SetVector("_BankArea",new Vector4(x0,z0,width*.001f,depth*.001f));
         }
 
         private const float CopseFalloff=1.72f;
+        // A bridge permit is not a paved bank. Only the physical channel
+        // below the drainage join has continuous prepared bearing strips.
+        internal static (int Min,int Max) PreparedShore(RidgeMap map,(int Min,int Max) band) =>
+            (Mathf.Max(band.Min,map.MainY-RidgeMap.DrainageStart),band.Max);
+
         private static float TraceWeight(float radius,float distance) =>
             1-Smooth(radius-.65f,radius+CopseFalloff,distance);
 
-        // Visual service ribbon in metres from the public road centre.
-        // Inland roots and the shore share these dimensions. Reserved
-        // bridge mouths, landings and actual clearance stay independent.
-        private static readonly Vector4 ServiceWidths = new Vector4(2.73f,2.14f,55,106);
-        private const float ServiceTaper=.51f;
-        internal static float ServiceRoadHalfWidth(RidgeMap map,float x,float z)
-        {
-            var width=ServiceWidths;
-            // A diagonal service leg crosses the gap without a square jog.
-            float north=map.Estuary ? Smooth(0,map.BypassZ,z) : z<map.MiddleZ ? 0 : 1;
-            return Mathf.Lerp(width.x,width.y,north)-ServiceTaper*Smooth(width.z,width.w,Mathf.Abs(x));
-        }
-
-        // Reuse the road texture's extent, pitch and lifetime. Red
+        // Public terrain textures share an origin and lifetime. Red
         // describes the crop, green is the headland distance, blue is wear
         // (below 128 for a copse floor) and alpha blends out at the watershed.
-        internal static Habitat BindParcels(RidgeMap map, byte[] roads, int width, int height, int south,
+        internal static Habitat BindParcels(RidgeMap map, int width, int height, int south,
             Material stone, ref Texture2D? parcels, ref Texture2D? soil, List<UnityEngine.Object> owned)
         {
-            stone.SetFloat("_Cultivated", map.Wilds ? 1 : 0);
-            stone.SetFloat("_EstuarySoil",map.Estuary ? 1 : 0);
-            stone.SetVector("_ServiceWidths",ServiceWidths);
-            stone.SetFloat("_ServiceTaper",ServiceTaper);
-            if (!map.Wilds) return default;
-            // BindStreets already supplied an empty, public map in the
+            stone.SetFloat("_Cultivated",1);
+            var rockFrame=map.Geology;
+            stone.SetVector("_BedrockFrame",new Vector4(rockFrame.East,rockFrame.North,
+                rockFrame.Along,rockFrame.Across));
+            // BindDistrict already supplied an empty, public map in the
             // selected placement mode. Survey alone drops that mode.
             if (parcels == null)
             {
@@ -464,9 +438,9 @@ namespace Crossing
                 };
                 owned.Add(parcels);
             }
-            else if (parcels.height != height) parcels.Reinitialize(width,height);
+            else if (parcels.width != width || parcels.height != height) parcels.Reinitialize(width,height);
 
-            const float pitch=.5f; // ValleyScene.RoadMask, two texels per metre
+            const float pitch=ParcelPitch;
             stone.SetFloat("_ParcelDepth",height*pitch);
             var paint=parcels.GetPixelData<Color32>(0);
             var west = new FieldPlan(map,0);
@@ -481,8 +455,6 @@ namespace Crossing
             stone.SetVector("_WorksPlan",new Vector4(west.ServiceBias,east.ServiceBias,
                 RidgeMap.RingDiameter*.0005f, RidgeCampusArt.RunningGear.Radius*
                     Mathf.Sin(2*Mathf.PI/RidgeCampusArt.RunningGear.Count)));
-            float gateA=map.GateRadius(0)*.001f, gateB=map.GateRadius(1)*.001f;
-            float toe=RidgeMap.OldNorth*.001f, top=RidgeMap.ShelfEntry*.001f;
             for (int j=0;j<height;j++)
             {
                 float z=(j+.5f-south)*pitch, n=z+map.Station*.001f;
@@ -491,46 +463,35 @@ namespace Crossing
                     var bank=map.RiverAt(side,z);
                     return Mathf.Lerp(RidgeMap.ThirdHalf*.001f,side*bank.Dry,bank.Blend);
                 }
-                float left=map.Estuary ? Dry(-1) : 0, right=map.Estuary ? Dry(1) : 0;
+                bool drainage=map.SurveyedDrainage(map.MainY-Mathf.RoundToInt(z*1000));
+                float left=!drainage ? Dry(-1) : 0;
+                float right=!drainage ? Dry(1) : 0;
                 for (int i=0;i<width;i++)
                 {
                     int k=j*width+i;
                     float x=(i+.5f-width*.5f)*pitch, r=Mathf.Abs(x);
-                    if (map.Estuary)
+                    // Extend the continuous soil across the old gate
+                    // rectangles. Meet the surveyed dry edge and fade
+                    // only into the surrounding bank material.
+                    float outer=Mathf.Min(map.LandMargin*.001f-r,Mathf.Min(
+                        n-(RidgeLayout.SouthY-map.Bottom)*.001f,map.NorthEnd*.001f-n));
+                    if (outer<=0) { paint[k]=new Color32(0,0,128,0); continue; }
+                    (x<0 ? west : east).BenchSample(x,z,out byte seed,out float depth,out float lift);
+                    // Fade through the first two vertical metres of a
+                    // surveyed shore. One column may have several banks.
+                    float rim=drainage ? 4*lift : r-(x<0 ? left : right);
+                    // Meet the undressed bank at the actual join. Move
+                    // the start of the blend with the seeded drainage
+                    // rather than revealing a rectangle at one offset.
+                    if (rim<=0) { paint[k]=new Color32(0,0,128,0); continue; }
+                    float blend=1;
+                    if (outer<17 || rim<8)
                     {
-                        // Extend the continuous soil across the old gate
-                        // rectangles. Meet the surveyed dry edge and fade
-                        // only into the surrounding bank material.
-                        float outer=Mathf.Min(map.LandMargin*.001f-r,Mathf.Min(
-                            n-(RidgeLayout.SouthY-map.Bottom)*.001f,map.NorthEnd*.001f-n));
-                        float rim=r-(x<0 ? left : right);
-                        // Meet the undressed bank at the actual join. Move
-                        // the start of the blend with the seeded drainage
-                        // rather than revealing a rectangle at one offset.
-                        if (outer<=0 || rim<=0) { paint[k]=new Color32(0,0,128,0); continue; }
-                        float blend=1;
-                        if (outer<17 || rim<8)
-                        {
-                            float wet=Mathf.Clamp01(Hollow(x<0 ? map.Dress(0) : map.Dress(1),x,z));
-                            blend=Smooth(0,5+12*wet,outer)*Smooth(0,3+5*wet,rim);
-                        }
-                        (x<0 ? west : east).Sample(x,z,out byte seed,out float depth);
-                        float verge=roads[k]*(8f/255)-ServiceRoadHalfWidth(map,x,z);
-                        depth=Mathf.Min(depth,Mathf.Min(rim-3,verge));
-                        paint[k]=new Color32(seed,(byte)(255*Mathf.Clamp01(depth*.20f)),128,(byte)(255*blend));
-                        continue;
+                        float wet=Mathf.Clamp01(Hollow(x<0 ? map.Dress(0) : map.Dress(1),x,z));
+                        blend=Smooth(0,5+12*wet,outer)*Smooth(0,3+5*wet,rim);
                     }
-                    float low=Mathf.Min(Mathf.Min(map.LandMargin*.001f-r,r-map.NearEdge*.001f),
-                        Mathf.Min(n-(RidgeLayout.SouthY-map.Bottom)*.001f,toe-n));
-                    float high=Mathf.Min(Mathf.Min(map.FarEdge*.001f-r,r-map.NearEdge*.001f),
-                        Mathf.Min(n-top,map.NorthEnd*.001f-n));
-                    float pass=Mathf.Min(Mathf.Min(n-toe,top-n),RidgeMap.GateHalf*.001f-
-                        Mathf.Min(Mathf.Abs(r-gateA),Mathf.Abs(r-gateB)));
-                    float fade=Smooth(-5,3,Mathf.Max(low,Mathf.Max(pass,high)));
-                    if (fade<=0) { paint[k]=default; continue; }
-                    (x<0 ? west : east).Sample(x,z,out byte crop,out float d);
-                    d=Mathf.Min(d,roads[k]*(8f/255)-1.65f);
-                    paint[k]=new Color32(crop,(byte)(255*Mathf.Clamp01(d*.20f)),128,(byte)(255*fade));
+                    depth=Mathf.Min(depth,rim-3);
+                    paint[k]=new Color32(seed,(byte)(255*Mathf.Clamp01(depth*.20f)),128,(byte)(255*blend));
                 }
             }
 
@@ -579,8 +540,6 @@ namespace Crossing
 
             // CU-Y43/44 and FS-Y39. The prepared bank spans the entire
             // permitted interval, including the lane at either extreme.
-            // Follow the closest service road already rasterised for this
-            // survey. Never use a match's privately selected abutment.
             Vector2 Landing((int Min,int Max) band)
             {
                 int middle=(band.Min+band.Max)/2;
@@ -590,56 +549,32 @@ namespace Crossing
                     int sign=bank==0 ? -1 : 1;
                     int x=RidgeLayout.OriginX+sign*RidgeMap.ApproachOffset;
                     Trace(Texel(x,band.Min),Texel(x,band.Max),lane,.42f,landing:true);
+                    if (map.FreePlacement) continue;
                     var stand=Texel(x,middle);
-                    // Find the connection from the inland end of the approach.
-                    // Looking from the water would select the tip of the next
-                    // bridge instead of the road running behind its mouth.
-                    var inland=Texel(RidgeLayout.OriginX+sign*map.NearEdge,middle);
-                    int reach=Mathf.CeilToInt(map.NearEdge*.001f/pitch);
-                    float best=reach*reach;
-                    Vector2 join=stand;
-                    for(int j=Mathf.Max(0,(int)stand.y-reach);j<=Mathf.Min(height-1,(int)stand.y+reach);j++)
-                    for(int dx=0;dx<reach;dx++)
-                    {
-                        int i=(int)stand.x+sign*dx;
-                        if ((uint)i>=width || roads[j*width+i]*(8f/255)>pitch) continue;
-                        var target=new Vector2(i,j);
-                        float score=(target-inland).sqrMagnitude;
-                        if(score>=best) continue;
-                        int tx=RidgeLayout.OriginX+Mathf.RoundToInt((i+.5f-width*.5f)*pitch*1000);
-                        int ty=map.MainY-Mathf.RoundToInt((j+.5f-south)*pitch*1000);
-                        if (!map.Visible(x,middle,tx,ty)) continue;
-                        best=score;
-                        join=target;
-                    }
-                    // Do not draw the long diagonals of an assigned berth
-                    // across an entire free bank. Join the nearest road once.
-                    if (map.FreeBanks)
-                    {
-                        if (join!=stand) Trace(join,stand,1.52f,.86f,rut:true,landing:true);
-                        continue;
-                    }
-                    // A splayed turn enters the working strip from either end.
-                    Vector2 turn=Vector2.Lerp(stand,join,.43f);
-                    Trace(join,turn,1.52f,1,rut:true,landing:true);
-                    Trace(turn,Texel(x,band.Min),1.32f,.94f,rut:true,landing:true);
-                    Trace(turn,Texel(x,band.Max),1.32f,.94f,rut:true,landing:true);
+                    Trace(stand,stand,1.52f,1,rut:true,landing:true);
+                    Trace(stand,Texel(x,band.Min),1.32f,.94f,rut:true,landing:true);
+                    Trace(stand,Texel(x,band.Max),1.32f,.94f,rut:true,landing:true);
                 }
                 return new Vector2((map.MainY-middle)*.001f,(band.Max-band.Min)*.0005f+lane);
             }
+            foreach(var road in map.CrossingApproaches)
+                Trace(Texel(road.X,road.Y),Texel(road.TX,road.TY),
+                    road.HalfWidth*.001f,1,rut:true,landing:true);
             Vector2 highBank, southBank, middleBank;
-            if (map.FreeBanks)
+            if (map.FreePlacement)
             {
                 // All three orders share the same neutral reaches. Bound the
                 // lip by the dry ground and the wear by the available widths.
                 // Neither endpoint nor slot identifies a selected crossing.
                 Vector2 Shore((int Min,int Max) s) => new Vector2(
                     (map.MainY-(s.Min+s.Max)/2)*.001f, (s.Max-s.Min)*.0005f);
-                highBank=Shore(map.BridgeShores[0]);
-                southBank=middleBank=Shore(map.BridgeShores[1]);
+                southBank=middleBank=highBank=Shore(PreparedShore(map,map.BridgeShores[0]));
                 const int shoulder=RidgeMap.BridgeHalfWidth-RidgeLayout.LaneHalfWidth;
                 foreach (var reach in map.BridgeRanges(2))
-                    Landing((reach.Min-shoulder,reach.Max+shoulder));
+                {
+                    var band=PreparedShore(map,(reach.Min-shoulder,reach.Max+shoulder));
+                    if(band.Max>=band.Min) Landing(band);
+                }
             }
             else
             {
@@ -660,7 +595,7 @@ namespace Crossing
             {
                 for (int i=0;i<map.CoverCount;i++) Understory(map.Cover(bank,i),false);
                 for (int i=0;i<map.GroveCount;i++)
-                    foreach (var body in map.GroveBodies(bank,i)) Understory(body,map.Coastal);
+                    foreach (var body in map.GroveBodies(bank,i)) Understory(body,true);
                 if (map.FreePlacement) continue;
                 // Prepare both faces for both factions, even if the workshop
                 // never travels there. No active-campus information is read.
@@ -743,7 +678,7 @@ namespace Crossing
                     RidgeLayout.NodeHalfZ*.001f+.84f,.77f);
                 var load=map.PickupAt(id,RidgeLayout.SlotCount/2);
                 Track(load,(node.X,node.Y));
-                if (map.FreePlacement && map.WorldScale && node.Type == 0)
+                if (map.FreePlacement && node.Type == 0)
                 {
                     // The public aprons have several worn haulier lanes. Paint
                     // every candidate equally, including deserted starts.
@@ -768,7 +703,10 @@ namespace Crossing
                 int pad=node.Type<=2 ? node.Seat*3+1 : RidgeLayout.Yard(node.Seat);
                 Track(load,map.DeliveryAt(pad,RidgeLayout.SlotCount/2,true));
             }
-            // Drainage varies over metres. One sample for each four road
+            // Let FieldPlan.Soil retain moisture and build humus under the
+            // same crowns before the low planting samples its habitat.
+            HighlandLitter(map.Survey,parcels,-width*.5f*pitch,-south*pitch,pitch,pitch);
+            // Drainage varies over metres. One sample for each four field
             // texels in each direction, including the fractional last row.
             // Both grids span the same physical rectangle at every mip.
             int columns=(width+3)/4, rows=(height+3)/4;
@@ -791,7 +729,12 @@ namespace Crossing
                 {
                     float u=(i+.5f)*width/columns, x=(u-width*.5f)*pitch;
                     int k=line+(int)u;
-                    profile[j*columns+i]=(x<0 ? west : east).Soil(x,z,roads[k]*(8f/255),paint[k]);
+                    // Bank climates used to meet under an unbroken course.
+                    // Ease them through each other on the exposed divide.
+                    const float join=RidgeMap.ReliefShoe*.001f;
+                    profile[j*columns+i]=Mathf.Abs(x)<join && map.SurveyedDrainage(map.MainY-Mathf.RoundToInt(z*1000))
+                        ? Color32.Lerp(west.Soil(x,z,paint[k]),east.Soil(x,z,paint[k]),Smooth(-join,join,x))
+                        : (x<0 ? west : east).Soil(x,z,paint[k]);
                 }
             }
             parcels.Apply(true,false);

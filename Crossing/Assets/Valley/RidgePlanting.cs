@@ -17,10 +17,11 @@ namespace Crossing
         // the public poses out of both gameplay lenses and their mirrors.
         internal const int SurveyLayer = 15;
         internal const float WindMargin = .16f;
-        private readonly Dictionary<(string key,Material material,int sector), Stand> stands = new();
+        private readonly Dictionary<(string key,Material material,int sector,Mesh[]? strata), Stand> stands = new();
         // Levels flush in stand order. Keep the chosen site indices so a
         // change of lens never needs to copy or invert an unchanged pose.
         private readonly List<int[]> buffers = new();
+        private int[]? middleShadowBuffer,lastShadowBuffer;
         private readonly List<(Level level,Bounds bounds,int start,int count)> batches = new();
         private int[] selected = System.Array.Empty<int>();
         private Matrix4x4[] direct = System.Array.Empty<Matrix4x4>();
@@ -101,13 +102,23 @@ namespace Crossing
         }
 #endif
         private List<Rect>? clear, proposed, clearTrees;
-        private int surveyedRoots=-1;
+        // Viewer-only root mask, independent of the public survey and the
+        // broad wind apron used for low vegetation. Reuse storage on changes.
+        private List<RidgeSite>? occupiedSites, proposedSites;
+        private HashSet<(int X,int Y)>? trimmed, pendingTrim;
+        // Only surviving survey stems touching a disclosed structure. One
+        // socket owns the same fit across wood, foliage, shadows and tiers.
+        private Dictionary<(int X,int Y),Vector2>? wallFit;
+        private RidgeMap? plantedSurvey;
+        private List<(int Id,int West,int East,bool Open)>? occupiedDecks, proposedDecks;
+        private int surveyY;
+        private RidgeShroud.RootMask pendingRoots;
+        private bool privateRoots;
         private List<ServiceLane>? services;
-        private (Vector4 west,Vector4 east,Vector4 ends,Vector4 bends) drives;
         internal float Loss { get; private set; }
 
-        internal static RidgePlanting StandingGrove(Material foliage,RidgeMap chart) =>
-            new RidgePlanting(foliage,8,combinedCrowns:chart.Estuary);
+        internal static RidgePlanting StandingGrove(Material foliage) =>
+            new RidgePlanting(foliage,8,combinedCrowns:true);
 
         public RidgePlanting(Material foliage, int layer, bool shadows=true,bool combinedCrowns=false)
         {
@@ -119,7 +130,222 @@ namespace Crossing
             this.layer = layer;
         }
 
-        public void Add(ValleyMesh tile, Transform site, Material? surface = null)
+        // Only the public Verges tile populated by BindDistrict owns this sheet.
+        // Two metres per texel. RG = small green/sedge, BA = larger green/sedge.
+        // A public capture clears and rebuilds the sheet from the original
+        // sites. No private occupancy, root visibility or viewer LOD enters it.
+        internal sealed class GroundCover
+        {
+            internal static readonly int Eye=Shader.PropertyToID("_GroundCoverEye");
+            private static readonly int Map=Shader.PropertyToID("_GroundCoverMap");
+            private const float Pitch=2f;
+            private readonly Material stone;
+            private readonly List<Object> owned;
+            private readonly int width,height;
+            private readonly Vector2 offset;
+            private readonly float margin;
+            private Texture2D? viewer,publicMap;
+            private Unity.Collections.NativeArray<Color32> pixels;
+            private float viewerPixels,probePixels;
+            private bool survey,writing,active,prepared;
+            private Vector4 priorViewer;
+            internal bool UploadDue => prepared && writing;
+            internal bool Dirty=true;
+            internal bool Writing=>writing;
+            internal bool Active=>active;
+            internal int Green,Sedge;
+            internal Bounds? Region;
+            internal (int Green,int Sedge,int Width,int Height) Snapshot => (Green,Sedge,width,height);
+
+            internal GroundCover(Material stone,List<Object> owned,float landMargin,Vector4 extent,float depth)
+            {
+                this.stone=stone;
+                this.owned=owned;
+                offset=new Vector2(extent.z,extent.w);
+                margin=landMargin-Pitch;
+                width=Mathf.CeilToInt(extent.x/Pitch);
+                height=Mathf.CeilToInt(depth/Pitch);
+            }
+
+            internal bool SetLens(float focalPixels,int maxProbeFace)
+            {
+                // A cube corner is sqrt(3) times the axial distance.
+                probePixels=.5f*Mathf.Sqrt(3)*maxProbeFace;
+                bool changed=viewerPixels!=focalPixels;
+                viewerPixels=focalPixels;
+                return changed;
+            }
+
+            internal bool Palette(int kind,Mesh mesh)
+            {
+                if (!mesh.isReadable) return false;
+                var colors=mesh.colors32;
+                if (colors.Length==0) return false;
+                Color sum=Color.clear;
+                foreach (var color in colors) sum+=(Color)color;
+                stone.SetVector(kind==0 ? "_GroundGreen" : "_GroundSedge",sum/colors.Length);
+                return true;
+            }
+
+            internal void Begin(bool probe,bool observed)
+            {
+                prepared=false;
+                survey=probe;
+                active=(probe ? probePixels>0 : observed && viewerPixels>0) &&
+                    width>0 && height>0 && width<=SystemInfo.maxTextureSize && height<=SystemInfo.maxTextureSize;
+                writing=active && (probe || Dirty);
+                Green=Sedge=0;
+                stone.SetVector(Eye,Vector4.zero);
+                if (!writing) return;
+                if(!survey) Dirty=true;
+                ref Texture2D? map=ref (survey ? ref publicMap : ref viewer);
+                if (map==null)
+                {
+                    map=new Texture2D(width,height,TextureFormat.RGBA32,true,true);
+                    owned.Add(map);
+                    map.wrapMode=TextureWrapMode.Clamp;
+                    map.filterMode=FilterMode.Trilinear;
+                    stone.SetVector("_GroundCoverGrid",new Vector4(offset.x,offset.y,1/(width*Pitch),1/(height*Pitch)));
+                }
+                pixels=map.GetPixelData<Color32>(0);
+                for(int i=0;i<pixels.Length;i++) pixels[i]=default;
+            }
+
+            internal static float Band(float extent) => extent>0 && extent<=1 ? 1 :
+                extent>1 && extent<=2 ? 2 : 0;
+
+            // The probe submission is shared. Keep the mesh if ANY origin
+            // needs it. For direct and reflected views use one conservative
+            // lens and reproduce the same two distances in the ground shader.
+            internal bool Replace(int kind,Bounds silhouette,Matrix4x4 pose,float extent,
+                Vector3 eye,System.ReadOnlySpan<Vector3> origins,bool distant)
+            {
+                if (!active || (!distant && (survey || !writing))) return false;
+                float band=Band(extent);
+                if (band==0 || Mathf.Abs(pose.m03)>margin) return false;
+                float x=(pose.m03+offset.x)/Pitch-.5f,z=(pose.m23+offset.y)/Pitch-.5f;
+                if (!(x>=0 && z>=0 && x<width-1 && z<height-1)) return false;
+                Vector3 root=pose.GetColumn(3);
+                float limit=band*(survey ? probePixels : viewerPixels);
+                float limit2=limit*limit;
+                if(survey)
+                    foreach(var origin in origins)
+                        if ((origin-root).sqrMagnitude<=limit2) return false;
+                // Accumulate projected elliptical area. Do not let a tiny
+                // or degenerate stamp stand in for a real geometry submission.
+                float area=Mathf.PI*silhouette.extents.x*silhouette.extents.z*
+                    Mathf.Abs(pose.m00*pose.m22-pose.m02*pose.m20)/(Pitch*Pitch);
+                if (!(area>=4f/255)) return false;
+                if(writing)
+                {
+                    int left=(int)x, bottom=(int)z, cell=bottom*width+left;
+                    float u=x-left,v=z-bottom;
+                    int channel=kind+(band==1 ? 0 : 2);
+                    Stamp(cell,channel,area*(1-u)*(1-v));
+                    Stamp(cell+1,channel,area*u*(1-v));
+                    Stamp(cell+width,channel,area*(1-u)*v);
+                    Stamp(cell+width+1,channel,area*u*v);
+                }
+                return distant && (survey || (eye-root).sqrMagnitude>limit2);
+            }
+
+            internal void Count(int kind,Vector3 root)
+            {
+                if(Region.HasValue && !Region.Value.Contains(root)) return;
+                if(kind==0) Green++; else Sedge++;
+            }
+
+            private void Stamp(int cell,int channel,float amount)
+            {
+                Color32 c=pixels[cell];
+                c[channel]=(byte)Mathf.RoundToInt(c[channel]+(255-c[channel])*Mathf.Clamp01(amount));
+                pixels[cell]=c;
+            }
+
+            internal void Finish()
+            {
+                // Selection writes CPU pixels only. The entire pass (all
+                // owners) must fit before this map may be uploaded or bound.
+                pixels=default;
+                prepared=true;
+            }
+
+            internal void Publish(bool probe,Vector3 eye)
+            {
+                if(probe!=survey || (!prepared && (probe || writing)))
+                    throw new System.InvalidOperationException("Unprepared plant ground sheet.");
+                prepared=false;
+                if(!active) return;
+                var map=survey ? publicMap : viewer;
+                if(writing)
+                {
+                    map!.Apply(true,false);
+                    writing=false;
+                    if(!survey) Dirty=false;
+                }
+                if(survey)
+                {
+                    stone.SetTexture(Map,publicMap);
+                    stone.SetVector(Eye,new Vector4(0,0,0,-1));
+                }
+                else if(!Dirty && viewer!=null)
+                {
+                    priorViewer=new Vector4(eye.x,eye.y,eye.z,viewerPixels);
+                    stone.SetTexture(Map,viewer);
+                    stone.SetVector(Eye,priorViewer);
+                }
+            }
+
+            internal void EndSurvey()
+            {
+                if(!survey) return;
+                // No public binding may survive an interrupted cube. Only
+                // restore an already-published, still-authorized viewer sheet.
+                prepared=writing=false;
+                pixels=default;
+                bool restore=!Dirty && viewer!=null && viewerPixels>0 && priorViewer.w>0;
+                stone.SetTexture(Map,restore ? viewer : null);
+                stone.SetVector(Eye,restore ? priorViewer : Vector4.zero);
+            }
+
+            internal void RevokeViewer()
+            {
+                Dirty=true;
+                priorViewer=Vector4.zero;
+                stone.SetVector(Eye,Vector4.zero);
+                stone.SetTexture(Map,null);
+            }
+
+            internal void Retire()
+            {
+                prepared=writing=active=false;
+                pixels=default;
+                viewerPixels=probePixels=0;
+                RevokeViewer();
+                if(viewer!=null) { owned.Remove(viewer); Object.Destroy(viewer); viewer=null; }
+                if(publicMap!=null) { owned.Remove(publicMap); Object.Destroy(publicMap); publicMap=null; }
+            }
+        }
+
+        private GroundCover? cover;
+        private void CountRegion(Bounds? region)
+        {
+            if(cover==null) return;
+            if(cover.Region.HasValue || region.HasValue) reusable=false;
+            cover.Region=region;
+        }
+        private bool observed;
+
+        internal void AddVerges(ValleyMesh tile,Transform site,GroundCover? sheet)
+        {
+            cover=sheet;
+            AddPlants(tile,site,null,sheet);
+        }
+
+        public void Add(ValleyMesh tile, Transform site, Material? surface = null) =>
+            AddPlants(tile,site,surface,null);
+
+        private void AddPlants(ValleyMesh tile,Transform site,Material? surface,GroundCover? sheet,Mesh[]? strata=null)
         {
             if (tile.Plants == null) return;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
@@ -129,6 +355,7 @@ namespace Crossing
             var material = surface ?? canopy;
             material.enableInstancing = true;
             Matrix4x4 origin = site.localToWorldMatrix;
+            bool recheck=false;
             foreach (var (name, matrix) in tile.Plants)
             {
                 // Unity culls each instanced submission as a unit. Separate
@@ -137,16 +364,26 @@ namespace Crossing
                 var anchor = origin.MultiplyPoint3x4(matrix.GetColumn(3));
                 int reach = anchor.z < -100 ? 0 : anchor.z < 13 ? 1 : anchor.z < 100 ? 2 : 3;
                 int sector = (anchor.x < 0 ? 4 : 0) + reach;
-                var key = (name,material,sector);
+                // Separate this one tile from banks, lots and mutable plantings.
+                int kind=sheet==null ? -1 : name=="NurseryGreen" ? 0 : name=="StrandSedge" ? 1 : -1;
+                var key = (name,material,kind<0 ? sector : sector+8,strata);
                 if (!stands.TryGetValue(key,out var stand))
                 {
                     stands.Add(key,stand = new Stand(name,material,layer,buffers,
-                        RidgeSceneClock.ScaleOf(site),shadows,combinedCrowns));
+                        RidgeSceneClock.ScaleOf(site),shadows,combinedCrowns,strata));
                     stand.Shed=Shedding(name,stand.Trunk);
+                    if(kind>=0) stand.BindSheet(sheet!,kind);
                 }
                 stand.Add(origin * matrix,this);
+                if(stand.Timber && plantedSurvey!=null)
+                    foreach(var pad in occupiedSites!)
+                        recheck|=stand.Brush(stand.Matrices.Count-1,new TreePlate(plantedSurvey,pad),
+                            plantedSurvey,trimmed!,this);
                 planted++;
             }
+            // A late leaf can be the first part to touch the wall. Retire
+            // the matching wood too, irrespective of append order.
+            if(recheck) ApplyGround(false,true,false);
         }
 
         // The standing batch survives a cut for both undo and last-known
@@ -189,71 +426,107 @@ namespace Crossing
 
         // Scan the seat report once for both held work and occupied ground.
         // Never carve a plant from a plan, a stale mark or a hidden site.
-        internal void Occupied(DuelView state,System.Span<float> cutting,
-            Vector4 west=default,Vector4 east=default,Vector4 ends=default,Vector4 bends=default)
+        internal void Occupied(DuelView state,System.Span<float> cutting)
         {
             var map=state.Layout;
-            if (clear==null && !map.FreePlacement && !map.Wilds && west.w==0 && east.w==0) return;
             clear ??= new List<Rect>();
             proposed ??= new List<Rect>();
             var areas = proposed;
             areas.Clear();
-            if (map.FreePlacement || map.Wilds)
+            var next=proposedSites??=new List<RidgeSite>();
+            next.Clear();
+            void Reserve(RidgeSite site)
             {
-                void Reserve(int x,int y,int halfX,int halfY)
-                {
-                    Vector3 p = RidgeField.World(x,y,map.Station);
-                    // Allow the same wind margin as the nursery draw bounds.
-                    float dx = halfX * .001f + 2*WindMargin, dz = halfY * .001f + 2*WindMargin;
-                    areas.Add(Rect.MinMaxRect(p.x-dx,p.z-dz,p.x+dx,p.z+dz));
-                }
-                foreach (var u in state.Units)
-                {
-                    if (u.Health<=0) continue;
-                    // Use the last two seconds of confirmed contact. The
-                    // remaining timer is pinned even when an administrator
-                    // changes the configured duration after work begins.
-                    if (u.State==Work.Fell && u.WorkTicks>0 && RidgeFelling.Visible(state,u.AimSite))
-                        cutting[u.AimSite]=Mathf.Max(cutting[u.AimSite],1-u.WorkTicks/(2f*Duel.Rate));
-                    if (!map.FreePlacement || RidgeStats.Mobile(u.Kind)) continue;
-                    var site = new RidgeSite(u);
-                    Reserve(site.X,site.Y,site.HalfX,site.HalfY);
-                }
-                for (int seat=0; map.FreePlacement && seat<state.SeatCount; seat++)
-                {
-                    var report = state.WorksFor(seat);
-                    if (report.Phase == SitePhase.None) continue;
-                    var side = state.FactionOf(seat);
-                    int bank = state.BankOf(seat);
-                    var p = report.Point(map,bank);
-                    Reserve(p.X,p.Y,report.Width(side)/2,report.Depth(side)/2);
-                    if (side != Side.Custodians || report.Independent) continue;
-                    var wing = CampusReport.Service(bank,map);
-                    Reserve(wing.X,wing.Y,wing.HalfX,wing.HalfY);
-                }
+                next.Add(site);
+                int halfX=site.HalfX,halfY=site.HalfY;
+                Vector3 p = RidgeField.World(site.X,site.Y,map.Station);
+                // On the estuary the full tilted meadow crown, including
+                // wind, fits in this apron. Clip it outside the observed
+                // footing so wide fronds do not enter a new building.
+                // The HQ rectangle only finds candidates. Resolve each
+                // herb against its oriented work faces below.
+                float margin=site.Kind==Hull.Base ? RidgeFootingCuts.ApronReach(site) : ValleyTerrain.GroveApron*.001f;
+                float dx = halfX * .001f + margin, dz = halfY * .001f + margin;
+                areas.Add(Rect.MinMaxRect(p.x-dx,p.z-dz,p.x+dx,p.z+dz));
             }
-            var next=(west,east,ends,bends);
-            if (clear.Count == areas.Count && drives.Equals(next))
+            foreach (var u in state.Units)
             {
-                int i = 0;
-                while (i < clear.Count && clear[i] == areas[i]) i++;
-                if (i == clear.Count) return;
+                if (u.Health<=0) continue;
+                // Use the last two seconds of confirmed contact. The
+                // remaining timer is pinned even when an administrator
+                // changes the configured duration after work begins.
+                if (u.State==Work.Fell && u.WorkTicks>0 && RidgeFelling.Visible(state,u.AimSite))
+                    cutting[u.AimSite]=Mathf.Max(cutting[u.AimSite],1-u.WorkTicks/(2f*Duel.Rate));
+                if (!map.FreePlacement || RidgeStats.Mobile(u.Kind)) continue;
+                Reserve(RidgeSiting.Site(map,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,state.BankOf(u.Seat)));
             }
-            drives=next;
+            for (int seat=0; map.FreePlacement && seat<state.SeatCount; seat++)
+            {
+                var report = state.WorksFor(seat);
+                if (report.Phase == SitePhase.None) continue;
+                var side = state.FactionOf(seat);
+                int bank = state.BankOf(seat);
+                Reserve(report.Footprint(seat,side));
+                if (side != Side.Custodians || report.Independent) continue;
+                Reserve(CampusReport.Service(bank,map));
+            }
+            if(!observed && cover!=null) { observed=true; reusable=false; cover.Dirty=true; }
+            // Two opposite rotations can share the same enclosing rectangle.
+            // Compare the actual plates before reusing the visibility mask.
+            occupiedSites??=new List<RidgeSite>();
+            bool sameSites=surveyY==map.MainY && occupiedSites.Count==next.Count && clear.Count==areas.Count &&
+                (next.Count==0 || ReferenceEquals(plantedSurvey,map.Survey));
+            for(int i=0;sameSites && i<next.Count;i++) sameSites=occupiedSites[i].SameOccupancy(next[i]);
+            var decks=proposedDecks??=new List<(int Id,int West,int East,bool Open)>();
+            decks.Clear();
+            for(int i=0;i<map.SpanCount;i++)
+                if(RidgeMap.ReportedTimberDeck(state,i) is RidgeMap bridge)
+                    decks.Add((i,bridge.SpanNearY(i),bridge.SpanFarY(i),bridge.Open(i)));
+            occupiedDecks??=new List<(int,int,int,bool)>();
+            bool sameDecks=occupiedDecks.Count==decks.Count;
+            for(int i=0;sameDecks && i<decks.Count;i++) sameDecks=occupiedDecks[i]==decks[i];
+            if(sameSites && sameDecks) return;
+            var roots=pendingTrim??=new HashSet<(int,int)>();
+            roots.Clear();
+            wallFit?.Clear();
+            plantedSurvey=next.Count==0 ? null : map.Survey;
+            foreach(var site in next)
+            {
+                map.TrimRoots(site,roots);
+                var plate=new TreePlate(map.Survey,site);
+                foreach(var stand in stands.Values)
+                    if(stand.Timber) stand.Brush(plate,map.Survey,roots,this);
+            }
+            foreach(var deck in decks) RidgeMap.ReportedTimberDeck(state,deck.Id)!.TrimDeckRoots(deck.Id,roots);
+            bool changed=trimmed==null ? roots.Count>0 : !trimmed.SetEquals(roots);
+            surveyY=map.MainY;
+            (trimmed,pendingTrim)=(roots,trimmed);
+            (occupiedSites,proposedSites)=(next,occupiedSites);
+            (occupiedDecks,proposedDecks)=(decks,occupiedDecks);
             (clear,proposed) = (areas,clear);
-            ApplyGround(false);
+            // A bridge change alone never warrants scanning all meadow plants.
+            if(!sameSites || changed) ApplyGround(false,changed,!sameSites);
         }
 
-        // A legacy lobby can reuse its hillside across observer sessions.
+        // Forget observed footings before a new observer uses these stands.
         internal void ClearOccupied()
         {
+            if(observed) { observed=false; reusable=false; cover?.RevokeViewer(); }
             proposed?.Clear();
+            plantedSurvey=null;
+            wallFit?.Clear();
+            occupiedSites?.Clear();
+            proposedSites?.Clear();
+            pendingTrim?.Clear();
+            occupiedDecks?.Clear();
+            proposedDecks?.Clear();
             if(clear==null) return;
             bool restore=PrivateGround || clearTrees!=null;
+            bool restoreStems=trimmed is { Count:>0 };
+            trimmed?.Clear();
             services?.Clear();
-            drives=default;
             clear.Clear();
-            if(restore) ApplyGround(clearTrees!=null);
+            if(restore || restoreStems) ApplyGround(clearTrees!=null,restoreStems,restore);
             clearTrees=null;
         }
 
@@ -294,28 +567,34 @@ namespace Crossing
         private bool InDrive(Vector2 foot)
         {
             const float margin=2*WindMargin;
-            bool Ramp(Vector4 ramp,int first)
-            {
-                if(ramp.w==0) return false;
-                float inward=(foot.x-ramp.x)*ramp.w;
-                if(inward < -margin) return false;
-                bool Lane(float z,int index)
-                {
-                    float reach=Mathf.Max(drives.ends[index],RidgeSettlements.DriveReach);
-                    if(inward>reach+margin) return false;
-                    float centre=z+RidgeSettlements.DriveOffset(inward,reach,drives.bends[index]);
-                    return Mathf.Abs(foot.y-centre)<=RidgeSettlements.DriveHalfWidth+margin;
-                }
-                return Lane(ramp.y,first) || Lane(ramp.z,first+1);
-            }
             if (services!=null)
                 foreach (var lane in services)
                     if (lane.Contains(foot,margin)) return true;
-            return Ramp(drives.west,0) || Ramp(drives.east,2);
+            return false;
         }
 
         private static bool Understory(string key) =>
             key is "NurseryGreen" or "NurseryBloom" or "StrandSedge" or "FieldBarley" or "BeachcombOre";
+
+        // Sample only local, decorative plants on a reported HQ. Keep the
+        // physical plate and wind margin clear. Feather small crowns through
+        // patchy grass on the flanks and open the actual delivery faces.
+        // The coherent threshold depends on the planted root, never time,
+        // unobserved work, an order destination or a possible starting site.
+        internal static bool WorkedBed(in RidgeSite site,Vector2 foot,int mainY,float reach,bool herb)
+        {
+            var p=site.ToLocal(RidgeLayout.OriginX+foot.x*1000,mainY-foot.y*1000);
+            float x=Mathf.Abs((float)p.X),y=Mathf.Abs((float)p.Y);
+            float dx=Mathf.Max(0,x-site.LocalHalfX),dy=Mathf.Max(0,y-site.LocalHalfY);
+            float mm=Mathf.Sqrt(dx*dx+dy*dy);
+            if(mm<=ValleyTerrain.GroveApron) return true;
+            if(!herb || mm>=reach*1000) return false;
+            float across=Mathf.Clamp01(x/site.LocalHalfX);
+            float face=dy>0 ? 1-across*across : 0;
+            float worked=(1-mm*.001f/reach)*(1+face);
+            float patch=Mathf.PerlinNoise(.39f*foot.x+.15f*foot.y,.39f*foot.y-.15f*foot.x);
+            return worked>.34f+.53f*patch;
+        }
 
         // Separate field and shore batches supply their own observed areas.
         // Share the ground-cover test without exchanging either observer's list.
@@ -341,41 +620,119 @@ namespace Crossing
             ApplyGround(all);
         }
 
-        // A crown can extend into a surveyed cell while its trunk is still
-        // behind the opaque bank. Suppress the whole decorative tree until
-        // its foot is known. The per-pixel shroud still covers every unknown
-        // fragment. Never feed private apertures back into the survey.
-        internal void RootSurvey(RidgeShroud.Ground ground)
+        // Borrow the sheet for one viewer preparation. A public cube can
+        // intervene before the viewer, but never reads or consumes the mask.
+        // Only a currently reported woodlot has an aperture for its own
+        // plants. No unit, cut or neighbouring contact reveals another root.
+        internal void RootSurvey(RidgeShroud.Ground ground,int feature=-1)
         {
-            int count=ground.View==null ? -1 : planted;
-            if (!ground.Changed && count==surveyedRoots) return;
-            surveyedRoots=count;
-            bool changed=false;
-            foreach (var stand in stands.Values) changed|=stand.ObserveRoots(ground);
-            if (!changed) return;
+            pendingRoots=feature>=0 && ground.View is DuelView view && RidgeShroud.ReportedWoodlot(view,feature)
+                ? default : ground.Roots;
+            if (privateRoots==pendingRoots.Active && (!privateRoots || !ground.Changed)) return;
+            privateRoots=pendingRoots.Active;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             pending|=Cause.Ground;
 #endif
             reusable=false;
         }
 
-        private void ApplyGround(bool all)
+        internal void ForgetRoots()=>pendingRoots=default;
+
+        private static (int X,int Y) Socket(in Matrix4x4 pose,int mainY) =>
+            (RidgeLayout.OriginX+Mathf.RoundToInt(pose.m03*1000),mainY-Mathf.RoundToInt(pose.m23*1000));
+
+        private bool Trimmed(Matrix4x4 pose) => trimmed is { Count:>0 } &&
+            trimmed.Contains(Socket(pose,surveyY));
+
+        // A real occupied wall can meet a decorative tree above its roots.
+        // Use the height of the building and its supporting plinth. The
+        // enclosing box rejects remote planting blocks, never the work apron.
+        internal readonly struct TreePlate
+        {
+            private readonly RidgeSite site;
+            private readonly Vector3 min,max;
+            private readonly int mainY;
+
+            internal TreePlate(RidgeMap map,in RidgeSite site)
+            {
+                this.site=site;
+                mainY=map.MainY;
+                float floor=map.Grade(site.X,site.Y)*.001f;
+                min=new Vector3((site.X-site.HalfX-RidgeLayout.OriginX)*.001f,
+                    floor-RidgeSite.MaxRetainingDepth*.001f,(mainY-site.Y-site.HalfY)*.001f);
+                max=new Vector3((site.X+site.HalfX-RidgeLayout.OriginX)*.001f,
+                    floor+RidgeIndustry.PadHeight+site.Scale.Site(site.Kind).HeightM,
+                    (mainY-site.Y+site.HalfY)*.001f);
+            }
+
+            internal bool Near(Vector3 low,Vector3 high) =>
+                low.x<max.x && high.x>min.x && low.z<max.z && high.z>min.z && low.y<max.y && high.y>min.y;
+
+            internal bool Intersects(Bounds envelope)
+            {
+                var low=envelope.min;
+                var high=envelope.max;
+                return Near(low,high) && site.OverlapsBox(
+                    RidgeLayout.OriginX+Mathf.FloorToInt(low.x*1000),mainY-Mathf.CeilToInt(high.z*1000),
+                    RidgeLayout.OriginX+Mathf.CeilToInt(high.x*1000),mainY-Mathf.FloorToInt(low.z*1000));
+            }
+
+            // Project the wind-padded crown towards the closest point of
+            // the actual rotated wall. A face only takes the span normal
+            // to it. At a corner retain the shorter projected arm first.
+            // Never move a root, lower the crown or displace a neighbour.
+            internal Vector2 Fit(Vector3 root,Bounds envelope)
+            {
+                var local=site.ToLocal(RidgeLayout.OriginX+root.x*1000d,mainY-root.z*1000d);
+                double a=local.X-System.Math.Clamp(local.X,-site.LocalHalfX,site.LocalHalfX);
+                double b=local.Y-System.Math.Clamp(local.Y,-site.LocalHalfY,site.LocalHalfY);
+                var direction=site.ToLocal(site.X+1,site.Y);
+                var n=new Vector2((float)(direction.X*a+direction.Y*b),
+                    (float)(direction.Y*a-direction.X*b));
+                float distance=.001f*n.magnitude;
+                if(distance<=0) return Vector2.one; // Cleared by TrimRoots.
+                n.Normalize();
+                var low=envelope.min;
+                var high=envelope.max;
+                float x=Mathf.Abs(n.x)*Mathf.Max(0,(n.x<0 ? high.x-root.x : root.x-low.x)-WindMargin);
+                float z=Mathf.Abs(n.y)*Mathf.Max(0,(n.y<0 ? high.z-root.z : root.z-low.z)-WindMargin);
+                // Intersects rounds both survey axes outward. Reserve one
+                // millimetre per axis even at a diagonal wall. Keep a
+                // woody core if the bole itself is within wind travel.
+                float room=Mathf.Max(.0005f*RidgeMap.MinFlare,
+                    distance-.002f-WindMargin*(Mathf.Abs(n.x)+Mathf.Abs(n.y)));
+                if(x+z<=room) return Vector2.one;
+                float across=x<z ? Mathf.Min(x,.5f*room) : room-Mathf.Min(z,.5f*room);
+                return new Vector2(x>0 ? Mathf.Min(1,across/x) : 1,
+                    z>0 ? Mathf.Min(1,(room-across)/z) : 1);
+            }
+        }
+
+        private void ApplyGround(bool all,bool roots=false,bool low=true)
         {
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             pending|=Cause.Ground;
 #endif
             reusable=false;
             foreach (var entry in stands)
-                if (all || Understory(entry.Key.key))
+                if (all || low && Understory(entry.Key.key))
                     entry.Value.Occupied(clear!,this);
+                else if (roots && entry.Value.Timber)
+                    entry.Value.Occupied(null,this);
         }
 
         private sealed class Views
         {
             internal readonly Plane[] Direct = new Plane[6], Mirror = new Plane[6];
+            internal ShadowEnvelope? Shadows;
+            internal ReceiverTerrain? Terrain;
+            internal CrownProjection Crown;
 
             internal void Set(Plane[] direct,Plane[] mirror)
             {
+                Shadows=null;
+                Terrain=null;
+                Crown=default;
                 System.Array.Copy(direct,Direct,Direct.Length);
                 System.Array.Copy(mirror,Mirror,Mirror.Length);
             }
@@ -388,7 +745,7 @@ namespace Crossing
                         if (!a[i].normal.Equals(b[i].normal) || a[i].distance!=b[i].distance) return false;
                     return true;
                 }
-                return Same(Direct,other.Direct) && Same(Mirror,other.Mirror);
+                return Same(Direct,other.Direct) && Same(Mirror,other.Mirror) && Crown.Matches(other.Crown);
             }
         }
 
@@ -396,7 +753,10 @@ namespace Crossing
         {
             GeometryUtility.CalculateFrustumPlanes(lens,planes.Direct);
             RiverMirror.PlantFrustum(lens,planes.Mirror);
-            // Both views use the direct lens's existing LOD classification.
+            (planes.Shadows??=new ShadowEnvelope()).Capture(lens);
+            planes.Crown=CrownProjection.Read(lens);
+            // Direct quality and cast eligibility use the original lens.
+            // Mirror-only noncasters can use the bound reflection target.
             return (lens.transform.position,bias/(2*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f)));
         }
 
@@ -412,24 +772,15 @@ namespace Crossing
             return direct;
         }
 
-        private bool PrivateGround => surveyedRoots>=0 || clear is { Count:>0 } || clearTrees is { Count:>0 } ||
-            services is { Count:>0 } || drives.west.w!=0 || drives.east.w!=0;
+        private bool PrivateGround => privateRoots || clear is { Count:>0 } || clearTrees is { Count:>0 } ||
+            services is { Count:>0 };
 
 #if UNITY_EDITOR
         internal System.Action<RenderParams,Mesh,Matrix4x4[],int,int>? InspectSubmission;
 #endif
-        private void DrawPrepared(bool pressure=false,bool survey=false)
+        private void DrawPrepared(bool survey=false)
         {
             var poses=DirectPoses();
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            var stream=pressure || survey ? null : RidgePlantSubmission.Active;
-            if (stream!=null && stream.Begin(Time.frameCount,used,batches.Count))
-            {
-                foreach (var (level,bounds,start,count) in batches)
-                    stream.Add(level.Settings(bounds),level.Mesh,start,count);
-                if (stream.Submit(poses)) return;
-            }
-#endif
             foreach (var (level,bounds,start,count) in batches)
             {
                 var settings=level.Settings(bounds);
@@ -444,8 +795,88 @@ namespace Crossing
                 Graphics.RenderMeshInstanced(settings,level.Mesh,0,poses,count,start);
             }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            RidgePlantSubmission.Submitted(survey ? 0 : used,0,survey ? used : 0);
+            RidgePlantSubmission.Submitted(survey ? 0 : used,survey ? used : 0);
 #endif
+        }
+
+        private int probeFacePixels;
+        private float viewerFootprint;
+
+        // Bound screen span for a box anywhere in either perspective cone.
+        // The row derivative grows by sec^2 toward the corners. Use both
+        // actual target sizes, including a mirror resized independently.
+        internal static float ViewerFootprint(Camera lens,Camera mirror)
+        {
+            if(!lens || !mirror || !mirror.targetTexture) return 0;
+            var target=mirror.targetTexture;
+            return ViewerFootprint(lens,lens.pixelWidth,lens.pixelHeight,target.width,target.height);
+        }
+
+        // Binding a target to a disabled camera can still allocate it. The
+        // Null inspection uses the offscreen descriptors without binding them.
+        internal static float ViewerFootprint(Camera lens,int width,int height,int reflectedWidth,int reflectedHeight)
+        {
+            if(!lens || lens.orthographic || width<=0 || height<=0 || reflectedWidth<=0 || reflectedHeight<=0 ||
+                lens.transform.position.y<ValleyFall.Water) return 0;
+            var p=lens.projectionMatrix;
+            if (p.m30!=0 || p.m31!=0 || p.m32!=-1 || p.m33!=0 || p.m01!=0 || p.m10!=0 ||
+                p.m02!=0 || p.m12!=0 || p.m00<=0 || p.m11<=0 || !(lens.aspect>0)) return 0;
+            static float Corner(float tx,float ty,int w,int h) =>
+                Mathf.Max(w/tx,h/ty)*.5f*(1+tx*tx+ty*ty);
+            float direct=Corner(1/p.m00,1/p.m11,width,height);
+            float ty=Mathf.Tan(.5f*Mathf.Deg2Rad*RiverMirror.WideFieldOfView(lens.fieldOfView));
+            float reflected=Corner(ty*lens.aspect,ty,reflectedWidth,reflectedHeight);
+            // ReadLens already applies the owner's requested LOD bias when
+            // choosing an authored level. The final-tier handoff is measured
+            // in physical target pixels, shared with the ground material.
+            float limit=Mathf.Max(direct,reflected);
+            return float.IsFinite(limit) && limit>0 ? limit : 0;
+        }
+
+        private void SetFootprint(float pixels,int face)
+        {
+            if(cover!=null && cover.SetLens(pixels,face)) reusable=false;
+            if (viewerFootprint!=pixels) reusable=false;
+            viewerFootprint=pixels;
+            probeFacePixels=face;
+        }
+
+        internal static bool FitsViewer(Bounds area,Vector3 eye,float pixels,float span)
+        {
+            if(!(pixels>0) || !(span>0) || !float.IsFinite(pixels)) return false;
+            float radius=area.extents.magnitude;
+            float limit=radius*(1+2*pixels/span);
+            if(!(limit>0) || !float.IsFinite(limit)) return false;
+            return (eye-area.center).sqrMagnitude>limit*limit &&
+                (eye-Reflected(area).center).sqrMagnitude>limit*limit;
+        }
+        private int[]? proxyBuffer;
+
+        // The capture owner supplies the largest actual cube face. No supplied
+        // resolution means no substitution. Viewer preparation never reads it.
+        private const float MaxSpanPixels=4;
+        internal static bool FitsSurvey(Bounds area,System.ReadOnlySpan<Vector3> origins,
+            int maxProbeFacePixels,float pixels=MaxSpanPixels)
+        {
+            if(maxProbeFacePixels<=0 || origins.IsEmpty || !(pixels>0 && float.IsFinite(pixels))) return false;
+            // Keep near silhouettes in full detail on the public reflection.
+            // For two points on the same 90-degree face, |x/z| <= 1. Their
+            // horizontal span is at most facePixels * (extentX + extentZ) /
+            // nearestDepth. Use the largest axis pair for all faces and axes.
+            var e=area.extents;
+            float pair=Mathf.Max(e.x+e.y,Mathf.Max(e.y+e.z,e.z+e.x));
+            float limit=pair*(maxProbeFacePixels/pixels);
+            if(!(limit>0) || !float.IsFinite(limit)) return false;
+            foreach(var origin in origins)
+            {
+                var delta=area.center-origin;
+                // Each visible point's face depth is its largest absolute
+                // component. Lower bound that depth across the padded box.
+                float depth=Mathf.Max(Mathf.Abs(delta.x)-e.x,
+                    Mathf.Max(Mathf.Abs(delta.y)-e.y,Mathf.Abs(delta.z)-e.z));
+                if(!(depth>limit) || !float.IsFinite(depth)) return false;
+            }
+            return true;
         }
 
         // Reuse the exact ordered selection. Submit every batch every
@@ -454,6 +885,20 @@ namespace Crossing
                              System.ReadOnlySpan<Vector3> origins=default)
         {
             bool survey=!origins.IsEmpty;
+            RidgeShroud.RootMask roots=default;
+            if(!survey)
+            {
+                roots=pendingRoots;
+                ForgetRoots();
+                if(privateRoots && !roots.Active)
+                    throw new System.InvalidOperationException("Missing plant survey for this viewer.");
+            }
+            if(survey)
+            {
+                surveyOrigin=eye;
+                // Discard partial rows left by an interrupted preflight.
+                if(surveyCells!=null) foreach(var bins in surveyCells.Values) bins.Reset();
+            }
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
             IndividualSites=SpanSites=ReusedSites=0;
 #if UNITY_EDITOR
@@ -475,20 +920,33 @@ namespace Crossing
                 }
             }
 #endif
-            if (!survey && reusable && lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage &&
-                previous.Matches(frustum)) return true;
+            // The light and shadow receivers can move under a fixed lens.
+            // Never reuse a selection across a changing or withdrawn proof.
+            bool dynamicShadows=frustum.Shadows?.Active==true || frustum.Terrain!=null;
+            if (!survey && !dynamicShadows && reusable && cover?.Writing!=true &&
+                lastEye.Equals(eye) && lastScale==scale && lastFoliage==foliage &&
+                previous.Matches(frustum))
+            {
+                return true;
+            }
             reusable=false;
             batches.Clear();
             used=0;
             if (selected.Length<planted) selected=new int[planted];
             directReady=false;
+            PairedCrowns=SprayCrowns=0;
+            if(openCanopy!=null) System.Array.Clear(openCanopy,0,openCanopy.Length);
+            cover?.Begin(survey,observed);
             int first=0;
             foreach (Stand group in stands.Values)
             {
                 group.First=first;
-                group.Prepare(this,eye,scale,captured && !survey ? frustum : null,foliage,origins);
+                // Only the isolated public cube has no player frustum. On the
+                // very first viewer frame both live lenses are already known.
+                group.Prepare(this,eye,scale,survey ? null : frustum,foliage,origins,roots);
                 first+=group.Matrices.Count;
             }
+            cover?.Finish();
             // A public cube cannot seed a viewer selection or consume its
             // first-frame policy. The original occupancy bits remain intact.
             if (survey) return false;
@@ -498,7 +956,8 @@ namespace Crossing
                 lastScale=scale;
                 lastFoliage=foliage;
                 previous.Set(frustum.Direct,frustum.Mirror);
-                reusable=true;
+                previous.Crown=frustum.Crown;
+                reusable=!dynamicShadows;
             }
             captured = true;
             return false;
@@ -512,6 +971,62 @@ namespace Crossing
             used+=count;
         }
 
+        // Group opaque public rows by direction from this probe. A bin
+        // orders the rows only. Every draw keeps the full union of its real
+        // bounds and is charged to ALL intersecting faces, including seams.
+        // One payload per direction per shared LOD buffer. Flush at every
+        // stand boundary so unrelated meshes never share a batch.
+        private Vector3 surveyOrigin;
+        private Dictionary<int[],SurveyCells>? surveyCells;
+        private sealed class SurveyCells
+        {
+            private readonly int[] rows=new int[6*Capacity];
+            private readonly int[] counts=new int[6];
+            private readonly Bounds[] bounds=new Bounds[6];
+            private Level? active;
+
+            internal void Reset()
+            {
+                if(active==null) return;
+                System.Array.Clear(counts,0,counts.Length);
+                active=null;
+            }
+            internal static int Face(Vector3 delta)
+            {
+                int axis=Mathf.Abs(delta.x)>=Mathf.Abs(delta.z) ? 0 : 2;
+                if(Mathf.Abs(delta.y)>Mathf.Abs(delta[axis])) axis=1;
+                return 2*axis+(delta[axis]<0 ? 1 : 0);
+            }
+            internal void Add(RidgePlanting owner,Level level,int local,Bounds area)
+            {
+                if(active!=null && active!=level)
+                    throw new System.InvalidOperationException("Unflushed public canopy.");
+                active=level;
+                int face=Face(area.center-owner.surveyOrigin);
+                int n=counts[face];
+                if(n==0) bounds[face]=area;
+                else bounds[face].Encapsulate(area);
+                rows[face*Capacity+n]=local;
+                if(++counts[face]==Capacity) Emit(owner,level,face);
+            }
+            private void Emit(RidgePlanting owner,Level level,int face)
+            {
+                int n=counts[face];
+                if(n==0) return;
+                System.Array.Copy(rows,face*Capacity,owner.selected,owner.used,n);
+                owner.batches.Add((level,bounds[face],owner.used,n));
+                owner.used+=n;
+                counts[face]=0;
+            }
+            internal void Flush(RidgePlanting owner,Level level)
+            {
+                if(active==null) return;
+                if(active!=level) throw new System.InvalidOperationException("Public canopy owner changed.");
+                for(int i=0;i<6;i++) Emit(owner,level,i);
+                active=null;
+            }
+        }
+
         internal bool RetireDrawCache()
         {
             if (selected.Length==0) return false;
@@ -520,6 +1035,14 @@ namespace Crossing
 #endif
             reusable=false;
             batches.Clear();
+            surveyCells=null;
+            openCanopy=null;
+            pairedBuffer=sprayBuffer=middleShadowBuffer=lastShadowBuffer=null;
+            foreach(var stand in stands.Values)
+            {
+                stand.ReleaseCrowns();
+                stand.ReleaseShadowGeometry();
+            }
             selected=System.Array.Empty<int>();
             direct=System.Array.Empty<Matrix4x4>();
             directReady=false;
@@ -545,6 +1068,7 @@ namespace Crossing
             System.Action<RenderParams,Mesh,Matrix4x4[],int,int> visit,float foliage)
         {
             bool reused=Prepare(eye,scale,planes,foliage);
+            cover?.Publish(false,eye);
             var poses=DirectPoses();
             foreach (var (level,bounds,start,count) in batches)
                 visit(level.Settings(bounds),level.Mesh,poses,start,count);
@@ -585,6 +1109,28 @@ namespace Crossing
         internal static Matrix4x4 PlantPose(Matrix4x4 matrix,Vector3 factor) =>
             factor.Equals(Vector3.one) ? matrix : matrix*Matrix4x4.Scale(factor);
 
+        // An upright fir can spread sideways without becoming taller. Derive
+        // its fine-to-middle LOD from the scaled span of the whole native kit.
+        // The authored scalar still sets the outer levels, caster reach and
+        // bounds. Paired wood and leaf kits must change level together.
+        private static float MaxAxis(Vector3 v) => Mathf.Max(v.x,Mathf.Max(v.y,v.z));
+
+        private static Vector3 DetailAxes(Vector3 span)
+        {
+            float longest=MaxAxis(span);
+            if(!(longest>0) || float.IsInfinity(longest) ||
+                !(span.x>=0 && span.y>=0 && span.z>=0))
+                throw new System.InvalidOperationException("Invalid planting detail bounds.");
+            return span/longest;
+        }
+
+        private static float FineDiameter(Vector3 axes,Vector3 scale,float size,float outer)
+        {
+            if(axes==Vector3.zero) return outer;
+            var lengths=new Vector3(Mathf.Abs(scale.x),Mathf.Abs(scale.y),Mathf.Abs(scale.z));
+            return Mathf.Min(outer,size*MaxAxis(Vector3.Scale(axes,lengths))+2*WindMargin);
+        }
+
         // Skip runs in planting order, without sorting or changing the
         // indices used to pair a stripped trunk with its leaves.
         private struct Block
@@ -592,17 +1138,7 @@ namespace Crossing
             internal const int Length=32;
             private Vector3 min,max;
             private float smallest,largest;
-            private uint covered, unseen;
-
-            internal bool Unseen(int i)=>(unseen&(1u<<(i%Length)))!=0;
-
-            internal bool Mask(int i,bool hide)
-            {
-                if (Unseen(i)==hide) return false;
-                unseen^=1u<<(i%Length);
-                Retained=null;
-                return true;
-            }
+            private uint covered;
             internal Level? Retained;
             internal Bounds Prefix,Result;
             internal bool HasPrefix;
@@ -614,11 +1150,11 @@ namespace Crossing
                 smallest=float.PositiveInfinity;
             }
 
-            internal void Include(Vector3 centre,float extent)
+            internal void Include(Vector3 centre,float extent,float fine)
             {
                 min=Vector3.Min(min,centre);
                 max=Vector3.Max(max,centre);
-                smallest=Mathf.Min(smallest,Mathf.Abs(extent));
+                smallest=Mathf.Min(smallest,Mathf.Abs(fine));
                 largest=Mathf.Max(largest,Mathf.Abs(extent));
             }
 
@@ -628,6 +1164,8 @@ namespace Crossing
                 covered=occupied ? covered|bit : covered&~bit;
                 Retained=null;
             }
+
+            internal bool Near(in TreePlate plate)=>plate.Near(min,max);
 
             internal void Include(Bounds box)
             {
@@ -642,7 +1180,6 @@ namespace Crossing
                 smallest=Mathf.Min(smallest,b.smallest);
                 largest=Mathf.Max(largest,b.largest);
                 covered|=b.covered;
-                unseen|=b.unseen;
                 Retained=null;
             }
 
@@ -664,7 +1201,7 @@ namespace Crossing
             internal bool TrySpan(Vector3 eye,float scale,Views planes,Level[] levels,out Level? level)
             {
                 level=null;
-                if ((covered|unseen)!=0) return false;
+                if (covered!=0) return false;
                 float x=eye.x<min.x ? eye.x-min.x : eye.x>max.x ? eye.x-max.x : 0;
                 float y=eye.y<min.y ? eye.y-min.y : eye.y>max.y ? eye.y-max.y : 0;
                 float z=eye.z<min.z ? eye.z-min.z : eye.z>max.z ? eye.z-max.z : 0;
@@ -689,7 +1226,7 @@ namespace Crossing
                         break;
                     }
                 }
-                return level==null || level.RetainOffscreen || Contained(planes);
+                return level==null || level.RetainOffscreen && planes.Shadows?.Active!=true || Contained(planes);
             }
 
             internal bool Contained(Views planes)
@@ -717,9 +1254,9 @@ namespace Crossing
             }
         }
 
-        private sealed class Stand
+        private sealed partial class Stand
         {
-            private readonly List<(Vector3 center,float extent,bool covered)> sites = new();
+            private readonly List<(Vector3 center,float extent,float fine,bool covered)> sites = new();
             internal readonly List<Matrix4x4> Matrices = new();
             internal int First;
             private readonly List<Block> blocks = new();
@@ -744,36 +1281,69 @@ namespace Crossing
                 dirty=false;
             }
             private readonly Level[] levels;
+            private readonly Material plantMaterial;
+            private readonly Shader? opaqueShader;
+            private readonly string? proxySpecies;
+            private readonly Vector3 crownHalfSize,detailAxes;
+            private Level? proxy;
             private readonly float size;
             private readonly Vector3 focus;
             private readonly Vector3 factor;
             private readonly float casterThreshold=float.PositiveInfinity;
-            private readonly bool low;
+            private readonly bool low,rooted,herb;
+            private int coverKind=-1;
+            private Bounds silhouette;
+            internal void BindSheet(GroundCover sheet,int kind)
+            {
+                var mesh=levels[levels.Length-1].Mesh;
+                if (!sheet.Palette(kind,mesh)) return;
+                coverKind=kind;
+                silhouette=mesh.bounds;
+            }
             internal readonly bool Trunk;
+            internal readonly bool Timber;
             internal float Shed;
 
             internal Stand(string name, Material material, int layer, List<int[]> buffers,
-                RidgeScaleSnapshot scale,bool shadows,bool combinedCrowns)
+                RidgeScaleSnapshot scale,bool shadows,bool combinedCrowns,Mesh[]? strata)
             {
                 var settings = new RenderParams(material) {
                     layer = layer, shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off,
                     receiveShadows = true, lightProbeUsage = LightProbeUsage.Off
                 };
                 var prefab = RidgeKit.RequirePrefab(name);
+                plantMaterial=material;
+                if(material.shader.name=="Crossing/ValleySurface") opaqueShader=material.shader;
+                if(name is "Fir" or "FirWide" or "LarchWide" or "StrandSedge" or "NurseryGreen" or
+                    "NurseryBloom" or "QuayTierLeaf" or "QuayParasolLeaf" or "QuayUprightLeaf")
+                    proxySpecies=name;
                 factor=PlantFactor(name,prefab.transform.localScale,scale);
                 Trunk=name.EndsWith("Wood",System.StringComparison.Ordinal);
+                var inventory=TreeInventory.Role(name);
+                Timber=inventory.part!=0;
                 low=Understory(name);
+                herb=low && name!="BeachcombOre";
+                // Mineral strata and the public ground-cover sheet have
+                // no mutable roots. A removable lot includes its low plants.
+                rooted=strata==null && (!low || layer==8);
                 var group = prefab.GetComponent<LODGroup>();
-                size = group.size;
-                focus = group.localReferencePoint;
+                size = strata==null ? group.size : 2;
+                focus = strata==null ? group.localReferencePoint : Vector3.zero;
                 // Plant LODs have one identity child. Wind is evaluated after
                 // transformation and may extend past the rest bounds.
                 var lods = group.GetLODs();
+                Bounds kit=default;
                 levels = new Level[lods.Length];
                 float earlier=float.PositiveInfinity;
                 for (int i=0;i<levels.Length;i++)
                 {
-                    Mesh mesh = lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh;
+                    Mesh mesh = strata==null ? lods[i].renderers[0].GetComponent<MeshFilter>().sharedMesh : strata[i];
+                    if(i==0) kit=mesh.bounds;
+                    else kit.Encapsulate(mesh.bounds);
+                    // One authored box per final mesh. The sphere is loose
+                    // for both tall crowns and low, spreading ground plants.
+                    if(i==lods.Length-1 && proxySpecies!=null)
+                        crownHalfSize=mesh.bounds.extents;
                     // A broadleaf's last separate wood tier is still the
                     // middle crown tier. Only the leaf kit has the distant,
                     // combined proxy. Keep the branch shadow attached to its
@@ -781,7 +1351,7 @@ namespace Crossing
                     bool retain = i==0 || !low && (i<lods.Length-1 ||
                         Trunk && lods[i].screenRelativeTransitionHeight>0);
                     if (i == buffers.Count) buffers.Add(new int[Capacity]);
-                    // A standing Estuary broadleaf already carries the bole and
+                    // A standing broadleaf already carries the bole and
                     // crown in one distant mesh. Let that visible proxy shade
                     // its own ground. Do not retain remote offscreen sectors
                     // or submit a second tree just to obtain its shadow.
@@ -789,12 +1359,106 @@ namespace Crossing
                     bool combined=combinedCrowns && i==lods.Length-1 &&
                         name.EndsWith("Leaf",System.StringComparison.Ordinal);
                     if (!retain && !combined) tier.shadowCastingMode=ShadowCastingMode.Off;
+                    // Unlit stands never cast. Combined far crowns can still
+                    // shade visible ground even outside both colour frusta.
+                    retain=tier.shadowCastingMode!=ShadowCastingMode.Off;
                     levels[i] = new Level(this,mesh,lods[i].screenRelativeTransitionHeight,
                         retain,buffers[i],tier,earlier);
                     earlier=Mathf.Min(earlier,levels[i].threshold);
                     if (retain) casterThreshold=Mathf.Min(casterThreshold,levels[i].threshold);
                 }
+                // Keep the first noncasting transition at exactly its former
+                // distance. In particular, small herbs stop casting at LOD1.
+                if(strata==null && Timber && inventory.species==0 && levels.Length>=3 &&
+                   levels[0].RetainOffscreen==levels[1].RetainOffscreen)
+                    detailAxes=DetailAxes(kit.size);
             }
+
+            // Use only the next mesh of the same authored plant. Ferns and
+            // sedges do not cast at ordinary LOD1. Only an existing LOD0
+            // shadow-only draw may borrow their LOD1 geometry. The visible
+            // tier, material, caster eligibility and plant pose stay unchanged.
+            internal static bool ShadowPair(string? species,bool ground,bool middleCasts) =>
+                ground ? !middleCasts && species is ("NurseryGreen" or "StrandSedge") :
+                    middleCasts && species is ("QuayUprightLeaf" or "QuayParasolLeaf" or "QuayTierLeaf" or
+                        "Fir" or "FirWide" or "LarchWide");
+
+            internal Level? ShadowTier(Level source)
+            {
+                if (levels.Length!=3 || !source.RetainOffscreen ||
+                    !ShadowPair(proxySpecies,low,levels[1].RetainOffscreen))
+                    return null;
+                var next=source==levels[0] ? levels[1] : !low && source==levels[1] ? levels[2] : null;
+                if (next==null || !(source.threshold>next.threshold && levels[1].threshold>0))
+                    return null;
+                var mesh=next.Mesh;
+                if (!mesh || mesh.subMeshCount!=1 || mesh.GetTopology(0)!=MeshTopology.Triangles ||
+                    mesh.GetIndexCount(0)==0 || mesh.GetIndexCount(0)>=source.Mesh.GetIndexCount(0))
+                    throw new System.InvalidOperationException("Invalid authored plant shadow tier.");
+                return next;
+            }
+            private Level? middleShadow,lastShadow;
+            internal void ReleaseShadowGeometry()=>middleShadow=lastShadow=null;
+
+            // The water camera replaces the symmetric depth clip with its
+            // oblique plane. Only the four shared side planes can disprove a
+            // colour contribution here. Include a guard for view rounding.
+            private static bool CouldMirror(Plane[] planes,Bounds box)
+            {
+                var c=box.center;
+                var e=box.extents;
+                for(int j=0;j<4;j++)
+                {
+                    var n=planes[j].normal;
+                    float support=Mathf.Abs(n.x)*e.x+Mathf.Abs(n.y)*e.y+Mathf.Abs(n.z)*e.z;
+                    if(planes[j].GetDistanceToPoint(c)+support< -WindMargin) return false;
+                }
+                return true;
+            }
+
+            // A soft light may use the next complete authored silhouette,
+            // with unchanged caster eligibility and the same root and wind.
+            // The union must be outside all visible colour contributions and
+            // the receiving lenses must still match, including local lights.
+            internal static bool IndependentShade(Views planes,int cameras,Bounds box,Bounds replacement,
+                float diameter,float threshold)
+            {
+                var proof=planes.Shadows;
+                if(proof==null || !proof.Active || cameras==0) return false;
+                var union=box;
+                union.Encapsulate(replacement);
+                var terrain=planes.Terrain;
+                // Camera-only selection has no occlusion proof. Require both
+                // wind-expanded meshes to leave every active colour frustum.
+                if(((cameras&1)!=0 && GeometryUtility.TestPlanesAABB(planes.Direct,union) &&
+                    terrain?.Visible(union,false)!=false) ||
+                   ((cameras&2)!=0 && CouldMirror(planes.Mirror,Reflected(union)) &&
+                    terrain?.Visible(union,true)!=false)) return false;
+                int Receivers(Bounds area)=>(terrain?.Receivers(planes,area,false) ??
+                    proof.Receivers(planes.Direct,planes.Mirror,area))&cameras;
+                int wanted=Receivers(box);
+                return wanted!=0 && proof.CanFilter(planes.Direct,planes.Mirror,union,wanted,diameter,threshold) &&
+                    Receivers(union)==wanted;
+            }
+
+            private Level OffscreenTier(Level original,int site,Views planes,int cameras,RidgePlanting owner)
+            {
+                // Keep separate scratch for simultaneously open L0 and L1
+                // batches. A silhouette can never be demoted again by Route.
+                if(levels.Length!=3 || !ShadowPair(proxySpecies,low,levels[1].RetainOffscreen) ||
+                   original==levels[2]) return original;
+                bool fine=original==levels[0];
+                var next=levels[fine ? 1 : 2];
+                if(!IndependentShade(planes,cameras,original.Box(site),next.Box(site),
+                    Diameter(site),original.threshold)) return original;
+                var shadow=fine ? middleShadow : lastShadow;
+                if(shadow!=null) return shadow;
+                if(ShadowTier(original)!=next) return original;
+                if(fine) return middleShadow=new Level(original,next,owner.middleShadowBuffer??=new int[Capacity]);
+                return lastShadow=new Level(original,next,owner.lastShadowBuffer??=new int[Capacity]);
+            }
+
+            internal float Diameter(int site)=>sites[site].extent;
 
             internal void Add(Matrix4x4 matrix,RidgePlanting owner)
             {
@@ -807,14 +1471,14 @@ namespace Crossing
                 dirty=true;
                 if (sites.Count%Block.Length==0) blocks.Add(new Block(center));
                 var block=blocks[blocks.Count-1];
-                block.Include(center,extent);
+                float fine=FineDiameter(detailAxes,s,size,extent);
+                block.Include(center,extent,fine);
                 foreach(var level in levels) block.Include(level.CacheBounds(matrix));
-                bool covered=areas!=null && Covered(matrix,areas,owner);
+                bool covered=areas!=null ? Covered(matrix,areas,owner) : Timber && owner.Trimmed(matrix);
                 block.Cover(sites.Count,covered);
-                if (!low && owner.surveyedRoots>=0) block.Mask(sites.Count,true);
                 blocks[blocks.Count-1]=block;
                 Matrices.Add(matrix);
-                sites.Add((center,extent,covered));
+                sites.Add((center,extent,fine,covered));
             }
 
             internal void NearestTrunk(Vector3 near,ref float best,ref Vector3 root,ref float height)
@@ -830,32 +1494,72 @@ namespace Crossing
                 }
             }
 
-            // Keep discovery independent of occupation. Either can change
-            // at a paused tick. Only invalidate altered runs and their parent.
-            internal bool ObserveRoots(RidgeShroud.Ground ground)
+            // Nurse trees and riparian clumps share the solid tree kits.
+            // Check each authored tier with wind before pairing the parts
+            // by their socket. A surviving solid stem must remain visible.
+            internal bool Brush(int index,in TreePlate plate,RidgeMap survey,HashSet<(int X,int Y)> roots,
+                RidgePlanting owner)
             {
-                if (low) return false;
-                bool changed=false;
-                for (int first=0;first<sites.Count;first+=Block.Length)
+                foreach(var level in levels)
                 {
-                    var block=blocks[first/Block.Length];
-                    int end=Mathf.Min(first+Block.Length,sites.Count);
-                    bool update=false;
-                    for (int i=first;i<end;i++) update|=block.Mask(i,ground.HiddenRoot(Matrices[i]));
-                    if (!update) continue;
-                    blocks[first/Block.Length]=block;
-                    changed=dirty=true;
+                    var area=level.Box(index);
+                    if(!plate.Intersects(area)) continue;
+                    var pose=Matrices[index];
+                    var point=Socket(pose,survey.MainY);
+                    if(roots.Contains(point)) return false;
+                    if(!survey.HighlandRoot(point.X,point.Y)) return roots.Add(point);
+                    var fit=plate.Fit(pose.GetColumn(3),area);
+                    if(fit.x>=1 && fit.y>=1) continue;
+                    var limits=owner.wallFit??=new Dictionary<(int,int),Vector2>();
+                    limits[point]=limits.TryGetValue(point,out var prior) ? Vector2.Min(fit,prior) : fit;
                 }
-                return changed;
+                return false;
             }
 
-            internal void Occupied(List<Rect> areas,RidgePlanting owner)
+            internal void Brush(in TreePlate plate,RidgeMap survey,HashSet<(int X,int Y)> roots,RidgePlanting owner)
+            {
+                for(int b=0;b<blocks.Count;b++)
+                {
+                    if(!blocks[b].Near(plate)) continue;
+                    int end=Mathf.Min((b+1)*Block.Length,sites.Count);
+                    for(int i=b*Block.Length;i<end;i++) Brush(i,plate,survey,roots,owner);
+                }
+            }
+
+            // Do not edit the immutable catalogue. The public survey and
+            // every new perspective start from the original tree.
+            private RidgePlanting? viewerFit;
+            internal Matrix4x4 FramePose(int index)
+            {
+                var m=Matrices[index];
+                if(viewerFit?.wallFit is {} limits &&
+                    limits.TryGetValue(Socket(m,viewerFit.surveyY),out var fit))
+                {
+                    m.m00*=fit.x; m.m01*=fit.x; m.m02*=fit.x;
+                    m.m20*=fit.y; m.m21*=fit.y; m.m22*=fit.y;
+                }
+                return m;
+            }
+
+#if UNITY_EDITOR
+            internal bool WallBatch(int[] selected,int start,int count)
+            {
+                if(viewerFit?.wallFit is not {} limits) return false;
+                for(int i=start;i<start+count;i++)
+                    if(limits.ContainsKey(Socket(Matrices[selected[i]],viewerFit.surveyY))) return true;
+                return false;
+            }
+#endif
+
+            internal void Occupied(List<Rect>? areas,RidgePlanting owner)
             {
                 dirty=true;
                 for (int i=0; i<sites.Count; i++)
                 {
                     var site=sites[i];
-                    site.covered=Covered(Matrices[i],areas,owner);
+                    bool covered=areas!=null ? Covered(Matrices[i],areas,owner) : owner.Trimmed(Matrices[i]);
+                    if (coverKind>=0 && covered!=site.covered) owner.cover!.Dirty=true;
+                    site.covered=covered;
                     sites[i]=site;
                     var block=blocks[i/Block.Length];
                     block.Cover(i,site.covered);
@@ -863,26 +1567,54 @@ namespace Crossing
                 }
             }
 
-            private static bool Covered(Matrix4x4 m,List<Rect> areas,RidgePlanting owner)
+            private bool Covered(Matrix4x4 m,List<Rect> areas,RidgePlanting owner)
             {
                 var foot=new Vector2(m.m03,m.m23);
                 if (owner.InDrive(foot)) return true;
-                foreach (var area in areas)
-                    if (area.Contains(foot)) return true;
+                for(int i=0;i<areas.Count;i++)
+                {
+                    var area=areas[i];
+                    if(!area.Contains(foot)) continue;
+                    if(!ReferenceEquals(areas,owner.clear) || owner.occupiedSites==null || i>=owner.occupiedSites.Count)
+                        return true;
+                    var site=owner.occupiedSites[i];
+                    if(site.Kind!=Hull.Base || WorkedBed(site,foot,owner.surveyY,
+                        .5f*area.width-site.HalfX*.001f,herb)) return true;
+                }
                 return false;
             }
 
             internal void Prepare(RidgePlanting owner,Vector3 eye,float scale,Views? planes,float foliage,
-                                  System.ReadOnlySpan<Vector3> origins)
+                                  System.ReadOnlySpan<Vector3> origins,in RidgeShroud.RootMask roots)
             {
                 bool survey=!origins.IsEmpty;
+                viewerFit=Timber && !survey && owner.wallFit is { Count:>0 } ? owner : null;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                 owner.decisions?.Begin(this,sites.Count);
 #endif
                 // Stripping can retain the last wood tier beyond the normal
                 // transition. The coarse bounds must include its shadow.
                 bool forceCaster=Trunk && Shed>0 && levels[levels.Length-1].RetainOffscreen;
-                bool spans=foliage>=1 && planes!=null && Shed==0;
+                var sheet=coverKind>=0 && owner.cover?.Active==true ? owner.cover : null;
+                bool cells=survey && opaqueShader && plantMaterial.shader==opaqueShader &&
+                    plantMaterial.renderQueue==(int)RenderQueue.Geometry &&
+                    !plantMaterial.IsKeywordEnabled(RidgePlantSubmission.Keyword) &&
+                    RidgePlantSubmission.Compatible(plantMaterial.GetFloat("_Surface"),plantMaterial.GetFloat("_BronzeFinish"));
+                bool reducedViewer=!survey && owner.viewerFootprint>0 && proxySpecies!=null;
+                pendingCrowns=false;
+                joined?.BeginPatches();
+                bool canopy=reducedViewer && crownHalfSize.y>0 && planes!=null && !low &&
+                    opaqueShader && plantMaterial.shader==opaqueShader &&
+                    plantMaterial.renderQueue==(int)RenderQueue.Geometry;
+                var spraysInWater=reducedViewer && low && owner.waterDetail.Active &&
+                    (owner.viewerCameras&2)!=0 && opaqueShader && plantMaterial.shader==opaqueShader &&
+                    plantMaterial.renderQueue==(int)RenderQueue.Geometry ? owner.mirrorSprays : null;
+                spraysInWater?.Begin();
+                bool pair=canopy && !owner.combinedCrowns && !owner.PrivateGround &&
+                    Shed==0 && owner.Loss==0 && owner.clearTrees==null;
+                bool checkRoots=rooted && roots.Active;
+                bool spans=!checkRoots && planes?.Terrain==null && !reducedViewer && sheet==null && foliage>=1 && planes!=null && Shed==0 &&
+                    owner.viewerCameras==3;
                 bool grouped=spans && blocks.Count>1;
                 if (grouped && dirty) RebuildSections();
                 for(int first=0;first<sites.Count;first+=Block.Length)
@@ -912,16 +1644,19 @@ namespace Crossing
                             continue;
                         }
                     }
-                    if (planes!=null && !forceCaster && block.Hidden(eye,scale,casterThreshold,planes)) continue;
+                    // A new sheet includes the whole ground, even behind this lens.
+                    if (sheet?.Writing!=true && planes!=null && !forceCaster &&
+                        block.Hidden(eye,scale,casterThreshold,planes)) continue;
                     // A mixed level run can still fit wholly in one view.
-                    var clipping=planes!=null && block.Contained(planes) ? null : planes;
+                    var clipping=planes!=null && planes.Terrain==null &&
+                        owner.viewerCameras==3 && block.Contained(planes) ? null : planes;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                     owner.IndividualSites+=end-first;
 #endif
                     for(int i=first;i<end;i++)
                     {
-                        var (center,extent,covered)=sites[i];
-                        if (!survey && (covered || block.Unseen(i))) continue;
+                        var (center,extent,fine,covered)=sites[i];
+                        if (!survey && covered) continue;
                         // A stripped fork needs its own last LOD because the
                         // distant leaf proxy normally includes the trunk.
                         bool stripped=Shed>0 && Mathf.Repeat((i+1)*.618034f,1)<Shed;
@@ -935,13 +1670,88 @@ namespace Crossing
                                 distance=Mathf.Min(distance,(origins[j]-center).sqrMagnitude);
                         // Only distant scenic trees. Never introduce a new
                         // cull at the last authored level or affect a grove.
-                        float detail=foliage<1 && distance>60*60 ? projected*foliage : projected;
+                        float bias=foliage<1 && distance>60*60 ? foliage : 1;
+                        float detail=projected*bias;
+                        float upper=fine*scale*bias;
                         foreach (Level level in levels)
-                            if (detail*detail >= level.threshold*distance ||
+                            if ((level==levels[0] ? upper*upper : detail*detail) >= level.threshold*distance ||
                                 (level==levels[levels.Length-1] &&
                                  (stripped || projected*projected>=level.threshold*distance)))
                             {
-                                level.Add(owner,i,clipping);
+                                // A hidden trunk may overhang a visible cell.
+                                // Reject it before any direct, shadow, water
+                                // or combined crown can claim a contribution.
+                                if(checkRoots && roots.HiddenRoot(Matrices[i])) break;
+                                // Choose from already admitted, noncasting far plants.
+                                // Keep every site's original pose, species and bounds.
+                                // Author the whole viewer sheet, but count and substitute
+                                // only rows the current final, noncasting LOD would submit.
+                                if(sheet!=null && sheet.Replace(coverKind,silhouette,Matrices[i],extent,eye,origins,
+                                    level==levels[levels.Length-1] && !level.RetainOffscreen))
+                                {
+                                    if(clipping==null || InView(clipping,level.Box(i)))
+                                        sheet.Count(coverKind,Matrices[i].GetColumn(3));
+                                    break;
+                                }
+                                var draw=clipping?.Shadows?.Active==true && level.RetainOffscreen && proxySpecies!=null ?
+                                    OffscreenTier(level,i,clipping,owner.viewerCameras,owner) : level;
+                                bool reflected=reducedViewer && !level.RetainOffscreen && planes!=null &&
+                                    owner.ReflectionOnly(planes,level.Box(i));
+                                if(reflected && level!=levels[levels.Length-1])
+                                {
+                                    // Keep the authored last mesh at infinity. Never turn
+                                    // a caster into a noncaster, or expose a silhouette to
+                                    // the other camera through a change in mesh bounds.
+                                    var last=levels[levels.Length-1];
+                                    var root=center;
+                                    root.y=2*ValleyFall.Water-root.y;
+                                    float image=detail*owner.waterDetail.Ratio;
+                                    if(!last.RetainOffscreen && image*image<level.threshold*(eye-root).sqrMagnitude &&
+                                       owner.ReflectionOnly(planes!,last.Box(i))) draw=last;
+                                }
+                                if((survey || reducedViewer) && proxySpecies!=null &&
+                                    draw==levels[levels.Length-1] && !draw.RetainOffscreen)
+                                {
+                                    if(clipping!=null && !owner.Contributes(clipping,draw.Box(i),false)) break;
+                                    Vector4 waterFootprint=default;
+                                    bool tiny=survey ? FitsSurvey(draw.Box(i),origins,owner.probeFacePixels) :
+                                        reflected ? owner.waterDetail.Project(draw.Box(i),MaxSpanPixels,out waterFootprint) :
+                                        canopy ? FitsSpan(owner,planes!,draw,i,eye,MaxSpanPixels) :
+                                        owner.FitsCameras(draw.Box(i),eye,owner.viewerFootprint,MaxSpanPixels);
+                                    // Retest small ground sprays with the same four-pixel
+                                    // limit, including the transformed mesh and wind. Keep
+                                    // each pose. Only the earlier water test proved screen
+                                    // cells eligible for reflection-density merging.
+                                    bool measuredWaterCell=reflected && tiny;
+                                    if(!tiny && !survey && low && planes!=null)
+                                        tiny=planes.Crown.Fits(draw.Box(i).center,crownHalfSize,Matrices[i],
+                                            owner.directPixels,owner.reflectionPixels,reflected ? 2 : owner.viewerCameras);
+                                    if(tiny)
+                                    {
+                                        var authored=draw;
+                                        draw=proxy??=authored.DistantPlant(owner,proxySpecies);
+                                        if(measuredWaterCell && draw.Reduced && spraysInWater!=null &&
+                                            spraysInWater.Covered(waterFootprint)) break;
+                                        if(pair && draw.Reduced && OfferCrown(owner,authored,draw,i,planes!))
+                                        {
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+                                            // Classify the accepted source immediately. An actual pair
+                                            // is counted separately from the two retained decisions.
+                                            owner.decisions?.Through(owner,i);
+                                            owner.decisions?.Through(owner,i+1,draw);
+#endif
+                                            break;
+                                        }
+                                    }
+                                    else if(survey ? cells && !low && crownHalfSize.y>0 &&
+                                        FitsSurvey(draw.Box(i),origins,owner.probeFacePixels,SprayPixels) :
+                                        MiddleVisible(owner,planes,draw,i,eye,reflected,canopy))
+                                    {
+                                        draw=sprays??=draw.MassLevel(owner,proxySpecies,false);
+                                        if(draw.Reduced) owner.SprayCrowns++;
+                                    }
+                                }
+                                draw.Add(owner,i,clipping,cells);
                                 break;
                             }
                     }
@@ -949,11 +1759,16 @@ namespace Crossing
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                 owner.decisions?.Through(owner,sites.Count);
 #endif
-                foreach (var level in levels) level.Flush(owner);
+                if(cells && sprays is { Reduced:true }) sprays.Flush(owner,true);
+                FinishCrowns(owner);
+                foreach (var level in levels) level.Flush(owner,cells);
+                if(proxy!=null && proxy.Reduced) proxy.Flush(owner,cells);
+                middleShadow?.Flush(owner,cells);
+                lastShadow?.Flush(owner,cells);
             }
         }
 
-        private sealed class Level
+        private sealed partial class Level
         {
             internal readonly Mesh Mesh;
             internal float Top => Mesh.bounds.max.y;
@@ -965,11 +1780,12 @@ namespace Crossing
             private Bounds bounds;
             internal readonly bool RetainOffscreen;
             internal readonly float Earlier;
-            private readonly List<Bounds> boxes = new();
+            private readonly List<Bounds> boxes;
 
             internal Level(Stand source,Mesh mesh,float ratio,bool retain,int[] indices,RenderParams settings,float earlier)
             {
                 Mesh = mesh;
+                boxes=new List<Bounds>();
                 RetainOffscreen = retain;
                 Earlier=earlier;
                 Source=source;
@@ -978,7 +1794,78 @@ namespace Crossing
                 threshold = ratio * ratio;
             }
 
-            internal Bounds Box(int local)=>boxes[local];
+            // One shared resource per species. No generated Unity objects, no
+            // duplicate per-site cache. Stands flush serially, like the LOD buffers.
+            internal readonly bool Reduced;
+            private Level(Level original,Mesh mesh,int[] buffer)
+            {
+                Reduced=true;
+                Mesh=mesh;
+                Source=original.Source;
+                boxes=original.boxes;
+                RetainOffscreen=original.RetainOffscreen;
+                settings=original.settings;
+                threshold=original.threshold;
+                Earlier=original.Earlier;
+                indices=buffer;
+            }
+
+            internal Level DistantPlant(RidgePlanting owner,string species)
+            {
+                if(settings.shadowCastingMode!=ShadowCastingMode.Off ||
+                    settings.material.renderQueue>(int)RenderQueue.GeometryLast) return this;
+                string key="Survey"+species;
+                var reduced=Resources.Load<Mesh>("Valley/"+key);
+                if(!Compatible(Mesh,reduced,key))
+                {
+                    Debug.LogWarning("Invalid distant plant "+key+". Retaining the authored level.");
+                    return this;
+                }
+                return new Level(this,reduced,owner.proxyBuffer??=new int[Capacity]);
+            }
+
+            // Match every ValleySurface.Input channel, including the edge
+            // tags for wind and cutouts. A missing or malformed proxy must
+            // never make the workload look smaller than the geometry drawn.
+            internal static bool Compatible(Mesh original,Mesh candidate,string key,bool pair=false)
+            {
+                if(!candidate || candidate.name!=key ||
+                    (pair ? !PairedBounds(candidate) : !candidate.bounds.Equals(original.bounds)) ||
+                    candidate.vertexCount<=0 || candidate.subMeshCount!=1 ||
+                    candidate.GetTopology(0)!=MeshTopology.Triangles) return false;
+                uint count=candidate.GetIndexCount(0);
+                bool Channel(VertexAttribute attr,int width)=>candidate.HasVertexAttribute(attr) &&
+                    candidate.GetVertexAttributeDimension(attr)==width &&
+                    candidate.GetVertexAttributeFormat(attr)==original.GetVertexAttributeFormat(attr);
+                return count>0 && count%3==0 && count<original.GetIndexCount(0) &&
+                    Channel(VertexAttribute.Position,3) && Channel(VertexAttribute.Normal,3) &&
+                    Channel(VertexAttribute.Color,4) && Channel(VertexAttribute.TexCoord0,4);
+            }
+
+            internal readonly Level? ShadowSource;
+            private readonly Level? shadowShape;
+            internal bool ShadowGeometry=>ShadowSource!=null;
+            internal Level(Level original,Level authored,int[] buffer)
+            {
+                ShadowSource=original;
+                shadowShape=authored;
+                Mesh=authored.Mesh;
+                Source=original.Source;
+                boxes=original.boxes;
+                RetainOffscreen=original.RetainOffscreen;
+                settings=original.settings;
+                threshold=original.threshold;
+                Earlier=original.Earlier;
+                indices=buffer;
+            }
+
+            internal Bounds Box(int local)
+            {
+                if(patches!=null) return patches[local].Bounds;
+                var area=boxes[local];
+                if(shadowShape!=null) area.Encapsulate(shadowShape.boxes[local]);
+                return area;
+            }
 
             internal Bounds CacheBounds(Matrix4x4 matrix)
             {
@@ -994,23 +1881,45 @@ namespace Crossing
                 Vector3 e=Axis(Vector3.right*span.x) + Axis(Vector3.up*span.y)
                     + Axis(Vector3.forward*span.z);
                 var area=new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*(2*WindMargin));
+                // Include the stem in the horizontal envelope even when a
+                // separate leaf tier grows entirely to one side. Pulling
+                // branches inwards can then never exceed the cached bounds.
+                if(Source.Timber && (e.x<Mathf.Abs(area.center.x-matrix.m03) ||
+                    e.z<Mathf.Abs(area.center.z-matrix.m23)))
+                {
+                    var foot=new Vector3(matrix.m03,area.center.y,matrix.m23);
+                    area.Encapsulate(foot-new Vector3(WindMargin,0,WindMargin));
+                    area.Encapsulate(foot+new Vector3(WindMargin,0,WindMargin));
+                }
                 boxes.Add(area);
                 return area;
             }
 
             internal void Copy(int[] selected,int first,Matrix4x4[] target,int start,int length)
             {
-                for (int i=0;i<length;i++) target[start+i]=Source.Matrices[selected[first+i]];
+                for (int i=0;i<length;i++)
+                {
+                    int index=selected[first+i];
+                    target[start+i]=ExpectedPose(index);
+                }
             }
 
-            internal void Add(RidgePlanting owner,int index,Views? planes)
+            internal void Add(RidgePlanting owner,int index,Views? planes,bool cells)
             {
-                var area = boxes[index];
-                if (!RetainOffscreen && planes!=null && !InView(planes,area)) return;
+                var area = Box(index);
+                if(planes!=null && !owner.Contributes(planes,area,RetainOffscreen)) return;
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS
                 owner.decisions?.Through(owner,index);
                 owner.decisions?.Through(owner,index+1,this);
 #endif
+                if(cells)
+                {
+                    var groups=owner.surveyCells??=new Dictionary<int[],SurveyCells>();
+                    if(!groups.TryGetValue(indices,out var bins))
+                        groups.Add(indices,bins=new SurveyCells());
+                    bins.Add(owner,this,index,area);
+                    return;
+                }
                 if (count==0) bounds=area;
                 else bounds.Encapsulate(area);
                 indices[count++] = index;
@@ -1049,8 +1958,10 @@ namespace Crossing
                 return true;
             }
 
-            internal void Flush(RidgePlanting owner)
+            internal void Flush(RidgePlanting owner,bool cells=false)
             {
+                if(cells && owner.surveyCells!=null && owner.surveyCells.TryGetValue(indices,out var bins))
+                    bins.Flush(owner,this);
                 if (count==0) return;
                 owner.Flush(this,bounds,indices,count);
                 count=0;
@@ -1060,6 +1971,7 @@ namespace Crossing
             {
                 var result=settings;
                 result.worldBounds=bounds;
+                if(pairProperties!=null) result.matProps=pairProperties;
                 return result;
             }
         }
@@ -1100,132 +2012,10 @@ namespace Crossing
         // independent of the road, work sites, starting seat or adjacent lots.
         public static ValleyMesh Woodlot(RidgeMap map,int seat,int index,ValleyMesh wood,int variant=0)
         {
-            if (map.Estuary) return RidgeGrove.EstuaryStand(map.Survey,seat,index,wood,variant);
-            var stand=WoodlotSites(map,seat,index,wood,variant);
-            // The public woodlot owns its roots and its clearing lifetime.
-            // Competing crowns do not require a raised terrain survey.
-            if (LayeredGrowth(map))
-            {
-                RidgeGrove.LayerWoodlot(stand.Leaves,stand.Pine,stand.Radius);
-                RidgeGrove.DressWoodlot(stand.Leaves,wood,map,map.Grove(seat,index),stand.Pine,stand.Belt,stand.Mature);
-            }
-            return stand.Leaves;
+            return RidgeGrove.EstuaryStand(map.Survey,seat,index,wood,variant);
         }
 
         internal static float GrowingRoom((int X,int Y,int Width,int Depth) lot,int dx,int dz) =>
             Mathf.Min(lot.Width-Mathf.Abs(dx),lot.Depth-Mathf.Abs(dz))*.001f - RidgePlanting.WindMargin;
-
-        // The seeded planting owns roots, species, spacing and the
-        // playable footprint independently of competition above ground.
-        internal static (ValleyMesh Leaves,string Pine,float Radius,Vector2 Belt,float Mature) WoodlotSites(
-            RidgeMap map,int seat,int index,ValleyMesh wood,int variant)
-        {
-            var leaves = new ValleyMesh();
-            var g = map.Grove(seat,index);
-            int climate = map.Dress(seat);
-            int seed = unchecked(climate*379 + g.X*73 + g.Y*43 + variant*104729);
-            var roll = new System.Random(seed);
-            var brush = new System.Random(seed ^ 0x41ba2d7);
-            float Range(float a,float b) => Mathf.Lerp(a,b,(float)roll.NextDouble());
-            float Scatter(float a,float b) => Mathf.Lerp(a,b,(float)brush.NextDouble());
-            float w = (g.Width-RidgeLayout.Clearance)*.001f;
-            float d = (g.Depth-RidgeLayout.Clearance)*.001f;
-            Vector3 Root(Vector2 offset,out float room)
-            {
-                int x = g.X + Mathf.RoundToInt(offset.x*1000);
-                int y = g.Y - Mathf.RoundToInt(offset.y*1000);
-                room = GrowingRoom(g,x-g.X,g.Y-y);
-                return new Vector3(x-RidgeLayout.OriginX,map.Grade(x,y)-65,map.MainY-y)*.001f;
-            }
-
-            // CU-N01 sheltered orchards and FS-N01 cool slopes. Read the
-            // maturity of the adjacent meadow, even on an unoccupied survey.
-            Vector3 centre = Root(Vector2.zero,out _);
-            var plan = new FieldPlan(map,seat);
-            plan.Sample(centre.x,centre.z,out byte crop,out _);
-            float ripe = Maturity(crop);
-            float coast = map.Coastal ? Mathf.Clamp01((map.ShelfTop-g.Y)/(float)RidgeCoast.Slope) : 0;
-            float Moisture(Vector3 p) => SlopeMoisture(climate,p.x,p.z,coast);
-            float wet = Moisture(centre);
-            bool lowland = wet > .52f;
-            int form = lowland ? 1 : roll.Next(2)*2;
-            var (name,original,_) = RidgeEast.TreeDesign(form);
-            float radius = Mathf.Max(PlantRadius(name+"Wood",map.Scale),PlantRadius(name+"Leaf",map.Scale));
-            bool bronze = wet < .53f && ripe > Range(.38f,.80f);
-            string pine = bronze ? "LarchWide" : wet > .56f ? "FirWide" : "Fir";
-            float pineRadius = PlantRadius(pine,map.Scale);
-
-            // Windrows bend around broad trunks. Vary spread and height
-            // together on the paired meshes. Leave room for the outer shoots.
-            // A fellable thicket has a continuous high crown, unlike the
-            // scattered meadow clumps. Every trunk, sapling and tuft still
-            // belongs to this single damageable woodland compartment.
-            bool rear=map.Flanks && Mathf.Abs(g.X-RidgeLayout.OriginX)>map.LandMargin;
-            int count = Mathf.Clamp(Mathf.CeilToInt(4*w*d/(rear ? 27 : lowland ? 35 : 48)),1,rear ? 6 : 4);
-            var trunks = new (Vector2 point,float shade)[count];
-            float bend = roll.Next(2)==0 ? 1 : -1;
-            for (int i=0;i<trunks.Length;i++)
-            {
-                float along = 1.55f*((i+Range(.29f,.71f))/trunks.Length-.5f);
-                float across = Range(.04f,.34f)*bend;
-                bend = -bend;
-                var point = w>d ? new Vector2(along*w,across*d) : new Vector2(across*w,along*d);
-                var foot = Root(point,out float room);
-                float spread = Range(.68f,.97f);
-                float height = Mathf.Min(original*Range(.79f,1.17f),original*room/(spread*radius));
-                trunks[i] = (point,Mathf.Max(.94f,.47f*height*spread*radius/original));
-                Crown(wood,leaves,foot,form,height,roll.Next(360),spread);
-            }
-
-            // A jittered golden angle breaks up the old parallel corridors.
-            // Round out the corners but leave a visible shoulder on all sides.
-            // One flank carries a higher belt and the other opens to light.
-            float turn = Range(0,2*Mathf.PI);
-            var flank = new Vector2(Mathf.Cos(turn),Mathf.Sin(turn));
-            int stems = Mathf.Clamp(Mathf.CeilToInt(w*d*(rear ? 1.55f : 1.18f)),12,rear ? 68 : 55);
-            for (int i=0;i<stems;i++)
-            {
-                float angle = turn + 2.399963f*i + Range(-.18f,.18f);
-                var ray = new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
-                float distance = Mathf.Sqrt((i+Range(.18f,.92f))/stems);
-                float rim = Mathf.Max(Mathf.Abs(ray.x),Mathf.Abs(ray.y));
-                var unit = ray*(distance/Mathf.Lerp(1,rim,.75f));
-                var point = new Vector2(w*unit.x,d*unit.y);
-                var foot = Root(point,out float room);
-                float hollow = Moisture(foot);
-                float facing = Vector2.Dot(unit,flank);
-                bool shaded = false;
-                foreach (var trunk in trunks)
-                    if ((point-trunk.point).sqrMagnitude < trunk.shade*trunk.shade) { shaded = true; break; }
-                if (!shaded)
-                {
-                    float high = Mathf.Lerp(9.7f,6.7f,Smooth(.30f,.70f,hollow));
-                    float belt = Smooth(.26f,1.11f,distance-.31f*facing);
-                    float height = Mathf.Lerp(high,2.1f,belt)*Range(.66f,1.21f);
-                    float width = Mathf.Min(height*Range(.78f,1.31f),room/pineRadius);
-                    var scale = new Vector3(width,Mathf.Min(height,width*1.45f),width*Range(.74f,1));
-                    leaves.AddStand(pine,Matrix4x4.TRS(foot,Quaternion.Euler(0,roll.Next(360),0),scale));
-                }
-
-                // Low masses cross the trunk shadows. Cluster blossom along
-                // the brighter edge, with staggered smaller shoots at its feet.
-                bool flowers = !shaded && facing < .13f && hollow > .41f+.15f*ripe;
-                int tuft = shaded || flowers || hollow > .53f ? 2 : 1;
-                float span = Scatter(1.16f,1.91f);
-                for (int j=0;j<tuft;j++)
-                {
-                    var q = point + new Vector2(Scatter(-.66f,.66f),Scatter(-.66f,.66f));
-                    var offset = new Vector2(Mathf.Clamp(q.x,-w,w),Mathf.Clamp(q.y,-d,d));
-                    var basePoint = Root(offset,out float space);
-                    string key = j==0 && flowers ? "NurseryBloom" : "NurseryGreen";
-                    float wide = Mathf.Min(j==0 ? span : span*.72f,space/PlantRadius(key,map.Scale));
-                    var scale = new Vector3(wide,wide*Scatter(.54f,.97f),wide*Scatter(.72f,1));
-                    leaves.AddStand(key,Matrix4x4.TRS(basePoint,Quaternion.Euler(0,brush.Next(360),0),scale));
-                }
-            }
-            return (leaves,pine,pineRadius,flank,original);
-        }
-
-        private static float Maturity(byte crop) => Mathf.Abs(crop*(2f/255)-1);
     }
 }

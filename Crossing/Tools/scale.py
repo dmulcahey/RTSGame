@@ -244,8 +244,6 @@ def patrol_geometry(doc):
 
     fit, rig = source("RidgeWalkerFit"), source("RidgeCombatMount")
     # Read the two Patrol tread diagonals from the production stance.
-    # Only Grounded uses them for collision. Neither the launch geometry
-    # nor the earlier flight recordings change when the feet are refitted.
     # Patrols use the light tread for CU and the shore heavy tread for FS.
     # Bind the actual faction selector as well as the dimensions. A valid
     # radius from the wrong chassis tilts contact independently of the mesh.
@@ -274,9 +272,9 @@ def patrol_geometry(doc):
              "return kind==Hull.Lead ? new RidgeWalkerFit(side,size)"
              ": new RidgeWalkerFit(RidgeCompany.Armoured(kind,side),size); }",
              "bool cu = size.Faction == Side.Custodians;",
-             "PlantRadius = !Scaled ? (armoured ? F : F*Stock) : WalkerFactory.PlantRadius(armoured,!cu,Body);",
+             "PlantRadius = WalkerFactory.PlantRadius(armoured,!cu,Body);",
              "const float Stock = RidgeCompany.Scale;",
-             "Body = !Scaled ? Vector3.one * Stock : Stock * new Vector3(size.ScaleX,scout ? 1 : size.ScaleY,size.ScaleZ);",
+             "Body = Stock * new Vector3(size.ScaleX,scout ? 1 : size.ScaleY,size.ScaleZ);",
              "float radial = guard && cu ? F * Body.x : Stride;"
              "GuardReach = guard && cu ? F * size.DepthM : 0;"
              "Head = new Vector3(radial,Body.y,radial);"
@@ -296,7 +294,7 @@ def patrol_geometry(doc):
              "head = RidgeKit.Place(deck, Key(kind,faction), Vector3.zero, surface);",
              "seatOffset = Vector3.Scale(SeatOffset(kind,faction),fit.Body);"
              "head.localPosition = seatOffset; head.localScale = fit.Head; headDepth = fit.Head.z;"
-             'muzzle = Socket(head,"Muzzle"); if (fit.Scaled && !heavy && faction==Side.Custodians) {'
+             'muzzle = Socket(head,"Muzzle"); if (!heavy && faction==Side.Custodians) {'
              'barrel = RidgeRigParts.Link(head,""); parts.Bind(head,barrel);'
              "tube = new GuardTube(fit,muzzle.localPosition);"
              "barrel.localScale = tube.Scale; barrel.localPosition = tube.Origin;"
@@ -366,10 +364,9 @@ def patrol_geometry(doc):
     # Repainting a mesh or resizing a field design does not define a new
     # launch contract. PhysicalRevision already identifies match dimensions.
     identity = digest(json.dumps(["Patrol/+Z/mm/1", frames, values], sort_keys=True).encode())
-    # Keep the existing flight identities byte-exact. Only the terrain fit
-    # consumes surveyed tread offsets and the closed bow. Record the measured
-    # sections in order, including seams. Advance the model on changes to the
-    # interpretation, clipping or transform that leave these inputs unchanged.
+    # The physical identity binds the bore, tread and ordered collision
+    # sections, including seams. Advance the model for changes to clipping
+    # or transforms that leave these inputs unchanged.
     contact = source("RidgeFlightContacts", "Core")
     sections = re.findall(r"privatestaticreadonly(?:Plate|Station)\[\](\w+)=\{([^{}]+)\};", contact)
     require(len(dict(sections)) == len(sections) and
@@ -380,7 +377,6 @@ def patrol_geometry(doc):
               f'(size.SourceWidth,size.SourceDepth,size.SourceHeight) == {tuple(axes)})'
               for key, axes in frames.items()]
     geometry = ('        // From the authenticated Patrol mounts and world-scale fittings.\n' +
-            f'        internal const string PatrolGeometry = "{identity}";\n' +
             f'        internal const string GroundedGeometry = "{grounded}";\n' +
             "".join(f"        internal const int Patrol{k} = {v};\n" for k,v in values.items()) +
             "        internal static bool PatrolFrame(RidgeSize size) =>\n            " +

@@ -16,7 +16,7 @@ namespace Crossing.Editor
     {
         private const int Age = BattleEvent.PresentationTicks, Tick = Age + 1;
         private static BattleEvent Shot(long serial, int tick = Tick, int source = 1, int target = 2) =>
-            new() { Tick = tick, Serial = serial, Source = source, Target = target, Damage = 1 };
+            new() { Tick = tick, Serial = serial, Source = source, Target = target, Outcome = RidgeImpactOutcome.Hull, Damage = 1 };
 
         private static DuelView Report(int tick, long through, long retired, params BattleEvent[] events) =>
             new DuelView { Tick = tick, Map = Arena.Ridge, Layout = RidgeMap.Reference, Events = events,
@@ -116,13 +116,12 @@ namespace Crossing.Editor
             var repair = Shot(1);
             repair.Damage = 0;
             repair.Repaired = 1;
-            const RidgeCombatRules district = RidgeCombatRules.District;
-            const RidgeCombatRules original = RidgeCombatRules.Original;
-            DuelView Frame(BattleEvent shot, RidgeCombatRules rules = district, bool missing = false)
+            repair.Outcome = RidgeImpactOutcome.None;
+            DuelView Frame(BattleEvent shot, bool missing = false)
             {
                 var source = new Contact { Id=1, Kind=Hull.Patrol, Health=1, Seat=1 };
                 var body = new Contact { Id=2, Kind=Hull.Worker, Health=1, Sighting=1 };
-                return new DuelView { Map=Arena.Ridge, Layout=RidgeMap.Reference, Tick=Tick, CombatRules=rules,
+                return new DuelView { Map=Arena.Ridge, Layout=RidgeMap.Reference, Tick=Tick, 
                     EventSerial=shot.Serial, Events=new[]{shot}, Units=missing ? new[]{source} : new[]{source,body} }.PairedView();
             }
 
@@ -155,11 +154,11 @@ namespace Crossing.Editor
             var forged = masked; forged.Source = 0;
             var bearing = masked; bearing.X++;
             var mixed = zero; mixed.Repaired = 1;
-            var invalid = new[]{(zero,original), (damage,original), (untyped,original), (untyped,district),
-                (lethal,district), (contradictory,district), (forged,district), (bearing,district), (mixed,district)};
-            foreach (var (shot,rules) in invalid)
+            var untypedDamage = damage; untypedDamage.Outcome = RidgeImpactOutcome.None;
+            var invalid = new[]{untyped, untypedDamage, lethal, contradictory, forged, bearing, mixed};
+            foreach (var shot in invalid)
             {
-                var view = Frame(shot, rules);
+                var view = Frame(shot);
                 var cursor = new Cursor();
                 Consume(ref cursor, view, false, shot.Serial);
                 Check(!RidgeEffects.ListenerEvent.Hit(view, null, 0).Allows(view), "invalid hit admitted");
@@ -167,13 +166,14 @@ namespace Crossing.Editor
             foreach (bool batched in new[]{false,true})
             {
                 using var pool = new Pool(batched);
-                int AddTrace(BattleEvent shot, RidgeCombatRules rules) =>
-                    pool.Add(shot,rules,Vector3.zero,Vector3.right,1,0,new Gun(true,Hull.Patrol));
-                foreach (var (shot,rules) in invalid)
-                    Check(AddTrace(shot,rules) == -1, "invalid hit entered trace pool");
-                Check(AddTrace(masked,district) == -1 && AddTrace(repair,district) == -1 &&
-                    AddTrace(zero,district) == 0 && AddTrace(damage,district) == 1 &&
-                    AddTrace(Shot(1),original) == 2 && pool.Count == 3, "wrong trace admission");
+                int AddTrace(BattleEvent shot) =>
+                    pool.Add(shot,Vector3.zero,Vector3.right,1,0,new Gun(true,Hull.Patrol));
+                foreach (var shot in invalid)
+                    Check(AddTrace(shot) == -1, "invalid hit entered trace pool");
+                var terminal = damage; terminal.Lethal = true; terminal.Serial++;
+                Check(AddTrace(masked) == -1 && AddTrace(repair) == -1 &&
+                    AddTrace(zero) == 0 && AddTrace(damage) == 1 &&
+                    AddTrace(terminal) == 2 && pool.Count == 3, "wrong trace admission");
                 Check(!pool.Advance(0, 0, false, new HashSet<int>{zero.Source}), "lost zero-hit victim kept a trace");
             }
         }
@@ -203,7 +203,7 @@ namespace Crossing.Editor
             {
                 var last=events[events.Length-1];
                 return new DuelView { Map=Arena.Ridge, Layout=RidgeMap.Reference, Tick=last.Tick,
-                    CombatRules=RidgeCombatRules.Transit, EventSerial=last.Serial, Events=events,
+                    EventSerial=last.Serial, Events=events,
                     Units=source==null ? new[]{target} : new[]{source!,target} }.PairedView();
             }
             var first=Frame(gun,fire);
@@ -269,7 +269,6 @@ namespace Crossing.Editor
                 failed.Outcome=RidgeImpactOutcome.BraceHit;
                 if(!linked) failed.LaunchSerial=0;
                 var recipient=Frame(null,failed);
-                recipient.CombatRules=RidgeCombatRules.Braced;
                 Check(!RidgeEffects.ListenerEvent.Hit(recipient,null,0).Allows(recipient),
                     "worker acquired a guard brace");
                 var guard=new Contact { Id=2, Seat=0, Kind=Hull.Patrol, Health=8, Sighting=1 };
@@ -371,11 +370,11 @@ namespace Crossing.Editor
             Check(!Local(hit) && !Local(port) && !Local(port + Vector3.up), "bad flare controls");
             var hidden = shot;
             hidden.Source = -1;
-            Check(hidden.ValidPayload(RidgeCombatRules.Transit) &&
-                pool.Add(hidden, RidgeCombatRules.Transit, port, hit, 10, 0, gun) == -1, "hidden barrel exposed");
+            Check(hidden.ValidPayload() &&
+                pool.Add(hidden, port, hit, 10, 0, gun) == -1, "hidden barrel exposed");
             foreach (int retained in new[]{shot.Source, shot.Target})
             {
-                int slot = pool.Add(shot, RidgeCombatRules.Transit, port, hit, 10, 0, gun);
+                int slot = pool.Add(shot, port, hit, 10, 0, gun);
                 Check(slot >= 0 && pool.Live[slot].Sample.End == hit, "lost fitted target");
                 batch.Gather(pool);
                 var onset = batch.Samples[0];
@@ -472,7 +471,7 @@ namespace Crossing.Editor
                     var target = new Contact { Id=shot.Target, Kind=Hull.Skimmer, Seat=0, Health=7, Maximum=8,
                         X=shot.TX, Y=shot.TY, Sighting=1 };
                     DuelView Frame(params Contact[] units) => new DuelView { Map=Arena.Ridge, Layout=RidgeMap.Reference,
-                        Tick=shot.Tick, CombatRules=RidgeCombatRules.Transit, EventSerial=shot.Serial,
+                        Tick=shot.Tick, EventSerial=shot.Serial,
                         Events=new[]{shot}, Units=units }.PairedView(Side.FarShore,Side.Custodians);
                     void Show(DuelView view) => effects.Present(view, motion, RidgeWatch.Scale, playbackPaused:true);
                     Vector3 Tip() => batch == null ? lines[0].GetPosition(1) : batch.Samples[0].End;
@@ -725,7 +724,7 @@ namespace Crossing.Editor
         }
 
         private static int Add(Pool pool, BattleEvent shot, int x, in Gun gun) =>
-            pool.Add(shot, RidgeCombatRules.Original, Vector3.right * x, Vector3.right * (x + 1), 10, 0, gun);
+            pool.Add(shot, Vector3.right * x, Vector3.right * (x + 1), 10, 0, gun);
 
         private static void NativePublication()
         {

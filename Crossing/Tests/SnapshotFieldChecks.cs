@@ -22,7 +22,7 @@ namespace Crossing
         private static void SnapshotFields()
         {
             Require(SiegeRules().TrySet(GridField("fog"), 0, out var rules), "Open vision rules");
-            var game = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, rules, worldScale:true);
+            var game = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, rules);
             CapacityStart(game);
             int baseId = Own(game, 0, Hull.Base).Id;
             Order(game, 0, Maneuver.Train, baseId, (int)Hull.Heavy);

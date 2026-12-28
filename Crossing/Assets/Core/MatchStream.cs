@@ -28,7 +28,6 @@ namespace Crossing
         }
         internal bool Reading => input != null;
         internal bool Exhausted => input!.BaseStream.Position==input.BaseStream.Length;
-        internal bool WorldRules { get; set; } = true;
         internal RidgeScaleSnapshot Scale { get; set; } = RidgeScale.Default;
 
         // The resolver supplies a fixed uppercase SHA-256 hex string, never
@@ -254,8 +253,8 @@ namespace Crossing
             {
                 var values=new int[RidgeConfig.Count];
                 Fixed(values);
-                Check(RidgeConfig.TryCreate(values, WorldRules, out var imported), "Invalid match rules.");
-                if (WorldRules && Scale.Profile != RidgeCapacity.Default)
+                Check(RidgeConfig.TryCreate(values, out var imported), "Invalid match rules.");
+                if (Scale.Profile != RidgeCapacity.Default)
                     Check(Scale.Profile.Settings(imported).Equals(imported), "Match rules exceed the capacity profile.");
                 rules = imported;
             }

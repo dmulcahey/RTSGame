@@ -40,37 +40,29 @@ namespace Crossing
             foreach(int seed in new[]{68231,615})
             foreach(bool compact in new[]{false,true})
             {
-                var prior=RidgeMap.Generate(seed,compact).WithFrontier(true,true).WithCoast().WithBights();
-                var map=prior.WithRelief().AtScale().WithSites(Array.Empty<RidgeSite>());
+                var map=RidgeMap.Generate(seed,compact).ForDeployment();
                 var g=map.ReliefSurface;
                 int x=g.Left+RidgeMap.ReliefPitch,y=g.Top+RidgeMap.ReliefPitch;
-                int h=g.Height(1,1);
+                int h=Math.Max(g.Height(1,1),RidgeCoast.Water);
                 var vertical=new Segment(x,y,h+1,x,y,h-1);
-                Check(Terrain(vertical,prior,out _)==TerrainResult.Unsupported,"Historical grade treated as triangles");
                 Check(Terrain(vertical,map,out var down)==TerrainResult.Contact,"Missed vertical surface");
                 At(down,.5,"Vertical crossing");
                 Terrain(Reverse(vertical),map,out var up);
                 At(up,0,"Initial overlap");
                 Coasts(map);
-                var capes=prior.WithCapes().AtScale().WithSites(Array.Empty<RidgeSite>());
-                Headlands(map,capes);
-                var banks=prior.WithHeadlands().AtScale().WithSites(Array.Empty<RidgeSite>());
-                SpurShots(capes,banks);
-                var gullies=prior.WithGullies().AtScale().WithSites(Array.Empty<RidgeSite>());
-                SpurShots(capes,gullies);
-                GullyShots(banks,gullies);
-                OutcropShots(gullies,prior.WithOutcrops().AtScale().WithSites(Array.Empty<RidgeSite>()));
-                OutcropShots(gullies,prior.WithForeland().AtScale().WithSites(Array.Empty<RidgeSite>()));
-                if(seed==68231 && !compact) GrazingSight(capes,banks);
+                CliffRays(map);
+                TidalRays(map);
+                InlandFanBounds(map);
+                ShoreRays(map);
                 var counts=Transitions(map);
                 transitions+=counts.Hit; misses+=counts.Miss;
                 Survey(map,seed,ref contacts,ref clear,ref crests,ref slopes);
             }
             Check(contacts>0 && clear>0 && crests>0 && slopes>0,"Degenerate terrain sample");
             Console.WriteLine($"PASS exhaustive triangle oracle, both widths and banks, two seeds, {contacts} hits/{clear} clear, {crests} interior crossings, {slopes} independent sight comparisons");
-            Console.WriteLine("PASS prior and outside surveys refused, open water and actual diagonal shoreline cut");
-            Console.WriteLine("PASS gully ties and 1 mm clearance both directions, earlier headland blocks, retained crest");
-            Console.WriteLine("PASS apron and foreland, oblique ties and 1 mm clearance, both banks, warm sweeps and sight allocation");
+            Console.WriteLine("PASS both cliff bearings, blocked and clear, downhill Guard strikes, tidal contact and prepared sight");
+            Console.WriteLine("PASS outside survey refusal, water datum, actual diagonal lip and steep sight bounds");
+            Console.WriteLine("PASS coastal crests, oblique ties, 1 mm clearance in both directions and warm sweep allocation");
             Console.WriteLine($"PASS mixed survey oracle, {transitions} contacts/{misses} clear across north, returns, shoulders, corner ties and reverse seams");
         }
 
@@ -158,213 +150,273 @@ namespace Crossing
             Console.WriteLine("PASS interception crossing, wrong-time/height misses, simultaneous rank, grazing and endpoint controls");
         }
 
-        // Probe only changed points and recesses. A stale projectile chart
-        // can pass unchanged island checks while blocking open water here.
-        private static void Headlands(RidgeMap prior,RidgeMap map)
+        // A fixed 325 mm rise per cell used to bound every sight fan.
+        // Pick steep edges in each half of the actual terrain grid. The
+        // sampled height range must cover both endpoints and the interior.
+        private static void InlandFanBounds(RidgeMap map)
         {
-            var previous=prior.Coast!;
-            var sea=map.Coast!;
-            int points=0,recesses=0;
-            foreach(var edge in sea.Cuts)
+            const int pitch=RidgeMap.ReliefPitch, obsoleteRise=325;
+            var g=map.ReliefSurface;
+            foreach(int side in new[]{-1,1})
             {
-                if(edge.Region>=RidgeMap.Banks) continue;
-                int x=edge.X,y=edge.Y,bit=1<<edge.Region;
-                bool point=previous.Wet(x,y);
-                int from=y-(point ? 1 : RidgeCoast.Draft);
-                if(!sea.Wet(x,from) || previous.Wet(x,from)!=point) continue;
-                var shot=new Segment(x,from,RidgeCoast.BankHeight,x,y,RidgeCoast.BankHeight);
-                var old=Terrain(shot,prior,out var control);
-                if(point)
+                bool found=false;
+                for(int y=g.Top+pitch;y<g.Bottom-pitch && !found;y+=pitch)
+                for(int x=OriginX+side*pitch;Math.Abs(x-OriginX)<map.LandMargin-pitch;x+=side*pitch)
                 {
-                    Check(old==TerrainResult.Clear,"Earlier coast blocked the future point");
-                    points|=bit;
+                    int tx=x+side*pitch;
+                    int h=Math.Max(RidgeCoast.Water,g.Sample(x,y)),k=Math.Max(RidgeCoast.Water,g.Sample(tx,y));
+                    if(Math.Abs(h-k)<=obsoleteRise+2) continue;
+                    var a=map.FanHeight(x,y,tx,y);
+                    var b=map.FanHeight(tx,y,x,y);
+                    Check(a==b && a.Low<=Math.Min(h,k) && a.High>=Math.Max(h,k),
+                        $"Steep fan clipped a vertex on {map.Code} {x}/{y}: {h}/{k} in {a}");
+                    for(int j=0;j<=pitch;j++)
+                    {
+                        int z=Math.Max(RidgeCoast.Water,g.Sample(x+side*j,y));
+                        Check(z>=a.Low && z<=a.High,"Steep fan missed an interior station");
+                    }
+                    found=true;
+                    break;
                 }
-                else
-                {
-                    At(control,0,"Earlier ground over the future cove");
-                    recesses|=bit;
-                }
-                Terrain(shot,map,out var hit);
-                At(hit,1,$"{map.Code} changed shore at {x}/{y}");
-            }
-            int banks=(1<<RidgeMap.Banks)-1;
-            Check(points==banks && recesses==banks,$"{map.Code} missing headland flight controls");
-        }
-
-        // A ground bound left at the old flat apron can skip a full
-        // ridge crossing. Exhaust the wire tie samples over the new crest
-        // in both directions and require a real one-mm clearance control.
-        private static void SpurShots(RidgeMap prior,RidgeMap map)
-        {
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
-            {
-                var p=map.Coast!.SpurPeak(bank);
-                int z=map.Grade(p.X,p.Y);
-                const int span=RidgeMap.ReliefPitch;
-                var shot=new Segment(p.X-span,p.Y,z-1,p.X+span,p.Y,z-1);
-                foreach(var ray in new[]{shot,Reverse(shot)})
-                {
-                    var expected=ShoulderOracle(map,ray,null);
-                    string label=$"{map.Code} headland {bank} from {ray.X}";
-                    Check(Terrain(ray,prior,out _)==TerrainResult.Clear,"Old bank blocked "+label);
-                    var actual=Terrain(ray,map,out var hit);
-                    Check(expected is >0 and <1 && actual==TerrainResult.Contact,"Missed "+label);
-                    At(hit,(double)expected!.Value,label);
-                    var above=new Segment(ray.X,ray.Y,z+1,ray.TX,ray.TY,z+1);
-                    Check(Terrain(above,map,out _)==TerrainResult.Clear,"Spurious "+label);
-                }
+                Check(found,"Missing a steep inland slope on "+map.Code);
             }
         }
 
-        // The crest stays fixed on the next survey. A stale projectile
-        // chart can pass there and block the new channels. The staged
-        // half-metre section here crosses the outer cut on both banks.
-        // Revisit its station if the surveyed folds change.
-        private static void GullyShots(RidgeMap prior,RidgeMap map)
+        // Locate real coastal knuckles independently of both the firing
+        // query and its bounds. Exhaust the public millimetre stations,
+        // including an oblique crossing, on each bank and in reverse.
+        private static void ShoreRays(RidgeMap map)
         {
-            const int outward=2250,seaward=6375,span=250;
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
-            {
-                var p=map.Coast!.SpurPeak(bank);
-                int x=p.X+(p.X<OriginX ? -outward : outward),y=p.Y-seaward;
-                int z=Enumerable.Range(x-span,2*span+1).Max(at=>map.Grade(at,y));
-                var tie=new Segment(x-span,y,z,x+span,y,z);
-                string label=$"{map.Code} gully {bank} at {x},{y}";
-                Check(prior.Headlands && !prior.Gullies && map.Gullies &&
-                    prior.Grade(p.X,p.Y)==map.Grade(p.X,p.Y),"Changed crest or missing "+label);
-                foreach(var shot in new[]{tie,Reverse(tie)})
-                {
-                    var expected=ShoulderOracle(map,shot,null);
-                    var actual=Terrain(shot,map,out var hit);
-                    Check(expected.HasValue && actual==TerrainResult.Contact,"Missed tie "+label);
-                    At(hit,(double)expected!.Value,label);
-                    var above=new Segment(shot.X,y,z+1,shot.TX,y,z+1);
-                    Check(!ShoulderOracle(map,above,null).HasValue &&
-                        Terrain(above,map,out _)==TerrainResult.Clear,"Blocked clearance "+label);
-                    var old=ShoulderOracle(prior,above,null);
-                    var previous=Terrain(above,prior,out var control);
-                    Check(old.HasValue && previous==TerrainResult.Contact,"Missing stale-chart control "+label);
-                    At(control,(double)old!.Value,"Earlier "+label);
-                }
-            }
-        }
-
-        // A stale apron reads clear even when a short oblique flight
-        // clips the new face. Exhaust half a metre at each actual knot.
-        // Keep oracle and setup allocations outside the warmed query pair.
-        private static void OutcropShots(RidgeMap prior,RidgeMap map)
-        {
-            const int arm=RidgeMap.ReliefPitch,span=arm/8;
+            var sea=map.Coast;
+            const int pitch=RidgeMap.ReliefPitch,half=pitch/8;
             var rays=new RidgeMap.SurveyRays();
-            int open=0;
-            foreach(var p in map.Coast!.OutcropPeaks)
+            foreach(int side in new[]{-1,1})
             {
-                int z=map.Grade(p.X,p.Y);
-                var tie=new Segment(p.X-span,p.Y-span/2,z,p.X+span,p.Y+span/2,z);
-                string label=$"{map.Code} outcrop {p}";
-                foreach(var shot in new[]{tie,Reverse(tie)})
+                bool found=false;
+                for(int y=sea.Top+pitch;y<sea.ShelfTop-pitch && !found;y+=pitch)
+                for(int x=sea.Left+pitch;x<sea.Right-pitch;x+=pitch)
                 {
-                    var expected=ShoulderOracle(map,shot,null);
-                    var status=Terrain(shot,map,out var hit);
-                    Check(expected is >0 and <1 && status==TerrainResult.Contact,"Missed "+label);
-                    At(hit,(double)expected!.Value,label);
-                    var clear=new Segment(shot.X,shot.Y,z+1,shot.TX,shot.TY,z+1);
-                    Check(Terrain(shot,prior,out _)==TerrainResult.Clear &&
-                        !ShoulderOracle(map,clear,null).HasValue &&
-                        Terrain(clear,map,out _)==TerrainResult.Clear,"Wrong clearance "+label);
-                    int dx=shot.X<p.X ? arm : -arm;
-                    int x=p.X-dx,tx=p.X+dx;
-                    rays.Begin(map,x,p.Y,2*arm);
-                    // The east forest already blocks some horizontal
-                    // shots. Its walls and the ground are separate tests.
-                    bool visible=prior.Visible(x,p.Y,tx,p.Y);
-                    if(visible) open|=p.X<OriginX ? 1 : 2;
-                    Check(visible==map.Visible(x,p.Y,tx,p.Y) &&
-                        prior.FireLine(x,p.Y,tx,p.Y)==visible && !map.FireLine(x,p.Y,tx,p.Y) &&
-                        !rays.FireLine(tx,p.Y),"Stale sight "+label);
-                    long before=GC.GetAllocatedBytesForCurrentThread();
-                    bool changed=Terrain(shot,map,out var warm)!=status || warm.Time!=hit.Time ||
-                        Terrain(clear,map,out _)!=TerrainResult.Clear ||
-                        map.FireLine(x,p.Y,tx,p.Y) || rays.FireLine(tx,p.Y);
-                    long bytes=GC.GetAllocatedBytesForCurrentThread()-before;
-                    Check(!changed && bytes==0,$"Warm {label} changed={changed} allocated={bytes}");
+                    if(Math.Sign(x-OriginX)!=side || !sea.Dry(x,y,pitch,pitch)) continue;
+                    int z=map.Grade(x,y);
+                    if(z<=map.Grade(x-half,y-half/2) || z<=map.Grade(x+half,y+half/2)) continue;
+                    int peak=z;
+                    for(int j=-half;j<=half;j++)
+                    {
+                        int v=y+j/2;
+                        peak=Math.Max(peak,Math.Max(map.Grade(x+j,v),map.Grade(x+j,v+Math.Sign(j))));
+                    }
+                    if(peak!=z) continue;
+                    var bounds=sea.DryBounds(x-half,y-half,x+half,y+half);
+                    Check(bounds.High>=z && bounds.Low<=map.Grade(x-half,y-half/2),
+                        "Coastal crest escaped dry bounds "+map.Code);
+                    var tie=new Segment(x-half,y-half/2,z,x+half,y+half/2,z);
+                    foreach(var shot in new[]{tie,Reverse(tie)})
+                    {
+                        string label=$"{map.Code} crest {x}/{y} from {shot.X}";
+                        var expected=ShoulderOracle(map,shot,null);
+                        Check(expected is >0 and <1 && Terrain(shot,map,out _)==TerrainResult.Contact,
+                            "Missed tie at "+label);
+                        Terrain(shot,map,out var hit);
+                        At(hit,(double)expected!.Value,label);
+                        var clear=new Segment(shot.X,shot.Y,z+1,shot.TX,shot.TY,z+1);
+                        Check(!ShoulderOracle(map,clear,null).HasValue &&
+                            Terrain(clear,map,out _)==TerrainResult.Clear,"Wrong clearance at "+label);
+                        long before=GC.GetAllocatedBytesForCurrentThread();
+                        bool changed=Terrain(shot,map,out var warm)!=TerrainResult.Contact || warm.Time!=hit.Time ||
+                            Terrain(clear,map,out _)!=TerrainResult.Clear;
+                        long bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+                        Check(!changed && bytes==0,$"Warm {label} changed={changed} allocated={bytes}");
+                    }
+                    int left=x-pitch,right=x+pitch;
+                    var sight=new Segment(left,y,map.Grade(left,y)+RidgeTactics.SensorHeight,
+                        right,y,map.Grade(right,y)+RidgeTactics.SensorHeight);
+                    foreach(var shot in new[]{sight,Reverse(sight)})
+                    {
+                        var expected=ShoulderOracle(map,shot,null);
+                        var result=Terrain(shot,map,out var hit);
+                        Check(result==(expected.HasValue ? TerrainResult.Contact : TerrainResult.Clear),
+                            "Coast visibility ray disagrees with surveyed crest");
+                        if(expected.HasValue) At(hit,(double)expected.Value,"Coastal grazing ray");
+                        rays.Begin(map,shot.X,y,2*pitch);
+                        bool visible=!expected.HasValue && map.Visible(shot.X,y,shot.TX,y);
+                        bool direct=map.FireLine(shot.X,y,shot.TX,y),cached=rays.FireLine(shot.TX,y);
+                        Check(visible==direct && direct==cached &&
+                            (visible || !map.SightFan(shot.X,y,shot.TX,y,shot.TX,y)),"Coastal sight disagreement");
+                        long before=GC.GetAllocatedBytesForCurrentThread();
+                        bool changed=map.FireLine(shot.X,y,shot.TX,y)!=direct || rays.FireLine(shot.TX,y)!=cached;
+                        long bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+                        Check(!changed && bytes==0,$"Warm coastal sight changed={changed} allocated={bytes}");
+                    }
+                    found=true;
+                    break;
                 }
+                Check(found,$"Missing coastal crest on {map.Code} side {side}");
             }
-            Check(open==3,"Missing unoccluded crest comparison on "+map.Code);
         }
 
-        // A legal low ray on the first ShoreRain fold could pass every
-        // outer grade station but strike between them. Keep these short
-        // wire oracles here with the trajectory checks. A changed survey
-        // needs new witnesses, not a tolerance for missed contacts.
-        private static void GrazingSight(RidgeMap prior,RidgeMap map)
+        // Focused staging on the generated survey. A traversal exclusion
+        // is not a wall. Both stations must be dry, off the steep cells
+        // and free of other blockers. The decimal oracle, not FireLine,
+        // decides whether intervening terrain actually covers the target.
+        private static void CliffRays(RidgeMap map)
         {
-            const int y=-428000;
-            const int tieLeft=-251326,tieRight=-244738;
-            int peak=Enumerable.Range(tieLeft,tieRight-tieLeft+1).Max(x=>map.Grade(x,y));
-            var local=new RidgeMap.SurveyRays();
-            void Probe(int x,int tx,bool blocked,int clearance)
+            const int pitch=RidgeMap.ReliefPitch,eye=RidgeTactics.SensorHeight;
+            var cfg=RidgeConfig.Standard;
+            int range=cfg.Range(Hull.Patrol),radius=map.Scale.Radius(Hull.Patrol);
+            var batch=new RidgeMap.SurveyRays();
+            int sight=cfg.Sight(Hull.Patrol);
+            foreach(int side in new[]{-1,1})
             {
-                int z=map.Grade(x,y)+RidgeTactics.SensorHeight;
-                int tz=map.Grade(tx,y)+RidgeTactics.SensorHeight;
-                if(clearance>=0) Check(z==tz && z==peak+clearance,"Wrong surveyed tie or positive control");
-                var shot=new Segment(x,y,z,tx,y,tz);
-                foreach(var s in new[]{shot,Reverse(shot)})
+                bool blocked=false,clear=false,physical=false;
+                var faction=side<0 ? Side.Custodians : Side.FarShore;
+                foreach(var wall in map.CliffWalls)
                 {
-                    var expected=ShoulderOracle(map,s,null);
-                    string label=$"Grazing survey {map.Code} {s.X} to {s.TX}";
-                    Check(expected.HasValue==blocked && prior.FireLine(s.X,y,s.TX,y) &&
-                        map.Clear(s.X,y,s.TX,y),label+" oracle or legal route");
-                    var result=Terrain(s,map,out var hit);
-                    Check(result==(blocked ? TerrainResult.Contact : TerrainResult.Clear),label+" flight");
-                    if(expected.HasValue) At(hit,(double)expected.Value,label);
-                    local.Begin(map,s.X,y,Math.Abs(s.TX-s.X));
-                    bool direct=map.FireLine(s.X,y,s.TX,y),cached=local.FireLine(s.TX,y);
-                    Check(direct==!blocked && cached==direct && (!blocked || !map.SightFan(s.X,y,s.TX,y,s.TX,y)),
-                        $"{label} expected clear={!blocked} got direct={direct} cached={cached}");
+                    if(blocked && clear && physical) break;
+                    int cy=wall.T+pitch/2;
+                    if(cy<=map.ShelfTop+3*pitch || cy>=map.Bottom-3*pitch) continue;
+                    for(int cx=wall.L+pitch/2;cx<wall.R && !(blocked && clear && physical);cx+=pitch)
+                    {
+                        if((cx-OriginX)*side<=3*pitch || Math.Abs(cx-OriginX)>=map.LandMargin-3*pitch) continue;
+                        // Both oblique diagonals of a two-by-four cell box.
+                        for(int i=0;i<4;i++)
+                        {
+                            int dx=i<2 ? 2*pitch : pitch,dy=(i<2 ? pitch : 2*pitch)*((i&1)==0 ? 1 : -1);
+                            int x=cx-dx,y=cy-dy,tx=cx+dx,ty=cy+dy;
+                            if(map.CliffBank(x,y,radius,radius) || map.CliffBank(tx,ty,radius,radius)) continue;
+                            int a=map.Grade(x,y),b=map.Grade(tx,ty);
+                            if(Math.Abs(a-b)<FirstRise || Math.Min(a,b)<=RidgeCoast.Water ||
+                               map.Blocked(x,y) || map.Blocked(tx,ty) || !map.Visible(x,y,tx,ty)) continue;
+                            if(map.SupportsTravel(Hull.Patrol,x,y,tx,ty)) continue;
+                            var ray=new Segment(x,y,a+eye,tx,ty,b+eye);
+                            if(a<b) ray=Reverse(ray);
+                            var expected=TriangleOracle(map.ReliefSurface,ray);
+                            bool visible=!expected.HasValue;
+                            if(visible && !physical) physical=DownhillGuard(map,ray,range,faction);
+                            if(visible ? clear : blocked) continue;
+                            foreach(var s in new[]{ray,Reverse(ray)})
+                            {
+                                var shot=new RidgeShotLine(s.X,s.Y,s.TX,s.TY);
+                                batch.Begin(map,s.X,s.Y,range);
+                                string label=$"{map.Code} ({s.X},{s.Y},{s.Z}) to ({s.TX},{s.TY},{s.TZ})";
+                                Check(map.SupportsTravel(Hull.Patrol,s.X,s.Y,s.X,s.Y) &&
+                                    !map.SupportsTravel(Hull.Patrol,s.X,s.Y,s.TX,s.TY),"Cliff traversal "+label);
+                                Check(shot.Square<=(long)range*range &&
+                                    shot.Within(map,range)==visible && batch.FireLine(s.TX,s.TY)==visible &&
+                                    map.SightFan(s.X,s.Y,s.TX,s.TY,s.TX,s.TY)==visible,"Cliff sight "+label);
+                                int reach=RidgeTactics.Elevated(cfg,map,s.X,s.Y,s.TX,s.TY,sight);
+                                Check(reach==(s.Z>s.TZ ? RidgeTactics.MaximumSight(cfg,sight) : sight),
+                                    "Cliff sight bonus "+label);
+                                var actual=Terrain(s,map,out var hit);
+                                Check(actual==(visible ? TerrainResult.Clear : TerrainResult.Contact),"Cliff sweep "+label);
+                                if(!visible) At(hit,(double)TriangleOracle(map.ReliefSurface,s)!.Value,label);
+                            }
+                            if(visible) clear=true; else blocked=true;
+                        }
+                    }
                 }
+                Check(clear && blocked,$"No independent cliff contrast {map.Code} side {side}");
+                Check(physical,$"No downhill {faction} Guard strike on {map.Code} side {side}");
             }
-            Probe(-257000,-244250,true,-1);
-            Probe(-242750,-250197,true,-1);
-            Probe(tieLeft,tieRight,true,0);
-            Probe(-251322,-244742,false,1);
+        }
+
+        // A clear eye ray does not guarantee gun depression. On each
+        // bank also find a shot admitted by the actual unmodified mount.
+        // Sweep its quantized flight, including the short last interval,
+        // against terrain and a stationary opposing worker's measured hull.
+        private static bool DownhillGuard(RidgeMap map,Segment eye,int reach,Side side)
+        {
+            const int up=RidgeTactics.SensorHeight;
+            var target=side==Side.Custodians ? Side.FarShore : Side.Custodians;
+            var size=map.Scale.For(target,Hull.Worker);
+            int floor=eye.TZ-up;
+            var station=new Segment(eye.X,eye.Y,eye.Z-up,eye.TX,eye.TY,floor+size.Height/2);
+            Check(RidgeMountGeometry.TryPatrol(map.Scale,side,out var mount),"Missing Guard mount");
+            if(!mount.TryAim(station,eye.TX-eye.X,eye.TY-eye.Y,out var bore)) return false;
+            Check(RidgeFlightPath.TryGuard(map,eye.X,eye.Y,reach,Duel.GuardProjectileSpeed.Initial,bore,out var path),
+                "Admitted cliff mount lost its firing path");
+            var body=new RidgeBody(new RidgeSite(0,0,Hull.Worker,eye.TX,eye.TY,size.HalfX,size.HalfY,0,map.Scale));
+            for(int tick=1;tick<=path.Steps;tick++)
+            {
+                Check(path.Interval(tick,out var leg,out double duration),"Missing cliff flight interval");
+                var expected=TriangleOracle(map.ReliefSurface,leg);
+                var result=Terrain(leg,map,out var ground);
+                Check(result==(expected.HasValue ? TerrainResult.Contact : TerrainResult.Clear),"Cliff flight grounding");
+                if(expected.HasValue) At(ground,(double)expected.Value,"Cliff flight contact");
+                if(Actor(leg,body,0,0,floor,floor,size.Height,out var impact,duration))
+                    return !ground.Found || impact.Time<ground.Time;
+                if(ground.Found) return false;
+            }
+            return false;
+        }
+
+        // The public map stores a submerged bed for the terrain mesh.
+        // Rounds and eyes meet the surface, even far from the outer coast.
+        private static void TidalRays(RidgeMap map)
+        {
+            const int water=RidgeCoast.Water,step=RidgeMap.ReliefPitch/2;
+            var cfg=RidgeConfig.Standard;
+            int sight=cfg.Sight(Hull.Patrol);
+            foreach(var span in map.Tributaries)
+            {
+                int x=span.X,y=(span.Low+span.High)/2,ty=y+step;
+                int a=map.Grade(x,y),b=map.Grade(x,ty);
+                if(!map.TributaryWet(x,y) || !map.TributaryWet(x,ty) ||
+                    Math.Max(a,b)>=water-step || Math.Abs(a-b)<step/4 || !map.Visible(x,y,x,ty)) continue;
+                var down=new Segment(x,y,water+1,x,y,water-1);
+                Terrain(down,map,out var hit);
+                At(hit,.5,"Submerged river bed exposed "+map.Code);
+                Terrain(Reverse(down),map,out var overlap);
+                At(overlap,0,"Initial water overlap");
+                var skim=new Segment(x,y,water+1,x,ty,water+1);
+                if(TriangleOracle(map.ReliefSurface,skim).HasValue) continue;
+                Check(Terrain(skim,map,out _)==TerrainResult.Clear && map.FireLine(x,y,x,ty),
+                    "Surface skim blocked");
+                Check(RidgeTactics.Elevated(cfg,map,x,y,x,ty,sight)==sight &&
+                    RidgeTactics.Elevated(cfg,map,x,ty,x,y,sight)==sight,
+                    "Bed depth granted a downhill sight bonus");
+                var range=new RidgeTactics.SightRange(cfg,sight);
+                int grade=int.MinValue,back=int.MinValue;
+                long outside=(long)sight*sight+1;
+                Check(!range.Contains(map,x,y,outside,ref grade,new[]{b},0) &&
+                    !range.Contains(map,x,ty,outside,ref back,new[]{a},0),
+                    "Prepared sight disagrees over water");
+                return;
+            }
+            throw new InvalidOperationException("Missing deep river control "+map.Code);
         }
 
         private static void Coasts(RidgeMap map)
         {
-            var sea=map.Coast!;
-            int bank=RidgeCoast.BankHeight,water=RidgeCoast.Water;
+            var sea=map.Coast;
+            int water=RidgeCoast.Water;
             var outside=new Segment(OriginX,map.Top-1,map.HighGround+1,OriginX,map.Top,map.HighGround+1);
             Check(Terrain(outside,map,out var invalid)==TerrainResult.Unsupported && !invalid.Found &&
                 Terrain(Reverse(outside),map,out _)==TerrainResult.Unsupported,"Off-map input silently cleared");
-            var mouth=new Segment(OriginX,map.ShelfTop-2,water+1,OriginX,map.ShelfTop-1,water+1);
-            Check(sea.Wet(mouth.TX,mouth.TY) && Terrain(mouth,map,out _)==TerrainResult.Clear,
-                "Exposed water inherited a dry face from inland");
-            var inlet=new Segment(mouth.X,mouth.Y,mouth.Z,mouth.TX,map.ShelfTop+2,mouth.TZ);
-            Check(Terrain(inlet,map,out var lip)==TerrainResult.Contact,"Inlet missed the inland edge");
-            At(lip,.5,"Inlet starts above water");
             var shoal=sea.Shoals[0];
             var down=new Segment(shoal.X,shoal.Y,water+1,shoal.X,shoal.Y,water-1);
             Check(sea.Wet(shoal.X,shoal.Y) && Terrain(down,map,out _)==TerrainResult.Contact,"Open water missing");
             Terrain(down,map,out var seaHit);
             At(seaHit,.5,"Water datum");
 
-            // A genuine diagonally cut island on the flat outer apron. The
+            // A genuine diagonal shore cut above the water datum. The
             // dry half is closed. Its signed cross gives the independent time.
             foreach(var cut in sea.Cuts)
             {
-                if(cut.Bounds.B>sea.ShelfTop-sea.MaximumNorthSlope) continue;
                 int x=cut.X,y=cut.EndY,tx=cut.EndX,ty=cut.Y;
                 if(cut.Cross(x,y)>0) { (x,tx)=(tx,x); (y,ty)=(ty,y); }
                 int px=(3*x+tx)/4,py=(3*y+ty)/4,qx=(x+3*tx)/4,qy=(y+3*ty)/4;
                 if(!sea.Wet(px,py) || sea.Wet(qx,qy)) continue;
                 long a=cut.Cross(px,py),b=cut.Cross(qx,qy);
                 if(a>=0 || b<=0 || sea.IntersectsDry(px,py,qx,qy,49,100)) continue;
+                int bank=water+1;
+                var bounds=sea.DryBounds(Math.Min(px,qx),Math.Min(py,qy),Math.Max(px,qx),Math.Max(py,qy));
+                if(bounds.Low<bank) continue;
                 var ray=new Segment(px,py,bank,qx,qy,bank);
                 Terrain(ray,map,out var edge);
                 At(edge,(double)a/(a-b),"Irregular dry lip");
-                Check(Terrain(new Segment(px,py,bank+1,qx,qy,bank+1),map,out _)==TerrainResult.Clear,
-                    "One mm over apron blocked");
+                int above=bounds.High+1;
+                Check(Terrain(new Segment(px,py,above,qx,qy,above),map,out _)==TerrainResult.Clear,
+                    "One mm over the dry upper bound blocked");
                 return;
             }
             throw new InvalidOperationException($"Missing diagonal apron control for {map.Code}");
@@ -421,9 +473,16 @@ namespace Crossing
                 Lane(edge-sign*2*step,north-step,edge+sign*step,north+2*step);
                 Lane(edge,north-step,edge,north+step);
                 Lane(edge-sign*step,north,edge+sign*step,north);
+                // The surveyed lip can fall inside the nominal shoulder.
+                // Move inward to the first fully dry lane, staying outside
+                // the inland grid on each axis. Open-water cuts are separate.
                 int slope=north-RidgeCoast.Slope/2;
+                while(slope+step<north && !map.Coast.Dry(mid,slope,step,step)) slope+=step;
+                Check(slope+step<north,"No dry northern shoulder on "+map.Code);
                 Lane(mid,slope,mid+step,slope+step);
-                int flank=edge+sign*(map.Coast!.SideEnd-map.LandMargin)/2;
+                int flank=edge+sign*(map.Coast.SideEnd-map.LandMargin)/2;
+                while(Math.Abs(flank-edge)>step && !map.Coast.Dry(flank,side,step,step)) flank-=sign*step;
+                Check(Math.Abs(flank-edge)>step,"No dry return shoulder on "+map.Code);
                 Lane(flank,side,flank-sign*step,side+step);
             }
             Check(hits>0 && misses>0,"No mixed contact contrast");
@@ -459,7 +518,7 @@ namespace Crossing
                 decimal x=((decimal)s.X*d+(decimal)dx*n)/d,y=((decimal)s.Y*d+(decimal)dy*n)/d;
                 if(x>=west && x<=east && y>map.ShelfTop) return;
                 int px=(int)Math.Round(x),py=(int)Math.Round(y);
-                var sea=map.Coast!;
+                var sea=map.Coast;
                 Check(!sea.Wet(px,py),"Shoulder control unexpectedly touched open water");
                 int z=sea.DryGrade(px,py);
                 decimal from=(decimal)(s.Z-z)*a.D+(decimal)dz*a.N;
@@ -503,7 +562,8 @@ namespace Crossing
                     tx=x+pitch; ty=y+pitch;
                 }
                 int eye=i%4==0 ? RidgeTactics.SensorHeight : 1;
-                int z=map.Grade(x,y)+eye,tz=map.Grade(tx,ty)+(i%4==1 ? -eye : eye);
+                int z=Math.Max(map.Grade(x,y),RidgeCoast.Water)+eye;
+                int tz=Math.Max(map.Grade(tx,ty),RidgeCoast.Water)+(i%4==1 ? -eye : eye);
                 var s=new Segment(x,y,z,tx,ty,tz);
                 foreach(var ray in new[]{s,Reverse(s)})
                 {
@@ -535,10 +595,13 @@ namespace Crossing
         // Independent convex clipping. Visit every triangle in the ray's
         // rectangle. Three oriented sides and the barycentric height give
         // four half spaces. No grid walk, edge selection or sampled time.
-        private static decimal? TriangleOracle(RidgeMap.ReliefGrid grid,Segment s,RidgeMap? clip=null)
+        internal static decimal? TriangleOracle(RidgeMap.ReliefGrid grid,Segment s,RidgeMap? clip=null)
         {
             const int pitch=RidgeMap.ReliefPitch;
-            decimal? nearest=null;
+            // Clip against the exposed water independently of the
+            // triangular bed, on the whole interval including seams.
+            decimal? nearest=s.Z<=RidgeCoast.Water ? 0 : s.TZ<=RidgeCoast.Water ?
+                (s.Z-(decimal)RidgeCoast.Water)/(s.Z-(decimal)s.TZ) : null;
             static bool Cut(decimal a,decimal b,ref decimal low,ref decimal high)
             {
                 if(a>=0 && b>=0) return true;

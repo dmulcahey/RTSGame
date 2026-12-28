@@ -77,13 +77,13 @@ namespace Crossing
             using(var catalogue=new StreamWriter(dir+"/catalogue.tsv")){
                 catalogue.WriteLine("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit");
                 for(int i=0;i<RidgeConfig.Count;i++){
-                    var field=RidgeConfig.WorldSetting(i);
+                    var field=RidgeConfig.Setting(i);
                     catalogue.WriteLine($"{i}\t{field.Group}\t{field.Key}\t{field.Label}\t{settings[i]}\t{field.Min}\t{field.Max}\t{field.Step}\t{field.Live}\t{field.Suffix}");
                 }
             }
             File.WriteAllText(dir+"/rules.txt",settings.ExportText());
             Require(RidgeConfig.TryImportText(File.ReadAllText(dir+"/rules.txt"), out var read, out _) &&
-                read.Digest==settings.Digest && read.PresetVersion==settings.PresetVersion &&
+                read.Digest==settings.Digest && read.Encode()==settings.Encode() &&
                 read.Equals(settings),"Exported rule reference disagrees with gameplay");
         }
 
@@ -158,14 +158,13 @@ namespace Crossing
 
         private static RidgeConfig Preset(params (int Index, int Value)[] changes)
         {
-            int[] values = RidgeConfig.Default.ToArray();
+            int[] values = RidgeConfig.Standard.ToArray();
             foreach (var change in changes) values[change.Index] = change.Value;
             Require(RidgeConfig.TryCreate(values, out var config), "Invalid Ridge test preset");
             return config;
         }
 
-        // Historical fixed-coordinate scenarios retain the surveyed pads,
-        // never selected by a running host, guest or spectator.
+        // Deliberately stage the surveyed pads for the fixed-coordinate rules checks.
         private static Duel Match(RidgeConfig? config = null, bool solo = false)
         {
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo, freePlacement:false);
@@ -230,7 +229,7 @@ namespace Crossing
 
         private static void RidgeOpening()
         {
-            // This scenario orders units to fixed coordinates on the original surveyed pads.
+            // Exercise pad-constrained orders on the current survey, including its real deck alignment.
             var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, freePlacement: false);
             var v = d.View(0);
             var lead = Own(d, 0, Hull.Lead);
@@ -240,20 +239,20 @@ namespace Crossing
                 At(lead, RidgeLayout.Start(0, 0)) && At(hq, RidgeLayout.Home(0)) &&
                 v.Units.All(u => u.Seat == 0 && u.Health == u.Maximum && u.Health > 0) &&
                 v.Units.Count(u => u.Kind == Hull.Worker) == v.Config.StartingWorkers &&
-                v.Remaining.Length == RidgeLayout.SiteCount && v.Remaining[3] == -1,
+                v.Remaining.Length == v.Layout.SiteTotal && v.Remaining[3] == -1,
                 "Ridge starting contact, health or economy leak");
             v.Units[0].Health = 0;
             v.Remaining[0] = 0;
             Require(d.View(0).Units.All(u => u.Health > 0) && d.View(0).Remaining[0] > 0,
                 "A seat view mutated Ridge");
             Require(!d.Apply(-1, Ready) && !d.Apply(2, Ready) && d.Apply(0, Ready) &&
-                !d.Apply(0, Ready) && !Go(d, 0, lead.Id, 6000, 4000), "Ridge early order");
+                !d.Apply(0, Ready) && !Go(d, 0, lead.Id, RidgeLayout.OriginX, v.Layout.MainY), "Ridge early order");
             Advance(d, 60);
             Require(d.Tick == 0 && d.Apply(1, Ready), "Ridge started without both players");
-            Require(!Go(d, 1, lead.Id, 6000, 4000) && !Go(d, 0, hq.Id, 6000, 4000) &&
-                !Go(d, 0, lead.Id, int.MaxValue, 0) && !Go(d, 0, lead.Id, 6000, -9000) &&
-                !Go(d, 0, lead.Id, 33000, 6200) && !Go(d, 0, lead.Id, -42000, -6000) &&
-                !Go(d, 0, lead.Id, 57000, -2000) && !Go(d, 0, lead.Id, hq.X, hq.Y) &&
+            Require(!Go(d, 1, lead.Id, RidgeLayout.OriginX, v.Layout.MainY) && !Go(d, 0, hq.Id, RidgeLayout.OriginX, v.Layout.MainY) &&
+                !Go(d, 0, lead.Id, int.MaxValue, 0) && !Go(d, 0, lead.Id, RidgeLayout.OriginX, v.Layout.MiddleY) &&
+                !Go(d, 0, lead.Id, 33000, 6200 - v.Layout.Station) && !Go(d, 0, lead.Id, -42000, -6000 - v.Layout.Station) &&
+                !Go(d, 0, lead.Id, 57000, -2000 - v.Layout.Station) && !Go(d, 0, lead.Id, hq.X, hq.Y) &&
                 !d.Apply(0, new Directive(Maneuver.Attack, lead.Id, enemy.Id)) &&
                 !d.Apply(0, new Directive(Maneuver.Attack, lead.Id, hq.Id)) &&
                 !d.Apply(0, new Directive(Maneuver.Gather, lead.Id, 0)) &&
@@ -266,8 +265,10 @@ namespace Crossing
             Advance(d, Rate * 60 * 60 - 2701);
             Require(d.Tick == 108000 && d.Winner < 0 && d.View(1).Stock == v.Stock &&
                 d.View(0).Stock == v.Stock && d.View(0).Rare == v.Rare, "Idle hour changed the match");
-            March(d, 0, lead.Id, (6000, 4000));
-            Until(d, TravelTicks(d, 0, lead.Id, (6000, 4000)) + 4800, () => At(Actor(d, 0, lead.Id), (6000, 4000)), "Lead failed to reach south deck");
+            var deck = (RidgeLayout.OriginX, v.Layout.MainY);
+            March(d, 0, lead.Id, deck);
+            Until(d, TravelTicks(d, 0, lead.Id, deck) + 4800, () => At(Actor(d, 0, lead.Id), deck),
+                "Lead failed to reach south deck");
             Advance(d, Rate * 65);
             Require(d.Winner < 0 && d.View(0).Stock == v.Stock && d.View(0).Rare == v.Rare,
                 "Standing at the old centre relay generated income or a result");
@@ -281,7 +282,7 @@ namespace Crossing
 
         private static void RidgeAdmin()
         {
-            var defaults = RidgeConfig.Default;
+            var defaults = RidgeConfig.Standard;
             var setup = Preset((0, 300), (1, 20), (2, 50), (3, 150), (4, 50),
                 (5, 50), (6, 150), (7, 200), (8, 150), (9, 200));
             string encoded = setup.Encode();

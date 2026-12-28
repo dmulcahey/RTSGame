@@ -11,8 +11,6 @@ from watch_stops import (SIZE, canonical, check_experiment_size, integers, parti
 
 # Provide only the factors under test. No arbitrary launch switches or paths.
 VALUES = {
-    "plants": ("reference", "resident", "brg", "silent", "drop", "indirect", "jobs", "compute"),
-    "upload": ("setdata", "mapped"),
     "ground": ("reference", "detail", "mip1"),
     "reflection": ("reference", "packed"),
     "visibility": ("shared", "split"),
@@ -28,8 +26,7 @@ VALUES = {
     "opaque": ("2x", "full"),
     "mask": ("off", "on"),
 }
-ENV = {"plants": "CROSSING_PLANT_DRAWS", "upload": "CROSSING_PLANT_UPLOAD",
-       "visibility": "CROSSING_SPLIT_VISIBILITY", "wear": "CROSSING_FULL_WEAR",
+ENV = {"visibility": "CROSSING_SPLIT_VISIBILITY", "wear": "CROSSING_FULL_WEAR",
        "walkers": "CROSSING_PROCEDURAL_WALKERS",
        "readback": "CROSSING_READBACK", "instrumentation": "F17_GPU",
        "arm": "CROSSING_METAL_ARM", "opaque": "CROSSING_METAL_OPAQUE", "mask": "CROSSING_METAL_MASK"}
@@ -87,10 +84,7 @@ def decode(raw, *, timing=False):
         require(values["mask"] == "off" or
                 values["arm"] in ("temporal", "combined") and values["opaque"] == "full",
                 "Reactive input requires a temporal arm and full-size opaque texture")
-    require(("upload" in values) == (values.get("plants") in ("indirect", "jobs", "compute")),
-            "Choose an upload method for indirect, jobs or compute only")
     if timing:
-        require(values.get("plants") not in ("silent", "drop"), "Use a functional BRG control")
         require(values.setdefault("readback", "sync") == "sync", "Separate capture trials from timing")
         require("device" not in values, "Separate Admin checks from timing")
         require("arm" not in values, "Use a functional graphics reservation for MetalFX")
@@ -108,6 +102,7 @@ def launch_settings(raw, resource, size):
 
 
 def prepare(command, environment, folder, resource, size=SIZE):
+    check_plant_environment(environment)
     raw = read(Path(environment.pop("CROSSING_EXPERIMENT")))
     values = launch_settings(raw, resource, size)
     require(not set(environment).intersection(ENV.values()), "Experiment conflicts with inherited factors")
@@ -260,25 +255,86 @@ def issue_pin(folder, text):
     return result
 
 
+def check_plant_environment(environment):
+    require(not {"CROSSING_PLANT_DRAWS","CROSSING_PLANT_UPLOAD"}.intersection(environment),
+            "Remove retired plant draw and upload controls")
+
+
+def direct_plants(text):
+    """Prove the one production path against actual completed viewer and probe submissions."""
+    tags = ("Ridge plant ", "Plant BRG ", "Plant draws ", "Plant resident ", "Plant completion ",
+            "PILOT PLANTS ", "PILOT PLANT ROUTING ", "PUBLIC BOUNDS ")
+    rows = iter(line for line in text.splitlines() if line.startswith(tags))
+    path = next(rows,"")
+    require(path=="Ridge plant path direct", "Missing direct plant path")
+    total = probes = passes = empty = 0
+    for line in rows:
+        if line.startswith("PUBLIC BOUNDS "):
+            probe = re.fullmatch(r"PUBLIC BOUNDS frame=\d+ rows=(\d+) batches=(\d+) indices=(\d+) "
+                                 r"casters=(\d+) faces=(\d+(?:,\d+){5})",line)
+            require(probe, "Missing public plant submission")
+            count, draws, cost, casts = map(int,probe.group(1,2,3,4))
+            faces = tuple(map(int,probe[5].split(",")))
+            require(0<draws<=count<=min(draws*511,cost//3) and casts<=cost and
+                    max(faces)<=cost<=sum(faces) and not any(v%3 for v in (cost,casts,*faces)),
+                    "Impossible public plant inventory")
+            probes+=count
+            continue
+        if line.startswith("Ridge plant submissions "):
+            require(passes and line==f"Ridge plant submissions indexed=0 direct={total} probes={probes}",
+                    "Missing or mixed direct plant submissions")
+            break
+        selection = re.fullmatch(r"PILOT PLANTS sites=(\d+) rows=(\d+) batches=(\d+) indices=(\d+) casters=(\d+) faces=\d+",line)
+        route = re.fullmatch(r"PILOT PLANT ROUTING mirror=(True|False) casterRejects=\d* components=(\d+) "
+                             r"directOnly=(\d+) reflectedOnly=(\d+) shared=(\d+) shadowOnly=(\d+) crossShadows=(\d+) "
+                             r"rejectedAfterSelection=(\d+) submittedRows=(\d+) draws=(\d+) indices=(\d+) "
+                             r"casterIndices=(\d+) shadowRows=(\d+) fullShadowOnlyIndices=(\d+) reducedRows=(\d+) "
+                             r"savedIndices=(\d+) shadowOnlyIndices=(\d+) directColorIndices=(\d+) "
+                             r"reflectedColorIndices=(\d+) directCasterIndices=(\d+) reflectedCasterIndices=(\d+)"
+                             r"(?: treeScope=.+)?", next(rows,""))
+        packed = re.fullmatch(r"PILOT PLANTS DIRECT rows=(\d+) batches=(\d+) indices=(\d+) casters=(\d+) "
+                              r"allocatedPoseBytes=(\d+) catalogueRows=0",next(rows,""))
+        require(selection and route and packed and route.groups()[8:12]==packed.groups()[:4],
+                "Incomplete or mismatched direct plant dispatch")
+        sites, selected, groups, geometry, shadows = map(int,selection.groups())
+        components, main, mirror, shared, dark, cross, rejected = map(int,route.groups()[1:8])
+        submitted, batches, indices, casters, storage = map(int,packed.groups())
+        shade, full, reduced, saved, depth, direct, reflected, primary, secondary = map(int,route.groups()[12:])
+        # An empty plan can be legitimate. Reconcile both cameras and all
+        # shadow duplicates even when the test does not require plant colour.
+        require(components==main+mirror+shared+dark and cross<=main+mirror and
+                (route[1]=="True" or not (mirror or shared or cross or reflected or secondary)) and
+                (direct>0)==(main+shared>0) and (reflected>0)==(mirror+shared>0) and
+                direct>=3*(main+shared) and reflected>=3*(mirror+shared) and
+                max(direct,reflected)<=indices-depth<=direct+reflected and
+                max(primary,secondary)<=casters<=primary+secondary and
+                shade==dark+cross and depth>=3*shade and (depth>0)==(shade>0) and
+                full==depth+saved and reduced<=shade and saved>=3*reduced and (reduced>0)==(saved>0) and
+                depth<=casters and not any(v%3 for v in (direct,reflected,depth,primary,secondary,saved)),
+                "Inconsistent direct plant routing")
+        require(sites>=selected==components+rejected and groups<=selected<=511*groups and
+                shadows<=geometry and (geometry==0)==(selected==0) and geometry>=3*selected and
+                geometry%3==shadows%3==0 and submitted==components+cross and cross<=components and
+                batches<=submitted<=511*batches and storage>=64*submitted and
+                (indices==0)==(submitted==0) and indices>=3*submitted and
+                casters<=indices and indices%3==casters%3==0, "Invalid direct plant inventory")
+        total+=submitted
+        empty+=int(submitted==0)
+        passes+=1
+    else:
+        raise ValueError("Missing direct plant totals")
+    require(re.fullmatch(r"Plant completion fences=\d+ readbacks=\d+ pending=0 errors=0 deferredFenceFrames=\d+",
+                         next(rows,"")) and next(rows,None) is None, "Invalid or conflicting plant completion")
+    return dict(path=path.split()[-1],viewerRows=total,probeRows=probes,passes=passes,emptyPasses=empty)
+
+
 def execution(text, factors):
-    """Completed draws for a previously checked launch. Never attribute a total to one shot."""
+    """Completed work for a checked launch. Never attribute a total to one shot."""
     counts = {}
-    for key, pattern in {
-        "plants": r"^Ridge plant submissions indexed=(\d+) direct=(\d+) probes=\d+$",
-        "walkers": r"^Ridge walker pose \w+ class=1 instances=(\d+)$",
-    }.items():
-        if key not in factors:
-            continue
-        if key == "plants" and factors[key] == "brg":
-            pattern = r"^Plant BRG groups=.* commands=(\d+) emitted=\d+ original=0 fallback=0$"
-        elif key == "plants" and factors[key] in ("indirect", "jobs", "compute"):
-            pattern = r"^Plant draws .* draws=(\d+) poses=\d+ .*fallback=0 busy=0$"
-        elif factors[key] in ("silent", "drop"):
-            counts[key] = 0
-            continue
-        matches = list(re.finditer(pattern, text, re.M))
-        if len(matches) == 1:
-            counts[key] = sum(map(int, matches[0].groups()))
+    if "walkers" in factors:
+        matches = re.findall(r"^Ridge walker pose \w+ class=1 instances=(\d+)$", text, re.M)
+        if len(matches)==1:
+            counts["walkers"] = int(matches[0])
     return counts
 
 
@@ -326,35 +382,6 @@ def check_paths(folder, values, text, *, exports=None):
             if not completed:
                 raise feature_evidence.InvalidExperiment("inconclusive", "No completed Metal events")
             check("instrumentation", type(info["events"]) is int and info["events"] == completed)
-    if "plants" in values:
-        path = values["plants"]
-        if path in ("reference", "resident", "brg", "silent", "drop"):
-            # Count completed contexts and camera callbacks, not just an enabled
-            # setting. The drop control must also change a matched camera image.
-            only("plants", r"^Ridge plant path (\w+)$", path)
-            rows = re.findall(r"^Ridge plant submissions indexed=(\d+) direct=(\d+) probes=\d+$", text, re.M)
-            check("plants", len(rows) == 1)
-            indexed, direct = map(int, rows[0])
-            if path in ("reference", "resident"):
-                good, bad = (direct, indexed) if path == "reference" else (indexed, direct)
-                check("plants", good > 0 and bad == 0 and "Plant BRG groups=" not in text)
-            else:
-                groups = re.findall(
-                    r"^Plant BRG groups=(\d+) released=(\d+) uploadBytes=(\d+) rows=(\d+) "
-                    r"contexts=(\d+) cameras=(\d+) candidates=(\d+) commands=(\d+) emitted=(\d+) original=(\d+) fallback=(\d+)$",
-                    text, re.M)
-                check("plants", len(groups) == 1)
-                created, released, uploaded, selected, contexts, cameras, visible, commands, emitted, original, fallback = map(int, groups[0])
-                check("plants", created >= released and min(created, uploaded, selected, contexts, visible) > 0
-                      and cameras >= contexts and direct == fallback == 0 and indexed >= original
-                      and original == (selected if path == "silent" else 0)
-                      and (0 < commands <= emitted == visible if path == "brg" else commands == emitted == 0)
-                      and re.findall(r"^Plant completion .* errors=(\d+) ", text, re.M) == ["0"])
-        else:
-            rows = re.findall(r"^Plant draws (\w+) mapped=(\w+) draws=(\d+) poses=(\d+) .*fallback=(\d+) busy=(\d+)$", text, re.M)
-            check("plants", len(rows) == 1 and rows[0][0].lower() == values["plants"]
-                  and int(rows[0][2]) > 0 and int(rows[0][3]) > 0 and rows[0][4:] == ("0","0"))
-            check("upload", rows[0][1] == str(values["upload"] == "mapped"))
     only("wear", r"^Ridge ground wear (.+)$", "full updates" if values.get("wear") == "full" else "region copies")
     if "walkers" in values:
         draws = re.findall(r"^Ridge walker pose (.*)$", text, re.M)

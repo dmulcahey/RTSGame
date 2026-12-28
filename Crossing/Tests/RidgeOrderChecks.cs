@@ -30,8 +30,8 @@ namespace Crossing
             const int seed = 68231;
             var cfg = CapacityRules(("startAlloy", 2000), ("startRare", 100), ("fog", 0),
                 ("heavyYard", 0), ("progression", 0), ("Tower.ticks", 30), ("Heavy.ticks", 60));
-            var board = RidgeMap.Generate(seed, false).WithFrontier(true, true).WithWilds();
-            var d = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, cfg, solo, survey:board, worldScale:true);
+            var board = RidgeMap.Generate(seed, false);
+            var d = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, cfg, solo, survey:board);
             using var recording = Scenario.Record(d, 60, 15, seed:seed);
             var changes = new List<RidgeOrderResult>();
             d.OrderChanged += changes.Add;

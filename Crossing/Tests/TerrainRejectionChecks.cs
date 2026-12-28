@@ -15,18 +15,14 @@ internal static class TerrainRejectionChecks
         foreach(int seed in new[]{68231,615,972,25619})
         foreach(bool compact in new[]{false,true})
         {
-            var map=RidgeMap.Generate(seed,compact).WithFrontier(true,true).WithWilds().WithCoast();
-            foreach(var shape in new[]{map,map.WithFlanks(),map.WithBights()})
-            {
-                var chart=shape.AtScale(compact!=shape.Bights);
-                var sea=chart.Coast!;
-                var counts=Points(sea);
-                points+=counts.Checked;
-                unsafeSamples+=counts.Unsafe;
-                Routes(sea);
-                if(seed==68231 && chart.Bights) Occupancy(chart);
-                charts++;
-            }
+            var chart=RidgeMap.Generate(seed,compact);
+            var sea=chart.Coast;
+            var counts=Points(sea);
+            points+=counts.Checked;
+            unsafeSamples+=counts.Unsafe;
+            Routes(sea);
+            if(seed==68231) Occupancy(chart);
+            charts++;
         }
         Require(unsafeSamples>0,"Sampled-radius control never admitted a blocked point");
         Console.WriteLine($"PASS {charts} shore charts and {points} soundings, rejected {unsafeSamples} false clearances");
@@ -43,7 +39,7 @@ internal static class TerrainRejectionChecks
                 Require(!sea.Navigable(x,y) && sea.Depth(x,y)==0,"Out-of-chart clearance");
                 return;
             }
-            // Compare every original rectangle without using shoreline rows.
+            // Exhaustive reference against raw rectangles and oblique faces.
             // The 2,048 mm sampled grid is the rejected trial, not a bound.
             const int pitch=2048;
             int distance=int.MaxValue;
@@ -58,6 +54,31 @@ internal static class TerrainRejectionChecks
             }
             int rim=Math.Min(Math.Min(x-sea.Left,sea.Right-x),Math.Min(y-sea.Top,sea.Bottom-y));
             bool expected=rim>=r && distance>r;
+            foreach(var cut in sea.Cuts)
+            {
+                // Square sounding against the dry triangle. Independently
+                // compare the swept circle to the diagonal after the
+                // half-mm snapshot allowance on both axes.
+                var box=cut.Bounds;
+                int gap=Math.Max(Math.Max(box.L-x,x-box.R),Math.Max(box.T-y,y-box.B));
+                if(gap>r && gap>=distance) continue;
+                long dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                long side=dx*(y-cut.Y)-dy*(x-cut.X);
+                long slope=Math.Abs(dx)+Math.Abs(dy);
+                if(gap<=r)
+                {
+                    decimal twice=-2m*side-slope;
+                    if(twice<=0 || twice*twice<=4m*r*r*(dx*dx+dy*dy)) expected=false;
+                }
+                int lo=Math.Max(-1,gap-1),hi=distance;
+                while(hi-lo>1)
+                {
+                    int mid=lo+(hi-lo)/2;
+                    if(side+mid*slope>=0) hi=mid;
+                    else lo=mid;
+                }
+                distance=hi;
+            }
             int depth=RidgeCoast.Sounding(Math.Min(distance,RidgeCoast.SoundingRange));
             if(sea.Navigable(x,y)!=expected || sea.Clear(x,y,x,y)!=expected || sea.Depth(x,y)!=depth)
                 throw new InvalidOperationException($"Shore mismatch at {x},{y} with {r} mm clearance");
@@ -72,6 +93,12 @@ internal static class TerrainRejectionChecks
             Check((p.L+p.R)/2,p.T-d); Check((p.L+p.R)/2,p.B+d);
             Check(p.L-d,(p.T+p.B)/2); Check(p.R+d,(p.T+p.B)/2);
         }
+        foreach(var cut in sea.Cuts)
+        {
+            int x=(cut.X+cut.EndX)/2,y=(cut.Y+cut.EndY)/2;
+            foreach(int d in new[]{0,1,r-1,r,r+1})
+                Check(x+Math.Sign(cut.EndY-cut.Y)*d,y-Math.Sign(cut.EndX-cut.X)*d);
+        }
         foreach(int d in new[]{-1,0,1,r-1,r,r+1})
         {
             Check(sea.Left+d,sea.Top+d); Check(sea.Right-d,sea.Bottom-d);
@@ -85,7 +112,7 @@ internal static class TerrainRejectionChecks
     {
         int r=sea.Marine.StandOff;
         var sailing=sea.Land.ToArray().Select(p=>(p.L-r,p.T-r,p.R+r,p.B+r)).ToArray();
-        int x=OriginX-80000,tx=OriginX+80000,y=sea.BaseY-145000;
+        var (x,tx,y,axis)=DuelChecks.IslandSection(sea);
         bool Across(double start,int lane,List<Box>? parked=null)
         {
             var expected=Battlefield.Route(start,lane,tx,lane,parked,null,sailing,sea);
@@ -94,10 +121,11 @@ internal static class TerrainRejectionChecks
                 "Shore index changed the ordered route");
             return actual!=null;
         }
-        var traffic=new List<Box>{(OriginX-10000,sea.Top,OriginX+10000,y)};
+        var traffic=new List<Box>{(axis,sea.Top,axis,y)};
         Require(Across(x,y) && Across(x+.5,y) && Across(x,y,traffic),"Lost island detour");
-        traffic[0]=(OriginX-10000,sea.Top,OriginX+10000,sea.Bottom);
-        int open=sea.BaseY-92000;
+        traffic[0]=(axis,sea.Top,axis,sea.Bottom);
+        int open=sea.Top+r;
+        while(open<sea.Bottom-r && !sea.Clear(x,open,tx,open)) open+=RidgeMap.ReliefPitch;
         Require(!Across(x,y,traffic) && Across(x,open) && !Across(x,open,traffic),
             "Moving traffic was skipped after the indexed shore");
         foreach(var p in sea.Land)
@@ -107,6 +135,11 @@ internal static class TerrainRejectionChecks
             int left=p.L-2,right=p.R+2;
             bool clear=left>=sea.Left+r && right<=sea.Right-r && sy>=sea.Top+r && sy<=sea.Bottom-r &&
                 Battlefield.Clear(sailing,left,sy,right,sy);
+            foreach(var cut in sea.Cuts)
+            {
+                double first=0,last=1;
+                if(cut.Clip(left,sy,right-left,0,r,r,true,ref first,ref last)) { clear=false; break; }
+            }
             Require(sea.Clear(left,sy,right,sy)==clear,"Changed fractional shore clip");
         }
     }
@@ -115,14 +148,13 @@ internal static class TerrainRejectionChecks
     {
         var empty=map.WithSites(Array.Empty<RidgeSite>());
         var sea=map.Coast!;
-        foreach(var edge in sea.Shores)
+        var home=map.Pad(Candidate(0,0));
+        foreach(var p in sea.Beaches(0,home.X,home.Y,true))
         {
-            if(edge.Region!=0 || edge.DY!=-1 || edge.Length<2*sea.Pier.DockHalf) continue;
-            var p=edge.At(edge.Length/2);
             var site=RidgeSiting.Site(map,7,0,Hull.Dock,p.X,p.Y,p.Heading);
             if(!RidgeSiting.TryShore(map,site,out var dock) || !RidgeSiting.FitsDock(empty,site)) continue;
             var q=dock.Berth;
-            if(!sea.Navigable(q.X,q.Y)) continue;
+            if(!RidgeFleet.CanLaunch(empty,dock,0)) continue;
             var occupied=empty.WithSites(new[]{site});
             var removed=occupied.WithSites(Array.Empty<RidgeSite>());
             bool Allows(RidgeMap chart,int seat)=>RidgeFleet.Navigable(chart,q.X,q.Y,seat);
@@ -130,18 +162,20 @@ internal static class TerrainRejectionChecks
                 !Allows(occupied,1) && Allows(removed,1) && Allows(empty,1),"Stale or unauthorized berth");
             Require(RidgeFleet.Route(occupied,dock.Exit.X,dock.Exit.Y,q.X,q.Y,1)==null &&
                 RidgeFleet.Route(occupied,dock.Exit.X,dock.Exit.Y,q.X,q.Y,0)!=null,"Dock route lost seat authority");
-            if(map.WorldScale)
-            {
-                var ferry=RidgeScale.For(Side.Custodians,Hull.Ferry);
-                var scale=map.Scale.With(new RidgeScaleEdit(ferry.Key,ferry.Width*11/10,ferry.Depth*11/10));
-                var larger=map.WithScale(scale).Coast!;
-                var touch=dock.At(sea.Marine.StandOff);
-                var clear=dock.At(sea.Marine.StandOff+1);
-                Require(larger.Marine.StandOff>sea.Marine.StandOff && !sea.Navigable(touch.X,touch.Y) &&
-                    sea.Navigable(clear.X,clear.Y) && !larger.Navigable(clear.X,clear.Y) &&
-                    !larger.Clear(clear.X,clear.Y,clear.X,clear.Y) && sea.Clear(clear.X,clear.Y,clear.X,clear.Y),
-                    "Changed turning radius reused the previous shore");
-            }
+            var ferry=RidgeScale.For(Side.Custodians,Hull.Ferry);
+            var scale=map.Scale.With(new RidgeScaleEdit(ferry.Key,ferry.Width*11/10,ferry.Depth*11/10));
+            var larger=map.WithScale(scale).Coast!;
+            // Find the first unblocked lattice point on the real normal.
+            var n=dock.Normal;
+            (int X,int Y) At(int d)=>(dock.X+(int)Math.Round(d*n.X),dock.Y+(int)Math.Round(d*n.Y));
+            int d=sea.Marine.StandOff;
+            while(d<larger.Marine.StandOff && !sea.Navigable(At(d).X,At(d).Y)) d++;
+            var touch=At(d-1);
+            var clear=At(d);
+            Require(larger.Marine.StandOff>sea.Marine.StandOff && !sea.Navigable(touch.X,touch.Y) &&
+                sea.Navigable(clear.X,clear.Y) && !larger.Navigable(clear.X,clear.Y) &&
+                !larger.Clear(clear.X,clear.Y,clear.X,clear.Y) && sea.Clear(clear.X,clear.Y,clear.X,clear.Y),
+                "Changed turning radius reused the previous shore");
             return;
         }
         throw new InvalidOperationException($"No usable dock on {map.Code}");

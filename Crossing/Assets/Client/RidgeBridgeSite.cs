@@ -35,7 +35,7 @@ namespace Crossing
         {
             var p=v.Passages[i];
             return p.Builder>0 && (p.Side==v.Seat || p.Seen) ?
-                v.Layout.FreeSpans ? SpanMiddle(p.Y,p.FarY) : p.Y : v.Layout.SpanY(i);
+                v.Layout.FreePlacement ? SpanMiddle(p.Y,p.FarY) : p.Y : v.Layout.SpanY(i);
         }
         private static string BridgeBuilderName(DuelView v,int id)
         {
@@ -45,7 +45,7 @@ namespace Crossing
 
         private string BridgeRequirement(DuelView v,int y)
         {
-            if (v.Layout.FreeSpans && SpanPreview(v,out int west,out int east)) return SpanIssue(v,west,east);
+            if (v.Layout.FreePlacement && SpanPreview(v,out int west,out int east)) return SpanIssue(v,west,east);
             var actor=RidgeSelection.Find(v,bridgeWorker);
             return actor==null ? "" : PanelPermit(v,crossing).Requirement(actor,y);
         }
@@ -75,7 +75,7 @@ namespace Crossing
 
         private void DrawBridgeRange(DuelView v,int top)
         {
-            if (v.Layout.FreeSpans)
+            if (v.Layout.FreePlacement)
             {
                 string hint=PlacingBridge ? pinnedSpan.HasValue ? "Enter confirms. Click a bank to choose a new pair." :
                     firstBank.HasValue ? $"Now click the {(firstBank.Value.Bank==0 ? "east" : "west")} bank. Enter accepts the preview." :
@@ -142,7 +142,7 @@ namespace Crossing
                 if (permit.LimitReached)
                 { Notice("Bridge limit reached. No new site ordered."); return false; }
                 if (permit.ChooseSite && permit.CanSelect(worker) &&
-                    (v.Layout.FreeSpans || BridgeReaches(v.Layout,crossing).Length>0))
+                    (v.Layout.FreePlacement || BridgeReaches(v.Layout,crossing).Length>0))
                     return true;
             }
             Notice("Site selection ended. Check the crew, crossing and available alloy.");
@@ -153,7 +153,7 @@ namespace Crossing
         {
             if (!CanCommand || !crossingsOpen || span!=crossing || (uint)span>=v.Passages.Length) return;
             var p=v.Passages[span];
-            if (v.Layout.FreeSpans && NewSpan(span))
+            if (v.Layout.FreePlacement && NewSpan(span))
             {
                 var pair=ReportedSpan(v,span);
                 int at=SpanMiddle(pair.West,pair.East);
@@ -164,7 +164,7 @@ namespace Crossing
                 return;
             }
             int? proposal=null;
-            if (v.Layout.Wilds && NewSpan(span) && !p.Built)
+            if (NewSpan(span) && !p.Built)
             {
                 if (PlacingBridge && bridgeNudge.HasValue && v.Layout.CanBridge(span,bridgeNudge.Value)) proposal=bridgeNudge;
                 else if (planning && PlannedEngineer(span)!=0) proposal=GuideBridgeY(v,span);
@@ -193,7 +193,7 @@ namespace Crossing
         private void BeginBridgeSite(int span,int worker,int revision,bool preview=false)
         {
             var v=view;
-            if (!CanCommand || v==null || !crossingsOpen || crossing!=span || !v.Layout.Wilds ||
+            if (!CanCommand || v==null || !crossingsOpen || crossing!=span ||
                 (uint)span>=v.Passages.Length || revision!=v.ConfigRevision) return;
             int? focus=bridgeFocus;
             CancelBuild();
@@ -203,7 +203,7 @@ namespace Crossing
             bridgeOverHud=true;
             if (!CheckBridgeWorker(v)) { ClearBridgeSite(); return; }
             var crew=RidgeSelection.Find(v,worker);
-            if (v.Layout.FreeSpans && crew!=null)
+            if (v.Layout.FreePlacement && crew!=null)
             {
                 if (preview && PanelPermit(v,span).SuggestedLanding(crew,out int proposed)) PinSpan(proposed,proposed);
                 else
@@ -253,7 +253,7 @@ namespace Crossing
 
         private bool BridgePreview(DuelView v,out int y)
         {
-            if (v.Layout.FreeSpans)
+            if (v.Layout.FreePlacement)
             {
                 bool aimed=SpanPreview(v,out int west,out int east);
                 y=SpanMiddle(west,east);
@@ -266,18 +266,13 @@ namespace Crossing
 
         private bool BridgeAvailable(DuelView v,int y)
         {
-            if (v.Layout.FreeSpans) return SpanPreview(v,out int west,out int east) && SpanIssue(v,west,east).Length==0;
-            if (planning && v.Layout.FreePlacement)
-                foreach (var row in plans)
-                    foreach (var d in row.Orders)
-                        if (d.Action==Maneuver.SiteBridge && d.Unit!=bridgeWorker && d.X!=crossing &&
-                            RidgeMap.DecksOverlap(d.Y,y)) return false;
+            if (v.Layout.FreePlacement) return SpanPreview(v,out int west,out int east) && SpanIssue(v,west,east).Length==0;
             return RidgeBridgePermit.Allows(v,new Directive(Maneuver.SiteBridge,bridgeWorker,crossing,y));
         }
 
         private string BridgePreviewLabel(DuelView v)
         {
-            if (v.Layout.FreeSpans)
+            if (v.Layout.FreePlacement)
             {
                 if (!SpanPreview(v,out int west,out int east)) return firstBank.HasValue ?
                     $"First end at Y {firstBank.Value.Y} mm. Choose the opposite bank." : "Aim at the river or either bank.";
@@ -319,7 +314,7 @@ namespace Crossing
             if (!PlacingBridge) return false;
             dragging=false;
             if (TargetRight) { CancelBridgePreview(); return true; }
-            if (v.Layout.FreeSpans) { AimSpan(v,pixel,blocked); return true; }
+            if (v.Layout.FreePlacement) { AimSpan(v,pixel,blocked); return true; }
             if (!blocked && pixel!=bridgePointer) bridgeNudge=null;
             bridgePointer=pixel;
             bridgeOverHud=blocked;
@@ -363,7 +358,7 @@ namespace Crossing
                     binding:new HudTarget(worker,target:span,revision:v.ConfigRevision));
                 return;
             }
-            if (v.Layout.FreeSpans) { SpanButtons(v,span); return; }
+            if (v.Layout.FreePlacement) { SpanButtons(v,span); return; }
             ui.Button(new Rect(30,473,114,38),"←  0.5 m north",()=>ShiftBridgeSite(view!,-1),size:14);
             ui.Button(new Rect(150,473,114,38),"0.5 m south  →",()=>ShiftBridgeSite(view!,1),size:14);
             int? chosen=bridgeNudge;
@@ -407,7 +402,7 @@ namespace Crossing
             if (!ReferenceEquals(message,bridgeNotice) || (uint)d.X>=v.Passages.Length)
             { bridgeNotice=null; return; }
             var p=v.Passages[d.X];
-            if (p.Builder==d.Unit && p.Side==v.Seat && p.Y==d.Y && (!v.Layout.FreeSpans || p.FarY==FarEnd(d)))
+            if (p.Builder==d.Unit && p.Side==v.Seat && p.Y==d.Y && (!v.Layout.FreePlacement || p.FarY==FarEnd(d)))
                 Notice($"{BridgeBuilderName(v,d.Unit)} assigned   ·   {PassageName(v.Layout,d.X)} at {BridgePosition(v.Layout,d.Y)} of Main.");
             else if (p.Open && p.Seen && v.Layout.SpanNearY(d.X)==d.Y && v.Layout.SpanFarY(d.X)==FarEnd(d))
                 Notice($"{PassageName(v.Layout,d.X)} is open at {BridgePosition(v.Layout,d.Y)} of Main.");
@@ -463,7 +458,7 @@ namespace Crossing
                 flank.a=.65f;
                 int half=m.FreePlacement ? RidgeMap.BridgeHalfWidth : RidgeLayout.LaneHalfWidth;
                 int near=y,far=y;
-                if (m.FreeSpans)
+                if (m.FreePlacement)
                 {
                     if (PlacingBridge) SpanPreview(v,out near,out far);
                     else (near,far)=ReportedSpan(v,crossing);
@@ -476,7 +471,7 @@ namespace Crossing
                     int dy=(int)Math.Round(width/Math.Sqrt(1+skew*skew)),dx=(int)Math.Round(-dy*skew);
                     Stroke(left-dx,near-dy,right-dx,far-dy,tint,2);
                     Stroke(left+dx,near+dy,right+dx,far+dy,tint,2);
-                    if (!m.FreeSpans) return;
+                    if (!m.FreePlacement) return;
                     Stroke(left-dx,near-dy,left+dx,near+dy,tint,2);
                     Stroke(right-dx,far-dy,right+dx,far+dy,tint,2);
                 }

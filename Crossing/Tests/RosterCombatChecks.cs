@@ -8,10 +8,10 @@ namespace Crossing
     {
         // The deployment and opening tick are real. Stage stationary units on
         // the central span, with only the selected automatic weapon on Free.
-        internal int StageRosterGun(int seat,int offset,bool automatic=false)
+        internal int StageRosterGun(int seat,int offset,bool automatic=false,int lateral=0)
         {
             using var edit=new Scenario.Edit(this);
-            var point=(X:RidgeLayout.OriginX+offset,Y:layout.MainY);
+            var point=(X:RidgeLayout.OriginX+offset,Y:layout.MainY+lateral);
             var gun=RidgeAdd(seat,Hull.Patrol,point);
             gun.Fire=automatic ? FirePolicy.Free : FirePolicy.Hold;
             InvalidateDerived();
@@ -32,18 +32,18 @@ namespace Crossing
             InvalidateDerived();
         }
 
-        internal (int Gun,int Base) StageRosterSiege(int shooter,int victim)
+        internal (int Gun,int Base) StageRosterSiege(int shooter,int victim,Hull weapon=Hull.Patrol)
         {
             using var edit=new Scenario.Edit(this);
             var hq=units.Single(u=>u.Seat==victim && u.Kind==Hull.Base);
             var site=SiteOf(hq);
-            int reach=Config.Reach(Hull.Patrol);
+            int reach=Config.Reach(weapon);
             for(int face=0;face<RidgeSite.Faces;face++)
             {
                 var p=site.ExitAt(face,reach/2);
                 if(CurrentPassages.Blocked(p.X,p.Y) ||
                     !RidgeBody.Point(p.X,p.Y).To(CombatBody(hq)).Within(CurrentPassages,reach)) continue;
-                var gun=RidgeAdd(shooter,Hull.Patrol,p);
+                var gun=RidgeAdd(shooter,weapon,p);
                 gun.Fire=FirePolicy.Hold;
                 hq.Health=1;
                 InvalidateDerived();
@@ -86,19 +86,20 @@ namespace Crossing
             int hp=Actor(game,victim,target).Health, untouched=Actor(game,nearer,close).Health;
             Order(game,shooter,Maneuver.Attack,gun,target);
             game.Step();
-            var hit=game.View(shooter).Events.Single(e=>e.Tick==game.Tick && e.Target==target);
-            Require(hit.Source==gun && hit.Damage>0 && Actor(game,victim,target).Health==hp-hit.Damage &&
+            var hit=CompleteGuardStrike(game,shooter,gun,target);
+            Require(hit.Damage>0 && Actor(game,victim,target).Health==hp-hit.Damage &&
                 Actor(game,nearer,close).Health==untouched && Actor(game,shooter,gun).FiringAt==target,
                 "Explicit same-faction attack lost to a nearer hostile or failed to damage");
             var victimView=game.View(victim);
             var point=victimView.Units.Single(c=>c.Id==target);
-            Require(victimView.Events.Any(e=>e.Source==gun && e.Target==target) &&
-                watch.Observe(RidgeWatch.All).Events.Any(e=>e.Source==gun && e.Target==target),
+            Require(GuardTrace(victimView,gun,target).Damage==hit.Damage &&
+                GuardTrace(watch.Observe(RidgeWatch.All),gun,target).Damage==hit.Damage,
                 "Visible impact lost its source");
             foreach(var report in new[]{game.View(witness),watch.Observe(witness)})
             {
                 var hidden=report.Events.Single(e=>e.Tick==game.Tick && e.Target==target);
-                Require(hidden.Source==-1 && hidden.X==point.X && hidden.Y==point.Y &&
+                Require(hidden.Source==-1 && hidden.LaunchSerial==0 && report.Events.All(e=>e.Source!=gun) &&
+                    hidden.X==point.X && hidden.Y==point.Y &&
                     hidden.TX==point.X && hidden.TY==point.Y && hidden.Damage==hit.Damage &&
                     report.Units.All(c=>c.Id!=gun),"A redacted impact exposed its firer");
             }
@@ -118,7 +119,8 @@ namespace Crossing
             CommitRoster(game);
             int step=game.Config.Reach(Hull.Patrol)/3;
             int gun=game.StageRosterGun(shooter,0,automatic:true);
-            int friend=game.StageRosterGun(ally,step);
+            // The ally remains closer, clear of the projectile's physical path.
+            int friend=game.StageRosterGun(ally,step,lateral:game.Scale.Gap(Hull.Patrol,Hull.Patrol));
             int bystander=game.StageRosterGun(neutral,-step);
             int target=game.StageRosterGun(enemy,2*step);
             if(indexed) game.IndexRosterCombat();
@@ -135,9 +137,8 @@ namespace Crossing
                     $"Combat accepted protected actor {id}");
             }
             game.Step();
-            var after=game.View(shooter);
-            Require(Actor(game,shooter,gun).FiringAt==target &&
-                after.Events.Any(e=>e.Source==gun && e.Target==target && e.Damage>0) &&
+            var hit=CompleteGuardStrike(game,shooter,gun,target);
+            Require(Actor(game,shooter,gun).FiringAt==target && hit.Damage>0 &&
                 Actor(game,enemy,target).Health<view.Units.Single(c=>c.Id==target).Health &&
                 Actor(game,ally,friend).Health==view.Units.Single(c=>c.Id==friend).Health &&
                 Actor(game,neutral,bystander).Health==view.Units.Single(c=>c.Id==bystander).Health,
@@ -149,7 +150,7 @@ namespace Crossing
             const int shooter=3,victim=2;
             var game=MatchFixtures.Create(4);
             CommitRoster(game);
-            var shot=game.StageRosterSiege(shooter,victim);
+            var shot=game.StageRosterSiege(shooter,victim,Hull.Heavy);
             Order(game,shooter,Maneuver.Attack,shot.Gun,shot.Base);
             game.Step();
             var report=game.View(shooter);
@@ -163,7 +164,8 @@ namespace Crossing
             int hp=Actor(game,1,target).Health;
             Order(game,0,Maneuver.Attack,gun,target);
             game.Step();
-            Require(game.Winner==RidgeOutcome.Playing && Actor(game,1,target).Health<hp,
+            var hit=CompleteGuardStrike(game,0,gun,target);
+            Require(game.Winner==RidgeOutcome.Playing && hit.Damage>0 && Actor(game,1,target).Health==hp-hit.Damage,
                 "The two other survivors could not exchange fire after elimination");
         }
 
@@ -175,7 +177,7 @@ namespace Crossing
             var pairs=new (int Gun,int Base)[game.SeatCount];
             for(int seat=0;seat<game.SeatCount;seat++)
             {
-                var shot=pairs[seat]=game.StageRosterSiege(seat,(seat+1)%game.SeatCount);
+                var shot=pairs[seat]=game.StageRosterSiege(seat,(seat+1)%game.SeatCount,Hull.Heavy);
                 Order(game,seat,Maneuver.Attack,shot.Gun,shot.Base);
             }
             game.Step();

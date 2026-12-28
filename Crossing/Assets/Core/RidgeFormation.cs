@@ -90,7 +90,6 @@ namespace Crossing
         public static int WriteExact(RidgeMap map,List<Contact> pending,int x,int y,bool water,
             Func<Directive,bool> send)
         {
-            if(!map.WorldScale) throw new ArgumentException("Exact group movement requires world scale.");
             var endpoint=new RidgeConvoy.Endpoint();
             int sent=0;
             foreach(var actor in pending)
@@ -108,8 +107,7 @@ namespace Crossing
             int x,int y,int minimumPitch,int quarterTurns=0,int searchRings=DiamondRings)
         {
             if (searchRings<1) throw new ArgumentOutOfRangeException(nameof(searchRings));
-            if (view.PublicAudience || !view.InPlay(view.Seat) || view.Map!=Arena.Ridge ||
-                !view.Layout.WorldScale || eligible.Count==0)
+            if (view.PublicAudience || !view.InPlay(view.Seat) || view.Map!=Arena.Ridge || eligible.Count==0)
                 throw new ArgumentException("Expected a player land formation.");
             var contacts=view.Contacts;
             int count=eligible.Count;
@@ -376,9 +374,8 @@ namespace Crossing
     {
         // Only selected, owned land crews need private readiness. All other
         // owner reservations contribute just their reported destination.
-        internal RidgeFormation.Result? ArmyPlan(int seat,RidgeArmyGesture command,int[] group)
+        internal RidgeFormation.Result ArmyPlan(int seat,RidgeArmyGesture command,int[] group)
         {
-            if(!layout.WorldScale) return null;
             if(!InPlay(seat)) return new RidgeFormation.Result();
             var query=new RuleQuery(this,seat);
             var roster=units.ForSeat(seat).Actors;

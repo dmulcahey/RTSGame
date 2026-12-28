@@ -19,6 +19,7 @@ import time
 PROJECT = Path(__file__).resolve().parents[1]
 TESTS = PROJECT / "Tests"
 CHECKS = TESTS / "Checks.csproj"
+BATCH_SCHEMA = 2
 HOST = PROJECT / "Builds/Host/CrossingServer"
 FIELD_RULES = Path("Assets/StreamingAssets/field-rules.json")
 sys.path.insert(0, str(PROJECT / "Diagnostics"))
@@ -135,7 +136,8 @@ def host_for(args, names):
     return args[0] == "regress" and "--allow-native" in args
 
 
-def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None, **options):
+def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None,
+           paired_scale=False, **options):
     args = list(args)
     cwd = Path.cwd()
     if project is not None:
@@ -169,7 +171,8 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
                 timing.update(inherited=True, started_s=time.monotonic())
             if native and project is None:
                 managed.require_host(PROJECT)
-            lease["result"] = runner.command(["dotnet", dll, "scenario", *args], cwd=cwd,
+            entry = ["--paired-scale"] if paired_scale else ["scenario", *args]
+            lease["result"] = runner.command(["dotnet", dll, *entry], cwd=cwd,
                                              timeout=timeout, **options).returncode
             return lease["result"]
     finally:
@@ -214,30 +217,30 @@ def paths(args, prepare_file=None):
     return args, sorted(set(files))
 
 
-def reference(path, target, retry=False):
+def reference(path, target):
     """Only a completed, unmodified batch can authorize a comparison or retry."""
     parent = digest(path)
     data = runner.read(path)
     rows = data["results"]
     if not rows or not isinstance(rows, list):
         raise ValueError("Empty reference")
-    if data["schema"] == 2:
-        build_file = path.parent / "build.json"
-        build = runner.read(build_file)
-        if (data.get("complete") is not True or data["requested"] != len(rows)
-                or data["failures"] != sum(bool(row["status"]) for row in rows)
-                or (path.parent / "receipt.sha256").read_text().strip() != parent
-                or digest(build_file) != data["build"] or fingerprint(build["source"]) != data["source"]
-                or data["target"] != target or build["outputs"].get(target) != data["assembly"]
-                or not Path(build["source"]["profile"]["TargetPath"]).is_absolute()
-                or not Path(build["source"]["profile"]["TargetPath"]).match(target)):
-            raise ValueError("Incomplete, changed or incompatible batch receipt")
-        if "workload" in data:
-            first = next((r["key"] for r in rows if r["status"]), None)
-            if workload(rows) != data["workload"] or first != data.get("firstFailure"):
-                raise ValueError("Changed batch workload or failure order")
-    elif data["schema"] != 1 or retry or not data.get("revision") or not data.get("stage"):
-        raise ValueError("Unknown receipt schema or unsupported historical retry")
+    if data.get("schema") != BATCH_SCHEMA:
+        raise ValueError("Unsupported scenario batch receipt schema")
+    build_file = path.parent / "build.json"
+    build = runner.read(build_file)
+    if (data.get("complete") is not True or data["requested"] != len(rows)
+            or data["failures"] != sum(bool(row["status"]) for row in rows)
+            or (path.parent / "receipt.sha256").read_text().strip() != parent
+            or digest(build_file) != data["build"] or fingerprint(build["source"]) != data["source"]
+            or data["target"] != target or build["outputs"].get(target) != data["assembly"]
+            or not Path(build["source"]["profile"]["TargetPath"]).is_absolute()
+            or not Path(build["source"]["profile"]["TargetPath"]).match(target)):
+        raise ValueError("Incomplete, changed or incompatible batch receipt")
+    first = next((r["key"] for r in rows if r["status"]), None)
+    if (not data.get("workload") or workload(rows) != data["workload"]
+            or first != data.get("firstFailure")):
+        raise ValueError("Changed batch workload or failure order")
+    pair = checked_opening_pair(rows, data)
     keys = set()
     for row in rows:
         key = row["key"]
@@ -248,8 +251,20 @@ def reference(path, target, retry=False):
         if (log.is_symlink() or log.parent.is_symlink() or digest(log) != row["log"]
                 or type(row["status"]) is not int or type(row["pass_lines"]) is not int):
             raise ValueError(f"Changed log or invalid result for {key}")
+        if row["args"][0] == "suite" and not row["status"] and "simulation" not in row:
+            raise ValueError(f"Missing simulated histories for {key}")
         if "simulation" in row and row["simulation"] != simulation(log.parent, row["native"], row["recorded"]):
             raise ValueError(f"Changed simulated histories for {key}")
+        if "openings" in row and (not pair or key != pair[1] or row["status"]):
+            raise ValueError("Unexpected opening dependency")
+        if not pair:
+            independent_openings(row, path.parent)
+    if pair:
+        by_key = {row["key"]: dict(row) for row in rows}
+        original = by_key[pair[1]].copy()
+        joined_openings(by_key, path.parent, pair)
+        if original != by_key[pair[1]]:
+            raise ValueError("Changed opening dependency")
     if parent != digest(path):
         raise ValueError("Reference changed during validation")
     return parent, rows
@@ -276,7 +291,7 @@ def cohort(opts, names, prior=None):
         if set(row) != {"key", "args"} or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", key):
             raise ValueError("Expected one safe key and one command array per case")
         if (not isinstance(args, list) or not args or not all(isinstance(a, str) and a for a in args)
-                or args[0] not in ("suite", "verify", "run", "migrate", "regress", "replay", "fork", "record")
+                or args[0] not in ("suite", "verify", "run", "regress", "replay", "fork", "record")
                 or "--allow-native" in args or "--output" in args):
             raise ValueError(f"Unsupported command or output override for {key}")
         if args[0] != "suite":
@@ -292,7 +307,7 @@ def cohort(opts, names, prior=None):
         if [r["key"] for r in prior] != [r["key"] for r in rows]:
             raise ValueError("Missing, extra, duplicated or reordered cases compared with reference")
         for row, old in zip(rows, prior):
-            if old.get("args", ["suite", old["key"]]) != row["args"]:
+            if old["args"] != row["args"]:
                 raise ValueError(f"Different workload for {row['key']}")
     return rows
 
@@ -321,6 +336,110 @@ def simulation(folder, native, recorded):
     if not native:
         files.extend(drills)
     return dict(count=len(files), sha256=fingerprint(sorted(digest(f) for f in files)))
+
+
+def opening_pair(rows):
+    """Only exact suite commands in the same frozen batch share the managed probe."""
+    keys = {}
+    for row in rows:
+        args = row["args"]
+        if not isinstance(args, list) or not args or not all(isinstance(arg, str) and arg for arg in args):
+            raise ValueError("Invalid scenario command")
+        if args[0] == "suite":
+            if len(args) != 2 or args[1] in keys:
+                raise ValueError("Invalid or duplicate suite command")
+            keys[args[1]] = row["key"]
+    if "SCALE_OPENING" in keys and "SCALE" in keys:
+        return keys["SCALE_OPENING"], keys["SCALE"]
+
+
+def checked_opening_pair(rows, data):
+    pair = opening_pair(rows)
+    if (pair and data.get("openingPair") != list(pair)) or (not pair and "openingPair" in data):
+        raise ValueError("Missing or changed opening pair")
+    return pair
+
+
+def opening_witness(row, root, role):
+    log = root / row["key"] / "output.log"
+    lines = log.read_text().splitlines()
+    marks = [line for line in lines if line.startswith("OPENINGS ")]
+    match = re.fullmatch(rf"OPENINGS {role} ([0-9A-F]{{64}})", marks[0]) if len(marks) == 1 else None
+    required = {"verified": ["SCALE_OPENING"], "shared": ["ScaleOpenings"],
+                "standalone": ["ScaleOpenings", "OpeningDeliveries"]}[role]
+    probes = [m[1] if int(m[2]) else None for line in lines
+              if (m := re.match(r"RECORDED (SCALE_OPENING|ScaleOpenings|OpeningDeliveries) (\d+) verified, ", line))]
+    valid_marker = not marks if role == "standalone" else match is not None
+    if (not valid_marker or probes != required
+            or row["native"] or row["inputs"] or row["status"] or digest(log) != row["log"]
+            or row["pass_lines"] != sum(line.startswith("PASS") for line in lines) or not row["pass_lines"]
+            or row["recorded"] != [line for line in lines if line.startswith("RECORDED ")]
+            or not row.get("simulation", {}).get("count")
+            or any(line.startswith(("FAILED", "FAIL ", "ERROR", "Unhandled", "Scenario failed.")) for line in lines)):
+        raise ValueError(f"Missing or invalid {role} opening evidence")
+    return match[1] if match else None
+
+
+def independent_openings(row, root):
+    if row["status"]:
+        return
+    if row["args"] == ["suite", "SCALE"]:
+        opening_witness(row, root, "standalone")
+    elif row["args"] == ["suite", "SCALE_OPENING"]:
+        opening_witness(row, root, "verified")
+
+
+def joined_openings(results, root, pair):
+    """A passing remainder alone never qualifies SCALE, even if it finished first."""
+    owner, scale = (results[k] for k in pair)
+    identity = None if owner["status"] else opening_witness(owner, root, "verified")
+    if scale["status"]:
+        return
+    if owner["status"]:
+        scale.update(status=1, error=f"Opening prerequisite failed: {owner['key']}")
+        return
+    if identity != opening_witness(scale, root, "shared"):
+        raise ValueError("SCALE opening controls differ")
+    scale["openings"] = dict(owner=owner["key"], log=owner["log"], controls=identity)
+
+
+def stage_outputs(dll, original):
+    # Standard builds embed CallerFilePath for the contention ownership
+    # check. Remap only this Stage compile and only to the previous sealed
+    # source root. Do not execute binaries supplied with a receipt.
+    relative = dll.relative_to(PROJECT)
+    root = original.parents[len(relative.parts)-1]
+    if original != root / relative or any(c in str(root) + str(PROJECT) for c in ",;=%$\n\r"):
+        raise ValueError("Invalid opening source path")
+    mapping = [] if root == PROJECT else [f"-p:PathMap={PROJECT}={root}"]
+    runner.command(["dotnet", "build", CHECKS, "-c", "Release", "--no-restore", "--disable-build-servers",
+                    "-p:NuGetAudit=false", "-t:Rebuild", "-v:q", *mapping],
+                   cwd=PROJECT, timeout=300, stdout=sys.stderr).check_returncode()
+    return siblings(dll)
+
+
+def stage_openings(receipt, dll, source):
+    """A Stage build may name a complete batch from an equivalent sealed copy."""
+    target = str(dll.relative_to(PROJECT))
+    before, rows = reference(receipt, target)
+    old = runner.read(receipt.parent / "build.json")
+    prior = old["source"]
+    # The absolute output directory belongs to the old workspace. All relative
+    # compiler inputs, switches, runtime outputs and harness bytes must agree.
+    if (dict(prior, profile=dict(prior["profile"], TargetPath=str(dll))) != source
+            or old["harness"] != harness()
+            or old["catalogue"] != projections.check(PROJECT)[0]):
+        raise ValueError("Opening batch does not match this Checks build")
+    owners = [r for r in rows if r["args"] == ["suite", "SCALE_OPENING"]]
+    if len(owners) != 1 or any(r["status"] for r in rows):
+        raise ValueError("Expected one successful SCALE_OPENING in a passing batch")
+    controls = opening_witness(owners[0], receipt.parent, "verified")
+    if (old["outputs"] != stage_outputs(dll, Path(prior["profile"]["TargetPath"])) or inputs() != source):
+        raise ValueError("Opening batch does not match this Checks build")
+    if before != digest(receipt) or digest(receipt.parent / "build.json") != runner.read(receipt)["build"]:
+        raise ValueError("Opening receipt changed during validation")
+    print(f"Stage opening evidence {receipt} {before}", flush=True)
+    return controls
 
 
 def freeze(source, target, expected, executable=False):
@@ -395,8 +514,12 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None):
     timing = {}
     with log.open("xb") as stream:
         try:
-            with tempfile.TemporaryDirectory(prefix=".work-", dir=folder) as temporary:
-                project = Path(temporary)
+            # The case operates only on frozen inputs. Holding an execution
+            # lease below the receipt directory can block the entire checkout.
+            # Keep the private working directory separate from durable output.
+            with tempfile.TemporaryDirectory(prefix="crossing-case-") as temporary:
+                project = Path(temporary).resolve()
+                temporary = str(project)
                 env.update(dict.fromkeys(("HOME", "DOTNET_CLI_HOME", "TMPDIR", "TEMP", "TMP",
                                           "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"), temporary))
                 # A server is launched relative to the case. DuelSession asks
@@ -406,6 +529,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None):
                 if args[0] == "regress" and case_inputs(row["args"]) != observed:
                     raise ValueError("Inputs changed before the case")
                 code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
+                              paired_scale=bool(getattr(opts, "opening_pair", None)) and args == ["suite", "SCALE"],
                               env=env, stdout=stream, stderr=subprocess.STDOUT)
                 if args[0] == "regress" and case_inputs(row["args"]) != observed:
                     raise ValueError("Inputs changed during the case")
@@ -446,7 +570,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None):
     else:
         for baseline in folder.glob("records/regressions/*/baseline.json"):
             state = runner.read(baseline)
-            result["outcome"] = {k: state[k] for k in ("first", "last", "final", "assertions", "evidence")}
+            result["outcome"] = {k: state[k] for k in ("first", "last", "final", "history", "assertions", "evidence")}
     return result
 
 
@@ -481,6 +605,7 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, schedule=
     if order is None:
         order = list(range(len(rows)))
     results = {}
+    pair = checked_opening_pair(rows, status)
     prefix = 0
     # The check dispatcher can schedule this same frozen batch in phases
     # alongside other providers. Only this loop accepts and publishes cases.
@@ -493,7 +618,7 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, schedule=
         if type(position) is not int or not 0 <= position < len(order):
             raise ValueError("Unexpected submission position")
         i = order[position]
-        if (i in results
+        if (i in results or "openings" in result
                 or type(result["status"]) is not int or type(result["pass_lines"]) is not int
                 or any(result[k] != v for k, v in rows[i].items())
                 or result["args"][0] == "suite" and not result["status"] and result["pass_lines"] < 1):
@@ -504,10 +629,18 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, schedule=
                     result.setdefault("error", f"{field} differs from reference")
                     result["status"] = result["status"] or 1
         results[i] = result
+        if not pair:
+            independent_openings(result, receipt.parent)
+        if pair and result["key"] in pair:
+            available = {row["key"]: row for row in results.values() if row["key"] in pair}
+            if len(available) == 2:
+                joined_openings(available, receipt.parent, pair)
         status["results"] = [results[k] for k in sorted(results)]
         # --first always means the first failed selector, not the fastest one.
         while prefix in results:
             row = results[prefix]
+            if pair and row["key"] == pair[1] and not row["status"] and "openings" not in row:
+                break
             if row["status"] and "firstFailure" not in status:
                 status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
                 log = receipt.parent / row["key"] / "output.log"
@@ -562,11 +695,14 @@ def _batch(opts, *, schedule, registry):
 def run_batch(opts, start, out, dll, build, frozen, names, *, schedule):
     target = str(dll.relative_to(PROJECT))
     source = opts.retry or opts.compare
-    parent, prior = reference(source, target, bool(opts.retry)) if source else (None, None)
+    parent, prior = reference(source, target) if source else (None, None)
     plan = digest(opts.plan) if opts.plan else None
     rows = cohort(opts, names, prior)
     copies = {}
     commands = [freeze_inputs(row, frozen.parent.parent / "inputs", copies) for row in rows]
+    requested = workload(rows)
+    if opts.compare and requested != workload(prior):
+        raise ValueError("Changed batch workload or input hashes")
     required = {r["key"]: tuple(runtime_files(r["args"], names, opts.allow_native)) for r in rows}
     runtime = {file for files in required.values() for file in files}
     if HOST in runtime:
@@ -575,10 +711,13 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule):
     pinned = {file: build["runtime"][str(file.relative_to(PROJECT))] for file in runtime}
     atomic(out / "build.json", build)
     receipt = out / "receipt.json"
-    status = dict(schema=2, source=fingerprint(build["source"]), assembly=digest(frozen), target=target,
+    status = dict(schema=BATCH_SCHEMA, source=fingerprint(build["source"]), assembly=digest(frozen), target=target,
                   harness=digest(Path(__file__)), build=digest(out / "build.json"), builds=build["builds"],
                   setupSeconds=time.monotonic()-start, wait=opts.wait, requested=len(rows), results=[], complete=False,
-                  workload=workload(rows), jobs=min(len(rows), submissions.width(opts.jobs, "native")))
+                  workload=requested, jobs=min(len(rows), submissions.width(opts.jobs, "native")))
+    opts.opening_pair = opening_pair(rows)
+    if opts.opening_pair:
+        status["openingPair"] = list(opts.opening_pair)
     if source:
         mode = "compare" if opts.compare else "retry-first" if opts.first else "retry-all"
         status["prior"] = dict(path=str(source.resolve()), sha256=parent, mode=mode)
@@ -626,15 +765,15 @@ def main(argv):
     os.umask(0o077)
     if argv[:1] == ["batch"]:
         return batch(argv[1:])
-    command_help = len(argv) == 2 and argv[1] in ("--help", "-h")
-    if not argv or argv[0] in ("help", "--help", "-h") or command_help:
-        # Keep a single usage string and make help work before the first SDK build.
-        text = (TESTS / "ScenarioCommand.cs").read_text()
-        usage = re.search(r'const string Usage = @"((?:""|[^"])*)";', text)
-        if not usage:
-            raise ValueError("ScenarioCommand.Usage is missing")
-        if command_help and argv[0] not in re.findall(r"^(?:Tools/scenario\.sh | +)([a-z][a-z-]*)\b", usage[1], re.M):
-            raise ValueError(f"Unknown scenario command {argv[0]}")
+    # Derive commands from the executable's help before reserving a build.
+    text = (TESTS / "ScenarioCommand.cs").read_text()
+    usage = re.search(r'const string Usage = @"((?:""|[^"])*)";', text)
+    if not usage:
+        raise ValueError("ScenarioCommand.Usage is missing")
+    help_only = not argv or argv[0] in ("help", "--help", "-h")
+    if not help_only and argv[0] not in re.findall(r"^(?:Tools/scenario\.sh | +)([a-z][a-z-]*)\b", usage[1], re.M):
+        raise ValueError(f"Unknown scenario command {argv[0]}")
+    if help_only or len(argv) == 2 and argv[1] in ("--help", "-h"):
         print(usage[1].replace('""', '"'))
         print("Tools/scenario.sh batch --out NEW_FOLDER [--jobs N] [--compare RECEIPT] SUITE... (batch --help for options)")
         return 0

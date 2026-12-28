@@ -1,3 +1,6 @@
+// Editor probes for pose packing, split culling and GPU retirement. These
+// camera-agnostic controls cannot represent per-viewer plant authorization.
+#if UNITY_EDITOR
 #nullable enable
 using System;
 using System.Collections.Generic;
@@ -149,13 +152,8 @@ namespace Crossing
             private int? submitted;
             private bool active;
             internal bool Failed { get; private set; }
-#if UNITY_EDITOR
             internal Action<Action>? DelayRelease;
             internal GraphicsBuffer Backing=>raw;
-#endif
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            private int callbacks,commandsIssued,candidates,emittedRows;
-#endif
 
             private static void Grow<T>(ref NativeArray<T> array,int length) where T:struct
             {
@@ -198,9 +196,6 @@ namespace Crossing
                     finally { metadata.Dispose(); }
                     RenderPipelineManager.beginContextRendering+=BeginContext;
                     RenderPipelineManager.endContextRendering+=EndContext;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    RidgePlantSubmission.Registered();
-#endif
                 }
                 catch
                 {
@@ -231,9 +226,6 @@ namespace Crossing
                 int start=PackedPose.Header+uploaded;
                 raw.SetData(forward,0,start,pending);
                 raw.SetData(inverse,0,start+slots.Length,pending);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                RidgePlantSubmission.GroupUpload(2L*pending*PackedPose.Bytes);
-#endif
                 uploaded+=pending;
                 pending=0;
             }
@@ -291,16 +283,16 @@ namespace Crossing
             internal void Submit(int frame)
             {
                 lock(gate) submitted=frame;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                RidgePlantSubmission.GroupSubmit(Count);
-#endif
             }
 
             // Unlike RenderMeshInstanced, a group persists across frames.
             // A presentation is eligible only for contexts in its own frame.
             private void BeginContext(ScriptableRenderContext context,List<Camera> cameras)
             {
-                lock(gate) active=submitted==Time.frameCount && !Failed;
+                lock(gate)
+                {
+                    active=submitted==Time.frameCount && !Failed;
+                }
             }
 
             private void EndContext(ScriptableRenderContext context,List<Camera> cameras)
@@ -308,11 +300,6 @@ namespace Crossing
                 lock(gate)
                 {
                     active=false;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    if(callbacks!=0)
-                        RidgePlantSubmission.GroupContext(callbacks,candidates,commandsIssued,emittedRows);
-                    callbacks=candidates=commandsIssued=emittedRows=0;
-#endif
                 }
             }
 
@@ -355,18 +342,9 @@ namespace Crossing
                     {
                         int rows=Select(view.cullingPlanes,view.cullingSplits,view.cullingLayerMask,
                             (uint)view.splitExclusionMask,out int draws);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                        callbacks++;
-                        candidates+=rows;
-                        if(RidgePlantSubmission.SuppressGroup) return default;
-#endif
                         if(rows>0)
                         {
                             PlantCommands.Emit(output,visible,rows,commands,ranges,draws);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                            commandsIssued+=draws;
-                            emittedRows+=rows;
-#endif
                         }
                     }
                     catch(Exception error)
@@ -402,22 +380,11 @@ namespace Crossing
                 }
                 new RidgePlantSubmission.Cleanup(null,Take(ref sites),Take(ref chosen),
                     Take(ref visible),Take(ref buckets),Take(ref commands),Take(ref ranges)).Run();
-                var charge=reservation;
-                void Released()
-                {
-                    charge.Dispose();
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    RidgePlantSubmission.GroupReleased();
-#endif
-                }
-                var cleanup=new RidgePlantSubmission.Cleanup(Released,renderer.Dispose,raw.Dispose);
-#if UNITY_EDITOR
+                var cleanup=new RidgePlantSubmission.Cleanup(reservation.Dispose,renderer.Dispose,raw.Dispose);
                 if(DelayRelease!=null) { DelayRelease(cleanup.Run); return; }
-#endif
                 if(!queued) cleanup.Run();
                 else new RidgePlantSubmission.Consumption().Retire(raw,sameFrame,cleanup.Run);
             }
-#if UNITY_EDITOR
             internal void Inspect(Plane[] planes,uint layers,Action<float[],int[],int,int,Bounds> visit)
             {
                 using var frustum=new NativeArray<Plane>(planes,Allocator.TempJob);
@@ -429,7 +396,7 @@ namespace Crossing
                 NativeArray<int>.Copy(visible,rows,total);
                 visit(data,rows,draws,uploaded,area);
             }
-#endif
         }
     }
 }
+#endif

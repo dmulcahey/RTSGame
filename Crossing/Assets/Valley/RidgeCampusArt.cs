@@ -35,7 +35,7 @@ namespace Crossing
             private (int X,int Y)? observed;
             private float lastFraction=-1;
             private int brakeTick=-1,observer=-2,lastTick=-1;
-            private bool rolling,scaled;
+            private bool rolling;
             internal const float TrackRetreat=.125f;
             internal void Bind(int i,Transform mount)
             {
@@ -49,14 +49,11 @@ namespace Crossing
             // A moving report can be the first sight of the shop. Wait for
             // a second visible position before steering. Owners and rivals
             // use the same evidence, including on Stop and anchor orders.
-            internal void Observe(int tick,int pov,SitePhase phase,(int X,int Y) point)
-                =>Observe(tick,pov,phase,point,0,Vector3.one,false);
-
-            internal void Observe(int tick,int pov,SitePhase phase,(int X,int Y) point,int heading,Vector3 scale,bool worldScale)
+            internal void Observe(int tick,int pov,SitePhase phase,(int X,int Y) point,int heading,Vector3 scale)
             {
                 var course=Vector3.zero;
                 float turn=0;
-                if(observed is { } prior && pov==observer && tick>=lastTick && scaled==worldScale)
+                if(observed is { } prior && pov==observer && tick>=lastTick)
                 {
                     course=lastCourse;
                     turn=lastTurn;
@@ -67,24 +64,14 @@ namespace Crossing
                         // the magnitude so it can combine with a corner arc.
                         course=Quaternion.Euler(0,-heading*.1f,0)*(step*.001f);
                         turn=Mathf.DeltaAngle(lastHeading*.1f,heading*.1f)*Mathf.Deg2Rad;
-                        if(!worldScale)
-                        {
-                            if(Vector3.Dot(step,lastCourse)<0)step=-step;
-                            course=step.normalized;
-                        }
                     }
                 }
-                scaled=worldScale;
                 Report(tick,pov,phase,course,turn,scale);
                 lastHeading=heading;
                 if(phase!=SitePhase.None)observed=point;
             }
 
-            internal void Report(int tick,int pov,SitePhase phase,Vector3 course)
-            {
-                scaled=false;
-                Report(tick,pov,phase,course,0,Vector3.one);
-            }
+            internal void Reset() => Report(0,-1,SitePhase.None,Vector3.zero,0,Vector3.one);
 
             private void Report(int tick,int pov,SitePhase phase,Vector3 course,float turn,Vector3 scale)
             {
@@ -107,9 +94,6 @@ namespace Crossing
                 Pose(course,amount,turn,scale);
             }
 
-            internal void Pose(Vector3 course,float fraction)
-                =>Pose(course,fraction,0,Vector3.one);
-
             private void Pose(Vector3 course,float fraction,float turn,Vector3 scale)
             {
                 if(bound!=Count)return;
@@ -124,14 +108,14 @@ namespace Crossing
                     var mount=mounts[i];
                     var radial=mount.localRotation*Vector3.right;
                     var prior=bearings[i].localRotation*Vector3.right;
-                    var (angle,retreat)=Steering(radial,prior,course,turn,scale,fraction,scaled);
+                    var (angle,retreat)=Steering(radial,prior,course,turn,scale,fraction);
                     mount.localPosition=radial*(Radius-retreat);
                     bearings[i].localRotation=Quaternion.Euler(0,angle*Mathf.Rad2Deg,0);
                 }
             }
 
             internal static (float Angle,float Retreat) Steering(Vector3 radial,Vector3 prior,
-                Vector3 course,float turn,Vector3 scale,float fraction,bool scaled)
+                Vector3 course,float turn,Vector3 scale,float fraction)
             {
                 // Turning in place has zero centre velocity. Each bogie
                 // must still steer tangent to its own orbit. Undo the
@@ -148,7 +132,7 @@ namespace Crossing
                 float angle=fraction*Mathf.Atan2(-local.z,local.x);
                 // The old 100 mm stop allows the outer cleat 23.4 mm beyond
                 // the standing width at 17.9 degrees. Slide it farther in.
-                float retreat=Mathf.Min(scaled?TrackRetreat:.10f,.81f*Mathf.Abs(Mathf.Sin(angle)));
+                float retreat=Mathf.Min(TrackRetreat,.81f*Mathf.Abs(Mathf.Sin(angle)));
                 return (angle,retreat);
             }
         }

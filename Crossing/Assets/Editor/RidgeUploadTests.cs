@@ -24,12 +24,12 @@ namespace Crossing.Editor
             var view=new DuelView { Seat=0 }.PairedView();
             var dock=new Contact { Id=17,Seat=0,Kind=Hull.Dock,Health=1 };
             var ferry=new Contact { Id=11,Seat=0,Kind=Hull.Ferry,Health=1 };
-            var site=new Contact { Id=33,Seat=0,Kind=Hull.Depot,Health=1,WorldScale=true };
+            var site=new Contact { Id=33,Seat=0,Kind=Hull.Depot,Health=1 };
             site.Detail=new FieldDetail { Mode=FieldOp.Pack,Partner=23 };
-            var crane=new Contact { Id=41,Seat=0,Kind=Hull.Crane,Health=1,WorldScale=true };
-            var early=new Contact { Id=23,Seat=0,Kind=Hull.Mover,Health=1,WorldScale=true };
+            var crane=new Contact { Id=41,Seat=0,Kind=Hull.Crane,Health=1 };
+            var early=new Contact { Id=23,Seat=0,Kind=Hull.Mover,Health=1 };
             early.Detail=new FieldDetail { Mode=FieldOp.Pack,Total=1,Partner=crane.Id,Target=site.Id };
-            var late=new Contact { Id=21,Seat=0,Kind=Hull.Mover,Health=1,WorldScale=true };
+            var late=new Contact { Id=21,Seat=0,Kind=Hull.Mover,Health=1 };
             late.Detail=new FieldDetail { Mode=FieldOp.Unload,Total=1,Destination=crane.Id };
             var soldier=new Contact { Id=13,Seat=1,Kind=Hull.Patrol,Health=1 };
             var lead=new Contact { Id=1,Seat=0,Kind=Hull.Lead,Health=1 };
@@ -52,9 +52,6 @@ namespace Crossing.Editor
             Group();
             Check(rows.Lift(crane,out hook)==late && hook && rows.Lift(site,out hook)==early && !hook,
                 "Held pickup moved the crane or lost the fold");
-            site.WorldScale=false;
-            Group();
-            Check(rows.Lift(site,out _)==null,"Held pickup animated a legacy site");
             view.SwitchPairedViewer(1);
             Group();
             Check(rows.Lift(crane,out _)==null && rows.Lift(site,out _)==null,"Private mover leaked across seats");
@@ -64,7 +61,7 @@ namespace Crossing.Editor
             var opening=watch.Observe(RidgeWatch.All);
             var receiver=opening.Units.Find(c=>c.Seat!=opening.Seat && c.Kind!=Hull.Crane && c.Health>0) ??
                 throw new InvalidOperationException("Missing public control destination.");
-            var wrong=new Contact { Id=late.Id,Seat=receiver.Seat,Kind=Hull.Mover,Health=1,WorldScale=true,
+            var wrong=new Contact { Id=late.Id,Seat=receiver.Seat,Kind=Hull.Mover,Health=1,
                 Detail=new FieldDetail { Mode=FieldOp.Unload,Total=1,Destination=receiver.Id } };
             rows.Clear();
             rows.Add(opening,wrong,true);
@@ -98,7 +95,7 @@ namespace Crossing.Editor
                 var groups=new RidgeMotion.ReportGroups();
                 var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
                 Contact Worker(int id,int rounds=0) => new Contact { Id=id,Kind=Hull.Worker,Health=1,Maximum=1,
-                    WorldScale=true,AmmoPack=rounds };
+                    AmmoPack=rounds };
                 Contact Site(int id,Hull kind) => new Contact { Id=id,Kind=kind,Health=1,Maximum=1 };
                 DuelView Published(params Contact[] actors) => DuelView.EditorAudience(roster,0,actors);
                 ulong sequence=0;
@@ -293,7 +290,7 @@ namespace Crossing.Editor
                 var prior=View(tick-1,before,serial-1);
                 var current=View(tick,now,serial);
                 current.Events=new[] { new BattleEvent { Tick=when, Serial=serial, Target=earlier.Id,
-                    Damage=1, Lethal=lethal, TX=x, TY=y } };
+                    Source=-1, X=x, Y=y, Outcome=RidgeImpactOutcome.Hull, Damage=1, Lethal=lethal, TX=x, TY=y } };
                 Check(RidgeVision.Current(current,x,y)==visible,label+" has the wrong visibility.");
                 bool bound=false;
                 using var wear=new RidgeSurfaceWear((cells,patches,grid)=>
@@ -441,12 +438,12 @@ namespace Crossing.Editor
                 Check(rays.FireLine(tx,oy)==clear,label+" differed from the complete wall set.");
             }
             int edge=x+reach;
-            var legacy=RidgeMap.Reference.WithSites(new[]{new RidgeSite(1,1,Hull.Depot,edge+half,y,half,half)});
-            CheckRay(legacy,y,edge,reach,false,"Touching reach");
-            CheckRay(legacy,y,edge-1,reach,true,"One millimetre short");
-            CheckRay(legacy,y,edge,reach-1,false,"Outside gathered region");
-            var scaled=RidgeMap.Reference.AtScale().WithSites(new[]{
-                new RidgeSite(1,1,Hull.Depot,edge,y,half,half,0,true)
+            var wall=RidgeMap.Reference.WithSites(new[]{new RidgeSite(1,1,Hull.Depot,edge+half,y,half,half)});
+            CheckRay(wall,y,edge,reach,true,"Legal near endpoint at reach");
+            CheckRay(wall,y,edge-1,reach,true,"One millimetre short");
+            CheckRay(wall,y,edge+2*half,reach-1,false,"Outside gathered region");
+            var scaled=RidgeMap.Reference.WithSites(new[]{
+                new RidgeSite(1,1,Hull.Depot,edge,y,half,half,0)
             });
             CheckRay(scaled,y,edge-half,reach,true,"Near face");
             CheckRay(scaled,y,edge,reach,true,"Centre");
@@ -462,13 +459,13 @@ namespace Crossing.Editor
         public void StationarySightMatchesPointVisibilityAfterMotionWallAndRuleChanges()
         {
             using var shroud=new RidgeShroud();
-            var terrain=RidgeMap.Reference.AtScale();
+            var terrain=RidgeMap.Reference;
             const int step=RidgeShroud.Cell;
             const int x=RidgeLayout.OriginX-RidgeLayout.InnerCrest,y=RidgeLayout.SouthY+2*step;
             var scout=new Contact { Id=1, Seat=0, X=x, Y=y, Kind=Hull.Scout, Health=1 };
             var other=new Contact { Id=2, Seat=0, X=x, Y=y, Kind=Hull.Scout, Health=1 };
             RidgeMap Wall(int heading) => terrain.WithSites(new[] {
-                new RidgeSite(3,1,Hull.Depot,x+4*step,y,step/4,3*step,heading,true)
+                new RidgeSite(3,1,Hull.Depot,x+4*step,y,step/4,3*step,heading)
             });
             var report=new DuelView { Map=Arena.Ridge, Layout=Wall(450), Config=RidgeConfig.Standard,
                 Seat=0, Paused=true, Units=new[]{scout,other} }.PairedView();
@@ -510,7 +507,7 @@ namespace Crossing.Editor
             other.X+=step/4;
             Sample("Motion within a cell");
             int key=RidgeConfig.IndexOf("highSight");
-            Check(report.Config.TrySet(key,RidgeConfig.WorldSetting(key).Max,out var rules),"Invalid elevation control.");
+            Check(report.Config.TrySet(key,RidgeConfig.Setting(key).Max,out var rules),"Invalid elevation control.");
             report.Config=rules;
             report.ConfigRevision++;
             Sample("Downhill bonus");
@@ -589,7 +586,7 @@ namespace Crossing.Editor
         private static void WoodlotApertureAndPicks(RidgeShroud shroud)
         {
             var rules=RidgeConfig.Standard;
-            Check(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var board) && board.Estuary,
+            Check(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var board) && board.Coast.Cuts.Length>0,
                 "Missing ordinary estuary survey.");
             Check(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var open),"Missing open survey control.");
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,open,survey:board);
@@ -696,7 +693,7 @@ namespace Crossing.Editor
                 var view=new DuelView { Map=Arena.Ridge, Tick=10, Seat=0, EventSerial=1,
                     Units=centreVisible ? new[] { near,far } : new[] { far },
                     Events=new[] { new BattleEvent { Tick=10, Serial=1, Target=site.Id,
-                        Damage=1, Lethal=true, TX=x, TY=y } } }.PairedView();
+                        Source=-1, X=x, Y=y, Outcome=RidgeImpactOutcome.Hull, Damage=1, Lethal=true, TX=x, TY=y } } }.PairedView();
                 Check(RidgeVision.Current(view,x,y) && RidgeVision.Current(view,site.X,site.Y)==centreVisible,
                     $"Visibility of face {RidgeVision.Current(view,x,y)} and centre {RidgeVision.Current(view,site.X,site.Y)} expected true and {centreVisible}.");
                 bool checkedMarks=false;
@@ -777,10 +774,7 @@ namespace Crossing.Editor
         // No units, player reports or memory belong in this texture.
         private static void SurveyCrests()
         {
-            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-            Check(RidgeShroud.BankHeights(survey,out var empty)==null && empty==Vector4.zero,
-                "An unraised coast allocated a second height map.");
-            var map=survey.WithForeland().AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Generate(68231,false).WithSites(Array.Empty<RidgeSite>());
             var timer=System.Diagnostics.Stopwatch.StartNew();
             var bank=RidgeShroud.BankHeights(map,out var bounds) ?? throw new InvalidOperationException("Missing public bank elevations.");
             timer.Stop();

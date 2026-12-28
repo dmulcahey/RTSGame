@@ -496,8 +496,7 @@ namespace Crossing
 
         private void BeginFlightContacts()
         {
-            if(Phase!=RidgePhase.Travel || RidgePreparation.InRange ||
-                !layout.WorldScale || !CurrentPassages.Relief || !FitsCandidateGrid(units.Count))
+            if(Phase!=RidgePhase.Travel || RidgePreparation.InRange || !FitsCandidateGrid(units.Count))
                 throw new InvalidOperationException("Unsupported physical flight travel cut.");
             (flightContacts??=new FlightContacts()).Begin(this);
         }
@@ -529,8 +528,7 @@ namespace Crossing
         }
 
         // Damage may remove the function, never the occupied receiver.
-        private bool BracesExposed(Unit u) => CombatRules.HasBraces() &&
-            u.Kind==Hull.Patrol && u.Detail.Deployed;
+        private static bool BracesExposed(Unit u) => u.Kind==Hull.Patrol && u.Detail.Deployed;
 
         private void ValidateFlightSection(Unit victim,in FlightSection section) =>
             section.Validate(Scale.FlightPlate(sides[victim.Seat],victim.Kind,victim.BuildTicks!=0,BracesExposed(victim)));
@@ -564,7 +562,7 @@ namespace Crossing
                 // measured chassis when struck by a physical round.
                 var size=scale.For(Faction,Kind);
                 int heading=FlightBearing(FaceX,FaceY);
-                return new RidgeBody(new RidgeSite(0,0,Kind,X,Y,size.HalfX,size.HalfY,heading,true,scale));
+                return new RidgeBody(new RidgeSite(0,0,Kind,X,Y,size.HalfX,size.HalfY,heading,scale));
             }
         }
 
@@ -638,15 +636,14 @@ namespace Crossing
                     var fit=game.Scale.FlightPlate(pose.Faction,pose.Kind,pose.Building,pose.Braced);
                     var body=pose.Shape(game.Scale);
                     var grade=default(RidgePatrolPose);
-                    bool grounded=pose.Kind==Hull.Patrol && game.CombatRules==RidgeCombatRules.Grounded;
-                    if(grounded)
+                    if(pose.Kind==Hull.Patrol)
                     {
                         stances??=new Dictionary<int,RidgePatrolPose>();
                         if(!stances.TryGetValue(i,out grade))
                             stances.Add(i,grade=fit!.Measure(game.CurrentPassages,pose.X,pose.Y,body.Core.Heading));
                     }
                     if(!Actor(shot,body,pose.DX,pose.DY,pose.Z,pose.TZ,pose.Height,out var at,
-                        duration,fit,grade,grounded) || !at.Before(hit,i,bestRank)) continue;
+                        duration,fit,grade) || !at.Before(hit,i,bestRank)) continue;
                     section=fit==null ? default : new FlightSection(fit,at.Part);
                     hit=at;
                     targetId=pose.Id;
@@ -680,7 +677,7 @@ namespace Crossing
                     p.DX=x-p.X; p.DY=y-p.Y;
                     p.Height=scale.For(p.Faction,p.Kind).Height;
                     p.Building=p.Kind==Hull.Dock && u.BuildTicks!=0;
-                    p.Braced=game.BracesExposed(u);
+                    p.Braced=BracesExposed(u);
                     if(p.Kind==Hull.Dock || RidgeStats.Marine(p.Kind)) p.Z=p.TZ=RidgeCoast.Water;
                     else
                     {
@@ -691,10 +688,7 @@ namespace Crossing
                     // extents and rotated endpoints. Include both tick ends.
                     int r=RidgeBody.IsPoint(p.Kind) ? scale.Sweep(p.Kind)+2 : RidgeBody.Bound(p.Kind,scale);
                     if(scale.FlightPlate(p.Faction,p.Kind,p.Building,p.Braced) is { } plate)
-                    {
-                        bool inclined=p.Kind==Hull.Patrol && game.CombatRules==RidgeCombatRules.Grounded;
-                        r=Math.Max(r,inclined ? plate.GroundRadius : plate.Radius);
-                    }
+                        r=Math.Max(r,p.Kind==Hull.Patrol ? plate.GroundRadius : plate.Radius);
                     Mark(i,Column(Math.Min(x,p.X)-r),Row(Math.Min(y,p.Y)-r),
                         Column(Math.Max(x,p.X)+r),Row(Math.Max(y,p.Y)+r),ref entries,ref fine);
                 }

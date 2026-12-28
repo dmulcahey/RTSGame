@@ -11,13 +11,41 @@ namespace Crossing
     public readonly struct ShoreCut
     {
         public readonly int X,Y,EndX,EndY,Region;
-        internal ShoreCut(int x,int y,int endX,int endY,int region)
+        // Mean cross-shore width (mm) of the exposed rock platform
+        // behind this surveyed lip. The navigation boundary already
+        // includes it. Dressing grows inland, never a second offset.
+        public readonly int ApronDepth;
+        internal ShoreCut(int x,int y,int endX,int endY,int region,int apronDepth=0)
         {
             if(x==endX || y==endY) throw new ArgumentException("Straight working faces use ShoreEdge.");
-            X=x; Y=y; EndX=endX; EndY=endY; Region=region;
+            X=x; Y=y; EndX=endX; EndY=endY; Region=region; ApronDepth=apronDepth;
         }
         private int DX=>EndX-X;
         private int DY=>EndY-Y;
+        internal double Length=>Math.Sqrt((long)DX*DX+(long)DY*DY);
+        internal double Along(int x,int y)=>((long)DX*(x-X)+(long)DY*(y-Y))/Length;
+        internal bool AlongX=>Math.Abs(DX)>=Math.Abs(DY);
+
+        // Every station on the longer axis has exactly one legal lip:
+        // the first integer point on the closed, dry side of the chord.
+        // A pointer may project onto it. An order must name it exactly.
+        internal (int X,int Y) Lip(int station)
+        {
+            bool along=AlongX;
+            int run=along ? DX : -DY,rise=along ? DY : -DX;
+            int start=along ? X : Y,other=along ? Y : X;
+            long n=(long)rise*(station-start);
+            int d=Math.Abs(run);
+            other+=Math.Sign(run)*(int)(n/d+(n%d>0 ? 1 : 0));
+            return along ? (station,other) : (other,station);
+        }
+
+        internal (int X,int Y) At(double distance)
+        {
+            int start=AlongX ? X : Y,step=AlongX ? DX : DY;
+            return Lip(start+(int)Math.Round(step*(distance/Length)));
+        }
+
         public (int L,int T,int R,int B) Bounds=>
             (Math.Min(X,EndX),Math.Min(Y,EndY),Math.Max(X,EndX),Math.Max(Y,EndY));
         public long Cross(int x,int y)=>(long)DX*(y-(long)Y)-(long)DY*(x-(long)X);
@@ -49,6 +77,12 @@ namespace Crossing
         public bool ClipRay(int x,int y,double dx,double dy,ref double first,ref double last)=>
             ClipAxes(x,y,dx,dy,0,0,true,ref first,ref last);
 
+        // A hull is a turning disc. The support on the diagonal is its
+        // radius, plus the half-mm snapshot allowance in each axis.
+        // A square here strands every ferry on a diagonal beach. Keep
+        // rectangular support on land and on the two chart bounds.
+        private double HullSupport(int radius)=>Length*radius+Offset(1,1)*.5;
+
         // The same half-mm envelope as Battlefield.Clip protects rounded
         // snapshots. Apply it to stationary clearance too so every accepted
         // turn has the same margin as the segments that meet it.
@@ -74,7 +108,9 @@ namespace Crossing
                !Plane(y-p.T+halfY,dy,ref first,ref last) ||
                !Plane(p.B-y+halfY,-dy,ref first,ref last)) return false;
             int side=sailing ? 1 : -1;
-            double u=side*(DX*(y-Y)-DY*(x-X))+Math.Abs(DY)*halfX+Math.Abs(DX)*halfY;
+            double support=sailing && halfX==halfY && halfX>0 ? HullSupport((int)halfX) :
+                Math.Abs(DY)*halfX+Math.Abs(DX)*halfY;
+            double u=side*(DX*(y-Y)-DY*(x-X))+support;
             double v=side*(DX*dy-DY*dx);
             if(!sailing && u+v*(v>0 ? last : first)<=0) return false;
             return Plane(u,v,ref first,ref last);
@@ -89,7 +125,7 @@ namespace Crossing
             int start=alongX ? X : Y,other=alongX ? Y : X;
             // Cross is integral. The hull exclusion includes the same
             // half-mm snapshot margin as Clip, rounded down in dot space.
-            long support=Offset(gap,gap)+Offset(1,1)/2;
+            long support=(long)Math.Floor(HullSupport(gap));
             long n=(long)rise*(station-start)-support-1;
             int d=Math.Abs(run);
             long floor=n/d-(n%d<0 ? 1 : 0);
@@ -161,31 +197,28 @@ namespace Crossing
 
     public sealed partial class RidgeCoast
     {
-        private readonly Shoulder? northern,western,eastern;
+        private readonly Shoulder northern,western,eastern;
         private const long Unit=1000000;
 
         private const int SideRun=42000, ExtraRun=30000;
-        public int MaximumNorthSlope=>spurs==null ? Slope+(relief!=null ? ExtraRun : 0) :
-            Math.Max(northern!.Maximum,ShelfTop-Math.Min(spurs[0].Top,spurs[1].Top));
-        public int MaximumSideEnd=>western==null ? SideEnd :
-            SideStart+Math.Max(western.Maximum,eastern!.Maximum);
-        internal int SideToe(int x,int y)=>relief==null ? SideEnd :
-            SideStart+(x<OriginX ? western : eastern)!.At(y);
+        public int MaximumNorthSlope=>
+            Math.Max(northern.Maximum,ShelfTop-Math.Min(spurs[0].Top,spurs[1].Top));
+        public int MaximumSideEnd=>SideStart+Math.Max(western.Maximum,eastern.Maximum);
 
         // Public strike measured across the bank per unit alongshore.
         // In world X,Z the bedding runs parallel to (RockStrike,1).
         public const int RockStrike=3;
 
-        // V18. Two mineral beds can emerge on each level approach. Each
+        // Two mineral beds can emerge on each level approach. Each
         // crosses a different part of the public foreshore. No site, unit,
         // clearing or private start can create, hide or move a ridge.
-        private readonly ForeshoreBed[]? beds;
-        private readonly (int X,int Y)[]? outcropPeaks;
+        private readonly ForeshoreBed[] beds;
+        private readonly (int X,int Y)[] outcropPeaks;
         public ReadOnlySpan<(int X,int Y)> OutcropPeaks=>outcropPeaks;
 
-        private enum BedFace { Apron, Bluff, Hollow }
+        private enum BedFace { Bluff, Hollow }
 
-        private (ForeshoreBed[],(int X,int Y)[]) CompileBeds(int wind,RidgeMap map)
+        private (ForeshoreBed[],(int X,int Y)[]) CompileBeds(int wind)
         {
             var formed=new List<ForeshoreBed>();
             var peaks=new List<(int X,int Y)>();
@@ -194,34 +227,26 @@ namespace Crossing
             {
                 int sign=bank==0 ? -1 : 1;
                 int corner=OriginX+sign*SideStart;
-                if(!map.Foreland)
-                {
-                    Add(half,ServiceDistance-half,bank==wind,BedFace.Apron);
-                    Add(3*DryLength,3*DryLength+DockHalf,bank!=wind,BedFace.Apron);
-                }
-                else
-                {
-                    // V19 follows the two sides of the public saddle.
-                    // Widen at the woodlot then fold around the working
-                    // approach, opening again towards the sheltered quay.
-                    const int axis=(ServiceDistance+3*DryLength)/2;
-                    const int wing=axis-2*RidgeMap.ReliefPitch-half;
-                    Add(half,half+wing,bank==wind,BedFace.Bluff);
-                    Add(axis,axis+wing,bank!=wind,BedFace.Hollow);
-                }
+                // Follow the two sides of the public saddle.
+                // Widen at the woodlot then fold around the working
+                // approach, opening again towards the sheltered quay.
+                const int middle=(ServiceDistance+3*DryLength)/2;
+                const int wing=middle-2*RidgeMap.ReliefPitch-half;
+                Add(half,half+wing,bank==wind,BedFace.Bluff);
+                Add(middle,middle+wing,bank!=wind,BedFace.Hollow);
 
                 void Add(int near,int far,bool windward,BedFace face)
                 {
                     int width=(far-near)/2;
                     int axis=corner-sign*(near+width);
-                    // The old shoulder changes slope only at half-pitch
+                    // The shoulder changes slope only at half-pitch
                     // stations. Begin beyond its furthest toe across this
                     // whole strip, then stop two dock depths short of
                     // the nearest actual tide cut, even on a short cove.
                     int origin=ShelfTop-Slope;
                     for(int x=axis-width;x<=axis+width;x+=half)
-                        origin=Math.Min(origin,ShelfTop-northern!.At(x));
-                    int lip=spurs![bank].Top-2*RidgeMap.ReliefPitch;
+                        origin=Math.Min(origin,ShelfTop-northern.At(x));
+                    int lip=spurs[bank].Top-2*RidgeMap.ReliefPitch;
                     int length=Math.Min(origin-lip-2*DryLength,ForeshoreBed.Limit(face));
                     while(length>=ForeshoreBed.Minimum)
                     {
@@ -230,7 +255,7 @@ namespace Crossing
                         length-=half;
                     }
                     if(length<ForeshoreBed.Minimum) return;
-                    var bed=new ForeshoreBed(axis,width,origin,length,windward,sign,face,map.Terraces,map.Folded);
+                    var bed=new ForeshoreBed(axis,width,origin,length,windward,sign,face);
                     formed.Add(bed);
                     bed.AddPeaks(peaks);
                 }
@@ -240,9 +265,8 @@ namespace Crossing
 
         private int OutcropRise(int x,int y)
         {
-            if(beds!=null)
-                foreach(var bed in beds)
-                    if(bed.Intersects(x,y,x,y))return bed.Rise(x,y);
+            foreach(var bed in beds)
+                if(bed.Intersects(x,y,x,y))return bed.Rise(x,y);
             return 0;
         }
 
@@ -251,7 +275,7 @@ namespace Crossing
         // level while the interval crosses an elevated bed.
         public bool CrossesOutcrop(int l,int t,int r,int b)
         {
-            if(beds!=null && t<ShelfTop-Slope)
+            if(t<ShelfTop-Slope)
                 foreach(var bed in beds)
                     if(bed.Intersects(l,t,r,b))return true;
             return false;
@@ -259,11 +283,6 @@ namespace Crossing
 
         private sealed class ForeshoreBed
         {
-            // Lateral drift and crest relief, in thousandths of the
-            // available half-width or longitudinal stride, whichever is
-            // smaller. The saddle separates two unequal resistant peaks.
-            private static readonly (int Drift,int Height)[] shape=
-                { (-350,0),(-180,430),(70,705),(348,380),(-90,610),(-345,320),(20,0) };
             // Inward drift and rise per thousand mm of stride. Two
             // resistant crowns shelter a low col on the windward bluff.
             // The hollow climbs later and ends before the dock work face.
@@ -274,14 +293,9 @@ namespace Crossing
             // Runs are capped in survey mm, not scaled with a building.
             // At these spans the flank clears its lateral bed boundary by
             // at least 0.85 m at every knot, hence between knots as well.
-            internal static int Limit(BedFace face)=>face switch
-            {
-                BedFace.Bluff=>39000,
-                BedFace.Hollow=>32000,
-                _=>int.MaxValue
-            };
-            internal static int Minimum=>(shape.Length-1)*RidgeMap.ReliefPitch;
-            // V20. Along each strike, independent setbacks from the crown
+            internal static int Limit(BedFace face)=>face==BedFace.Bluff ? 39000 : 32000;
+            internal static int Minimum=>(bluff.Length-1)*RidgeMap.ReliefPitch;
+            // Along each strike, independent setbacks from the crown
             // (thousandths of span) describe the inland and outer edges
             // of a resistant stratum. Where the notch drops below it,
             // the tread disappears and exposes the original toe.
@@ -290,7 +304,7 @@ namespace Crossing
             private static readonly (int Inner,int Outer)[] fold=
                 { (200,292),(448,165),(156,427),(303,287),(437,154),(274,296),(170,210) };
 
-            // V21. The two banks expose different sides of one fault.
+            // The two banks expose different sides of one fault.
             // Signed motion of the secondary joint in thousandths of
             // span, one per run. The shoulder face parts from the lip.
             private static readonly (int Bend,int Lip)[] shear=
@@ -303,39 +317,31 @@ namespace Crossing
             }
 
             private readonly Section[] knots;
-            private readonly bool terraces;
             private const int Tip=RidgeMap.ReliefPitch/5;
-            private readonly int left,right,start,end,stride,segments;
+            private readonly int left,right,start,end,stride;
 
-            internal ForeshoreBed(int axis,int width,int origin,int length,bool windward,int sign,BedFace face,bool terraces,bool folded)
+            internal ForeshoreBed(int axis,int width,int origin,int length,bool windward,int sign,BedFace face)
             {
                 left=axis-width; right=axis+width; start=origin;
-                var profile=face==BedFace.Bluff ? bluff : face==BedFace.Hollow ? hollow : shape;
+                var profile=face==BedFace.Bluff ? bluff : hollow;
                 stride=length/(profile.Length-1);
                 end=start-stride*(profile.Length-1);
                 int span=Math.Min(stride,width);
-                bool reverse=!windward;
-                if(face!=BedFace.Apron)
-                {
-                    // A short cove pulls the hollow back from the build
-                    // site. Exposed bluffs reverse strike. Both weather down
-                    // six percent on that bank, keeping the same saddle.
-                    if(face==BedFace.Hollow) axis-=sign*(Limit(face)/(profile.Length-1)-stride);
-                    if((face==BedFace.Bluff)==windward) span=span*94/100;
-                    reverse=face==BedFace.Bluff && windward;
-                    sign=-sign;
-                }
-                this.terraces=terraces;
-                segments=folded ? 2 : 1;
-                knots=new Section[segments*(profile.Length-1)+1];
+                // A short cove pulls the hollow back from the build
+                // site. Exposed bluffs reverse strike. Both weather down
+                // six percent on that bank, keeping the same saddle.
+                if(face==BedFace.Hollow) axis-=sign*(Limit(face)/(profile.Length-1)-stride);
+                if((face==BedFace.Bluff)==windward) span=span*94/100;
+                bool reverse=face==BedFace.Bluff && windward;
+                sign=-sign;
+                knots=new Section[2*(profile.Length-1)+1];
                 for(int i=0;i<profile.Length;i++)
                 {
                     int index=reverse ? profile.Length-1-i : i;
                     var p=profile[index];
-                    ref Section k=ref knots[segments*i];
+                    ref Section k=ref knots[2*i];
                     k.X=axis+sign*span*p.Drift/1000;
                     k.H=span*p.Height/1000;
-                    if(!terraces) continue;
 
                     // Drain the low col without moving either summit.
                     if(index==profile.Length/2) k.H=span*(face==BedFace.Bluff ? 287 : 221)/1000;
@@ -344,7 +350,7 @@ namespace Crossing
                     k.East=Math.Max(Tip,span*(sign>0 ? step.Inner : step.Outer)/1000);
                     Fit(ref k,i*stride,0);
 
-                    if(!folded || i==0) continue;
+                    if(i==0) continue;
                     var a=knots[2*i-2];
                     ref Section turn=ref knots[2*i-1];
                     turn.X=(a.X+k.X)/2;
@@ -392,16 +398,13 @@ namespace Crossing
             {
                 for(int i=1;i+1<knots.Length;i++)
                     if(knots[i].H>knots[i-1].H && knots[i].H>knots[i+1].H)
-                        peaks.Add((knots[i].X,start-i*stride/segments));
+                        peaks.Add((knots[i].X,start-i*stride/2));
             }
 
             internal bool Intersects(int l,int t,int r,int b)=>
                 l<right && r>left && t<start && b>end;
 
-            // Smooth transverse shoulders with a 7:8 limit. Smoothstep
-            // has a maximum derivative of 1.5. The largest successive
-            // height plus drift contribution is (320+365*7/8)/1000,
-            // keeping the other axial derivative below 0.96 as well.
+            // Smooth transverse shoulders with a 7:8 limit.
             private static int Height(int crest,int distance)
             {
                 int fall=distance<Tip ? distance*distance/(2*Tip) : distance-Tip/2;
@@ -411,19 +414,14 @@ namespace Crossing
 
             private Section Station(int y)
             {
-                int d=(start-Math.Clamp(y,end,start))*segments;
+                int d=(start-Math.Clamp(y,end,start))*2;
                 int i=Math.Min(d/stride,knots.Length-2);
                 long t=(d-i*stride)*Unit/stride;
-                // Older surveys keep their exact smooth interpolation.
-                long w=segments==1 ? t*t*(3*Unit-2*t)/(Unit*Unit) : t;
                 var a=knots[i]; var b=knots[i+1];
-                int Blend(int first,int last)=>first+(int)((last-first)*w/Unit);
+                int Blend(int first,int last)=>first+(int)((last-first)*t/Unit);
                 var p=new Section{ X=Blend(a.X,b.X),H=Blend(a.H,b.H) };
-                if(terraces)
-                {
-                    p.West=Blend(a.West,b.West); p.East=Blend(a.East,b.East);
-                    p.WestToe=Blend(a.WestToe,b.WestToe); p.EastToe=Blend(a.EastToe,b.EastToe);
-                }
+                p.West=Blend(a.West,b.West); p.East=Blend(a.East,b.East);
+                p.WestToe=Blend(a.WestToe,b.WestToe); p.EastToe=Blend(a.EastToe,b.EastToe);
                 return p;
             }
 
@@ -438,80 +436,37 @@ namespace Crossing
             {
                 var p=Station(y);
                 int d=Math.Abs(x-p.X);
-                if(terraces) d=x<p.X ? Traverse(d,p.West,p.WestToe) : Traverse(d,p.East,p.EastToe);
+                d=x<p.X ? Traverse(d,p.West,p.WestToe) : Traverse(d,p.East,p.EastToe);
                 return Height(p.H,d);
-            }
-
-            // Bound crest drift and rise independently. Each component
-            // is monotone between knots. Enclose a whole site or ray,
-            // becoming exact at a single integer station.
-            internal (int Low,int High) Bounds(int l,int t,int r,int b)
-            {
-                var first=Station(t);
-                int x0=first.X,x1=x0,h0=first.H,h1=h0;
-                var min=first; var max=first;
-                void Include(Section p)
-                {
-                    x0=Math.Min(x0,p.X); x1=Math.Max(x1,p.X);
-                    h0=Math.Min(h0,p.H); h1=Math.Max(h1,p.H);
-                    if(!terraces) return;
-                    min.West=Math.Min(min.West,p.West); max.West=Math.Max(max.West,p.West);
-                    min.East=Math.Min(min.East,p.East); max.East=Math.Max(max.East,p.East);
-                    min.WestToe=Math.Min(min.WestToe,p.WestToe); max.WestToe=Math.Max(max.WestToe,p.WestToe);
-                    min.EastToe=Math.Min(min.EastToe,p.EastToe); max.EastToe=Math.Max(max.EastToe,p.EastToe);
-                }
-                Include(Station(b));
-                // Count half-millimetres on a split run. The joint can
-                // lie between adjacent integer coordinates on a short bed.
-                int low=(start-Math.Clamp(b,end,start))*segments;
-                int high=(start-Math.Clamp(t,end,start))*segments;
-                for(int i=low/stride+1;i*stride<high;i++) Include(knots[i]);
-                int far=Math.Max(x1-l,r-x0);
-                int near=Math.Max(0,Math.Max(x0-r,l-x1));
-                // Traverse increases with distance and setback, decreases
-                // with spread. Across the crest the original far limit is
-                // conservative since a landing can only add height.
-                if(terraces && r<x0)
-                {
-                    near=Traverse(near,min.West,max.WestToe);
-                    far=Traverse(far,max.West,min.WestToe);
-                }
-                else if(terraces && l>x1)
-                {
-                    near=Traverse(near,min.East,max.EastToe);
-                    far=Traverse(far,max.East,min.EastToe);
-                }
-                return (Height(h0,far),Height(h1,near));
             }
         }
 
-        // V16. Continue the first return inland as a folded spur. Its
+        // Continue the first return inland as a folded spur. Its
         // centre follows the surveyed point and recess. Its flanks die at
         // the quay and the turn into the outer beach. The front stays two
         // full terrain cells behind the oblique lip. End at the actual
         // northern toe, which is constant outside each clamped corner.
-        private readonly Spur[]? spurs;
+        private readonly Spur[] spurs;
         public (int X,int Y) SpurPeak(int bank)
         {
             if((uint)bank>=RidgeMap.Banks) throw new ArgumentOutOfRangeException(nameof(bank));
-            if(spurs==null) throw new InvalidOperationException("No surveyed headland on this coast.");
             var point=spurs[bank].Peak;
             return (OriginX+(bank==0 ? -1 : 1)*(SideStart+point.R),point.Y);
         }
 
         // Additional height in public survey mm on the cape and woodland.
-        // Planting and dry contact use exactly the same envelope as Grade.
+        // The same exposed beds contribute to planting and coastal relief.
         public int RockRise(int x,int y)
         {
             int corner=SideStart-Math.Abs(x-OriginX);
-            if(spurs==null || y>=ShelfTop) return 0;
+            if(y>=ShelfTop) return 0;
             var spur=spurs[x<OriginX ? 0 : 1];
-            if(corner<0) return spur.Rise(-corner,y,ShelfTop-northern!.At(x));
+            if(corner<0) return spur.Rise(-corner,y,ShelfTop-northern.At(x));
             if(y<=ShelfTop-Slope) return OutcropRise(x,y);
             long fold=spur.Woodland(corner,ShelfTop-y);
             if(fold==0) return 0;
-            int h=relief!.InlandGrade(x,y);
-            long baseWeight=Weight(ShelfTop-y,northern!.At(x));
+            int h=relief.InlandGrade(x,y);
+            long baseWeight=Weight(ShelfTop-y,northern.At(x));
             return Elevation(h,Lift(baseWeight,fold),Unit)-Elevation(h,baseWeight,Unit);
         }
 
@@ -519,7 +474,7 @@ namespace Crossing
         // boxes disjoint from the support of both Rise and Woodland.
         public bool MayCrossRock(int x,int y,int tx,int ty)
         {
-            if(spurs==null || Math.Min(y,ty)>=ShelfTop) return false;
+            if(Math.Min(y,ty)>=ShelfTop) return false;
             int west=OriginX-SideStart,east=OriginX+SideStart;
             int l=Math.Min(x,tx),r=Math.Max(x,tx),b=Math.Max(y,ty);
             return spurs[0].Overlaps(west-r,west-l,b,ShelfTop) ||
@@ -535,17 +490,14 @@ namespace Crossing
             private readonly int crest,width;
             private readonly long tilt,erosion;
 
-            internal Spur(int front,long tilt,int crest,int width,bool gullies)
+            internal Spur(int front,long tilt,int crest,int width)
             {
                 Top=front+2*RidgeMap.ReliefPitch;
                 this.tilt=tilt;
                 this.crest=crest;
                 this.width=width;
-                // On gully profiles reserve slope for the slant of the
-                // foot. A channel adds at most 0.34 × 0.949 < 1/3 to it.
-                // Clamp per bank during construction. The old grades
-                // and interval tests never pass through a displacement.
-                erosion=gullies ? Math.Clamp(3*(96*Unit/100-tilt),0,Unit) : 0;
+                // Reserve grade for the slant of the foot and erosion.
+                erosion=Math.Clamp(3*(96*Unit/100-tilt),0,Unit);
             }
 
             // The wider point carries a longer face. In both cases the
@@ -559,11 +511,8 @@ namespace Crossing
             private long Along(int y,int foot,int toe)=>y<=foot+Run ?
                 Ramp(y-foot,Run) : Ramp(toe-y,toe-foot-Run);
 
-            // The side, face and oblique bedding are three intersecting
-            // planes. The oblique run extends a fifth farther, throwing the
-            // ledge towards the exposed end. Bevel their corner with the
-            // fourth plane. Each advancing coordinate can only lift the
-            // result, so the interval tests below enclose every junction.
+            // The oblique bed extends a fifth farther than the two
+            // other planes, lifting a ledge on the exposed end.
             private static int Bedding(int across,int inland,int run)=>
                 6*RockStrike*run+5*(across+RockStrike*inland);
 
@@ -587,7 +536,7 @@ namespace Crossing
             private int Height(long x,long y,int r,int station)=>
                 (int)(((3*crest/8)*Facet(x,y,r-crest,station-Peak.Y,Run)+Unit/2)/Unit);
 
-            // V17. Two channels between resistant beds on the forward
+            // Two channels between resistant beds on the forward
             // face. Sample farther seaward along the same radial column.
             // All distances below are survey mm. Strike projects onto
             // (3,1)/sqrt(10) plus 0.18 of the seaward run, in millionths.
@@ -603,11 +552,9 @@ namespace Crossing
             }
 
             // Each slot has a long windward side and a steeper lee side.
-            // Separate endpoints let Bounds enclose both flanks even
-            // where a rectangle straddles a channel centre or both beds.
-            private static long Slot(long left,long right,int centre)=>
-                Join(340*(left+(2400-centre)*Unit)/(1000*Unit),
-                    500*((1640+centre)*Unit-right)/(1000*Unit),134);
+            private static long Slot(long strike,int centre)=>
+                Join(340*(strike+(2400-centre)*Unit)/(1000*Unit),
+                    500*((1640+centre)*Unit-strike)/(1000*Unit),134);
 
             // Keep one eighth of a survey cell above both lower edges.
             // The oblique bed can end before the face. A shift right up to
@@ -615,10 +562,10 @@ namespace Crossing
             private int Clearance(int r,int run,int depth)=>
                 Math.Min(depth,Bedding(r-crest,-run,Run)/(5*RockStrike))-RidgeMap.ReliefPitch/8;
 
-            private int Shift(int advance,int depth,long left,long right)
+            private int Shift(int advance,int depth,long strike)
             {
                 if(advance<=0 || depth<=0) return 0;
-                long cut=Math.Max(Slot(left,right,160),Slot(left,right,5320));
+                long cut=Math.Max(Slot(strike,160),Slot(strike,5320));
                 if(cut<=0) return 0;
                 // The rise gains at most 27/32 per mm. A 17% stretch
                 // stays below unit pitch. The return shortens by at most
@@ -639,7 +586,7 @@ namespace Crossing
                 {
                     int run=Peak.Y-y,depth=y-foot;
                     long q=Strike(r-crest,run);
-                    y-=Shift(Math.Min(run,Run-depth),Clearance(r,run,depth),q,q);
+                    y-=Shift(Math.Min(run,Run-depth),Clearance(r,run,depth),q);
                 }
                 return Height(Across(r),Along(y,foot,toe),r,y);
             }
@@ -660,42 +607,6 @@ namespace Crossing
                 bottom>shelfTop-Slope && r>-(WoodCrest+BeltWidth) && l< -ServiceDistance;
             internal long Woodland(int d,int outward)=>
                 d<=ServiceDistance || d>=WoodCrest+BeltWidth ? 0 : Forest(Belt(d),d,outward);
-
-            internal (long Low,long High) WoodlandBounds(int l,int r,int near,int far)
-            {
-                if(r<=ServiceDistance || l>=WoodCrest+BeltWidth) return default;
-                long low=Math.Min(Belt(l),Belt(r));
-                long high=Belt(Math.Clamp(WoodCrest,l,r));
-                // Across increases towards the sea, opposite to d.
-                return (Forest(low,r,far),Forest(high,l,near));
-            }
-
-            // Bound all three planes independently. The crest sweeps a
-            // monotonic interval as the slanting foot moves inland. Both
-            // corner minima and an enclosed maximum survive subdivision.
-            internal (int Low,int High) Bounds(int l,int t,int r,int b,int toe)
-            {
-                if(r<=0 || l>=width || b<=Top || t>=toe) return default;
-                int first=Foot(Math.Max(0,l)),last=Foot(Math.Min(r,width));
-                if(erosion>0 && t<Peak.Y)
-                {
-                    // Enclose every displaced station before bounding the
-                    // original planes. Strike increases in both coordinates.
-                    // A point collapses to its exact shift, so ray and site
-                    // subdivision still terminate at a wire sample.
-                    int far=Peak.Y-t,near=Peak.Y-b;
-                    int minDepth=t-last,maxDepth=b-first;
-                    long lo=Strike(l-crest,near),hi=Strike(r-crest,far);
-                    int most=Shift(Math.Min(far,Run-minDepth),Clearance(r,near,maxDepth),hi,lo);
-                    int least=Shift(Math.Min(near,Run-maxDepth),Clearance(l,far,minDepth),lo,hi);
-                    t-=most;
-                    b-=least;
-                }
-                long x0=Math.Min(Across(l),Across(r)),x1=Across(Math.Clamp(crest,l,r));
-                long y0=Math.Min(Along(t,last,toe),Along(b,first,toe));
-                long y1=b<first+Run ? Along(b,first,toe) : t>last+Run ? Along(t,last,toe) : Unit;
-                return (Height(x0,y0,l,t),Height(x1,y1,r,b));
-            }
         }
 
         // Erode the surveyed front by the dry working apron. A slope at
@@ -708,13 +619,11 @@ namespace Crossing
             private const int ApronWidth=2*DryLength;
             private readonly int origin;
             private readonly int[] knots;
-            private readonly bool estuary;
             private int[] front;
             internal int Maximum { get; private set; }
-            internal Shoulder(int first,int last,bool estuary)
+            internal Shoulder(int first,int last)
             {
                 // Share the interior relief grid's half-pitch ghost rows.
-                this.estuary=estuary;
                 origin=first-Pitch/2;
                 knots=new int[(last-first+Pitch-1)/Pitch+2];
                 Array.Fill(knots,int.MaxValue);
@@ -728,7 +637,7 @@ namespace Crossing
                 // Keep full apron depth and swept clearance on every
                 // working face. Between them leave room for contact and
                 // the tide lip, allowing the hillside to meet the shore.
-                int margin=estuary && from!=to ? 2*Pitch : ApronWidth;
+                int margin=from!=to ? 2*Pitch : ApronWidth;
                 int pad=margin+Pitch;
                 int first=Math.Max(0,(start-pad-origin+Pitch-1)/Pitch);
                 for(int i=first;i<knots.Length && origin+i*Pitch<=end+pad;i++)
@@ -750,7 +659,7 @@ namespace Crossing
                 return (int)(total/((radius+1)*(radius+1)));
             }
 
-            internal void Finish(RidgeCoast chart,int direction,int wind)
+            internal void Finish(RidgeCoast chart,int direction,int wind,int seam)
             {
                 bool north=direction==0;
                 int standard=north ? Slope : SideRun;
@@ -764,14 +673,13 @@ namespace Crossing
                     int p=origin+i*Pitch;
                     int x=north ? p : OriginX+direction*chart.SideStart;
                     int y=north ? chart.ShelfTop : p;
-                    int free=north ? Math.Min(Math.Abs(x-OriginX)-RidgeMap.ReliefShoe,
-                        Math.Min(Math.Abs(x-chart.seams[0].X),Math.Abs(x-chart.seams[1].X))-DockHalf)
-                        : Math.Abs(p-chart.seams[direction<0 ? 2 : 3].Y)-DockHalf;
+                    int free=north ? Math.Min(Math.Abs(x-OriginX)-MouthShoulder,
+                        Math.Abs(Math.Abs(x-OriginX)-seam)-DockHalf) : Math.Abs(p-seam)-DockHalf;
                     int adjust=Math.Max(0,free-Pitch);
-                    int outer=estuary ? (north ? Apron+Slope : ReturnWidth) : Maximum;
+                    int outer=north ? Apron+Slope : ReturnWidth;
                     int room=Math.Clamp(knots[i],standard,outer);
                     max[i]=Math.Min(room,standard+Math.Min(adjust,Math.Max(0,Corner(p)-ApronWidth)));
-                    rise[i]=chart.relief!.InlandGrade(x,y)-BankHeight;
+                    rise[i]=chart.relief.InlandGrade(x,y)-BankHeight;
                     int bench=Math.Min(standard,Math.Max(north ? 19000 : 17000,rise[i]*49/10));
                     min[i]=Math.Max(bench,standard-adjust);
                     if(front[i]==0) front[i]=north ? Apron : SideRun;
@@ -801,20 +709,14 @@ namespace Crossing
                     long u=(long)Math.Clamp(Corner(p),0,span)*Unit/span;
                     long blend=u*u*(3*Unit-2*u)/(Unit*Unit);
                     int mass=Tent(rise,i,radius)-6500;
-                    int face=Tent(front,i,radius)-(north ? 107000 : 76000);
-                    int head=Math.Min(max[i],standard+8000+mass*15/2+face*85/100);
-                    int run=terminal+(int)((head-terminal)*blend/Unit);
-                    if(estuary)
-                    {
-                        // Continue each divide down to the exposed foot.
-                        // A sheltered low shoulder drains to a wider beach.
-                        // Keep the working and mineral pins above, including
-                        // the river toe and the two clamped corner joins.
-                        int beach=Math.Clamp((exposed ? 2 : 5)*Pitch-mass*2,0,ApronWidth);
-                        int foot=Tent(front,i,radius)-beach;
-                        int ledge=Math.Min(standard,terminal+Pitch*4);
-                        run=ledge+(int)((Math.Min(max[i],foot)-ledge)*Math.Min(Unit,3*blend)/Unit);
-                    }
+                    // Continue each divide down to the exposed foot.
+                    // A sheltered low shoulder drains to a wider beach.
+                    // Keep the working and mineral pins above, including
+                    // the river toe and the two clamped corner joins.
+                    int beach=Math.Clamp((exposed ? 2 : 5)*Pitch-mass*2,0,ApronWidth);
+                    int foot=Tent(front,i,radius)-beach;
+                    int ledge=Math.Min(standard,terminal+Pitch*4);
+                    int run=ledge+(int)((Math.Min(max[i],foot)-ledge)*Math.Min(Unit,3*blend)/Unit);
                     knots[i]=Math.Clamp(run,min[i],max[i]);
                 }
                 front=Array.Empty<int>();
@@ -850,95 +752,109 @@ namespace Crossing
         private static int Elevation(int ground,long north,long side)=>
             BankHeight+(int)(((long)(ground-BankHeight)*north*side+Unit*Unit/2)/(Unit*Unit));
 
-        // A footprint bisection supplies a box on one side of the grid.
-        // Project it onto the edge. Both the clamped terrain triangles and
-        // the slope lengths are linear between half-pitch stations. Bound
-        // these factors independently before multiplying the two slopes.
+        // An affine terrain triangle reaches its extrema on the vertices of
+        // its clipped polygon. The coastal lattice starts at the chart edge,
+        // the inland lattice half a pitch beyond the join. Keep both origins
+        // and the same nearest-mm rounding as DryGrade.
         internal (int Low,int High) DryBounds(int l,int t,int r,int b)
         {
-            int left=OriginX-SideStart,right=OriginX+SideStart;
-            bool north=b<=ShelfTop;
-            int axis=north ? ShelfTop : r<=left ? left : right;
-            int start=north ? Math.Clamp(l,left,right) : Math.Max(t,ShelfTop);
-            int end=north ? Math.Clamp(r,left,right) : Math.Max(b,ShelfTop);
-            var side=(r<=OriginX ? western : eastern)!;
-            int min=int.MaxValue,max=int.MinValue,minN=int.MaxValue,maxN=int.MinValue;
-            int minS=int.MaxValue,maxS=int.MinValue;
-            void Include(int offset)
+            int low=int.MaxValue,high=int.MinValue;
+            const int pitch=RidgeMap.ReliefPitch;
+            static int Next(int at,int origin)=>at+1+(pitch-1-(at-origin)%pitch)%pitch;
+            void Sample(int x,int y)
             {
-                int x=north ? offset : axis,y=north ? axis : offset;
-                int height=relief!.InlandGrade(x,y);
-                int n=northern!.At(x),s=side.At(y);
-                min=Math.Min(min,height); max=Math.Max(max,height);
-                minN=Math.Min(minN,n); maxN=Math.Max(maxN,n);
-                minS=Math.Min(minS,s); maxS=Math.Max(maxS,s);
+                int h=DryGrade(x,y);
+                low=Math.Min(low,h);
+                high=Math.Max(high,h);
             }
-            Include(start);
-            const int half=RidgeMap.ReliefPitch/2;
-            for(int q=start+(half-start%half)%half;q<end;q+=half)
-                if(q>start) Include(q);
-            if(end!=start) Include(end);
-            int near=Math.Abs(Math.Clamp(OriginX,l,r)-OriginX);
-            int far=Math.Max(Math.Abs(l-OriginX),Math.Abs(r-OriginX));
-            long lowN=Weight(ShelfTop-t,minN),highN=Weight(ShelfTop-b,maxN);
-            if(spurs!=null && t<ShelfTop && b>ShelfTop-Slope && near<SideStart)
+            void Range(int x0,int y0,int x1,int y1,int left,int top)
             {
-                var west=spurs[0].WoodlandBounds(l-left,r-left,ShelfTop-b,ShelfTop-t);
-                var east=spurs[1].WoodlandBounds(right-r,right-l,ShelfTop-b,ShelfTop-t);
-                lowN=Lift(lowN,Math.Max(west.Low,east.Low));
-                highN=Lift(highN,Math.Max(west.High,east.High));
-            }
-            int low=Elevation(min,lowN,Weight(far-SideStart,minS));
-            int high=Elevation(max,highN,Weight(near-SideStart,maxS));
-            if(spurs!=null && t<ShelfTop && far>SideStart)
-            {
-                var west=spurs[0].Bounds(left-r,t,left-l,b,ShelfTop-northern!.At(left));
-                var east=spurs[1].Bounds(l-right,t,r-right,b,ShelfTop-northern.At(right));
-                low+=Math.Max(west.Low,east.Low);
-                high+=Math.Max(west.High,east.High);
-            }
-            if(beds!=null && t<ShelfTop-Slope)
-            {
-                int floor=0,ceiling=0;
-                foreach(var bed in beds)
-                    if(bed.Intersects(l,t,r,b))
+                if(x1<x0 || y1<y0) return;
+                // All enclosed vertices, grid intersections with the sides
+                // of the box, and its four corners.
+                for(int y=y0;;y=Math.Min(y1,Next(y,top)))
+                {
+                    for(int x=x0;;x=Math.Min(x1,Next(x,left)))
                     {
-                        var range=bed.Bounds(l,t,r,b);
-                        floor=Math.Max(floor,range.Low);
-                        ceiling=Math.Max(ceiling,range.High);
+                        Sample(x,y);
+                        if(x==x1) break;
                     }
-                low+=floor; high+=ceiling;
+                    if(y==y1) break;
+                }
+                // Each NW-SE diagonal can add two clipped vertices.
+                void Row(int y)
+                {
+                    for(int x=Next(x0,left+y-top);x<x1;x+=pitch) Sample(x,y);
+                }
+                void Column(int x)
+                {
+                    for(int y=Next(y0,top+x-left);y<y1;y+=pitch) Sample(x,y);
+                }
+                Row(y0);
+                if(y1!=y0) Row(y1);
+                Column(x0);
+                if(x1!=x0) Column(x1);
+            }
+
+            int west=OriginX-SideStart,east=OriginX+SideStart;
+            Range(l,t,r,Math.Min(b,ShelfTop-1),Left,Top);
+            if(b>=ShelfTop)
+            {
+                int first=Math.Max(t,ShelfTop);
+                Range(l,first,Math.Min(r,west-1),b,Left,Top);
+                Range(Math.Max(l,east+1),first,r,b,Left,Top);
+                if(l<=east && r>=west)
+                {
+                    var grid=relief.ReliefSurface;
+                    Range(Math.Max(l,west),first,Math.Min(r,east),b,grid.Left,grid.Top);
+                }
             }
             return (low,high);
         }
 
+        // A rotated plate can enclose a peak without crossing it on any
+        // edge. The inland lattice is visited separately by RidgeSite.
+        internal void IncludeDryVertices(in RidgeSite site,ref int low,ref int high)
+        {
+            const int pitch=RidgeMap.ReliefPitch;
+            int l=Math.Max(Left,site.X-site.HalfX),t=Math.Max(Top,site.Y-site.HalfY);
+            int r=Math.Min(Right,site.X+site.HalfX),b=Math.Min(Bottom,site.Y+site.HalfY);
+            int firstX=Left+(l-Left+pitch-1)/pitch*pitch;
+            int firstY=Top+(t-Top+pitch-1)/pitch*pitch;
+            for(int y=firstY;y<=b;y+=pitch)
+            for(int x=firstX;x<=r;x+=pitch)
+                if((y<=ShelfTop || Math.Abs(x-OriginX)>=SideStart) && site.CoversVertex(x,y))
+                {
+                    int h=DryGrade(x,y);
+                    low=Math.Min(low,h);
+                    high=Math.Max(high,h);
+                }
+        }
+
         private readonly ShoreCut[] cuts;
-        private readonly RidgeTileRanges? cutIndex;
+        private readonly RidgeTileRanges cutIndex;
         public ReadOnlySpan<ShoreCut> Cuts=>cuts;
 
         private bool IntersectsCut(int l,int t,int r,int b,bool dry)
         {
-            if(cutIndex==null) return false;
             foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
                 if(cuts[id].Meets(l,t,r,b,dry)) return true;
             return false;
         }
 
-        private bool OverlapsCut(in RidgeSite site,bool dry,int setback=0)
+        private bool OverlapsCut(in RidgeSite site,bool dry,int setback=0,int contact=-1)
         {
-            if(cutIndex==null) return false;
             int hx=site.HalfX+setback,hy=site.HalfY+setback;
             foreach(int id in new RidgeTileRanges.Candidates(cutIndex,site.X-hx,site.Y-hy,site.X+hx,site.Y+hy))
-                if(cuts[id].Overlaps(site,dry,setback)) return true;
+                if(id!=contact && cuts[id].Overlaps(site,dry,setback)) return true;
             return false;
         }
 
         internal bool CutsClear(double x,double y,double tx,double ty,int halfX,int halfY,bool sailing=false)
         {
-            if(cutIndex==null) return true;
             int l=(int)Math.Floor(Math.Min(x,tx)-.5)-halfX,r=(int)Math.Ceiling(Math.Max(x,tx)+.5)+halfX;
             int t=(int)Math.Floor(Math.Min(y,ty)-.5)-halfY,b=(int)Math.Ceiling(Math.Max(y,ty)+.5)+halfY;
-            if(t>ShelfTop-Slope && l>=OriginX-SideEnd && r<=OriginX+SideEnd) return true;
+            if(t>ShelfTop && l>OriginX-SideStart && r<OriginX+SideStart) return true;
             foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
             {
                 double first=0,last=1;
@@ -954,9 +870,8 @@ namespace Crossing
             int l=Math.Min(x,tx),r=Math.Max(x,tx),t=Math.Min(y,ty),b=Math.Max(y,ty);
             foreach(int id in new RidgeTileRanges.Candidates(LandIndex,l,t,r,b))
                 if(ray.Meets(land[id])) return true;
-            if(cutIndex!=null)
-                foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
-                    if(cuts[id].Hits(ray)) return true;
+            foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))
+                if(cuts[id].Hits(ray)) return true;
             return false;
         }
     }

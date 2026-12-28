@@ -199,7 +199,7 @@ namespace Crossing
         {
             const int blocked = 12, polls = blocked + 20; // HOST_CADENCE combat pressure and drain
             long frequency = Stopwatch.Frequency, step = frequency / Duel.Rate;
-            var game = Duel.RidgeVolleyFixture(repair:true,scaled:true);
+            var game = Duel.RidgeVolleyFixture(repair:true);
             var reference = Duel.RestoreState(game.SaveState());
             var cadence = new HostCadence(frequency);
             var through = new long[game.SeatCount];

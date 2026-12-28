@@ -1,0 +1,258 @@
+#nullable enable
+using System;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // Keep this oracle independent of the movement tile index and
+        // the engine's interval clipping. Compare the swept rectangle
+        // against each actual survey triangle by separating axes.
+        private static bool TravelOracle(RidgeMap map,int x,int y,int tx,int ty,int hx,int hy)
+        {
+            const int pitch=RidgeMap.ReliefPitch;
+            var surface=map.ReliefSurface;
+            int l=Math.Min(x,tx)-hx-1,t=Math.Min(y,ty)-hy-1;
+            int r=Math.Max(x,tx)+hx+1,b=Math.Max(y,ty)+hy+1;
+            if(l<=OriginX-map.LandMargin || r>=OriginX+map.LandMargin || t<=map.ShelfTop || b>=map.Bottom)
+                throw new InvalidOperationException("Use the inland oracle away from the outer sheet.");
+            for(int j=surface.Top+(t-surface.Top)/pitch*pitch;j<=b;j+=pitch)
+            for(int i=surface.Left+(l-surface.Left)/pitch*pitch;i<=r;i+=pitch)
+            {
+                int nw=map.Grade(i,j),ne=map.Grade(i+pitch,j);
+                int sw=map.Grade(i,j+pitch),se=map.Grade(i+pitch,j+pitch);
+                bool Blocks(bool upper,int ax,int ay)
+                {
+                    if((long)ax*ax+(long)ay*ay<=(long)RidgeMap.CliffRise*RidgeMap.CliffRise) return false;
+                    bool Overlap(long u,long v)
+                    {
+                        long a=(x-i)*u+(y-j)*v,c=(tx-i)*u+(ty-j)*v;
+                        long pad=(long)hx*Math.Abs(u)+(long)hy*Math.Abs(v);
+                        long wing=(upper ? u : v)*pitch,tip=(u+v)*pitch;
+                        return Math.Min(a,c)-pad<=Math.Max(0,Math.Max(wing,tip)) &&
+                               Math.Max(a,c)+pad>=Math.Min(0,Math.Min(wing,tip));
+                    }
+                    return Overlap(1,0) && Overlap(0,1) && Overlap(1,-1) && Overlap(y-ty,tx-x);
+                }
+                if(Blocks(true,ne-nw,se-ne) || Blocks(false,se-sw,sw-nw)) return false;
+            }
+            return true;
+        }
+
+        // A bank box is a search bound. A dry margin inside it permits a
+        // step. Independently clip a plate to the mesh to check that step
+        // and require the same body to stop where it reaches the water.
+        private static void TidalFooting(RidgeMap map,string label)
+        {
+            const int step=RidgeMap.ReliefPitch;
+            int r=map.Scale.Wall(Hull.Worker);
+            int first=map.WaterWallStart+map.Coast.WaterBoxes.Length;
+            bool dry=false,wet=false,vehicle=false;
+            for(int i=0;i<map.TidalWalls.Length;i++)
+            {
+                var box=map.TidalWalls[i];
+                int x=(box.L+box.R)/2;
+                if(Math.Abs(x-OriginX)+step>=map.LandMargin ||
+                    box.T<=map.ShelfTop+2*step || box.B>=map.Bottom-2*step) continue;
+                int y=box.T-r+Math.Min(r,step/20);
+                var wall=(box.L-r,box.T-r,box.R+r,box.B+r);
+                if(!dry && y>=wall.Item2 && y<=wall.Item4)
+                {
+                    int run=step/4;
+                    var floor=new RidgeSite(-1,0,Hull.Depot,x,y,r+run+1,r+1);
+                    if(floor.Grade(map).Low>RidgeCoast.Water &&
+                        RidgeConvoy.Clear(map,Hull.Worker,x-run,y,x+run,y))
+                    {
+                        Require(RidgeConvoy.Fits(map,Hull.Worker,x,y) &&
+                            RidgeConvoy.Clear(map,Hull.Worker,x+run,y,x-run,y) &&
+                            map.DryTidalMargin(first+i,wall,x-run,y,x+run,y,r,r,0,1) &&
+                            !map.DryTidalMargin(first+i,(wall.Item1-1,wall.Item2,wall.Item3,wall.Item4),
+                                x-run,y,x+run,y,r,r,0,1),"Dry tidal shoulder or unrelated wall "+label);
+                        dry=true;
+                    }
+                }
+                if(!vehicle)
+                {
+                    var chassis=new RidgeSite(0,0,Hull.Shuttle,x,box.T,RidgeHeading.QuarterTurn,map.Scale);
+                    if(chassis.Grade(map).Low>RidgeCoast.Water &&
+                        RidgeConvoy.Fits(map,Hull.Shuttle,x,box.T,RidgeHeading.QuarterTurn)) vehicle=true;
+                }
+                if(!wet)
+                {
+                    int middle=(box.T+box.B)/2;
+                    if(!map.TributaryWet(x,middle)) continue;
+                    int from=wall.Item2-step,to=wall.Item4+step;
+                    if(!RidgeConvoy.Fits(map,Hull.Worker,x,from) ||
+                        !RidgeConvoy.Fits(map,Hull.Worker,x,to)) continue;
+                    Require(!RidgeConvoy.Fits(map,Hull.Worker,x,middle) && map.Blocked(x,middle) &&
+                        !map.DryTidalMargin(first+i,wall,x,from,x,to,r,r,0,1) &&
+                        !RidgeConvoy.Clear(map,Hull.Worker,x,from,x,to) &&
+                        !RidgeConvoy.Clear(map,Hull.Worker,x,to,x,from),"Swept through tidal water "+label);
+                    wet=true;
+                }
+                if(dry && wet && vehicle) return;
+            }
+            throw new Exception($"No tidal witnesses {label} dry={dry} wet={wet} vehicle={vehicle}");
+        }
+
+        // Production terrain generated through the ordinary fresh-map API.
+        // The sweep intentionally samples the former road-only belt, real
+        // roots, actual cliff tops and a legal detour on each bank. A coarse
+        // "whole cell" wall fails the dry half-triangle controls.
+        // Both endpoints on the same bank can have a long legal detour
+        // over a drainage divide. Seed zero previously exhausted the survey
+        // strip in both directions. Recheck the final pickup and the return.
+        private static void LongWorkerPassage()
+        {
+            const int node=14;
+            var map=RidgeMap.Generate(0,false).ForDeployment();
+            var west=RidgeHomestead.Opening(map,0,Candidate(0,0),RidgeConfig.Standard);
+            Require(west.Allowed && map.Site(node).Seat==0,"Missing west catchment "+map.Code);
+            var start=west.Crew[SlotCount];
+            var end=map.PickupAt(node,SlotCount-1);
+            foreach(var (a,b) in new[]{(start,end),(end,start)})
+            {
+                var route=RidgeConvoy.Plan(map,Hull.Worker,a.X,a.Y,b.X,b.Y);
+                if(route==null) throw new Exception($"Missed worker detour {map.Code} {a} -> {b}");
+                var previous=a;
+                foreach(var p in route)
+                {
+                    Require(RidgeConvoy.Clear(map,Hull.Worker,previous.X,previous.Y,p.X,p.Y) &&
+                        !map.Blocked(p.X,p.Y),$"Invalid detour leg {map.Code} {previous} -> {p}");
+                    previous=p;
+                }
+                Require(previous==b,$"Wrong worker destination {map.Code} {previous} != {b}");
+            }
+        }
+
+        internal static void TraversalChecks(int seed,bool compact)
+        {
+            if(!compact) LongWorkerPassage();
+            const int pitch=RidgeMap.ReliefPitch;
+            const Hull walker=Hull.Worker;
+            Require(RidgeMap.TryRollBoard(seed,compact,RidgeMap.Breaks,null,out var survey),"Fresh travel map");
+            var map=survey.WithSites(Array.Empty<RidgeSite>());
+            int extent=map.Scale.Wall(walker);
+            string label=$"{seed}/{map.Width}";
+            Require(!map.SupportsTravel(walker,double.NaN,0,0,0) &&
+                !map.SupportsTravel(walker,OriginX,0,OriginX,0,RidgeHeading.Turn) &&
+                !map.SupportsTravel(walker,OriginX-map.Margin-1,0,OriginX,0),"Invalid sweep "+label);
+            TidalFooting(map,label);
+            int traversed=0,closed=0,detours=0,forest=0,opens=0,large=0;
+            int crossed=0,split=0,ascent=0;
+            var rng=new Random(seed);
+            for(int i=0;i<1024;i++)
+            {
+                int x=OriginX+rng.Next(-map.LandMargin+10*pitch,map.LandMargin-10*pitch);
+                int y=rng.Next(map.ShelfTop+10*pitch,map.Bottom-10*pitch);
+                int tx=x+rng.Next(-5,6)*pitch,ty=y+rng.Next(-5,6)*pitch;
+                bool expected=TravelOracle(map,x,y,tx,ty,extent,extent);
+                bool actual=map.SupportsTravel(walker,x,y,tx,ty);
+                if(expected!=actual || actual!=map.SupportsTravel(walker,tx,ty,x,y))
+                    throw new Exception($"Swept triangle disagreement {label} ({x},{y})→({tx},{ty}) expected {expected}");
+                if(expected)traversed++;else closed++;
+                if(!expected && map.SupportsTravel(walker,x,y,x,y) && map.SupportsTravel(walker,tx,ty,tx,ty))crossed++;
+                int l=Math.Min(x,tx),t=Math.Min(y,ty),r=Math.Max(x,tx),b=Math.Max(y,ty);
+                if(map.OpenTravel(walker,l,t,r,b))
+                {
+                    opens++;
+                    Require(expected && RidgeConvoy.Clear(map,walker,x,y,tx,ty) &&
+                        RidgeConvoy.Clear(map,walker,x,ty,tx,y),"Whole travel box bypassed obstacle "+label);
+                }
+            }
+
+            void Detour(int x,int y,int tx,int ty)
+            {
+                Require(!map.OpenTravel(walker,Math.Min(x,tx),Math.Min(y,ty),Math.Max(x,tx),Math.Max(y,ty)),
+                    "OpenTravel crossed obstruction "+label);
+                var route=RidgeConvoy.Plan(map,walker,x,y,tx,ty);
+                if(route==null || route.Count<2) throw new Exception($"No terrain detour {label} ({x},{y})→({tx},{ty})");
+                Require(route.SequenceEqual(RidgeConvoy.Plan(map,walker,x,y,tx,ty)!),"Terrain route order "+label);
+                foreach(var p in route)
+                {
+                    Require(RidgeConvoy.Clear(map,walker,x,y,p.X,p.Y) &&
+                        TravelOracle(map,x,y,p.X,p.Y,extent,extent),"Route cut a cliff corner "+label);
+                    x=p.X;y=p.Y;
+                }
+                Require(x==tx && y==ty,"Wrong route endpoint "+label);
+                detours++;
+            }
+
+            int station=SouthY-(RidgeMap.OldNorth+RidgeMap.ShelfEntry)/2;
+            foreach(int sign in new[]{-1,1})
+            {
+                int before=ascent;
+                for(int r=RidgeMap.ShelfNear;r<map.LandMargin-15*pitch;r+=pitch)
+                {
+                    if(Math.Abs(r-map.GateRadius(0))<=RidgeMap.GateHalf ||
+                        Math.Abs(r-map.GateRadius(1))<=RidgeMap.GateHalf)continue;
+                    int x=OriginX+sign*r,y=station-pitch,ty=station+pitch;
+                    if(!RidgeConvoy.Clear(map,walker,x,y,x,ty))continue;
+                    Require(!map.Blocked(x,y) && map.Clear(x,y,x,ty) &&
+                        RidgeConvoy.Clear(map,walker,x,ty,x,y),"Missing off-road ascent or descent "+label);
+                    if(Math.Abs(map.Grade(x,y)-map.Grade(x,ty))>pitch/4)
+                    {
+                        ascent++;
+                        Require(RidgeConvoy.Plan(map,walker,x,y,x,ty)?.Count==1 &&
+                            RidgeConvoy.Plan(map,walker,x,ty,x,y)?.Count==1,"Direct climb blocked "+label);
+                    }
+                }
+                Require(ascent>before,"No climbable off-road rise on bank "+sign+" "+label);
+
+                bool found=false;
+                foreach(var box in map.CliffWalls)
+                {
+                    int x=box.L-2*pitch,tx=box.R+2*pitch,y=box.T+pitch/2;
+                    if(sign*(x-OriginX)<0 || tx-x>7*pitch || y<map.ShelfTop+10*pitch || y>map.Bottom-10*pitch ||
+                        Math.Abs(x-OriginX)>map.LandMargin-10*pitch || Math.Abs(tx-OriginX)>map.LandMargin-10*pitch)continue;
+                    if(TravelOracle(map,x,y,tx,y,extent,extent))continue;
+                    Require(!map.SupportsTravel(walker,x,y,tx,y) && !RidgeConvoy.Clear(map,walker,x,y,tx,y) &&
+                        !RidgeConvoy.Clear(map,walker,tx,y,x,y),"Traversed actual cliff "+label);
+                    for(int dy=-3*pitch;dy<=3*pitch;dy+=6*pitch)
+                    {
+                        if(!RidgeConvoy.Clear(map,walker,x,y,x,y+dy) ||
+                            !RidgeConvoy.Clear(map,walker,x,y+dy,tx,y+dy) ||
+                            !RidgeConvoy.Clear(map,walker,tx,y+dy,tx,y))continue;
+                        Detour(x,y,tx,y);
+                        found=true;
+                        break;
+                    }
+                    if(found)break;
+                }
+                Require(found,"No legal cliff detour "+sign+" "+label);
+            }
+            foreach(var tree in map.HighlandForest())
+            {
+                int x=tree.X-2*pitch,tx=tree.X+2*pitch,y=tree.Y;
+                if(!map.Contains(tree.X,y,6*pitch) || y<map.ShelfTop+6*pitch ||
+                    Math.Abs(tree.X-OriginX)>map.LandMargin-6*pitch) continue;
+                if(!map.SupportsTravel(walker,x,y,tx,y) ||
+                    !RidgeConvoy.Clear(map,walker,x,y,x,y+2*pitch) ||
+                    !RidgeConvoy.Clear(map,walker,x,y+2*pitch,tx,y+2*pitch) ||
+                    !RidgeConvoy.Clear(map,walker,tx,y+2*pitch,tx,y))continue;
+                Require(map.Blocked(tree.X,y) && !RidgeConvoy.Clear(map,walker,x,y,tx,y),"Standing trunk lost "+label);
+                Detour(x,y,tx,y);
+                forest++;
+                break;
+            }
+            foreach(var box in map.CliffWalls)
+            {
+                int x=box.R+extent-1,y=box.T-extent+1;
+                if(x<OriginX-map.LandMargin+4*pitch || x>OriginX+map.LandMargin-4*pitch ||
+                    y<map.ShelfTop+4*pitch || y>map.Bottom-4*pitch)continue;
+                if(map.CliffBank(x,y,extent,extent) && TravelOracle(map,x,y,x,y,extent,extent))
+                {
+                    Require(map.SupportsTravel(walker,x,y,x,y),"Blocked dry half of mixed cell "+label);
+                    split++;
+                }
+                if(map.SupportsTravel(walker,x,y,x,y) && !map.SupportsTravel(Hull.Mover,x,y,x,y)) large++;
+                if(split>0 && large>0) break;
+            }
+            Console.WriteLine($"Travel {label} supported/blocked={traversed}/{closed} open={opens} interior={crossed} dryHalf={split} largerBlocked={large} offroad={ascent} detours={detours}");
+            Require(traversed>0 && closed>0 && crossed>0 && split>0 && large>0 && forest>0 && opens>0,
+                "Missing support witnesses "+label);
+        }
+    }
+}

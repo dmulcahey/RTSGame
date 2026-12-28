@@ -94,7 +94,7 @@ namespace Crossing
                         // A legal foundation can cover the movement clearance
                         // of a pickup before its owner arrives. Keep both ends
                         // of an observed return until that seat releases the job.
-                        if (lot.WorldScale && u.Kind==Hull.Worker && u.NodeId>=0 &&
+                        if (u.Kind==Hull.Worker && u.NodeId>=0 &&
                             u.State is Work.Gather or Work.Return)
                         {
                             if (RidgeConvoy.Blocks(lot,u.Kind,u.TargetX,u.TargetY))
@@ -134,7 +134,7 @@ namespace Crossing
                     var chart=view.Layout;
                     var map=chart.WithSites(chart.Structures.Append(second).ToArray(),chart.Supports);
                     var drops=RidgeActions.DropSites(second,yard.Kind,yard.Id)
-                        .Where(s=>map.Fits(s) && !RidgeActions.PadReserved(view,s)).ToArray();
+                        .Where(s=>map.Fits(s) && !RidgeFabrication.Reserved(view,s)).ToArray();
                     if (drops.Length==0) return false;
                     var from=ReportedSite(view,first);
                     for(int i=0;i<RidgeSite.ExitCount;i++)
@@ -155,7 +155,7 @@ namespace Crossing
                 {
                     var map=view.Layout;
                     Hull job=LargestJob(kind) ?? Hull.Worker;
-                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale,bank:view.BankOf(view.Seat));
+                    var shape=new RidgeSite(0,view.Seat,kind,0,0,scale:map.Scale,bank:view.BankOf(view.Seat));
                     int step=Math.Max(2*Clearance,Math.Min(shape.HalfX,shape.HalfY));
                     var prior=ours.FirstOrDefault(c=>c.Kind==kind);
                     bool lifting=false;
@@ -175,8 +175,8 @@ namespace Crossing
                         if (lifting && !RidgeActions.LiftReach(cx,cy,x,y)) return;
                         if (prior!=null && Distance(prior,x,y)<Squared(RidgeActions.CraneReach*2)) return;
                         if (forward && FrontDistance(x,y)>=rear) return;
-                        var lot=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
-                        if (!map.Fits(lot) || overrun(x,y) || RidgeActions.PadReserved(view,lot)) return;
+                        var lot=new RidgeSite(0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
+                        if (!map.Fits(lot) || overrun(x,y) || RidgeFabrication.Reserved(view,lot)) return;
                         if (Occupied(lot)) return;
                         foreach(var w in view.Wrecks)
                             if (lot.Contains(w.X,w.Y)) return;
@@ -205,7 +205,7 @@ namespace Crossing
                     }
                     foreach (var p in choices.OrderBy(p=>p.Cost).Take(8))
                     {
-                        if (forward && !FreightLane(prior!,new RidgeSite(map.WorldScale,0,view.Seat,kind,p.X,p.Y,scale:map.Scale,bank:view.BankOf(view.Seat)))) continue;
+                        if (forward && !FreightLane(prior!,new RidgeSite(0,view.Seat,kind,p.X,p.Y,scale:map.Scale,bank:view.BankOf(view.Seat)))) continue;
                         foreach (var hand in hands.Take(3))
                         {
                             if (RidgeSiting.Probe(view,hand.Id,kind,p.X,p.Y).Length!=0) continue;
@@ -250,7 +250,7 @@ namespace Crossing
                     yield return civic ? Hull.Ward : Hull.Parasol;
                     yield return civic ? Hull.Cradle : Hull.Eccentric;
                     if (civic) yield return Hull.Bailiff;
-                    else if (view.Layout.FreeBanks && view.Config.OuterLimit>0) yield return Hull.Shuttle;
+                    else if (view.Layout.FreePlacement && view.Config.OuterLimit>0) yield return Hull.Shuttle;
                     yield return civic ? Hull.Procession : Hull.Mover;
                 }
 
@@ -351,7 +351,7 @@ namespace Crossing
                 if(!RidgeConvoy.Fits(view.Layout,actor.Kind,x,y) ||
                     !RidgeConvoy.Clear(view.Layout,actor.Kind,actor.X,actor.Y,x,y) ||
                     plan.UnderFire(x,y,(int)Math.Ceiling(Math.Sqrt(distance))) ||
-                    RidgeActions.PadReserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale,bank:view.BankOf(actor.Seat)))) return false;
+                    RidgeFabrication.Reserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale,bank:view.BankOf(actor.Seat)))) return false;
                 foreach(var c in view.Units)
                 {
                     if(c==actor || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;

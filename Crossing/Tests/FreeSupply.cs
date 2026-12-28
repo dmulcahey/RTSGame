@@ -7,29 +7,33 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // Matched terrain from mapped-area.log. Its 600.765 / 591.884 m
-        // round trips used hypothetical yard doors. Measure live receipts here.
+        // Measure live receipts at each bank's remote alloy seam.
         internal static void FreeSupply()
         {
-            var map=RidgeMap.Generate(615,false).WithFrontier(true,true).WithWilds(RidgeMap.FeederVersion);
-            Require(map.BoardVersion==10 && map.Code=="1E09FAED","Remote supply comparison survey changed");
+            var map=RidgeMap.Generate(615,false);
+            Require(map.Expanded && map.Rich && map.SourceSeed==615,"Remote supply survey changed");
             // A long pickup gives the rival time to march into firing position.
             // Use a legal single-volley setup without changing travel, price or income.
             var cfg=Preset((GridField("startAlloy"),1000),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),1),(GridField("weatherTicks"),0),(GridField("gatherTicks"),600),
                 (GridField("Depot.hp"),30),(GridField("Patrol.damage"),48),(GridField("guardVsBuilding"),100));
-            FreeSupplyBank(map,cfg,0,18);
-            FreeSupplyBank(map,cfg,1,20);
+            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            {
+                int remote=Enumerable.Range(SiteCount,MaxInlandSites-SiteCount)
+                    .Last(i=>map.Site(i).Seat==seat && !IsRare(map.Site(i).Type));
+                FreeSupplyBank(map,cfg,seat,remote);
+            }
         }
 
         private static void FreeSupplyBank(RidgeMap survey,RidgeConfig cfg,int seat,int node)
         {
             int rival=1-seat;
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true,worldScale:false);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true);
             var m=d.View(seat).Layout;
             var ore=m.Site(node);
             Require(m.FreePlacement && ore==survey.Site(node) && ore.Seat==seat && !IsRare(ore.Type) &&
-                m.Active(cfg,node) && m.Deposit(cfg,node)==1666,"Expected original remote alloy seam");
+                m.Active(cfg,node) && m.Deposit(cfg,node)==cfg.Deposit(Mine(seat))/(m.Pairs+1),
+                "Remote inland alloy share was lost or reassigned");
             int worker=Own(d,seat,Hull.Worker).Id, lead=Own(d,seat,Hull.Lead).Id;
             int enemy=Own(d,rival,Hull.Worker).Id, gun=Own(d,rival,Hull.Patrol).Id;
             var home=Own(d,seat,Hull.Base);

@@ -428,7 +428,7 @@ namespace Crossing
                 throw new InvalidOperationException($"Expected {typeof(T).Name} from {attempt.Method.Name}");
             }
 
-            var live = new RidgeWatch(Side.FarShore, RidgeConfig.Default, RidgeMap.Generate(68231), 7);
+            var live = new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7);
             Require(!live.Playback && !live.CanPractice && live.CanWatchAll && !live.PlaybackPaused, "Live clock");
             Refuse<InvalidOperationException>(() => live.Seek(0));
             Refuse<InvalidOperationException>(() => live.SingleStep());
@@ -436,7 +436,7 @@ namespace Crossing
             Refuse<InvalidOperationException>(() => live.StartRecording());
             live.Advance(31_000_000);
             var match = RecordedMatch.Decode(capture.Capture().Encode());
-            Require(match.SourceVersion == (live.WatchFixture.ScaledMatch ? RecordedMatch.FileVersion : RecordedMatch.UnscaledFileVersion) &&
+            Require(match.SourceVersion == RecordedMatch.FileVersion &&
                 match.CheckpointCount > 1 && match.InputCount > 0,
                 "Missing recorded AI history");
             var player = new RidgeWatch(match);

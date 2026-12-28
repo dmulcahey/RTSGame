@@ -10,7 +10,7 @@ namespace Crossing
     // its bearing plate exist only for an authorized live building contact.
     internal sealed partial class RidgeIndustry : IDisposable
     {
-        internal const float PadHeight = RidgeBatteryDatum.PadHeight, SiteHeight = .60f;
+        internal const float PadHeight = RidgeBatteryDatum.PadHeight;
         internal const float SiteRadius = RidgeLayout.PadHalfX * .001f;
         internal const float WetRadius = 4.25f; // MarineOre crowns around a surveyed shoal
         private const float Roof = RidgeBuildingFit.Roof;
@@ -22,7 +22,7 @@ namespace Crossing
         private readonly RidgeBuildingCabin lifts = new();
         private readonly RidgeField ground;
         private RidgeMap? survey;
-        private const int DryLimit = RidgeLayout.MaxSites - RidgeCoast.ShoalCount;
+        private const int DryLimit = RidgeLayout.MaxSites - RidgeMap.MaxWaterShoals;
         private readonly Transform[] trays = new Transform[DryLimit];
         private readonly Transform[,] loads = new Transform[DryLimit, Batches];
         private const int Capacity = RidgeCapacity.Render.SiteCapacity;
@@ -32,39 +32,28 @@ namespace Crossing
         private int tick = -1;
         private DuelView? perspective;
 
-        internal static float Height(Hull kind) => kind == Hull.Base ? 2.35f : 1.82f;
-        internal static float Radius(Hull kind) => kind == Hull.Tower ? RidgeLayout.TowerHalf * .001f : SiteRadius;
-        internal static float Height(DuelView view, Contact u) => u.WorldScale
-            ? .5f * view.Layout.Scale.For(view.FactionOf(u.Seat),u.Kind).HeightM
-            : Height(u.Kind);
+        internal static float Height(DuelView view, Contact u) =>
+            .5f * view.Layout.Scale.For(view.FactionOf(u.Seat),u.Kind).HeightM;
         internal static float Radius(DuelView view, Contact u)
         {
-            if (!u.WorldScale) return Radius(u.Kind);
             var size = view.Layout.Scale.For(view.FactionOf(u.Seat),u.Kind);
             return .5f * Mathf.Max(size.WidthM,size.DepthM);
         }
 
         // Reference ground for the kit, picking, effects and labels. Keep
         // the sill over the actual centre grade and extend the skirt downhill.
-        // Historical lots instead raised the whole site over their high lip.
         internal static Vector3 Bearing(DuelView view, Contact u, Vector3 surface, out float depth)
         {
             var map=view.Layout;
             depth = PlateDepth;
-            if (u.WorldScale && !RidgeStats.Mobile(u.Kind))
+            if (!RidgeStats.Mobile(u.Kind))
             {
                 // Blueprint and landing contacts can be local constructions.
                 // Their footing still belongs to the presented survey.
-                var footing = new RidgeSite(true,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,map.Scale,bank:view.BankOf(u.Seat)).Foundation(map);
+                var footing = new RidgeSite(u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,map.Scale,bank:view.BankOf(u.Seat)).Foundation(map);
                 surface.y = footing.Floor * .001f;
                 depth = Mathf.Max(depth, PadHeight + footing.Fill * .001f + .025f);
-                return surface;
             }
-            if (!map.FreePlacement || RidgeStats.Mobile(u.Kind)) return surface;
-            var grade = new RidgeSite(u,bank:view.BankOf(u.Seat)).Grade(map);
-            float top = Mathf.Max(surface.y + PadHeight, grade.High * .001f + .02f);
-            depth = Mathf.Max(depth, top - grade.Low * .001f + .025f);
-            surface.y = top - PadHeight;
             return surface;
         }
 
@@ -180,53 +169,115 @@ namespace Crossing
             }
         }
 
-        // A public survey fixes the arrangement once. Change the fill, never
-        // the tray pitch, the order of depletion or the pickup's local frame.
-        private void ArrangeLoads(int site, bool rare, System.Random draw)
+        // Fit the entire public footprint once, including enclosed ridges
+        // between corners. The three loads, pickup sockets, pointer target and
+        // stock symbol share the top of this slab. No private state enters it.
+        internal static (Vector3 Floor,float Depth) AssayBed(RidgeMap map,int node)
         {
-            int first = draw.Next(Batches), step = draw.Next(1, Batches), facing = draw.Next(4);
-            for (int j = 0; j < Batches; j++)
+            var p=map.Site(node);
+            var size=map.Scale.DryOre(p.Type);
+            var area=new RidgeSite(node,p.Seat,Hull.Worker,p.X,p.Y,size.HalfX,size.HalfY,scale:map.Scale);
+            var range=area.Grade(map);
+            var point=RidgeField.World(p.X,p.Y,map.Station);
+            point.y=Mathf.Max(map.Grade(p.X,p.Y)*.001f+PadHeight*size.ScaleY,range.High*.001f);
+            return (point,Mathf.Max(PlateDepth*size.ScaleY,point.y-range.Low*.001f));
+        }
+
+        internal static Bounds AssayBounds(Vector3 floor,RidgeSize size) =>
+            new(floor+Vector3.up*(.5f*size.HeightM-PadHeight*size.ScaleY),
+                new Vector3(size.WidthM,size.HeightM,size.DepthM));
+
+        internal Bounds OreBounds(RidgeMap map,int node)
+        {
+            var p=map.Site(node);
+            if(map.WetNode(node))
             {
-                int shape = (first + j * step) % Batches;
-                int turn = (facing + j) % 4;
-                float twist = (float)draw.NextDouble() * 2 - 1;
-                float yaw = 3 * twist;
-                var offset = Vector3.zero;
-                var load = loads[site, j];
-                if (rare)
+                var size=map.Scale.WetOre;
+                var centre=RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*(RidgeFleetView.Water+.5f*size.HeightM);
+                return new Bounds(centre,new Vector3(2*WetRadius*size.ScaleX,size.HeightM,2*WetRadius*size.ScaleZ));
+            }
+            // A retained input sample may outlive the currently posed report.
+            var floor=ReferenceEquals(survey,map.Survey) ? trays[node].parent.localPosition : AssayBed(map,node).Floor;
+            return AssayBounds(floor,map.Scale.DryOre(p.Type));
+        }
+
+        internal enum Exposure { Yard, Wash, Ledge, Split }
+
+        internal static Exposure Outcrop(RidgeMap map,int node)
+        {
+            var p=map.Site(node);
+            if(p.Type<3) return Exposure.Yard;
+            if(map.MineralWaterEdge(p.X,p.Y,2*RidgeCoast.DockHalf)) return Exposure.Wash;
+            var centre=RidgeField.World(p.X,p.Y,map.Station);
+            return map.Geology.Mineral(centre.x,centre.z)>.5 ? Exposure.Split : Exposure.Ledge;
+        }
+
+        // Keep each skid inside its surveyed footprint and each load over
+        // its own socket. The washed fan, dipping bed and double crest use
+        // the same three real loads and empty in the same order. Rare stock
+        // stays in its sealed upright drums, on the matching staggered skids.
+        private void ArrangeLoads(RidgeMap map,int site,System.Random draw)
+        {
+            var p=map.Site(site);
+            var face=Outcrop(map,site);
+            bool rare=RidgeLayout.IsRare(p.Type);
+            int first=draw.Next(Batches),step=draw.Next(1,Batches),facing=draw.Next(4);
+            int w=map.Scale.DryOre(p.Type).HalfX;
+            bool eastHigh=map.Grade(p.X+w,p.Y)>map.Grade(p.X-w,p.Y);
+            for(int j=0;j<Batches;j++)
+            {
+                int shape=(first+j*step)%Batches;
+                int turn=(facing+j)%4;
+                float twist=(float)draw.NextDouble()*2-1;
+                var load=loads[site,j];
+                int side=j-1;
+                float setback=face switch
                 {
-                    // Sealed canisters stay round and upright on the floor.
-                    offset.z = (shape - 1) * .05f;
+                    Exposure.Wash => side==0 ? .23f : -.20f,
+                    Exposure.Ledge => (eastHigh ? 1 : -1)*side*.24f,
+                    Exposure.Split => side==0 ? -.23f : .18f,
+                    _ => 0
+                };
+                load.parent.parent.localPosition=new Vector3(side*1.75f,0,setback);
+                float yaw=3*twist;
+                var offset=Vector3.zero;
+                if(rare)
+                {
+                    offset.z=(shape-1)*.05f;
                 }
                 else
                 {
-                    // One displaced crest retains the full loading height.
-                    // The spread mound and low bank expose different margins.
-                    float width = 1, depth = 1, height = 1;
-                    float side = draw.Next(2) == 0 ? -1 : 1;
-                    if (shape == 0)
+                    float width=1,depth=1,height=1;
+                    float shift=draw.Next(2)==0 ? -1 : 1;
+                    if(shape==0)
                     {
-                        width = .84f;
-                        depth = .95f;
-                        offset.x = side * .085f;
+                        width=.84f;
+                        depth=.95f;
+                        offset.x=shift*.085f;
                     }
-                    else if (shape == 1)
+                    else if(shape==1)
                     {
-                        height = .80f + .045f * twist;
-                        yaw = twist;
+                        height=.80f+.045f*twist;
+                        yaw=twist;
                     }
                     else
                     {
-                        width = .96f;
-                        depth = .76f;
-                        height = .58f + .05f * twist;
-                        offset.z = side * .13f;
+                        width=.96f;
+                        depth=.76f;
+                        height=.58f+.05f*twist;
+                        offset.z=shift*.13f;
                     }
-                    // A quarter-turn puts the heap's long axis across the rails.
-                    load.localScale = (turn & 1) == 0 ? new Vector3(width, height, depth)
-                        : new Vector3(1.075f * depth, height, .91f * width);
+                    height=face switch
+                    {
+                        Exposure.Wash => side==0 ? 1 : .36f+.06f*twist,
+                        Exposure.Ledge => side==0 ? .69f : side==(eastHigh ? 1 : -1) ? 1 : .34f,
+                        Exposure.Split => side==0 ? .31f : 1,
+                        _ => height
+                    };
+                    load.localScale=(turn&1)==0 ? new Vector3(width,height,depth)
+                        : new Vector3(1.075f*depth,height,.91f*width);
                 }
-                load.SetLocalPositionAndRotation(offset, Quaternion.Euler(0, 90 * turn + yaw, 0));
+                load.SetLocalPositionAndRotation(offset,Quaternion.Euler(0,90*turn+yaw,0));
             }
         }
 
@@ -265,8 +316,7 @@ namespace Crossing
             for (int i = idle.Count - 1; i >= 0; i--)
             {
                 var candidate = idle[i];
-                if (candidate.Seat != contact.Seat || candidate.Bank!=bank || candidate.Faction != faction || candidate.Kind != contact.Kind ||
-                    candidate.WorldScale != contact.WorldScale)
+                if (candidate.Seat != contact.Seat || candidate.Bank!=bank || candidate.Faction != faction || candidate.Kind != contact.Kind)
                     continue;
                 idle.RemoveAt(i);
                 return candidate;
@@ -377,19 +427,22 @@ namespace Crossing
             {
                 ClearWrecks();
                 survey = view.Layout.Survey;
-                var arrangement = new System.Random(survey.Fingerprint);
+                var arrangement = new System.Random(survey.LoadSeed);
                 for (int i = 0; i < trays.Length; i++)
                 {
                     bool supported=i<survey.DrySites;
                     Show(trays[i].parent,supported);
                     if(!supported) continue;
                     var p = survey.Site(i);
-                    ArrangeLoads(i, RidgeLayout.IsRare(p.Type), arrangement);
-                    // The three ore trays, their working sockets and slab share
-                    // this frame. Reset it when switching to an older replay.
-                    var fit = survey.WorldScale ? RidgeKit.Factor(survey.Scale.DryOre(p.Type)) : Vector3.one;
-                    trays[i].parent.localScale = fit;
-                    trays[i].parent.localPosition = ground.Ground(p.X,p.Y) + Vector3.up * (PadHeight * fit.y);
+                    ArrangeLoads(survey,i,arrangement);
+                    var fit=RidgeKit.Factor(survey.Scale.DryOre(p.Type));
+                    var bed=AssayBed(survey,i);
+                    trays[i].parent.localScale=fit;
+                    trays[i].parent.localPosition=bed.Floor;
+                    var plate=trays[i].parent.Find("Bearing plate");
+                    var scale=plate.localScale;
+                    scale.y=bed.Depth/(PlateDepth*fit.y);
+                    plate.localScale=scale;
                 }
             }
             perspective = view;
@@ -414,7 +467,7 @@ namespace Crossing
 
             for (int i = 0; i < view.Layout.DrySites; i++)
             {
-                int left = RidgeSelection.KnownNode(view,i) && view.Observed(i) ? view.Remaining[i] : -1;
+                int left = RidgeSelection.ObservedStock(view,i);
                 // Unknown leaves a neutral slab. Only an observed exhausted
                 // deposit shows all three empty trays.
                 Show(trays[i], left >= 0);
@@ -438,19 +491,15 @@ namespace Crossing
             internal readonly Side Faction;
             internal readonly Hull Kind;
             internal readonly int Seat, Bank;
-            internal readonly bool WorldScale;
             private readonly Transform plate, skirt, site, delivery, frame, fittings;
             internal Transform PickRoot => plate;
             private readonly RidgeCondition condition;
             internal Vector3 DamagePoint => condition.Point;
-            private readonly Transform? head, muzzle;
             private readonly Transform? fieldRack, payOut, receiver, cases, lid;
             private readonly Transform? sampleTray, alloySample, rareSample;
             internal readonly Light? loadingLight;
-            private readonly Quaternion rest;
             internal Contact? Observed { get; private set; }
             private int x, y, heading, buildTime;
-            private long lastShot;
 
             private readonly RidgeBuildingCabin cabins;
 
@@ -481,7 +530,6 @@ namespace Crossing
                 Kind = u.Kind;
                 Seat = u.Seat;
                 Bank = bank;
-                WorldScale = u.WorldScale;
                 plate = pad;
                 this.skirt = skirt;
                 bool custodian = side == Side.Custodians;
@@ -492,49 +540,26 @@ namespace Crossing
                 delivery = Child(site, "Construction delivery");
                 frame = Child(site, "Support");
                 fittings = Child(site, "Commissioned fittings");
-                rest = Quaternion.Euler(0, bank == 0 ? 90 : -90, 0);
-                string tower = custodian ? "WatchTowerCU" : "WatchTowerFS";
-                if (watch && !WorldScale)
-                {
-                    RidgeKit.Place(delivery, "QuayReel", Vector3.up * .51f, works);
-                    var support = RidgeKit.Place(frame, tower, Vector3.zero, works);
-                    head = Turret(support);
-                    head.SetParent(fittings, false);
-                    condition = new RidgeCondition(support,side);
-                    muzzle = head.Find("Muzzle");
-                    return;
-                }
-
+                var rest = Quaternion.Euler(0, bank == 0 ? 90 : -90, 0);
                 if (watch)
                     RidgeKit.Place(delivery, "QuayReel", Vector3.up * .51f, works);
                 else
                     RidgeKit.Place(delivery, "FreightRack", Vector3.down * RackFeet, works);
-                string cover = office ? (custodian ? "CommandArchCU" : WorldScale ? "CommandKilnFS" : "CommandDrumFS") :
-                    WorldScale && Kind == Hull.Depot ? (custodian ? "DepotCanopyCU" : "DepotCanopyFS") :
-                    (custodian ? "DockCanopyCU" : "DockCanopyFS");
-                var shell = RidgeKit.Place(frame, watch ? (custodian ? "WatchPierCU" : "CommandDrumFS") : cover,
-                    Vector3.zero, works);
+                string kit = watch ? (custodian ? "WatchPierCU" : "CommandDrumFS") :
+                    office ? (custodian ? "CommandArchCU" : "CommandKilnFS") :
+                    (custodian ? "DepotCanopyCU" : "DepotCanopyFS");
+                var shell = RidgeKit.Place(frame, kit, Vector3.zero, works);
                 condition = new RidgeCondition(shell,side);
-                if (WorldScale)
-                {
-                    fit = new RidgeBuildingFit(side,Kind,scale);
-                    Assemble(shell, works, foliage, lifts);
-                }
-                else
-                {
-                    if (!office) site.localRotation = Quaternion.Euler(0, 180, 0);
-                    if (custodian) Custodian(fittings, works, foliage, office, bank);
-                    else FarShore(fittings, works, office);
-                }
-                if (WorldScale && (office || watch))
+                fit = new RidgeBuildingFit(side,Kind,scale);
+                Assemble(shell, works, foliage, lifts);
+                if (office || watch)
                     battery = new Battery(fittings, works, fit, rest);
                 if (watch) return;
                 if (office)
                 {
                     // One inspection tray on the CU sill or the FS rear rack.
                     // These are samples of available stock at the command desk.
-                    sampleTray = RidgeKit.Place(fittings, "AssayTray", WorldScale ? fit.Sample : custodian
-                        ? new Vector3(.92f, 0, -1.19f) : new Vector3(0, RackTop - RackFeet, .93f), works);
+                    sampleTray = RidgeKit.Place(fittings, "AssayTray", fit.Sample, works);
                     sampleTray.localScale = Vector3.one * .58f;
                     var shelf = AssayFloor(sampleTray);
                     alloySample = RidgeKit.Place(shelf, "AssayAlloy", Vector3.left * .304f, works);
@@ -544,8 +569,7 @@ namespace Crossing
                 // The authored amber strip lies at (0,3.12,-1.81). Use the
                 // waterfront task-light settings below it, after probe capture.
                 var lamp = Child(fittings, "Loading light");
-                lamp.localPosition = WorldScale ? fit.Lamp : !office ? new Vector3(0, 3.07f, -1.81f) :
-                    new Vector3(0, custodian ? 2.79f : 2.15f, -1.59f);
+                lamp.localPosition = fit.Lamp;
                 // Cast the light past the attendant onto the receiving sill.
                 lamp.localRotation = Quaternion.Euler(office && custodian ? 107 : 90, 0, 0);
                 var light = loadingLight = lamp.gameObject.AddComponent<Light>();
@@ -558,16 +582,13 @@ namespace Crossing
                 if (!office)
                 {
                     // All fittings share the hidden/destroyed site's lifetime.
-                    fieldRack = RidgeKit.Place(fittings, "FreightRack", WorldScale ? fit.Receiver : Vector3.up * (Roof - RackFeet), works);
+                    fieldRack = RidgeKit.Place(fittings, "FreightRack", fit.Receiver, works);
                     var mount = Child(fieldRack, "Service bearing");
                     mount.localPosition = Vector3.up * RackTop;
-                    if (WorldScale)
-                    {
-                        // Keep a low skid under a full-size paid fitting.
-                        // Child parts use the rigid deck datum, never the flattened rack scale.
-                        fieldRack.localScale = fit.SkidScale;
-                        mount.localScale = new Vector3(1, 1 / fit.SkidScale.y, 1);
-                    }
+                    // Keep a low skid under a full-size paid fitting.
+                    // Child parts use the rigid deck datum, never the flattened rack scale.
+                    fieldRack.localScale = fit.SkidScale;
+                    mount.localScale = new Vector3(1, 1 / fit.SkidScale.y, 1);
                     payOut = RidgeKit.Place(mount, "QuayReel", Vector3.zero, works);
                     if (custodian)
                     {
@@ -582,35 +603,13 @@ namespace Crossing
                         // FS-U02 survey bearing, using the same thin bronze
                         // rim as the scout. No turret or firing socket.
                         receiver = RidgeKit.Place(mount, "QuayReel", Vector3.zero, works);
-                        receiver.localScale = WorldScale ? fit.ReelScale : new Vector3(2, 2, .16f);
+                        receiver.localScale = fit.ReelScale;
                     }
                     Show(fieldRack, false);
-                    return;
                 }
-
-                if (WorldScale) return;
-                // Historical recordings use the original fixed-elevation bearing.
-                var prefab = RidgeKit.RequirePrefab(tower);
-                head = Object.Instantiate(Turret(prefab.transform), fittings, false);
-                head.localPosition = Vector3.up * Roof;
-                muzzle = head.Find("Muzzle");
-                foreach (var part in head.GetComponentsInChildren<Transform>(true))
-                    part.gameObject.layer = 8;
             }
 
-            private static Transform Turret(Transform tower) => tower.Find("Turret")
-                ?? throw new InvalidOperationException("Missing watch tower bearing");
-
-            internal Vector3? Muzzle(long serial, Vector3 aim)
-            {
-                if (battery != null) return battery.Fire(serial, aim);
-                if (head == null || muzzle == null || !muzzle.gameObject.activeInHierarchy) return null;
-                if (serial == lastShot) return muzzle.position;
-                // Watch can drain several receipts together. Sample the same
-                // actual offset at the earlier bearing without turning the head back.
-                return head.position + Quaternion.LookRotation(aim) *
-                    head.InverseTransformDirection(muzzle.position - head.position);
-            }
+            internal Vector3? Muzzle(long serial, Vector3 aim) => battery?.Fire(serial,aim);
 
             private void FieldService(int stage, int tick)
             {
@@ -651,8 +650,7 @@ namespace Crossing
                         return Crown(fitting,fitting==payOut || fitting==receiver);
                 }
                 if (loadingLight!=null) return loadingLight.transform.position;
-                if (battery!=null) return battery.BearingPoint;
-                return head!=null ? head.position : null;
+                return battery?.BearingPoint;
             }
 
             // CU-B01. Keep the planted edges attached to the arch shoulders
@@ -672,39 +670,6 @@ namespace Crossing
                 group.SetLODs(levels);
             }
 
-            // CU-K01/K11. A glazed service booth faces home ore. The outpost
-            // uses a separate measuring counter, with the window at its real sill.
-            private static void Custodian(Transform parent, Material works, Material foliage, bool office,
-                                          int bank)
-            {
-                float edge = office ? 2.22f : 1.84f;
-                float height = office ? 2.48f : Roof;
-                Garden(parent, works, foliage, new Vector3(-edge, height, -.53f), 90);
-                Garden(parent, works, foliage, new Vector3(edge, height, .49f), -90);
-                if (office)
-                {
-                    var booth = RidgeKit.Place(parent, "PublicLift", Vector3.forward * .45f, works);
-                    // Keep the rear bench clear of the receiving lane.
-                    booth.localRotation = Quaternion.Euler(0, 32, 0);
-                    RidgeGlass.Place(booth, RidgeGlass.PublicCar);
-                    return;
-                }
-                // EastWeighBay spans z -1.70..2.8725. Turn its long axis onto
-                // the 5.30 m pad, seat the counter's +6 mm feet and let the rear
-                // wall enclose one post. The counter clears the opposite post.
-                float sign = bank == 0 ? -1 : 1;
-                var bay = RidgeKit.Place(parent, "EastWeighBay", new Vector3(-.28f * sign, -.006f, 0), works);
-                bay.localRotation = Quaternion.Euler(0, sign * 90, 0);
-                RidgeGlass.Place(bay, "EastShopGlass");
-                // The canopy turns 180 degrees on a depot. Keep the outward
-                // face of the inspection pane towards the south approach.
-                Screen(parent, new Vector3(sign * .98f, 2.03f, .78f), 1.68f, 2.20f, rear: true);
-            }
-
-            // A fixed glazed windscreen occupies one jamb of the receiving
-            // aperture. Size the flat pane to that opening, leaving the dolly
-            // route open. RidgeGlass keeps the same transparent surface on
-            // both lenses and excludes these moving-layer details from probes.
             private static void Screen(Transform parent, Vector3 centre, float width, float height, bool rear = false)
             {
                 var pane = RidgeKit.Place(parent, rear ? "EastShopGlass" : RidgeGlass.Counter,
@@ -717,46 +682,6 @@ namespace Crossing
 
             // FS-B01. Stow each dark service cassette flush on the command
             // hip. The depot has room to stand both on their transverse axles.
-            private static void Cassette(Transform parent, Material works, bool office, float side)
-            {
-                var plate = RidgeKit.Place(parent, "AssayTray", Vector3.zero, works);
-                if (office)
-                {
-                    plate.localPosition = new Vector3(1.70f * side, 3.01f, 0);
-                    plate.localRotation = Quaternion.Euler(0, 0, -18.9f * side);
-                    plate.localScale = Vector3.one * .91f;
-                    return;
-                }
-                var bearing = new Vector3(1.97f * side, Roof + .166f, 0);
-                RidgeKit.Place(parent, "QuayAxle", bearing, works);
-                plate.localRotation = Quaternion.Euler(0, 0, -68 * side);
-                plate.localPosition = bearing - plate.localRotation * new Vector3(.675f * side, .10f, 0);
-            }
-
-            // FS-K03/04. These are skidded service bays, not a scaled-down kiln.
-            // Reuse the same reel/axle seating and handcart pivot as LoadingBay.
-            private static void FarShore(Transform parent, Material works, bool office)
-            {
-                RidgeKit.Place(parent, "FreightRack", new Vector3(0, -RackFeet, .93f), works);
-                Cassette(parent, works, office, -1);
-                Cassette(parent, works, office, 1);
-                if (office)
-                {
-                    var dolly = RidgeKit.Place(parent, "QuayDolly", new Vector3(-1.19f, 0, -1.02f), works);
-                    var reel = RidgeKit.Place(dolly, "QuayReel", new Vector3(1.291f, .989f, 0), works);
-                    reel.localScale = Vector3.one * .91f;
-                    Screen(parent, new Vector3(1.035f, 1.70f, -1.57f), .85f, 1.05f);
-                }
-                else
-                {
-                    var cradle = RidgeKit.Place(parent, "AssayTray", new Vector3(-.86f, 0, -.80f), works);
-                    RidgeKit.Place(AssayFloor(cradle), "QuayReel", Vector3.up * .51f, works);
-                    Screen(parent, new Vector3(-.98f, 2.03f, -1.48f), 1.68f, 2.20f);
-                    const float sill = RackTop - RackFeet, lintel = 3.125f;
-                    Screen(parent, new Vector3(0, (sill + lintel) * .5f, .78f), 3.64f, lintel - sill, rear: true);
-                }
-            }
-
             internal void Present(Contact u, DuelView view, RidgeField field)
             {
                 // The founding HQ may move while choosing a start. A rival
@@ -773,10 +698,8 @@ namespace Crossing
                     scale.y = depth / PlateDepth;
                     skirt.localScale = scale;
                     buildTime = u.BuildTotal > 0 ? u.BuildTotal : Math.Max(u.BuildTicks, view.Config.Duration(u.Kind));
-                    lastShot = view.EffectsThrough;
                     carKnown = false;
-                    battery?.Reset(lastShot);
-                    if (head != null) head.localRotation = rest;
+                    battery?.Reset(view.EffectsThrough);
                 }
                 Observed = u;
                 bool complete = u.BuildTicks == 0;
@@ -796,7 +719,7 @@ namespace Crossing
                 if (Kind == Hull.Depot) FieldService(complete ? u.FieldStage : 0, view.Tick);
                 Show(site, true);
                 Show(plate, true);
-                if (WorldScale && complete) Operate(u, view, field.UnitTime);
+                if (complete) Operate(u, view, field.UnitTime);
                 if (complete && loadingLight != null)
                 {
                     // Reuse the existing threshold practical. Only the owner
@@ -807,25 +730,6 @@ namespace Crossing
                         u.HoldPost ? new Color(.38f,.74f,1) : new Color(1,.69f,.38f);
                     if (loadingLight.enabled != on) loadingLight.enabled = on;
                     if (loadingLight.color != color) loadingLight.color = color;
-                }
-                if (!complete || head == null) return;
-                if (lastShot < view.EffectsThrough)
-                {
-                    lastShot = view.EffectsThrough;
-                    head.localRotation = rest;
-                }
-
-                // The shaft turns only on an authorized fire event. Never follow
-                // an unseen target's live position or a hidden shooter's bearing.
-                for (int i = view.Events.Length - 1; i >= 0; i--)
-                {
-                    var shot = view.Events[i];
-                    if (shot.Serial <= lastShot) break;
-                    if (shot.Source != u.Id || !u.InSighting(shot)) continue;
-                    lastShot = shot.Serial;
-                    Vector3 line = new Vector3(shot.TX - shot.X, 0, shot.Y - shot.TY);
-                    if (line.sqrMagnitude > 0) head.rotation = Quaternion.LookRotation(line);
-                    break;
                 }
             }
 

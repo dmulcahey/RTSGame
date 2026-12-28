@@ -43,7 +43,7 @@ namespace Crossing
                 RidgeStats.Marine(kind) || kind == Hull.Lead))
                 throw new ArgumentException("Use mobile ground units from the same faction. Leads already deploy.");
             var game = new Duel(Arena.Ridge,side,RidgeSeats.OtherFaction(side),RidgeConfig.Standard,
-                survey:RidgeMap.Generate(seed,coverCount:RidgeConfig.Standard.CoverCount).WithFrontier(true,true),deployments:starts,worldScale:true);
+                survey:RidgeMap.Generate(seed,coverCount:RidgeConfig.Standard.CoverCount),deployments:starts);
             using var recording = game.Record(HostRecordings.SnapshotEvery,HostRecordings.FingerprintEvery,
                 watch:true,seed:seed);
             CapacityStart(game);
@@ -66,7 +66,7 @@ namespace Crossing
         {
             // A preset's cover count controls the physical survey, not just
             // the recorded rule digest. Check the actual restored terrain.
-            var cover = RidgeConfig.WorldSetting(RidgeConfig.CoverIndex);
+            var cover = RidgeConfig.Setting(RidgeConfig.CoverIndex);
             foreach (int count in new[] {cover.Min, cover.Max})
             {
                 Require(RidgeConfig.Standard.TrySet(RidgeConfig.CoverIndex, count, out var rules),
@@ -88,7 +88,7 @@ namespace Crossing
                 catch (InvalidDataException) { }
                 var restored=reloaded.Fork(15);
                 var view=restored.View(0);
-                Require(reloaded.Staged && restored.CanWatch && view.Layout.WorldScale &&
+                Require(reloaded.Staged && restored.CanWatch && view.Layout.SameSurvey(RidgeMap.Generate(68231,coverCount:RidgeConfig.Standard.CoverCount)) &&
                     keys.Split(',').All(key=>view.Units.Any(u=>u.Seat==0 &&
                         u.Kind==RidgeScale.Get(key).Kind && u.Health>0)),"Missing staged subject");
             }
@@ -103,13 +103,13 @@ namespace Crossing
             Require(recorded.EndTick == 278 && recorded.FinalFingerprint == fresh.FinalFingerprint &&
                 recorded.FinalFingerprint != held.FinalFingerprint && match.Seed == fresh.Seed,
                 "Recorded and fresh controllers or inactive alternative");
-            var area = Directory.CreateTempSubdirectory("crossing-convert-");
+            var area = Directory.CreateTempSubdirectory("crossing-regression-");
             string root = area.FullName;
             string source = Path.Combine(root, "source.rcm");
             string original = Path.Combine(root, "original.json");
-            const string script = @"{""version"":0,""restoreTick"":89,""steps"":[
+            const string script = @"{""version"":2,""tick"":89,""steps"":[
                 {""expect"":{""view.Tick"":89}}, {""remember"":{""first"":""view.Tick""}},
-                {""advance"":1}, {""waitUntil"":{""expect"":{""view.Tick"":91},""timeoutSeconds"":1}},
+                {""advance"":1}, {""waitUntil"":{""expect"":{""view.Tick"":91},""timeout"":1}},
                 {""expect"":{""view.Tick"":{""delta"":""$first"",""eq"":2}}}]}";
             var bytes = match.Encode();
             try
@@ -118,15 +118,15 @@ namespace Crossing
                 Save(original, Encoding.UTF8.GetBytes(script));
                 try { Save(source, Array.Empty<byte>()); throw new Exception("Overwrote original"); }
                 catch (IOException) { }
-                string success = ScenarioCase.Run(original, source, root, migrate:true);
+                string success = ScenarioCase.Run(original, source, root);
                 string baseline = Path.Combine(success, "baseline.json");
                 string repeat = ScenarioCase.Recheck(success, root);
                 Require(Read(Path.Combine(success,"history.rcm")).SequenceEqual(Read(Path.Combine(repeat,"history.rcm"))) &&
-                    Read(source).SequenceEqual(bytes) && File.ReadAllText(original) == script, "Upgraded source changed");
+                    Read(source).SequenceEqual(bytes) && File.ReadAllText(original) == script, "Recheck changed the recording or its script");
 
                 string Failure(Action run, string expected)
                 {
-                    try { run(); throw new Exception("Unexpected migration success"); }
+                    try { run(); throw new Exception("Unexpected regression success"); }
                     catch (Exception e) when (e.Data["ScenarioFolder"] is string)
                     {
                         string dir = (string)e.Data["ScenarioFolder"]!;
@@ -136,56 +136,63 @@ namespace Crossing
                         return dir;
                     }
                 }
-                string copy = Path.Combine(repeat, "baseline.json");
-                var old = System.Text.Json.Nodes.JsonNode.Parse(Read(copy))!.AsObject();
-                Require(old.Remove("migrate"), "Missing execution mode");
-                File.WriteAllText(copy, old.ToJsonString());
-                try { ScenarioCase.Recheck(repeat, root); throw new Exception("Guessed migration mode"); }
-                catch (InvalidDataException error) when (error.Message.Contains("Use migrate")) { }
+                string unsupported = Path.Combine(root, "unsupported.json");
+                Save(unsupported, Encoding.UTF8.GetBytes(script.Replace(@"""version"":2", @"""version"":1")));
+                string denied = Failure(() => ScenarioCase.Run(unsupported, source, root), "unsupported script version");
+                Failure(() => ScenarioCase.Recheck(denied, root), "unsupported script version");
                 string bad = Path.Combine(root, "wrong.json");
                 Save(bad, Encoding.UTF8.GetBytes(script.Replace(@"""eq"":2", @"""eq"":3")));
-                string denied = Failure(() => ScenarioCase.Run(original, source, root), "unsupported script version");
-                Failure(() => ScenarioCase.Recheck(denied, root), "unsupported script version");
-                string failed = Failure(() => ScenarioCase.Run(bad, source, root, migrate:true), "actual 2");
-                // Earlier reports without a previous baseline can be retried
-                // even though the optional priorHash field did not exist.
-                string reportPath = Path.Combine(failed, "review.json");
-                var legacy = System.Text.Json.Nodes.JsonNode.Parse(Read(reportPath))!.AsObject();
-                Require(legacy.Remove("priorHash"), "New reports must identify the prior");
-                File.WriteAllText(reportPath, legacy.ToJsonString());
+                string failed = Failure(() => ScenarioCase.Run(bad, source, root), "actual 2");
                 string second = Failure(() => ScenarioCase.Recheck(failed, root), "actual 2");
                 foreach (string d in new[] {failed,second})
                 {
-                    foreach (string name in new[]{"original.json","case.json","failure.json","review.json","recent.json"})
+                    foreach (string name in new[]{"original.json","failure.json","review.json","recent.json"})
                         Require(File.Exists(Path.Combine(d,name)), "Missing " + name);
-                    foreach (string name in new[]{"checkpoint.rcm","history.rcm","source.rcm"})
+                    foreach (string name in new[]{"checkpoint.rcm","history.rcm","original.rcm"})
                         RecordedMatch.Read(Read(Path.Combine(d,name))).Verify();
                 }
                 using var doc = JsonDocument.Parse(Read(baseline));
                 string expected = doc.RootElement.GetProperty("final").GetString()!;
+                var changed = System.Text.Json.Nodes.JsonNode.Parse(Read(baseline))!.AsObject();
+                changed["format"] = 0;
+                string unsupportedBaseline = Path.Combine(root, "unsupported-baseline.json");
+                Save(unsupportedBaseline, Encoding.UTF8.GetBytes(changed.ToJsonString()));
+                Failure(() => ScenarioCase.Run(original, source, root, unsupportedBaseline), "regression format");
+                string mark = Path.Combine(root, "changed-history.json");
+                string digest = doc.RootElement.GetProperty("history").GetString()!;
+                Require(digest == Hash(Read(Path.Combine(success,"history.rcm"))), "Unpinned branch history");
+                Save(mark, Encoding.UTF8.GetBytes(File.ReadAllText(baseline).Replace(digest, new string('B',64))));
+                Failure(() => ScenarioCase.Run(original, source, root, mark), "Branch history changed");
                 string altered = Path.Combine(root, "prior.json");
                 Save(altered, Encoding.UTF8.GetBytes(File.ReadAllText(baseline).Replace(expected, new string('A',64))));
-                string stale = Failure(() => ScenarioCase.Run(original, source, root, altered, migrate:true), "Expected AAA");
+                string stale = Failure(() => ScenarioCase.Run(original, source, root, altered), "Expected AAA");
                 Failure(() => ScenarioCase.Recheck(stale, root), "Expected AAA");
                 void RejectChangedBundle()
                 {
                     try { ScenarioCase.Recheck(stale, root); throw new Exception("Replaced failed baseline"); }
                     catch (InvalidDataException) { }
                 }
+                string reportPath = Path.Combine(stale, "review.json");
+                byte[] report = Read(reportPath);
+                var missingHash = System.Text.Json.Nodes.JsonNode.Parse(report)!.AsObject();
+                Require(missingHash.Remove("priorHash"), "Failure must identify the previous baseline");
+                File.WriteAllText(reportPath, missingHash.ToJsonString());
+                RejectChangedBundle();
+                File.WriteAllBytes(reportPath, report);
                 File.Copy(baseline, Path.Combine(stale, "prior.json"), true);
                 RejectChangedBundle();
                 File.Copy(baseline, Path.Combine(stale, "baseline.json"));
                 RejectChangedBundle();
-                Failure(() => ScenarioCase.Run(bad, source, root, baseline, migrate:true), "baseline changed");
+                Failure(() => ScenarioCase.Run(bad, source, root, baseline), "baseline changed");
                 string blocked = Path.Combine(root, "removed.json");
                 Save(blocked, Encoding.UTF8.GetBytes(script.Replace("advance","removed")));
-                Failure(() => ScenarioCase.Run(blocked, source, root, migrate:true), "removed");
+                Failure(() => ScenarioCase.Run(blocked, source, root), "removed");
                 Require(File.ReadAllText(baseline).Contains(expected) && File.ReadAllText(original) == script,
                     "Rewrote an accepted baseline or input");
             }
             catch
             {
-                Console.Error.WriteLine("Kept migration test in " + root);
+                Console.Error.WriteLine("Kept regression test in " + root);
                 throw;
             }
             area.Delete(true);

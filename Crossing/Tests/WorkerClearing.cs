@@ -11,27 +11,23 @@ namespace Crossing
         {
             for (int bank=0;bank<2;bank++)
             {
-                var old=RidgeMap.Generate(68231,bank!=0).WithFrontier(true,true).WithWilds();
-                var coast=old.WithCoast();
-                // A new wood on the high dry grade, independent of the cape
-                // and of the original eight feature positions per bank.
-                int index=5+2*coast.Pairs;
-                int id=RidgeFeature.Grove(bank,index);
-                Require(coast.BoardVersion==11 && index>=8 && RidgeFeature.Exists(coast,id) &&
-                    !RidgeFeature.Exists(old,id),"Need a coastal wood distinct from the legacy cuts");
-                FellAndBuild(coast,bank,id);
-                FellRace(coast,bank,id);
-                // Original forest, actual worker, fixed old chart identity.
-                var legacy=CutBoard(old);
-                int earlier=RidgeFeature.Grove(bank,3);
-                int hand=AtWood(legacy,old,bank,earlier,1300);
-                Order(legacy,bank,Maneuver.ClearSite,hand,earlier);
-                Advance(legacy,6);
-                var map=ShelterPacket(legacy,bank).Layout;
-                Require(map.Cleared(earlier) && map.Blueprint()==old.Blueprint() &&
-                    !legacy.Apply(bank,new Directive(Maneuver.ClearSite,hand,id)),"Legacy clearing or bounds");
+                var survey=RidgeMap.Generate(68231,bank!=0);
+                int id=CuttingStand(survey,bank);
+                FellAndBuild(survey,bank,id);
+                FellRace(survey,bank,id);
+                // A second actual stand has its own health and clearing
+                // bit. Unknown feature IDs must never share a valid slot.
+                var other=CutBoard(survey);
+                int second=CuttingStand(survey,bank,id);
+                int hand=AtWood(other,survey,bank,second,RidgeSite.Access);
+                Order(other,bank,Maneuver.ClearSite,hand,second);
+                Advance(other,other.Config.FellTicks);
+                var map=ShelterPacket(other,bank).Layout;
+                Require(map.Cleared(second) && !map.Cleared(id) && map.Blueprint()==survey.Blueprint() &&
+                    !other.Apply(bank,new Directive(Maneuver.ClearSite,hand,RidgeFeature.Limit)),
+                    "Clearing changed a neighbouring stand or accepted an invalid feature");
                 Console.WriteLine($"PASS worker clearing bank {bank}, wood {id}, approach, Stop, dry access, paid depot, " +
-                    "hidden seat, simultaneous volley, competing hands and legacy grove");
+                    "hidden seat, simultaneous volley and competing hands");
             }
             FellTerms();
             HiddenFelling();
@@ -49,12 +45,45 @@ namespace Crossing
             return game;
         }
 
+        // A compound stand's centre and bounding corner can be empty.
+        // Use the most southerly real face, independent of the order preview.
+        private static (int X,int Y,int Width,int Depth) CuttingBody(RidgeMap survey,int id)
+        {
+            var bodies=RidgeFeature.WoodlotBodies(survey,id);
+            var body=bodies[0];
+            foreach(var p in bodies)
+                if(p.Y+p.Depth>body.Y+body.Depth) body=p;
+            return body;
+        }
+
+        private static int CuttingStand(RidgeMap survey,int seat,int exclude=-1)
+        {
+            var map=survey.WithSites(Array.Empty<RidgeSite>());
+            for(int i=0;i<map.GroveCount;i++)
+            {
+                int id=RidgeFeature.Grove(seat,i);
+                if(id==exclude) continue;
+                var g=CuttingBody(map,id);
+                int y=g.Y+g.Depth;
+                if(g.Width<3900 || !RidgeConvoy.Clear(map,Hull.Worker,g.X,y+2100,g.X,y+RidgeSite.Access) ||
+                    !RidgeConvoy.Fits(map,Hull.Worker,g.X+1900,y+RidgeSite.Access) ||
+                    !RidgeConvoy.Fits(map,Hull.Worker,g.X-2200,y+1900) ||
+                    !RidgeConvoy.Fits(map,Hull.Patrol,g.X+3900,y+1900) ||
+                    !map.FireLine(g.X+3900,y+1900,g.X,y+RidgeSite.Access) ||
+                    !map.FireLine(g.X,y+RidgeSite.Access,g.X,y+1)) continue;
+                var open=map.WithClearings(1UL<<id);
+                var site=new RidgeSite(0,seat,Hull.Depot,g.X+137,g.Y-219,scale:map.Scale);
+                if(open.Clear(g.X,y+2100,g.X,g.Y) && open.Fits(site)) return id;
+            }
+            throw new InvalidOperationException($"No exposed compound stand for worker controls on {map.Code} bank {seat}");
+        }
+
         // Stage the approach only. Ownership, contact, work, death and
         // construction after dispatch use normal orders and public reports.
         private static int AtWood(Duel d,RidgeMap survey,int seat,int id,int outside,
             Hull kind=Hull.Worker,int dx=0,bool loaded=false)
         {
-            var g=RidgeFeature.Woodlot(survey,id);
+            var g=CuttingBody(survey,id);
             int x=g.X+dx, y=g.Y+g.Depth+outside;
             Require(!d.View(seat).Layout.Blocked(x,y),$"Wood {id} needs a dry approach {x} {y}");
             return d.SpanFixture(seat,kind,0,x-OriginX,y-survey.MainY,loaded);
@@ -62,7 +91,7 @@ namespace Crossing
 
         private static void FellAndBuild(RidgeMap survey,int seat,int id)
         {
-            var g=RidgeFeature.Woodlot(survey,id);
+            var g=CuttingBody(survey,id);
             int rival=1-seat, edge=g.Y+g.Depth;
             var d=CutBoard(survey);
             var quiet=CutBoard(survey);
@@ -70,7 +99,7 @@ namespace Crossing
             Require(worker==AtWood(quiet,survey,seat,id,2100),"Paired worker identity");
             var start=ShelterPacket(d,seat);
             var offer=RidgeFelling.Preview(start,worker,id);
-            Require(offer.Allowed && offer.Ticks==6 && offer.X==g.X && offer.Y==edge+1300 &&
+            Require(offer.Allowed && offer.Ticks==6 && offer.X==g.X && offer.Y==edge+RidgeSite.Access &&
                 !start.Layout.Clear(g.X,edge+2100,g.X,g.Y),"Offer is not the physical exterior edge");
             var lot=(X:g.X+137,Y:g.Y-219);
             var build=new Directive(Maneuver.PlaceDepot,worker,lot.X,lot.Y);
@@ -129,7 +158,7 @@ namespace Crossing
         private static void FellRace(RidgeMap survey,int seat,int id)
         {
             var redirect=CutBoard(survey);
-            int moving=AtWood(redirect,survey,seat,id,1300);
+            int moving=AtWood(redirect,survey,seat,id,RidgeSite.Access);
             Order(redirect,seat,Maneuver.ClearSite,moving,id);
             redirect.Step();
             var stand=Actor(redirect,seat,moving);
@@ -140,7 +169,7 @@ namespace Crossing
             Advance(redirect,6);
             Require(!redirect.View(seat).Layout.Cleared(id),"A displaced worker finished remotely");
             var killed=CutBoard(survey);
-            int hand=AtWood(killed,survey,seat,id,1300);
+            int hand=AtWood(killed,survey,seat,id,RidgeSite.Access);
             int gun=AtWood(killed,survey,1-seat,id,1900,Hull.Patrol,3900);
             Order(killed,seat,Maneuver.ClearSite,hand,id);
             Advance(killed,5);
@@ -152,8 +181,8 @@ namespace Crossing
                 "Dead worker completed the cut");
 
             var together=CutBoard(survey);
-            int a=AtWood(together,survey,seat,id,1300);
-            int b=AtWood(together,survey,seat,id,1300,Hull.Worker,1900);
+            int a=AtWood(together,survey,seat,id,RidgeSite.Access);
+            int b=AtWood(together,survey,seat,id,RidgeSite.Access,Hull.Worker,1900);
             int loaded=AtWood(together,survey,seat,id,1900,Hull.Worker,-2200,true);
             Require(!together.Apply(seat,new Directive(Maneuver.ClearSite,loaded,id)) &&
                 Actor(together,seat,loaded).Cargo==7,"Clearing discarded a load");
@@ -167,7 +196,7 @@ namespace Crossing
                 "A competing hand continued after visible completion");
 
             var armed=CutBoard(survey);
-            int cutter=AtWood(armed,survey,seat,id,1300);
+            int cutter=AtWood(armed,survey,seat,id,RidgeSite.Access);
             int guard=AtWood(armed,survey,seat,id,1900,Hull.Patrol,3900);
             Order(armed,seat,Maneuver.ClearSite,cutter,id);
             Advance(armed,5);
@@ -181,8 +210,8 @@ namespace Crossing
 
         private static void FellTerms()
         {
-            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-            int id=RidgeFeature.Grove(0,5+2*survey.Pairs);
+            var survey=RidgeMap.Generate(68231,false);
+            int id=CuttingStand(survey,0);
             var d=CutBoard(survey,solo:true);
             int worker=AtWood(d,survey,0,id,2100);
             Order(d,0,Maneuver.ClearSite,worker,id);
@@ -201,8 +230,8 @@ namespace Crossing
 
         private static void HiddenFelling()
         {
-            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-            int id=RidgeFeature.Grove(0,5+2*survey.Pairs);
+            var survey=RidgeMap.Generate(68231,false);
+            int id=CuttingStand(survey,0);
             var live=CutBoard(survey,true,false);
             var control=CutBoard(survey,true,false);
             int worker=Own(live,0,Hull.Worker).Id;

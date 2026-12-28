@@ -114,12 +114,7 @@ namespace Crossing
         public static RidgeStudy StudyAt(DuelView v, Contact site)
         {
             if (site.Seat != v.Seat || site.Kind != Hull.Depot) return default;
-            if (v.Layout.WorldScale) return site.Lab;
-            return v.ResearchSite != site.Id ? default : new RidgeStudy
-            {
-                Id = v.Research, Left = v.ResearchTicks, Total = v.ResearchTotal,
-                Paid = v.StudyPaidAlloy, PaidRare = v.StudyPaidRare
-            };
+            return site.Lab;
         }
 
         // Doctrine and equipment each make a single choice. Different
@@ -153,12 +148,8 @@ namespace Crossing
             if (!producer.CanStudy) return "Complete a depot";
             if ((project==3 && v.Siege) || (project<=2 && doctrine!=0) ||
                 project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
-            if (!v.Layout.WorldScale && v.Research!=0) return "Study in progress";
-            if (v.Layout.WorldScale)
-            {
-                if (site.Lab.Id != 0) return "Depot already studying";
-                if (v.Studying(project)) return "Subject already in progress";
-            }
+            if (site.Lab.Id != 0) return "Depot already studying";
+            if (v.Studying(project)) return "Subject already in progress";
             if (project>=3 && doctrine==0) return "Choose a doctrine";
             if (project==Network && !v.NetworkReady) return NetworkRequirement(v);
             if (producer.HasJobs) return "Finish recruitment";
@@ -175,7 +166,6 @@ namespace Crossing
         internal bool Siege => game!=null ? game.StudyStatus(Seat).Siege : view!.Siege;
         internal bool NetworkReady => game!=null ? game.LinkedSites(Seat) : view!.NetworkReady;
         internal bool NetworkBuilt => game!=null ? game.StudyStatus(Seat).Linked : view!.NetworkBuilt;
-        internal int Research => game!=null ? game.StudyStatus(Seat).Id : view!.Research;
         internal int Fit => game!=null ? game.StudyStatus(Seat).Fit : view!.Fit;
         internal int Delivered => game!=null ? game.StudyStatus(Seat).Delivered : view!.Delivered;
         internal int DeliveredRare => game!=null ? game.StudyStatus(Seat).Rare : view!.DeliveredRare;
@@ -191,10 +181,10 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        internal (bool Siege,bool Linked,int Id,int Fit,int Delivered,int Rare) StudyStatus(int seat)
+        internal (bool Siege,bool Linked,int Fit,int Delivered,int Rare) StudyStatus(int seat)
         {
             var s=study[seat];
-            return (s.Siege,s.Linked,s.Id,s.Fit,s.Delivered,s.Rare);
+            return (s.Siege,s.Linked,s.Fit,s.Delivered,s.Rare);
         }
 
         internal bool Studying(int seat,int project)
@@ -261,19 +251,14 @@ namespace Crossing
         {
             var s=study[seat];
             if(s.Linked) return NetworkOn(seat,cost) ? 3 : 4;
-            if(layout.WorldScale && s.Id!=0)
+            if(s.Id==0) return 0;
+            foreach(var other in units.ForSeat(seat,cost).Depots)
             {
-                foreach(var other in units.ForSeat(seat,cost).Depots)
-                {
-                    if(cost!=null) CountQuery(ref cost.Queries.LabRows);
-                    if(other.Lab.Id==RidgeAdvance.Network)
-                        return LinkedSites(seat,cost) && GridRuns(other) ? 1 : 2;
-                }
-                return 0;
+                if(cost!=null) CountQuery(ref cost.Queries.LabRows);
+                if(other.Lab.Id==RidgeAdvance.Network)
+                    return LinkedSites(seat,cost) && GridRuns(other) ? 1 : 2;
             }
-            if(s.Id!=RidgeAdvance.Network) return 0;
-            var lab=units.Lookup(s.Site,cost);
-            return lab!=null && LinkedSites(seat,cost) && GridRuns(lab) ? 1 : 2;
+            return 0;
         }
 
         private RidgeAdvance.Sensor FieldSensor(Unit observer,bool fullDay=false,SurveyCost? cost=null) =>
@@ -297,12 +282,8 @@ namespace Crossing
                 Paid = Config.ProjectAlloy(project), PaidRare = Config.ProjectRare(project) };
             stock[seat]-=ticket.Paid;
             rare[seat]-=ticket.PaidRare;
-            if (layout.WorldScale)
-            {
-                site.Lab = ticket;
-                RefreshStudy(seat);
-            }
-            else DescribeStudy(study[seat], site.Id, ticket);
+            site.Lab = ticket;
+            RefreshStudy(seat);
             return true;
         }
 
@@ -316,8 +297,7 @@ namespace Crossing
             summary.PaidRare=ticket.PaidRare;
         }
 
-        // Older UI and AI read the first active project. New matches always
-        // progress and refund the original ticket on the individual depot.
+        // Report the first active project. Each depot owns its paid ticket.
         private void RefreshStudy(int seat)
         {
             foreach (var u in units.ForSeat(seat).Depots)
@@ -331,49 +311,28 @@ namespace Crossing
 
         private bool CancelStudy(Unit site)
         {
-            if (layout.WorldScale)
-            {
-                if (site.Lab.Id == 0) return false;
-                stock[site.Seat] += site.Lab.Paid;
-                rare[site.Seat] += site.Lab.PaidRare;
-                site.Lab = default;
-                RefreshStudy(site.Seat);
-                return true;
-            }
-            var current=study[site.Seat];
-            if (current.Site!=site.Id || current.Id==0) return false;
-            // Refund exactly the original fee even after live tuning.
-            stock[site.Seat]+=current.Paid;
-            rare[site.Seat]+=current.PaidRare;
-            current.Clear();
+            if (site.Lab.Id == 0) return false;
+            stock[site.Seat] += site.Lab.Paid;
+            rare[site.Seat] += site.Lab.PaidRare;
+            site.Lab = default;
+            RefreshStudy(site.Seat);
             return true;
         }
         private void AdvanceStudy(int seat)
         {
-            var current=study[seat];
-            if (current.Id==0) return;
-            if (layout.WorldScale)
+            if (study[seat].Id==0) return;
+            foreach (var lab in units.ForSeat(seat).Depots)
             {
-                foreach (var lab in units.ForSeat(seat).Depots)
-                {
-                    if (lab.Lab.Id == 0 || lab.Health <= 0 || !GridRuns(lab) ||
-                        lab.Lab.Id == RidgeAdvance.Network && !LinkedSites(seat)) continue;
-                    var ticket=lab.Lab;
-                    ticket.Left--;
-                    lab.Lab=ticket;
-                    if (ticket.Left > 0) continue;
-                    CompleteStudy(seat, lab.Lab.Id);
-                    lab.Lab = default;
-                }
-                RefreshStudy(seat);
-                return;
+                if (lab.Lab.Id == 0 || lab.Health <= 0 || !GridRuns(lab) ||
+                    lab.Lab.Id == RidgeAdvance.Network && !LinkedSites(seat)) continue;
+                var ticket=lab.Lab;
+                ticket.Left--;
+                lab.Lab=ticket;
+                if (ticket.Left > 0) continue;
+                CompleteStudy(seat, lab.Lab.Id);
+                lab.Lab = default;
             }
-            var site=Find(current.Site);
-            if (site==null) { current.Clear(); return; }
-            if (!GridRuns(site) || (current.Id==RidgeAdvance.Network && !LinkedSites(seat))) return;
-            if (--current.Left>0) return;
-            CompleteStudy(seat, current.Id);
-            current.Clear();
+            RefreshStudy(seat);
         }
         private void CompleteStudy(int seat, int project)
         {

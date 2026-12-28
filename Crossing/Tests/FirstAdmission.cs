@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading.Tasks;
 using Crossing;
 
 // Test-only companion to NetworkChecks.StalledReader. The ordinary Host
@@ -17,7 +18,7 @@ internal static class FirstAdmission
     {
         string token=Guid.NewGuid().ToString("N");
         int hp=Enumerable.Range(0,RidgeConfig.Count).Single(i=>RidgeConfig.Setting(i).Key=="healthPercent");
-        if (!RidgeConfig.Default.TrySet(hp,110,out var agreed)) throw new InvalidOperationException("Test setup");
+        if (!RidgeConfig.Standard.TrySet(hp,110,out var agreed)) throw new InvalidOperationException("Test setup");
         using var helper=Process.Start(new ProcessStartInfo
         {
             FileName=exe,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,
@@ -25,7 +26,7 @@ internal static class FirstAdmission
         }) ?? throw new IOException("No helper");
         try
         {
-            var ready=helper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            var ready=helper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMilliseconds(DuelSession.StartupTimeoutMs)).GetAwaiter().GetResult();
             if(ready==null || !ready.StartsWith("READY ",StringComparison.Ordinal)) throw new IOException("No lobby");
             int port=int.Parse(ready.Substring(6));
             using var guest=new TcpClient(AddressFamily.InterNetwork) {ReceiveTimeout=2000,SendTimeout=2000,NoDelay=true};
@@ -44,19 +45,28 @@ internal static class FirstAdmission
             using var second=Join(owner,Side.FarShore);
             using var b=new BinaryReader(owner.GetStream());
             var previous=new DuelView?[2];
-            var reports=new[] {new DuelTransport.Receiver(),new DuelTransport.Receiver()};
+            using var guestReports=new DuelTransport.Receiver();
+            using var ownerReports=new DuelTransport.Receiver();
+            var reports=new[] {guestReports,ownerReports};
             var sequence=new long[2];
             var clock=Stopwatch.StartNew();
             DuelView Read(int seat)
             {
-                if(clock.Elapsed.TotalSeconds>5) throw new TimeoutException("No command acknowledgement");
+                bool initial=previous[seat]==null;
+                var deadline=initial ? TimeSpan.FromMilliseconds(DuelLink.FrameTimeoutMs) : TimeSpan.FromSeconds(5);
+                void InTime()
+                {
+                    if(clock.Elapsed>deadline) throw new TimeoutException(initial ?
+                        $"No initial report for seat {seat}" : "No command acknowledgement");
+                }
                 var input=seat==0?a:b;
-                byte type=input.ReadByte();
-                while(type==DuelWire.Waiting && clock.Elapsed.TotalSeconds<5) type=input.ReadByte();
+                byte type;
+                do { InTime(); type=input.ReadByte(); } while(type==DuelWire.Waiting);
                 if(type!=DuelTransport.Report) throw new IOException("Missing live frame");
                 var view=reports[seat].Read(input,previous[seat],out _);
                 if(view.Seat!=seat || view.Solo || view.Paused || view.ConfigRevision!=0 || !view.Config.Equals(agreed))
                     throw new InvalidOperationException("Authority changed with connection order");
+                InTime();
                 return previous[seat]=view;
             }
             void Send(int seat,Maneuver op,int unit=0,int x=0,int y=0)
@@ -64,9 +74,14 @@ internal static class FirstAdmission
                 var writer=seat==0?first:second;
                 DuelTransport.WriteCommand(writer,reports[seat].Epoch,++sequence[seat],new Directive(op,unit,x,y));
             }
+            // Each real peer validates its own public survey concurrently.
+            // Keep the guest-first handshake above and all command writes in
+            // seat order. Neither decode spends the command response budget.
+            var opening=Task.WhenAll(Task.Run(()=>Read(0)),Task.Run(()=>Read(1))).GetAwaiter().GetResult();
+            clock.Restart();
             for(int seat=0;seat<2;seat++)
             {
-                var v=Read(seat);
+                var v=opening[seat];
                 Send(seat,Maneuver.Commit,1,v.Layout.Agreement(v.Config),v.ConfigRevision);
             }
             for(int seat=0;seat<2;seat++)

@@ -34,7 +34,7 @@ namespace Crossing
         {
             const int seed=68231;
             int rival=1-seat;
-            var map=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds();
+            var map=RidgeMap.Generate(seed,false);
             var cfg=CapacityRules(("startAlloy",2000),("Depot.ticks",30));
             Duel Start()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,7);
             var empty=Start();
@@ -95,7 +95,7 @@ namespace Crossing
             var cfg=CapacityRules(("Scout.sightMm",10000),("opticsPercent",60),("highSight",0),
                 ("weatherTicks",300),("rainSight",50),("startAlloy",2000));
             var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,
-                RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds());
+                RidgeMap.Generate(68231,false));
             using var record=Scenario.Record(d,60,15,watch:true);
             CapacityStart(d);
             var lot=ScaleLot(d,Hull.Depot,gap,137,rival);
@@ -159,7 +159,7 @@ namespace Crossing
             int rival=1-seat;
             Side west=seat==0?Side.Custodians:Side.FarShore;
             var cfg=CapacityRules(("startAlloy",2000),("weatherTicks",0));
-            var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var map=RidgeMap.Generate(68231,false);
             var d=new Duel(Arena.Ridge,west,west,cfg,false,map,7);
             using var record=Scenario.Record(d,2,1,watch:true);
             CapacityStart(d);
@@ -219,7 +219,7 @@ namespace Crossing
             using var killed=Scenario.Record(destroyed,2,1,watch:true);
             using var shifted=Scenario.Record(moved,2,1,watch:true);
             destroyed.StrikeSite(id);
-            var away=new RidgeSite(true,id,rival,Hull.Workshop,2*RidgeLayout.OriginX-lot.X,lot.Y,3463);
+            var away=new RidgeSite(id,rival,Hull.Workshop,2*RidgeLayout.OriginX-lot.X,lot.Y,3463);
             var at=away.ToWorld(away.LocalHalfX+5700,0);
             moved.StageKnowledgeSite(id,away);
             d.Step();
@@ -251,7 +251,7 @@ namespace Crossing
                 !memory.Layout.Blocked(away.X,away.Y),"An observed change left two locations or rewrote an old snapshot");
             // A mirrored heading has identical broad bounds. Old corners
             // still have to clear and the new ones must obstruct immediately.
-            var rotated=new RidgeSite(true,id,rival,Hull.Workshop,away.X,away.Y,137);
+            var rotated=new RidgeSite(id,rival,Hull.Workshop,away.X,away.Y,137);
             var oldCorner=away.ToWorld(away.LocalHalfX-500,-away.LocalHalfY+500);
             var newCorner=rotated.ToWorld(rotated.LocalHalfX-500,rotated.LocalHalfY-500);
             moved.StageKnowledgeSite(id,rotated);
@@ -288,7 +288,7 @@ namespace Crossing
             foreach(int direction in new[]{1,-1})
             {
                 int x=lot.X+direction*(2*lot.LocalHalfX+300);
-                var next=new RidgeSite(true,0,seat,Hull.Depot,x,lot.Y);
+                var next=new RidgeSite(0,seat,Hull.Depot,x,lot.Y);
                 var exit=Enumerable.Range(0,4).Select(producer.Exit)
                     .FirstOrDefault(p=>next.Contains(p.X,p.Y) && !view.Layout.Blocked(p.X,p.Y));
                 if(exit==default || RidgeSiting.Probe(view,worker,Hull.Depot,x,lot.Y)!="") continue;
@@ -315,7 +315,7 @@ namespace Crossing
             foreach(int pov in new[]{0,1,RidgeWatch.All})
             {
                 var preview=d.WatchReport(pov);
-                var replacement=new RidgeSite(true,123,0,Hull.Depot,RidgeLayout.OriginX,0);
+                var replacement=new RidgeSite(123,0,Hull.Depot,RidgeLayout.OriginX,0);
                 var retained=preview.Layout;
                 Require(ReferenceEquals(retained,d.WatchReport(pov).Layout),"Repeated publication detached sites");
                 void Private(object rows)

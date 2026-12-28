@@ -1,8 +1,10 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 using Object = UnityEngine.Object;
 
@@ -15,7 +17,10 @@ namespace Crossing
     {
         private readonly Camera source, reflected;
         internal Camera Lens => reflected;
+        // The direct depth refresh follows the original water-volume test.
+        // Only submitting and binding the second camera depends on exposure.
         internal bool WaterInView { get; private set; }
+        private bool planar;
         // Keep the detailed public terrain in the direct lenses and its
         // coarser sibling in the river. Both exclude UI and private probes.
         internal const int Landscape=13, Return=14;
@@ -23,8 +28,430 @@ namespace Crossing
         private readonly int clipMatrix, eye, texture;
         private readonly RenderTexture view;
         private TargetState viewState;
-        private static readonly Bounds Channel = new Bounds(new Vector3(0,ValleyFall.Water,4), new Vector3(20,3,12400));
-        private static readonly Bounds Bends = new Bounds(new Vector3(0,ValleyFall.Water,0), new Vector3(70,3,800));
+        // Use only referenced triangles, never the dry vertices of the sea
+        // grid. The public survey and fixed strips have independent lifetimes.
+        // A key selects storage only. A wide triangle expands its whole page,
+        // including offshore corners well outside the nominal patch.
+        internal sealed class Footprint
+        {
+            // Spatial index granularity, in metres. This partitions CPU work,
+            // never water extent or draw distance. No per-frame allocations.
+            private const int Patch = 8, PageShift = 4;
+            private const float Padding = .0625f;
+            private sealed class Page
+            {
+                internal Bounds Box;
+                internal readonly Dictionary<(int x,int z,bool channel),(Bounds Box,Vector4 Support)> Patches = new();
+                internal Page(Bounds first) => Box = first;
+            }
+            private readonly Dictionary<(int,int),Page> pages = new();
+            private DryBank? bank;
+            private float crest=float.NegativeInfinity;
+            internal bool PendingCuts { get; set; }=true;
+            internal void Clear()
+            {
+                bank=null;
+                PendingCuts=true;
+                crest=float.NegativeInfinity;
+                pages.Clear();
+            }
+
+            // TidalBank appends Ground unchanged to the end of Surface. Only
+            // that original draw can certify coverage, never a clipped copy.
+            internal void BindBank(MeshFilter filter,Mesh visual,MeshCollider picker,Material stone)
+                => bank=DryBank.Bind(filter,visual,picker,stone);
+
+            internal bool SupportedBank=>bank?.Supported==true;
+
+            internal bool Screened(Camera lens,Plane[] planes,Footprint fixedWater)
+                => !PendingCuts && bank!=null && bank.Covers(lens,planes,this,fixedWater,Math.Max(crest,fixedWater.crest));
+
+            internal void Add(Vector3 a, Vector3 b, Vector3 c, Vector3 expansion) =>
+                Register(a,b,c,expansion,false);
+
+            // Only a known, level upper-channel draw uses the tighter
+            // displacement proof. A coincident sea or unknown mesh must
+            // keep its own envelope, even within the same spatial patch.
+            internal void AddChannel(Vector3 a, Vector3 b, Vector3 c, Vector3 expansion) =>
+                Register(a,b,c,expansion,expansion.Equals(new Vector3(1,4,0)) &&
+                    a.y==ValleyFall.Water && b.y==ValleyFall.Water && c.y==ValleyFall.Water);
+
+            private void Register(Vector3 a, Vector3 b, Vector3 c, Vector3 expansion, bool channel)
+            {
+                var lo = Vector3.Min(a,Vector3.Min(b,c));
+                var hi = Vector3.Max(a,Vector3.Max(b,c));
+                int x = Mathf.FloorToInt(lo.x/Patch), z = Mathf.FloorToInt(lo.z/Patch);
+                var id = (x >> PageShift,z >> PageShift);
+                Bounds box = default;
+                box.SetMinMax(lo,hi);
+                // Same vertex displacement envelope as the actual mesh.
+                // Include a small rounding guard at the far extent.
+                box.Expand(expansion + Vector3.one*Padding);
+                crest=Math.Max(crest,box.max.y);
+                if (!pages.TryGetValue(id,out var page))
+                    pages.Add(id,page = new Page(box));
+                // The empty corner of a coastal box can cross the lens even
+                // when its slanting bank is entirely outside. Enclose every
+                // referenced vertex and its displacement along x±z as well.
+                static Vector4 Diagonals(Vector3 p) => new(p.x+p.z,p.x-p.z,p.z-p.x,-p.x-p.z);
+                var support=Vector4.Max(Vector4.Max(Diagonals(a),Diagonals(b)),Diagonals(c))
+                    +Vector4.one*((expansion.x+expansion.z)*.5f+Padding);
+                if (page.Patches.TryGetValue((x,z,channel),out var old))
+                {
+                    support=Vector4.Max(support,old.Support);
+                    if (old.Box.Contains(box.min) && old.Box.Contains(box.max) && support.Equals(old.Support)) return;
+                    box.Encapsulate(old.Box);
+                }
+                page.Patches[(x,z,channel)] = (box,support);
+                page.Box.Encapsulate(box);
+            }
+
+            // The direct depth refresh keeps the full mesh envelope. For a
+            // planar receiver wholly upstream of the drainage handoff, the
+            // fixed wake has faded to zero (ValleyRiver.Vertex). SeaSwell
+            // can lift a creek by .029 m, open tide by .057 m. Keep the
+            // full half-metre tidal allowance and rounding margin. Tighten
+            // only the level RiverBanks envelope, never an unknown bound.
+            private static Bounds Receiver(Bounds patch)
+            {
+                if (patch.min.z < RidgeMap.DrainageStart*.001f) return patch;
+                var size = patch.size;
+                size.y = 1f+Padding;
+                patch.size = size;
+                return patch;
+            }
+
+            internal bool Intersects(Plane[] lens) => Intersects(lens,false,out _);
+
+            internal bool Intersects(Plane[] lens, bool checkReceiver, out bool exposed)
+            {
+                exposed = false;
+                bool volume = false;
+                foreach (var page in pages.Values)
+                {
+                    if (!GeometryUtility.TestPlanesAABB(lens,page.Box)) continue;
+                    foreach (var entry in page.Patches)
+                    {
+                        var patch = entry.Value.Box;
+                        if (!GeometryUtility.TestPlanesAABB(lens,patch)) continue;
+                        volume = true;
+                        if (checkReceiver && entry.Key.channel && !GeometryUtility.TestPlanesAABB(lens,Receiver(patch))) continue;
+                        exposed = true;
+                        return true;
+                    }
+                }
+                return volume;
+            }
+
+            // Distances to each pair of opposite side planes are proportional
+            // to the two viewport margins at a point in front of the eye.
+            // Bound the smaller margin over the entire expanded receiver by
+            // combining its minimum distance with the opposite maximum.
+            // Any uncertain or large window uses the original full lens.
+            internal bool Window(Plane[] planes,ref Vector4 margins,ref int budget)
+            {
+                static float Margin(float low,float opposite) => low>0 ? low/(low+opposite) : 0;
+                static float Reach(Vector3 n,Vector3 c,Vector3 e,Vector4 support,float pad,out float radius)
+                {
+                    float x=Mathf.Abs(n.x),z=Mathf.Abs(n.z);
+                    radius=x*e.x+Mathf.Abs(n.y)*e.y+z*e.z+pad;
+                    // Resolve the smaller horizontal component along
+                    // its diagonal. The remaining axis keeps its box.
+                    float corner=(n.x<0 ? -c.x : c.x)+(n.z<0 ? -c.z : c.z)+e.x+e.z;
+                    float trim=corner-support[(n.x<0 ? 2 : 0)+(n.z<0 ? 1 : 0)];
+                    return radius-Mathf.Min(x,z)*Mathf.Max(0,trim);
+                }
+                foreach (var page in pages.Values)
+                {
+                    if (!GeometryUtility.TestPlanesAABB(planes,page.Box)) continue;
+                    foreach (var entry in page.Patches)
+                    {
+                        if (--budget<0) return false;
+                        var patch=entry.Value;
+                        var box=entry.Key.channel ? Receiver(patch.Box) : patch.Box;
+                        if (!GeometryUtility.TestPlanesAABB(planes,box)) continue;
+                        var c=box.center;
+                        var e=box.extents;
+                        var low=Vector4.zero;
+                        var high=Vector4.zero;
+                        bool outside=false;
+                        for (int i=0;i<4;i++)
+                        {
+                            float distance=planes[i].GetDistanceToPoint(c);
+                            high[i]=distance+Reach(planes[i].normal,c,e,patch.Support,Padding,out float radius);
+                            low[i]=distance-radius;
+                            if (high[i]<0) { outside=true; break; }
+                        }
+                        // Different vertices may pass the two sides of a
+                        // corner. An actual receiver must also pass their
+                        // sum at one point. Keep both rounding guards.
+                        for (int i=0;i<2 && !outside;i++)
+                        for (int j=2;j<4;j++)
+                        {
+                            if (low[i]>0 || low[j]>0) continue;
+                            float sum=planes[i].GetDistanceToPoint(c)+planes[j].GetDistanceToPoint(c);
+                            var n=planes[i].normal+planes[j].normal;
+                            if (sum+Reach(n,c,e,patch.Support,2*Padding,out _) < 0) { outside=true; break; }
+                        }
+                        if (outside) continue;
+                        margins=Vector4.Min(margins,new Vector4(Margin(low.x,high.y),Margin(low.y,high.x),
+                            Margin(low.z,high.w),Margin(low.w,high.z)));
+                        if (margins.Equals(Vector4.zero)) return false;
+                    }
+                }
+                return true;
+            }
+        }
+        // A ray hit is only a search hint. Certify a connected patch of
+        // opaque triangles with no unpaired edge inside the padded receiver
+        // window. Its signed winding is constant over that whole window.
+        // A clockwise winding proves a front-facing cover even on a fold.
+        private sealed class DryBank
+        {
+            private readonly MeshFilter filter;
+            private readonly MeshCollider picker;
+            private readonly Mesh visual,ground;
+            private readonly MeshRenderer draw;
+            private readonly Material stone;
+            private readonly Shader shader;
+            private readonly int stride;
+            private const float Guard=.0625f; // metres, as for the water envelope
+            // Bound CPU search only. A close dry view over fine shoreline
+            // rows spans 1,000 faces but needs only 94 cross-row hints.
+            // Exhausting either budget keeps the ordinary mirror.
+            private const int Limit=1024, HintLimit=128;
+            private readonly Plane[] window=new Plane[6];
+            private readonly int[] queue=new int[Limit];
+            private readonly HashSet<int> queued=new(Limit);
+            private readonly HashSet<(int,int)> directed=new(3*Limit);
+            private int count,open,winding;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            private bool observed;
+#endif
+
+            internal static DryBank? Bind(MeshFilter filter,Mesh visual,MeshCollider picker,Material stone)
+            {
+                Mesh ground=picker.sharedMesh;
+                var renderer=filter.GetComponent<MeshRenderer>();
+                if (!ground || !ground.isReadable || !renderer || !stone ||
+                    stone.shader.name!="Crossing/ValleySurface" ||
+                    ground.indexFormat!=IndexFormat.UInt32 || ground.subMeshCount!=1 ||
+                    ground.GetSubMesh(0).baseVertex!=0 || ground.GetSubMesh(0).indexStart!=0 ||
+                    ground.GetTopology(0)!=MeshTopology.Triangles ||
+                    ground.GetVertexAttributeStream(VertexAttribute.Position)!=0 ||
+                    ground.GetVertexAttributeOffset(VertexAttribute.Position)!=0 ||
+                    ground.GetVertexAttributeFormat(VertexAttribute.Position)!=VertexAttributeFormat.Float32 ||
+                    ground.GetVertexAttributeDimension(VertexAttribute.Position)!=3) return null;
+                return new DryBank(filter,visual,picker,ground,renderer,stone);
+            }
+
+            private DryBank(MeshFilter filter,Mesh visual,MeshCollider picker,Mesh ground,
+                MeshRenderer draw,Material stone)
+            {
+                this.filter=filter; this.visual=visual; this.picker=picker; this.ground=ground;
+                this.draw=draw; this.stone=stone; shader=stone.shader;
+                stride=ground.GetVertexBufferStride(0)/sizeof(float);
+            }
+
+            internal bool Supported=>shader && shader.isSupported;
+
+            private bool Intact(Camera lens) =>
+                filter && visual && picker && ground && draw && stone && shader &&
+                draw.enabled && draw.gameObject.activeInHierarchy && !draw.forceRenderingOff &&
+                picker.enabled && !picker.convex && picker.sharedMesh==ground && ground.isReadable &&
+                filter.sharedMesh==visual && !draw.HasPropertyBlock() && !draw.isPartOfStaticBatch &&
+                draw.localToWorldMatrix.Equals(Matrix4x4.identity) &&
+                (lens.cullingMask & (1<<draw.gameObject.layer))!=0 &&
+                draw.shadowCastingMode!=ShadowCastingMode.ShadowsOnly &&
+                draw.sharedMaterial==stone && stone.shader==shader &&
+                stone.renderQueue==(int)RenderQueue.Geometry && stone.GetShaderPassEnabled("UniversalForwardOnly") &&
+                stone.GetFloat("_Surface")==1 && stone.GetFloat("_RidgeEquipment")==0 &&
+                stone.GetFloat("_RidgeLoss")==0 && stone.GetVector("_FootingGrid").w==0;
+
+            internal bool Covers(Camera lens,Plane[] planes,Footprint survey,Footprint fixedWater,float crest)
+            {
+                if (!(lens.transform.position.y>crest+Guard) || !float.IsFinite(crest) ||
+                    lens.stereoEnabled || lens.orthographic || !Intact(lens)) return false;
+                var p=lens.projectionMatrix;
+                if (!(p.m00>0 && p.m11>0 && p.m01==0 && p.m10==0 && p.m02==0 && p.m12==0 &&
+                      p.m20==0 && p.m21==0 && p.m32==-1 && p.m33==0 &&
+                      lens.worldToCameraMatrix.determinant<0)) return false;
+                var aim=new Vector3(.5f,.5f);
+                var margins=Vector4.one;
+                int budget=Limit;
+                if (survey.Window(planes,ref margins,ref budget) &&
+                    fixedWater.Window(planes,ref margins,ref budget) &&
+                    margins.x+margins.y<1 && margins.z+margins.w<1)
+                {
+                    // The plane at fraction t between two opposite sides is
+                    // (1-t)*nearSide - t*opposite. Normalize distance too.
+                    for (int i=0;i<4;i++)
+                    {
+                        float t=margins[i];
+                        var a=planes[i]; var b=planes[i^1];
+                        var n=a.normal*(1-t)-b.normal*t;
+                        float length=n.magnitude;
+                        if (!(length>0)) return false;
+                        window[i]=new Plane(n/length,(a.distance*(1-t)-b.distance*t)/length);
+                    }
+                    window[4]=planes[4]; window[5]=planes[5];
+                    planes=window;
+                    aim=new Vector3((1+margins.x-margins.y)*.5f,(1+margins.z-margins.w)*.5f);
+                }
+                if (!picker.Raycast(lens.ViewportPointToRay(aim),out var hit,
+                    lens.farClipPlane) || hit.triangleIndex<0) return false;
+                // No mesh copy, GPU readback or borrowed buffer across edits.
+                using var data=Mesh.AcquireReadOnlyMeshData(ground);
+                var patch=new Patch(data[0],stride,planes,crest,lens.transform.position.y,lens.nearClipPlane);
+                bool covered=Trace(patch,hit.triangleIndex);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                if (!observed)
+                {
+                    Debug.Log($"River dry bank covered={covered} triangles={count} open={open} winding={winding}");
+                    observed=true;
+                }
+#endif
+                return covered;
+            }
+
+            private readonly struct Patch
+            {
+                private readonly NativeArray<int> indices;
+                private readonly NativeArray<float> vertices;
+                private readonly int stride;
+                private readonly Plane[] planes;
+                private readonly float crest,near,clearance;
+                internal Patch(Mesh.MeshData mesh,int stride,Plane[] planes,float crest,float eye,float near)
+                {
+                    indices=mesh.GetIndexData<int>();
+                    vertices=mesh.GetVertexData<float>(0);
+                    this.stride=stride; this.planes=planes; this.crest=crest; this.near=near;
+                    // For any descending ray, depth separation from the
+                    // highest possible water is >= near/z * (y-crest)/(eye-crest).
+                    // Keep four 16-bit depth units even after rounding.
+                    clearance=(eye-crest)*(4f/65535f)/near;
+                }
+                internal int Triangles=>indices.Length/3;
+                internal int At(int triangle,int side)=>indices[triangle*3+side];
+                internal Vector3 Point(int vertex)
+                {
+                    int at=vertex*stride;
+                    return new Vector3(vertices[at],vertices[at+1],vertices[at+2]);
+                }
+                internal bool Solid(Vector3 v)
+                {
+                    float depth=planes[4].GetDistanceToPoint(v);
+                    return depth>Guard && planes[5].GetDistanceToPoint(v)>Guard &&
+                        v.y-crest>Guard+clearance*(depth+near);
+                }
+                internal bool Has(int triangle,int a,int b)
+                {
+                    if ((uint)triangle>=(uint)Triangles) return false;
+                    int i=At(triangle,0),j=At(triangle,1),k=At(triangle,2);
+                    return i==a && j==b || j==a && k==b || k==a && i==b;
+                }
+                internal bool Outside(Vector3 a,Vector3 b,ref int winding)
+                {
+                    for(int i=0;i<4;i++)
+                    {
+                        if (!(planes[i].GetDistanceToPoint(a)<-Guard &&
+                              planes[i].GetDistanceToPoint(b)<-Guard)) continue;
+                        // Count intersections with the positive horizontal
+                        // half-line. Only the right boundary can cross it.
+                        if (i==1)
+                        {
+                            bool up=planes[2].GetDistanceToPoint(a)>planes[3].GetDistanceToPoint(a);
+                            bool to=planes[2].GetDistanceToPoint(b)>planes[3].GetDistanceToPoint(b);
+                            if (up!=to) winding+=to ? 1 : -1;
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            }
+
+            private bool Enqueue(int face)
+            {
+                if (queued.Contains(face)) return true;
+                if (count==Limit) return false;
+                queued.Add(face);
+                queue[count++]=face;
+                return true;
+            }
+
+            private bool Edge(in Patch patch,int face,int a,int b,Vector3 u,Vector3 v)
+            {
+                if (patch.Outside(u,v,ref winding)) return true;
+                if (!directed.Add((a,b))) return false;
+                if (directed.Contains((b,a))) { open--; return true; }
+                open++;
+                // Most mates share this quad or its immediate neighbours.
+                for(int offset=1;offset<=3;offset++)
+                {
+                    if (patch.Has(face+offset,b,a)) return Enqueue(face+offset);
+                    if (patch.Has(face-offset,b,a)) return Enqueue(face-offset);
+                }
+                // Leave row breaks open. One seed in the next row can
+                // close many of these edges by index alone.
+                return true;
+            }
+
+            private bool Extend(in Patch patch,in Bounds bounds,ref int cursor,ref int hints)
+            {
+                // Visit each side at most once after all local mates have
+                // been consumed. A missed hint never discharges an edge.
+                while(cursor<3*count)
+                {
+                    int face=queue[cursor/3], side=cursor%3;
+                    cursor++;
+                    int a=patch.At(face,side), b=patch.At(face,(side+1)%3);
+                    if (!directed.Contains((a,b)) || directed.Contains((b,a))) continue;
+                    var u=patch.Point(a); var v=patch.Point(b);
+                    var edge=v-u;
+                    var across=new Vector3(-edge.z,0,edge.x);
+                    float width=Mathf.Max(Mathf.Abs(edge.x),Mathf.Abs(edge.z));
+                    if (!(width>0)) continue;
+                    var middle=(u+v)*.5f;
+                    middle.y=bounds.max.y+1;
+                    // The next row can be only 1 mm wide even across a
+                    // 2 m edge. Seek a quarter millimetre across it first,
+                    // then use the wider hint if the ray rounded onto it.
+                    for(int i=0;i<2;i++)
+                    {
+                        if (hints==HintLimit) return false;
+                        hints++;
+                        var offset=i==0 ? across*(.00025f/width) : across*.03125f;
+                        var ray=new Ray(middle+offset,Vector3.down);
+                        if (picker.Raycast(ray,out var hit,bounds.size.y+2) &&
+                            patch.Has(hit.triangleIndex,b,a)) return Enqueue(hit.triangleIndex);
+                    }
+                }
+                return false;
+            }
+
+            private bool Trace(in Patch patch,int first)
+            {
+                count=open=winding=0;
+                queued.Clear(); directed.Clear();
+                if ((uint)first>=(uint)patch.Triangles || !Enqueue(first)) return false;
+                var bounds=picker.bounds;
+                int ready=0,cursor=0,hints=0;
+                do
+                {
+                    while(ready<count)
+                    {
+                        int t=queue[ready++],a=patch.At(t,0),b=patch.At(t,1),c=patch.At(t,2);
+                        var u=patch.Point(a); var v=patch.Point(b); var w=patch.Point(c);
+                        if (!patch.Solid(u) || !patch.Solid(v) || !patch.Solid(w) ||
+                            !Edge(patch,t,a,b,u,v) || !Edge(patch,t,b,c,v,w) ||
+                            !Edge(patch,t,c,a,w,u)) return false;
+                    }
+                    if (open==0) return winding<0;
+                }
+                while(count<Limit && Extend(patch,bounds,ref cursor,ref hints));
+                return false;
+            }
+        }
         private readonly bool wideRiver;
         private static readonly bool Packed = Array.IndexOf(Environment.GetCommandLineArgs(), "-river-packed-hdr") >= 0;
         private const GraphicsFormat PackedFormat = GraphicsFormat.B10G11R11_UFloatPack32;
@@ -157,8 +584,8 @@ namespace Crossing
         internal static float WideFieldOfView(float degrees) =>
             2 * Mathf.Rad2Deg * Mathf.Atan(1.09f * Mathf.Tan(.5f * Mathf.Deg2Rad * degrees));
 
-        // FrameShops runs before Prepare. Reconstruct the wide envelope from
-        // this frame's source lens, never the previous reflection camera.
+        // The independent CPU census also evaluates views without drawing
+        // a mirror. Derive its envelope from this frame's source lens.
         // The caller mirrors the boxes, so keep the source's view transform.
         internal static void PlantFrustum(Camera source,Plane[] mirror)
         {
@@ -190,7 +617,7 @@ namespace Crossing
         // supplies the other leg from the moving surface to the real eye.
         private Vector4 AirOrigin()
         {
-            if (!wideRiver || !WaterInView || !source.isActiveAndEnabled || !reflected.isActiveAndEnabled ||
+            if (!wideRiver || !planar || !source.isActiveAndEnabled || !reflected.isActiveAndEnabled ||
                 reflected.targetTexture != view || Shader.GetGlobalTexture(texture) != view) return Vector4.zero;
             Vector3 origin = source.transform.position;
             if (origin.y <= ValleyFall.Water ||
@@ -244,19 +671,26 @@ namespace Crossing
             }
         }
 
-        internal void Prepare(Bounds? sea = null)
+        internal void Prepare(Footprint fixedWater, Footprint? survey = null, bool deferBinding = false)
         {
             reflected.enabled = false;
-            WaterInView = false;
+            WaterInView = planar = false;
+            // A public probe can run before either viewer. Never let it
+            // sample a previous frame, even if it shares the viewer's eye.
             Shader.SetGlobalVector(eye, Vector4.zero);
+            Shader.SetGlobalMatrix(clipMatrix, Matrix4x4.zero);
+            Shader.SetGlobalTexture(texture, null);
             if (!source.isActiveAndEnabled || (source.cullingMask & (1 << 4)) == 0) return;
             GeometryUtility.CalculateFrustumPlanes(source, planes);
-            // Both water surfaces share one elevation and the same authorized
-            // camera. The sea may fill the frame while the river is offscreen.
-            if (!GeometryUtility.TestPlanesAABB(planes, Channel) &&
-                !(wideRiver && GeometryUtility.TestPlanesAABB(planes, Bends)) &&
-                !(sea.HasValue && GeometryUtility.TestPlanesAABB(planes, sea.Value))) return;
+            bool exposed = true;
+            // New footing apertures invalidate terrain occlusion below.
+            // They cannot move even a fully exposed channel into the lens.
+            if (!fixedWater.Intersects(planes) && (survey == null ||
+                !survey.Intersects(planes,wideRiver,out exposed))) return;
             WaterInView = true;
+            if (!exposed) return;
+            if (wideRiver && survey!=null && survey.SupportedBank && survey.Screened(source,planes,fixedWater)) return;
+            planar=true;
             if (Disabled) return;
             if (reflected.targetTexture == null) reflected.targetTexture = view;
             viewState.Ensure(view, Packed);
@@ -281,13 +715,28 @@ namespace Crossing
             Vector3 cut = camera.MultiplyPoint(Vector3.up * (ValleyFall.Water - .075f));
             Vector4 plane = new Vector4(normal.x, normal.y, normal.z, -Vector3.Dot(normal, cut));
             reflected.projectionMatrix = reflected.CalculateObliqueMatrix(plane);
-            // Sample the rendered texture in Unity's normalized texture space.
-            // The graphics-device orientation is part of the target's projection.
-            Shader.SetGlobalMatrix(clipMatrix, ProjectedView(reflected.projectionMatrix, camera));
-            Shader.SetGlobalVector(eye, new Vector4(origin.x,origin.y,origin.z,1));
-            Shader.SetGlobalTexture(texture, view);
             reflected.enabled = true;
+            if (!deferBinding) Publish();
         }
+
+        internal void Publish()
+        {
+            if (!planar || Disabled) return;
+            Vector3 origin = source.transform.position;
+            if (!source.isActiveAndEnabled || !reflected.isActiveAndEnabled || reflected.targetTexture != view ||
+                !reflected.transform.position.Equals(ReflectedPosition(origin)))
+                throw new InvalidOperationException("River lens changed during survey preparation.");
+            Shader.SetGlobalMatrix(clipMatrix,ProjectedView(reflected.projectionMatrix,reflected.worldToCameraMatrix));
+            Shader.SetGlobalTexture(texture,view);
+            Shader.SetGlobalVector(eye,new Vector4(origin.x,origin.y,origin.z,1));
+        }
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        internal bool BindingReady => planar
+            ? !Disabled && AirOrigin() != Vector4.zero
+            : !reflected.isActiveAndEnabled && Shader.GetGlobalTexture(texture) == null &&
+              Shader.GetGlobalVector(eye).Equals(Vector4.zero) && Shader.GetGlobalMatrix(clipMatrix).Equals(Matrix4x4.zero);
+#endif
 
         public void Dispose()
         {
@@ -301,6 +750,12 @@ namespace Crossing
                 Shader.SetGlobalMatrix(clipMatrix, Matrix4x4.zero);
                 Shader.SetGlobalTexture(texture, null);
             }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            // The command lens can still be sampling the reflected surface
+            // after the mirror itself has completed. Retain only the target.
+            try { PlantPass.RetireSurface(view); }
+            finally { Object.Destroy(reflected.gameObject); }
+#else
             view.Release();
             if (Application.isPlaying)
             {
@@ -312,6 +767,7 @@ namespace Crossing
                 Object.DestroyImmediate(view);
                 Object.DestroyImmediate(reflected.gameObject);
             }
+#endif
         }
     }
 }

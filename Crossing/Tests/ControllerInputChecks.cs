@@ -75,7 +75,7 @@ namespace Crossing
                 int x=RidgeLayout.OriginX+side,id=0;
                 Contact At(int owner,int offset=0) => new Contact(view.Layout.Scale)
                 {
-                    Id=++id,Seat=owner,Kind=Hull.Patrol,Health=1,WorldScale=true,
+                    Id=++id,Seat=owner,Kind=Hull.Patrol,Health=1,
                     X=x+side*offset,Y=view.Layout.MainY,Reach=view.Config.Reach(Hull.Patrol)
                 };
                 int threshold=CandidateGrid.MinRoster;
@@ -144,7 +144,7 @@ namespace Crossing
                 }).ToArray();
                 var eye=crew[0];
                 (eye.X,eye.Y)=p;
-                RidgeSite Site(Hull kind,int heading=0) => new RidgeSite(map.WorldScale,0,view.Seat,kind,
+                RidgeSite Site(Hull kind,int heading=0) => new RidgeSite(0,view.Seat,kind,
                     p.X,p.Y,heading,map.Scale,view.BankOf(view.Seat));
                 var tower=Site(Hull.Tower);
                 var works=Site(Hull.Base,450);
@@ -175,7 +175,7 @@ namespace Crossing
                         var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider,scratch,new PlanWriter(game));
                         bool Full(RidgeSite site) => view.Units.Any(c=>RidgeStats.Mobile(c.Kind) &&
                             RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y));
-                        var clear=new RidgeSite(map.WorldScale,0,view.Seat,Hull.Tower,
+                        var clear=new RidgeSite(0,view.Seat,Hull.Tower,
                             p.X,map.Bottom,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if(Full(clear)) throw new Exception("Missing open placement control");
                         for(int i=0;i<=SupplyMap.PlacementPasses;i++)
@@ -225,7 +225,7 @@ namespace Crossing
                 !v.Participants.SequenceEqual(full.Participants) || v.Contacts.Length!=full.Contacts.Length ||
                 input.Foreign!=full.Units.Count(c=>c.Seat!=full.Seat) ||
                 input.Patrol!=(full.Config.ReactionTicks!=0 && !full.Config.PlanDue(full.Tick)) ||
-                a.Scale!=b.Scale || a.Code!=b.Code || a.WorldScale!=b.WorldScale ||
+                a.Scale!=b.Scale || a.Code!=b.Code ||
                 a.OpenMask!=b.OpenMask || a.BuiltMask!=b.BuiltMask || a.ClearedMask!=b.ClearedMask ||
                 a.CableMask!=b.CableMask || a.SpanCount!=b.SpanCount) return false;
             for(int i=0;i<a.SpanCount;i++)
@@ -247,10 +247,13 @@ namespace Crossing
                         if(row.HasOwnerFacts) return false;
                         continue;
                     }
-                    // Only skimmers need a pending order head in this cut.
-                    // Keep the rest of the queue and presentation stats out.
+                    // Independently derive which owners need the first pending
+                    // directive. Never copy the tail or presentation stats.
                     expected=expected.Fork();
-                    expected.Orders=expected.Kind==Hull.Skimmer && expected.Orders.Length>0 ?
+                    bool head=expected.Kind==Hull.Skimmer || expected.Kind==Hull.Worker &&
+                        (expected.Flags&(OrderFlags.Direct|OrderFlags.Append))==0 &&
+                        (expected.State==Work.Move || expected.State==Work.Blocked && expected.RouteHeld);
+                    expected.Orders=head && expected.Orders.Length>0 ?
                         new[]{expected.Orders[0]} : Array.Empty<Directive>();
                     expected.ActorStats=null;
                     if(input.Patrol) expected.GridHeld=0;
@@ -689,18 +692,84 @@ namespace Crossing
 
         // Exercise a packed, moving roster. The first scout has a real
         // crossing duty, so an unconditionally issued preview would be wrong.
+        // Physical trails can solve a whole fresh scouting sweep without
+        // reaching a building corner. Stage a short file behind a real
+        // headquarters so sharing the final turn has an independent witness.
+        private static void ScoutCornerClearance(RidgeMap survey)
+        {
+            var game=CapacityGame(survey:survey);
+            CapacityStart(game);
+            var view=game.View(0);
+            var map=view.Layout;
+            var home=new RidgeSite(Own(game,0,Hull.Base));
+            const Hull kind=Hull.Scout;
+            int gap=map.Scale.Gap(kind,kind)+1;
+            int wall=map.Scale.Wall(kind);
+            bool Vacant((int X,int Y) p) => RidgeConvoy.Fits(map,kind,p.X,p.Y) &&
+                !view.Units.Any(c=>RidgeStats.Mobile(c.Kind) &&
+                    (long)(p.X-c.X)*(p.X-c.X)+(long)(p.Y-c.Y)*(p.Y-c.Y)<
+                        (long)map.Scale.Gap(kind,c.Kind)*map.Scale.Gap(kind,c.Kind));
+            foreach(int sign in new[]{1,-1})
+            for(int y=-home.LocalHalfY;y<home.LocalHalfY;y+=gap)
+            {
+                int reach=sign*(home.LocalHalfX+gap);
+                var file=new[]{home.ToWorld(-reach,y),home.ToWorld(-reach-sign*gap,y)};
+                var approach=home.ToWorld(reach,y+gap);
+                var end=home.ToWorld(reach,y);
+                if(!Vacant(end) || !Vacant(approach) || file.Any(p=>!Vacant(p) ||
+                    !map.GroundPassage(p.X,p.Y,end.X,end.Y,wall,wall) ||
+                    RidgeConvoy.Clear(map,kind,p.X,p.Y,end.X,end.Y) ||
+                    RidgeConvoy.Plan(map,kind,p.X,p.Y,end.X,end.Y)==null)) continue;
+                var orders=file.Select(p=>new Directive(Maneuver.March,
+                    game.StageScaleActor(0,kind,p),end.X,end.Y)).ToArray();
+                using var log=Scenario.Record(game,watch:true);
+                // Prime the current district through normal player orders.
+                // Different goals prevent reusing a complete earlier path.
+                foreach(var order in orders)
+                {
+                    Order(game,0,Maneuver.March,order.Unit,approach.X,approach.Y);
+                    Order(game,0,Maneuver.Stop,order.Unit);
+                }
+                game.BeginPreparedMarch(0,orders);
+                try
+                {
+                    foreach(var order in orders)
+                        Require(game.Submit(0,order,InputOrigin.Controller),"Scout detour refused");
+                }
+                finally { game.EndPreparedMarch(); }
+                var work=game.PreparedMarchWork;
+                Require(work.Used==orders.Length && work.PreparedFits>0 && work.GoalHits>0 && work.ApproachHits>0,
+                    $"Missing scout corner reuse {work.Used}/{work.PreparedFits}/{work.GoalHits}/"+
+                    $"{work.ApproachTests}/{work.ApproachHits} guided={work.Guided}");
+                game.Step();
+                var history=RecordedMatch.Read(log.Capture().Encode());
+                var cursor=history.Open(history.StartTick,0);
+                cursor.Advance(history.EndTick,history.InputCount);
+                var replay=cursor.Game.PreparedMarchWork;
+                Console.WriteLine($"Scout turn uses={work.Used} directed={work.ApproachTests}/{work.ApproachHits}");
+                Require((work.Used,work.PreparedFits,work.GoalHits,work.ApproachHits)==
+                    (replay.Used,replay.PreparedFits,replay.GoalHits,replay.ApproachHits) &&
+                    game.SaveState().SequenceEqual(cursor.Game.SaveState()),"Scout detour replay changed work or outcome");
+                return;
+            }
+            throw new InvalidOperationException("No supported scout approach around the headquarters");
+        }
+
         private static void ScoutCommandBatches()
         {
             int sight=GridField("Scout.sightMm");
-            var field=RidgeConfig.WorldSetting(sight);
+            var field=RidgeConfig.Setting(sight);
             int speed=GridField("Worker.speedMm");
-            var haul=RidgeConfig.WorldSetting(speed);
-            int interval=RidgeConfig.WorldSetting(GridField("thinkTicks")).Min;
+            var haul=RidgeConfig.Setting(speed);
+            int interval=RidgeConfig.Setting(GridField("thinkTicks")).Min;
             var rules=CapacityRules(("thinkTicks",interval),("capacity",2*RidgeCapacity.InitialMobile));
-            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false).WithFrontier(true,true).WithWilds();
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false);
+            ScoutCornerClearance(map);
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true,map);
             CapacityStart(game);
-            game.StageWatchRoster(game.SeatCount*rules.Capacity,true);
+            // Compact scout ranks give the live planner repeated destination
+            // requests. The wide crossfire columns space these observers apart.
+            game.StageWatchRoster(game.SeatCount*rules.Capacity,false);
             int eye=Own(game,0,Hull.Scout).Id;
             Order(game,0,Maneuver.Stop,eye);
             Order(game,0,Maneuver.Operate,eye,(int)FieldOp.Service);
@@ -778,14 +847,14 @@ namespace Crossing
                 }
                 var work=game.CheckScoutScratch(false);
                 var routes=game.PreparedMarchWork;
-                Require(work.Batches>0 && work.Hints>work.Batches && work.Revisions>0 && routes.Used>0 &&
-                    serial.CheckScoutScratch(true).Batches==0 && serial.PreparedMarchWork.Used==0,
-                    "Missing scout batch, route consumption, revision or serial control");
-                Require(routes.PreparedFits>0 && routes.GoalHits>0 && routes.ApproachHits>0,
-                    "Live scout orders did not consume shared destination and directed corner clearance");
                 Console.WriteLine($"Scout batches={work.Batches} hints={work.Hints} revised={work.Revisions} used={routes.Used} "+
                     $"endpoints={routes.EndpointTests}/{routes.EndpointHits} preparedFits={routes.PreparedFits} goals={routes.GoalTests}/{routes.GoalHits} "+
                     $"approaches={routes.ApproachTests}/{routes.ApproachHits}");
+                Require(work.Batches>0 && work.Hints>work.Batches && work.Revisions>0 && routes.Used>0 &&
+                    serial.CheckScoutScratch(true).Batches==0 && serial.PreparedMarchWork.Used==0,
+                    "Missing scout batch, route consumption, revision or serial control");
+                Require(routes.PreparedFits>0 && routes.GoalHits>0,
+                    "Live scout orders did not consume shared destination clearance");
                 var history=log.Capture();
                 history.Verify();
                 reference.Capture().Verify();
@@ -870,7 +939,7 @@ namespace Crossing
             Compare(multi,true,multi.SeatCount,false);
             Compare(multi,true,1,true);
             var rules=Preset((GridField("thinkTicks"),30),(GridField("reactionTicks"),15),(GridField("fog"),1));
-            var patrol=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true,worldScale:false);
+            var patrol=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true);
             CapacityStart(patrol);
             patrol.CheckFixedOptics();
             Until(patrol,rules.ThinkTicks,()=>rules.PatrolDue(patrol.Tick) && !rules.PlanDue(patrol.Tick),

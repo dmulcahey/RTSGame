@@ -52,10 +52,8 @@ namespace Crossing
             int hq = Own(d, 0, Hull.Base).Id;
             d.CrewLane(guard, 0);
             d.CrewLane(worker, -1800);
-            d.EarnKill(0);
-            d.Step();
-            d.EarnKill(0);
-            d.Step();
+            EarnGuardCredit(d,0);
+            EarnGuardCredit(d,0);
             var veteran = Actor(d, 0, guard).Crew;
             Require(veteran.Lineage == guard && veteran.Members == 5 && veteran.Originals == 5 &&
                 veteran.Rank == 2 && veteran.Honours == 2 && veteran.Credits == 2,

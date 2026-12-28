@@ -1,8 +1,690 @@
-#ifndef RIDGE_SURFACE_WEAR
-#define RIDGE_SURFACE_WEAR
+#ifndef RIDGE_SURFACE_BED
+#define RIDGE_SURFACE_BED
 
+// Follow the same formations as the fitted outcrops. World XZ in metres
+// throughout, including the public parcel bake. The broad transition zones
+// let a weathered shoulder or fan run across several neighbouring meshes.
+float2 BedStation(float2 p)
+{
+    return float2(dot(p,_BedrockFrame.xy),
+        dot(p,float2(_BedrockFrame.y,-_BedrockFrame.x)))+_BedrockFrame.zw;
+}
+
+// Carry the greener glen into sheltered, fine soils. Exposed stone
+// and dry ridges retain the shorter, seed-heavy heath. The same root
+// moisture drives the distant sward, near blades and their baked base.
+float4 MeadowHabit(float supply,float mineral,float4 study)
+{
+    // Supply already contains the catchment and near-root response.
+    // Carry a continuum into the grass and the distant sward. A second
+    // steep wet/dry threshold exaggerates the drainage sample spacing.
+    float hold=saturate((supply-.18*mineral-.09)*1.19);
+    float4 glen=float4(-.70,.76,-.40,-.65);
+    float4 ridge=float4(.57,-.35,.42,.48);
+    float4 habit=lerp(ridge,glen,hold);
+    return lerp(habit,sign(study),saturate(abs(study)));
+}
+
+// The planting noise in bank.r is variation, not a water measurement.
+// Use the actual water table, upslope catchment, mineral exposure and
+// concavity for both rooted clumps and the far wash. Outside the inland
+// texture, fines and proximity to the tide take over from the dry edge.
+float MeadowWater(float3 soil,float4 bank,float elevation,float inland)
+{
+    float toe=1-smoothstep(.65,5.7,elevation);
+    float pool=.52*soil.r+.37*soil.g-.16*(soil.b-.30);
+    float lee=.41+.13*bank.g+.19*bank.b;
+    float retained=lerp(lee,pool,saturate(inland))+.46*(bank.a-.5);
+    return saturate(retained+.14*(bank.r-.5)+toe*(.74-.66*retained));
+}
+
+// Share bank ecology between rooted blades and baked ground. Retained
+// rain, root litter, sheltered sky and concavity are measured in the
+// public survey. Keep strike at the scale of a whole rock formation.
+// The shorter turf pockets are broken by actual slope and moisture,
+// without parallel contour waves through the open ground.
+float4 HeathFold(float2 station,float2 slope,float4 relief)
+{
+    float grade=length(slope);
+    float facing=dot(slope,_BedrockFrame.xy);
+    float lens=sin(.014*station.x+.008*station.y+1.4*sin(.031*station.y-.006*station.x));
+    float fines=relief.a-.5;
+    float lee=saturate(.46+.66*fines+.28*relief.b-.46*facing);
+    float seep=smoothstep(.26,.75,relief.r+.53*fines+.22*relief.g-.21*facing);
+    float scarp=smoothstep(.08,.51,grade-.77*fines+.09*lens);
+    float turf=smoothstep(.16,.80,.55*seep+.47*lee+.19*relief.g-.21*scarp);
+    float grit=saturate(.24+.47*scarp+.31*facing-.39*fines+.23*(.5-seep));
+    return float4(lens,turf,grit,smoothstep(.44,.63,grade));
+}
+#endif
+
+#if !defined(RIDGE_SURFACE_BED_ONLY) && !defined(RIDGE_SURFACE_WEAR)
+#define RIDGE_SURFACE_WEAR
 TEXTURE2D(_WearCells);
 TEXTURE2D(_WearPatches);
+
+float3 RockFormation(float2 p)
+{
+    // Same domain and frequencies as RidgeMap.Bedrock.Mineral. Swells run
+    // through both banks and turn through broad lenses within a district.
+    float2 q = BedStation(p);
+    float fold = sin(dot(q,float2(.007,.0036)));
+    float hinge = sin(dot(q,float2(.033,-.015)));
+    float bed = sin(.018*q.y+1.56*fold+.64*hinge);
+    float lens = sin(dot(q,float2(.015,.011))+1.11*sin(dot(q,float2(-.0025,.014))));
+    float district = saturate(.5+.33*bed+.21*lens+.15*sin(dot(q,float2(.0048,-.0063))));
+    float sand = 1-smoothstep(.24,.42,district);
+    float slate = smoothstep(.58,.78,district);
+    return float3(sand,1-sand-slate,slate);
+}
+
+// A chip broken from a face carries the mineral colour down through its
+// scree fan, into the exposed beach and beneath the water. Keep the native
+// aggregate's pigment variation and the bright edges of the scanned chips.
+float3 RockSpall(float3 gravel,float3 deposit,float chips)
+{
+    float value = dot(gravel,float3(.25,.62,.13));
+    float3 fine = deposit.x*float3(1.23,.69,.32)+deposit.y*float3(.98,.85,.71)
+                + deposit.z*float3(.61,.58,.47);
+    float3 chip = deposit.x*float3(1.47,1.08,.63)+deposit.y*float3(1.34,1.27,1.17)
+                + deposit.z*float3(.83,.86,.82);
+    return lerp(gravel,value*lerp(fine,chip,chips),.82);
+}
+
+// Read the public drainage at three physical scales. The short growth
+// survey still locates roots. Its individual wet or dry cells cannot each
+// be a biome. The broader catchment holds the moisture while the ground
+// uphill supplies coarse material. All stations and widths are in metres.
+float4 RidgeSoilProfile(float2 station,float2 downhill,float4 local,out float talus)
+{
+    float2 extent = ParcelExtent();
+    float2 uv = station/extent;
+    float grade = length(downhill);
+    float2 flow = downhill*rsqrt(.012+dot(downhill,downhill));
+    float2 run = float2(16,0);
+    float4 region = SAMPLE_TEXTURE2D_GRAD(_Habitat,sampler_Parcels,uv,run/extent,run.yx/extent);
+    float4 source = SAMPLE_TEXTURE2D_GRAD(_Habitat,sampler_Parcels,
+        (station-14*flow)/extent,.58*run/extent,.58*run.yx/extent);
+    // A coarse headwall supplies a fan. Fine wet silt below an open
+    // meadow does not. Do not project a fan up the back of a ridge.
+    float breakage = smoothstep(.23,.55,.62*source.b+.38*region.b+.32*grade);
+    float toe = smoothstep(.014,.146,grade)*(1-smoothstep(.48,.73,grade));
+    float runout = smoothstep(.014,.23,source.b-local.b+.19*(local.g-source.g));
+    talus = breakage*toe*(.44+.56*runout);
+    float4 soil = lerp(region,local,.25);
+    float head = smoothstep(.09,.51,grade);
+    soil.b = saturate(.63*soil.b+.16*local.b+.26*head+.17*talus);
+    soil.r = saturate(.75*soil.r+.25*source.r-.11*head);
+    soil.g = saturate(.68*soil.g+.32*local.g);
+    soil.a = saturate(.65*soil.a+.35*source.a-.16*talus);
+    return soil;
+}
+
+// Live and survey material both use this public catchment. Soil channels
+// are water, hollows, exposed mineral and roots. The aerial wash and weathered
+// face come from different physical scales. Never differentiate a plot mask.
+struct BasinBed
+{
+    float reach, roots, wash, coarse, damp, sod;
+};
+
+BasinBed RidgeBasin(float2 support,float4 soil,float2 pasture,float3 sediment,float seam,float ledge)
+{
+    BasinBed bed;
+    float crest = smoothstep(.011,.065,sediment.b+.36*(sediment.r-sediment.g));
+    float grit = saturate(.5+2.6*(ledge-.23)-1.9*(seam-.23));
+    float retention = saturate(.48*soil.r+.29*soil.g+.32*pasture.x-.28*soil.b);
+    bed.damp = saturate(retention+.21*(1-grit)-.15*pasture.y);
+    float level = support.y;
+    // A low wet hollow can support a reed bed at the same elevation
+    // as an exposed gravel tongue. No uniform strip at a fixed height.
+    float hollow = saturate(.45*soil.g+.39*retention+.25*(1-crest)+.29*(grit-.5));
+    float flood = 1-smoothstep(.16+.51*hollow,1.13+2.42*hollow,level);
+    bed.reach = flood*smoothstep(-.15,.08,level);
+    bed.coarse = smoothstep(.21,.81,.55*crest+.46*soil.b+.35*grit+.23*pasture.y-.31*retention);
+    float growth = .47*soil.a+.29*retention+.18*soil.g+.24*pasture.x
+        -.28*soil.b-.19*crest+.31*(.5-grit);
+    float rise = smoothstep(.025+.17*bed.coarse,.32+.64*bed.coarse,level);
+    bed.roots = smoothstep(.17,.66,growth+.22*rise)*rise*support.x;
+    bed.wash = (1-bed.roots)*saturate(1-.69*support.x*rise+.55*bed.coarse);
+    bed.sod = smoothstep(.10,.67,.27+.49*soil.a+.28*retention+.21*pasture.x
+        -.31*soil.b-.24*bed.coarse-.16*pasture.y+.22*(grit-.5));
+    return bed;
+}
+
+// The same registered fibre, cavity and dry roughness follow a soil
+// shelf onto the sides of a cut. Blend the three projections by the
+// smooth survey normal. Only the horizontal projection needs the wide
+// stochastic field. Side patches are broken by the mineral exposure.
+void RidgeRootSkin(float3 p,float3 dx,float3 dy,float3 grade,
+                   out float4 pigment,out float4 response,out float3 tilt)
+{
+    float3 w = grade*grade;
+    w = max(0,w*w-.002);
+    w /= max(.001,w.x+w.y+w.z);
+    pigment = 0;
+    response = 0;
+    tilt = 0;
+    UNITY_BRANCH if (w.y>0)
+    {
+        float4 leaf,fibre;
+        GroundBed(_Litter,_LitterResponse,_LitterMetres,p.xz,dx.xz,dy.xz,p.xz,leaf,fibre);
+        pigment = w.y*leaf;
+        response = w.y*fibre;
+        tilt = w.y*float3(fibre.x,0,fibre.y);
+    }
+    UNITY_BRANCH if (w.x>0)
+    {
+        float2 uv = p.zy/_LitterMetres;
+        float2 gx = dx.zy/_LitterMetres, gy = dy.zy/_LitterMetres;
+        float4 leaf = SAMPLE_TEXTURE2D_GRAD(_Litter,sampler_Stone,uv,gx,gy);
+        float4 fibre = SAMPLE_TEXTURE2D_GRAD(_LitterResponse,sampler_Stone,uv,gx,gy);
+        pigment += w.x*leaf;
+        response.zw += w.x*fibre.rb;
+        tilt += w.x*float3(0,2*fibre.g-1,2*fibre.a-1);
+    }
+    UNITY_BRANCH if (w.z>0)
+    {
+        float2 uv = p.xy/_LitterMetres;
+        float2 gx = dx.xy/_LitterMetres, gy = dy.xy/_LitterMetres;
+        float4 leaf = SAMPLE_TEXTURE2D_GRAD(_Litter,sampler_Stone,uv,gx,gy);
+        float4 fibre = SAMPLE_TEXTURE2D_GRAD(_LitterResponse,sampler_Stone,uv,gx,gy);
+        pigment += w.z*leaf;
+        response.zw += w.z*fibre.rb;
+        tilt += w.z*float3(2*fibre.a-1,2*fibre.g-1,0);
+    }
+    tilt -= grade*dot(grade,tilt);
+}
+
+// On vertical receivers, a fitted plate is -1 and a developed wall
+// starts at -2. Split between the tags so interpolation around -1 cannot
+// miss both native stone samplers or enter the wall projection.
+bool RidgeInletWall(float setback)
+{
+    return setback < -1.5;
+}
+
+// Read the same public moisture and rooting potential as the low growth.
+// Inland and coastal charts overlap. Feather only at their real borders
+// so a wet wood continues onto the cut without stamping two-metre cells.
+float2 RidgeRockHabitat(float2 p,float3 dx,float3 dy)
+{
+    float2 reach = float2(max(3.5,max(length(dx.xz),length(dy.xz))),0);
+    float2 habitat = float2(.46,.40);
+    float2 bank = p-_BankArea.xy;
+    float2 border = min(bank,_BankArea.zw-bank);
+    float coast = smoothstep(0,6,min(border.x,border.y));
+    float2 inland = p+_RouteExtent.zw;
+    float2 span = ParcelExtent();
+    border = min(inland,span-inland);
+    float interior = smoothstep(0,14,min(border.x,border.y));
+    UNITY_BRANCH if (coast>0 && interior<1)
+    {
+        float2 uv = rcp(_BankArea.zw);
+        float4 bankFloor = SAMPLE_TEXTURE2D_GRAD(_BankFloor,sampler_Parcels,
+            bank*uv,reach*uv,reach.yx*uv);
+        habitat = lerp(habitat,float2(bankFloor.r,.56*bankFloor.r+.44*bankFloor.g),coast);
+    }
+    UNITY_BRANCH if (interior>0)
+    {
+        float4 soil = SAMPLE_TEXTURE2D_GRAD(_Habitat,sampler_Parcels,
+            inland/span,reach/span,reach.yx/span);
+        habitat = lerp(habitat,float2(.73*soil.r+.27*soil.g,soil.a),interior);
+    }
+    return habitat;
+}
+
+// Extra erosion is local to a physical broken surface. Resolve dipping
+// fracture sets across the exposed face, including loose cap stones. The
+// signed distance is measured in world metres so tilted and stretched
+// instances share the same cut. Individual sections taper into the bed.
+float3 RockBreak(float3 p,float3 dx,float3 dy,float3 axis,float pitch,float width,
+                 float bend,float salt,float exposure)
+{
+    float station = (dot(p,axis)+bend)/pitch;
+    float block = floor(station);
+    float3 pick = RainColumn(float2(block,salt));
+    // Adjacent plates end at different cross joints. Keep a physical
+    // uncut bridge at each end of a fracture. The broad stone texture
+    // breaks through between them instead of a ruled grid on every wall.
+    float3 tangent = normalize(cross(axis,abs(axis.y)<.81 ? float3(0,1,0) : float3(0,0,1)));
+    float3 nearFace = cross(tangent,axis);
+    float3 along = normalize(tangent+nearFace*(1.39*pick.z-.69));
+    float lengthM = (3.6+5.4*pick.y)*pitch;
+    float ridge = dot(p,along)/lengthM+pick.x;
+    float sectionID = floor(ridge);
+    float progress = ridge-sectionID;
+    float3 chip = RainColumn(float2(block+.37*salt,sectionID-.83*salt));
+    float inset = .080+.24*chip.x;
+    float end = 1-.065-.24*chip.y;
+    float opening = smoothstep(inset,inset+.13,progress)
+                  *(1-smoothstep(end-.11,end,progress));
+    float phase = progress-.5;
+    float drift = phase*(chip.x-.5)*.34+(.18-abs(phase-.13))*(chip.y-.5)*.19;
+    float offset = .25+.5*(.46*pick.x+.54*chip.z)+clamp(drift,-.065,.065);
+    float distanceM = (station-block-offset)*pitch;
+    // The widest shoulder ends at .18 pitch. Keep both ends flat even
+    // after covering a full pixel. Turn entire unresolved seams back into
+    // the scanned mineral rather than sparkling on grazing angles.
+    float footprint = max(abs(dot(dx,axis))+abs(dot(dy,axis)),
+                          .19*(abs(dot(dx,along))+abs(dot(dy,along))));
+    float halfWidth = width*(.49+.38*pick.y+.39*chip.y)*(.42+.58*opening);
+    float coverage = (1-smoothstep(.033,.146,footprint/pitch))*
+        smoothstep(.028,.59,exposure+.47*(pick.z-.5)+.38*(chip.x-.5))*opening;
+    float lip = min(.18*pitch,2.78*halfWidth+.6*footprint);
+    float groove = 1-smoothstep(0,lip,abs(distanceM));
+    float apex = 1-smoothstep(.06*halfWidth,min(.16*pitch,1.09*halfWidth+.57*footprint),abs(distanceM));
+    float bevel = 4*groove*(1-groove);
+    float shoulder = bevel*(1-apex)*(.44+.56*saturate(distanceM*9+.5));
+    return coverage*float3(apex+.27*(1-apex)*groove,shoulder,
+                           bevel*clamp(distanceM/max(.003,.68*halfWidth),-1,1));
+}
+
+// Bed, fracture, inclusion, moisture. The old plan view projected the
+// moisture field along the entire height of a wall. All four now share a
+// dipping orthonormal frame fixed to this survey. The grade selects which
+// sections contribute, never the coordinates within any one section.
+struct RidgeRockProfile
+{
+    float4 section;
+    float3 tilt;
+    float grit;
+    float3 gritTilt;
+    float3 outcrop;
+    float exposedArea;
+};
+
+// Crossing a weathered bed exposes the same lithology on either side of a
+// flake. The axes are unit vectors in metres. Keep the registered near
+// scans. At landscape scale the repeated first harmonics of even a filtered
+// scan can dominate a whole cliff. Offset neighbouring sections of each
+// bed in its own fixed plane before blending, including its normal.
+RidgeRockProfile RidgeWeatheredFace(float3 p,float3 dx,float3 dy,float3 grade,
+                                   float3 strike,float3 dip,float3 deposit,float detail)
+{
+    float3 along = normalize(strike-dip*dot(strike,dip));
+    float3 across = cross(dip,along);
+    float3 support = abs(float3(dot(grade,across),dot(grade,along),dot(grade,dip)));
+    float3 weights = smoothstep(.26,.94,support);
+    weights *= weights;
+    weights *= rcp(weights.x+weights.y+weights.z);
+    // The short pixel dimension in metres keeps an edge-on view of a
+    // nearby wall from switching to the regional bed. Fade over a broad
+    // interval before the shortest fissures fall below a few pixels.
+    float pixel = length(cross(dx,dy))*rsqrt(max(1e-16,max(dot(dx,dx),dot(dy,dy))));
+    float regional = smoothstep(.072,.62,pixel);
+    RidgeRockProfile face = (RidgeRockProfile)0;
+    face.exposedArea = 1-regional;
+    [loop] for (int plane=0;plane<3;plane++)
+    {
+        float share = weights[plane];
+        UNITY_BRANCH if (share<=0) continue;
+        float3 a = plane==1 ? across : along;
+        float3 b = plane==2 ? across : dip;
+        float2 u = float2(dot(p,a),dot(p,b));
+        float2 x = float2(dot(dx,a),dot(dx,b));
+        float2 y = float2(dot(dy,a),dot(dy,b));
+        float2 origin = float2(.37,.81)*plane;
+        const float2x2 turn = float2x2(.60,.80,-.80,.60);
+        float2 v = mul(turn,u), sx = mul(turn,x), sy = mul(turn,y);
+        UNITY_BRANCH if (regional<1)
+        {
+            // The coarse bed dips with the parent rock. The corresponding
+            // normal shares both its station and its filtered footprint.
+            float2 bed = float2(.113,.186);
+            float2 uv = u*bed+origin;
+            float layer = SAMPLE_TEXTURE2D_GRAD(_StoneHeight,sampler_Stone,uv,x*bed,y*bed).r;
+            float2 relief = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_StoneBump,sampler_Stone,uv,x*bed,y*bed)).xy;
+            // Preserve the registered broken edges and inclusions in the
+            // photograph. The sky supplies the illumination.
+            face.outcrop += (1-regional)*share*SAMPLE_TEXTURE2D_GRAD(
+                _Stone,sampler_Stone,uv,x*bed,y*bed).rgb;
+            // A second, oblique parting cuts the bed. Rotate its signed
+            // slopes back into the same basis as the layer before blending.
+            float2 cut = float2(.219,.294);
+            float2 at = v*cut+origin.yx+float2(.17,.53);
+            float split = SAMPLE_TEXTURE2D_GRAD(_StoneHeight,sampler_Stone,at,sx*cut,sy*cut).r;
+            float2 edge = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_StoneBump,sampler_Stone,at,sx*cut,sy*cut)).xy;
+            float2 lens = float2(.079,.093);
+            float lode = SAMPLE_TEXTURE2D_GRAD(_StoneHeight,sampler_Stone,
+                v*lens+origin+float2(.43,.13),sx*lens,sy*lens).r;
+            float wash = SAMPLE_TEXTURE2D_GRAD(_SoilHeight,sampler_Stone,
+                u*.171+origin.yx,x*.171,y*.171).r;
+            face.section += (1-regional)*share*float4(layer,split,lode,wash);
+            float2 slope = relief*float2(.58,.95)*(.47+.82*deposit.x+.19*deposit.y)
+                         +mul(edge*float2(.76,1),turn)*(.44+.68*deposit.z+.26*deposit.y);
+            face.tilt += (1-regional)*share*(a*slope.x+b*slope.y);
+        }
+        UNITY_BRANCH if (regional>0)
+        {
+            // Regional outcrops span several metres of the same dipping
+            // formation. Select phases by a shared triangular lattice.
+            // Camera motion changes only the footprint, never a station.
+            float2 cell;
+            float upper;
+            float3 coverage = PatchWeights(u,.061,cell,upper);
+            [loop] for (int j=0;j<3;j++)
+            {
+                float amount = coverage[j]*regional*share;
+                UNITY_BRANCH if (amount<=0) continue;
+                float2 corner = cell+(j==0 ? float2(upper,upper) :
+                    (j==1 ? float2(1-upper,upper) : float2(upper,1-upper)));
+                float3 seed = RainColumn(corner+float2(23,-41)+plane*float2(53,11));
+                // Keep each section rigid. Random phase and spacing break
+                // up both crossed fundamentals of the native height scan.
+                float scale = .76+.48*seed.z;
+                float2 bed = float2(.024,.047)*scale;
+                float2 uv = u*bed+seed.xy;
+                float layer = SAMPLE_TEXTURE2D_GRAD(_StoneHeight,sampler_Stone,uv,x*bed,y*bed).r;
+                float2 relief = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_StoneBump,sampler_Stone,uv,x*bed,y*bed)).xy;
+                float2 cut = float2(.041,.067)*scale;
+                float split = SAMPLE_TEXTURE2D_GRAD(_StoneHeight,sampler_Stone,
+                    v*cut+seed.yz,sx*cut,sy*cut).r;
+                float2 lens = float2(.023,.033)*scale;
+                float lode = SAMPLE_TEXTURE2D_GRAD(_StoneHeight,sampler_Stone,
+                    v*lens+seed.zx,sx*lens,sy*lens).r;
+                float wash = SAMPLE_TEXTURE2D_GRAD(_SoilHeight,sampler_Stone,
+                    u*.053+seed.zy,x*.053,y*.053).r;
+                face.section += amount*float4(layer,split,lode,wash);
+                face.tilt += amount*(a*(.45*relief.x)+b*(.81*relief.y));
+            }
+        }
+        // Centimetre-scale aggregate carries its registered optical relief.
+        // Let it disappear with its own footprint before the bed is lost.
+        UNITY_BRANCH if (detail>0)
+        {
+            float2 pit = v*1.28+origin;
+            face.grit += share*SAMPLE_TEXTURE2D_GRAD(_SoilHeight,sampler_Stone,pit,sx*1.28,sy*1.28).r;
+            float2 grain = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_SoilBump,sampler_Stone,
+                pit,sx*1.28,sy*1.28)).xy;
+            float2 tilt = mul(grain,turn);
+            face.gritTilt += share*(a*tilt.x+b*tilt.y);
+        }
+    }
+    return face;
+}
+
+// The fitted plates and their exposed substrate share fracture planes,
+// runnels and mineral veins. Only the very fine grain has view parallax.
+void RidgeUplandStone(Varying i, float3 dx, float3 dy, float3 view, float chipHeight,
+                      inout float3 albedo, inout float3 n, inout float roughness,
+                      inout float dryGround)
+{
+    bool bank = abs(i.edges.w-21)<.1;
+    bool plate = bank && i.edges.y<.5;
+    bool field = i.edges.w<-.5 && i.edges.w>-3.5;
+    UNITY_BRANCH if (!bank && !field) return;
+    float3 grade = normalize(i.normal);
+    // The surveyed normal is continuous along shared edges. A derivative
+    // facet is constant on either side of the triangle diagonal and must
+    // never select a material, a projection or the extent of a moss bed.
+    float support = saturate(grade.y);
+    float cliff = 1-smoothstep(.776,.944,support);
+    // On strand faces X is the sand fraction. Leave their soft deposits
+    // and the actual submerged floor in charge of their respective surfaces.
+    float freeboard = bank ? i.edges.z : i.world.y-_SurveyWater;
+    float exposure = smoothstep(-.24,.14,freeboard)*
+        (plate ? 1-smoothstep(.035,.36,i.edges.x) : cliff);
+    UNITY_BRANCH if (exposure<=0) return;
+
+    float3 mineral = albedo;
+    float3 rockNormal = n;
+    float finish = roughness;
+    UNITY_BRANCH if (!plate || RidgeInletWall(i.edges.x))
+    {
+        float2 radial = float2(i.world.x<0 ? -1 : 1,1);
+        BankLayer layer = BankShale(i.world,dx,dy,grade,view,_BankAxes.xy*radial,_BankAxes.zw*radial);
+        chipHeight = layer.height;
+        mineral = layer.pigment;
+        rockNormal = normalize(grade+layer.tilt);
+        finish = layer.roughness;
+    }
+
+    float3 deposit = RockFormation(i.world.xz);
+    float3 strike = float3(_BedrockFrame.x,0,_BedrockFrame.y);
+    float3 crossBed = float3(strike.z,0,-strike.x);
+    float3 up = float3(0,1,0);
+    float3 ash = normalize(.97*up-.24*crossBed+.09*strike);
+    float resolvable = 1-smoothstep(.022,.132,max(length(dx),length(dy)));
+    RidgeRockProfile face = RidgeWeatheredFace(i.world,dx,dy,grade,strike,ash,deposit,resolvable);
+    float wash = face.section.w;
+    float2 habitat = RidgeRockHabitat(i.world.xz,dx,dy);
+    float recess = .575-chipHeight;
+    float bed = face.section.x+.34*(face.section.z-.575)+.25*(wash-.40)-.12*recess;
+    float split = face.section.y+.29*(face.section.z-.575)-.15*(face.section.x-.575)-.21*recess;
+    float seam = face.section.z+.26*(face.section.y-.575)+.38*(wash-.40)-.17*recess;
+    float joint = 1-smoothstep(.362,.515,seam);
+    float cut = 1-smoothstep(.37,.533,split);
+    float weakLayer = 1-smoothstep(.395,.541,bed);
+    float pocket = dot(deposit,float3(weakLayer,joint,cut));
+    float ledge = smoothstep(.505,.729,bed);
+    float flake = smoothstep(.555,.735,split);
+    float quartz = smoothstep(.641,.782,seam+.32*(bed-.575));
+    // Resistant lips break the soil on shoulders. Old erosion pockets
+    // admit humus farther down the slope. Leave beaches and plates alone.
+    if (!plate)
+        exposure += exposure*(1-exposure)*clamp(1.9*(ledge-pocket)-2*recess,-.85,.85);
+
+    // Where a joint meets a softer bed, retained water leaches iron
+    // across the fracture and leaves the projecting mineral lip dry.
+    float channel = smoothstep(.23,.76,.55*joint+.34*cut+.37*pocket+3.1*(.40-wash));
+    float damp = saturate(.07+.49*habitat.x+.23*channel+.31*pocket
+                         +1.76*(.40-wash)-.16*quartz);
+    // Wicking follows joints and the drainage above ordinary high water.
+    float foot = 1-smoothstep(.095,1.33,freeboard+1.36*(wash-.40)-.51*channel-.26*pocket);
+    float soak = saturate(foot+.51*damp+.25*channel+.22*joint-.14*quartz);
+    float oxide = smoothstep(.23,.71,.41*cut+.39*channel+.31*damp+.21*weakLayer)
+                  *(1-.76*joint)*(1-foot);
+    // Retain chips and dark pits at the native scan scale without
+    // multiplying an entire face by the graphite tint a second time.
+    float value = dot(mineral,float3(.25,.62,.13));
+    float grain = clamp(.38+3.74*value-.42*recess,.42,1.42);
+    float crystal = smoothstep(.60,.78,chipHeight)*smoothstep(.14,.33,value);
+    float thread = crystal*smoothstep(.34,.79,flake+.43*ledge)*(1-.73*damp);
+    float3 iron = float3(.239,.087,.024);
+    float3 calcite = float3(.544,.463,.34);
+
+    // Porous sandstone has broad buff beds, red ferruginous partings
+    // and pale calcite on the more resistant lips.
+    float3 sandstone = lerp(float3(.154,.082,.039),float3(.276,.162,.079),ledge);
+    sandstone = lerp(sandstone,iron,.78*oxide);
+    sandstone = lerp(sandstone,calcite,.42*ledge*flake+.23*thread);
+    sandstone *= (1-.37*weakLayer)*(1-.16*joint);
+
+    // Granite breaks across the bedding. Separate warm feldspar bodies,
+    // pale quartz and small dark mica inclusions at the scale of the scan.
+    float feldspar = smoothstep(.402,.669,seam+.30*(bed-.575));
+    float2 contact = BedStation(i.world.xz);
+    float intrusion = dot(contact,float2(.026,-.013));
+    float country = dot(contact,float2(.0075,.016));
+    float rose = smoothstep(-.24,.46,sin(country+.58*sin(.37*intrusion))+.3*(seam-.50));
+    float3 granite = lerp(lerp(float3(.062,.079,.088),float3(.182,.094,.060),rose),
+                          lerp(float3(.255,.257,.227),float3(.32,.196,.144),rose),feldspar);
+    float mica = 1-smoothstep(.378,.53,chipHeight+.27*(seam-.575));
+    granite = lerp(granite,float3(.048,.046,.041),.51*mica);
+    granite = lerp(granite,float3(.385,.382,.353),saturate(.60*quartz+.54*thread));
+    granite = lerp(granite,float3(.188,.107,.054),.48*oxide);
+    // Intrusive seams run through the outcrop, across loose joints and
+    // down to the water. Subtle pale margins pick out the cooled contact.
+    float cutline = intrusion+.54*sin(dot(contact,float2(.003,.018)))+
+        .12*sin(.04*contact.x+.057*contact.y)+.008*i.world.y;
+    float fracture = abs(sin(cutline))+.031*(flake-.5);
+    float exposed = smoothstep(.17,.63,rose+.43*seam);
+    float dark = (1-smoothstep(.041,.089,fracture))*exposed;
+    float contactRim = smoothstep(.034,.075,fracture)*(1-smoothstep(.082,.147,fracture));
+    granite = lerp(granite,calcite,.46*contactRim*exposed*ledge);
+    float3 basalt = lerp(float3(.023,.027,.027),float3(.083,.094,.087),seam+.19*crystal);
+    granite = lerp(granite,basalt,dark*.93);
+    granite *= (1-.47*joint)*(1-.12*cut);
+
+    // The flint-grey cleavage sheds loose soil. Thin discoloured flakes
+    // survive beside the fresh breaks and deeper, wet seams.
+    float3 slate = lerp(float3(.054,.064,.068),float3(.163,.186,.176),flake);
+    slate = lerp(slate,float3(.219,.147,.060),oxide*ledge*.61);
+    slate = lerp(slate,calcite,.39*thread+.11*flake*quartz);
+    slate *= (1-.49*cut)*(1-.19*joint);
+    float3 rock = (deposit.x*sandstone+deposit.y*granite+deposit.z*slate)*lerp(grain,1,.43*face.exposedArea);
+    // Weathered hillsides expose successive beds, not one uniform
+    // stone per block. Follow the seam through adjacent, independently
+    // transformed pieces. A cross-cutting dyke darkens the foot of the
+    // bluff. Thin quartz survives along only one edge of the intrusion.
+    float span = max(length(dx),length(dy));
+    float2 run = float2(contact.y+.38*contact.x,contact.x-.20*contact.y);
+    float horizon = i.world.y-.19*run.x+.052*run.y;
+    float foldBed = sin(.088*run.x+.164*horizon+.72*intrusion);
+    float wrinkle = .76*sin(.213*run.y+.19*horizon+.6*foldBed)
+                  + .58*(bed-.54)+.62*(seam-.49)+.17*(chipHeight-.56);
+    float lensBed = horizon+wrinkle;
+    float bedding = sin(1.32*lensBed+.5*foldBed);
+    float splitBed = sin(5.37*lensBed+.87*sin(.53*run.x)+1.04*foldBed);
+    float ledgeEdge = smoothstep(-.18,.52,bedding+.48*(bed-.53));
+    float stratum = lerp(.52,ledgeEdge,1-smoothstep(.59,2.8,span));
+    float sharp = 1-smoothstep(.13,.71,span);
+    float dykeAxis = sin(.34*run.y+.061*run.x-.21*i.world.y+.68*foldBed);
+    float intrusionEdge = dykeAxis+.43*(face.section.z-.54)+.33*(wash-.43);
+    float sheet = smoothstep(.48,.81,intrusionEdge)*smoothstep(.31,.59,face.section.x+.34*channel);
+    float seamWhite = (1-smoothstep(.025,.102,abs(intrusionEdge-.61)))*
+        smoothstep(.36,.75,seam+.14*crystal)*sharp;
+    float ripple = sharp*splitBed*(.071+.053*deposit.z);
+    float3 darkBed = lerp(float3(.047,.055,.059),float3(.091,.075,.056),deposit.x);
+    float3 fabric = darkBed*grain*(.63+.55*flake+.16*quartz);
+    float fresh = saturate(.17*thread+.29*crystal+.28*quartz+.27*flake);
+    float mantle = saturate(.21+.39*(1-stratum)+.48*sheet+.11*channel-.17*fresh);
+    float weight = saturate(.90+.10*_RidgeGroveStudy.w-.21*deposit.z);
+    rock = lerp(rock,fabric,weight*mantle);
+    rock *= clamp(.89+.16*stratum+ripple-.09*weakLayer,.63,1.17);
+    rock = lerp(rock,calcite,.37*seamWhite*(1-.77*damp));
+    rock *= lerp(1,float3(.56,.62,.65),soak*(.28+.72*channel));
+
+    // Break through the broad folded pigment with three independent
+    // families. A joint dies out with distance along the fault. Chipped
+    // granite, open shale and softer beds weather at different spacings.
+    float3 schist = normalize(.56*up+.17*strike-.86*crossBed);
+    float3 jointNormal = normalize(.93*strike+.34*up+.21*crossBed);
+    float deviation = .75*(seam-.58)+.42*(bed-.57)+.12*(chipHeight-.57);
+    // Warp all three joint sets by common bed-scale pressure. The dip
+    // changes slowly across the outcrop. Shorter flakes die in hard rock.
+    float buckle = .38*sin(.94*i.world.y+.21*contact.x-.43*contact.y)+
+                   .21*sin(.39*i.world.y-.34*contact.x+.17*contact.y);
+    float ravel = .29*(split-.53)+.63*(wash-.40)+.25*(chipHeight-.49);
+    float3 strata = RockBreak(i.world,dx,dy,ash,1.49,.064,
+        deviation+.35*buckle+.31*ravel,241,.61+.53*(seam-.46)-.55*joint);
+    float3 fissile = RockBreak(i.world,dx,dy,schist,.68,.026,
+        .47*deviation-.25*buckle+.13*(bed-.61),199,.44+.83*(split-.51)+.21*oxide);
+    float3 rift = RockBreak(i.world,dx,dy,jointNormal,2.68,.105,
+        .77*ravel+.39*(bed-.56)+.49*buckle,389,
+        .37+.61*(seam-.4)+.35*cut);
+    float3 fault = dot(deposit,float3(.97,.19,.28))*strata+
+        dot(deposit,float3(.12,.21,.84))*fissile+
+        dot(deposit,float3(.37,.93,.32))*rift;
+    float cavity=saturate(fault.x);
+    float shadowBreak=saturate(cavity+.14*joint+.08*cut);
+    float3 shear=strata.z*ash*(.24+.42*deposit.x)
+        +fissile.z*schist*(.17+.47*deposit.z)+rift.z*jointNormal*(.28+.49*deposit.y);
+    // Expose a thin fresh break or a ferruginous edge above a shadowed root.
+    float paleLip=saturate(fault.y)*(1-soak*.76);
+    float3 margin=lerp(float3(.151,.089,.037),calcite,.25+.64*quartz);
+    rock=lerp(rock,margin,paleLip*(.25+.33*flake));
+    // Break the continuous soft waxy film into chipped faces. Retain
+    // the colour of the parent rock and the value of the dipped scan.
+    // The exposed area was integrated in the same projection as the bump.
+    // Fade out proportionately when the footprint exceeds the local scan.
+    float stoneY = dot(face.outcrop,float3(.25,.62,.13));
+    float3 rockTint = (face.outcrop+.043*face.exposedArea)/max(.001,stoneY+.043*face.exposedArea);
+    float mass = saturate(.81+.32*_RidgeGroveStudy.w-.34*soak);
+    float lower = -.41*face.exposedArea;
+    float upper = .55*face.exposedArea;
+    float chips = clamp(4.6*(stoneY-.159*face.exposedArea),lower,upper);
+    rock *= (1+mass*chips)*lerp(1,clamp(rockTint,.68,1.24),.59*mass*face.exposedArea);
+    // Laminae split along the dipping fault, then peter out in the
+    // tougher intrusions. Keep their edge on the exposed side of the cut.
+    float3 splitAxis = normalize(ash+.19*crossBed*deposit.z+.093*strike);
+    float parting = .081*(seam-.57)+.044*(split-.54)+.16*buckle+.083*ravel;
+    float3 lamina = RockBreak(i.world,dx,dy,splitAxis,.328,.014,parting,117,
+        dot(deposit,float3(.61,.08,.82))+.15*weakLayer-.37*joint);
+    float cleft = saturate(shadowBreak+.61*lamina.x);
+    float glint = saturate((.38*lamina.y+.17*fault.y)*(1-cleft)*(1-soak));
+    rock = lerp(rock,lerp(margin,calcite,.53),glint);
+    rock*=1-.75*cleft;
+    shear += splitAxis*lamina.z*.54;
+    shear *= 1.18+.24*deposit.z;
+    // Grain in shadow survives diffuse lighting. Keep an unbroken
+    // extension over bevels at centimetre scale and withdraw before
+    // those grains can alias in a moving command view.
+    UNITY_BRANCH if(resolvable>0)
+    {
+        float grit=face.grit;
+        float cement=clamp(.18+2.04*grit,.53,1.43);
+        float darkGrain=1-smoothstep(.235,.381,grit);
+        float pearl=smoothstep(.448,.603,grit)*(1-soak)*(1-cavity);
+        float3 crystalBed=rock*cement*(1-darkGrain*(.26+.36*deposit.y));
+        crystalBed+=pearl*lerp(float3(.078,.056,.028),float3(.104,.099,.084),deposit.y);
+        rock=lerp(rock,crystalBed,resolvable);
+    }
+
+    // Project the combined slopes once. Keep broad fractures in scale
+    // with their mineral even on the bevels of tilted, planted fragments.
+    float3 tilt = face.tilt*(1.01+.58*cut+.34*weakLayer)
+                +face.gritTilt*(.77*resolvable);
+    // Groove height rises on its positive side. Subtract this tangential
+    // gradient. The receiving normal continues to own the base slope.
+    tilt -= shear;
+    rockNormal = normalize(rockNormal+tilt-grade*dot(grade,tilt));
+    finish = clamp(.56*finish+.32+.11*deposit.x+.06*joint-.10*deposit.z*flake-.23*soak,.33,.93);
+
+    // Loose soil rests on shelves. On the steepest rock, retain thick
+    // growth only in a recessed, damp fracture. The mineral survives
+    // through the thin grey-green lichen on the drier shoulders.
+    float pore = lerp(0,.4-face.grit,resolvable);
+    float shelf = smoothstep(.35,.91,support+.13*joint-.09*deposit.z*flake);
+    float catchment = .44*pocket+.28*channel+.21*cut+.48*cleft;
+    float hollow = smoothstep(.24,.82,catchment+1.71*recess+.83*pore);
+    float shelter = saturate(.51*shelf+.47*hollow+.14*habitat.y+.12*shadowBreak);
+    float nursery = .38*habitat.y+.39*damp+.16*channel+.16*habitat.x-.19*quartz;
+    float crust = smoothstep(.17,.53,nursery+.17*flake+.47*(bed-.575))*(1-foot);
+    float mat = smoothstep(.32,.81,nursery+.18*shelf+.14*hollow);
+    float catchLip = smoothstep(.29,.65,.45*stratum+.26*channel+.23*hollow+.21*habitat.x);
+    float cover = saturate(mat+.35*catchLip*shelter)*
+        (shelf+(1-shelf)*hollow*.88)*(1-foot);
+    UNITY_BRANCH if ((cover>0 || crust>0) && _LitterMetres>0)
+    {
+        float4 leaf,fibre;
+        float3 tufts;
+        RidgeRootSkin(i.world,dx,dy,grade,leaf,fibre,tufts);
+        float rim = saturate(.5+2.7*(leaf.a-.416)+1.74*(fibre.z-.608));
+        float islands = smoothstep(.48,.83,rim+.37*(damp-.5)+.43*(wash-.40)+1.3*pore);
+        float rind = saturate(crust*islands*(.55+.36*channel+.23*flake+.21*catchLip))*(1-.74*paleLip);
+        float3 patina = lerp(float3(.218,.187,.108),float3(.093,.119,.068),damp);
+        patina *= .54+.54*rim+.64*(leaf.g-.156);
+        rock = lerp(rock,patina*grain,.64*rind);
+        float clump = smoothstep(.29,.77,.16+.40*shelter+.60*(fibre.z-.60)
+            +.85*(leaf.a-.42)+.23*damp-.32*quartz+.89*recess+.62*pore);
+        cover *= .13+.87*clump;
+        float3 soil = leaf.rgb*float3(.42,.41,.47)+float3(.013,.008,.004);
+        float3 moss = CushionColour(damp,fibre.z)*(.44+.64*rim+1.1*leaf.g);
+        float litter = shelf*(1-smoothstep(.28,.76,damp+.36*(fibre.z-.61)+.42*(leaf.a-.42)));
+        float3 skin = lerp(moss,soil,litter)*(.43+.81*fibre.z);
+        rock = lerp(rock,skin,cover);
+        float planted = max(cover,.24*rind);
+        float3 cushion = normalize(grade+.83*tufts);
+        rock *= 1-.28*cleft*planted;
+        rockNormal = normalize(lerp(rockNormal,cushion,planted));
+        float nap = max(.78,fibre.w)-.15*_RidgeClimate.y;
+        finish = lerp(finish,nap,saturate(1.31*planted));
+    }
+    // Tidal darkening follows signed freeboard and trapped moisture.
+    // The water still owns its reflection and the submerged roughness.
+    rock *= lerp(1,float3(.34,.42,.45),foot*(.68+.32*damp));
+    // Reserve high reflectance for narrow crystalline breaks. This
+    // compression stays local to the diffuse mineral under every sky.
+    float hot = max(0,dot(rock,float3(.25,.62,.13))-.17);
+    rock *= rcp(1+hot*(1.49-.83*seamWhite));
+    finish = lerp(finish,.24+.15*joint,foot*smoothstep(-.12,.06,freeboard));
+    albedo = lerp(albedo,rock,exposure);
+    n = normalize(lerp(n,rockNormal,exposure));
+    roughness = lerp(roughness,finish,exposure);
+    dryGround *= 1-exposure;
+}
 
 // CU-N01. The footing and optional service bend are independent reported
 // records. Follow the dry receiver and reuse its registered aggregate.
@@ -102,7 +784,7 @@ void RidgeLanding(float2 position,float4 yard,float4 service,float2 footprint,fl
     UNITY_BRANCH if (_BallastMetres>0 && firm*landing<1)
     {
         float4 stone,bed;
-        GroundBed(_Ballast,_BallastResponse,_BallastMetres,position,dx,dy,stone,bed);
+        GroundBed(_Ballast,_BallastResponse,_BallastMetres,position,dx,dy,position,stone,bed);
         float fan = saturate(.32+.61*margin+.33*berm+.31*(scuff.x-.5)+.24*(moisture-.5));
         pebble = smoothstep(.31,.72,stone.a+.21*(fan-.5)+.19*(grain-.5));
         float strength = saturate(.54+.27*fan+.24*pebble-.46*wheel)*(1-chips);

@@ -20,13 +20,12 @@ namespace Crossing
         private const string CampusSiteHint="Click the ground or press Enter to confirm. Right-click or Esc cancels.";
         private static CampusReport WorksGhost(DuelView v,int x,int y,int heading)=>new CampusReport
         {
-            X=x,Y=y,Phase=SitePhase.Cold,Independent=v.Own!=Side.FarShore,WorldScale=v.Layout.WorldScale,Heading=heading
+            X=x,Y=y,Phase=SitePhase.Cold,Independent=v.Own!=Side.FarShore,Heading=heading
         };
         private static string WorksSize(DuelView v,bool anchor=false)
         {
             var ghost=WorksGhost(v,0,0,0);
             ghost.Committed=anchor;
-            if (!v.Layout.WorldScale && v.Own==Side.FarShore) return $"{ghost.Width(v.Own)*.001f:g} m";
             return $"{ghost.Width(v.Own)*.001f:g} × {ghost.Depth(v.Own)*.001f:g} m";
         }
 
@@ -47,9 +46,9 @@ namespace Crossing
 
         private void BeginCampusSite(DuelView v,int actor)
         {
-            if(!CanCommand || !campusOpen || planning && !v.Layout.WorldScale || view!=v || !v.Layout.FreePlacement) return;
+            if(!CanCommand || !campusOpen || view!=v || !v.Layout.FreePlacement) return;
             CancelBuild();
-            if (v.Layout.WorldScale) aimHeading=v.HomeWorks.Heading;
+            aimHeading=v.HomeWorks.Heading;
             campusActor=actor;
             campusSeat=v.Seat;
             campusSurvey=v.Layout.Fingerprint;
@@ -63,7 +62,7 @@ namespace Crossing
         private bool CheckCampusSite(DuelView v)
         {
             if(!PlacingCampus) return false;
-            if(CanCommand && (!planning || v.Layout.WorldScale) && v.Layout.FreePlacement && v.Seat==campusSeat &&
+            if(CanCommand && v.Layout.FreePlacement && v.Seat==campusSeat &&
                 v.Layout.Fingerprint==campusSurvey && v.ConfigRevision==campusRevision &&
                 v.HomeWorks.Health>0 && v.HomeWorks.Builder==0)
             {
@@ -100,7 +99,7 @@ namespace Crossing
             if(!TrySiteGround(v,pixel,out int x,out int y))
             { Notice("Aim at the ground to choose a works site."); return false; }
             var d=new Directive(Maneuver.SiteWorks,campusActor.GetValueOrDefault(),x,y,
-                v.Layout.WorldScale ? aimHeading??0 : 0,v.Layout.WorldScale ? Travel : OrderFlags.None);
+                aimHeading??0,Travel);
             string reason=CampusReport.Preview(v,d.Unit,x,y,d.Heading);
             if(reason.Length!=0) { Notice(reason); return false; }
             if(!Send(d)) return false;
@@ -148,7 +147,7 @@ namespace Crossing
         private void DrawCampusGhost(DuelView v)
         {
             var scene=ridge;
-            if(!campusOpen || !v.Layout.FreePlacement || !CanCommand || planning && !v.Layout.WorldScale || clean || scene==null) return;
+            if(!campusOpen || !v.Layout.FreePlacement || !CanCommand || clean || scene==null) return;
             var k=v.HomeWorks;
             void Mark((int X,int Y) point,string label)
             {
@@ -160,7 +159,7 @@ namespace Crossing
             }
             bool fs=v.Own==Side.FarShore;
             bool choosing=PlacingCampus;
-            int heading=v.Layout.WorldScale ? choosing ? aimHeading??0 : k.TargetHeading : 0;
+            int heading=choosing ? aimHeading??0 : k.TargetHeading;
             if(!choosing && k.Online)
             {
                 if(fs || k.Independent) Mark(k.Door(v.Layout,v.BankOf(v.Seat)),"Access");
@@ -205,7 +204,7 @@ namespace Crossing
                 DrawSiteFootprint(site.Footprint(v.Seat,v.Own),room?White:Amber);
                 if(!room) return;
             }
-            if (v.Layout.WorldScale && !trafficHints) return;
+            if (!trafficHints) return;
             Mark(CampusReport.DoorAt(v.Layout,v.Own,x,y,false,heading),"Access");
             if(!fs) return;
             Mark(CampusReport.DoorAt(v.Layout,v.Own,x,y,true,heading),"Unload");

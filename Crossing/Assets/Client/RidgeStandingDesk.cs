@@ -286,7 +286,7 @@ namespace Crossing
                 }
             }
             if(!ordersOpen) return;
-            if (v.Layout.WorldScale) DrawIntentChoices(v,t);
+            DrawIntentChoices(v,t);
             ui.Card(OrdersCard);
             void Note(int y,string text,Color colour,int size=16,bool strong=false,string compact="") =>
                 CommandLine(new Rect(32,y,468,25),text,size,colour,strong,compact);

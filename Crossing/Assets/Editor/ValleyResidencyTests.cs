@@ -6,7 +6,6 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 using Mode = Crossing.ValleyComposite.Mode;
-using Stage = Crossing.RidgeWorkload.Stage;
 
 namespace Crossing.Editor
 {
@@ -53,15 +52,15 @@ namespace Crossing.Editor
             var residency=new ValleyResidency();
             foreach (var wanted in new[]{Mode.Reference,Mode.Mip1})
             {
-                Check(residency.Select(wanted,true,false)==Mode.Detail && residency.Deferred,
+                Check(residency.Select(wanted,false)==Mode.Detail && residency.Deferred,
                     "A new survey allocated a distant pair under pressure.");
-                Check(residency.Select(wanted,true,true)==wanted && !residency.Deferred,
+                Check(residency.Select(wanted,true)==wanted && !residency.Deferred,
                     "A stable survey did not recover its requested quality.");
-                residency.Select(wanted,true,false);
-                residency.Select(wanted,false,false);
-                Check(!residency.Deferred,"A legacy map inherited a deferred distant pair.");
+                residency.Select(wanted,false);
+                Check(residency.Select(Mode.Detail,false)==Mode.Detail && !residency.Deferred,
+                    "Explicit detail retained a pending distant bake.");
             }
-            Check(residency.Select(Mode.Detail,true,false)==Mode.Detail && !residency.Deferred,
+            Check(residency.Select(Mode.Detail,false)==Mode.Detail && !residency.Deferred,
                 "Recovery would override the reference control.");
         }
 
@@ -95,33 +94,24 @@ namespace Crossing.Editor
         {
             Check(SystemInfo.supportsAsyncGPUReadback && SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal,
                 "Offscreen Metal readback required.");
-            var coast=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithCoast().AtScale();
-            var wild=coast.WithBights().WithSites(Array.Empty<RidgeSite>());
+            var mapped=RollBank(true).WithSites(Array.Empty<RidgeSite>());
             // An unpaved subregion crossing both banks, including odd mip heights.
             const int width=512,height=82;
-            var roads=new byte[width*height];
-            Array.Fill(roads,byte.MaxValue);
             var stone=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
             var owned=new List<Object>();
             var canopy=Resources.Load<Texture2D>("Valley/Canopy");
             Texture2D? parcels=null,soil=null;
             void Bind(RidgeMap map)
             {
-                ValleyTerrain.BindParcels(map,roads,width,height,height/2,stone,ref parcels,ref soil,owned);
-                if (map.Wilds) stone.SetTexture("_Canopy",canopy);
-                stone.SetFloat("_CanopyMix",map.Wilds ? 1 : 0);
+                ValleyTerrain.BindParcels(map,width,height,height/2,stone,ref parcels,ref soil,owned);
+                stone.SetTexture("_Canopy",canopy);
+                stone.SetFloat("_CanopyMix",1);
             }
-            bool Trim(Stage stage,RidgeMap map,bool trim=true) =>
-                ValleyResidency.Retire(stage,trim,map,stone,ref parcels,ref soil,owned);
             try
             {
-                // Reuse the unpaved patch across both river banks. On the
-                // estuary a steep face cannot be drilled, even if it was
-                // farmland on the old flat survey. Check the actual parcel
-                // texels against grades in public survey millimetres.
-                var estuary=coast.WithEstuary().WithSites(Array.Empty<RidgeSite>());
-                Bind(estuary);
-                Check(stone.GetFloat("_EstuarySoil")==1,"Estuary material was inactive.");
+                // Check actual parcel texels against the public survey.
+                Bind(mapped);
+                Check(stone.GetFloat("_Cultivated")==1,"Survey soil was inactive.");
                 // The common 15% watershed flank used to saturate like a
                 // cliff. A uniform incline must retain topsoil and leave
                 // headroom for a convex break. Reject the old blanket case.
@@ -137,11 +127,11 @@ namespace Crossing.Editor
                 for(int col=1;col<width;col+=4)
                 {
                     int x=RidgeLayout.OriginX+500*(col-width/2)+250;
-                    int y=estuary.MainY-500*(row-height/2)-250;
+                    int y=mapped.MainY-500*(row-height/2)-250;
                     if (Math.Abs(x-RidgeLayout.OriginX)<RidgeMap.ReliefShoe) continue;
                     const int reach=6000;
-                    int dx=estuary.Grade(x+reach,y)-estuary.Grade(x-reach,y);
-                    int dz=estuary.Grade(x,y+reach)-estuary.Grade(x,y-reach);
+                    int dx=mapped.Grade(x+reach,y)-mapped.Grade(x-reach,y);
+                    int dz=mapped.Grade(x,y+reach)-mapped.Grade(x,y-reach);
                     if(dx*dx+dz*dz<(reach/5)*(reach/5)) continue; // At least 10% grade.
                     int depth=4*(row*width+col)+1;
                     faces.Add(depth);
@@ -150,93 +140,50 @@ namespace Crossing.Editor
                 Check(faces.Count>0 && Unworked(),"Estuary steep terrain was missing or drilled.");
                 contour[faces[0]]=255;
                 Check(!Unworked(),"Accepted a worked strip cutting across the steep face.");
-                Debug.Log($"Ground contours {estuary.Code} steep faces clear={faces.Count}");
-                // Signed 212999A1 at 35 m showed the dry inland road.
-                // Match the two banks and the GPU binding, with the
-                // untapered north street as a deliberately wrong control.
-                Vector4 ribbon=stone.GetVector("_ServiceWidths");
-                float taper=stone.GetFloat("_ServiceTaper");
-                float Half(float x,float z) => ValleyTerrain.ServiceRoadHalfWidth(estuary,x,z);
-                bool Fits(float widthMetres) => Mathf.Approximately(widthMetres,1.63f);
-                Check(ribbon.z>0 && ribbon.w>ribbon.z && Half(ribbon.z,0)==ribbon.x &&
-                    Half(-ribbon.z,estuary.BypassZ)==ribbon.y &&
-                    Mathf.Approximately(Half(0,estuary.MiddleZ),(ribbon.x+ribbon.y)*.5f) &&
-                    Mathf.Approximately(Half(-ribbon.w,0),ribbon.x-taper) &&
-                    Fits(Half(-203.908f,290.3f)) && Fits(Half(203.908f,290.3f)) &&
-                    Fits(ribbon.y-taper) && !Fits(ribbon.y),"Service ribbon taper disagrees with its terrain.");
-                // Stage a straight public R8 road in the unpaved control.
-                // Read the GPU's soil moisture, including the no-road case.
-                var unpaved=Read(soil!)[0];
-                const int roadX=112;
-                for(int k=0;k<roads.Length;k++)
-                {
-                    float distance=Mathf.Abs((k%width+.5f-width*.5f)*.5f-roadX);
-                    roads[k]=(byte)Mathf.RoundToInt(byte.MaxValue*Mathf.Clamp01(distance/8));
-                }
-                Bind(estuary);
-                bool DampShoulder(byte[] result)
-                {
-                    for(int i=0;i<result.Length;i+=4)
-                    {
-                        float x=((i/4)%soil!.width+.5f)*2-width*.25f;
-                        float offset=Mathf.Abs(x-roadX);
-                        if (offset>2 && offset<5 && result[i]>unpaved[i]) return true;
-                    }
-                    return false;
-                }
-                Check(DampShoulder(Read(soil!)[0]) && !DampShoulder(unpaved),
-                    "Missing or spurious road runoff at the planted verge.");
-                Array.Fill(roads,byte.MaxValue);
-                // The pre-Bights survey has the same inland holdings. Its
-                // full-depth rows give a control independent of the new soil
-                // response. Check G on the GPU, excluding cut edges, loading
-                // traces and old woodland. Check for both worked ground and
-                // thinner patches away from the boundaries.
-                Bind(coast.WithFlanks().WithSites(Array.Empty<RidgeSite>()));
-                Check(stone.GetFloat("_EstuarySoil")==0,"Estuary material survived a return to the old survey.");
-                var control=parcels!.GetPixelData<byte>(0).ToArray();
+                Debug.Log($"Ground contours {mapped.Code} steep faces clear={faces.Count}");
+                // A missing drainage channel must fail independently of
+                // whether a field is steep enough to carry cultivated soil.
+                var fields=Read(parcels!);
+                var roots=Read(soil!);
+                // Use current parcel channels and make an independently
+                // uniform control without changing the bound texture.
+                var flat=(byte[])fields[0].Clone();
                 bool BrokenSwath(byte[] candidate)
                 {
                     bool worked=false, thinner=false;
-                    for (int i=0;i<control.Length;i+=4)
+                    for (int i=0;i<candidate.Length;i+=4)
                     {
-                        if (control[i+1]!=255 || control[i+2]!=128 || control[i+3]!=255 ||
-                            candidate[i]!=control[i] || candidate[i+2]!=128 || candidate[i+3]!=255) continue;
+                        if (candidate[i+2]!=128 || candidate[i+3]!=255) continue;
                         worked |= candidate[i+1]==255;
                         thinner |= candidate[i+1]>0 && candidate[i+1]<255;
                     }
                     return worked && thinner;
                 }
-                Bind(wild);
-                var fields=Read(parcels!);
-                var roots=Read(soil!);
-                Check(BrokenSwath(fields[0]) && !BrokenSwath(control),
+                for(int i=1;i<flat.Length;i+=4) flat[i]=255;
+                Check(BrokenSwath(fields[0]) && !BrokenSwath(flat),
                     "Field interiors lost their soil response or the uniform control passed.");
                 Check(Array.Exists(fields[0],v=>v!=0) && Array.Exists(roots[0],v=>v!=0),
                     "Empty survey cannot prove recovery.");
                 parcels!.Apply(false,true);
                 soil!.Apply(false,true);
-                Check(!Trim(Stage.Uploads,wild) && !parcels.isReadable && !soil.isReadable,
-                    "Retired a live survey or retained its CPU copy.");
+                Check(!parcels.isReadable && !soil.isReadable,"Survey retained its CPU copy.");
                 Same(fields,parcels);
                 Same(roots,soil);
 
-                var inactive=RidgeMap.Reference;
-                Bind(inactive);
-                Check(!Trim(Stage.Distant,inactive) && !Trim(Stage.Uploads,inactive,false),
-                    "Inactive pair released early or between trim intervals.");
-                owned.Remove(soil!);
+                // A survey switch retires generated, no-longer-readable
+                // textures. Refuse a foreign owner before changing the slot.
+                owned.Remove(soil);
                 bool rejected=false;
-                try { Trim(Stage.Inactive,inactive); }
+                try { RidgeWorkload.PrepareWrite(ref soil,owned); }
                 catch (InvalidOperationException) { rejected=true; }
                 finally { owned.Add(soil!); }
-                Check(rejected && owned.Contains(parcels!) && stone.GetTexture("_Parcels")==parcels &&
-                    stone.GetTexture("_Habitat")==soil,"Partial retirement of a foreign survey.");
-                Check(Trim(Stage.Inactive,inactive) && !Trim(Stage.Uploads,inactive) && parcels==null &&
-                    soil==null && owned.Count==0 && stone.GetTexture("_Parcels")==null &&
-                    stone.GetTexture("_Habitat")==null && stone.GetTexture("_Canopy")==null && canopy,
-                    "Stale binding, duplicate release or destroyed shared scan.");
-                Bind(wild);
+                Check(rejected && owned.Contains(parcels) && stone.GetTexture("_Parcels")==parcels &&
+                    stone.GetTexture("_Habitat")==soil,"Released a foreign survey texture.");
+                RidgeWorkload.PrepareWrite(ref parcels,owned);
+                RidgeWorkload.PrepareWrite(ref soil,owned);
+                Check(parcels==null && soil==null && owned.Count==0 && canopy,
+                    "Stale texture ownership or destroyed shared scan.");
+                Bind(mapped);
                 Check(owned.Count==2 && stone.GetTexture("_Canopy")==canopy &&
                     stone.GetTexture("_Parcels")==parcels && stone.GetTexture("_Habitat")==soil,
                     "Survey pair was not rebound on demand.");
@@ -275,19 +222,14 @@ namespace Crossing.Editor
             Check(Centre()==(0,128),"Submerged receiver inherited terrestrial shade.");
         }
 
-        // Exercise the ordinary generator and an explicit earlier choice.
-        // Neither a default regression nor a silently upgraded old survey
-        // should be able to hide an unbound soil layer.
-        private static RidgeMap RollBank(bool compact,bool historical=false)
+        private static RidgeMap RollBank(bool compact)
         {
             int cover=RidgeConfig.Standard.CoverCount;
-            var template=historical ? RidgeMap.Generate(68231,compact,cover).WithFrontier(true,true)
-                .WithCoast().WithBights() : null;
-            int expected=historical ? RidgeMap.BightVersion : RidgeMap.EstuaryVersion;
-            Check(RidgeMap.TryRollBoard(68231,compact,cover,template,out var map) &&
-                map.BoardVersion==expected && map.Relief!=historical && map.Estuary!=historical &&
-                map.Width==RidgeMap.WidthMetres(compact,true),$"Expected coastal survey v{expected}.");
-            return map.AtScale();
+            Check(RidgeMap.TryRollBoard(68231,compact,cover,null,out var map) &&
+                map.Coast!.Cuts.Length>0 &&
+                map.Tributaries.Length>0 && (map.Width,map.Height)==RidgeMap.SurveyDimensions(compact),
+                "Fresh survey omitted a coastline, inlet or requested dimensions.");
+            return map;
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -298,33 +240,16 @@ namespace Crossing.Editor
         {
             CheckBankProfile();
             // This public strip must reach past the last inland texel.
-            // Exercise both widths, a non-coastal return and reconstruction.
+            // Exercise both widths, a return to the lobby and reconstruction.
             var stone=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
             var owned=new List<Object>();
             Texture2D? strip=null;
             void Bind(RidgeMap map) => ValleyTerrain.BindBankFloor(map,stone,ref strip,owned);
             try
             {
-                (Vector4 Area,int Width,int[] Level,byte[] Raw)? apron=null;
-                foreach(var (version,compact) in new[]{(RidgeMap.BightVersion,false),(RidgeMap.BightVersion,true),
-                    (RidgeMap.ReliefVersion,false),(RidgeMap.CapeVersion,false),(RidgeMap.HeadlandVersion,true),
-                    (RidgeMap.OutcropVersion,false),(RidgeMap.ForelandVersion,false),
-                    (RidgeMap.EstuaryVersion,false),(RidgeMap.EstuaryVersion,true)})
+                foreach(bool compact in new[]{false,true})
                 {
-                    var legacy=RidgeMap.Generate(compact ? 615 : 68231,compact).WithFrontier(!compact,true)
-                        .WithWilds().WithCoast().WithFlanks().AtScale();
-                    var capes=legacy.WithCapes();
-                    var map=(version switch
-                    {
-                        RidgeMap.BightVersion=>RollBank(compact,true),
-                        RidgeMap.EstuaryVersion=>RollBank(compact),
-                        RidgeMap.ReliefVersion=>legacy.WithRelief(),
-                        RidgeMap.HeadlandVersion=>capes.WithHeadlands(),
-                        RidgeMap.OutcropVersion=>capes.WithOutcrops(),
-                        RidgeMap.ForelandVersion=>capes.WithForeland(),
-                        _=>capes
-                    }).WithSites(Array.Empty<RidgeSite>());
-                    Check(map.BoardVersion==version,"Wrong coastal profile in bank readback.");
+                    var map=RollBank(compact).WithSites(Array.Empty<RidgeSite>());
                     Bind(map);
                     var axes=stone.GetVector("_BankAxes");
                     Check(axes.y>0 && Mathf.Abs(axes.x-RidgeCoast.RockStrike*axes.y)<1e-6f &&
@@ -332,7 +257,7 @@ namespace Crossing.Editor
                         axes.z==axes.y && axes.w == -axes.x,"Ground grain left the surveyed strike.");
                     var area=stone.GetVector("_BankArea");
                     var coast=map.Coast!;
-                    int south=map.Estuary ? map.Bottom : map.ShelfTop;
+                    int south=map.Bottom;
                     Check(strip!=null && stone.GetTexture("_BankFloor")==strip && owned.Count==1 &&
                         !strip.isReadable && strip.format==TextureFormat.RGBA32 && !strip.isDataSRGB &&
                         strip.width*2>=area.z-.001f && strip.height*2>=area.w-.001f &&
@@ -340,7 +265,6 @@ namespace Crossing.Editor
                         Mathf.Abs(area.x+area.z-(coast.Right-RidgeLayout.OriginX)*.001f)<.001f &&
                         Mathf.Abs(area.y-(map.MainY-south)*.001f)<.001f,
                         "Missing or misregistered coastal strip.");
-                    if (map.Estuary)
                     {
                         // A north-only texture used to pass every northern
                         // check while dropping both mainland returns.
@@ -449,40 +373,17 @@ namespace Crossing.Editor
                     for (int n=0;n<grades.Length;n+=31)
                         if (!Registered(n,data[4*n+2],data[4*n+3]))
                             throw new InvalidOperationException($"Changed bank relief {map.Code} [{n%width},{n/width}] BA={data[4*n+2]},{data[4*n+3]}");
-                    // The V18 and V19 districts share weather, historic
-                    // grove footprints and texture registration. Only the
-                    // two raised shoulders across the relay are sampled
-                    // here. A correct peak elsewhere can hide a stale bake.
-                    if (version==RidgeMap.OutcropVersion) apron=(area,width,grades,data);
-                    if (version==RidgeMap.ForelandVersion)
+                    // Corrupt each measured channel independently, including
+                    // both banks, so a stale but nonempty bake cannot pass.
+                    int rejectedBanks=0;
+                    for(int i=0;i<grades.Length;i+=31)
                     {
-                        var old=apron ?? throw new InvalidOperationException("Missing V18 relief control.");
-                        Check(old.Area==area && old.Width==width && old.Level.Length==grades.Length,
-                            "The foreland moved the public bank texture.");
-                        const int relayX=-215000, relayY=-400000;
-                        int left=0,right=0,deposited=0;
-                        for (int i=0;i<grades.Length;i++)
-                        {
-                            int k=4*i;
-                            if (old.Raw[k]!=data[k] || old.Raw[k+1]!=data[k+1])
-                                throw new InvalidOperationException($"Foreland changed moisture or copse at {i%width},{i/width}.");
-                            if (grades[i]<=old.Level[i]) continue;
-                            int x=coast.Left+(int)Math.Round((i%width+.5)*(coast.Right-coast.Left)/width);
-                            int y=map.MainY-Mathf.RoundToInt(1000*(area.y+(i/width+.5f)*dz));
-                            if (Math.Abs(x-relayX)>RidgeCoast.DockHalf || Math.Abs(y-relayY)>RidgeCoast.DryLength) continue;
-                            byte shadow=data[k+2],fine=data[k+3];
-                            if (!Registered(i,shadow,fine))
-                                throw new InvalidOperationException($"Foreland shade or fines at {x},{y} BA={shadow},{fine}.");
-                            if (!Registered(i,old.Raw[k+2],fine))
-                            {
-                                if (x<relayX) left++;
-                                if (x>relayX) right++;
-                            }
-                            if (!Registered(i,shadow,old.Raw[k+3])) deposited++;
-                        }
-                        Check(left>0 && right>0 && deposited>0,"Stale outcrop shade or fines passed the relay.");
-                        Debug.Log($"Foreland relief {map.Code} stale shadow rejected={left}/{right} fines={deposited}");
+                        int a=i*4;
+                        if (!Registered(i,(byte)(data[a+2]^128),data[a+3]) &&
+                            !Registered(i,data[a+2],(byte)(data[a+3]^128)))
+                            rejectedBanks|=i%width<middle ? 1 : 2;
                     }
+                    Check(rejectedBanks==3,"A stale shade or sediment channel survived on one bank.");
                     byte peak=data[4*skyPeak+2], deposit=data[4*skyPeak+3];
                     Check(Registered(skyPeak,peak,deposit) && !Registered(skyPeak,0,deposit) &&
                         !Registered(skyPeak,peak,(byte)(deposit^128)),"Invalid sky or sediment accepted.");
@@ -501,14 +402,16 @@ namespace Crossing.Editor
                     Check(centres>0,"Missing coastal grove control.");
                     owned.Remove(strip);
                     bool refused=false;
-                    try { Bind(legacy); }
+                    try { Bind(map); }
                     catch (InvalidOperationException) { refused=true; }
                     finally { owned.Add(strip!); }
                     Check(refused && stone.GetTexture("_BankFloor")==strip &&
                         stone.GetVector("_BankArea")==area,"Released an unowned bank.");
-                    Bind(legacy);
-                    Check(strip==null && owned.Count==0 && stone.GetTexture("_BankFloor")==null &&
-                        stone.GetVector("_BankArea")==Vector4.zero,"Stale coastal strip.");
+                    var retired=strip;
+                    Bind(map);
+                    Check(retired!=strip && strip!=null && owned.Count==1 && stone.GetTexture("_BankFloor")==strip,
+                        "Stale coastal strip after survey reconstruction.");
+                    Same(chain,strip!);
                     int removed=RidgeFeature.Grove(compact ? 1 : 0,map.GroveCount-1);
                     var clear=map.WithClearings(1UL<<removed);
                     Check(clear.Cleared(removed),"Inactive clearing control.");
@@ -517,7 +420,8 @@ namespace Crossing.Editor
                     Debug.Log($"Bank floor {map.Code} {strip!.width}x{strip.height} mips={chain.Length} woods={woods}");
                 }
                 Bind(RidgeMap.Reference);
-                Check(strip==null && owned.Count==0,"Coastal strip survived return to lobby.");
+                Check(strip!=null && owned.Count==1 && stone.GetTexture("_BankFloor")==strip,
+                    "Lobby failed to bind its own coastal survey.");
             }
             finally
             {
@@ -547,11 +451,7 @@ namespace Crossing.Editor
                 CheckMap("Stone","rock_face_03",2.7f,147,(14,7,55),(12,3,128),(9,13,212));
                 CheckMap("Soil","rocky_terrain_02",90,102,(5,12,48),(6,15,128),(7,14,138));
                 CheckMap("Asphalt","worn_asphalt",2,84,(1,3,67),(8,0,98));
-                // A switch must clear both scan pairs, even on a bank of
-                // identical dimensions. A missing or exchanged channel
-                // must fail independently of the shader's default values.
-                var inland=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().AtScale();
-                var coast=inland.WithCoast();
+                // Every current survey must bind both scan pairs.
                 bool Registered(Material m)=>Mathf.Abs(m.GetFloat("_LitterMetres")-3.001f)<.0001f &&
                     m.GetTexture("_LitterResponse")==Resources.Load<Texture2D>("Valley/BankLitterResponse");
                 bool AggregateBound()=>Mathf.Abs(stone.GetFloat("_BallastMetres")-1.300f)<.0001f &&
@@ -559,23 +459,12 @@ namespace Crossing.Editor
                     stone.GetTexture("_BallastResponse")==Resources.Load<Texture2D>("Valley/BankBallastResponse");
                 bool ForestBound()=>Registered(stone) && Registered(wood) && Registered(trees) &&
                     stone.GetTexture("_Litter")==Resources.Load<Texture2D>("Valley/BankLitter");
-                void Bind(RidgeMap map)
+                void Bind()
                 {
-                    ValleyScene.BindBankLitter(map,stone,wood,trees);
-                    Check(ForestBound() && AggregateBound(),$"Missing forest floor or service bed on {map.Code}.");
+                    ValleyScene.BindBankLitter(stone,wood,trees);
+                    Check(ForestBound() && AggregateBound(),"Missing forest floor or service bed.");
                 }
-                void Clear(RidgeMap map)
-                {
-                    ValleyScene.BindBankLitter(map,stone,wood,trees);
-                    foreach(var material in new[]{stone,wood,trees})
-                        Check(material.GetFloat("_LitterMetres")==0 && material.GetTexture("_LitterResponse")==null,
-                            "A previous survey retained the forest response.");
-                    Check(stone.GetTexture("_Litter")==null,"A previous survey retained forest colour.");
-                    Check(stone.GetFloat("_BallastMetres")==0 && stone.GetTexture("_BallastResponse")==null &&
-                        stone.GetTexture("_Ballast")==null,"A previous survey retained gravel.");
-                }
-                var ordinary=RollBank(false);
-                Bind(ordinary);
+                Bind();
                 foreach(string slot in new[]{"_Litter","_LitterResponse","_Ballast","_BallastResponse"})
                 {
                     var image=stone.GetTexture(slot) as Texture2D ??
@@ -653,19 +542,12 @@ namespace Crossing.Editor
                 Check(!AggregateBound(),"Exchanged gravel maps were accepted.");
                 stone.SetTexture("_Litter",stone.GetTexture("_LitterResponse"));
                 Check(!ForestBound(),"The forest controls accepted exchanged surface maps.");
-                Clear(coast.WithFlanks());
-                Bind(RollBank(false,true));
-                Bind(RollBank(true,true));
-                Bind(RollBank(true));
-                Clear(inland.WithRelief());
-                Bind(coast.WithRelief());
-                Bind(coast.WithOutcrops());
-                Bind(coast.WithForeland());
+                Bind();
                 stone.SetTexture("_BallastResponse",null);
                 Check(!AggregateBound(),"Missing gravel response was accepted.");
                 trees.SetTexture("_LitterResponse",null);
                 Check(!ForestBound(),"Missing conifer response was accepted.");
-                Bind(ordinary);
+                Bind();
 
                 void CheckMap(string role,string scan,float repeat,int mean,params (int x,int y,int expected)[] anchors)
                 {

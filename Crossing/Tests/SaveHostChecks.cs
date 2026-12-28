@@ -260,11 +260,7 @@ internal static partial class NetworkChecks
     {
         try
         {
-            Wait(() =>
-            {
-                session.Poll();
-                return session.Link?.Latest is DuelView v && condition(v);
-            }, label);
+            WaitForHost(session, link => link.Latest is DuelView v && condition(v), label);
         }
         catch (TimeoutException)
         {
@@ -431,12 +427,25 @@ internal static partial class NetworkChecks
     internal static void SavedPractice(string exe, MatchLibrary library)
     {
         int before = library.List().Length;
+        var opening = System.Diagnostics.Stopwatch.StartNew();
         using (var session = new DuelSession(exe, Side.Custodians, Arena.Ridge, false, "127.0.0.1", library:library))
         {
-            Wait(() => { session.Poll(); return session.Link?.Status == "Waiting for opponent"; }, "Saved pair lobby");
+            WaitForLobby(session, "Saved pair lobby");
+            long ready = opening.ElapsedMilliseconds;
             using var guest = DuelSession.Join(Side.FarShore, session.Invite);
-            var west = SavedReport(session, _ => true, "Saved west");
-            SavedReport(guest, _ => true, "Saved guest");
+            DuelView west, east;
+            try
+            {
+                west = SavedReport(session, _ => true, "Saved west");
+                east = SavedReport(guest, _ => true, "Saved guest");
+            }
+            finally
+            {
+                Console.WriteLine($"Saved pair lobby={ready}ms total={opening.ElapsedMilliseconds}ms " +
+                    $"west={session.Link?.Status} guest={guest.Link?.Status}");
+            }
+            RidgePair(west, east);
+            Require(west.Tick == 0 && west.Layout.SameSurvey(east.Layout), "Saved pair opening diverged");
             Require(session.Link!.Send(new Directive(Maneuver.Commit, 1)) && guest.Link!.Send(new Directive(Maneuver.Commit, 1)),
                 "Saved pair deploy");
             SavedReport(session, v => v.Tick > 0, "Saved pair start");
@@ -458,8 +467,9 @@ internal static partial class NetworkChecks
                 "Private replay status missing or disclosed to guest");
         }
         var pair = library.List().Single(e => !e.Solo);
-        var source = library.Read(pair.Id);
+        var source = library.Read(pair.Id, out var verified);
         Require(!pair.CanResume && pair.Winner == 0 && source.StartTick == 0, "Paired replay permissions");
+        CheckedPractice(source, verified);
         RefuseLoad(exe, library, pair, pair.West);
         RefuseLoad(exe, library, pair, pair.West, source.EndTick);
         using (var practice = new DuelSession(exe, pair.West, Arena.Ridge, true, "127.0.0.1", library:library,
@@ -481,6 +491,48 @@ internal static partial class NetworkChecks
         Require(library.List().Length == before + 2, "Practice quit added an unwanted replay");
         Console.WriteLine($"PASS paired {pair.Board} seed={source.Seed} branch={source.EndTick} " +
             $"operation={source.InputCount - 1} original={source.FinalFingerprint}");
+    }
+
+    // Reuse is confined to a verified cursor. Compare with a separately
+    // decoded real opening, then damage only that private copy in memory.
+    private static void CheckedPractice(RecordedMatch source, MatchCursor verified)
+    {
+        var end = verified.VerifiedGame;
+        var copy = RecordedMatch.Decode(source.Encode());
+        try
+        {
+            copy.Practice(copy.EndTick, copy.InputCount - 1, verified);
+            throw new InvalidOperationException("Practice accepted another history's cursor");
+        }
+        catch (ArgumentException error) when (error.ParamName == "point") { }
+        Require(ReferenceEquals(verified.VerifiedGame, end), "Foreign seek disturbed the verified match");
+
+        var separate = copy.Open(copy.StartTick, 0);
+        var original = separate.VerifiedGame;
+        verified.Seek(source.StartTick, 0);
+        var first = verified.VerifiedGame;
+        Require(ReferenceEquals(first.CheckpointSurvey, end.CheckpointSurvey) &&
+            !ReferenceEquals(first.CheckpointSurvey, original.CheckpointSurvey) &&
+            first.SaveState().SequenceEqual(original.SaveState()), "Survey reuse crossed histories or retained a later layer");
+        RidgePair(first.View(0), first.View(1));
+        var practice = source.Practice(source.EndTick, source.InputCount - 1, verified);
+        Require(!end.Solo && end.Winner == 0 && practice.Solo && practice.Winner < 0 &&
+            Headquarters(practice.View(0)).Queued == 1, "Practice changed the original or lost the paid ticket");
+
+        separate.Seek(copy.EndTick);
+        var opening = copy.Timeline.Marks[0].State!;
+        using var fields = new MemoryStream();
+        using var writer = new BinaryWriter(fields);
+        for (int i = 0; i < RidgeMap.Fields; i++) writer.Write(original.CheckpointSurvey[i]);
+        int at = opening.AsSpan().IndexOf(fields.ToArray());
+        Require(at > 0, "Missing checkpoint survey for invalid control");
+        opening[at + (RidgeMap.Fields - 1) * sizeof(int)] ^= 1;
+        try
+        {
+            separate.Seek(copy.StartTick, 0);
+            throw new InvalidOperationException("Reused changed checkpoint terrain");
+        }
+        catch (InvalidDataException error) when (error.Message == "Deployment survey changed during replay.") { }
     }
 
     internal static void SavedVolley(string exe, MatchLibrary library)

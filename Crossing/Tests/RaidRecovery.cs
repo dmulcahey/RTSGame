@@ -15,14 +15,14 @@ namespace Crossing
 
         private static void RaidBank(int seat,Side west)
         {
-            var cfg=RidgeConfig.Default;
+            var cfg=RidgeConfig.Standard;
             int other=1-seat;
             var east=west==Side.FarShore ? Side.Custodians : Side.FarShore;
             int civil=(seat==0 ? west : east)==Side.FarShore ? 1 : 2;
             (Duel Game,Func<DuelView,Directive[]> Plan) Opening()
             {
-                var map=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
-                var d=Scenario.Open(Arena.Ridge,west,east,cfg,false,map,worldScale:false);
+                var map=RidgeMap.Generate(68231,false);
+                var d=Scenario.Open(Arena.Ridge,west,east,cfg,false,map);
                 d.Think(0);
                 d.Think(1);
                 d.Step();
@@ -66,16 +66,19 @@ namespace Crossing
             // Hold the economy, buildings and information before contact fixed.
             var (early,respond)=Opening();
             Require(frame.SequenceEqual(SeatPacket(early.View(seat))),"Unmatched pre-raid opening");
-            RaidPatrol(early,seat,Own(early,seat,Hull.Base));
-            RaidPatrol(early,seat,Own(early,seat,Hull.Depot));
+            StageRaider(early,seat,Own(early,seat,Hull.Base));
+            StageRaider(early,seat,Own(early,seat,Hull.Depot));
             var urgent=respond(early.View(seat));
             Require(urgent.Any(o=>o.Action==Maneuver.Research && o.X==3-civil) &&
                 early.View(seat).Research==3-civil,"No defensive doctrine under pressure. "+RaidStatus(early.View(seat)));
 
             var (game,plan)=Opening();
             var far=ServiceBay(game.View(other));
-            int homeRaid=game.StageLandmarkActor(other,Hull.Patrol,far.X,far.Y);
-            int labRaid=game.StageLandmarkActor(other,Hull.Patrol,far.X+3200,far.Y);
+            // This control requires both outgoing strikes on the same tick
+            // as the attackers' deaths. Use the instant siege weapon.
+            int gap=game.Scale.Gap(Hull.Heavy,Hull.Heavy);
+            int homeRaid=game.StageLandmarkActor(other,Hull.Heavy,far.X,far.Y);
+            int labRaid=game.StageLandmarkActor(other,Hull.Heavy,far.X+gap,far.Y);
             var hidden=game.View(seat);
             Require(frame.SequenceEqual(SeatPacket(hidden)) && control.SequenceEqual(plan(hidden)),
                 "Hidden incursion changed the filtered opening or orders");
@@ -92,11 +95,11 @@ namespace Crossing
                 funded.StudyPaidAlloy==cfg.ProjectAlloy(civil) && funded.StudyPaidRare==cfg.ProjectRare(civil) &&
                 funded.GridPriority==RidgeGrid.Research && !funded.Units.Any(u=>u.Id==homeRaid || u.Id==labRaid),"No active paid project. "+RaidStatus(funded));
 
-            // The same previously hidden patrols enter two separate firing
+            // The same previously hidden siege crews enter two separate firing
             // lanes. Stage one-hit casualties, then resolve only ordinary fire.
             int home=Own(game,seat,Hull.Base).Id;
-            RaidPatrol(game,seat,Actor(game,seat,home),homeRaid);
-            RaidPatrol(game,seat,Actor(game,seat,old),labRaid);
+            StageRaider(game,seat,Actor(game,seat,home),homeRaid);
+            StageRaider(game,seat,Actor(game,seat,old),labRaid);
             game.DamagePost(old,1);
             var orders=plan(game.View(seat));
             var defended=game.View(seat);
@@ -124,7 +127,7 @@ namespace Crossing
             "producers "+string.Join(",",v.Units.Where(u=>u.Seat==v.Seat && RidgeStanding.Producer(u.Kind)).Select(u=>
                 $"{u.Id} build {u.BuildTicks} queue {u.Queued}/{u.QueueTicks} blocked {u.BlockedExit}"));
 
-        private static void RaidPatrol(Duel d,int seat,Contact target,int actor=0)
+        private static void StageRaider(Duel d,int seat,Contact target,int actor=0)
         {
             int sign=target.Kind==Hull.Base ? 1-2*seat : 2*seat-1;
             var map=d.View(seat).Layout;
@@ -132,8 +135,8 @@ namespace Crossing
             foreach (int dx in new[]{6000,7000,5500})
             {
                 int x=target.X+dx*sign,y=target.Y+dy;
-                if (!d.OpenProjectStand(Hull.Patrol,x,y) || !map.FireLine(x,y,target.X,target.Y)) continue;
-                if (actor==0) actor=d.StageLandmarkActor(1-seat,Hull.Patrol,x,y);
+                if (!d.OpenProjectStand(Hull.Heavy,x,y) || !map.FireLine(x,y,target.X,target.Y)) continue;
+                if (actor==0) actor=d.StageLandmarkActor(1-seat,Hull.Heavy,x,y);
                 else d.SetObserverFixture(actor,(x,y));
                 Order(d,1-seat,Maneuver.Attack,actor,target.Id);
                 d.DamagePost(actor,1);

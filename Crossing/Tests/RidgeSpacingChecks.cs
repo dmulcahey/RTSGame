@@ -10,19 +10,28 @@ namespace Crossing
     {
         private static void SpacingChecks()
         {
-            // Frozen v4/v5 vectors. These values predate variable spacing.
-            string land=string.Join(",",Enumerable.Repeat("0",64));
-            string legacy="4,2,"+land, standard="5,6,"+land, variable="6,6,"+land;
-            Require(RidgeMap.TryBlueprint(legacy,out var migrated) &&
-                migrated.LegacyCode=="80FBAE7E" && migrated.Blueprint(true)==legacy &&
-                migrated.Blueprint()==standard && migrated.Code=="885E09A1" && migrated.BypassY==NorthY,
-                "Original six-start v4 survey lost its save identity");
-            Require(RidgeMap.TryBlueprint("5,2,"+land,out var pair) && pair.Capacity==2 &&
-                pair.Code=="EDEC659D" && pair.WithGap(28).WithGap(26).Code==pair.Code,
-                "V5 capacity or geometry changed after restoring 26 m");
-            foreach(string bad in new[]{standard+",1",legacy+",1",variable,variable+",0",variable+",-2",
-                variable+",3",variable+",+1",variable+",1,0",variable+",2147483647"})
-                Require(!RidgeMap.TryBlueprint(bad,out _),"Ambiguous or out-of-range board spacing");
+            var pair=RidgeMap.Reference.WithCapacity(RidgeMap.Banks).WithGap(RidgeMap.DefaultGapMetres);
+            string text=pair.Blueprint();
+            Require(RidgeMap.TryBlueprint(text,out var decoded) && decoded.Capacity==RidgeMap.Banks &&
+                decoded.BypassY==decoded.MainY-RidgeMap.CrossingInterval && decoded.Code==pair.Code &&
+                decoded.WithGap(RidgeMap.MaxGapMetres).WithGap(RidgeMap.DefaultGapMetres).Code==pair.Code,
+                "Restoring the crossing interval changed the survey");
+            // Exercise the saved spacing field itself. Stale versions and
+            // omitted survey fields must fail before a map can be deployed.
+            string[] fields=text.Split(',');
+            string Field(int index,string value)
+            {
+                var edited=(string[])fields.Clone();
+                edited[index]=value;
+                return string.Join(",",edited);
+            }
+            Require(!RidgeMap.TryBlueprint(Field(0,(RidgeMap.Version-1).ToString()),out _) &&
+                !RidgeMap.TryBlueprint(text+",1",out _) &&
+                !RidgeMap.TryBlueprint(text[..text.LastIndexOf(',')],out _) &&
+                !RidgeMap.TryBlueprint(Field(fields.Length-1,"0"),out _),"Invalid survey framing");
+            foreach(string bad in new[]{"-2","3","+1","1,0","2147483647",""})
+                Require(!RidgeMap.TryBlueprint(Field(fields.Length-2,bad),out _),
+                    "Ambiguous or out-of-range board spacing "+bad);
             foreach(int gap in new[]{24,29})
             {
                 bool rejected=false;
@@ -42,11 +51,11 @@ namespace Crossing
                         $"Unplayable gap {metres}, station {station}, compact {compact}");
                     int south=4000-station;
                     int[] centres={south,south-metres*1000,south-metres*500};
-                    Require(map.Width==(compact ? 398 : 478) && map.GapMetres==metres &&
+                    Require((map.Width,map.Height)==RidgeMap.SurveyDimensions(compact) && map.GapMetres==metres &&
                         map.BypassZ==metres && map.MiddleZ==metres*.5f &&
                         map.MainY==south && map.BypassY==centres[1] && map.MiddleY==centres[2] &&
-                        agreements.Add(map.Agreement(RidgeConfig.Default)) &&
-                        map.Blueprint().StartsWith(metres==26 ? "5," : "6,",StringComparison.Ordinal) &&
+                        agreements.Add(map.Agreement(RidgeConfig.Standard)) &&
+                        map.Blueprint().StartsWith(RidgeMap.Version+",",StringComparison.Ordinal) &&
                         RidgeMap.TryBlueprint(map.Blueprint(),out var copy) && copy.Code==map.Code &&
                         copy.Blueprint()==map.Blueprint() && copy.GapMetres==metres,
                         "Board spacing, station, format or readiness digest drifted");
@@ -60,11 +69,13 @@ namespace Crossing
                             peer.BypassY==centres[1] && peer.SpanY(2)==centres[2],
                             "Seat lost bypass or middle alignment on the wire");
                         int mouth=OriginX+(seat==0 ? -13000 : 13000);
-                        var roads=peer.Roads(seat).ToArray();
-                        Require(roads.Any(e=>e.X==mouth && e.Y==centres[0]) &&
-                            roads.Any(e=>e.X==mouth && e.Y==centres[1]) &&
-                            roads.All(e=>peer.Clear(e.X,e.Y,e.U,e.V)),
-                            "Bank roads did not connect both surveyed approaches");
+                        foreach(int lane in new[]{0,1})
+                        {
+                            var from=peer.ExitAt(Yard(seat),0);
+                            Require(SurveyRoute(peer,from,(mouth,centres[lane]))>0 &&
+                                peer.Clear(mouth,centres[lane],OriginX,centres[lane]),
+                                $"Seat {seat} cannot reach crossing {lane}");
+                        }
                     }
                     var closed=map.WithPassages(0);
                     int west=OriginX-14000,east=OriginX+14000;
@@ -104,8 +115,8 @@ namespace Crossing
                     }
                 }
             }
-            Console.WriteLine("PASS v4/v5 identity, v6 spacing 25–28 m, Compact and Standard at both " +
-                "station extremes, two seat packets, roads, works, exact lane edges and single-span detours");
+            Console.WriteLine("PASS survey identity, spacing 25–28 m, Compact and Standard at both " +
+                "station extremes, two seat packets, approaches, works, exact lane edges and single-span detours");
         }
     }
 }

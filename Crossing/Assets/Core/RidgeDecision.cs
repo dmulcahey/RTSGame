@@ -148,10 +148,15 @@ namespace Crossing
                         if(c.BuildTicks>0 && !mobile) Unfinished??=c;
                         if(c.BoardingId==0 && c.State!=Work.Board)
                         {
+                            // Count every crew in the roster and in pickup occupancy.
+                            // A direct or queued march is already a job. Do not bid that
+                            // crew on a new build or haul until its route finishes.
                             if(c.Kind==Hull.Worker && c.Detail.Mode==FieldOp.None &&
+                                !(RidgeActions.WorkerMarch(c.State,c.RouteHeld) &&
+                                    (RidgeActions.ReservedMarch(c.Flags) || c.OrderInputs.Length!=0)) &&
                                 c.State!=Work.Engineer && c.State!=Work.Commission && c.State!=Work.Fell &&
                                 !(c.Placement && c.PlannedKind==Hull.Dock) &&
-                                !(view.Layout.Frontier && c.RouteHeld && c.NodeId>=0))
+                                !(c.RouteHeld && c.NodeId>=0))
                             { group|=Group.Worker; workers++; }
                             if(PlansScoutMarch(c.Kind)) { group|=Group.Scout; scouts++; }
                             if(mobile && !RidgeStats.Marine(c.Kind) && view.Config.Damage(c.Kind)>0)
@@ -179,7 +184,7 @@ namespace Crossing
                             {
                                 Guns[--guns]=c;
                                 if(Guns.Length>=CandidateGrid.MinRoster)
-                                    weapons.Include(c,(long)view.Config.Reach(c.Kind)+(c.WorldScale ? size : 0));
+                                    weapons.Include(c,(long)view.Config.Reach(c.Kind)+size);
                             }
                             continue;
                         }
@@ -228,12 +233,12 @@ namespace Crossing
                     // A group with enough confirmed searches already pays for
                     // the tree. Use it from the first pick. A defender without
                     // a local threat can skip targeting, so count attackers only.
-                    if(Army.Length>FireSearch.TargetPasses && search.CanIndex(View,Seen))
+                    if(Army.Length>FireSearch.TargetPasses && search.CanIndex(Seen))
                     {
                         int requests=0;
                         foreach(var unit in Army)
                         {
-                            if(!unit.WorldScale || !Plans(unit) || Defends(unit)) continue;
+                            if(!Plans(unit) || Defends(unit)) continue;
                             if(++requests<=FireSearch.TargetPasses) continue;
                             search.Build(View,Seen);
                             break;
@@ -409,7 +414,7 @@ namespace Crossing
                         this.site=site;
                         reach=(long)range+RidgeBody.Bound(site.Kind,site.Scale);
                         Distant=bounds.Distant(site.X,site.Y,reach);
-                        body=!Distant && site.WorldScale ? RidgeBody.From(site) : default;
+                        body=!Distant ? RidgeBody.From(site) : default;
                     }
 
                     private bool Outside(Contact c,long size)
@@ -426,8 +431,6 @@ namespace Crossing
                     private bool Close(Contact c,bool incoming)
                     {
                         AlertSurface();
-                        if(!c.WorldScale || !site.WorldScale)
-                            return CombatGap(incoming ? c : site,incoming ? site : c)<=Squared(AlertRange);
                         var other=RidgeBody.From(c);
                         var shot=incoming ? other.To(body) : body.To(other);
                         return shot.Square<=Squared(AlertRange);
@@ -438,10 +441,8 @@ namespace Crossing
 
                     internal bool Hits(RidgeMap map,Contact c)
                     {
-                        if(!map.FreePlacement || !map.WorldScale)
+                        if(!map.FreePlacement)
                             return Distance(site,c.X,c.Y)<=Squared(site.Reach) && map.FireLine(site.X,site.Y,c.X,c.Y);
-                        if(!c.WorldScale || !site.WorldScale)
-                            return RidgeTargeting.Within(map,site,c,site.Reach);
                         return !Outside(c,RidgeBody.Bound(c.Kind,c.Scale)) && body.To(RidgeBody.From(c)).Within(map,site.Reach);
                     }
                 }

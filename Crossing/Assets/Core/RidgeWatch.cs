@@ -87,12 +87,13 @@ namespace Crossing
             set => speed = Math.Clamp(value, Minimum, Maximum);
         }
 
-        public RidgeWatch(Side west, RidgeConfig config, RidgeMap map, int starts, bool freePlacement = true, bool worldScale = true)
+        public RidgeWatch(Side west, RidgeConfig config, RidgeMap map, int starts, bool freePlacement = true,
+            int? guardProjectileSpeed = null)
         {
             if (!config.TrySet(RidgeConfig.FogIndex, 1, out var rules))
                 throw new InvalidOperationException("AI scouting requires fog.");
             live = new Duel(Arena.Ridge, west, RidgeSeats.OtherFaction(west),
-                rules, false, map, starts, freePlacement, worldScale);
+                rules, false, map, starts, freePlacement, guardProjectileSpeed:guardProjectileSpeed);
             live.OpenAudience();
         }
 
@@ -581,8 +582,8 @@ namespace Crossing
 #if CROSSING_PROBE
             Probe.Event(pov,item);
 #endif
-            int window = BattleEvent.ObserverWindow(layout.WorldScale, Config, Participants);
-            BattleEvent.Retain(log, item, window, BattleEvent.NetworkLimit(CombatRules));
+            int window = BattleEvent.ObserverWindow(Config, Participants);
+            BattleEvent.Retain(log, item, window, BattleEvent.NetworkLimit);
         }
 
         private void AudienceEvent(BattleEvent item)

@@ -10,6 +10,16 @@ using Path=System.Collections.Generic.Stack<(int X,int Y)>;
 
 namespace Crossing
 {
+    public sealed partial class RidgeMap
+    {
+        [ThreadStatic] internal static int PickupFailures,RepeatedPickups;
+        partial void PickupMiss(bool reused)
+        {
+            if(reused) RepeatedPickups++;
+            else PickupFailures++;
+        }
+    }
+
     public static partial class DuelChecks
     {
         internal static void WatchFields()
@@ -33,7 +43,7 @@ namespace Crossing
         // rebuild the match. Never mutate the live scale to emulate an edit.
         internal static void MarchRevisions()
         {
-            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var survey=RidgeMap.Generate(68231,false);
             var basis=survey.Scale;
             var worker=basis.For(Side.FarShore,Hull.Worker);
             int wall=basis.Wall(Hull.Worker);
@@ -46,12 +56,15 @@ namespace Crossing
             {
                 var game=CapacityGame(CapacityRules(("fog",1)),survey:survey.WithScale(profile));
                 CapacityStart(game);
+                // The outer survey margin is now sea. Keep one dry test edge
+                // fixed across the three profiles, one millimetre clear of a tower.
+                int y=survey.BypassY;
+                int x=OriginX+Bank,edge=x+2*wall;
+                game.StageScaleActor(0,Hull.Tower,(edge+wall+profile.Site(Hull.Tower).HalfX+1,y));
+                var start=survey.Approach(1,0);
+                int first=game.StageScaleActor(0,Hull.Worker,start);
+                int second=game.StageScaleActor(0,Hull.Worker,(start.X+wide.Gap(Hull.Worker,Hull.Worker),start.Y));
                 var map=game.View(0).Layout;
-                int y=map.MainY, gap=profile.Gap(Hull.Worker,Hull.Worker);
-                int first=game.StageScaleActor(0,Hull.Worker,(OriginX-Bank-2*gap,y));
-                int second=game.StageScaleActor(0,Hull.Worker,(OriginX-Bank-3*gap,y));
-                int x=OriginX+Bank+2*gap;
-                int edge=OriginX+map.Margin-wall-1;
                 Require(endpoint.Fits(map,Hull.Worker,edge,y,out bool warm)==(profile==basis) && !warm &&
                     endpoint.Fits(map,Hull.Worker,edge,y,out warm)==(profile==basis) && warm,
                     "Changed profile reused an endpoint or bypassed a warm answer");
@@ -70,19 +83,19 @@ namespace Crossing
         internal static void BridgeMarch()
         {
             const int seed=68231,span=1;
-            var survey=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds();
+            var survey=RidgeMap.Generate(seed,false);
             var game=CapacityGame(CapacityRules(("fog",1)),solo:false,survey:survey);
             using var history=Scenario.Record(game,seed:seed,watch:true);
             var entry=game.View(0);
             var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
             var map=entry.Layout;
-            var west=map.BridgeAnchor(span,0);
+            var west=map.Approach(span,0);
             var east=map.BridgeAnchor(span,1);
             int victim=Own(game,1,Hull.Worker).Id;
             int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol),goal=east.X+gap;
-            Require(ids.Length==2 && map.FreeSpans && map.Open(span),"Missing bridge or patrol pair");
-            PlaceBridgeCrew(game,0,ids[0],west.X-gap,west.Y-gap);
-            PlaceBridgeCrew(game,0,ids[1],west.X-gap,west.Y+gap);
+            Require(ids.Length==2 && map.FreePlacement && map.Open(span),"Missing bridge or patrol pair");
+            PlaceBridgeCrew(game,0,ids[0],west.X,west.Y-gap);
+            PlaceBridgeCrew(game,0,ids[1],west.X,west.Y+gap);
             PlaceBridgeCrew(game,1,victim,goal+game.Config.Reach(Hull.Patrol)+gap,east.Y);
             CapacityStart(game);
             var start=game.View(0);
@@ -140,18 +153,18 @@ namespace Crossing
             game.CheckBridgeStep(ids);
             Require(slots.All(o=>Actor(game,0,o.Unit) is {State:Work.Attack} u && u.AttackId==victim && u.X>o.X),
                 "Pursuit did not rebook and move both patrols");
-            Until(game,budget,()=>
-            {
-                var events=game.View(0).Events;
-                return ids.All(id=>events.Any(e=>e.Source==id && e.Target==victim && e.Damage>0));
-            },"Damaging fire from each crossing patrol");
+            bool BothHit(DuelView view)=>ids.All(id=>view.Events.Any(launch=>
+                launch.Phase==RidgeEventPhase.Launch && launch.Source==id &&
+                view.Events.Any(hit=>hit.Phase==RidgeEventPhase.Impact && hit.LaunchSerial==launch.Serial &&
+                    hit.Tick>launch.Tick && hit.Target==victim && hit.Damage>0)));
+            Until(game,budget,()=>BothHit(game.View(0)),"Damaging fire from each crossing patrol");
 
             var fresh=publish(0);
             var report=fresh.View(0);
             Require(fresh.Number==held.Number+1 && held.Materialized==1 && held.View(0)==initial &&
                 SeatPacket(initial).SequenceEqual(packet) && SeatPacket(held.View(1)).SequenceEqual(delayed) &&
                 SeatPacket(report).SequenceEqual(SeatPacket(game.WatchReport(0))) &&
-                ids.All(id=>report.Events.Any(e=>e.Source==id && e.Target==victim && e.Damage>0)),
+                BothHit(report),
                 "Fresh fire missing or held bridge knowledge changed");
             var replay=CapacityReplay(history,game);
             for(int seat=0;seat<game.SeatCount;seat++)
@@ -166,22 +179,22 @@ namespace Crossing
         internal static void MovementProfiles()
         {
             const int seed=ScenarioRules.DefaultSeed,span=1;
-            var survey=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds();
+            var survey=RidgeMap.Generate(seed,false);
             var game=CapacityGame(CapacityRules(("fog",1)),solo:true,survey:survey);
             using var record=Scenario.Record(game,Rate,Rate,seed:seed);
             var entry=game.View(0);
             var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
-            var west=entry.Layout.BridgeAnchor(span,0);
-            var east=entry.Layout.BridgeAnchor(span,1);
+            var west=entry.Layout.Approach(span,0);
+            var east=entry.Layout.Approach(span,1);
             int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
             Require(ids.Length==2 && west.Y==east.Y && entry.Layout.Open(span),"Missing parallel bridge lanes");
             int[] lanes={west.Y-gap,west.Y+gap};
-            for(int i=0;i<ids.Length;i++) PlaceBridgeCrew(game,0,ids[i],west.X-gap,lanes[i]);
+            for(int i=0;i<ids.Length;i++) PlaceBridgeCrew(game,0,ids[i],west.X,lanes[i]);
             CapacityStart(game);
-            for(int i=0;i<ids.Length;i++) March(game,0,ids[i],(east.X+gap,lanes[i]));
+            for(int i=0;i<ids.Length;i++) March(game,0,ids[i],(east.X,lanes[i]));
 
             int field=GridField("Patrol.speedMm");
-            var setting=RidgeConfig.WorldSetting(field);
+            var setting=RidgeConfig.Setting(field);
             var initial=game.Config;
             int basis=initial[field],edited=setting.Min+2*setting.Step;
             Require(initial.SpeedPercent==100 && basis>edited,"Need distinct unscaled patrol speeds");
@@ -259,27 +272,42 @@ namespace Crossing
         internal static void ShoreRain()
         {
             const int seed=68231,span=1;
-            var survey=RidgeMap.Generate(seed,false).WithFrontier(true,true).WithWilds().WithCoast().WithBights();
+            var survey=RidgeMap.Generate(seed,false);
             int cost=RidgeConfig.Standard.Price(Hull.Dock)+RidgeConfig.Standard.Price(Hull.Cutter);
             var config=CapacityRules(("fog",1),("weatherTicks",40*Rate),("startAlloy",cost));
             var game=CapacityGame(config,solo:false,survey:survey);
             using var history=Scenario.Record(game,seed:seed,watch:true);
-            var map=game.View(0).Layout;
-            var shore=map.Coast!;
-            var edge=shore.Shores.ToArray().First(e=>e.Region==0 && e.DY==-1 && e.Length>=2*shore.Pier.DockHalf);
-            var pier=edge.At(edge.Length/2);
+            var owning=game.View(0);
+            var rival=game.View(1);
+            var map=owning.Layout;
+            var shore=map.Coast;
             int worker=Own(game,0,Hull.Worker).Id,witness=Own(game,1,Hull.Worker).Id;
             int guard=Own(game,0,Hull.Patrol).Id,gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
-            var west=map.BridgeAnchor(span,0);
+            var west=map.Approach(span,0);
             var east=map.BridgeAnchor(span,1);
-            // Leave room for the cutter's turning disc beside the glazed dock.
-            int offset=-(pier.Pier.DockHalf+map.Marine.HullRadius+gap);
-            var bank=pier.At(-gap,-pier.Pier.DockHalf-2*gap);
-            var near=pier.At(pier.Pier.BerthDistance,offset);
-            var far=pier.At(pier.Pier.ExitDistance,offset);
+            // Keep the crew, witness and cutter approach on the same surveyed
+            // normal. Leave a turning disc between the hull and dock fingers.
+            (ShoreSite,(int X,int Y),(int X,int Y),(int X,int Y)) Launch()
+            {
+                var home=map.Home(0);
+                foreach(var p in shore.Beaches(0,home.X,home.Y,dock:true))
+                {
+                    var watch=p.At(-gap,-p.Pier.DockHalf-2*gap);
+                    int flank=-(p.Pier.DockHalf+map.Marine.HullRadius+gap);
+                    var a=p.At(p.Pier.BerthDistance,flank);
+                    var b=p.At(p.Pier.ExitDistance,flank);
+                    if(RidgeHomestead.CanPlaceCrew(owning,worker,p.Service.X,p.Service.Y) &&
+                        RidgeHomestead.CanPlaceCrew(rival,witness,watch.X,watch.Y) &&
+                        map.Fits(RidgeSiting.Site(map,0,0,Hull.Dock,p.X,p.Y,p.Heading)) &&
+                        RidgeFleet.CanLaunch(map,p,0) && shore.Clear(a.X,a.Y,b.X,b.Y) &&
+                        shore.Clear(p.Exit.X,p.Exit.Y,b.X,b.Y)) return (p,watch,a,b);
+                }
+                throw new InvalidOperationException("No legal shore with a dock, witness and rain patrol lane");
+            }
+            var (pier,bank,near,far)=Launch();
             PlaceBridgeCrew(game,0,worker,pier.Service.X,pier.Service.Y);
             PlaceBridgeCrew(game,1,witness,bank.X,bank.Y);
-            PlaceBridgeCrew(game,0,guard,west.X-gap,west.Y);
+            PlaceBridgeCrew(game,0,guard,west.X,west.Y);
             CapacityStart(game);
             Scenario.Order(game,0,new Directive(Maneuver.PlaceDock,worker,pier.X,pier.Y,pier.Heading));
             Until(game,config.Duration(Hull.Dock)+Rate,()=>game.View(0).Units.Any(c=>c.Kind==Hull.Dock && c.BuildTicks==0),
@@ -300,7 +328,7 @@ namespace Crossing
                 "Cutter accepted an underpass or a rival order");
 
             // Time the guard's ordinary crossing to the first rain phase.
-            int approach=(OriginX-west.X+gap)*Rate/Actor(game,0,guard).Speed;
+            int approach=(OriginX-west.X)*Rate/Actor(game,0,guard).Speed;
             Require(game.Tick<rain-approach,"Launch missed the daylight approach");
             Advance(game,rain-approach-game.Tick);
             March(game,0,guard,(east.X+gap,east.Y));
@@ -369,11 +397,11 @@ namespace Crossing
         // a single route. Advance from before the plan and count installed paths.
         internal static void RecordedScoutMarch()
         {
-            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false).WithFrontier(true,true).WithWilds();
-            int Minimum(string key)=>RidgeConfig.WorldSetting(GridField(key)).Min;
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false);
+            int Minimum(string key)=>RidgeConfig.Setting(GridField(key)).Min;
             var game=CapacityGame(CapacityRules(("fog",1),("Scout.ticks",Minimum("Scout.ticks")),
                 ("Scout.alloy",Minimum("Scout.alloy")),
-                ("startAlloy",RidgeConfig.WorldSetting(GridField("startAlloy")).Max)),survey:map);
+                ("startAlloy",RidgeConfig.Setting(GridField("startAlloy")).Max)),survey:map);
             using var log=Scenario.Record(game,watch:true);
             CapacityStart(game);
             int home=Own(game,0,Hull.Base).Id;
@@ -436,6 +464,22 @@ namespace Crossing
             for(int i=0;i<attempts.InputCount;i++)
                 Require(SameReceipt(attempts.Input(i),history.Input(start+i)),
                     $"Scout attempt {i} changed tick, origin, order or result");
+
+            // Recompute a live controller decision from the identical saved
+            // report. Replaying old inputs alone cannot expose stale AI state.
+            Until(game,game.Config.ThinkTicks,()=>game.Config.PlanDue(game.Tick),"Next scout decision");
+            var cold=game.CaptureCheckpoint().Restore();
+            using var restored=cold.Record();
+            int first=log.InputCount;
+            game.Think(0);
+            cold.Think(0);
+            Require(restored.InputCount>1 && restored.InputCount==log.InputCount-first,
+                "Restored scout plan lost or added an input");
+            for(int i=0;i<restored.InputCount;i++)
+                Require(SameReceipt(log.Input(first+i),restored.Input(i)),
+                    $"Restored scout input {i} changed the ordered decision or receipt");
+            Require(cold.SaveState().SequenceEqual(game.SaveState()),
+                "Restored scout plan changed the next state");
         }
 
         internal static void PreparedMarchOrders()
@@ -443,19 +487,38 @@ namespace Crossing
             // The geometric plan owns no clock. Actual movement must see
             // current personal and type speed even after planning completes.
             int speed=GridField("Worker.speedMm");
-            var setting=RidgeConfig.WorldSetting(speed);
+            var setting=RidgeConfig.Setting(speed);
             int custom=setting.Min+setting.Step;
             var game=CapacityGame(CapacityRules((setting.Key,custom)),survey:RidgeMap.Reference);
             CapacityStart(game);
-            int a=game.StageScaleActor(0,Hull.Worker,(26000,7000));
-            int b=game.StageScaleActor(0,Hull.Worker,(23000,7000));
+            // Select a clear bank with room for the later staged tower.
+            var map=game.View(0).Layout;
+            int wall=map.Scale.Wall(Hull.Worker);
+            int reach=map.Scale.Site(Hull.Tower).HalfX+3*wall;
+            (int X,int Y) Lane()
+            {
+                for(int x=OriginX+Bank+2*reach;x<OriginX+HomeDepth;x+=RidgeMap.ReliefPitch)
+                for(int y=map.BypassY;y<map.MainY;y+=RidgeMap.ReliefPitch)
+                {
+                    var lot=new RidgeSite(0,0,Hull.Tower,x,y,scale:map.Scale);
+                    if(!map.Fits(lot) || !RidgeConvoy.Clear(map,Hull.Worker,x-reach-wall,y,x+reach,y) ||
+                        !RidgeConvoy.Clear(map,Hull.Worker,x-reach,y+RidgeFormation.RegionalMinimum,x+reach,y+1)) continue;
+                    return (x,y);
+                }
+                throw new InvalidOperationException("Missing dry march lane and tower control");
+            }
+            var centre=Lane();
+            var startAt=(X:centre.X-reach,centre.Y);
+            var endAt=(X:centre.X+reach,centre.Y);
+            int a=game.StageScaleActor(0,Hull.Worker,startAt);
+            int b=game.StageScaleActor(0,Hull.Worker,(startAt.X-wall,startAt.Y));
             var orders=new Directive[RidgeFormation.RegionalMinimum];
-            orders[0]=new Directive(Maneuver.March,a,49000,7000);
-            orders[1]=new Directive(Maneuver.March,b,49000,7000);
+            orders[0]=new Directive(Maneuver.March,a,endAt.X,endAt.Y);
+            orders[1]=new Directive(Maneuver.March,b,endAt.X,endAt.Y);
             for(int i=2;i<orders.Length;i++)
             {
-                int id=game.StageScaleActor(0,Hull.Worker,(26000,7000+i));
-                orders[i]=new Directive(Maneuver.March,id,49000,7000+i%2);
+                int id=game.StageScaleActor(0,Hull.Worker,(startAt.X,startAt.Y+i));
+                orders[i]=new Directive(Maneuver.March,id,endAt.X,endAt.Y+i%2);
             }
             game.MarkStagedFixture();
             int start=game.Config[speed];
@@ -488,7 +551,7 @@ namespace Crossing
 
         internal static void BerthOrders()
         {
-            var chart=RidgeMap.Generate(68231,true).WithFrontier(true,true).WithWilds().WithCoast();
+            var chart=RidgeMap.Generate(68231,true);
             var config=CapacityRules(("fog",1),("capacity",Duel.IndexedRoster));
             byte[] Run(bool scan)
             {
@@ -520,9 +583,8 @@ namespace Crossing
         internal static void OwnedSkimmerRoute()
         {
             // Reuse the clear approach and bank from FleetChecks.
-            var board=RidgeMap.Generate(68231,false).WithFrontier(true,true)
-                .WithWilds(RidgeMap.FeederVersion).WithCoast();
-            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:board,worldScale:false);
+            var board=RidgeMap.Generate(68231,false);
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:board);
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Skimmer admission");
             var slip=FleetShore(game.View(0).Layout,0);
             int dock=game.FleetActor(0,Hull.Dock,(slip.X,slip.Y));
@@ -633,7 +695,7 @@ namespace Crossing
                 try
                 {
                     game.physicalSpans=game.CurrentPassages.WithSites(new[]{
-                        new RidgeSite(true,actor.Id,1,Hull.Tower,actor.MapX,actor.MapY,scale:game.Scale)});
+                        new RidgeSite(actor.Id,1,Hull.Tower,actor.MapX,actor.MapY,scale:game.Scale)});
                     Require(!Match(game,in view,0),"Changed passage reused a step");
                 }
                 finally { game.physicalSpans=map; }
@@ -1056,8 +1118,9 @@ namespace Crossing
             var map=TravelFor(seat);
             // One recorded western objective on the default Watch survey.
             // Offset the other objective by a worker spacing in the same tile.
-            const int x=-130300, y=-24680;
             int pitch=Scale.Gap(Hull.Worker,Hull.Worker);
+            const int x=-30000;
+            int y=-9000-pitch;
             var raster=new Battlefield.TurnTiles.Raster(map);
             var points=new[]{y,y+pitch,y+2*pitch};
             var walkers=units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker).ToArray();
@@ -1069,6 +1132,9 @@ namespace Crossing
             var paths=new Dictionary<(int Id,int Y),Path>();
             bool Detours(Unit u)
             {
+                int wall=Scale.Wall(Hull.Worker);
+                if(points.Any(ty=>!map.GroundPassage(u.X,u.Y,x,ty,wall,wall) ||
+                    RidgeConvoy.Clear(map,Hull.Worker,u.X,u.Y,x,ty))) return false;
                 foreach(int ty in points)
                 {
                     Battlefield.ColdRoutes();
@@ -1086,7 +1152,7 @@ namespace Crossing
             // Earn preparation using the same lawful starts, alternating
             // whole-group objectives after each completed single-goal field.
             // A first cut does not necessarily repay the full graph.
-            bool Earned() => Navigation.Tables.Any(t=>t?.Eligible(map,Scale.Wall(Hull.Worker))==true);
+            bool Earned() => Navigation.Tables.Any(t=>t?.Eligible(map,Scale.Wall(Hull.Worker),map.TurnGrade(Hull.Worker))==true);
             int attempts=0;
             for(int i=0;!Earned();i++)
             {
@@ -1157,30 +1223,49 @@ namespace Crossing
             Check("restore",orders);
         }
 
+        // Staged observation cut for the real movement, guide and cache
+        // controls. Only the fixed sites are staged. All walls, terrain,
+        // clearances, turn order and route prices are produced by the game.
+        internal void StageRouteCutReport(int seat,RidgeMap map)=>reports[seat]=map;
+        internal RidgeMap StageRouteCut(int seat,int x,int y,int halfDepth=1400)
+        {
+            var current=TravelFor(seat);
+            var sites=current.Structures.ToList();
+            void Add(int px,int py,int width,int height)=>
+                sites.Add(new RidgeSite(-sites.Count-1,seat,Hull.Base,px,py,width,height));
+            for(int i=-2;i<=2;i++)
+                foreach(int side in new[]{-1,1}) Add(x+i*4000,y+side*6500,500,500);
+            Add(x,y,800,halfDepth);
+            return reports[seat]=current.WithSites(sites,current.Supports);
+        }
+
         // Staged closed report. Disconnected orders still owe individual
         // goal and installation checks, but cannot earn a field or displace
         // nearby reachable detours in the writer's destination histogram.
         internal static void DisconnectedDemand()
         {
-            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds();
+            var survey=RidgeMap.Generate(68231,false);
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
             var commit=new Directive(Maneuver.Commit,1);
             Require(game.Apply(0,commit) && game.Apply(1,commit),"Closed march admission");
-            var map=game.TravelFor(1).WithPassages(0);
+            const int core=OriginX-92000,y=0,start=core-13000,local=core+13000;
+            var map=game.StageRouteCut(1,core,y).WithPassages(0);
             game.reports[1]=map;
-            const int start=26000,y=7000;
-            int reach=map.Margin-map.Scale.Wall(Hull.Worker)-1;
-            int local=OriginX+reach,remote=OriginX-reach;
+            // An organic inlet can leave an unbridged mainland crossing.
+            // Use a surveyed detached island, verified independently by
+            // the coast's land labels and the worker's actual clearance.
+            const int remote=1257000,remoteY=-1358611;
             int nodes=game.MarchGraphSize(1,local,y);
-            Require(map.FreeSpans && nodes>Battlefield.SmallGraph,$"Closed march geometry {nodes}, {map.FreeSpans}");
+            Require(map.FreePlacement && nodes>Battlefield.SmallGraph,$"Closed march geometry {nodes}, {map.FreePlacement}");
             const int nearGoals=2,farGoals=nearGoals+1;
             for(int i=0;i<farGoals;i++)
-                Require(RidgeConvoy.Clear(map,Hull.Worker,remote,y+i,remote,y+i),
-                    "Opposite bank endpoints must be legal");
+                Require(map.Coast.Disconnected(start,y,remote,remoteY+i) &&
+                    RidgeConvoy.Clear(map,Hull.Worker,remote,remoteY+i,remote,remoteY+i),
+                    "Island endpoints must be detached and legal");
             Directive Order(int x,int offset,int index)
             {
                 int unit=game.StageScaleActor(1,Hull.Worker,(start,y+index));
-                return new Directive(Maneuver.March,unit,x,y+offset,flags:OrderFlags.Direct);
+                return new Directive(Maneuver.March,unit,x,(x==remote ? remoteY : y)+offset,flags:OrderFlags.Direct);
             }
             int size=RidgeFormation.RegionalMinimum/nearGoals;
             for(int i=0;i<nearGoals;i++)
@@ -1198,6 +1283,7 @@ namespace Crossing
                 Order(local,i%nearGoals,(size-1-i/nearGoals)*nearGoals+i%nearGoals)).ToArray();
             var far=Enumerable.Range(0,RidgeFormation.RegionalMinimum).Select(i=>Order(remote,i%farGoals,i)).ToArray();
             var mixed=far.Concat(near).ToArray();
+            game.reports[1]=map;
             var original=game.PreparedMarchWork;
             // Stop at actual admission. Fail on stalled integration and
             // bound retries by the number of turns in this staged graph.
@@ -1269,10 +1355,13 @@ namespace Crossing
                     }
                     var work=PreparedMarchWork;
                     // A closed bridge denies a valid destination during
-                    // installation. A hull crossing the map boundary fails
+                    // installation. A hull clipping the staged tower fails
                     // the earlier destination check before installation.
                     int installs=goal==edge && !fits ? 0 : pair.Length;
-                    bool separated=layer==closed;
+                    // A closed deck proves the route unusable here. The broad
+                    // disconnection proof also needs a divided chart. A channel
+                    // offset from the centreline can require an exact search.
+                    bool separated=layer==closed && layer.Coast.RiverDivides(Find(first)!.MapX,y,goal,y);
                     Require(work.Disconnected-prior.Disconnected==(separated ? pair.Length : 0) &&
                         (!separated || work.Scans==prior.Scans && work.ApproachTests==prior.ApproachTests) &&
                         work.Groups==prior.Groups+1 && work.Prepared==prior.Prepared+pair.Length &&
@@ -1308,8 +1397,21 @@ namespace Crossing
             BeginPreparedMarch(0,orders.AsSpan(0,1));
             EndPreparedMarch();
             Require(PreparedMarchWork.Prepared==prepared,"A singleton allocated a group");
-            using(var held=new Battlefield.RouteStorage.Lease(Navigation))
+            // A straight leg can complete without the corner search. Publish
+            // the blocker for this refusal so the group must lease that search.
+            var first=orders[0];
+            var u=Find(first.Unit)!;
+            var old=reports[0];
+            var map=TravelFor(0);
+            var site=new RidgeSite(u.Id,0,Hull.Tower,(first.X+u.MapX)/2,first.Y,scale:map.Scale);
+            var changed=map.WithSites(map.Structures.Append(site).ToArray(),map.Supports);
+            try
+            {
+                reports[0]=changed;
+                using var held=new Battlefield.RouteStorage.Lease(Navigation);
                 RequireOwnedRoute(()=>BeginPreparedMarch(0,orders),"Prepared march");
+            }
+            finally { reports[0]=old; }
             BeginPreparedMarch(0,orders);
             try
             {
@@ -1317,12 +1419,6 @@ namespace Crossing
                 try { BeginPreparedMarch(0,orders); }
                 catch(InvalidOperationException) { refused=true; }
                 Require(refused,"Overlapping route batch accepted");
-                var first=orders[0];
-                var u=Find(first.Unit)!;
-                var old=reports[0];
-                var map=TravelFor(0);
-                var site=new RidgeSite(true,u.Id,0,Hull.Tower,(first.X+u.MapX)/2,first.Y,scale:map.Scale);
-                var changed=map.WithSites(map.Structures.Append(site).ToArray(),map.Supports);
                 long stale=PreparedMarchWork.Stale;
                 try
                 {
@@ -1393,7 +1489,7 @@ namespace Crossing
             Require(!Occupied(),"Unassigned boat claimed a berth");
             owner.Returning=true;
             owner.Receiver=dock;
-            Require(Occupied() && !SkimmerInbound(pier,site),"Remote reservation or inbound distance changed");
+            Require(Occupied() && !BlockedApproach(site,ship),"Remote reservation or inbound distance changed");
             owner.Receiver=ship.Id;
             Require(!Occupied(),"Retarget kept the old berth");
             owner.Receiver=dock;
@@ -1401,15 +1497,18 @@ namespace Crossing
             owner.Receiver=-1;
             Require(!Occupied(),"Release without movement left a claim");
             int spacing=site.Marine.Separation;
-            owner.X=site.Exit.X+spacing;
+            // Extend away from the berth. With an oblique lip, always
+            // adding X can put this witness inside the projected lane.
+            int sign=site.Exit.X<site.Berth.X ? -1 : 1;
+            owner.X=site.Exit.X+sign*spacing;
             owner.Y=site.Exit.Y;
             Require(!Occupied(),"Exact hull spacing occupied the slip");
-            owner.X-=.25;
+            owner.X-=sign*.25;
             Require(Occupied(),"Rounded position hid a sub-millimetre intrusion");
             owner.Receiver=dock;
-            Require(SkimmerInbound(pier,site),"Near inbound claim missed");
+            Require(Occupied() && BlockedApproach(site,ship),"Near inbound claim missed");
             owner.Health=0;
-            Require(!Occupied() && !SkimmerInbound(pier,site),"Dead hull held a berth");
+            Require(!Occupied() && !BerthClaimed(ship,dock) && !BlockedApproach(site,ship),"Dead hull held a berth");
             units.Remove(owner);
             ship.X=ship.TargetX=remote.X;
             ship.Y=ship.TargetY=remote.Y;
@@ -1477,11 +1576,11 @@ namespace Crossing
             // A straight chute entry exercises the turn scratch independently
             // of any corner search. Three consecutive points run north.
             int radius=Scale.Gap(Hull.Sifter,Hull.Thimble);
-            var source=new Contact(Scale){WorldScale=true,Seat=seat,Kind=Hull.Sifter,
+            var source=new Contact(Scale){Seat=seat,Kind=Hull.Sifter,
                 X=here.X,Y=here.Y-((int)Math.Ceiling(Math.Sqrt(2)*radius)+2)};
-            var carrier=new Contact(Scale){WorldScale=true,Seat=seat,Kind=Hull.Thimble,X=here.X,Y=here.Y+1};
+            var carrier=new Contact(Scale){Seat=seat,Kind=Hull.Thimble,X=here.X,Y=here.Y+1};
             var chute=RidgeConvoy.Door(new RidgeSite(source,bank:BankOf(seat)),carrier.Kind,3);
-            Path? Enter(RidgeHarvestFacts facts) => facts.Approach(map,carrier,source,chute.X,chute.Y,null);
+            Path? Enter(RidgeHarvestFacts facts) => facts.Approach(map,carrier,source,chute.X,chute.Y);
             var haul=HarvestFacts(seat);
             var shown=new RidgeHarvestFacts(report);
             var route=Receiver();
@@ -1500,10 +1599,10 @@ namespace Crossing
                 RequireOwnedRoute(()=>Receiver(),"Receiver");
                 RequireOwnedRoute(()=>SafeTripFrom(worker,here,goal),"Standing");
                 RequireOwnedRoute(()=>live.WorkerRoute(map,contact,goal.X,goal.Y),"Rule");
-                RequireOwnedRoute(()=>haul.Approach(map,contact,null,goal.X,goal.Y,null),"Haul");
+                RequireOwnedRoute(()=>haul.Approach(map,contact,null,goal.X,goal.Y),"Haul");
                 RequireOwnedRoute(()=>Enter(haul),"Chute");
                 Require(preview.WorkerRoute(map,contact,goal.X,goal.Y)!.SequenceEqual(across!) &&
-                    shown.Approach(map,contact,null,goal.X,goal.Y,null)!.SequenceEqual(across!) &&
+                    shown.Approach(map,contact,null,goal.X,goal.Y)!.SequenceEqual(across!) &&
                     Enter(shown)!.SequenceEqual(delivery!),"Detached routes borrowed or changed live turns");
             }
             Require(Receiver()!.SequenceEqual(route!) && MatchRecording.Fingerprint(this).SequenceEqual(before),
@@ -1513,6 +1612,9 @@ namespace Crossing
 
     public static partial class Battlefield
     {
+        [ThreadStatic] internal static Action<Turn[],bool>? ObserveTraffic;
+        static partial void TrafficTurns(ReadOnlySpan<Turn> points,bool reused) =>
+            ObserveTraffic?.Invoke(points.ToArray(),reused);
         internal sealed partial class SectorField
         {
             internal ReadOnlySpan<uint> SelectionWords=>selection.Span;
@@ -1606,13 +1708,47 @@ namespace Crossing
 
 internal static class SharedRouteChecks
 {
-    // One bank, well clear of the river. Use the same symmetric fork,
-    // slalom and parked enclosure as the staged navigation trials.
-    private const int X=OriginX-92000;
+    // Select the staged bank from ground support alone. A fixed point
+    // on the former survey put half of the fork's turns on a cliff.
+    // Do not ask the router, inspect graph counts or retry a failed test.
+    private static readonly int X=CourseCenter(RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>()));
+    private static int CourseCenter(RidgeMap map)
+    {
+        // The slalom fills the inner strip, the off-corridor retry goes
+        // around a 75 m wall and the loaded march spans 26 m. The grade
+        // control also needs one traversable slope in the western half.
+        for(int distance=Bank;distance<map.LandMargin-13000;distance+=RidgeMap.ReliefPitch)
+        {
+            int x=OriginX-distance;
+            if(map.GroundPassage(x-7500,0,x+7500,0,0,4600) &&
+                map.RiverClear(x-7500,0,x+7500,0,0,4600) && map.Coast.CutsClear(x-7500,0,x+7500,0,0,4600) &&
+                map.GroundPassage(x,-40008,x,35008,128,0) && map.RiverClear(x,-40008,x,35008,128,0) &&
+                map.Coast.CutsClear(x,-40008,x,35008,128,0) &&
+                !map.GroundPassage(x-6000,0,x-1000,0,0,0,0) &&
+                RidgeConvoy.Clear(map,Hull.Worker,x-13000,0,x+13000,0)) return x;
+        }
+        throw new InvalidOperationException("No supported bank for the shared route controls");
+    }
+
+    // These staged courses exercise an exact number of turns on the live
+    // survey. The generated shore and deck turns are independent of the
+    // course. Enclose the course with real walls, each extending beyond
+    // the survey so none of its own corners becomes a route candidate.
+    // The ordinary map still supplies grade, tree and water clearance.
+    private static Box[] LocalCourse(RidgeMap map,IEnumerable<Box> obstacles)
+    {
+        const int span=7500; // the slalom's outermost start is 7100 mm away
+        int left=OriginX-map.Margin,right=OriginX+map.Margin;
+        Box[] border={
+            (left,map.Top,X-span,map.Bottom),(X+span,map.Top,right,map.Bottom),
+            (left,map.Top,right,-span),(left,span,right,map.Bottom)
+        };
+        return obstacles.Concat(border).ToArray();
+    }
 
     internal static void Run()
     {
-        var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+        var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
         try
         {
             Scenario.Isolated(()=>GuideEligibility(map));
@@ -1639,6 +1775,9 @@ internal static class SharedRouteChecks
             Scenario.Isolated(DuelChecks.MarchRevisions);
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
             DuelChecks.BerthOrders();
+            Scenario.Isolated(ScoutApproaches);
+            Scenario.Isolated(()=>WorkerApproaches(map));
+            Scenario.Isolated(()=>ChangingTraffic(map));
         }
         finally { Battlefield.ColdRoutes(); }
         Console.WriteLine("PASS sector corridors, exact retries, forward ties, private stacks and authorized geometry");
@@ -1674,18 +1813,19 @@ internal static class SharedRouteChecks
     {
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var box=(X-20,-20,X+20,20);
-        const int tx=X+100,ty=0;
+        int tx=X+100,ty=0;
         // Deliberately repeat the same obstacle to cross the graph gate
         // without changing the exact route. One box yields four turns.
         int boxes=Battlefield.SmallGraph/4;
         bool Lane(int repeats,bool eligible)
         {
-            var walls=Enumerable.Repeat(box,repeats).ToArray();
+            var walls=LocalCourse(map,Enumerable.Repeat(box,repeats));
             var layer=new RidgeMap.ClearanceLayer(map,-1,0,0,walls);
             using var held=new Battlefield.RouteStorage.Lease(game.Navigation);
             var lane=new Duel.RouteBatch.Lane();
             var graph=Battlefield.MarchGraph(game,map,layer,tx,ty,lane)!;
-            Require((graph.Prepared>Battlefield.SmallGraph)==eligible,"Missing graph threshold control");
+            Require(graph.Prepared==1+4*repeats && (graph.Prepared>Battlefield.SmallGraph)==eligible,
+                $"Expected {1+4*repeats} turns at the graph threshold, got {graph.Prepared}");
             lane.Bind(game,graph);
             lane.BeginGroup();
             lane.Goal.Reset(tx,ty,default);
@@ -1708,7 +1848,7 @@ internal static class SharedRouteChecks
         }
         bool small=Lane(boxes-1,false),large=Lane(boxes,true);
 
-        var repeated=Enumerable.Repeat(box,boxes).ToArray();
+        var repeated=LocalCourse(map,Enumerable.Repeat(box,boxes));
         Path? Travel(double x)=>Battlefield.Route(x,0,tx,ty,null,map,repeated,halfX:0,halfY:0);
         Battlefield.ColdRoutes();
         for(int i=0;i<64;i++) Travel(X-100-i);
@@ -1719,7 +1859,9 @@ internal static class SharedRouteChecks
         var first=Travel(extreme);
         long middle=Battlefield.ForwardRows;
         var second=Travel(extreme);
-        bool exact=first!=null && second!=null && first.SequenceEqual(second) && middle>before &&
+        // The deliberately out-of-survey start is beyond the enclosing
+        // wall. Both uncached exact searches must prove it unreachable.
+        bool exact=first==null && second==null && middle>before &&
             Battlefield.ForwardRows-middle==middle-before && Battlefield.RouteUses==uses &&
             Battlefield.RouteCopies==copies;
         Require(small && large && exact,
@@ -1765,13 +1907,12 @@ internal static class SharedRouteChecks
 
     private static void Batches(RidgeMap map)
     {
-        var walls=Enumerable.Range(0,10).Select(i=>(X+i*1000-5000,i%2==0?-4400:-500,
-            X+i*1000-4600,i%2==0?500:4400)).ToArray();
+        var walls=Slalom(map);
         Path? Travel(int i,int y=0,List<Box>? traffic=null) =>
             Battlefield.Route(X-7100+(i%3)*.25,i*19-600,X+6500,y,traffic,map,walls,halfX:0,halfY:0);
         const int batch=64;
         var scans=Pair("common",batch,i=>Travel(i));
-        int n=1+4*walls.Length;
+        int n=1+4*SlalomWalls;
         Require(scans.Warm+(long)n*n<scans.Cold,"Guidance failed to repay its directed distance pass");
         Require(Battlefield.RouteBuilds==1 && Battlefield.RouteUses>1 && Battlefield.RouteCopies==0,
             "Common goal did not reuse its reverse distances");
@@ -1791,7 +1932,7 @@ internal static class SharedRouteChecks
         // Repeat boxes to put the known equal-cost witness in the larger
         // graph. Raw reverse successors pick (X-12,28), changing the first turn.
         Box[] fork={ (X-20,20,X-20,20),(X+20,-20,X+20,-20),(X-20,-20,X+20,20) };
-        var repeated=Enumerable.Repeat(fork,4).SelectMany(row=>row).ToArray();
+        var repeated=LocalCourse(map,Enumerable.Repeat(fork,4).SelectMany(row=>row));
         Path? Fork(int i)=>Battlefield.Route(X-100-i,0,X+100,0,null,map,repeated,halfX:0,halfY:0);
         Pair("forward tie",batch,Fork);
         Require(Battlefield.RouteUses>1 && Fork(0)?.Peek()==(X-28,-28),"Reverse successor owned a forward tie");
@@ -1800,13 +1941,36 @@ internal static class SharedRouteChecks
         Require(Battlefield.RouteUses==0,"Distance guidance applied beyond the forward precision envelope");
     }
 
+    private const int SlalomWalls=10;
+    private static Box[] Slalom(RidgeMap map) =>
+        LocalCourse(map,Enumerable.Range(0,SlalomWalls).Select(i=>(X+i*1000-5000,i%2==0?-4400:-500,
+            X+i*1000-4600,i%2==0?500:4400)));
+
     private static void Sectors(RidgeMap map)
     {
-        // Use the production worker planner around the eastern cut. Price
-        // every portal visited by both corridor construction and searches.
+        // One observed blocker forces the local detour. Stage a second
+        // district outside its sector as well. The current organic map
+        // need not supply any distant wall turns near this particular lane.
+        // Discover legal clearances directly, never from a route result.
+        const int half=500;
+        var sites=new List<RidgeSite>{new RidgeSite(1,0,Hull.Base,X,0,half,half)};
+        int pitch=2*RidgeMap.ReliefPitch;
+        int margin=half+map.Scale.Wall(Hull.Worker)+Battlefield.CornerPad;
+        int outer=2<<RidgeTileRanges.Shift;
+        const int outliers=2*Battlefield.SmallGraph/4;
+        for(int radius=outer;radius<outer*2 && sites.Count<=outliers;radius+=pitch)
+        for(int offset=-outer;offset<=outer && sites.Count<=outliers;offset+=pitch)
+        {
+            int x=X+offset,y=-radius;
+            if(!RidgeConvoy.Clear(map,Hull.Worker,x-half,y-half,x+half,y+half) ||
+                !map.GroundPassage(x,y,x,y,margin,margin)) continue;
+            sites.Add(new RidgeSite(sites.Count+1,0,Hull.Base,x,y,half,half));
+        }
+        Require(sites.Count==outliers+1,"Missing the second worker sector");
+        var course=map.WithSites(sites);
         const int count=RidgeFormation.RegionalMinimum;
-        Path Move(int i)=>Duel.FieldRoute(26000+i*.25,7000+i,49000+i,7000-i,map)
-            ?? throw new Exception("Missing eastern formation route");
+        Path Move(int i)=>Duel.FieldRoute(X-6000+i*.25,i,X+6000+i,-i,course)
+            ?? throw new Exception("Missing formation route");
         int cold=0;
         var orders=new Path[count];
         for(int i=0;i<count;i++)
@@ -1819,12 +1983,13 @@ internal static class SharedRouteChecks
         for(int i=0;i<count;i++)
             Require(Move(i).SequenceEqual(orders[i]),$"Sector changed formation route {i}");
         Require(Battlefield.SectorBuilds==1 && Battlefield.SectorUses>1 && Battlefield.RouteCopies==0 &&
-            Battlefield.PortalCount<cold,"Distinct formation slots failed to save portal visits");
+            Battlefield.PortalCount<cold,$"Distinct formation slots failed to save portal visits "+
+            $"{Battlefield.SectorBuilds}/{Battlefield.SectorUses}/{Battlefield.RouteCopies}, {Battlefield.PortalCount}/{cold}");
 
         // A distinct second sector earns an index for this same worker
         // graph. Reverse the endpoints and retain every original turn.
         var forward=orders.ToArray();
-        Path Back(int i)=>Duel.FieldRoute(49000+i*.25,7000-i,26000+i,7000+i,map)
+        Path Back(int i)=>Duel.FieldRoute(X+6000+i*.25,-i,X-6000+i,i,course)
             ?? throw new Exception("Missing return crossing");
         for(int i=0;i<count;i++)
         {
@@ -1879,7 +2044,7 @@ internal static class SharedRouteChecks
     // IDs against the original per-point inequality, including their order.
     private static void TileCorridors()
     {
-        var board=RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds().WithCoast().WithFlanks().AtScale();
+        var board=RidgeMap.Generate(68231);
         int l=OriginX-board.Margin,t=board.Top,r=OriginX+board.Margin,b=board.Bottom;
         int step=1<<RidgeTileRanges.Shift;
         int columns=(r-l)/step+1,rows=(b-t)/step+1;
@@ -2123,7 +2288,7 @@ internal static class SharedRouteChecks
     // tile membership, heap order and successor selection.
     private static void PricedExits()
     {
-        var board=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+        var board=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
         int x=OriginX-board.Margin+(1<<RidgeTileRanges.Shift)-3;
         int y=board.Top+(1<<RidgeTileRanges.Shift)-4;
         (int X,int Y)[] sites={ (6,0),(0,0),(2,0),(5,0),(2,8),(6,8),(2,8),(2,8),(0,1),(-1,0) };
@@ -2231,7 +2396,7 @@ internal static class SharedRouteChecks
     // an endpoint; another order's goal must never become a shortcut.
     private static void PortalPrices()
     {
-        var board=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+        var board=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var graph=new Battlefield.PortalGraph();
         int x=OriginX-board.Margin,y=board.Top,step=1<<RidgeTileRanges.Shift;
@@ -2504,7 +2669,8 @@ internal static class SharedRouteChecks
             using(new Battlefield.RouteStorage.Lease(game.Navigation))
             {
                 lane.ReserveApproaches(game);
-                _=Battlefield.CornerRows.Get(game,board,layer.Boxes,layer.HalfX,layer.HalfY);
+                _=Battlefield.CornerRows.Get(game,board,layer.Boxes,layer.HalfX,layer.HalfY,
+                    layer.Grade,layer.Forward,goal,y);
             }
             allocator.ShortMask=true;
             try { Search(1,true); throw new Exception("Accepted the short integration mask"); }
@@ -2666,8 +2832,11 @@ internal static class SharedRouteChecks
         Group(worker,target);
         Group(worker,target-1);
         Group(thimble,target+worker.HalfX-thimble.HalfX);
-        var blocked=worker.Boxes.Append((target-1,y-1,target+1,y+1)).ToArray();
-        Group(new RidgeMap.ClearanceLayer(board,-1,worker.HalfX,worker.HalfY,blocked),target,true);
+        var original=board;
+        board=original.WithSites(original.Structures.Append(new RidgeSite(-1,0,Hull.Base,target,y,1,1)).ToArray(),
+            original.Supports);
+        Group(board.ConvoyWalls(Hull.Worker),target,true);
+        board=original;
         Group(worker,target);
     }
 
@@ -2846,12 +3015,17 @@ internal static class SharedRouteChecks
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Regional march admission");
-        var board=game.View(1).Layout;
-        int edge=OriginX+board.Margin,goal=edge-board.Scale.Wall(Hull.Worker)-1;
-        const int start=26000,y=7000;
+        int start=X-13000,y=0,edge=X,goal=X+13000;
+        var board=game.StageRouteCut(1,X,y);
         FieldLifetime(board,goal,y);
         if(Environment.ProcessorCount<=1 || game.CandidateKernel.Serial) return;
-        int size=RidgeFormation.RegionalMinimum;
+        int nodes=game.MarchGraphSize(1,goal,y);
+        Battlefield.ColdRoutes();
+        long priorRows=Battlefield.ForwardRows;
+        Require(Duel.FieldRoute(start,y,goal,y,board)?.Count>1,"Missing retained field detour");
+        long firstRows=Battlefield.ForwardRows-priorRows;
+        Require(firstRows>0,"Retained field never searched for a detour");
+        int size=Math.Max(RidgeFormation.RegionalMinimum,1+(int)(((long)nodes*nodes+firstRows-1)/firstRows));
         var orders=new Directive[size+2];
         var paths=new Path[size];
         for(int i=0;i<orders.Length;i++)
@@ -2863,7 +3037,7 @@ internal static class SharedRouteChecks
             paths[i]=Duel.FieldRoute(start,y+i,goal,y,board) ?? throw new Exception("Missing regional detour");
         }
         var batch=game.Navigation.Marches;
-        int nodes=game.MarchGraphSize(1,goal,y);
+        game.StageRouteCutReport(1,board);
         using var workers=RidgePreparation.Control(2);
         var allocator=new Duel.GridAllocator();
         using(game.OwnActorColumns(allocator))
@@ -3000,7 +3174,7 @@ internal static class SharedRouteChecks
             // Evict and recycle this exact table even though its original
             // graph, report and goal all return unchanged.
             for(int i=1;i<2*Battlefield.CornerRows.Tables;i++)
-                _=Battlefield.CornerRows.Get(game,board,layer.Boxes,layer.HalfX+i,layer.HalfY+i);
+                _=Battlefield.CornerRows.Get(game,board,Array.Empty<Box>(),layer.HalfX+i,layer.HalfY+i);
             var rebound=Battlefield.MarchGraph(game,board,layer,tx,ty,scratch)!;
             Require(rebound==graph,"Missed retained field rebinding");
             fields.Begin(game,board,layer,1,1);
@@ -3030,10 +3204,12 @@ internal static class SharedRouteChecks
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Shared march admission");
-        var board=game.View(1).Layout;
-        int edge=OriginX+board.Margin;
-        int target=edge-board.Scale.Wall(Hull.Worker)-1;
-        const int start=26000,y=7000;
+        int start=X-13000,y=0,edge=X,target=X+13000;
+        // Leave the same 3 m opening to the flank sites as between
+        // adjacent sites in each row. The shallower obstruction admits
+        // a near-straight landmark approach on the seated map, giving
+        // neither of these adjacent goals a useful extra bound.
+        var board=game.StageRouteCut(1,X,y,halfDepth:3000);
         ForwardCertificates(board,start,target,y);
         InterruptedIntegration(board,start,target,y);
         int nodes=game.MarchGraphSize(1,target,y);
@@ -3071,8 +3247,10 @@ internal static class SharedRouteChecks
             if(i>0) independent+=Battlefield.ForwardRows-before;
             Require((expected[i]!=null)==(i<moving),"Map edge failed to distinguish a blocked march");
         }
+        game.StageRouteCutReport(1,board);
         nodes=game.MarchGraphSize(1,target,y);
-        (long Scans,long Turns,long NoPath)? reference=null;
+        (long Turns,long NoPath)? reference=null;
+        long? singleScans=null,sharedScans=null;
         (long Guides,long Guided)? individual=null;
         long tiledWork=CheckIncoming(board,target,y);
         var lease=new Duel.GridAllocator();
@@ -3158,7 +3336,11 @@ internal static class SharedRouteChecks
                             work.LandmarkHits>before.LandmarkHits && work.PortalProbes>before.PortalProbes &&
                             work.UnsharedGroups-before.UnsharedGroups==1 && delta.Guides==builds && delta.Guided==multi && multi==moving-1 && delta.Rows==0 &&
                             work.SharedRepairs==before.SharedRepairs && work.PortalOverflow==before.PortalOverflow,
-                            $"Expected one compatible set for {moving-1} starts, got {multi} samples and {delta}");
+                            $"Expected one compatible set for {moving-1} starts, got {multi} samples and {delta}, "+
+                            $"goals={work.SharedGoals-before.SharedGoals} builds/reuses={builds}/{reuse} "+
+                            $"landmark hits={work.LandmarkHits-before.LandmarkHits} probes={work.PortalProbes-before.PortalProbes} "+
+                            $"unshared={work.UnsharedGroups-before.UnsharedGroups} repairs={work.SharedRepairs-before.SharedRepairs} "+
+                            $"overflow={work.PortalOverflow-before.PortalOverflow}");
                         if(builds>0)
                         {
                             Require(links>0 && work.CrossTile>before.CrossTile && work.LandmarkEdges>before.LandmarkEdges &&
@@ -3187,7 +3369,15 @@ internal static class SharedRouteChecks
                         individual??=(delta.Guides,delta.Guided);
                         Require(individual.Value==(delta.Guides,delta.Guided),"Cold group changed guide work");
                     }
-                    var same=(delta.Scans,delta.Turns,delta.NoPath);
+                    // A per-goal exact reverse field and a shared landmark
+                    // supply different lower bounds. Both must beat the cold
+                    // forward work. Repeat, reverse and interrupted runs of
+                    // each algorithm owe exactly the same frontier work.
+                    ref long? scans=ref (multi==0 ? ref singleScans : ref sharedScans);
+                    scans??=delta.Scans;
+                    Require(scans.Value==delta.Scans && delta.Scans<independent,
+                        $"Joined frontier changed for {multi} shared starts: {scans} vs {delta.Scans}");
+                    var same=(delta.Turns,delta.NoPath);
                     reference??=same;
                     Require(reference.Value==same,$"Joined march work {same} differs from {reference}");
                     if(multi==0)
@@ -3361,12 +3551,14 @@ internal static class SharedRouteChecks
             // A legal detour in a different tile comes first. The two
             // compatible endpoints must still reuse their warmed field.
             {
-                int other=target-(1<<RidgeTileRanges.Shift);
+                int other=board.Top+((((y-board.Top)>>RidgeTileRanges.Shift)+1)<<RidgeTileRanges.Shift);
                 var mixed=new Directive[count];
                 for(int i=0;i<blocked;i++)
-                    mixed[i]=new Directive(Maneuver.March,orders[moving+i].Unit,other,y);
+                    mixed[i]=new Directive(Maneuver.March,orders[moving+i].Unit,target,other);
                 Array.Copy(orders,0,mixed,blocked,moving);
-                Require(Duel.FieldRoute(start,y-1,other,y,board)?.Count>1,"Missing isolated detour");
+                var raster=new Battlefield.TurnTiles.Raster(board);
+                Require(raster.Cell(target,y)!=raster.Cell(target,other) &&
+                    Duel.FieldRoute(start,y-1,target,other,board)?.Count>1,"Missing isolated detour");
                 var prior=game.PreparedMarchWork;
                 game.BeginPreparedMarch(1,mixed);
                 game.EndPreparedMarch();
@@ -3402,17 +3594,19 @@ internal static class SharedRouteChecks
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Route admission");
-        int worker=game.StageScaleActor(1,Hull.Worker,(26000,7000));
+        var home=game.View(1).Layout.Home(1);
+        int cx=home.X+16000,cy=home.Y;
+        int worker=game.StageScaleActor(1,Hull.Worker,(cx+6000,cy));
+        game.StageRouteCut(1,cx,cy);
         Require(game.Navigation.Search.Span.IsEmpty &&
-            game.Apply(1,new Directive(Maneuver.March,worker,49000,7000)) &&
+            game.Apply(1,new Directive(Maneuver.March,worker,cx-6000,cy)) &&
             !game.Navigation.Search.Span.IsEmpty,"March bypassed its match search columns");
 
-        game.CheckDeliveryRoutes(worker,(49000,7000));
+        game.CheckDeliveryRoutes(worker,(cx-6000,cy));
 
         // Populate a second, slalom-shaped graph before binding the actor
         // allocator. Its existing edge words must survive a failed handoff.
-        var walls=Enumerable.Range(0,10).Select(i=>(X+i*1000-5000,i%2==0?-4400:-500,
-            X+i*1000-4600,i%2==0?500:4400)).ToArray();
+        var walls=Slalom(map);
         Path? Travel(int i,Duel? owner) => Battlefield.Route(X-7100+(i%3)*.25,i*19-600,
             X+6500,0,null,map,walls,halfX:0,halfY:0,game:owner);
         void Compare(int i)
@@ -3495,23 +3689,157 @@ internal static class SharedRouteChecks
         walls[^1]=touching;
         Require(Turn(map,walls,traffic:parked)==28,"Changed terrain retained a shared path");
 
-        RidgeSite Site(int y)=>new RidgeSite(1,0,Hull.Base,X,y,1,2,worldScale:true);
+        RidgeSite Site(int y)=>new RidgeSite(1,0,Hull.Base,X,y,1,2);
         var known=map.WithSites(new[]{Site(-31)});
         var report=known;
-        var lots=Enumerable.Repeat(centre,report.Terrain().Length+1).ToArray();
-        lots[^1]=(X-3,-35,X+3,-24);
+        // Site indices follow terrain. Fill unused terrain slots with
+        // obstacles inside the centre, whose turns are already blocked.
+        var lots=LocalCourse(report,Enumerable.Repeat(centre,10)
+            .Concat(Enumerable.Repeat((X-1,-1,X+1,1),report.Terrain().Length-10))
+            .Append((X-3,-35,X+3,-24)));
         Battlefield.ColdRoutes();
         for(int i=0;i<3;i++) Require(Turn(report,lots)==-28,"Unexpected reported clearance");
         Require(Battlefield.RouteCopies>0 && Turn(report,lots,1)==28,"Larger hull reused narrow clearance");
         report=known.WithSites(new[]{Site(-30)});
         Require(Turn(report,lots)==28 && Turn(known,lots)==-28,"Replacement site affected its preceding survey");
         Require(Battlefield.RouteBuilds==0,"Changing clearance or reports built a reverse field");
+        // Same map, dimensions and boxes can describe machines with
+        // different stability. Stage zero rise to expose a graded edge
+        // without depending on the armour or current roster dimensions.
+        var slope=new[]{centre};
+        int start=X-6000,last=X-1000;
+        bool Edge(int rise)
+        {
+            var index=Battlefield.WallIndex.Build(slope,rise);
+            var graph=Battlefield.CornerRows.Get(null,map,slope,0,0,rise) ??
+                Battlefield.CornerRows.Get(null,map,slope,0,0,rise)!;
+            return graph.Allows(null,map,index,graph.Id((start,0)),graph.Id((last,0)),start,0,last,0);
+        }
+        Require(map.GroundPassage(start,0,last,0,0,0) && !map.GroundPassage(start,0,last,0,0,0,0) &&
+            Edge(RidgeMap.CliffRise) && !Edge(0) && Edge(RidgeMap.CliffRise),
+            "A changed stability envelope reused a previous grade's clearance");
+    }
+
+    // A live detour may hide a preferred site corner and expose both
+    // tangents. Compare the complete ordered stream on a cold search
+    // against a published layer, changing the same traffic list in place.
+    private static void ChangingTraffic(RidgeMap map)
+    {
+        const int half=500;
+        var site=new RidgeSite(1,0,Hull.Base,X,0,half,half);
+        var board=map.WithSites(new[]{site});
+        int r=board.Scale.Wall(Hull.Worker);
+        int start=X-6000,goal=X+6000;
+        var layer=board.ConvoyWalls(Hull.Worker);
+        var corner=site.RouteCorner(r,r,-1,-1);
+        var pair=site.RouteTangents(r,r,-1,-1);
+        var traffic=new List<Box>{default};
+        (Battlefield.Turn[] Turns,Path Route) Query(int y,bool published)
+        {
+            traffic[0]=(corner.X-1,y-1,corner.X+1,y+1);
+            Battlefield.Turn[]? rows=null;
+            bool reused=false;
+            Battlefield.ObserveTraffic=(points,read)=>{ rows=points; reused=read; };
+            try
+            {
+                var path=RidgeConvoy.Plan(board,Hull.Worker,start,0,goal,0,traffic);
+                Require(reused==published && rows is { Length:>Battlefield.CornerRows.Limit } &&
+                    path is {Count:>1} && path.Last()==(goal,0),"Missing detour through current traffic");
+                return (rows!,path!);
+            }
+            finally { Battlefield.ObserveTraffic=null; }
+        }
+        var blocked=Query(corner.Y,false);
+        var moved=Query(-corner.Y,false);
+        Require(blocked.Turns.Any(p=>(p.X,p.Y)==pair.A) && blocked.Turns.Any(p=>(p.X,p.Y)==pair.B) &&
+            !blocked.Turns.Any(p=>(p.X,p.Y)==corner) && moved.Turns.Any(p=>(p.X,p.Y)==corner) &&
+            !blocked.Route.SequenceEqual(moved.Route),"Traffic did not change the site tangents and detour");
+        // Block fixed turns outside the local exercise as well. They
+        // cannot redirect this detour, but stale copies would still enter
+        // the global retry graph. Preserve and compare every duplicate.
+        var outer=blocked.Turns.Where(p=>Math.Abs(p.X-X)>13000).ToArray();
+        var fixedPoints=new[]{outer.First(),outer.Last()};
+        foreach(var p in fixedPoints) traffic.Add((p.X-1,p.Y-1,p.X+1,p.Y+1));
+        var occupied=Query(corner.Y,false);
+        Require(fixedPoints.All(p=>!occupied.Turns.Any(t=>t.X==p.X && t.Y==p.Y)),
+            "A parked vehicle did not suppress the fixed turn");
+        Require(layer.Forward==null && RidgeConvoy.Plan(board,Hull.Worker,start,0,goal,0)!=null &&
+            layer.Forward!=null,"Traffic published a static graph or the static search failed");
+        var active=Query(corner.Y,true);
+        Require(active.Turns.SequenceEqual(occupied.Turns) && active.Route.SequenceEqual(occupied.Route),
+            "A fixed turn survived a new parked exclusion");
+        traffic.RemoveRange(1,fixedPoints.Length);
+        foreach(int y in new[]{corner.Y,-corner.Y,corner.Y})
+        {
+            var expected=y==corner.Y ? blocked : moved;
+            var actual=Query(y,true);
+            Require(actual.Turns.SequenceEqual(expected.Turns) && actual.Route.SequenceEqual(expected.Route),
+                "Reused traffic geometry changed ordered turns or the selected path");
+        }
+    }
+
+    // The paid-dock crew cycles through four remote pickups. Stage a
+    // closed pad for the same pattern, then change geometry and traffic
+    // independently. A miss is a result of a single exact worker query.
+    private static void WorkerApproaches(RidgeMap open)
+    {
+        var cfg=RidgeConfig.Standard;
+        int speed=cfg.Speed(Hull.Worker,Side.Custodians);
+        Path? Plan(RidgeMap board,double from,int goal,List<Box>? traffic=null) =>
+            FrontierCampus.Plan(new FrontierCampus.Survey(board,cfg,0,0,default),speed,from,0,goal,0,traffic);
+        int wall=open.Scale.Wall(Hull.Worker)+500;
+        var closed=open.WithSites(new[]{
+            new RidgeSite(-1,0,Hull.Base,X-wall,0,250,4000),
+            new RidgeSite(-2,0,Hull.Base,X+wall,0,250,4000),
+            new RidgeSite(-3,0,Hull.Base,X,-wall,4000,250),
+            new RidgeSite(-4,0,Hull.Base,X,wall,4000,250)
+        });
+        var goals=new[]{X-7000,X-6000,X+6000,X+7000};
+        Require(RidgeConvoy.Fits(closed,Hull.Worker,X,0) &&
+            goals.All(tx=>RidgeConvoy.Fits(closed,Hull.Worker,tx,0) &&
+                RidgeConvoy.Clear(open,Hull.Worker,X,0,tx,0)),"Missing supported pickup endpoints");
+        RidgeMap.PickupFailures=RidgeMap.RepeatedPickups=0;
+        for(int pass=0;pass<2;pass++)
+            foreach(int tx in goals)
+                Require(Plan(closed,X,tx)==null,"Escaped the closed worker pad");
+        Require(RidgeMap.PickupFailures==goals.Length && RidgeMap.RepeatedPickups==goals.Length,
+            "Repeated a terrain search or conflated distinct worker pickups");
+        int goal=goals[^1];
+        Require(Plan(closed,X+0.25,goal)==null && RidgeMap.PickupFailures==goals.Length+1,
+            "Rounded worker position reused a neighboring rejection");
+        Require(Plan(closed,X,goal)==null && RidgeMap.RepeatedPickups==goals.Length+1,
+            "The closed survey no longer holds its original pickup");
+        var traffic=new List<Box>{(goal-1,-1,goal+1,1)};
+        Require(Plan(open,X,goal,traffic)==null && Plan(open,X,goal)?.Peek()==(goal,0),
+            "A temporary blockage or a different site map poisoned the worker approach");
+    }
+
+    // The two actual 541 Watch scout approaches on the generated survey.
+    // Replay the recorded starts without private occupancy or AI decisions.
+    // Every submitted leg must sweep the published scout footprint and
+    // reach its commanded bank. Exact route shape is free to improve.
+    private static void ScoutApproaches()
+    {
+        var board=RidgeMap.Generate(-1241888511,false,RidgeConfig.Standard.CoverCount).ForDeployment();
+        void Cross(double x,double y,int tx)
+        {
+            const int ty=-22350;
+            var path=RidgeConvoy.Plan(board,Hull.Scout,x,y,tx,ty);
+            Require(path is {Count:>1} && path.Last()==(tx,ty),"Lost a surveyed Watch scout approach");
+            foreach(var step in path!)
+            {
+                Require(RidgeConvoy.Clear(board,Hull.Scout,x,y,step.X,step.Y),
+                    $"Scout cut unsupported ground at {step}");
+                x=step.X; y=step.Y;
+            }
+        }
+        Cross(-512619.3747416007,-37721.68737080014,15050);
+        Cross(424272.3747416007,-331721.6873708,-3050);
     }
 
     private static void Passages()
     {
-        var open=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds()
-            .AtScale().WithSites(Array.Empty<RidgeSite>());
+        var open=RidgeMap.Generate(68231,false).WithSites(Array.Empty<RidgeSite>());
         int y=open.MainY;
         var barrier=Enumerable.Repeat((OriginX-Bank,y+8,OriginX+Bank,y+5000),10).ToArray();
         Path? Across(RidgeMap board)=>Battlefield.Route(OriginX-Bank-5000,y+1000,OriginX+Bank+5000,

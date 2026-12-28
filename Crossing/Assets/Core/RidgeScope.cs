@@ -100,7 +100,7 @@ namespace Crossing
                 changed??=new Dictionary<RidgeConfig,RidgeConfig>();
                 if(!changed.TryGetValue(profile,out var next))
                 {
-                    if(!profile.TrySet(key,value,layout.WorldScale,out next)) throw new InvalidOperationException();
+                    if(!profile.TrySet(key,value,out next)) throw new InvalidOperationException();
                     changed.Add(profile,next);
                 }
                 profile=next;

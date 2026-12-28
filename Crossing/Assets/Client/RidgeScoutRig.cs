@@ -95,13 +95,13 @@ namespace Crossing
             internal bool Folded => lift==0;
             internal void Reset() => clock=float.NaN;
 
-            internal bool Advance(bool deployed,float seconds,bool scaled,out float raise,out float sweep)
+            internal bool Advance(bool deployed,float seconds,out float raise,out float sweep)
             {
                 float elapsed=seconds-clock;
                 clock=seconds;
                 // A settled arm stays still relative to its moving deck.
                 // A reset or reverse step always writes both stops anew.
-                if (scaled && !deployed && Folded && elapsed>=0)
+                if (!deployed && Folded && elapsed>=0)
                 {
                     raise=sweep=0;
                     return false;

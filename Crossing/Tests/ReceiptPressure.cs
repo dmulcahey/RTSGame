@@ -104,7 +104,7 @@ internal static partial class NetworkChecks
     // must leave the last good baseline available for recovery.
     private static void ReceiptGapControl()
     {
-        var game = Duel.RidgeVolleyFixture(scaled:true);
+        var game = Duel.RidgeVolleyFixture();
         var opening = game.View(0);
         game.Step();
         var first = game.View(0);

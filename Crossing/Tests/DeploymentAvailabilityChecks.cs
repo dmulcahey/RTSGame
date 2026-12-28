@@ -86,7 +86,7 @@ namespace Crossing
             }
             var roster=new RidgeRoster(people);
             var rules=MatchFixtures.Rules(count);
-            var land=RidgeMap.Generate(seed,compact:true,extended:false);
+            var land=RidgeMap.Generate(seed,compact:true);
             var scale=land.Scale.With(new RidgeScaleEdit("CU-Base",widthMm,depthMm));
             RidgeMap Authored(int capacity)
             {

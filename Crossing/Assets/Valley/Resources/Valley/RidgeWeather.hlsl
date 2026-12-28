@@ -238,6 +238,40 @@ float RidgeOpenSky(float3 world)
     return RidgeOpenSky(world,float2(-.04,.02));
 }
 
+// The divide rises through the existing cold belt. Only the public
+// shower and its retained film supply fresh cover. No inferred seasons,
+// elapsed wall time, local occupancy or accumulating per-unit history.
+float RidgeColdBelt(float height)
+{
+    return smoothstep(104,242,height);
+}
+
+// Rain on painted works and moving machines. Use their registered wear
+// scans, so runnels move with a part. Raised faces drain first. Settled
+// material interrupts both the specular lobe and the exposed metal.
+float RidgeWeatherCoat(float height, float up, float exposure, float grain, float soil,
+    inout float3 pigment, inout float metal, inout float roughness)
+{
+    float load = exposure * _RidgeClimate.y;
+    float cold = RidgeColdBelt(height);
+    float water = load*(1-cold);
+    float rivulet = smoothstep(.28,.72,grain);
+    float facing = smoothstep(-.48,.08,up);
+    float tray = smoothstep(.20,.92,up+.15*(grain-.5));
+    float sides = facing*(.06+.38*rivulet)*(.42+.58*_RidgeClimate.x);
+    float gloss = water*lerp(sides,.72+.22*grain,tray);
+    float silt = water*soil*rivulet;
+    float snow = load*cold*tray*(.67+.33*rivulet);
+    pigment *= 1-.26*gloss*(1-.53*metal);
+    roughness = lerp(roughness,min(roughness,.16+.13*(1-grain)),gloss);
+    pigment = lerp(pigment,float3(.092,.052,.027)*(.66+.50*grain),silt);
+    roughness = lerp(roughness,.54-.21*gloss,silt);
+    pigment = lerp(pigment,float3(.73,.79,.83)*(.78+.24*grain),snow);
+    roughness = lerp(roughness,.82,snow);
+    metal *= 1-saturate(silt+snow);
+    return gloss;
+}
+
 // A metre grid viewed along the direction of fall. Both the air and
 // the surface use this process so a ring starts at the foot of a drop.
 static const float RainPitch = .44;

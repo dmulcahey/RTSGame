@@ -40,7 +40,7 @@ namespace Crossing
             RidgeStop(guard);
             guard.State = Work.Idle;
             guard.Standby = reason;
-            if (reason == Standby.NoWork) guard.EscortId = 0;
+            if (reason == Standby.EscortEnded) guard.EscortId = 0;
         }
 
         // A donor can leave the roster in the order phase, before a tick.
@@ -50,7 +50,7 @@ namespace Crossing
             while(NextEscort(ref cursor))
             {
                 var guard=cursor.Current;
-                if(guard.EscortId==id) EscortHold(guard,Standby.NoWork);
+                if(guard.EscortId==id) EscortHold(guard,Standby.EscortEnded);
             }
         }
 
@@ -72,7 +72,7 @@ namespace Crossing
                 var target = Find(guard.EscortId);
                 if (!Escortable(target, guard.Seat))
                 {
-                    EscortHold(guard, Standby.NoWork);
+                    EscortHold(guard, Standby.EscortEnded);
                     continue;
                 }
                 FollowEscort(guard, target!);
@@ -115,6 +115,13 @@ namespace Crossing
                 if (distance > reach*reach || !RidgeSees(guard, x, y, FieldSight(guard))) continue;
                 var step = EscortPreview(worker, 1);
                 bool closing = Distance2(guard, step.X, step.Y) < distance;
+                // Yield one stride to a lead screen turning out of the
+                // aisle. Use the same rounding allowance as movement.
+                if (closing && guard.Path?.Count > 0)
+                {
+                    long separation = Gap(guard, worker) + 2;
+                    if (Distance2(guard, step.X, step.Y) < separation * separation) return true;
+                }
                 if ((closing || distance <= (long)gap*gap) &&
                     TravelFor(guard.Seat).FireLine(guard.MapX, guard.MapY, step.X, step.Y))
                     continue;
@@ -123,6 +130,41 @@ namespace Crossing
                 if (!(guard.Path?.Count > 0)) guard.CheckAt = Tick;
                 return true;
             }
+            return false;
+        }
+
+        // When a straight point would run into the bank, look the same
+        // distance along the carrier's next actual bend. Never send a guard
+        // back through the carrier just to reach the other shoulder.
+        private static bool BendPoint(Unit worker, int gap, out int px, out int py)
+        {
+            px = py = 0;
+            double remaining = gap, x = worker.X, y = worker.Y;
+            foreach (var corner in worker.Path!)
+            {
+                double dx = corner.X - x, dy = corner.Y - y;
+                double length = Math.Sqrt(dx*dx + dy*dy);
+                if (length >= remaining)
+                {
+                    if (remaining == gap) return false;
+                    px = Round(x + dx*remaining/length);
+                    py = Round(y + dy*remaining/length);
+                    return true;
+                }
+                remaining -= length;
+                x = corner.X;
+                y = corner.Y;
+            }
+            return false;
+        }
+
+        // A near shoulder can require a long walk around an outcrop.
+        // Check the actual turns while already screening a close worker.
+        // A separated guard still needs its ordinary approach route.
+        private static bool LeavesScreen(RouteSteps route, int x, int y, int px, int py, long reach2)
+        {
+            foreach (var turn in route)
+                if (turn != (px,py) && RidgeSpan(x,y,turn.X,turn.Y) > reach2) return true;
             return false;
         }
 
@@ -188,10 +230,12 @@ namespace Crossing
             // Use the same alternating near-side ring as RidgeApproach.
             // No hidden blockers are queried in deciding a guard's slot.
             bool unsafeTrip = false;
+            long reach2 = (long)Config.EscortGap * Config.EscortGap;
+            bool screening = convoy && Distance2(guard, x, y) <= reach2;
             const int slots = 16;
             // At a turnaround in a one-wide loading aisle, take point
-            // within sight before trying to step through a parked crew.
-            int first = convoy && ahead && !blind ? -1 : 0;
+            // straight ahead, then around a bend before trying either side.
+            int first = convoy && ahead && !blind ? -2 : 0;
             for (int slot = first; slot < slots + (convoy ? 1 : 0); slot++)
             {
                 // A receiving lane can be narrower than the gap between
@@ -205,6 +249,8 @@ namespace Crossing
                 if (convoy)
                 {
                     double vx = preview.X - x, vy = preview.Y - y;
+                    if (slot == -1 && (!BendPoint(target, offset, out px, out py) ||
+                        RidgeSpan(x,y,px,py) < (long)Gap(guard,target)*Gap(guard,target))) continue;
                     if (slot >= 0 && (px-x)*vx + (py-y)*vy > 0 &&
                         Math.Abs((px-x)*vy - (py-y)*vx) < Gap(guard,target)*Math.Sqrt(vx*vx + vy*vy)) continue;
                     if (!plan.FireLine(px,py,preview.X,preview.Y)) continue;
@@ -213,10 +259,19 @@ namespace Crossing
                     !direct && !RidgeSees(guard, px, py, sight)) continue;
                 var route = FieldRoute(guard, px, py, plan);
                 if (route == null) continue;
+                if (screening && route.Count > 1 && LeavesScreen(route, x, y, px, py, reach2)) continue;
                 if (!direct && !SafeTrip(guard, route))
                 {
                     unsafeTrip = true;
                     continue;
+                }
+                // An open shoulder can still send the lead patrol
+                // through the worker on its way to the first turn.
+                if (screening && ahead && route.Count > 0)
+                {
+                    var turn = route.Peek();
+                    if (RidgeFleet.Obstructs(target.X, target.Y, guard.X, guard.Y,
+                        turn.X, turn.Y, Gap(guard, target))) continue;
                 }
                 guard.SetPath(route);
                 guard.TargetX = px;

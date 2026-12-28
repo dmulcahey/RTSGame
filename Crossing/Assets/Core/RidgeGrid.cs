@@ -12,6 +12,10 @@ namespace Crossing
         public static bool Valid(int priority) => (uint)priority <= Defence;
         public static bool ValidMode(int mode) => (uint)mode <= Suspended;
         public static bool CanPrioritize(Hull kind) => kind == Hull.Tower || RidgeEconomy.Trainer(kind);
+        // A paid job draws through deployment, then releases its allocation
+        // even if the finished hull is waiting for a clear physical exit.
+        internal static bool DrawsProduction(int queued,int trainingTicks,int deployTicks) =>
+            queued!=0 && (trainingTicks>0 || deployTicks>0);
         public static int CaptureCost(int price, RidgeConfig config) =>
             checked((int)(((long)price * config.CapturePercent + 99) / 100));
     }
@@ -56,7 +60,7 @@ namespace Crossing
         private readonly int[] renewal = new int[RidgeLayout.MaxSites];
         // A hull has one physical identity and one remaining material budget.
         // Each seat sees only the wrecks under its own observation.
-        private readonly List<Wreck> wrecks = new List<Wreck>(RidgeEconomy.Capacity);
+        private readonly List<Wreck> wrecks = new List<Wreck>(RidgeEconomy.WreckLimit);
         private RidgeMap? wreckPassages;
 
         private bool GridOrder(int seat, Directive order)
@@ -65,7 +69,7 @@ namespace Crossing
                 !RidgeStanding.Valid(order.Action, order.Unit, order.X, order.Y)) return false;
             if (order.Unit != 0)
             {
-                if (!layout.WorldScale || !RidgeGrid.ValidMode(order.X)) return false;
+                if (!RidgeGrid.ValidMode(order.X)) return false;
                 var site = Find(order.Unit);
                 if (site == null || site.Seat != seat || site.Health <= 0 || site.BuildTicks != 0 ||
                     !RidgeGrid.CanPrioritize(site.Kind)) return false;
@@ -156,9 +160,9 @@ namespace Crossing
 
                 // A finished job holding its physical exit draws no power.
                 int categories=u.Kind==Hull.Tower ? 1<<RidgeGrid.Defence : 0;
-                if ((u.QueueTicks>0 || u.DeployTicks>0) && u.Training.Count!=0)
+                if (RidgeGrid.DrawsProduction(u.Training.Count,u.QueueTicks,u.DeployTicks))
                     categories|=1<<RidgeGrid.Production;
-                if (layout.WorldScale ? u.Lab.Id!=0 : study[seat].Id!=0 && study[seat].Site==u.Id)
+                if (u.Lab.Id!=0)
                     categories|=1<<RidgeGrid.Research;
                 if (categories==0) continue;
                 if (count==loads.Length)
@@ -216,10 +220,9 @@ namespace Crossing
         // is the actual alloy quote, unaffected by subsequent price changes.
         private void GridSalvage(int attackerSeat, Unit target,MapSight eyes,ref int oldest)
         {
-            bool original=CombatRules==RidgeCombatRules.Original;
-            if ((original ? attackerSeat==target.Seat : !Hostile(attackerSeat,target.Seat)) ||
+            if (!Hostile(attackerSeat,target.Seat) ||
                 (target.Kind != Hull.Patrol && target.Kind != Hull.Heavy)) return;
-            if (wrecks.Count == RidgeEconomy.Capacity)
+            if (wrecks.Count == RidgeEconomy.WreckLimit)
             {
                 // An unseen kill must not retire a visible worksite. Recycle
                 // only unobserved equipment, oldest first, or forgo this drop.
@@ -230,12 +233,9 @@ namespace Crossing
                 while(oldest<wrecks.Count)
                 {
                     var w=wrecks[oldest];
-                    // Original recordings used the first two seats even
-                    // in larger deployments. Preserve that retirement order.
                     bool visible=false;
-                    int count=original ? RidgeCapacity.PairedSeats : SeatCount;
-                    for(int seat=0;seat<count;++seat)
-                        if((original || InPlay(seat)) && SeesPoint(seat,w.X,w.Y,eyes))
+                    for(int seat=0;seat<SeatCount;++seat)
+                        if(InPlay(seat) && SeesPoint(seat,w.X,w.Y,eyes))
                         { visible=true; break; }
                     if(!visible) break;
                     ++oldest;

@@ -7,8 +7,7 @@ namespace Crossing
     // recordings. Only the host interprets a live command for a given seat.
     public static class DirectiveCodec
     {
-        internal const int LegacySize = 1 + 3 * sizeof(int);
-        public const int Size = LegacySize + 3 * sizeof(int) + 1;
+        public const int Size = 1 + 6 * sizeof(int) + 1;
         public const int QueueLimit = byte.MaxValue;
         private const OrderFlags Known = OrderFlags.Append | OrderFlags.Direct | OrderFlags.Exact |
             OrderFlags.Cautious | OrderFlags.AttackMove | OrderFlags.Reset;
@@ -24,10 +23,10 @@ namespace Crossing
 
         // Bound both coordinates before any distance arithmetic. Reserved
         // fields on heartbeats, commits and administrative frames stay zero.
-        public static bool ValidExtension(Directive d, bool worldScale)
+        public static bool ValidExtension(Directive d)
         {
             if (!Extended(d)) return true;
-            if (!worldScale || !PlanRow.Allowed(d.Action) && d.Action != Maneuver.FoundHome ||
+            if (!PlanRow.Allowed(d.Action) && d.Action != Maneuver.FoundHome ||
                 !Bearing(d.Heading) || !KnownFlags(d.Flags) || !Point(d.X2,d.Y2) ||
                 (d.Flags & OrderFlags.Append) != 0 && !RidgeStanding.Queueable(d.Action) ||
                 (d.Flags & OrderFlags.AttackMove) != 0 && d.Action != Maneuver.March ||
@@ -42,7 +41,7 @@ namespace Crossing
 
         public static bool Queued(Directive d, int owner) =>
             d.Unit == owner && owner > 0 && RidgeStanding.Queueable(d.Action) &&
-            (d.Flags & OrderFlags.Append) != 0 && RidgeFrame(d, false, true);
+            (d.Flags & OrderFlags.Append) != 0 && RidgeFrame(d, false);
 
         public static bool ValidStudy(Hull kind, int construction, byte mode, RidgeStudy lab) =>
             (mode == 0 || construction == 0 && RidgeGrid.ValidMode(mode) && RidgeGrid.CanPrioritize(kind)) &&
@@ -52,16 +51,16 @@ namespace Crossing
 
         // The host determines solo mode from its launch, never from a
         // client field. Duel still checks ownership, visibility and cost.
-        public static bool RidgeFrame(Directive order, bool solo, bool worldScale)
+        public static bool RidgeFrame(Directive order, bool solo)
         {
-            if (!ValidExtension(order, worldScale)) return false;
+            if (!ValidExtension(order)) return false;
             var action = order.Action;
             int unit = order.Unit, x = order.X, y = order.Y;
             return action switch
             {
                 Maneuver.Concede => unit == 0 && x == 0 && y == 0,
                 Maneuver.March or Maneuver.Rally => unit > 0 && Point(x,y),
-                Maneuver.FoundHome when worldScale && unit>0 =>
+                Maneuver.FoundHome when unit>0 =>
                     order.Flags==OrderFlags.Exact && order.Heading==0 && Point(x,y),
                 Maneuver.Stance or Maneuver.Duty or Maneuver.Maintain or Maneuver.RallyNode or Maneuver.Reserve
                     or Maneuver.Grid or Maneuver.Shelter or Maneuver.HoldPost or Maneuver.Evacuate or Maneuver.Recover or Maneuver.CancelJob or Maneuver.Breach or Maneuver.Engineer or Maneuver.Escort
@@ -77,7 +76,6 @@ namespace Crossing
                 Maneuver.Train => unit > 0 && (uint)x <= (int)RidgeDesigns.Last &&
                     RidgeStanding.Recruit((Hull)x) &&
                     (y == 0 || (x == (int)Hull.Worker && y > 0)),
-                Maneuver.Build => false, // the public host accepts world-space orders only
                 Maneuver.Stop => unit > 0 && x == 0 && y == 0,
                 Maneuver.TuneActor => solo && unit>0 && RidgeScope.Supported(RidgeScope.Index(x)) && y>=0,
                 Maneuver.TuneFuture => solo && RidgeScope.Renewable(unit) && y>=0,
@@ -88,28 +86,24 @@ namespace Crossing
             };
         }
 
-        public static void Write(BinaryWriter writer, Directive d, bool extended = true)
+        public static void Write(BinaryWriter writer, Directive d)
         {
-            if (!extended && Extended(d)) throw new InvalidDataException("Extended order in a legacy match.");
             writer.Write((byte)d.Action);
             writer.Write(d.Unit);
             writer.Write(d.X);
             writer.Write(d.Y);
-            if (!extended) return;
             writer.Write(d.Heading);
             writer.Write((byte)d.Flags);
             writer.Write(d.X2);
             writer.Write(d.Y2);
         }
 
-        public static Directive Read(BinaryReader reader, bool extended = true)
+        public static Directive Read(BinaryReader reader)
         {
             var action = (Maneuver)reader.ReadByte();
             int unit = reader.ReadInt32(), x = reader.ReadInt32(), y = reader.ReadInt32();
-            return extended
-                ? new Directive(action, unit, x, y, reader.ReadInt32(), (OrderFlags)reader.ReadByte(),
-                    reader.ReadInt32(), reader.ReadInt32())
-                : new Directive(action, unit, x, y);
+            return new Directive(action, unit, x, y, reader.ReadInt32(), (OrderFlags)reader.ReadByte(),
+                reader.ReadInt32(), reader.ReadInt32());
         }
     }
 }

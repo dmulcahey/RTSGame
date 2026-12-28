@@ -111,6 +111,11 @@ namespace Crossing
             // are relative to the previous clear key. Keep night and dawn
             // at their original absolute intensities, including on a seek.
             internal const float ClearGain = 2f;
+            // Degrees above the horizon and clockwise from survey north.
+            // The ground-to-sun ray points opposite the directional light.
+            private const float Elevation = 26f, Bearing = 34f;
+            internal static readonly Vector3 Daylight =
+                Quaternion.Euler(Elevation,180f + Bearing,0)*Vector3.back;
             // The secondary bank is unshadowed. Its contribution must
             // stay below the .7144 night key, even on the leeward bank.
             private const float NightReturn = .32f;
@@ -162,11 +167,152 @@ namespace Crossing
                 float film=phase==2 ? Mathf.Exp(-age/DryingSeconds) :
                     from==2 ? night*Mathf.Exp(-((period-1)/(float)Duel.Rate)/DryingSeconds) : rain;
                 Conditions=new Vector4(rain,film,night,Weight(3));
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                // Isolate the production clouded key and bank on the opening
+                // dry frame. No rain, film, grading or clock change. Bypass
+                // the phase-only light cache while the study owns this look.
+                if (landscape?.DryCloud == true)
+                {
+                    if (rules == null || tick != 0 || phase != 0)
+                        throw new InvalidOperationException("Overcast requires the opening survey.");
+                    var covered = Look(1,day);
+                    Strength = covered.strength;
+                    Key = covered.key;
+                    BankReturn = covered.bank;
+                    SettledPhase = -1;
+                }
+                landscape?.Applied(BankReturn, Exposure, GradeWeight);
+#endif
             }
         }
 
+#if UNITY_EDITOR || CROSSING_DIAGNOSTICS
+        // Fixed reference lights keep the same geometry comparison useful
+        // when production daylight changes. The first pair isolates bearing,
+        // the second pair elevation. Only the diagnostic viewer can set one.
+        internal static Quaternion LandscapeRotation(string study)
+        {
+            var ray = new Vector3(.0177f,.2849f,.9584f);
+            var low = Quaternion.LookRotation(-ray,Vector3.up);
+            const float bearing = 52, elevation = 38;
+            return study switch
+            {
+                "Low" => low,
+                "Angled" => Quaternion.AngleAxis(bearing-Mathf.Atan2(ray.x,ray.z)*Mathf.Rad2Deg,Vector3.up)*low,
+                "High" => Quaternion.Euler(elevation,bearing+180,0),
+                _ => throw new ArgumentException("Unknown sunlight control.",nameof(study))
+            };
+        }
+#endif
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+        // The static landscape harness observes the ordinary phase and draw.
+        // Only a controlled solar study moves the key. The registered
+        // panorama, shadow light and reflected views must move together.
+        private static LandscapeWitness? landscape;
+        internal static LandscapeWitness LandscapeLight(string lookSky) => new LandscapeWitness(lookSky);
+
+        internal sealed class LandscapeWitness : IDisposable
+        {
+            private readonly Light sun;
+            private readonly Quaternion saved;
+            private readonly Vector4 panorama;
+            private readonly bool wet, angled;
+            private const string Cover = "_RidgeDryCloud";
+            private int frame = -1, observed = -1, lightingFrame = -1;
+            internal bool DryCloud { get; }
+            internal float Bank { get; private set; }
+            internal float Exposure { get; private set; }
+            internal float Cloud { get; private set; }
+            internal int RainVertices { get; private set; }
+
+            internal LandscapeWitness(string lookSky)
+            {
+                wet = lookSky == "Rain";
+                DryCloud = lookSky == "Overcast";
+                angled = lookSky is "Low" or "Angled" or "High";
+                sun = RenderSettings.sun;
+                if (landscape != null || !sun || Shader.GetGlobalFloat(Cover) != 0 ||
+                    (!wet && !angled && !DryCloud && lookSky != "Day"))
+                    throw new InvalidOperationException("Missing or overlapping landscape light.");
+                saved = sun.transform.rotation;
+                panorama = Shader.GetGlobalVector("_ValleySun");
+                RequireSun();
+                landscape = this;
+                try
+                {
+                    if (DryCloud) Shader.SetGlobalFloat(Cover,1);
+                    if (!angled) return;
+                    sun.transform.rotation = LandscapeRotation(lookSky);
+                    var ray = -sun.transform.forward;
+                    Shader.SetGlobalVector("_ValleySun",new Vector4(ray.x,ray.y,ray.z,1));
+                    RequireSun();
+                }
+                catch { Dispose(); throw; }
+            }
+
+            private void RequireSun()
+            {
+                var ray = -sun.transform.forward;
+                if (sun != RenderSettings.sun || !sun.isActiveAndEnabled ||
+                    !((Shader.GetGlobalVector("_ValleySun")-new Vector4(ray.x,ray.y,ray.z,1)).sqrMagnitude < 1e-8f))
+                    throw new InvalidOperationException("Landscape sky and key disagree.");
+            }
+
+            internal void Applied(float bank, float exposure, float grade)
+            {
+                if (grade != (wet ? 1 : 0))
+                    throw new InvalidOperationException("Unexpected landscape weather grade.");
+                Bank = bank;
+                Exposure = exposure * grade;
+                lightingFrame = Time.frameCount;
+            }
+
+            internal void Begin(Vector4 conditions, float budget, int detail)
+            {
+                if (lightingFrame != Time.frameCount || frame == Time.frameCount || budget != 1 || detail != 2 ||
+                    !conditions.Equals(wet ? new Vector4(1,1,0,0) : Vector4.zero))
+                    throw new InvalidOperationException("Unsettled or repeated landscape weather.");
+                RequireSun();
+                frame = Time.frameCount;
+                RainVertices = 0;
+            }
+
+            internal void Submitted(int vertices) => RainVertices = vertices;
+
+            internal Vector4 Validate()
+            {
+                RequireSun();
+                var climate = Shader.GetGlobalVector(Climate);
+                float dry = Shader.GetGlobalFloat(Cover);
+                if (landscape != this || frame <= observed || dry != (DryCloud ? 1 : 0) ||
+                    Shader.GetGlobalFloat(Detail) != 2 ||
+                    !climate.Equals(wet ? new Vector4(1,1,0,0) : Vector4.zero) ||
+                    RainVertices != (wet ? 12*Grid*Grid : 0))
+                    throw new InvalidOperationException("Missing or incorrect landscape weather presentation.");
+                Cloud = Mathf.Max(climate.x,dry);
+                observed = frame;
+                return climate;
+            }
+
+            public void Dispose()
+            {
+                if (landscape != this) return;
+                landscape = null;
+                if (DryCloud) Shader.SetGlobalFloat(Cover,0);
+                if (!angled || !sun || sun != RenderSettings.sun) return;
+                sun.transform.rotation = saved;
+                Shader.SetGlobalVector("_ValleySun",panorama);
+                RequireSun();
+            }
+        }
+#endif
+
         internal void Present(Vector4 conditions,Camera lens,float rainBudget,int detail)
         {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            landscape?.Begin(conditions,rainBudget,detail);
+#endif
             float rain=conditions.x;
             Shader.SetGlobalVector(Climate,conditions);
             Shader.SetGlobalFloat(Detail,detail);
@@ -183,7 +329,15 @@ namespace Crossing
             };
             int grid=RainGrid(rainBudget);
             drops.SetInt("_Grid",grid);
-            Graphics.RenderPrimitives(draw,MeshTopology.Triangles,6*grid*grid*(detail == 2 ? 2 : 1));
+            int vertices = 6*grid*grid*(detail == 2 ? 2 : 1);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            if (landscape != null && (grid != Grid || vertices != 12*Grid*Grid || !drops.shader.isSupported))
+                throw new InvalidOperationException("Unexpected landscape rain submission.");
+#endif
+            Graphics.RenderPrimitives(draw,MeshTopology.Triangles,vertices);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            landscape?.Submitted(vertices);
+#endif
         }
 
         public void Dispose()

@@ -17,34 +17,16 @@ namespace Crossing
                   replay MATCH --why ACTOR --seat ID --field NAME [--change first|last]
                          [--at T] [--applied N | --inputs N] [--from T] [--from-applied N]
                   fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|all|ID[,ID...]|west|east|both] [--end-applied N]
-                  run CASE MATCH [--output ROOT]
-                  migrate CASE MATCH [--baseline PRIOR] [--output ROOT]
-                  upgrade RECORDING_OR_COPIED_SAVE --output PRIVATE_ROOT
+                  run CASE MATCH [--baseline PRIOR] [--output ROOT]
                   regress BUNDLE [--output ROOT] [--allow-native 1]
                   list [--json]
                   suite NAME
                   rules [--key KEY] [--rules FILE] [--output NEW_FILE]
                   local-settings [--file PATH] [--batch 1]
                   record --output FILE [--seed N] [--ticks N] [--starts N] [--rules FILE] [--solo 1]
-                  record MATCH --output FILE --relief 1 --case SCRIPT --at T --applied N
-                  record MATCH --output FILE --capes 1 --case SCRIPT --at T --applied N
-                  record MATCH --output FILE --headlands 1 --case SCRIPT --at T --applied N
-                  record MATCH --output FILE --gullies 1 --case SCRIPT --at T --applied N
-                    Replay a scaled v16 coastal Original on v17 after reproducing the v16 archive exactly.
-                  record MATCH --output FILE --outcrops 1 --case SCRIPT --at T --applied N
-                    Reproduce a scaled v17 coastal Original exactly before replaying its orders on v18.
-                  record MATCH --output FILE --foreland 1 --case SCRIPT --at T --applied N
-                    Reproduce a scaled v18 coastal Original exactly before replaying its orders on v19.
-                  record MATCH --output FILE --terraces 1 --case SCRIPT --at T --applied N
-                    Reproduce a scaled v19 coastal Original exactly before replaying its orders on v20.
-                  record MATCH --output FILE --folds 1 --case SCRIPT --at T --applied N
-                    Reproduce a scaled v20 coastal Original exactly before replaying its orders on v21.
-                  record MATCH --output FILE --district 1
-                    Same survey and player orders with District combat. Requires an exact Original rerun.
-                  record MATCH --output FILE (--transit 1 | --braced 1 | --grounded 1) [--guard-projectile-speed N]
-                    Same controls on a scaled relief Original. Set the Guard round speed in mm/s at launch.
+                         [--guard-projectile-speed N]
                   rules --key guardProjectileSpeed
-                    Show the Guard speed for Transit, Braced and Grounded. It is separate from the live preset.
+                    Show the Guard launch speed range in mm/s. Set it separately from the live preset.
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1 | --maneuvers 1]
                   record --output FILE --movement-roster TOTAL --participants N
@@ -57,12 +39,12 @@ Repeat --movement-roster TOTAL on verify to check every stride, queued turn, pla
 --active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
 Plain verify replays the recorded inputs. For a short --active-roster control use verify MATCH --fresh-ai 1
 to check its version 3 reference and run current controllers over the entire interval without changing either file.
---crossfire 1 stages damaged Heavies among opposing patrols. It requires two or more ticks and verified automatic targeting.
+--crossfire 1 stages damaged Heavies among opposing patrols. It requires at least three ticks for launch, swept impact and automatic reacquisition.
 --shuttle 1 queues marches on staged worker lanes before AI takes over. At least one worker must complete a return within the order queue limit.
 --maneuvers 1 spreads ranks across the survey and orders founding workers to gather. It requires a queued worker return, harvest travel on every seat and AI-directed non-worker travel.
 The AI recording includes FILE.json with the opening, actor activity, final state, AI inputs, Full observation and private packet hashes.
 rules lists the selected preset's fields as JSON. --key filters by exact name. --output writes the full editable preset.
-Scripts follow recorded inputs by default. An order or ai selection starts a branch. Use migrate for older scripts.
+Scripts follow recorded inputs by default. An order or ai selection starts a branch.
 --rules reads a copy of Admin rules.txt. The default is Standard. AI vs AI recording requires fog enabled.
 --solo 1 uses host-controlled East. Positive ticks record both commitments. Use --ticks 0 before deployment.
 Branch as West for Admin orders.
@@ -77,7 +59,7 @@ Work digests and optional per-thread allocation samples are private checks, neve
 The default is the first change in the last second. Null means no reportable change.
 Fields include X, Y, Health, Heading and owner-only State, Jamming, RallyX, RallyY,
 TargetX, TargetY, Queued and QueueTicks. A preceding order alone does not establish a cause.
-All artifacts are private. Exports require new files. Successful migrations and failures get separate folders.";
+All artifacts are private. Exports require new files. Each regression gets a new folder.";
 
         private sealed class Arguments
         {
@@ -102,12 +84,6 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 if (!int.TryParse(input, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n > max)
                     throw new ArgumentException("Invalid --" + key);
                 return n;
-            }
-            internal bool Requested(string key)
-            {
-                string? value=Flag(key);
-                if(value!=null && value!="1") throw new ArgumentException($"Use --{key} 1.");
-                return value!=null;
             }
             internal void End()
             {
@@ -178,36 +154,6 @@ All artifacts are private. Exports require new files. Successful migrations and 
                     case "record":
                     {
                         string destination = Output(a);
-                        // Consume exactly one opt-in mode. End rejects mixed
-                        // switches before reading the source or creating output.
-                        var profile=a.Requested("grounded") ? RidgeCombatRules.Grounded :
-                            a.Requested("braced") ? RidgeCombatRules.Braced :
-                            a.Number("transit",0,1)==1 ? RidgeCombatRules.Transit :
-                            a.Number("district",0,1)==1 ? RidgeCombatRules.District : RidgeCombatRules.Original;
-                        if(profile!=RidgeCombatRules.Original)
-                        {
-                            string path=a.Word();
-                            int? speed=profile.Travels() ? a.Number("guard-projectile-speed",Duel.GuardProjectileSpeed.Initial) : null;
-                            a.End();
-                            Export(destination,RecordCombat(Read(path),profile,speed));
-                            break;
-                        }
-                        int version=a.Requested("folds") ? RidgeMap.FoldVersion :
-                            a.Requested("terraces") ? RidgeMap.TerraceVersion :
-                            a.Requested("foreland") ? RidgeMap.ForelandVersion :
-                            a.Requested("outcrops") ? RidgeMap.OutcropVersion :
-                            a.Requested("gullies") ? RidgeMap.GullyVersion :
-                            a.Number("headlands",0,1)==1 ? RidgeMap.HeadlandVersion :
-                            a.Number("capes",0,1)==1 ? RidgeMap.CapeVersion :
-                            a.Number("relief",0,1)==1 ? RidgeMap.ReliefVersion : 0;
-                        if(version!=0)
-                        {
-                            string inputHistory=a.Word(), script=a.Flag("case") ?? throw new ArgumentException("Supply --case.");
-                            int tick=a.Number("at",-1), applied=a.Number("applied",-1);
-                            a.End();
-                            Export(destination,RecordRelief(Read(inputHistory),Text(Read(script,Limit)),tick,applied,version));
-                            break;
-                        }
                         int movement=a.Number("movement-roster",-1);
                         int active=a.Number("active-roster",-1);
                         int renewal=a.Number("renewal-roster",-1);
@@ -255,21 +201,16 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         int ticks = a.Number("ticks", 300, 1_000_000);
                         string? units = a.Flag("stage-unit"), input = a.Flag("rules");
                         bool solo = a.Number("solo", 0, 1) == 1;
-                        a.End();
                         if (units != null)
                         {
+                            a.End();
                             if (input != null || solo) throw new ArgumentException("Use --stage-unit without --rules or --solo.");
                             Export(destination, DuelChecks.StageUnits(units, seed, starts, ticks));
                             break;
                         }
-                        Export(destination, ScenarioRules.Capture(ScenarioRules.Load(input), seed, starts, ticks, solo));
-                        break;
-                    }
-                    case "upgrade":
-                    {
-                        string source = a.Word(), output = Output(a);
+                        int speed = a.Number("guard-projectile-speed", Duel.GuardProjectileSpeed.Initial);
                         a.End();
-                        ScenarioArchive.Upgrade(source, output);
+                        Export(destination, ScenarioRules.Capture(ScenarioRules.Load(input), seed, starts, ticks, solo, speed));
                         break;
                     }
                     case "regress":
@@ -282,13 +223,12 @@ All artifacts are private. Exports require new files. Successful migrations and 
                         break;
                     }
                     case "run":
-                    case "migrate":
                     {
                         string script = a.Word(), source = a.Word();
                         string? output = a.Flag("output");
-                        string? baseline = command == "migrate" ? a.Flag("baseline") : null;
+                        string? baseline = a.Flag("baseline");
                         a.End();
-                        ScenarioCase.Run(script, source, output, baseline, migrate: command == "migrate");
+                        ScenarioCase.Run(script, source, output, baseline);
                         break;
                     }
                     case "verify":
@@ -465,7 +405,7 @@ All artifacts are private. Exports require new files. Successful migrations and 
                 Private(path);
                 byte[] data = Read(path, name.EndsWith(".rcm", StringComparison.Ordinal) ? RecordedMatch.FileLimit : Limit);
                 files.Add(name + " " + Hash(data));
-                if (verify && name is "history.rcm" or "checkpoint.rcm") RecordedMatch.ReadScenario(data).Verify();
+                if (verify && name is "history.rcm" or "checkpoint.rcm") RecordedMatch.Read(data).Verify();
             }
             files.Add("case.json " + Hash(original));
             if (count == 0) Check(folder, "failure.json", true);
@@ -594,92 +534,6 @@ All artifacts are private. Exports require new files. Successful migrations and 
         }
 
         private static string Output(Arguments args) => args.Flag("output") ?? throw new ArgumentException("Supply a new --output file.");
-
-        // Private Stage 3 comparison. Rebuild the entire opening twice through
-        // production construction. Never relabel a snapshot or apply AI state
-        // computed on a different survey. The original run must be reproducible.
-        internal static RecordedMatch RecordRelief(byte[] bytes,string script,int through,int cut,int version)
-        {
-            var source=OpenArchive(bytes,true);
-            if(source.Staged || !source.WorldScale || source.StartTick!=0 || source.Seed is not int seed ||
-                source.InputCount==0 || source.Inputs.Any(i=>i.Origin!=InputOrigin.Player) ||
-                through<0 || through>source.EndTick || cut<source.Position(through,true) || cut>source.Position(through))
-                throw new InvalidDataException("Use a complete unstaged player recording with its original seed.");
-            var start=source.Fork(0,0);
-            var survey=start.View(0).Layout.Survey;
-            static (int Previous,Func<RidgeMap,RidgeMap> Apply) Upgrade(int version) => version switch
-            {
-                RidgeMap.FoldVersion=>(RidgeMap.TerraceVersion,static m=>m.WithFolds()),
-                RidgeMap.TerraceVersion=>(RidgeMap.ForelandVersion,static m=>m.WithTerraces()),
-                RidgeMap.ForelandVersion=>(RidgeMap.OutcropVersion,static m=>m.WithForeland()),
-                RidgeMap.OutcropVersion=>(RidgeMap.GullyVersion,static m=>m.WithOutcrops()),
-                RidgeMap.GullyVersion=>(RidgeMap.HeadlandVersion,static m=>m.WithGullies()),
-                RidgeMap.HeadlandVersion=>(RidgeMap.CapeVersion,static m=>m.WithHeadlands()),
-                RidgeMap.CapeVersion=>(RidgeMap.ReliefVersion,static m=>m.WithCapes()),
-                RidgeMap.ReliefVersion=>(RidgeMap.BightVersion,static m=>m.WithRelief()),
-                _=>throw new ArgumentOutOfRangeException(nameof(version))
-            };
-            var (previous,apply)=Upgrade(version);
-            string error=version==RidgeMap.ReliefVersion ?
-                "Expected a paired v13 game with the same playable survey under v14." :
-                $"Expected a paired v{previous} coastal game with the same playable survey under v{version}.";
-            if(!start.Participants.Paired || start.Solo || !start.FreeSites || !start.CanWatch || !survey.Coastal ||
-                survey.BoardVersion!=previous ||
-                source.CombatRules!=RidgeCombatRules.Original) throw new InvalidDataException(error);
-            var target=apply(survey);
-            if(!RidgeMap.TryRollBoard(seed,survey.Span!=0,start.Config.CoverCount,target.Capes ? target : survey,
-                    out var current,relief:true) || !current.AtScale().WithScale(source.Scale).SameSurvey(target))
-                throw new InvalidDataException(error);
-            RecordedMatch Play(RidgeMap board)
-            {
-                var game=new Duel(start.Map,start.West,start.East,start.Config,start.Solo,
-                    board.WithScale(source.Scale),start.StartDraw,start.FreeSites,source.WorldScale);
-                using var recording=Scenario.Record(game,source.SnapshotEvery,source.FingerprintEvery,start.CanWatch,seed);
-                // Restore the cut before the script's first intervention.
-                // Reapplying its orders over the complete archive can leave
-                // the state hash unchanged while duplicating both commands.
-                var prefix=recording.ReplayPlayerPrefix(source,through,cut);
-                var result=ScenarioScript.Run(script,prefix);
-                if(result.Staged || result.EndTick!=source.EndTick || result.InputCount!=source.InputCount)
-                    throw new InvalidDataException($"Expected {source.EndTick}/{source.InputCount}, got {result.EndTick}/{result.InputCount}.");
-                for(int i=0;i<result.InputCount;i++)
-                {
-                    var expected=source.Input(i);
-                    var actual=result.Input(i);
-                    if((expected.Tick,expected.Seat,expected.Origin,expected.Accepted)!=
-                        (actual.Tick,actual.Seat,actual.Origin,actual.Accepted) ||
-                        !expected.Order.Equals(actual.Order) || !expected.Data.AsSpan().SequenceEqual(actual.Data))
-                        throw new InvalidDataException($"Recorded command changed at {expected.Tick}/{i}.");
-                }
-                return result;
-            }
-            var baseline=Play(survey);
-            if(!baseline.Encode().AsSpan().SequenceEqual(bytes))
-                throw new InvalidDataException($"Fresh v{survey.BoardVersion} control changed archive {Hash(bytes)} to {Hash(baseline.Encode())}.");
-            return Play(current);
-        }
-
-        internal static RecordedMatch RecordCombat(byte[] bytes,RidgeCombatRules combat,int? guardProjectileSpeed=null)
-        {
-            if(combat!=RidgeCombatRules.District && !combat.Travels() ||
-                guardProjectileSpeed.HasValue && (!combat.Travels() ||
-                !Duel.GuardProjectileSpeed.Accepts(guardProjectileSpeed.Value)))
-                throw new ArgumentException("Choose District, Transit, Braced or Grounded. Inspect the Guard range with rules --key guardProjectileSpeed.");
-            var source=OpenArchive(bytes,true);
-            if(source.Staged || source.StartTick!=0 || source.InputCount==0 ||
-                source.CombatRules!=RidgeCombatRules.Original || source.Seed==null ||
-                !source.WorldScale || source.Inputs.Any(i=>i.Origin!=InputOrigin.Player))
-                throw new InvalidDataException("Supply an unstaged Original opening with its seed and player orders.");
-            var opening=source.Fork(0,0);
-            if(!opening.Participants.Paired)
-                throw new InvalidDataException("Combat comparisons require paired Original player orders.");
-            if(combat.Travels() && !Duel.SupportsTransitSurvey(opening.View(0).Layout))
-                throw new InvalidDataException("Guard travel needs an Original recording on a scaled relief survey.");
-            var baseline=DuelChecks.RerecordImpact(source,RidgeCombatRules.Original);
-            if(!baseline.Encode().AsSpan().SequenceEqual(bytes))
-                throw new InvalidDataException("Fresh Original control changed. Keep the source and check its setup.");
-            return DuelChecks.RerecordImpact(source,combat,guardProjectileSpeed);
-        }
 
         private static void Export(string path, RecordedMatch match)
         {

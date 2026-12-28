@@ -10,7 +10,10 @@ namespace Crossing
         internal void CollectLights(RidgeField.ObserverLights lights)
         {
             foreach(var vessel in live.Values)
+            {
                 foreach(var lamp in vessel.Lamps) lights.Add(lamp);
+                vessel.HideWakeDuringSurvey(lights);
+            }
         }
 
         private static string Kit(Hull kind,bool fs) => kind switch
@@ -35,12 +38,9 @@ namespace Crossing
             string key=Kit(Hull.Cutter,faction==Side.FarShore);
             var bearing=RidgeKit.RequirePrefab(key).transform.Find("Bearing").localPosition;
             var muzzle=RidgeKit.RequirePrefab(key+"Gun").transform.Find("Muzzle").localPosition;
-            if(v.Layout.WorldScale)
-            {
-                var factor=RidgeKit.Factor(v.Layout.Scale.For(faction,Hull.Cutter));
-                bearing=Vector3.Scale(bearing,factor);
-                muzzle=Vector3.Scale(muzzle,factor);
-            }
+            var factor=RidgeKit.Factor(v.Layout.Scale.For(faction,Hull.Cutter));
+            bearing=Vector3.Scale(bearing,factor);
+            muzzle=Vector3.Scale(muzzle,factor);
             var hull=Quaternion.Euler(0,Heading(v.Layout,c,0),0);
             var pivot=hull*bearing;
             aim-=pivot;
@@ -115,12 +115,10 @@ namespace Crossing
         // A first observation never replays an earlier boarding.
         private struct CrossingStep
         {
-            internal float Speed, Distance, Turn;
-            internal int Swaps;
+            internal float Distance;
             internal Vector4 Contact, Flight;
             internal Vector3 Position;
             internal float Yaw, Weight;
-            internal bool Ready;
         }
 
 
@@ -149,17 +147,14 @@ namespace Crossing
                 pose=motion[walking];
                 return true;
             }
-            if(v.Layout.WorldScale)
-            {
-                if(cached.Id>0 && AboardLead(motion,seat,cached.Host,cached.Id,out pose)) { id=cached.Id; return true; }
-                foreach(var rider in v.Residents)
-                    if(rider.Kind==Hull.Lead && AboardLead(motion,seat,rider.Host,rider.Id,out pose))
-                    {
-                        cached=(rider.Host,rider.Id);
-                        id=rider.Id;
-                        return true;
-                    }
-            }
+            if(cached.Id>0 && AboardLead(motion,seat,cached.Host,cached.Id,out pose)) { id=cached.Id; return true; }
+            foreach(var rider in v.Residents)
+                if(rider.Kind==Hull.Lead && AboardLead(motion,seat,rider.Host,rider.Id,out pose))
+                {
+                    cached=(rider.Host,rider.Id);
+                    id=rider.Id;
+                    return true;
+                }
             cached=default;
             pose=default;
             return false;
@@ -169,7 +164,6 @@ namespace Crossing
         {
             internal readonly Hull Kind;
             internal readonly Side Side;
-            internal readonly bool WorldScale;
             private readonly RidgeScaleSnapshot scale;
             internal readonly Transform Root;
             internal Vector3 DamagePoint => condition.Point;
@@ -183,39 +177,35 @@ namespace Crossing
             internal Light[] Lamps { get; private set; }=Array.Empty<Light>();
             private readonly Vector3 loadFoot;
             private readonly Transform? hinge, cargo, wetLoad, mouth, discharge, bearing, gun, left, right;
-            private readonly Transform[] seats=Array.Empty<Transform>();
             private readonly RidgeActorKey[] aboard=Array.Empty<RidgeActorKey>();
             private readonly Wake? wake;
+            internal void HideWakeDuringSurvey(RidgeField.ObserverLights observer) =>
+                wake?.Collect(observer);
             private readonly Bounds rampBounds;
             private readonly RidgeRampSupport.Deck? receiver;
             private readonly Vector3[] guardFaces=Array.Empty<Vector3>();
             private readonly CrossingStep[] crossing=Array.Empty<CrossingStep>();
-            private readonly Exit[] exits=Array.Empty<Exit>();
             private float clock=-1,drain=-1,shot=-1;
             private Vector3 lastPosition;
             private int previousLoad,shotTick=-1;
             private bool alternate;
 
-            internal Display(RidgeFleetView fleet,Hull kind,Side faction,bool worldScale)
+            internal Display(RidgeFleetView fleet,Hull kind,Side faction)
             {
                 Kind=kind;
                 Side=faction;
-                WorldScale=worldScale;
                 scale=fleet.scale;
                 var works=fleet.works;
                 bool fs=faction==Crossing.Side.FarShore;
                 string key=Kit(kind,fs);
                 Root=Child(fleet.root,key+" | observed");
                 Show(Root,false);
-                float offset=kind==Hull.Dock ? .001f*RidgePier.For(worldScale,scale).Offset : 0;
+                float offset=kind==Hull.Dock ? .001f*RidgePier.For(scale).Offset : 0;
                 shell=RidgeKit.Place(Root,key,Vector3.back*offset,
                     kind==Hull.Dock && !fs ? fleet.TerminalFinish() : works);
-                if(worldScale)
-                {
-                    var size=scale.For(faction,kind);
-                    shell.localScale=Vector3.Scale(shell.localScale,RidgeKit.Factor(size));
-                    if(kind==Hull.Ferry) shell.localPosition+=Vector3.up*(Deck*(1-size.ScaleY));
-                }
+                var size=scale.For(faction,kind);
+                shell.localScale=Vector3.Scale(shell.localScale,RidgeKit.Factor(size));
+                if(kind==Hull.Ferry) shell.localPosition+=Vector3.up*(Deck*(1-size.ScaleY));
                 condition=new RidgeCondition(shell,faction);
                 if(kind==Hull.Dock && !fs) terminalLights=new TerminalLights(fleet,shell);
                 // Separate linked LOD groups, with identical reference bounds
@@ -225,7 +215,7 @@ namespace Crossing
                 {
                     commissioning=Child(Root,"Quay delivery");
                     commissioning.localPosition=shell.localPosition;
-                    if(worldScale) commissioning.localScale=RidgeKit.Factor(scale.For(faction,kind));
+                    commissioning.localScale=RidgeKit.Factor(size);
                     // Leave the central loading lane clear while building.
                     for(int sign=-1;sign<=1;sign+=2)
                     {
@@ -241,25 +231,19 @@ namespace Crossing
                     var mesh=hinge.GetComponentInChildren<MeshFilter>(true).sharedMesh;
                     rampBounds=mesh.bounds;
                     guardFaces=fleet.GuardFaces(mesh);
-                    if(worldScale) receiver=new RidgeRampSupport.Deck(shell,hinge,fleet.receivers);
+                    receiver=new RidgeRampSupport.Deck(shell,hinge,fleet.receivers);
                     const int authored=4;
-                    seats=new Transform[worldScale ? RidgeGangway.Stations : authored];
-                    aboard=new RidgeActorKey[seats.Length];
+                    aboard=new RidgeActorKey[RidgeGangway.Stations];
                     crossing=new CrossingStep[aboard.Length];
-                    exits=new Exit[seats.Length];
-                    for(int i=0;i<seats.Length;i++)
+                    for(int i=0;i<aboard.Length;i++)
                     {
-                        seats[i]=i<authored ? Socket(shell,"Seat"+i) : Child(shell,"Seat"+i);
-                        if(worldScale)
-                        {
-                            // The four hand-authored sockets and the two
-                            // auxiliary rows share the simulation's layout.
-                            // Express world mm once in the scaled shell.
-                            var point=RidgeGangway.Station(scale.For(faction,Hull.Ferry),i);
-                            seats[i].localPosition=new Vector3(.001f*point.X/shell.localScale.x,
-                                Deck,.001f*point.Z/shell.localScale.z);
-                        }
-                        exits[i]=new Exit();
+                        var seat=i<authored ? Socket(shell,"Seat"+i) : Child(shell,"Seat"+i);
+                        // The four hand-authored sockets and the two
+                        // auxiliary rows share the simulation's layout.
+                        // Express world mm once in the scaled shell.
+                        var point=RidgeGangway.Station(size,i);
+                        seat.localPosition=new Vector3(.001f*point.X/shell.localScale.x,
+                            Deck,.001f*point.Z/shell.localScale.z);
                     }
                 }
                 if(kind==Hull.Skimmer)
@@ -278,7 +262,7 @@ namespace Crossing
                     left=Socket(gun,"Muzzle");
                     if(!fs) right=Socket(gun,"MuzzleB");
                 }
-                wake=new Wake(shell,fleet.spray,kind,fs,worldScale,scale,fleet.settings);
+                wake=new Wake(shell,fleet.spray,kind,fs,scale,fleet.settings);
             }
 
             // Capture the three opaque levels before the independent glass
@@ -395,7 +379,6 @@ namespace Crossing
                 }
                 alternate=Deployed=ShowCrew=false;
                 Array.Clear(crossing,0,crossing.Length);
-                foreach(var exit in exits) exit.Key=default;
                 previousLoad=0;
                 Array.Clear(aboard,0,aboard.Length);
             }
@@ -410,7 +393,7 @@ namespace Crossing
                 if(Kind==Hull.Dock)
                 {
                     bool complete=c.BuildTicks==0;
-                    bool assembled=Assembled(v,c);
+                    bool assembled=Assembled(c);
                     Show(commissioning!,!assembled);
                     Show(shell,assembled);
                     Illuminate(complete);
@@ -427,12 +410,7 @@ namespace Crossing
                 {
                     Deployed=pose.RampPitch==0 && Landed(v,c,pose.Position,pose.Rotation);
                     hinge!.localRotation=Quaternion.Euler(pose.RampPitch,0,0);
-                    if(ShowCrew)
-                    {
-                        float elapsed=clock<0 || v.Paused || v.Winner>=0 ? 0 : dt;
-                        if(WorldScale) StoredCrew(v,c,motion);
-                        else SeatCrew(v,c,previous,motion,elapsed);
-                    }
+                    if(ShowCrew) StoredCrew(v,c,motion);
                 }
                 if(Kind==Hull.Skimmer)
                 {
@@ -451,7 +429,7 @@ namespace Crossing
                     // at the same depth inside the hopper for partial loads.
                     if(amount>0 && (clock<0 || amount!=previousLoad))
                     {
-                        float fill=Mathf.Clamp01(amount/(float)RidgeConfig.Default.SkimmerLoad);
+                        float fill=Mathf.Clamp01(amount/(float)RidgeConfig.Standard.SkimmerLoad);
                         float scale=Mathf.Lerp(.53f,1,fill);
                         cargo!.localScale=Vector3.one*scale;
                         cargo.localPosition=loadFoot*(1-scale);
@@ -499,21 +477,13 @@ namespace Crossing
                 // A receipt and the first step clear of the slip may be in
                 // one snapshot. Use a short tolerance on the occupied axis,
                 // never an order, a rig animation or a remembered structure.
-                if(v.Layout.Coast is not RidgeCoast coast) return false;
+                var coast=v.Layout.Coast;
                 foreach(var dock in v.Contacts)
                 {
                     if(dock.Kind!=Hull.Dock || dock.Seat!=boat.Seat || dock.BuildTicks!=0 ||
                         dock.Health<=0 || !coast.TryDock(dock.X,dock.Y,out var site,heading:dock.Heading)) continue;
-                    var p=site.Berth;
-                    int dx=boat.X-p.X, dy=boat.Y-p.Y;
-                    if(site.WorldScale)
-                    {
-                        if(Math.Abs(site.Across(boat.X,boat.Y))<=2 &&
-                           Math.Abs(site.Along(boat.X,boat.Y)-site.Pier.BerthDistance)<=1001) return true;
-                        continue;
-                    }
-                    if(Math.Abs(dx*site.DY-dy*site.DX)<=1 &&
-                        Math.Abs(dx*site.DX+dy*site.DY)<=1000) return true;
+                    if(Math.Abs(site.Across(boat.X,boat.Y))<=2 &&
+                       Math.Abs(site.Along(boat.X,boat.Y)-site.Pier.BerthDistance)<=1001) return true;
                 }
                 return false;
             }
@@ -546,35 +516,7 @@ namespace Crossing
                 return muzzle.position+(ground-Root.position);
             }
 
-            private sealed class Exit
-            {
-                internal int Tick, Health, TargetX, TargetY;
-                internal RidgeActorKey Key;
-                internal CrossingStep Step;
-                internal readonly RidgeMotion.Passenger Passenger=new();
-            }
-
-            private const float Landing=(RidgeCoast.FerryDistance+RidgeCoast.StepDistance)*.001f;
-
-            // Use the same heel, grip bars and bevel for both directions.
-            private Vector3 OnRamp(int slot,float z)
-            {
-                float heel=hinge!.parent.localPosition.z;
-                float lip=heel+rampBounds.max.z;
-                float t=Mathf.Clamp01((Landing-z)/(Landing-heel));
-                float tread=RidgeRampSupport.Tread(heel,lip,z);
-                return new Vector3(seats[slot].localPosition.x*t*t*(3-2*t),Deck+tread,z);
-            }
-
-            private void Plant(ref CrossingStep step,Vector3 delta,float before,float dt,Hull kind,int id)
-            {
-                var rig=RidgeCompany.Armoured(kind,Side) ? RidgeMotion.Rig.Heavy : RidgeMotion.Rig.Light;
-                RidgeMotion.Plant(ref step.Contact,ref step.Flight,ref step.Swaps,delta,before,step.Yaw,dt,id,rig,
-                    kind:kind,side:Side,worldScale:WorldScale,snapshot:scale);
-            }
-
-            // Scaled riders keep their ordinary movement track through
-            // boarding and release. Copy that frame to the instance batch.
+            // Carry the ordinary movement pose through boarding and release.
             private void StoredCrew(DuelView v,Contact ship,RidgeMotion motion)
             {
                 Array.Clear(aboard,0,aboard.Length);
@@ -585,190 +527,9 @@ namespace Crossing
                         !motion.Rider(ship.Id,rider.Id,out var pose)) continue;
                     aboard[slot]=RidgeActorKey.Passenger(v,rider);
                     crossing[slot]=new CrossingStep {
-                        Ready=true,Position=pose.Position,Yaw=pose.Heading,Distance=pose.Travel,
+                        Position=pose.Position,Yaw=pose.Heading,Distance=pose.Travel,
                         Weight=pose.Weight,Contact=pose.ContactPlane,Flight=pose.Flight
                     };
-                }
-            }
-
-            private void Walk(ref CrossingStep step,Vector3 next,float dt,Hull kind,int id)
-            {
-                if(dt<=0) return;
-                var delta=next-step.Position;
-                float before=step.Yaw;
-                step.Weight=delta.sqrMagnitude>.000001f ? 1 : 0;
-                if(step.Weight>0) step.Yaw=Mathf.Atan2(delta.x,delta.z)*Mathf.Rad2Deg;
-                step.Position=next;
-                step.Distance+=delta.magnitude;
-                Plant(ref step,delta,before,dt,kind,id);
-            }
-
-            private void Release(DuelView v,Contact ship,int slot,DuelView? prior)
-            {
-                // The resident is gone. Only the *same* healthy, authorized
-                // actor at this landing can inherit its last displayed pose.
-                if(prior==null || !RidgeOrders.AtRamp(v,ship,out var shore)) return;
-                int id=aboard[slot].Id;
-                foreach(var r in prior.Residents)
-                {
-                    if(r.Id!=id || r.Host!=ship.Id) continue;
-                    if(v.ReportedContact(id) is not { } unit || unit.Kind!=r.Kind || unit.Seat!=ship.Seat || unit.Health!=r.Health) continue;
-                    var p=shore.Landing;
-                    int dx=unit.TargetX-p.X,dy=unit.TargetY-p.Y;
-                    // Accept the short automatic clearance, never follow
-                    // a new march order as if it were part of the ramp.
-                    int clearance=Duel.Gap(Hull.Lead,r.Kind)+2;
-                    if(dx*shore.DX+dy*shore.DY>0 || (long)dx*dx+(long)dy*dy>(long)clearance*clearance) return;
-                    var exit=exits[slot];
-                    exit.Key=new RidgeActorKey(v,unit);
-                    exit.Tick=v.Tick;
-                    exit.Health=r.Health;
-                    exit.TargetX=unit.TargetX;
-                    exit.TargetY=unit.TargetY;
-                    exit.Step=crossing[slot];
-                    if(!exit.Step.Ready && exit.Step.Speed==0) exit.Step.Position=seats[slot].localPosition;
-                    return;
-                }
-            }
-
-            private void Discharge(DuelView v,Contact ship,RidgeMotion motion,float dt)
-            {
-                for(int slot=0;slot<exits.Length;slot++)
-                {
-                    var exit=exits[slot];
-                    var key=exit.Key;
-                    int id=key.Id;
-                    if(id==0) continue;
-                    // Any cut, interruption, new target, death or host
-                    // departure hands control straight back to field motion.
-                    exit.Key=default;
-                    if(!RidgeOrders.AtRamp(v,ship) || !motion.Visible(id)) continue;
-                    if(v.ReportedContact(id) is not { } unit || unit.Health!=exit.Health || unit.Health<=0 ||
-                       !key.Equals(new RidgeActorKey(v,unit)) || unit.Seat!=ship.Seat ||
-                       unit.State is not (Work.Move or Work.Idle) || unit.FiringAt>0 || unit.AttackId>0 ||
-                       unit.TargetX!=exit.TargetX || unit.TargetY!=exit.TargetY) continue;
-                    ref var step=ref exit.Step;
-                    ref var pose=ref exit.Passenger.Pose;
-                    pose=motion[id];
-                    var ground=shell.InverseTransformPoint(pose.Position);
-                    // The actor starts at its real station. It can approach
-                    // the hinge while it lowers, never cross it in the air.
-                    float end=Deployed ? Landing : hinge!.parent.localPosition.z-1;
-                    float stride=dt*Mathf.Max(4.5f,unit.Speed*.001f);
-                    var next=step.Position.z<end
-                        ? OnRamp(slot,Mathf.Min(end,step.Position.z+stride))
-                        : Deployed ? Vector3.MoveTowards(step.Position,ground,stride) : step.Position;
-                    // Both files converge on the same shore point. The
-                    // later release cannot use time the first rider spent
-                    // waiting on the heel to overtake it at the bevel.
-                    if(step.Position.z<Landing)
-                        foreach(var lead in exits)
-                        {
-                            if(lead.Key.Id==0 || lead.Tick>=exit.Tick) continue;
-                            float limit=lead.Step.Position.z-(Duel.Gap(lead.Key.Kind,unit.Kind)+2)*.001f;
-                            if(next.z>limit) next=limit<=step.Position.z ? step.Position : OnRamp(slot,limit);
-                        }
-                    if(Deployed && (next-ground).sqrMagnitude<.000001f) continue;
-                    Walk(ref step,next,dt,unit.Kind,id);
-                    pose.Position=shell.TransformPoint(step.Position);
-                    pose.Heading=shell.eulerAngles.y+step.Yaw;
-                    pose.Travel=step.Distance;
-                    pose.Weight=step.Weight;
-                    pose.ContactPlane=step.Contact;
-                    pose.Flight=step.Flight;
-                    exit.Key=key;
-                    motion.Disembark(id,exit.Passenger);
-                }
-            }
-
-            private void SeatCrew(DuelView v,Contact ship,DuelView? prior,RidgeMotion motion,float dt)
-            {
-                int host=ship.Id;
-                for(int i=0;i<aboard.Length;i++)
-                {
-                    if(aboard[i].Id==0) continue;
-                    bool keep=false;
-                    foreach(var r in v.Residents)
-                        if(r.Host==host && r.Id==aboard[i].Id && r.Health>0 &&
-                           aboard[i].Equals(RidgeActorKey.Passenger(v,r))) { keep=true; break; }
-                    if(!keep)
-                    {
-                        Release(v,ship,i,prior);
-                        aboard[i]=default;
-                        crossing[i]=default;
-                    }
-                }
-                Discharge(v,ship,motion,dt);
-                float dx=ship.TargetX-ship.X,dy=ship.TargetY-ship.Y;
-                bool approach=ship.State==Work.Land && dx*dx+dy*dy<=25f*ship.Speed*ship.Speed;
-                // Preserve occupied sockets on partial unloading. The lead and
-                // passengers beyond the four stations remain inside the cabin.
-                foreach(var r in v.Residents)
-                {
-                    if(r.Host!=host || r.Health<=0 ||
-                       r.Kind is not (Hull.Worker or Hull.Patrol or Hull.Heavy or Hull.Scout)) continue;
-                    var key=RidgeActorKey.Passenger(v,r);
-                    int slot=Array.IndexOf(aboard,key);
-                    if(slot<0)
-                    {
-                        slot=Array.IndexOf(aboard,default(RidgeActorKey));
-                        if(slot<0) continue;
-                        aboard[slot]=key;
-                        if(!Deployed || prior==null || !RidgeSelection.SamePerspective(prior,v) || clock<0 ||
-                           slot<2 && aboard[slot+2].Id!=0) continue;
-                        if(prior.ReportedContact(r.Id) is not { } c || c.Seat!=ship.Seat || c.Kind!=r.Kind ||
-                           c.BoardingId!=host || c.State!=Work.Board) continue;
-                        // A single narrow entry feeds both files. Coalesced
-                        // admissions cannot start in the same doorway.
-                        for(int i=0;i<crossing.Length;i++)
-                            if(crossing[i].Speed>0 && (crossing[i].Distance<2 || i%2==slot%2))
-                                crossing[i]=default;
-                        crossing[slot]=new CrossingStep { Speed=c.Speed*.001f, Weight=1,
-                            Position=new Vector3(0,Deck,Landing), Yaw=180 };
-                        continue;
-                    }
-                    ref var step=ref crossing[slot];
-                    if(dt<=0) continue;
-                    if(step.Speed<=0 && (approach || r.Leaving || step.Ready))
-                    {
-                        // Prepare on the final approach. A denied exit waits
-                        // inside the ship with the plate and rail sweep clear.
-                        var target=seats[slot].localPosition;
-                        if(!step.Ready) { step.Position=target; step.Ready=true; }
-                        if(approach || r.Leaving)
-                            target.z=hinge!.parent.localPosition.z-1-(slot<2 && aboard[slot+2].Id!=0 ? 3 : 0);
-                        float speed=v.Config.Speed(r.Kind,Side)*.001f;
-                        Walk(ref step,Vector3.MoveTowards(step.Position,target,dt*speed),dt,r.Kind,r.Id);
-                        continue;
-                    }
-                    if(step.Speed<=0) continue;
-                    if(!Deployed && step.Position.z>hinge!.parent.localPosition.z)
-                    {
-                        // An immediate sailing order supersedes the walk.
-                        step=default;
-                        continue;
-                    }
-                    Vector3 end=seats[slot].localPosition;
-                    float length=Landing-end.z;
-                    Vector3 last=step.Position;
-                    float before=step.Yaw;
-                    if(step.Distance<length)
-                    {
-                        step.Distance=Mathf.Min(length,step.Distance+dt*step.Speed);
-                        // Span the dry lip, divide into files before the hinge
-                        // and clear the raised tread on the way down the deck.
-                        step.Position=OnRamp(slot,Landing-step.Distance);
-                        Vector3 delta=step.Position-last;
-                        step.Yaw=Mathf.Atan2(delta.x,delta.z)*Mathf.Rad2Deg;
-                    }
-                    else
-                    {
-                        step.Turn=Mathf.MoveTowards(step.Turn,1,dt*2);
-                        step.Weight=0;
-                        step.Yaw=180*(1-step.Turn);
-                        if(step.Turn>=1) { step=default; continue; }
-                    }
-                    Plant(ref step,step.Position-last,before,dt,r.Kind,r.Id);
                 }
             }
 
@@ -781,15 +542,13 @@ namespace Crossing
                     int slot=Array.IndexOf(aboard,key);
                     if(slot<0) continue;
                     ref readonly var step=ref crossing[slot];
-                    bool walking=step.Speed>0 || step.Ready;
-                    Vector3 position=WorldScale ? Root.TransformPoint(step.Position) :
-                        walking ? shell.TransformPoint(step.Position) : seats[slot].position;
-                    Quaternion heading=walking ? shell.rotation*Quaternion.Euler(0,step.Yaw,0) : seats[slot].rotation;
+                    Vector3 position=Root.TransformPoint(step.Position);
+                    Quaternion heading=shell.rotation*Quaternion.Euler(0,step.Yaw,0);
                     float weight=step.Weight;
-                    var deck = roles.Aboard(key,position,heading,step.Distance,weight,worldScale:v.Layout.WorldScale);
+                    var deck = roles.Aboard(key,position,heading,step.Distance,weight);
                     company.Add(key,position,heading,step.Distance,weight,deck,
-                        RidgeCompany.Armoured(r.Kind,Side),step.Contact,step.Flight,
-                        loss:RidgeCondition.Loss(r.Health,r.Maximum),worldScale:v.Layout.WorldScale,snapshot:scale);
+                        step.Contact,step.Flight,
+                        loss:RidgeCondition.Loss(r.Health,r.Maximum),snapshot:scale);
                 }
                 if(receiver!=null && (Deployed || v.Residents.Length>0))
                     company.Ground(receiver,shell.worldToLocalMatrix,Deployed);

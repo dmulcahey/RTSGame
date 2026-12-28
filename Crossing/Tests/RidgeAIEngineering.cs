@@ -16,8 +16,40 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // A single search point used to send both attacking patrols down
+        // one lane on these ordinary openings. Bring the first wave forward
+        // with a legal preset so this needs just the first Watch decision.
+        private static void InletApproaches()
+        {
+            int field=GridField("attackStrength");
+            Require(RidgeConfig.Standard.TrySet(field,RidgeConfig.Setting(field).Min,out var rules),
+                "Opening wave preset unavailable");
+            foreach(var (seed,compact) in new[]{(-1241888511,false),(-76039,true)})
+            {
+                Require(RidgeMap.TryRollBoard(seed,compact,rules.CoverCount,null,out var map) && !map.TidalWalls.IsEmpty,
+                    "Missing fresh inlet opening");
+                var game=Scenario.Watch(Side.FarShore,rules,map,RidgeMap.StartsPerBank).WatchFixture;
+                game.WatchTick(); // readiness
+                game.WatchTick(); // simultaneous plans
+                for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                {
+                    var v=game.View(seat);
+                    Require(v.Config.Fog && v.Layout.OpenMask==RidgeMap.OriginalPassages &&
+                        !v.Units.Any(c=>v.Hostile(c.Seat)),"Expected an unopposed opening");
+                    for(int span=0;span<v.Layout.SpanCount;span++)
+                    {
+                        if(!v.Layout.Open(span)) continue;
+                        var exit=v.Layout.BridgeAnchor(span,1-v.BankOf(seat));
+                        Require(v.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Patrol && c.State==Work.Move &&
+                            (c.TargetX,c.TargetY)==exit),$"Opening {seed} seat {seat} left crossing {span} unused");
+                    }
+                }
+            }
+        }
+
         private static void AIEngineeringChecks()
         {
+            InletApproaches();
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int sign=seat==0 ? -1 : 1;

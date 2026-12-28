@@ -97,6 +97,90 @@ def verify(source):
 
 
 class PublicReflectionInputs(unittest.TestCase):
+    # A missed fallback or a detached proof branch can report an empty
+    # cliff even when the river is visible. Check the depth-tested colour
+    # path before import. Actual coverage still needs matched Watch pairs.
+    def test_receiver_proof(self):
+        source = SHADER.with_name('ValleyRiver.shader').read_text()
+
+        def check(shader):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', shader, flags=re.S)
+            reflected = code.partition('float3Reflected(')[2].partition('floatFrontDepth(')[0]
+            fragment = code.partition('half4Fragment(')[2]
+            if ('ZWriteOnZTestLEqualBlendOneZero' not in code or
+                    not re.search(r'mirrorShare=0;.*?returnfarSky;.*?mirrorShare=valid\*rolloff;'
+                                  r'returnlerp\(farSky,reflected,valid\);', reflected) or
+                    'facets*(.5*lee),mirrorShare);' not in fragment or
+                    code.count('_RidgeReceiverProof') != 4 or
+                    'if(_Sheltered>.5&&_RiverAirOrigin.w==0&&(_RidgeReceiverProof==1||_RidgeReceiverProof==2))'
+                    '{floatprojectedWeight=mirrorShare*fresnel*(1-spreadSky)*(1-.93*foam);'
+                    'color=.25*(_RidgeReceiverProof-1)*float3(1,mirrorShare>0?1:0,saturate(projectedWeight));}'
+                    'returnhalf4(AerialPerspective(color,i.world,v,_Sheltered),1);' not in fragment):
+                raise ValueError('Review water receiver proof')
+
+        check(source)
+        for lost in ('ZTest LEqual', 'mirrorShare = 0;', 'valid * rolloff', '_RiverAirOrigin.w==0',
+                     '_RidgeReceiverProof==1', '(1-spreadSky)', 'mirrorShare>0', 'AerialPerspective(color'):
+            with self.subTest(lost=lost), self.assertRaisesRegex(ValueError, 'receiver proof'):
+                check(source.replace(lost, '/*' + lost + '*/'))
+
+    # An eager survey also allocates a second upper channel before the
+    # first report. Check the owner before import. Revisit with the scene
+    # binding boundary or strip layout. Runtime controls own mesh lifetime.
+    def test_single_survey_binding(self):
+        valley = PROJECT / 'Assets/Valley'
+        scene = (valley / 'ValleyScene.cs').read_text()
+        river = (valley / 'RiverBanks.cs').read_text()
+
+        def check(owner, strips):
+            def compact(source):
+                return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+
+            code = compact(owner)
+            channel = compact(strips)
+            if (code.count('BindShelf(') != 2 or code.count('DrawWatershed(') != 2 or
+                    code.count('DrawWatershed(next);') != 1 or
+                    code.count('ValleyTerrain.Cliffs(') != 1 or
+                    'BindShelf(publicMap);BindDistrict(publicMap);shelfMap=publicMap;' not in code or
+                    code.count('RiverBanks.UpperSurface(next,SurveyWater)') != 1 or
+                    code.count('RiverBanks.FixedSurfaces(flushDeck,FixedWater)') != 1 or
+                    code.count('ValleySea.Build(basin,next,riverMaterial,chart,SurveyWater)') != 1 or
+                    code.count('SurveyWater.Clear();') != 2 or
+                    code.count('SurveyWater.BindBank(filter,visual,collider,fieldStone);') != 1 or
+                    code.count('RetireShelf();') != 2 or
+                    'privatevoidBindShelf(RidgeMapnext){RetireShelf();' not in code or
+                    'catch{shelfMap=null;if(!ValleyComposite.Outstanding)RetireShelf();throw;}' not in code or
+                    'northTiles.Clear();SurveyWater.Clear();' not in code or
+                    'FixedWater.Clear();SurveyWater.Clear();' not in code or
+                    not (code.index('privatevoidRetireShelf(') < code.index('SurveyWater.Clear();') <
+                         code.index('privatevoidBindShelf(') <
+                         code.index('RiverBanks.UpperSurface(') < code.index('ValleySea.Build(') <
+                         code.index('SurveyWater.BindBank(') < code.index('publicvoidDispose()') <
+                         code.rindex('SurveyWater.Clear();') < code.rindex('owned.Clear();')) or
+                    channel.count('UpperSurface(') != 1):
+                raise ValueError('Review public survey ownership')
+
+        check(scene, river)
+        for old, new in (('DrawWatershed(next);', 'DrawWatershed(null);DrawWatershed(next);'),
+                         ('DrawWatershed(next);', 'DrawWatershed(RidgeMap.Reference);'),
+                         ('BindShelf(publicMap);', 'BindShelf(publicMap);BindShelf(publicMap);'),
+                         ('SurveyWater.Clear();', ''),
+                         ('SurveyWater.Clear();', 'SurveyWater.Clear();SurveyWater.Clear();'),
+                         ('SurveyWater.BindBank(filter,visual,collider,fieldStone);', ''),
+                         ('FixedWater.Clear();\n            SurveyWater.Clear();', 'FixedWater.Clear();'),
+                         ('northTiles.Clear();\n            SurveyWater.Clear();', 'northTiles.Clear();'),
+                         ('RetireShelf();', ''),
+                         ('if(!ValleyComposite.Outstanding) RetireShelf();', 'RetireShelf();'),
+                         ('RetireShelf();\n            // The new divide',
+                          'DrawChannel(next,mouth); RetireShelf();\n            // The new divide'),
+                         ('next,SurveyWater)', 'next,null)'),
+                         ('chart,SurveyWater)', 'chart,null)'),
+                         ('flushDeck,FixedWater)', 'flushDeck,null)'),
+                         ('yield return Surface(OutletRow',
+                          'yield return UpperSurface(RidgeMap.Reference);yield return Surface(OutletRow')):
+            with self.subTest(extra=old), self.assertRaisesRegex(ValueError, 'survey ownership'):
+                check(scene.replace(old, new), river.replace(old, new))
+
     # Parcel paving reads the current public roof bounds even in dry weather.
     # The Editor's CaptureSurvey controls start inside the capture. This cheap
     # check covers the caller until that boundary moves or the shader drops
@@ -105,21 +189,28 @@ class PublicReflectionInputs(unittest.TestCase):
     def check_order(source):
         code = re.sub(r'/\*.*?\*/|//[^\n]*', '', source, flags=re.S)
         body, = re.findall(r'^        public void Present\(DuelView\? match\b(.*?)^        }', code, re.M | re.S)
-        calls = re.findall(r'\b(?:valley\.BindSurvey|weather\.BindCourts|PresentReflections|weather\.Present)\([^;]*?\);',
-                           re.sub(r'\s+', '', body))
-        if calls != ['valley.BindSurvey(match);', 'weather.BindCourts(valley.PublicCourts);',
-                     'PresentReflections(capture);', 'weather.Present(lighting.Conditions,Lens,workload.Rain,EffectsDetail);']:
+        body = re.sub(r'\s+', '', body)
+        calls = re.findall(r'\b(?:valley\.BindSurvey|weather\.BindCourts|CaptureDeck|industry\.Present|weather\.Present)\([^;]*?\);', body)
+        # A deferred planting pass must never submit a partial public cube.
+        # Capture precedes all viewer-specific industry and weather.
+        if ('if(!acquire)plants.Submit();elseif(!plants.Deferred)CaptureDeck(slot,edge);' not in body or
+                calls != ['valley.BindSurvey(match);', 'weather.BindCourts(valley.PublicCourts);',
+                          'CaptureDeck(slot,edge);', 'industry.Present(match,motion.Groups);',
+                          'weather.Present(lighting.Conditions,Lens,workload.Rain,EffectsDetail);']):
             raise ValueError(f'Review reflection survey bindings and order {calls}')
 
     def test_current_courts_before_capture(self):
         source = (PROJECT / 'Assets/Client/RidgeField.cs').read_text()
         self.check_order(source)
         bind = 'weather.BindCourts(valley.PublicCourts);'
-        capture = 'PresentReflections(capture);'
+        capture = 'CaptureDeck(slot,edge);'
         missing = source.replace(bind, '')
         for bad in (missing, missing.replace(capture, capture + bind),
                     source.replace(bind, f'/*{bind}*/ weather.BindCourts(null);'),
-                    source.replace(bind, bind + bind)):
+                    source.replace(bind, bind + bind), source.replace(capture, ''),
+                    source.replace(capture, capture + capture),
+                    source.replace('!plants.Deferred', 'true'),
+                    source.replace(capture, 'industry.Present(match,motion.Groups);' + capture)):
             with self.assertRaisesRegex(ValueError, 'reflection survey'):
                 self.check_order(bad)
 
@@ -131,10 +222,11 @@ class PublicReflectionInputs(unittest.TestCase):
         assets = PROJECT / 'Assets'
         terms = {
             'Valley/ValleyFall.cs': ('const float Water = RidgeCoast.Water * .001f;',),
+            'Valley/ValleyScene.cs': ('stone.SetFloat("_SurveyWater",ValleyFall.Water);',),
+            'Valley/Resources/Valley/ValleySurface.shader': ('i.world.y-_SurveyWater;',),
             'Valley/RiverBanks.cs': ('new Vector3(cross,ValleyFall.Water,down)',),
             'Valley/ValleySea.cs': ('new Vector3(worldX,ValleyFall.Water,',),
-            'Client/RiverMirror.cs': ('new Vector3(0,ValleyFall.Water,4)', 'new Vector3(0,ValleyFall.Water,0)',
-                                      'new Vector4(mirror.x,mirror.y,mirror.z,ValleyFall.Water)',
+            'Client/RiverMirror.cs': ('new Vector4(mirror.x,mirror.y,mirror.z,ValleyFall.Water)',
                                       '2 * ValleyFall.Water - origin.y'),
             'Client/RidgeShroud.cs': ('mist.SetFloat("_WaterLevel",ValleyFall.Water);',),
             'Valley/Resources/Valley/RidgeShroud.shader': ('(eye.y - _WaterLevel)/(eye.y - world.y)',),
@@ -157,6 +249,95 @@ class PublicReflectionInputs(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'water plane'):
                             check(code.replace('RidgeCoast.Water*.001f', stale))
 
+    # The rock mesh shares the native bank finish. Keep the opt-in,
+    # projection basis and water datum together when the instance layout
+    # changes. A player still has to check registration in both directions.
+    def test_instanced_rock_contact(self):
+        def check(source):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+            vertex = code.partition('VaryingValleyVertex(')[2].partition('returno;')[0]
+            hook = ('o.edges=v.edges;if(_Surface==1&&v.edges.w==21&&v.edges.y<0){'
+                    'o.local=o.world;o.localNormal=o.normal;o.edges=float4(-1,0,o.world.y-v.edges.z,21);}')
+            if vertex.count(hook) != 1:
+                raise ValueError('Lost instance contact')
+        source = SHADER.read_text()
+        check(source)
+        for token in ('v.edges.y < 0', 'o.local = o.world;', 'o.localNormal = o.normal;', '-v.edges.z,21'):
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, 'instance contact'):
+                check(source.replace(token, ''))
+
+    # The material and its public mip bake used the old apron zero, leaving
+    # metres of dry floodplain bare. Check source wiring before import. Keep
+    # matched creek, upland and submerged views as the visual oracle. Revise
+    # if the survey datum or parcel material path changes.
+    def test_floodplain_material(self):
+        def check(source):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+            if ('floatfreeboard=height-_SurveyWater;' not in code or
+                    not re.search(r'floatrooted=smoothstep\([^,]+,[^,]+,freeboard\)\*', code) or
+                    'returnfloat4(rooted,freeboard,unit.xz);' not in code or
+                    'InlandTurf(p,support.zw,moisture,' not in code or
+                    'RidgeSoilProfile(station,downhill,local,talus);' not in code or
+                    'BasinBedbasin=RidgeBasin(support.xy,habitat,' not in code or
+                    'FieldCover(i.world.y,i.normal),meadowLight);' not in code or
+                    'FieldCover(i.support.w,i.support.xyz),' not in code or
+                    'returnmul(WashAxes,p)/_SoilMetres;' not in code or
+                    'float2s=FieldSoilUV(p),' not in code or
+                    'SAMPLE_TEXTURE2D(_Soil,sampler_Stone,FieldSoilUV(p))' not in code):
+                raise ValueError('Disconnected floodplain surface')
+        source = SHADER.read_text()
+        check(source)
+        for before,after in (('height-_SurveyWater;', 'height;'),
+                             ('freeboard,unit.xz', 'freeboard,0,0'),
+                             ('InlandTurf(p,support.zw', 'InlandTurf(p,p'),
+                             ('FieldCover(i.support.w,', 'FieldCover(0,'),
+                             ('FieldCover(i.world.y,i.normal),meadowLight)', 'FieldCover(0,i.normal),meadowLight)'),
+                             ('s = FieldSoilUV(p)', 's = p*.258'),
+                             ('sampler_Stone,FieldSoilUV(p)', 'sampler_Stone,p*.258')):
+            with self.subTest(lost=before), self.assertRaisesRegex(ValueError, 'floodplain'):
+                check(source.replace(before,after,1))
+
+    # Catch dry or permanently wet receivers and cross-tier loss before
+    # import. Revisit when weather channels or native wear masks change.
+    # Source checks cannot establish the visible strength of a coating.
+    def test_retained_weather(self):
+        assets = PROJECT / 'Assets'
+        sources = [SHADER.read_text(), SHADER.with_name('RidgeWeather.hlsl').read_text(),
+                   (assets / 'Walkers/Resources/WalkerSurface.hlsl').read_text(),
+                   (assets / 'Client/RidgeWeather.cs').read_text()]
+        def check(files):
+            terrain, weather, walker, clock = (
+                re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', src, flags=re.S) for src in files)
+            if ('Conditions=newVector4(rain,film,night,Weight(3));' not in clock or
+                    'floatload=exposure*_RidgeClimate.y;' not in weather or
+                    'floatcold=RidgeColdBelt(height);' not in weather or
+                    'floatwater=load*(1-cold);' not in weather or
+                    'floatsnow=load*cold*tray*' not in weather or
+                    'floatfresh=spine*_RidgeClimate.y*' not in terrain or
+                    'floatsnow=lerp(snowLine,1,fresh)*' not in terrain or
+                    'floatmud=saturate(1.84*coat*fines);' not in terrain or
+                    'RidgeWeatherCoat(i.world.y,i.normal.y,waterAccess,' not in terrain or
+                    # Both public height grids enter the same water. A new
+                    # receiver must join the wet and the submerged paths.
+                    '(terrace||meadowVertex||divideGrid)' not in terrain or
+                    'if(meadowVertex||divideGrid)tidalImmersion=SubmergedStone(-freeboard,roughness);' not in terrain or
+                    'RidgeWeatherCoat(i.world.y,f.normal.y,RidgeOpenSky(i.world),' not in walker or
+                    'f.emission==0&&i.surface.z==0' not in walker or
+                    walker.count('WalkerWeather(i,f);') != 2):
+                raise ValueError('Lost retained weather or receiver isolation')
+        check(sources)
+        for index, token in ((0, 'spine*_RidgeClimate.y'), (0, 'coat*fines'), (0, 'i.normal.y,waterAccess'),
+                             (0, 'terrace || meadowVertex || divideGrid'),
+                             (0, 'if (meadowVertex || divideGrid) tidalImmersion'),
+                             (0, '-freeboard,roughness'), (1, 'exposure * _RidgeClimate.y'),
+                             (1, 'load*cold'), (1, '1-cold'), (2, 'i.surface.z == 0'),
+                             (2, 'WalkerWeather(i,f);'), (2, 'RidgeOpenSky(i.world)'),
+                             (3, 'rain,film,night')):
+            changed = sources.copy()
+            changed[index] = changed[index].replace(token, '', 1)
+            with self.subTest(lost=token), self.assertRaisesRegex(ValueError, 'retained weather'):
+                check(changed)
+
     # The two stone writers encode opposite signs. Check the shared finish and
     # both rain consumers before a Watch build. Revisit if the vertex payload
     # changes. The player still owns the transmission and visible edge checks.
@@ -164,7 +345,24 @@ class PublicReflectionInputs(unittest.TestCase):
         def code(text):
             return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
         valley = PROJECT / 'Assets/Valley'
-        self.assertIn('newVector4(gap,1,h-water,21)', code((valley/'ValleyCoast.cs').read_text()))
+        # Tag 21 carries the meadow above the top marker only on emergent
+        # ground. Verify the datum stays signed on both the wet and dry paths.
+        def check_top(coast):
+            top = coast.partition('Vector4TopEdge(')[2].partition('intGroundPoint(')[0]
+            if ('floatopening=0;if(emerged&&h>water){' not in top or
+                    'opening=map.MeadowLight(u,v)*.001f;}returnnewVector4(gap,1+opening,h-water,21);' not in top or
+                    'TopEdge(x,z,h,gap,tile==dry)' not in coast or
+                    'TopEdge(X(x),Z(y),h,gap,true)' not in coast or
+                    'TopEdge(wx,wz,level,gap,true)' not in coast or
+                    'newVector4(sand*deposit,0,level-water,21)' not in coast):
+                raise ValueError('Review submerged stone top binding')
+        coast = code((valley/'ValleyCoast.cs').read_text())
+        check_top(coast)
+        for old, new in (('emerged&&h>water', 'emerged'), ('1+opening,h-water', '1,h-water'),
+                         ('1+opening,h-water', '1+opening,water-h'), ('gap,tile==dry)', 'gap,true)'),
+                         ('sand*deposit,0,level-water', 'sand*deposit,1,level-water')):
+            with self.subTest(omitted=old), self.assertRaisesRegex(ValueError, 'submerged stone'):
+                check_top(coast.replace(old, new))
         self.assertIn('newVector4(0,0,Water-p.y,22)', code((valley/'RidgeBanks.cs').read_text()))
         def check(source):
             body = code(source)
@@ -208,6 +406,41 @@ class PublicReflectionInputs(unittest.TestCase):
                 air.count('ValleyAirColumn(_WorldSpaceCameraPos,positionWS)') != 1 or
                 'floatdepth=columnInAir.x;' not in air or 'floataltitude=columnInAir.y;' not in air):
             raise ValueError('Missing reflected air segment in the material')
+
+    # The old radial fade erased the far playable corners before the
+    # command camera's actual clip plane. Catch that binding on CPU before
+    # a Metal build. Revisit with ViewRig.CommandReach or the air model.
+    def test_command_horizon(self):
+        def check(shader):
+            text = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', shader, flags=re.S)
+            body = text.partition('float3AerialPerspective(')[2]
+            axis = 'floataxialAir=min(depth,max(0,-TransformWorldToView(positionWS).z));'
+            ramp = re.search(r'floatend=smoothstep\(([.\d]+),([.\d]+),axialAir/_ProjectionParams.z\);', body)
+            if axis not in body or not ramp or 'air=lerp(air,1,end);' not in body:
+                raise ValueError('Review command horizon binding')
+            start, finish = map(float, ramp.groups())
+            # Reproduce a steep full-board shot. A far corner exceeds the
+            # former 4.27 km radial cutoff, well inside the visible frustum.
+            pitch = math.radians(60)
+            reach, x, z = 3420, 1747, 890
+            far = reach + math.hypot(x, z)
+            corner = reach + z * math.cos(pitch)
+            vertical = z * math.sin(pitch)
+            half_height = corner * math.tan(math.radians(39 / 2))
+            self.assertGreater(math.hypot(corner, x, vertical), 4270)
+            self.assertLess(max(vertical, x * 9/16), half_height)
+            if not corner/far < start < finish <= 1:
+                raise ValueError('Review command horizon ramp')
+
+        source = SHADER.with_name('Atmosphere.hlsl').read_text()
+        check(source)
+        for before, after in (('axialAir/_ProjectionParams.z', 'depth/_ProjectionParams.z'),
+                              ('_ProjectionParams.z', '4300'),
+                              ('-TransformWorldToView(positionWS).z', 'depth')):
+            with self.subTest(lost=before), self.assertRaisesRegex(ValueError, 'command horizon'):
+                check(source.replace(before, after))
+        with self.assertRaisesRegex(ValueError, 'horizon ramp'):
+            check(re.sub(r'(float end = smoothstep\()[.\d]+', r'\g<1>.5', source))
 
     def test_mirror_air(self):
         assets = PROJECT / 'Assets'
@@ -313,7 +546,7 @@ class PublicReflectionInputs(unittest.TestCase):
                     'if(edges.w>3.5)texel=SAMPLE_TEXTURE2D(_FrondMap',
                     'if(i.edges.w>3.5)bump=UnpackNormal(SAMPLE_TEXTURE2D(_FrondBump',
                     'clip(texel.a-.45h);')) or
-                    code.count('SprayColor(i.edges)') != 4 or code.count('SprayNormal(i)') != 2 or
+                    code.count('SprayColor(i.edges,i.local.xz)') != 4 or code.count('SprayNormal(i)') != 2 or
                     'boolneedles=abs(kind-2)<.001||abs(kind-5)<.001;' not in compact(atmosphere)):
                 raise ValueError('Misrouted cutout page')
 
@@ -321,7 +554,7 @@ class PublicReflectionInputs(unittest.TestCase):
                    SHADER.with_name('Atmosphere.hlsl').read_text()]
         check(*sources)
         for i, old, replacement in ((0, 'edges.w - 4', 'edges.w - 3'), (0, '? 4 : 1', '? 5 : 1'),
-                                    (0, 'SprayColor(i.edges);', 'discard;'),
+                                    (0, 'SprayColor(i.edges,i.local.xz);', 'discard;'),
                                     (0, 'if (i.edges.w > 3.5)', 'if (i.edges.w > 4.5)'),
                                     (1, 'Understory_nor_gl', 'Grove_nor_gl'), (2, 'kind-5', 'kind-4')):
             changed = sources.copy()
@@ -329,9 +562,41 @@ class PublicReflectionInputs(unittest.TestCase):
             with self.subTest(old=old), self.assertRaisesRegex(ValueError, 'cutout page'):
                 check(*changed)
 
+    # Highland broadleaf trunks arrive with the canopy. Both their wood and
+    # ordinary untagged foliage have empty UV payloads. A lost byte check
+    # paints entire crowns with bark. Keep this cheap pre-import check with
+    # the two native kit conventions until their shader payload changes.
+    def test_windbreak_limbs(self):
+        def check(source):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+            tag = re.search(r'boolLimbTag\(floatalpha\)\{returnalpha>=([.0-9]+)&&alpha<=([.0-9]+);\}', code)
+            vertex = code.partition('VaryingValleyVertex(')[2].partition('returno;')[0]
+            binding = ('if(forward&&_Surface==3&&_FlushDeck>.5&&_RidgeEquipment<.5&&'
+                       'LimbTag(v.color.a)&&all(v.edges==0)){v.color.a=0;v.edges.w=3;}'
+                       'o.color=v.color;o.edges=v.edges;')
+            if (not tag or binding not in vertex or 'if(forward&&FirBark(v.edges.w))' not in
+                    vertex.partition(binding)[2] or
+                    'return_Surface==2&&_FlushDeck>.5&&LimbTag(alpha);' not in code):
+                raise ValueError('Review windbreak wood binding')
+            low, high = map(float, tag.groups())
+            if [b for b in range(256) if low <= b/255 <= high] != [3]:
+                raise ValueError('Review windbreak wood byte')
+
+        source = SHADER.read_text()
+        check(source)
+        for old, new in (('alpha >= .0105', 'alpha >= 0'), ('alpha <= .013', 'alpha <= .016'),
+                         ('LimbTag(v.color.a)', 'true'), ('_RidgeEquipment < .5 &&', ''),
+                         ('all(v.edges == 0)', 'all(v.edges.xyz == 0)'),
+                         ('all(v.edges == 0)', 'v.edges.w == 4'),  # fern page
+                         ('v.edges.w = 3;', 'v.edges.w = 5;'),   # fir spray page
+                         ('v.color.a = 0;', ''), ('forward && _Surface == 3', '_Surface == 2')):
+            with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'windbreak wood'):
+                check(source.replace(old, new))
+
     # The editable kits pack wind and UVs in the same channel as kind.
     # Conifer transfer owns the allowed families and homogeneous triangles.
-    # This source check catches a lost pose path or binding before import.
+    # Catch lost pose, registration and discontinuous projection before
+    # import. A dominant-axis tie put a visible vertical seam on the bole.
     # Recheck with plant submission, wood layout or bark sampling changes.
     def test_conifer_grain(self):
         def compact(text):
@@ -349,17 +614,36 @@ class PublicReflectionInputs(unittest.TestCase):
                     'float3(length(axes._m00_m10_m20),length(axes._m01_m11_m21),length(axes._m02_m12_m22))',
                     'ValleyVertex(v,true,true)', 'ValleyVertex(v,_FlushDeck>.5,false)',
                     'elseif(BarkBand(i.color.a)||FirBark(i.edges.w))',
-                    'DominantUV(i.local*axes,i.localNormal/axes)',
-                    'albedo=bark*(pine||i.edges.z<-.5?i.color.rgb/barkMean:',
-                    'Relief(i.world,uv,n,UnpackNormal(SAMPLE_TEXTURE2D(_BarkBump,sampler_Bark,grain)),.91)')):
+                    'all(abs(v.color.rgb*255-float3(32,17,8))<.5)',
+                    'if(forward&&(FirBark(o.edges.w)||(_RidgeEquipment<.5&&BarkBand(v.color.a))))',
+                    'o.local*=scale;', 'o.localNormal=normalize(v.normal/scale);',
+                    'o.edges.xy=float2(rise,seed);',
+                    'albedo=bark*(pine||i.edges.z<-.5?i.color.rgb/barkMean:')):
                 raise ValueError('Review fir grain')
-            # The same survey change invalidates the mineral and bark
-            # responses. Lose either attachment and one cohort quietly
-            # keeps the old surface. Revisit when the bark layout changes.
-            if ('BindBankLitter(layout,fieldStone,fieldWorks,fieldTrees);' not in owner or
+            wood = code.partition('elseif(BarkBand(i.color.a)||FirBark(i.edges.w)){')[2].partition('emission=0;')[0]
+            if ('DominantUV(' in wood or any(s not in wood for s in (
+                    'float3wood=i.local;', 'float3dx=ddx(wood),dy=ddy(wood);',
+                    'abs(normalize(i.localNormal))', 'floatshare=weights[axis];',
+                    'float2station=float2(dot(wood,a),dot(wood,b));',
+                    'float2sx=float2(dot(dx,a),dot(dx,b));',
+                    'float2sy=float2(dot(dy,a),dot(dy,b));',
+                    'bark+=share*SAMPLE_TEXTURE2D_GRAD(_Bark,sampler_Bark,grain,sx*rate,sy*rate)',
+                    'UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_BarkBump,sampler_Bark,grain,sx*rate,sy*rate))',
+                    'slopes+=share*(a*relief.x+b*relief.y);',
+                    'cross(worldY,area)*dot(dx,slopes)+cross(area,worldX)*dot(dy,slopes)'))):
+                raise ValueError('Review fir grain projection')
+            # A diagonal must receive both projections and even the least
+            # aligned unit normal needs positive total weight.
+            blend = re.search(r'float3weights=smoothstep\(([.0-9]+),([.0-9]+),abs\(normalize\(i.localNormal\)\)\);', wood)
+            if not blend or not 0 <= float(blend[1]) < 1/math.sqrt(3) < float(blend[2]) <= 1:
+                raise ValueError('Review fir grain axis handoff')
+            # Shared ground, trunk and foliage materials receive the same
+            # physical litter scale once, before the first planting.
+            if (owner.count('BindBankLitter(stone,alloy,foliage);') != 1 or
                     'Register(ground);Register(wood);Register(trees);' not in owner or
                     'if(_LitterMetres>0&&(pine||i.edges.z<-.5))' not in code or
-                    'SAMPLE_TEXTURE2D(_LitterResponse,sampler_Bark,imprint)' not in code):
+                    'SAMPLE_TEXTURE2D_GRAD(_LitterResponse,sampler_Bark,imprint,sx/_LitterMetres,sy/_LitterMetres)' not in wood or
+                    'floatrise=i.edges.x;' not in wood or 'floorScan+=share*fibre.rb;' not in wood):
                 raise ValueError('Review fir grain floor response')
             for material in ('foliage', 'alloy'):
                 for slot, scan in (('_Bark', 'bark'), ('_BarkBump', 'relief')):
@@ -370,10 +654,18 @@ class PublicReflectionInputs(unittest.TestCase):
         check(g, s)
         for old, new in (('abs(kind - 3)', 'abs(kind - 2)'), ('v.color.a != 0', 'false'),
                          ('length(axes.up.xyz)', '1'), ('axes._m00_m10_m20', 'axes._m00_m01_m02'),
-                         ('fieldStone,fieldWorks,fieldTrees', 'fieldStone,fieldWorks,fieldWorks'),
+                         ('BindBankLitter(stone,alloy,foliage)', 'BindBankLitter(stone,alloy,alloy)'),
                          ('Register(trees);', ''), ('(pine || i.edges.z<-.5)', 'pine'),
-                         ('sampler_Bark,imprint', 'sampler_Bark,grain'),
-                         ('i.local*axes', 'i.local'), ('foliage.SetTexture("_BarkBump"', 'alloy.SetTexture("_BarkBump"')):
+                         ('imprint,sx/_LitterMetres', 'grain,sx/_LitterMetres'),
+                         ('o.local *= scale;', ''), ('normalize(v.normal/scale)', 'v.normal'),
+                         ('float3(32,17,8)', 'float3(32,16,8)'),
+                         ('station = float2(dot(wood,a),dot(wood,b))', 'station = DominantUV(wood,i.localNormal)'),
+                         ('smoothstep(.23,.91,abs(normalize(i.localNormal)))', 'smoothstep(.71,.91,abs(normalize(i.localNormal)))'),
+                         ('grain,sx*rate,sy*rate)).xy', 'grain,sy*rate,sy*rate)).xy'),
+                         ('bark += share*', 'bark += '), ('slopes += share*', 'slopes += '),
+                         ('o.edges.xy = float2(rise,seed)', 'o.edges.xy = float2(v.local.y,seed)'),
+                         ('foliage.SetTexture("_BarkBump"', 'alloy.SetTexture("_BarkBump"')):
+            self.assertTrue(old in g or old in s, old)
             with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'fir grain'):
                 check(g.replace(old, new), s.replace(old, new))
 
@@ -471,6 +763,31 @@ class PublicReflectionInputs(unittest.TestCase):
     # Low-cost guard against reintroducing a mirrored leaf underside or a
     # second unmasked sky. Update with the leaf payload or forward tiers.
     # Actual visibility, hue and specular behavior need two player views.
+    def test_socket_transition(self):
+        # Atlas UVs and rooted shoot coordinates are different, even on
+        # coincident tips. Recheck if either packing or cutout coverage changes.
+        def check(shader):
+            text = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', shader, flags=re.S)
+            first = text.partition('half4Fragment(')[2].partition('ENDHLSL')[0]
+            colour = text.partition('half3SprayColor(')[2].partition('float3Relief(')[0]
+            detail = text.partition('float3SprayNormal(')[2].partition('returnfold;')[0]
+            sizing = text.partition('voidSizeBranch(')[2].partition('float2BranchUV(')[0]
+            if not (sizing and 'i.edges.yz=' not in sizing and
+                    'NeedleUV(socket,false,leader)' in colour and
+                    'float2cover=float2((1-split)*socketScan.a,split*texel.a);' in colour and
+                    'texel.a=alpha;' in colour and 'NeedleUV(i.local.xz,' in detail and
+                    'slope=lerp(baseSlope,slope,abs(i.edges.x));' in detail and
+                    0 <= first.find('n=SprayNormal(i);') < first.find('i.edges.z=i.local.z;')
+                    < first.find('RidgeLeafSpan(i.edges.z,i.edges.w)')):
+                raise ValueError('Lost socket coverage, orientation or tip coordinate')
+        source = SHADER.read_text()
+        check(source)
+        for old, replacement in [('(1-split)*socketScan.a','0'), ('texel.a = alpha;', ''),
+                                 ('NeedleUV(i.local.xz,', 'NeedleUV(i.edges.yz,'),
+                                 ('i.edges.z = i.local.z;', ''), ('baseSlope,slope,', 'slope,slope,')]:
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, 'socket'):
+                check(source.replace(old, replacement, 1))
+
     def test_leaf_response(self):
         assets = PROJECT / 'Assets'
         world = SHADER.read_text()
@@ -489,7 +806,7 @@ class PublicReflectionInputs(unittest.TestCase):
             if not (0 <= forward.find(leaf) < forward.find(stop) and
                     'float3SprayNormal(Varyingi){' in field and
                     'n=SprayNormal(i);' in forward and
-                    'if(HasSpray(i.edges)){SprayColor(i.edges);n=SprayNormal(i);}' in normals and
+                    'if(HasSpray(i.edges)){SprayColor(i.edges,i.local.xz);n=SprayNormal(i);}' in normals and
                     forward.count('RidgeLeafDiffuse(') == 1 and
                     'HasSpray(i.edges)?RidgeLeafFresnel(nv):Pow4(1-saturate(nv))' in forward and
                     'floatrim=1-saturate(abs(nv));' in dome and
@@ -511,6 +828,57 @@ class PublicReflectionInputs(unittest.TestCase):
             changed[index] = changed[index].replace(token, '', 1)
             with self.subTest(removed=token), self.assertRaisesRegex(ValueError, 'leaf transport'):
                 check(*changed)
+
+    def test_conifer_cohorts(self):
+        # The conifer master encodes warmth in its needle tint. A second
+        # RGB tint at the root or thresholds calibrated on the wrong
+        # channel collapsed nearly all LarchWide into Fir. Exercise the
+        # authored medians at source until the native encoding changes.
+        code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', SHADER.read_text(), flags=re.S)
+
+        def check(text):
+            band = re.search(r'floatlarch=smoothstep\(([-.\d]+),([-.\d]+),warmth\);', text)
+            if not (band and 'floatwarmth=(i.color.r-i.color.b)/max(.012,i.color.g);' in text
+                    and re.search(r'o.color.rgb\*=lerp\([\d.]+,[\d.]+,cohort\);', text)
+                    and 'lerp(fir,spring,larch)' in text):
+                raise ValueError('Missing species pigment')
+            lo, hi = map(float, band.groups())
+            if not hi > lo:
+                raise ValueError('Invalid species band')
+            def mix(tint):
+                x = min(1., max(0., (tint-lo)/(hi-lo)))
+                return x*x*(3-2*x)
+            fir, wide, larch = map(mix, (-.19, 0., .12))
+            if not (fir < .1 and .15 < wide < .5 and larch > .65):
+                raise ValueError('Collapsed species contrast')
+
+        check(code)
+        for bad in (code.replace('i.color.r-i.color.b', 'i.color.r'),
+                    code.replace(',cohort);', ',float3(1,2,3)*cohort);'),
+                    re.sub(r'floatlarch=smoothstep\([^;]*;', 'floatlarch=smoothstep(.58,.81,warmth);', code)):
+            with self.assertRaisesRegex(ValueError, 'species'):
+                check(bad)
+
+    def test_wood_return(self):
+        # Keep the indirect crown and bole response upstream of the
+        # existing roof and local sky masks. Revisit if light ownership
+        # moves out of ValleySurface. This check starts no player.
+        code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', SHADER.read_text(), flags=re.S)
+
+        def check(text):
+            returned = text.find('if(canopySpray||wooded){')
+            bounce = text.find('RidgeWoodReturn(ambient,sun.color,sun.direction,n,')
+            mask = text.find('ambient*=openSky;ambient*=RidgeDiffuseAccess(')
+            gap = text.find('if(_ValleySun.w<=.5||!(canopySpray||wooded)){')
+            if not (0 <= returned < bounce < text.find('ambient+=bounce', bounce) < mask < gap
+                    and gap < text.find('ambient+=facingGround', gap)
+                    and 'if(_FlushDeck>.5&&bankSurface){ambient+=RidgeBankReturn(' in text):
+                raise ValueError('Unmasked forest light')
+
+        check(code)
+        for token in ('ambient+=bounce', 'ambient*=openSky;', '!(canopySpray||wooded)', '&&bankSurface'):
+            with self.subTest(removed=token), self.assertRaisesRegex(ValueError, 'forest light'):
+                check(code.replace(token, ''))
 
     def test_shared_sky(self):
         assets = PROJECT / 'Assets'
@@ -541,6 +909,34 @@ class PublicReflectionInputs(unittest.TestCase):
 
 
 class ValleyVariants(unittest.TestCase):
+    # A plate at -1 and its interpolated neighbours must traverse exactly
+    # one native scan path. Check both producers of projection normals before
+    # import. Revisit if the cut payload or flake triangulation changes.
+    def test_rock_contacts(self):
+        def check(shader,wear,coast):
+            surface,layer,mesh = [re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', txt, flags=re.S)
+                                  for txt in (shader,wear,coast)]
+            fan = mesh.partition('privatevoidRockFacet(')[2].partition('destination.Face(')[0]
+            if ('returnsetback<-1.5;' not in layer or
+                    'if(!plate||RidgeInletWall(i.edges.x))' not in layer or
+                    'if(i.edges.y<.5&&!RidgeInletWall(i.edges.x))' not in surface or
+                    'if(i.edges.y<.5&&RidgeInletWall(i.edges.x))' not in surface or
+                    'bearing+=area;' not in fan or
+                    'varnormal=bearing/bearing.magnitude;' not in fan or
+                    'destination.Add(q,normal,Weather(q,normal,stone,shade)' not in fan):
+                raise ValueError('Discontinuous rock contact')
+        sources = [SHADER.read_text(),SHADER.with_name('SurfaceWear.hlsl').read_text(),
+                   (PROJECT/'Assets/Valley/ValleyCoast.cs').read_text()]
+        check(*sources)
+        for index,before,after in ((0,'!RidgeInletWall(i.edges.x)','i.edges.x>=-1'),
+                                   (1,'setback < -1.5','setback < -1'),
+                                   (2,'bearing+=area;', 'bearing=area;'),
+                                   (2,'q,normal,Weather','q,area.normalized,Weather')):
+            changed = sources.copy()
+            changed[index] = changed[index].replace(before,after,1)
+            with self.subTest(old=before), self.assertRaisesRegex(ValueError, 'rock contact'):
+                check(*changed)
+
     # Only the dry cap can carry rock exposure in tag-21 alpha.
     # Fitted tidal facets retain chromatic RGB beside neutral shore faces.
     # Protect the receiver before a build. Mesh tests own profile isolation.
@@ -553,8 +949,14 @@ class ValleyVariants(unittest.TestCase):
             gate = 'UNITY_BRANCHif(dryTop&&i.color.a>0){'
             head, _, rest = body.partition(gate)
             rock = rest.partition('}')[0]
-            if (not head.startswith('emission=0;') or body.count('emission') != 1 or
+            # Decode before any top-mask arithmetic. Only an emergent
+            # apron may use the opening. Exposure remains a separate lane.
+            prefix = 'meadowLight=saturate(i.edges.y-1);i.edges.y=saturate(i.edges.y);emission=0;'
+            if (not head.startswith(prefix) or body.count('emission') != 1 or
                     'booldryTop=i.edges.y>.5&&i.edges.z>0;' not in head or
+                    'floatapron=dryTop&&_LandscapeRim.z>0?fringe:0;UNITY_BRANCHif(apron>0){' not in head or
+                    'floatglade=MeadowCover(meadowLight,FieldCover(i.world.y,i.normal).x);' not in head or
+                    'field=lerp(field,MeadowSward(samples,retained,drying),glade);grass=lerp(grass,field,apron);' not in head or
                     body.count('i.color.a') != 2 or 'floatrib=i.color.a*dryShelf;' not in rock or
                     body.count('if(i.edges.y<.5&&i.edges.x<=0){') != 1 or
                     'floatfracture=i.edges.x<-.5?1:saturate(255*chroma);' not in body or
@@ -563,7 +965,12 @@ class ValleyVariants(unittest.TestCase):
                 raise ValueError('Review tidal exposure and coverage')
         source = SHADER.read_text()
         check(source)
-        for old, new in (('dryTop && i.color.a > 0', 'i.color.a > 0'),
+        for old, new in (('saturate(i.edges.y-1)', 'i.color.a'),
+                         ('i.edges.y = saturate(i.edges.y);', ''),
+                         ('dryTop && _LandscapeRim.z>0', '_LandscapeRim.z>0'),
+                         ('MeadowCover(meadowLight,FieldCover(i.world.y,', 'MeadowCover(meadowLight,FieldCover(0,'),
+                         ('MeadowSward(samples,retained,drying),glade', 'MeadowSward(samples,retained,drying),0'),
+                         ('dryTop && i.color.a > 0', 'i.color.a > 0'),
                          ('i.color.a*dryShelf', 'i.color.g*dryShelf'),
                          ('i.edges.y<.5 && i.edges.x<=0', 'i.edges.y<.5 && i.edges.x<-.5'),
                          ('255*chroma', 'i.color.a'), ('crownDry*fracture', 'crownDry'),

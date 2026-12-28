@@ -61,7 +61,7 @@ namespace Crossing
             RecordedMatch? source = null;
             try
             {
-                source = RecordedMatch.ReadScenario(bytes);
+                source = RecordedMatch.Read(bytes);
                 if (verify) source.Verify();
                 return source;
             }
@@ -139,14 +139,14 @@ namespace Crossing
                 };
             }).ToArray();
             return new {
-                revision = RecordedMatch.GameRevision, simulation = (int)match.CombatRules, state = match.StateVersion,
-                game.BoardVersion, aimRevision=match.CombatRules.Travels() ? RidgeMountGeometry.AimRevision : 0,
+                revision = RecordedMatch.GameRevision, simulation = Duel.SimulationVersion, state = match.StateVersion,
+                game.BoardVersion, aimRevision=RidgeMountGeometry.AimRevision,
                 guardSpeedMmPerSecond=match.GuardSpeedMmPerSecond,
-                patrolGeometry=match.CombatRules.Travels() ? RidgeMountGeometry.Identity(match.CombatRules) : null,
+                patrolGeometry=RidgeMountGeometry.Identity(),
                 archive = match.SourceVersion, rate = Duel.Rate, arena = game.Map.ToString(), game.BoardCode,
-                game.FreeSites, match.WorldScale, StartDraw = paired ? game.StartDraw : (int?)null,
+                game.FreeSites, StartDraw = paired ? game.StartDraw : (int?)null,
                 paired, game.SeatCount, participants, match.Seed, rulesVersion = RidgeConfig.Version,
-                presetVersion = game.Config.PresetVersion, layoutVersion = RidgeMap.Version,
+                layoutVersion = RidgeMap.Version,
                 rules = game.Config.Digest, west = paired ? game.West.ToString() : null,
                 east = paired ? game.East.ToString() : null, game.Solo, game.CanWatch, match.Staged, match.StartTick, match.EndTick,
                 match.InputCount, match.CheckpointCount, match.FingerprintCount,
@@ -174,9 +174,9 @@ namespace Crossing
                 };
             }).ToArray();
             return new { game.Tick, game.Paused, game.Winner, game.ActiveMask, game.ConfigRevision,
-                simulation = (int)game.CombatRules, guardSpeedMmPerSecond=game.GuardSpeedMmPerSecond,
-                game.BoardCode, game.BoardVersion, aimRevision=game.CombatRules.Travels() ? RidgeMountGeometry.AimRevision : 0,
-                patrolGeometry=game.CombatRules.Travels() ? RidgeMountGeometry.Identity(game.CombatRules) : null,
+                simulation = Duel.SimulationVersion, guardSpeedMmPerSecond=game.GuardSpeedMmPerSecond,
+                game.BoardCode, game.BoardVersion, aimRevision=RidgeMountGeometry.AimRevision,
+                patrolGeometry=RidgeMountGeometry.Identity(),
                 rules = game.Config.Encode(), inputs, seats };
         }
 

@@ -11,118 +11,259 @@ namespace Crossing
         // Read the actual order's pending corners, not another route search.
         internal (int X,int Y)[] OrderedNorth(int actor) =>
             Find(actor)!.Path?.ToArray() ?? Array.Empty<(int,int)>();
+        private sealed partial class RidgeOpponent
+        {
+            internal int KnownBuilding(DuelView view)
+            {
+                int target=Destination(view,null);
+                return target<0 ? 0 : search[target].BuildingId;
+            }
+        }
+
         internal static Func<DuelView,int> RecallFrontier()
         {
             var brain=new RidgeOpponent();
             return view=>
             {
                 brain.Survey(view,view.Units.Where(c=>c.Seat!=view.Seat).ToArray());
-                return brain.Destination(view,null);
+                return brain.KnownBuilding(view);
             };
         }
         internal bool SurveyedNorth(int seat,int x,int y)=>RidgeVisible(seat,x,y);
+        // Stage a second real receiving foundation on a supportable
+        // approach, independent of the result of any navigation query.
+        internal RidgeSite FrontierDepot(int seat)
+        {
+            using var edit=new Scenario.Edit(this);
+            var map=CurrentPassages;
+            var home=map.Pad(homePads[seat]);
+            int step=map.Scale.Site(Hull.Depot).Width+2*Clearance;
+            for(int distance=step;distance<=RidgeHomestead.Radius*2;distance+=step)
+            foreach(int dx in new[]{-1,0,1})
+            foreach(int dy in new[]{-1,0,1})
+            {
+                if(dx==0 && dy==0)continue;
+                int x=home.X+dx*distance,y=home.Y+dy*distance;
+                var site=RidgeSiting.Site(map,0,seat,Hull.Depot,x,y);
+                var face=site.Delivery(0,false);
+                if(!map.Fits(site) || !WorksClear(site) || map.Blocked(face.X,face.Y)) continue;
+                var depot=RidgeAdd(seat,Hull.Depot,(x,y));
+                RefreshBuildings();
+                return SiteOf(depot);
+            }
+            throw new InvalidOperationException($"No free depot foundation near {home}");
+        }
+
+        internal bool OpenForStage(int actor,int x,int y)=>RidgeOpen(Find(actor)!,x,y);
     }
 
     public static partial class DuelChecks
     {
+        // Probe public geometry only. Never use the planner to choose the
+        // test corridor or silently discard a bad result after routing.
+        private static (int X,int Y) OpenStrip(RidgeMap map,int bank,int length,int width,
+            bool across=false,Func<int,int,bool>? accept=null)
+        {
+            int step=RidgeMap.ReliefPitch;
+            int margin=Math.Max(length,width)+step;
+            int side=bank==0 ? -1 : 1;
+            for(int y=map.MainY-RidgeMap.DrainageStart-margin;y>map.ShelfTop+margin;y-=2*step)
+            for(int r=Bank+margin;r<map.LandMargin-margin;r+=2*step)
+            {
+                int x=OriginX+side*r;
+                if((x-map.MainCourse(y))*side<=Bank+margin) continue;
+                bool Strip(int u,int v,int a,int b)=>across
+                    ? map.Clear(x+v,y+u,x+b,y+a)
+                    : map.Clear(x+u,y+v,x+a,y+b);
+                if(Strip(0,-length,0,length) && Strip(-width,-length,-width,length) &&
+                    Strip(width,-length,width,length) && Strip(-width,-length,width,-length) &&
+                    Strip(-width,length,width,length) && (accept==null || accept(x,y))) return (x,y);
+            }
+            throw new InvalidOperationException($"{map.Code} bank {bank} lacks open ground for {length} by {width}");
+        }
+
+        // Staged disclosure fixture. The hostile weapon is outside firing
+        // range but inside the worker's reaction margin, in actual sight.
+        private static Contact CoverWorker(Duel d,int seat,int carrier,int side)
+        {
+            var v=d.View(seat);
+            var worker=Actor(d,seat,carrier);
+            var gun=Own(d,1-seat,Hull.Patrol);
+            int range=v.Config.Range(gun.Kind),reach=range+worker.Speed*FrontierCampus.ReactionSeconds;
+            int gap=(range+reach)/2;
+            foreach(var (dx,dy) in new[]{(side,0),(0,-1),(0,1),(-side,0)})
+            {
+                int x=worker.X+gap*dx,y=worker.Y+gap*dy;
+                if(!d.OpenForStage(gun.Id,x,y) || !v.Layout.FireLine(x,y,worker.X,worker.Y) ||
+                    !RidgeVision.Current(v,x,y)) continue;
+                d.StageReach(gun.Id,(x,y));
+                var seen=d.View(seat).Units.Single(c=>c.Id==gun.Id);
+                Require(!RidgeTargeting.Within(v.Layout,seen,worker.X,worker.Y,range) &&
+                    RidgeTargeting.Within(v.Layout,seen,worker.X,worker.Y,reach),"Bad hold distance");
+                return gun;
+            }
+            throw new InvalidOperationException($"No exposed hold at {worker.X},{worker.Y} on bank {seat}");
+        }
+
+        private static void SurveyTrip(RidgeMap map,(int X,int Y) from,(int X,int Y) to,
+            IEnumerable<(int X,int Y)> path,string label)
+        {
+            var a=from;
+            foreach(var b in path)
+            {
+                Require(map.Clear(a.X,a.Y,b.X,b.Y),label+$" illegal travel {a} to {b}");
+                a=b;
+            }
+            Require(a==to,label+$" final {a} expected {to}");
+        }
+
+        // Two opposite disclosed gun positions must force opposite detours.
+        // Before disclosure both movements must leave the exact route alone.
+        private static void FrontierAlternates(Duel d,int seat,string label)
+        {
+            var v=d.View(seat);
+            var map=v.Layout;
+            int speed=Own(d,seat,Hull.Worker).Speed;
+            int range=v.Config.Range(Hull.Patrol);
+            int reach=range+speed*FrontierCampus.ReactionSeconds;
+            int eyeDistance=range+speed;
+            var guns=d.View(1-seat).Units.Where(c=>c.Seat!=seat && c.Kind==Hull.Patrol).Take(2).ToArray();
+            var eyes=v.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol).Take(2).ToArray();
+            int Offset(int i)=>i==0 ? -reach/2 : reach/2;
+
+            // A clear centreline and side rails can still enclose a blocked
+            // diagonal. Require a real choice on each flank of either patrol
+            // before asking for a route. Check both directions independently.
+            int radius=reach+RidgeBody.Bound(Hull.Patrol,map.Scale)+Battlefield.CornerPad;
+            bool Leg(int x0,int y0,int x1,int y1)=>
+                RidgeConvoy.Clear(map,Hull.Worker,x0,y0,x1,y1) &&
+                RidgeConvoy.Clear(map,Hull.Worker,x1,y1,x0,y0);
+            bool Flank(int a,int b,int side)=>
+                Leg(a,b+2*reach,side,b+radius) && Leg(side,b+radius,side,b-radius) &&
+                Leg(side,b-radius,a,b-2*reach);
+            var (x,y)=OpenStrip(map,seat,2*reach,reach/2+RidgeMap.ReliefPitch,accept:(a,b)=>
+            {
+                for(int i=0;i<2;i++)
+                {
+                    int at=a+Offset(i);
+                    if(!d.OpenForStage(guns[i].Id,at,b) || !d.OpenForStage(eyes[i].Id,at,b+eyeDistance) ||
+                        !map.FireLine(at,b,a,b) || !map.FireLine(at,b,at,b+eyeDistance) ||
+                        RidgeVision.Current(v,at,b) ||
+                        !Flank(a,b,at-radius) || !Flank(a,b,at+radius)) return false;
+                }
+                return true;
+            });
+            var from=(X:x,Y:y+2*reach);
+            var to=(X:x,Y:y-2*reach);
+            Stack<(int X,int Y)>? Plan((int X,int Y) a,(int X,int Y) b)=>
+                FrontierCampus.Plan(d.View(seat),speed,a.X,a.Y,b.X,b.Y);
+            var baseline=Plan(from,to);
+            Require(baseline?.Count==1 && baseline.Peek()==to,label+" no direct public route");
+            for(int i=0;i<2;i++)
+            {
+                int at=x+Offset(i);
+                d.StageReach(guns[i].Id,(at,y));
+                Require(!d.View(seat).Units.Any(c=>c.Id==guns[i].Id) &&
+                    Plan(from,to)!.SequenceEqual(baseline!),label+" hidden patrol changed path");
+                d.StageReach(eyes[i].Id,(at,y+eyeDistance));
+                var sighted=d.View(seat);
+                Require(sighted.Units.Any(c=>c.Id==guns[i].Id),label+" missing patrol sight");
+                Require(!FrontierCampus.Safe(sighted,speed,from.X,from.Y,baseline!),
+                    label+" revealed patrol left direct route safe");
+                foreach(bool reverse in new[]{false,true})
+                {
+                    var a=reverse ? to : from;
+                    var b=reverse ? from : to;
+                    var path=Plan(a,b);
+                    Require(path is {Count:>1} && FrontierCampus.Safe(sighted,speed,a.X,a.Y,path),
+                        label+" no covered detour");
+                    SurveyTrip(map,a,b,path!,label);
+                    bool crossed=false;
+                    foreach(var p in path!)
+                    {
+                        Require(RidgeConvoy.Clear(map,Hull.Worker,a.X,a.Y,p.X,p.Y),
+                            label+$" worker blocked {a} to {p}");
+                        if((a.Y<y)!=(p.Y<y))
+                        {
+                            double cut=a.X+(double)(p.X-a.X)*(y-a.Y)/(p.Y-a.Y);
+                            Require((cut-at)*(i==0 ? 1 : -1)>reach,label+" wrong exposed crossing");
+                            crossed=true;
+                        }
+                        a=p;
+                    }
+                    Require(crossed,label+" missing crossing");
+                }
+                d.StageReach(eyes[i].Id,(eyes[i].X,eyes[i].Y));
+                d.StageReach(guns[i].Id,(guns[i].X,guns[i].Y));
+            }
+        }
+
         public static void FrontierRoutes()
         {
             foreach(int seat in new[]{0,1})
             {
-                var legacy=RidgeMap.Generate(68231,seat!=0);
                 var cfg=Preset((GridField("worksSeat"),30),(GridField("startAlloy"),0));
                 foreach(bool expanded in new[]{false,true})
                 foreach(bool rich in new[]{false,true})
                 {
-                    var board=legacy.WithFrontier(expanded,rich);
+                    var board=RidgeMap.Generate(ProjectSeed,seat!=0,expanded:expanded,rich:rich);
                     var west=seat==0 ? Side.FarShore:Side.Custodians;
-                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board, freePlacement:false);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Frontier readiness");
-                    Order(d,seat,Maneuver.Found,0,1);
-                    Advance(d,30);
-                    var ore=d.View(seat).HomeWorks.Ore(board,seat);
+                    Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                    Advance(d,cfg.WorksSeat);
+                    var depot=d.FrontierDepot(seat);
+                    var v=d.View(seat);
+                    var map=v.Layout;
+                    var ore=v.HomeWorks.Ore(map,seat);
                     var crew=Own(d,seat,Hull.Worker);
-                    var gates=new[]{board.GateRadius(0),board.GateRadius(1)};
-                    int middle=(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2;
-                    var guns=d.View(1-seat).Units.Where(u=>u.Seat!=seat && u.Kind==Hull.Patrol).Take(2).ToArray();
-                    var eyes=d.View(seat).Units.Where(u=>u.Seat==seat && u.Kind==Hull.Patrol).Take(2).ToArray();
-                    var start=board.ExitAt(d.View(seat).HomePad,0);
                     string label=$"bank {seat} profile {expanded}/{rich}";
+                    Require(v.HomeWorks.HasNorthernOre(v.Own),label+" unsupported workshop");
+                    FrontierAlternates(d,seat,label);
 
-                    // Intersect the actual polyline with two independent transects.
-                    int Check((int X,int Y) from,(int X,int Y) to,IEnumerable<(int X,int Y)> path)
+                    // Check the live HQ receiving stand and a working yard
+                    // approach in each direction, without prescribing turns.
+                    var home=new RidgeSite(RidgeHomestead.FoundingHQ(v,seat)!,seat);
+                    var start=home.Delivery(0,false);
+                    var yard=depot.Delivery(0,false);
+                    foreach(var from in new[]{start,yard})
+                    foreach(bool reverse in new[]{false,true})
                     {
-                        int gate=-1, flank=-1;
-                        var a=from;
-                        foreach(var b in path)
-                        {
-                            Require(board.Clear(a.X,a.Y,b.X,b.Y),label+" illegal north segment");
-                            int Radial(int row) => (a.Y<row)==(b.Y<row) ? -1 :
-                                (int)Math.Round(Math.Abs(a.X-OriginX+(double)(b.X-a.X)*(row-a.Y)/(b.Y-a.Y)));
-                            int g=Radial(SouthY-middle),f=Radial(SouthY-board.Spine);
-                            if(g>=0) gate=Array.FindIndex(gates,r=>Math.Abs(r-g)<=RidgeMap.GateHalf);
-                            if(f>=0) flank=f<RidgeMap.BayInner?0:f>RidgeMap.BayOuter?1:-1;
-                            a=b;
-                        }
-                        Require(a==to && gate>=0 && flank==gate,label+$" final {a} expected {to}, gate {gate} flank {flank}");
-                        return gate;
+                        var a=reverse?ore:from;
+                        var b=reverse?from:ore;
+                        var path=FrontierCampus.Plan(d.View(seat),crew.Speed,a.X,a.Y,b.X,b.Y);
+                        Require(path!=null,label+$" no route {a} to {b}, blocked {map.Blocked(a.X,a.Y)}/{map.Blocked(b.X,b.Y)}");
+                        SurveyTrip(map,a,b,path!,label);
                     }
-                    Stack<(int X,int Y)>? Plan((int X,int Y) a,(int X,int Y) b) =>
-                        FrontierCampus.Plan(d.View(seat),crew.Speed,a.X,a.Y,b.X,b.Y);
-                    var baseline=Plan(start,ore)!.ToArray();
-                    for(int i=0;i<2;i++)
-                    {
-                        d.StageReach(guns[i].Id,board.SurveyPoint(seat,gates[i],middle));
-                        Require(!d.View(seat).Units.Any(c=>c.Id==guns[i].Id),label+" unexpected gate sight");
-                    }
-                    Require(Plan(start,ore)!.SequenceEqual(baseline),label+" unseen gun changed path");
-                    for(int i=0;i<2;i++)
-                    {
-                        d.StageReach(eyes[i].Id,board.SurveyPoint(seat,gates[i],middle+12000));
-                        Require(d.View(seat).Units.Any(c=>c.Id==guns[i].Id),label+" missing gate sight");
-                        foreach(var from in new[]{start,board.ExitAt(Yard(seat),0)})
-                        {
-                            Require(Check(from,ore,Plan(from,ore)!)==1-i,label+" unsafe outgoing gate");
-                            Require(Check(ore,from,Plan(ore,from)!)==1-i,label+" unsafe incoming gate");
-                        }
-                        d.StageReach(eyes[i].Id,(eyes[i].X,eyes[i].Y));
-                    }
-                    foreach(int i in new[]{0,1}) d.StageReach(eyes[i].Id,board.SurveyPoint(seat,gates[i],middle+12000));
-                    Require(Plan(start,ore)==null && Plan(ore,start)==null,label+" failed to hold both ways");
                     if(!expanded || !rich) continue;
-
-                    // Stage a loaded worker on the far side of the machinery.
-                    // Real Gather must hold it, then resume once a route clears.
-                    int carrier=d.SpanFixture(seat,Hull.Worker,0,0,0,true);
-                    d.StageReach(carrier,ore);
-                    Order(d,seat,Maneuver.Gather,carrier,HomeNode(d.View(seat).HomePad));
+                    int carrier=d.FleetActor(seat,Hull.Worker,ore,loaded:true);
+                    var gun=CoverWorker(d,seat,carrier,seat==0 ? -1 : 1);
+                    Order(d,seat,Maneuver.Gather,carrier,HomeNode(v.HomePad));
                     var held=Actor(d,seat,carrier);
                     Require(held.RouteHeld && held.Cargo==7 && held.Standby==Standby.Unsafe &&
                         d.OrderedNorth(carrier).Length==0,label+" unsafe paid load lost");
                     Advance(d,Duel.Rate/2);
                     Require(At(Actor(d,seat,carrier),ore) && d.View(seat).Stock==0,label+" premature movement or sale");
-                    d.StageReach(guns[0].Id,(guns[0].X,guns[0].Y));
+                    d.StageReach(gun.Id,(gun.X,gun.Y));
                     Advance(d,Duel.Rate/2);
                     var moving=Actor(d,seat,carrier);
-                    Require(!moving.RouteHeld && !At(moving,ore) && moving.Cargo==7 &&
-                        Check((moving.X,moving.Y),(moving.TargetX,moving.TargetY),d.OrderedNorth(carrier))==0,
-                        label+" retained return ignored safe road");
+                    Require(!moving.RouteHeld && !At(moving,ore) && moving.Cargo==7,label+" retained return did not start");
+                    SurveyTrip(map,(moving.X,moving.Y),(moving.TargetX,moving.TargetY),d.OrderedNorth(carrier),label);
                     March(d,seat,carrier,ore);
                     Require(Actor(d,seat,carrier).State==Work.Move && Actor(d,seat,carrier).Cargo==7,label+" order override");
 
-                    // Six working hands leave a spare for the live northern job.
-                    // No privileged Found command or repositioning after dispatch.
-                    d.SpanFixture(seat,Hull.Worker,0,seat==0?-6000:6000);
+                    // The controller must spare a real worker for the project.
+                    d.FleetActor(seat,Hull.Worker,start);
                     d.AskToFound(seat);
                     var now=d.View(seat);
                     Require(now.HomeWorks.Builder!=0,label+" safe northern dispatch rejected");
                     var courier=Actor(d,seat,now.HomeWorks.Builder);
-                    Require(courier.State==Work.Commission &&
-                        Check((courier.X,courier.Y),ore,d.OrderedNorth(courier.Id))==0,label+" controller route mismatch");
+                    Require(courier.State==Work.Commission,label+" controller route mismatch");
+                    SurveyTrip(map,(courier.X,courier.Y),ore,d.OrderedNorth(courier.Id),label);
                     Advance(d,2);
                     Require(!At(Actor(d,seat,courier.Id),(courier.X,courier.Y)),label+" crew did not start");
                 }
-                Console.WriteLine($"PASS Frontier seat {seat} four matched surveys, HQ/yard both ways, hidden vs seen both gates and flanks, cargo 7 hold/release, override and real AI dispatch");
+                Console.WriteLine($"PASS Frontier seat {seat} four surveys, HQ/yard both ways, hidden and seen patrols, cargo hold/release, override and AI");
                 FrontierSurvey(seat);
             }
         }
@@ -138,15 +279,35 @@ namespace Crossing
             Require(RidgeVision.Current(v,relay.X,relay.Y),"Service alone lost observation");
             { var updatedRow=v.Features[RidgeFeature.Service(seat)]; updatedRow.Health=0; v.Features[RidgeFeature.Service(seat)]=updatedRow; }
             Require(!RidgeVision.Current(v,relay.X,relay.Y),"Dead relay invented observation");
+            // A cold Far Shore workshop also supplies legal observation.
+            // Prove its contribution and isolate the patrol before measuring.
+            if(RidgeActions.ShopVision(v.Own,v.HomeWorks,v.Config,v.Tick)>0)
+            {
+                var shop=v.HomeWorks.Point(map,seat);
+                Require(RidgeVision.Current(v,shop.X,shop.Y),"Live workshop lost observation");
+                v.HomeWorks=default;
+                Require(!RidgeVision.Current(v,shop.X,shop.Y),"Retired workshop retained observation");
+            }
             int dir=seat==0?-1:1;
-            int a=OriginX+dir*149000,b=OriginX+dir*129000;
-            int y=Enumerable.Range(0,(MaxY-MinY)/1000+1).Select(i=>MinY+1000*i)
-                .First(z=>map.Clear(a,z,b,z) && map.FireLine(a,z,b,z));
-            // Stage sight changes on a detached observer. The poll keeps its original report.
             var patrol=Own(d,seat,Hull.Patrol);
             var reported=(patrol.X,patrol.Y,patrol.Health,patrol.BuildTicks);
             var eye=patrol.Fork();
             v.Units=new[]{eye};
+            int radius=RidgeAdvance.Sight(v,eye);
+            int limit=RidgeTactics.MaximumSight(v.Config,radius);
+            int distance=(radius+limit+1)/2;
+            var (a,b,y)=Downhill();
+            (int,int,int) Downhill()
+            {
+                for(int z=MinY;z>=map.ShelfTop;z-=RidgeMap.ReliefPitch)
+                for(int r=Bank+limit;r<map.LandMargin;r+=RidgeMap.ReliefPitch)
+                {
+                    int high=OriginX+dir*r,low=high-dir*distance;
+                    if(map.Grade(high,z)-map.Grade(low,z)>=FirstRise &&
+                        map.Clear(high,z,low,z) && map.FireLine(high,z,low,z)) return(high,low,z);
+                }
+                throw new InvalidOperationException("No clear downhill sight witness");
+            }
             eye.X=a; eye.Y=y;
             Require(RidgeVision.Current(v,b,y),"Downhill sight lost");
             // Reconstruct a sight radius independently of the bounded query.
@@ -154,8 +315,6 @@ namespace Crossing
             var observers=new RidgeVision.Observers(v);
             Require(observers.Next(out var source) && source.Id==eye.Id && source.Elevated &&
                 !observers.Next(out _),"Observer list lost the only patrol or retained a dead relay");
-            int radius=RidgeAdvance.Sight(v,eye);
-            int limit=RidgeTactics.MaximumSight(v.Config,radius);
             foreach(int step in new[]{radius-1,radius,radius+1,limit-1,limit,limit+1})
             {
                 int x=a-dir*step;
@@ -178,26 +337,37 @@ namespace Crossing
             var rock=map.Cover(seat,0);
             eye.X=rock.X-rock.Width-1200; eye.Y=rock.Y;
             Require(!RidgeVision.Current(v,rock.X+rock.Width+1200,rock.Y),"Survey passed through rock");
-            // The opponent had a confirmed depot, then lost its sightline.
-            // An empty site behind another foundation cannot erase that report.
-            int yard=Yard(1-seat);
-            var p=map.Pad(yard);
+            // The controller follows only the seat's remembered foundations.
+            // Observe an occupied depot, lose sight, then remove it behind fog
+            // and legally scout the same empty position on a fresh game.
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Depot observation readiness");
+            var depot=game.FrontierDepot(1-seat);
+            var scout=Own(game,seat,Hull.Patrol);
+            var approach=Enumerable.Range(0,RidgeSite.Faces).Select(i=>depot.Approach(i))
+                .First(p=>game.OpenForStage(scout.Id,p.X,p.Y) &&
+                    game.View(1-seat).Layout.FireLine(p.X,p.Y,depot.X,depot.Y));
             var opponent=Duel.RecallFrontier();
-            eye.X=p.X-dir*20000; eye.Y=p.Y;
-            var depot=new Contact { Seat=1-seat,Kind=Hull.Depot,Health=100,X=p.X,Y=p.Y };
-            v.Units=new[]{eye,depot};
-            Require(RidgeVision.Current(v,p.X,p.Y) && opponent(v)==yard,"Depot never registered");
-            ++v.Tick;
-            v.Units=new[]{eye};
-            var watch=map.Pad(yard+1);
-            eye.X=p.X+(watch.X-p.X)*3/2; eye.Y=p.Y+(watch.Y-p.Y)*3/2;
-            Require(!map.Blocked(eye.X,eye.Y) && !RidgeVision.Current(v,p.X,p.Y) &&
-                opponent(v)==yard,"Unseen empty pad erased a confirmed depot");
-            ++v.Tick;
-            eye.X=p.X-dir*20000; eye.Y=p.Y;
-            Require(!map.Blocked(eye.X,eye.Y) && RidgeVision.Current(v,p.X,p.Y) &&
-                opponent(v)!=yard,"Legally surveyed empty pad retained a stale priority");
-            Console.WriteLine($"PASS Frontier seat {seat} 20m elevation, occlusion, relay on/off, reported depot retained then cleared");
+            int Target(bool known)
+            {
+                var report=game.View(seat);
+                Require(report.Layout.Structures.Any(site=>site.Id==depot.Id)==known,"Wrong remembered depot");
+                // Isolate this objective from other legitimate sightings near
+                // the hostile base. Keep player and AI knowledge identical.
+                report.Layout=report.Layout.WithSites(report.Layout.Structures
+                    .Where(site=>site.Seat==seat || site.Id==depot.Id).ToArray(),report.Layout.Supports);
+                report.Units=report.Units.Where(unit=>unit.Seat==seat || unit.Id==depot.Id).ToArray();
+                return opponent(report);
+            }
+            game.ApproachSurveyWall(scout.Id,approach);
+            Require(game.View(seat).Units.Any(c=>c.Id==depot.Id) && Target(true)==depot.Id,"Depot never registered");
+            game.ApproachSurveyWall(scout.Id,(scout.X,scout.Y));
+            game.RetireSurveyWall(depot.Id);
+            Require(!game.View(seat).Units.Any(c=>c.Id==depot.Id) && Target(true)==depot.Id,
+                "Concealed depot removal erased a confirmed report");
+            game.ApproachSurveyWall(scout.Id,approach);
+            Require(Target(false)!=depot.Id,"Scouted empty site retained a stale priority");
+            Console.WriteLine($"PASS Frontier seat {seat} {distance} mm elevation sight, occlusion, relay on/off, reported depot retained then cleared");
         }
     }
 }

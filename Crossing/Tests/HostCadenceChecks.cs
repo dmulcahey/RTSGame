@@ -179,7 +179,7 @@ namespace Crossing
         private static void CadenceFences(HostCadence clock)
         {
             // Keep the pump stopped until all pending states have been observed.
-            var game = Duel.RidgeVolleyFixture(scaled:true);
+            var game = Duel.RidgeVolleyFixture();
             var opening = game.View(0);
             var decisions = new DuelHost.ViewWriter();
             Require(decisions.Send(opening) && decisions.CanDefer(0), "Quiet state was not replaceable");
@@ -211,10 +211,10 @@ namespace Crossing
             const int budget = 100;
             var game = name switch
             {
-                "destruction" or "combat-checkpoint" => Duel.RidgeVolleyFixture(scaled:true),
-                "AI" => Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true, worldScale:true),
+                "destruction" or "combat-checkpoint" => Duel.RidgeVolleyFixture(),
+                "AI" => Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true),
                 "bridge-loss" => Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore,
-                    CapacityRules(("fog", 0)), worldScale:true),
+                    CapacityRules(("fog", 0))),
                 _ => ScaleBattle(RidgeConfig.Standard)
             };
             switch (name)

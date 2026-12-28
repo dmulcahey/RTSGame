@@ -24,7 +24,7 @@ namespace Crossing
         // camera movement and stance changes never rewrite a pending route.
         private void ArmGesture(FieldGesture gesture)
         {
-            if (!CanCommand || view?.Layout.WorldScale!=true) return;
+            if (!CanCommand || view==null) return;
             CancelBuild();
             ordersOpen=false;
             fieldGesture=gesture;
@@ -65,7 +65,7 @@ namespace Crossing
 
         private bool SendField(Directive d)
         {
-            if (view?.Layout.WorldScale!=true) return Send(d);
+            if (view==null) return Send(d);
             var flags=d.Flags|IntentFlags(d.Action,FieldGesture.Context);
             return SendIntent(new Directive(d.Action,d.Unit,d.X,d.Y,d.Heading,flags,d.X2,d.Y2));
         }
@@ -75,7 +75,7 @@ namespace Crossing
             if ((order.Flags&OrderFlags.Append)!=0)
             {
                 var v=view;
-                if (v==null || !v.Layout.WorldScale) return false;
+                if (v==null) return false;
                 var actor=RidgeSelection.Find(v,order.Unit);
                 if (actor==null || !RidgeOrders.CanAppend(v,actor,order))
                 { Notice("Only mobile crews can queue this order."); return false; }

@@ -28,10 +28,10 @@ namespace Crossing
             {
                 if(seats<PairedSeats || seats>Participants || paired && seats!=PairedSeats)
                     throw new ArgumentOutOfRangeException(nameof(seats));
-                Live=seats*(map.WorldScale ? map.Scale.Profile.Sites : RidgeConfig.MaxBuildingsPerSide);
-                // Paired recordings retain their original combined memory
-                // budget and eviction order, including historical surveys.
-                Layer=!map.WorldScale ? 4*RidgeConfig.MaxBuildingsPerSide : paired ? Remembered : Live+Remembered;
+                Live=seats*map.Scale.Profile.Sites;
+                // Paired matches share a combined memory budget. Larger
+                // rosters reserve the live layer plus remembered contacts.
+                Layer=paired ? Remembered : Live+Remembered;
             }
 
             public int WithMemory(int live) => Math.Min(Layer,live+Remembered);
@@ -176,11 +176,11 @@ namespace Crossing
             var values = (basis ?? RidgeConfig.Standard).ToArray();
             for (int i=0; i<values.Length; ++i)
             {
-                var field = RidgeConfig.WorldSetting(i);
+                var field = RidgeConfig.Setting(i);
                 var limit = field.AtScale(this);
                 values[i] = Math.Min(values[i],limit.Max);
             }
-            if (!RidgeConfig.TryCreate(values,true,out var resolved))
+            if (!RidgeConfig.TryCreate(values,out var resolved))
                 throw new ArgumentException("Capacity profile conflicts with match minimums.");
             return resolved;
         }

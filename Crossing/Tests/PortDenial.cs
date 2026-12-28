@@ -17,7 +17,7 @@ namespace Crossing
                 (GridField("Patrol.damage"), 48), (GridField("guardVsBuilding"), 100));
             foreach (int seat in new[] { 0, 1 })
             {
-                var map = RidgeMap.Generate(615, seat == 1).WithFrontier(true, true).WithCoast();
+                var map = RidgeMap.Generate(615, seat == 1);
                 PortDenialBank(map, cfg, seat, delayed: seat == 1);
             }
         }

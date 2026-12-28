@@ -132,10 +132,13 @@ namespace Crossing
         // A local practice game has a human on the west bank and a fresh
         // controller on the east. Existing units and accepted orders survive.
         // A solo save already has a controller and retains its decision memory.
-        internal Duel Practice(int tick, int applied = -1)
+        internal Duel Practice(int tick, int applied = -1, MatchCursor? verified = null)
         {
             if (Staged) throw new InvalidDataException("Practice needs a played match.");
-            var game = Fork(tick, applied);
+            var cursor = verified ?? new MatchCursor(this);
+            // A cursor from any other history must reject this position.
+            cursor.Seek(Timeline.At(tick, applied));
+            var game = cursor.VerifiedGame;
             game.TakeCommand();
             return game;
         }

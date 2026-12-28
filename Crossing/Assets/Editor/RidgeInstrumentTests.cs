@@ -33,7 +33,7 @@ namespace Crossing.Editor
                 river.orthographicSize=120;
                 river.transform.position+=Vector3.right*.5f;
                 DuelView Sample(bool up,long sighting=1,int viewer=0) => DuelView.EditorAudience(roster,viewer,
-                    new[]{new Contact { Id=47,Kind=Hull.Scout,Health=2,Maximum=4,WorldScale=true,Sighting=sighting,
+                    new[]{new Contact { Id=47,Kind=Hull.Scout,Health=2,Maximum=4,Sighting=sighting,
                         Detail=new FieldDetail { Deployed=up } }});
                 void Check(Camera camera,int? history)
                 {
@@ -200,13 +200,13 @@ namespace Crossing.Editor
             using var scene=new Scene();
             var roles=scene.Roles;
             var scout=new Contact { Id=59,Seat=1,Kind=Hull.Scout,Health=1,Maximum=1,Sighting=4,
-                WorldScale=true,Detail=new FieldDetail { Deployed=true } };
-            var worker=new Contact { Id=61,Kind=Hull.Worker,Health=1,Maximum=1,WorldScale=true };
-            var bailiff=new Contact { Id=63,Kind=Hull.Bailiff,Health=1,WorldScale=true,
+                Detail=new FieldDetail { Deployed=true } };
+            var worker=new Contact { Id=61,Kind=Hull.Worker,Health=1,Maximum=1 };
+            var bailiff=new Contact { Id=63,Kind=Hull.Bailiff,Health=1,
                 Detail=new FieldDetail { Deployed=true,Mode=FieldOp.Dislodge,Target=scout.Id } };
             DuelView View(int viewer)
             {
-                var sample=new DuelView { Layout=RidgeMap.Reference.AtScale(),Units=new[]{scout,worker,bailiff} }.PairedView();
+                var sample=new DuelView { Layout=RidgeMap.Reference,Units=new[]{scout,worker,bailiff} }.PairedView();
                 sample.SwitchPairedViewer(viewer);
                 return sample;
             }
@@ -214,7 +214,7 @@ namespace Crossing.Editor
             var privateView=View(1);
             void Add() => roles.Add(scout,Side.FarShore,Vector3.zero,Quaternion.identity,0,0);
             void Rider() => roles.Aboard(new RidgeActorKey(scout.Id,1,Side.FarShore,Hull.Scout,4,2,1),
-                Vector3.zero,Quaternion.identity,0,0,true);
+                Vector3.zero,Quaternion.identity,0,0);
             Vector3 Both(DuelView view,bool reverse)
             {
                 scene.Begin(view);
@@ -259,7 +259,7 @@ namespace Crossing.Editor
             var actors=new Contact[count];
             for (int i=0;i<count;i++)
                 actors[i]=new Contact { Id=int.MaxValue-i,Seat=i%2,Kind=Hull.Scout,Health=1,Maximum=1,
-                    WorldScale=true,Sighting=i+1,Detail=new FieldDetail { Deployed=i%3==1 } };
+                    Sighting=i+1,Detail=new FieldDetail { Deployed=i%3==1 } };
             var view=DuelView.EditorAudience(roster,0,actors);
             using var company=new RidgeCompany((_,_,_)=>{},false);
             var decks=new Vector4[count];
@@ -278,11 +278,11 @@ namespace Crossing.Editor
                     var turn=Quaternion.Euler(0,i%359,0);
                     var deck=roles.Add(unit,key.Faction,point,turn,i*.037f,.5f);
                     if (immediate) decks[i]=deck;
-                    company.Add(key,point,turn,i*.037f,.5f,deck,false,worldScale:true,snapshot:view.Layout.Scale);
+                    company.Add(key,point,turn,i*.037f,.5f,deck,snapshot:view.Layout.Scale);
                 }
                 if (immediate)
                 {
-                    var extra=new Contact { Id=1,Kind=Hull.Scout,Health=1,Maximum=1,WorldScale=true };
+                    var extra=new Contact { Id=1,Kind=Hull.Scout,Health=1,Maximum=1 };
                     Assert.Throws<InvalidOperationException>(()=>roles.Add(extra,Side.Custodians,
                         Vector3.zero,Quaternion.identity,0,0));
                 }

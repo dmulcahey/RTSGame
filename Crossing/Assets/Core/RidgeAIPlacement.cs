@@ -422,7 +422,7 @@ namespace Crossing
                     for (int face=0;face<2;++face)
                     {
                         bool north=face==0;
-                        double across=receiver.WorldScale ? receiver.ToLocal(pickup.X,pickup.Y).Y : pickup.Y-receiver.Y;
+                        double across=receiver.ToLocal(pickup.X,pickup.Y).Y;
                         if (north ? across>0 : across<0) continue;
                         var p=receiver.Delivery(SlotCount/2,north);
                         if (receiver.Blocks(pickup.X,pickup.Y) ||
@@ -612,10 +612,8 @@ namespace Crossing
                     }
                     if (power && CanAdd(Hull.Tower) && (raid || threatened!=null || workers.Length>=7))
                     {
-                        int reach=view.Config.Reach(Hull.Tower);
                         bool Guarded(Contact c)
                         {
-                            if(!view.Layout.WorldScale) return plan.Facilities.Any(t=>t.Kind==Hull.Tower && Distance(t,c.X,c.Y)<=Squared(reach));
                             var defence=new RidgeDefence(view,c);
                             return !defence.Exposed || plan.Facilities.Any(t=>t.Kind==Hull.Tower && defence.Coverage(t)>0);
                         }
@@ -715,8 +713,8 @@ namespace Crossing
 
                     var map=view.Layout;
                     int near=focus.Node>=0 ? Partner(focus.Node) : -1;
-                    var shape=new RidgeSite(map.WorldScale,0,view.Seat,kind,0,0,scale:map.Scale,bank:view.BankOf(view.Seat));
-                    var producer=kind==Hull.Tower && map.WorldScale ?
+                    var shape=new RidgeSite(0,view.Seat,kind,0,0,scale:map.Scale,bank:view.BankOf(view.Seat));
+                    var producer=kind==Hull.Tower ?
                         Array.Find(safe,c=>c.X==focus.X && c.Y==focus.Y) : null;
                     var defence=producer==null ? null : new RidgeDefence(view,producer);
                     int step=2*Clearance;
@@ -742,7 +740,7 @@ namespace Crossing
                     List<(int X,int Y)>? nearby=null;
                     void Consider(int x,int y,bool adjusted=false)
                     {
-                        var site=new RidgeSite(map.WorldScale,0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
+                        var site=new RidgeSite(0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if (!map.Fits(site) || overrun(x,y)) return;
                         if (Occupied(site)) return;
                         if (!KeepsDoors(memory,site,out var stand))
@@ -777,7 +775,7 @@ namespace Crossing
                         {
                             int reach=view.Config.Reach(kind);
                             if(view.Config.Fog) reach=Math.Min(reach,RidgeAdvance.Sight(view,kind));
-                            var tower=new Contact{WorldScale=true,Scale=view.Layout.Scale,Seat=view.Seat,Kind=kind,X=x,Y=y,Reach=reach};
+                            var tower=new Contact{Scale=view.Layout.Scale,Seat=view.Seat,Kind=kind,X=x,Y=y,Reach=reach};
                             int coverage=defence.Coverage(tower);
                             if(coverage==0) return;
                             score-=coverage*step;
@@ -827,12 +825,9 @@ namespace Crossing
                     foreach (var crew in hands.Take(2))
                     {
                         if (RidgeSiting.Probe(view,crew.Id,kind,point.X,point.Y).Length!=0) continue;
-                        if(map.WorldScale)
-                        {
-                            var proposed=new RidgeSite(true,0,view.Seat,kind,point.X,point.Y,scale:view.Layout.Scale,bank:view.BankOf(view.Seat));
-                            if(!proposed.WorkFrontage(map).Any(p=>map.Clear(crew.X,crew.Y,p.X,p.Y) ||
-                                FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null)) continue;
-                        }
+                        var proposed=new RidgeSite(0,view.Seat,kind,point.X,point.Y,scale:view.Layout.Scale,bank:view.BankOf(view.Seat));
+                        if(!proposed.WorkFrontage(map).Any(p=>map.Clear(crew.X,crew.Y,p.X,p.Y) ||
+                            FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null)) continue;
                         if (apply(view.Seat,new Directive(RidgeSiting.Action(kind),crew.Id,point.X,point.Y))) return crew;
                     }
                     return null;
@@ -912,7 +907,7 @@ namespace Crossing
                         if (bank==homeBank && !sharedBank) continue;
                         int dir=bank==0 ? -1 : 1;
                         for (int x=Bank+pitch/2;x<map.Margin;x+=pitch)
-                        for (int y=(map.Coast?.BaseY??map.Top)+pitch/2;y<map.Bottom;y+=pitch)
+                        for (int y=map.Coast.BaseY+pitch/2;y<map.Bottom;y+=pitch)
                         {
                             int px=OriginX+dir*x;
                             if (!map.Blocked(px,y)) search.Add(new Observation(px,y));
@@ -921,14 +916,15 @@ namespace Crossing
                 }
             }
 
-            private int ScoutTerrain(Contact? scout,HashSet<int>? claimed)
+            private int ScoutTerrain(Contact? scout,HashSet<int>? claimed,HashSet<int>? unavailable)
             {
                 int best=-1, oldest=int.MaxValue;
                 long nearest=long.MaxValue;
                 for (int i=0;i<search.Count;++i)
                 {
                     var area=search[i];
-                    if (claimed?.Contains(i)==true || area.RetryAfter>=observedTick && area.RetryAfter>0) continue;
+                    if (claimed?.Contains(i)==true || unavailable?.Contains(i)==true ||
+                        area.RetryAfter>=observedTick && area.RetryAfter>0) continue;
                     int priority=scout==null && area.BuildingId!=0 ? -1 : area.Last;
                     var p=area.Point;
                     long distance=scout==null ? Math.Abs(p.X-OriginX) : Distance(scout,p.X,p.Y);
@@ -1047,7 +1043,7 @@ namespace Crossing
                         if(view.Layout.Blocked(p.X,p.Y)) continue;
                         // Keep the original first open centre when legal.
                         // Only new substitutes must avoid passing traffic.
-                        if(!view.Layout.WorldScale || Available(site,guard,p,substitute))
+                        if(Available(site,guard,p,substitute))
                         {
                             point=p;
                             return true;
@@ -1080,7 +1076,7 @@ namespace Crossing
                         guard.TargetX==point.X && guard.TargetY==point.Y && !guard.Detail.Deployed)
                         Operate(view,guard,FieldOp.Deploy,0,apply);
                     if(!Reposition(view,guard,point.X,point.Y)) return;
-                    if(apply(view.Seat,new Directive(Maneuver.March,guard.Id,point.X,point.Y)) && view.Layout.WorldScale)
+                    if(apply(view.Seat,new Directive(Maneuver.March,guard.Id,point.X,point.Y)))
                         claims.Add((guard.Kind,point.X,point.Y));
                 }
             }

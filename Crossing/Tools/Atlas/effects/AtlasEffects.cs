@@ -119,7 +119,7 @@ namespace Crossing
                         using var fleet=new RidgeFleetView(anchor.transform,local);
                         using var dry=new RidgeEffects(anchor.transform,field);
                         var hulls=Enumerable.Range(0,water?test.count:0)
-                            .Select(_=>new Display(fleet,Hull.Cutter,Side.FarShore,true)).ToArray();
+                            .Select(_=>new Display(fleet,Hull.Cutter,Side.FarShore)).ToArray();
                         var forward=Quaternion.Euler(0,test.direction,0)*Vector3.forward;
                         var rotation=Quaternion.Euler(0,test.heading,0);
                         var right=rotation*Vector3.right;

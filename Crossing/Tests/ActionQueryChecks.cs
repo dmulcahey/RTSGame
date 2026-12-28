@@ -33,8 +33,8 @@ namespace Crossing
             var (power,car,_,_,_)=ProjectRoad(1,Hull.Procession);
             CheckOrder(power,1,car,FieldOp.Service,0,true);
 
-            var survey=RidgeMap.Generate(68231,false).WithFrontier(true,true).WithWilds().WithCoast();
-            int grove=RidgeFeature.Grove(0,5+2*survey.Pairs);
+            var survey=RidgeMap.Generate(68231,false);
+            int grove=CuttingStand(survey,0);
             var forest=CutBoard(survey);
             int worker=AtWood(forest,survey,0,grove,2100);
             var visible=RidgeFelling.Preview(forest.View(0),worker,grove);

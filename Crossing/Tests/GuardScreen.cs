@@ -39,17 +39,29 @@ namespace Crossing
             d.Step();
             Require(guns.All(id => Actor(d,seat,id).EscortId == load &&
                 Actor(d,other,id).EscortId == 0), "Escort lost on stance or disclosed to opponent");
-            Require(Actor(d,seat,load).Health == 67 && Actor(d,other,heavy).Health ==
-                (stance == FirePolicy.Hold ? 180 : 162), "Unexpected first exchange on escort");
-            // Ten two-guard volleys kill the siege unit on tick 271.
-            // A heavy needs ten shots against an unarmoured hauler, through 325.
-            Advance(d, 330);
+            int opened=d.Tick;
+            Require(Actor(d,seat,load).Health == 67 && Actor(d,other,heavy).Health == 180,
+                "Premature Guard impact or missing Heavy strike");
+            var shots=d.View(seat).Events.Where(e=>e.Phase==RidgeEventPhase.Launch).ToArray();
+            if(stance==FirePolicy.Hold)
+                Require(shots.Length==0, "Held guards fired");
+            else
+            {
+                Require(shots.Select(e=>e.Source).SequenceEqual(guns),"Screen failed to launch in guard order");
+                var first=CompleteGuardStrike(d,seat,guns[0],heavy);
+                var second=GuardTrace(d.View(seat),guns[1],heavy);
+                Require(first.Damage==9 && second.Damage==9 && first.Tick==second.Tick &&
+                    first.Serial<second.Serial && Actor(d,other,heavy).Health==162, "Guard volley lost an ordered impact");
+            }
+            // Ten paired volleys launch through tick 271. The Heavy
+            // needs ten shots against an unarmoured hauler, through 325.
+            Advance(d, opened+330-d.Tick);
             Require(Actor(d,other,decoy).Health == 75, "Unarmed decoy drew fire");
             if (stance == FirePolicy.Hold)
             {
                 Require(d.View(seat).Units.All(u => u.Id != load) && Actor(d,other,heavy).Health == 180 &&
                     guns.All(id => Actor(d,seat,id).EscortId == 0 &&
-                        Actor(d,seat,id).Standby == Standby.NoWork), "Stale escort after lethal raid");
+                        Actor(d,seat,id).Standby == Standby.EscortEnded), "Stale escort after lethal raid");
             }
             else
             {
@@ -60,6 +72,7 @@ namespace Crossing
                 Order(d, seat, Maneuver.Attack, guns[0], decoy);
                 d.Step();
                 Require(Actor(d,seat,guns[0]).EscortId == 0 && Actor(d,seat,guns[1]).EscortId == load &&
+                    Actor(d,other,decoy).Health == 75 && CompleteGuardStrike(d,seat,guns[0],decoy).Damage>0 &&
                     Actor(d,other,decoy).Health < 75, "Explicit raid should detach just one guard");
             }
         }
@@ -73,10 +86,11 @@ namespace Crossing
             Order(d, seat, Maneuver.Stance, g, (int)FirePolicy.Free);
             Order(d, other, Maneuver.Stance, h, (int)FirePolicy.Free);
             d.Step();
-            var first = d.View(seat).Events.Single(e => e.Source == g);
-            Require(first.Damage == 9 && Actor(d,seat,g).Health == 114 &&
-                Actor(d,other,h).Health == 171, "Guard/heavy counter defaults");
-            Advance(d, 6);
+            int opening=d.Tick;
+            Require(Actor(d,seat,g).Health==114 && Actor(d,other,h).Health==180,"Unexpected Guard launch or Heavy strike");
+            var first=CompleteGuardStrike(d,seat,g,h);
+            Require(first.Damage==9 && Actor(d,other,h).Health==171, "Guard/heavy counter defaults");
+            Advance(d,opening+6-d.Tick);
             void Edit(string key,int value) => Adjust(d, GridField(key), value);
             Edit("Patrol.hp",240);
             Edit("Patrol.rangeMm",8000);
@@ -85,47 +99,63 @@ namespace Crossing
             Edit("heavyVsGuard",150);
             Edit("fireRatePercent",200);
             var revised = d.View(seat);
-            Require(revised.Tick == first.Tick+6 && Actor(d,seat,g).Health == 228 &&
+            Require(revised.Tick == opening+6 && Actor(d,seat,g).Health == 228 &&
                 revised.Events.Single(e => e.Serial == first.Serial).Damage == 9 &&
-                revised.Events.All(e => e.Tick == first.Tick), "Edit changed a resolved shot or created healing");
+                revised.Events.All(e => e.Tick <= first.Tick), "Edit changed a resolved shot or created healing");
             Advance(d,24);
             Require(Actor(d,other,h).Health == 171 && Actor(d,seat,g).Health == 228,
                 "An early or out-of-range shot after retuning");
             Edit("Patrol.rangeMm",9000);
             d.Step();
-            Require(Actor(d,other,h).Health == 156, "In-range counter did not apply new terms");
-            Advance(d,4);
+            int launch=d.Tick;
+            Require(Actor(d,other,h).Health==171,"Guard struck on launch");
+            var second=CompleteGuardStrike(d,seat,g,h);
+            var after=d.View(seat);
+            Require(second.LaunchSerial>first.Serial && second.Damage==15 &&
+                GuardTrace(after,g,h,first.LaunchSerial).Serial==first.Serial &&
+                Actor(d,other,h).Health == 156, "In-range counter did not apply new terms");
+            Advance(d,launch+4-d.Tick);
             Require(Actor(d,seat,g).Health == 228, "Existing heavy cooldown was shortened");
             d.Step();
             Require(Actor(d,seat,g).Health == 216, "Next heavy shot ignored new counter");
             Advance(d,9);
             Require(Actor(d,other,h).Health == 156, "Early follow-up by guard");
             d.Step();
-            Require(Actor(d,other,h).Health == 141, "Next guard interval ignored rate");
+            Require(Actor(d,other,h).Health==156 && CompleteGuardStrike(d,seat,g,h).Damage==15 &&
+                Actor(d,other,h).Health==141, "Next guard interval ignored rate");
         }
 
         private static void DepotRaid(int seat)
         {
-            var d = Match(Preset((GridField("startAlloy"), RidgeConfig.Default.Price(Hull.Depot)),(GridField("Depot.ticks"),30)),solo:true);
-            int other = 1-seat, yard = Yard(other);
-            var map = d.View(other).Layout;
-            int worker = Own(d,other,Hull.Worker).Id;
-            int gun = Own(d,seat,Hull.Patrol).Id;
-            d.SetObserverFixture(worker,map.BuildAt(yard));
-            Order(d,other,Maneuver.Build,worker,yard,(int)Hull.Depot);
-            Advance(d,d.Config.Duration(Hull.Depot));
-            var depot = Own(d,other,Hull.Depot);
-            Require(depot.BuildTicks == 0, "Raid requires a real working depot");
-            d.SetObserverFixture(gun,map.ExitAt(yard,0));
+            var cfg=Preset((GridField("startAlloy"),RidgeConfig.Standard.Price(Hull.Depot)),(GridField("Depot.ticks"),30));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,RidgeMap.Generate(68231));
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Depot raid readiness");
+            int other=1-seat;
+            int worker=Own(d,other,Hull.Worker).Id;
+            int gun=Own(d,seat,Hull.Patrol).Id;
+            var lot=LotPoint(d,other,worker,Hull.Depot,other==0?1:-1);
+            Order(d,other,Maneuver.PlaceDepot,worker,lot.X,lot.Y);
+            Until(d,Rate*60,()=>d.View(other).Units.Any(c=>c.Seat==other && c.Kind==Hull.Depot && c.BuildTicks==0),
+                "Raid requires a real working depot");
+            var depot=Own(d,other,Hull.Depot);
+            var site=new RidgeSite(depot);
+            var map=d.View(other).Layout;
+            var fire=Enumerable.Range(0,RidgeSite.ExitCount)
+                .Select(i=>site.ExitAt(i,d.Scale.Service(Hull.Patrol)+3000))
+                .First(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y) && map.FireLine(p.X,p.Y,depot.X,depot.Y));
+            d.SetObserverFixture(gun,fire);
             Order(d,seat,Maneuver.Attack,gun,depot.Id);
             d.Step();
             int Hp() => Actor(d,other,depot.Id).Health;
-            Require(Hp() == depot.Health-1, "Default guard strike on building");
+            int launch=d.Tick;
+            Require(Hp()==depot.Health && CompleteGuardStrike(d,seat,gun,depot.Id).Damage==1 &&
+                Hp() == depot.Health-1, "Default guard strike on building");
             Adjust(d,GridField("guardVsBuilding"),160);
-            Advance(d,29);
+            Advance(d,launch+29-d.Tick);
             Require(Hp() == depot.Health-1, "Building counter edit granted a free shot");
             d.Step();
-            Require(Hp() == depot.Health-9, "Next depot strike ignored building-specific terms");
+            Require(Hp()==depot.Health-1 && CompleteGuardStrike(d,seat,gun,depot.Id).Damage==8 &&
+                Hp() == depot.Health-9, "Next depot strike ignored building-specific terms");
         }
     }
 }

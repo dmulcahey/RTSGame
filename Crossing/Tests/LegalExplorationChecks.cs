@@ -18,7 +18,7 @@ namespace Crossing
             FerrySearch(trials);
             // Ferry reversals also have legal, non-staged pause pairs. Only the
             // gather opening supplies a worker and its independent reserve edit.
-            var opening = trials.Where(t => t.Match.WorldScale && !t.Match.Staged && t.Match.InputCount >= 2 &&
+            var opening = trials.Where(t => !t.Match.Staged && t.Match.InputCount >= 2 &&
                 t.Match.Input(0).Order.Action == Maneuver.Gather && t.Match.Input(1).Order.Action == Maneuver.Reserve)
                 .MaxBy(t => t.Match.InputCount) ?? throw new InvalidOperationException("Missing recorded gather and reserve opening");
             var paused = opening.Match;
@@ -98,7 +98,7 @@ namespace Crossing
         {
             var position = ScenarioRules.Capture(RidgeConfig.Standard, ScenarioRules.DefaultSeed, 0, Duel.Rate, solo:true);
             position.Verify();
-            Require(position.WorldScale && !position.Staged && position.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
+            Require(!position.Staged && position.Seed==ScenarioRules.DefaultSeed && position.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
                 !Eligible(position), "Missing AI checkpoint or admitted controller edits");
             foreach (int seed in new[] { 109, 113, 127 })
                 Search(trials, position, seed, (d, rng) =>
@@ -142,10 +142,25 @@ namespace Crossing
                     PauseAndLoad(d, rng); // the final warning tick
                 }, history =>
                 {
-                    var volley = history.Fork(start + 1, history.Position(start + 1, true)).View(0);
+                    // A guard launch exposes a direction only. The later impact
+                    // must name the actual target in the same authorized sighting.
+                    var cursor = history.Open(start + 1, history.Position(start + 1, true));
+                    var volley = cursor.Game.View(0);
                     var rival = volley.Units.SingleOrDefault(c => c.Id == target);
-                    bool seen = rival != null && volley.Events.Any(e => e.Tick == volley.Tick &&
-                        e.Source == shooter && e.Target == target && rival.InSighting(e));
+                    var launch = volley.Events.FirstOrDefault(e => e.Tick == volley.Tick &&
+                        e.Phase == RidgeEventPhase.Launch && e.Source == shooter && e.Target == -1);
+                    bool seen = false;
+                    if (rival != null && launch.Serial > 0 && rival.InSighting(launch))
+                        while (cursor.Tick < history.EndTick)
+                        {
+                            int next = cursor.Tick + 1;
+                            cursor.Advance(next, history.Position(next, true));
+                            var result = cursor.Game.View(0);
+                            if (!rival.SameSighting(result.ReportedContact(target))) break;
+                            seen = result.Events.Any(e => e.Tick == next && e.Phase == RidgeEventPhase.Impact &&
+                                e.LaunchSerial == launch.Serial && e.Target == target && rival.InSighting(e));
+                            if (seen) break;
+                        }
                     var last = history.Fork(history.EndTick);
                     return CheckOrder(history, Maneuver.Stance, "combat sight", volley.Tick, shooter, "visible shot", true, seen)
                         ?? CheckOrder(history, Maneuver.Breach, "bridge collapse", last.Tick, gun, "open", false,
@@ -157,21 +172,44 @@ namespace Crossing
 
         private static void FerrySearch(List<Trial> trials)
         {
-            var chart = RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true, true).WithWilds(RidgeMap.FeederVersion).WithCoast();
+            var chart = RidgeMap.Generate(ScenarioRules.DefaultSeed);
             var cfg = CapacityRules(("startAlloy", 1200), ("weatherTicks", 0), ("fog", 0),
                 ("Worker.speedMm", RidgeConfig.Setting(GridField("Worker.speedMm")).Max));
             var fixture = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo:true, survey:chart);
+            var view = fixture.View(0);
+            var map = view.Layout;
+            int builder = Own(fixture, 0, Hull.Worker).Id;
+            int worker = view.Units.First(u => u.Seat == 0 && u.Kind == Hull.Worker && u.Id != builder).Id;
+            // Start the builder at a real service stand and the passenger
+            // at an active ore pickup. Require dry and wet access to the
+            // same beach before committing the legal opening.
+            var home = map.Home(0);
+            var beaches = map.Coast.Beaches(0, home.X, home.Y, dock:false)
+                .Where(b => RidgeFleet.TryLanding(map, b.X, b.Y, out _)).ToArray();
+            var approaches = from id in Enumerable.Range(0, map.DrySites)
+                where map.CoastNode(id) && map.Site(id).Seat == 0 && map.Active(cfg, id)
+                from slot in Enumerable.Range(0, SlotCount)
+                let pad = map.PickupAt(id, slot)
+                where RidgeHomestead.CanPlaceCrew(view, worker, pad.X, pad.Y)
+                from beach in beaches
+                let dx = (long)pad.X - beach.Landing.X
+                let dy = (long)pad.Y - beach.Landing.Y
+                orderby dx*dx + dy*dy
+                select (id, pad, beach);
+            var (node, stand, p) = approaches.FirstOrDefault(lane => RidgeConvoy.Plan(map, Hull.Worker,
+                lane.pad.X, lane.pad.Y, lane.beach.Landing.X, lane.beach.Landing.Y) != null);
+            Require(map.CoastNode(node), $"No reachable shore pickup on {map.Code}, {beaches.Length} landings");
+            var pier = FleetShore(map, 0, dock =>
+                Math.Abs(dock.Across(p.X, p.Y)) > dock.Pier.DockHalf + map.Marine.Separation &&
+                RidgeFleet.Route(map, dock.Exit.X, dock.Exit.Y, p.LandingBerth.X, p.LandingBerth.Y, 0) != null);
+            PlaceBridgeCrew(fixture, 0, builder, pier.Service.X, pier.Service.Y);
+            PlaceBridgeCrew(fixture, 0, worker, stand.X, stand.Y);
             Scenario.Order(fixture, 0, Ready);
             Scenario.Order(fixture, 1, Ready);
             fixture.Step();
-            var view = fixture.View(0);
-            var map = view.Layout;
-            var pier = FleetShore(map, 0);
-            int builder = Own(fixture, 0, Hull.Worker).Id;
-            int worker = view.Units.First(u => u.Seat == 0 && u.Kind == Hull.Worker && u.Id != builder).Id;
             int road = 4 * map.Margin * Duel.Rate / Actor(fixture, 0, worker).Speed;
-            Order(fixture, 0, Maneuver.PlaceDock, builder, pier.X, pier.Y);
-            Order(fixture, 0, Maneuver.Gather, worker, HomeNode(view.HomePad));
+            Scenario.Order(fixture, 0, new Directive(Maneuver.PlaceDock, builder, pier.X, pier.Y, pier.Heading));
+            Order(fixture, 0, Maneuver.Gather, worker, node);
             Until(fixture, road, () => Actor(fixture, 0, worker).Cargo > 0, "exploration pickup");
             int cargo = Actor(fixture, 0, worker).Cargo;
             Order(fixture, 0, Maneuver.Stop, worker);
@@ -183,28 +221,20 @@ namespace Crossing
             int ferry = Own(fixture, 0, Hull.Ferry).Id;
             Require(fixture.View(0).Stock == view.Stock - cfg.Price(Hull.Dock) - cfg.Price(Hull.Ferry),
                 "Dock and ferry commission did not charge both prices");
-            ShoreSite Pickup()
-            {
-                foreach (var edge in map.Coast!.Shores)
-                {
-                    if (edge.Region != 0 || edge.DY != -1) continue;
-                    var point = edge.At(edge.Length / 2);
-                    if (Math.Abs(point.X - pier.X) > pier.Pier.DockHalf + map.Marine.Separation &&
-                        RidgeFleet.TryLanding(map, point.X, point.Y, out var beach)) return beach;
-                }
-                throw new InvalidOperationException("No beach clear of the launch pier");
-            }
-            var p = Pickup();
             March(fixture, 0, worker, p.Landing);
             Order(fixture, 0, Maneuver.Land, ferry, p.X, p.Y);
             Until(fixture, road, () => At(Actor(fixture, 0, ferry), p.LandingBerth) &&
                 Actor(fixture, 0, ferry).State == Work.Idle, "exploration ferry");
+            // A stationary ship can still be lowering its gate. Start the
+            // reversal window only once a passenger can actually step aboard.
+            Advance(fixture, RidgeGangway.OpenTicks);
             Until(fixture, road, () => At(Actor(fixture, 0, worker), p.Landing), "loaded worker at beach");
             Require(Actor(fixture, 1, worker).Id == worker && Actor(fixture, 0, worker).Cargo == cargo,
                 "Rival must see the worker before boarding and the load must reach shore");
             var position = fixture.Recording!.Capture();
             position.Verify();
-            Require(position.WorldScale && !position.Staged, "Ferry exploration requires a live scaled opening");
+            Require(!position.Staged && position.Fork(position.StartTick,0).View(0).Layout.SameSurvey(chart),
+                "Ferry exploration requires a live opening on the selected survey");
 
             // An entire walk to the deck and back can exceed the reduction window.
             // Exercise that journey separately from the early reversals below.

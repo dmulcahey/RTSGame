@@ -382,7 +382,7 @@ internal static partial class NetworkChecks
 
     private static void ReceiveBuffers()
     {
-        var game = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,worldScale:true);
+        var game = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
         var ready = new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,ready) && game.Apply(1,ready),"paired buffer fixture");
         game.Step();

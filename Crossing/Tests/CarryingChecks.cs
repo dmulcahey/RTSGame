@@ -15,15 +15,15 @@ namespace Crossing
         {
             foreach(bool compact in new[]{false,true})
             {
-                var survey=RidgeMap.Generate(ProjectSeed,compact).WithFrontier(true,true).WithCoast().WithBights();
-                Require(survey.BoardVersion==13 && survey.Code==(compact?"83A0B02B":"58C578EC") &&
-                    survey.Rich && survey.Expanded && survey.Playable(),$"Unexpected capacity survey {survey.Code}");
-                var map=survey.AtScale().WithSites(Array.Empty<RidgeSite>());
+                var survey=RidgeMap.Generate(ProjectSeed,compact);
+                Require(survey.SourceSeed==ProjectSeed && (survey.Span!=0)==compact && survey.Rich && survey.Expanded &&
+                    (survey.Width,survey.Height)==RidgeMap.SurveyDimensions(compact) && survey.Playable(),$"Unexpected capacity survey {survey.Code}");
+                var map=survey.WithSites(Array.Empty<RidgeSite>());
                 CarryingThroughput(survey);
                 CarryingLeads(survey);
                 foreach(var kind in Enum.GetValues<Hull>().Where(RidgeStats.Mobile))
                     CarryingArea(map,kind);
-                CarryingRoads(map);
+                CarryingDetours(map);
                 CarryingEvacuation(survey);
                 CarryingExits(survey);
                 Console.WriteLine($"PASS carrying controls {survey.Code} seed={ProjectSeed} rules={RidgeConfig.Standard.Digest:X8}");
@@ -62,29 +62,40 @@ namespace Crossing
             if(!sea) CarryingRoutes(map,kind,gap);
         }
 
-        // Parallel straight runs must clear both bridge mouths and maintain
-        // the same separation as traffic. The detour uses the real route graph.
+        // Rate the actual deck independently of woodland beyond its
+        // footings. Test the same crossing closed, then ask for the real
+        // alternate route from a supported pair of bank positions.
         private static void CarryingRoutes(RidgeMap map,Hull kind,int gap)
         {
-            int reach=Bank+map.Scale.Wall(kind)+1000;
-            int west=OriginX-reach,east=OriginX+reach,commonLanes=int.MaxValue;
+            int commonLanes=int.MaxValue;
+            int heading=RidgeConvoy.Bearing(1,0);
             for(int span=0;span<2;span++)
             {
                 int y=map.SpanY(span);
+                int probe=RidgeMap.GapHalf(span)+Battlefield.CornerPad;
+                var cut=map.WithPassages(map.OpenMask & ~(1<<span));
                 int lanes=1+2*map.LaneClearance(span)/gap;
                 while(lanes>0)
                 {
                     int first=y-(lanes-1)*gap/2;
-                    if(Enumerable.Range(0,lanes).All(i=>RidgeConvoy.Clear(map,kind,west,first+i*gap,east,first+i*gap))) break;
+                    if(Enumerable.Range(0,lanes).All(i=>RidgeConvoy.Clear(map,kind,OriginX-probe,
+                        first+i*gap,OriginX+probe,first+i*gap,heading))) break;
                     lanes--;
                 }
-                var cut=map.WithPassages(map.OpenMask & ~(1<<span));
+                bool fits=map.Scale.Site(kind).Width<=2*map.LaneClearance(span);
+                Require((lanes>0)==fits && !RidgeConvoy.Clear(cut,kind,OriginX-probe,y,OriginX+probe,y,heading),
+                    $"{map.Code} {kind} incorrect rating or gap at span {span}, lanes={lanes}");
+                int reach=Bank+map.Scale.Wall(kind)+1000;
+                if(fits)
+                {
+                    while(reach>=Bank && !TryBankLine(map,span,kind,reach,out y)) reach-=RowPaddingMm;
+                    Require(reach>=Bank,$"{map.Code} {kind} no bank-to-bank approach on span {span}");
+                }
+                int west=OriginX-reach,east=OriginX+reach;
                 var detour=RidgeConvoy.Plan(cut,kind,west,y,east,y);
                 int mm=detour==null ? 0 : (int)RidgeStanding.RouteLength(west,y,detour);
-                bool fits=map.Scale.Site(kind).Width<=2*map.LaneClearance(span);
-                Require(!RidgeConvoy.Clear(cut,kind,west,y,east,y) &&
-                    (lanes>0)==fits && (fits ? mm>2*reach : detour==null),
-                    $"{map.Code} {kind} lost alternate crossing {span}, lanes={lanes}, detour={mm}");
+                Require(!RidgeConvoy.Clear(cut,kind,west,y,east,y) && (fits ? mm>2*reach : detour==null),
+                    $"{map.Code} {kind} lost alternate crossing {span} at {west}/{y} to {east}/{y}, lanes={lanes}, detour={mm}");
                 commonLanes=Math.Min(commonLanes,lanes);
                 Console.WriteLine($"ROUTE {map.Code} {kind} span={span} straightLanes={lanes} afterLossMm={mm}");
             }
@@ -94,23 +105,58 @@ namespace Crossing
                 for(int width=1;width<=commonLanes;width++) CarryingTraffic(map,kind,width,mixed:true);
         }
 
-        // Simulate a closed road with a known traffic box across one cutting.
-        // Keep the same start and destination and require a longer open route.
-        private static void CarryingRoads(RidgeMap map)
+        // Require two distinct off-road bearings on each bank. Select an
+        // exposed strip by direct sweeps, independently of the planner. A
+        // parked body must force a longer journey on the same terrain.
+        private static void CarryingDetours(RidgeMap map)
         {
-            int mid=SouthY-(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2;
+            int half=map.Scale.Gap(Hull.Worker,Hull.Worker);
+            int length=4*half;
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
-            for(int gate=0;gate<2;gate++)
+            foreach(bool across in new[]{false,true})
             {
-                int x=map.SurveyPoint(seat,map.GateRadius(gate),0).X;
-                int start=mid+8000,end=mid-8000;
-                var closed=new List<(int,int,int,int)> { (x-RidgeMap.GateHalf,mid-1000,x+RidgeMap.GateHalf,mid+1000) };
-                var path=RidgeConvoy.Plan(map,Hull.Worker,x,start,x,end,closed);
-                int mm=path==null ? 0 : (int)RidgeStanding.RouteLength(x,start,path);
-                Require(RidgeConvoy.Clear(map,Hull.Worker,x,start,x,end) && mm>start-end,
-                    $"{map.Code} bank {seat} road {gate} lacks a worker detour");
-                Console.WriteLine($"ROAD {map.Code} bank={seat} gate={gate} workerDetourMm={mm}");
+                var (x,y)=OpenStrip(map,seat,length,half+Battlefield.CornerPad,across);
+                var a=across ? (X:x-length,Y:y) : (X:x,Y:y-length);
+                var b=across ? (X:x+length,Y:y) : (X:x,Y:y+length);
+                var closed=new List<(int,int,int,int)> { (x-half,y-half,x+half,y+half) };
+                var parked=closed.ToArray();
+                var path=RidgeConvoy.Plan(map,Hull.Worker,a.X,a.Y,b.X,b.Y,closed);
+                int mm=path==null ? 0 : (int)RidgeStanding.RouteLength(a.X,a.Y,path);
+                Require(RidgeConvoy.Clear(map,Hull.Worker,a.X,a.Y,b.X,b.Y) &&
+                    !Battlefield.Clear(parked,a.X,a.Y,b.X,b.Y) && mm>2*length,
+                    $"{map.Code} bank {seat} no worker detour at {x},{y}");
+                foreach(var point in path!)
+                {
+                    Require(RidgeConvoy.Clear(map,Hull.Worker,a.X,a.Y,point.X,point.Y) &&
+                        Battlefield.Clear(parked,a.X,a.Y,point.X,point.Y),"Detour clipped ground or traffic");
+                    a=point;
+                }
+                Require(a==b,"Worker detour ended short of its destination");
+                Console.WriteLine($"DETOUR {map.Code} bank={seat} across={across} workerDetourMm={mm}");
             }
+        }
+
+        // A surveyed bridge can have trees beside its shoes. Find an actual
+        // full bank-to-bank line and retain its exact offset for both goals.
+        private static int CarryingLine(RidgeMap map,int span,Hull kind,int reach)
+        {
+            if(TryBankLine(map,span,kind,reach,out int y)) return y;
+            throw new InvalidOperationException($"{map.Code} missing clear {kind} bank approach at span {span}, reach={reach}");
+        }
+
+        private static bool TryBankLine(RidgeMap map,int span,Hull kind,int reach,out int y)
+        {
+            int west=OriginX-reach,east=OriginX+reach;
+            for(int step=0;step<=map.LaneClearance(span);step+=RowPaddingMm)
+                foreach(int sign in new[]{1,-1})
+                {
+                    y=map.SpanY(span)+sign*step;
+                    if(!map.Blocked(west,y) && !map.Blocked(east,y) &&
+                        RidgeConvoy.Fits(map,kind,west,y) && RidgeConvoy.Fits(map,kind,east,y) &&
+                        RidgeConvoy.Clear(map,kind,west,y,east,y)) return true;
+                }
+            y=map.SpanY(span);
+            return false;
         }
 
         // Withdraw the observed main crossing before ordering a loaded
@@ -118,11 +164,13 @@ namespace Crossing
         private static void CarryingEvacuation(RidgeMap survey)
         {
             var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,
-                survey:survey,worldScale:true);
+                survey:survey);
             CapacityStart(d);
-            int id=d.SpanFixture(0,Hull.Worker,0,Bank+2000,ore:true);
+            var map=d.View(0).Layout;
+            int y=CarryingLine(map,0,Hull.Worker,Bank+MixedSetbackMm);
+            int id=d.SpanFixture(0,Hull.Worker,0,Bank+MixedSetbackMm,y-map.MainY,ore:true);
             int load=Actor(d,0,id).Cargo;
-            var goal=(OriginX-Bank-2000,survey.MainY);
+            var goal=(OriginX-Bank-MixedSetbackMm,y);
             d.AIFirstCut();
             Require(!d.View(0).Layout.Open(0) && d.View(0).Layout.Open(1),$"{survey.Code} missing breach");
             March(d,0,id,goal);
@@ -141,9 +189,10 @@ namespace Crossing
             Require(crossing>0 && load>0 && Actor(d,0,id).Cargo==load,$"{survey.Code} lost load or bypass");
             // An unseen loss must not invalidate a legal order. Give the
             // issuing seat a witness at the bypass before the negative control.
-            d.SpanFixture(0,Hull.Scout,1,-Bank-2000);
+            int far=CarryingLine(map,1,Hull.Scout,Bank+MixedSetbackMm);
+            d.SpanFixture(0,Hull.Scout,1,-Bank-MixedSetbackMm,far-map.BypassY);
             d.CutBoth();
-            Require(d.View(0).Layout.OpenMask==0 && !Go(d,0,id,OriginX+Bank+2000,survey.MainY),
+            Require(d.View(0).Layout.OpenMask==0 && !Go(d,0,id,OriginX+Bank+MixedSetbackMm,y),
                 $"{survey.Code} expected a known, fully severed river");
             Console.WriteLine($"EVAC {survey.Code} bypassTick={crossing} homeBankTick={d.Tick} cargo={load}");
         }
@@ -151,7 +200,7 @@ namespace Crossing
         private static void CarryingExits(RidgeMap survey)
         {
             var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,
-                survey:survey,worldScale:true);
+                survey:survey);
             CapacityStart(d);
             const Hull kind=Hull.Scout;
             int host=Own(d,0,Hull.Base).Id;
@@ -183,7 +232,7 @@ namespace Crossing
             int Run(bool park)
             {
                 var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,
-                    survey:survey,worldScale:true);
+                    survey:survey);
                 CapacityStart(d);
                 int start=d.Tick, host=Own(d,0,Hull.Base).Id;
                 var existing=d.View(0).Units.Where(u=>u.Seat==0 && u.Kind==kind).Select(u=>u.Id).ToHashSet();
@@ -249,13 +298,15 @@ namespace Crossing
         private static void CarryingLeads(RidgeMap survey)
         {
             var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,
-                survey:survey,worldScale:true);
+                survey:survey);
             CapacityStart(d);
-            int reach=Bank+d.View(0).Layout.Scale.Wall(Hull.Lead);
+            var map=d.View(0).Layout;
+            int reach=Bank+map.Scale.Wall(Hull.Lead);
+            var rows=new int[RidgeCapacity.PairedSeats];
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int id=Own(d,seat,Hull.Lead).Id;
-                int y=survey.SpanY(seat);
+                int y=rows[seat]=CarryingLine(map,seat,Hull.Lead,reach);
                 d.SetObserverFixture(id,(OriginX+reach,y));
                 March(d,seat,id,(OriginX-reach,y));
             }
@@ -264,7 +315,7 @@ namespace Crossing
             {
                 var lead=Own(d,seat,Hull.Lead);
                 int remaining=Math.Max(0,2*reach-CarryingSeconds*lead.Speed);
-                Require(lead.X<=OriginX-Bank && At(lead,(OriginX-reach+remaining,survey.SpanY(seat))),
+                Require(lead.X<=OriginX-Bank && At(lead,(OriginX-reach+remaining,rows[seat])),
                     $"{survey.Code} lead {seat} lost ground at {lead.X},{lead.Y}");
                 Console.WriteLine($"TRAFFIC {survey.Code} Lead seat={seat} span={seat} "+
                     $"seconds={CarryingSeconds} centreCrossedBank=true shortOfGoalMm={remaining}");
@@ -279,7 +330,7 @@ namespace Crossing
             const int budget=CarryingSeconds*Duel.Rate;
             int seat=RidgeDesigns.Supports(Side.Custodians,kind)?0:1;
             var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,
-                survey:survey,worldScale:true);
+                survey:survey);
             CapacityStart(d);
             if(mixed)
             {
@@ -290,10 +341,37 @@ namespace Crossing
             var map=view.Layout;
             int gap=map.Scale.Gap(kind,kind),pitch=gap+RowPaddingMm;
             int reach=Bank+(mixed?MixedSetbackMm:map.Scale.Wall(kind)+1000);
+            int heading=RidgeConvoy.Bearing(-1,0);
+            var align=new int[RidgeMap.Banks];
             int speed=d.Config.Speed(kind,view.Own);
             string label=$"{survey.Code} {(mixed?"Patrol+Worker":kind.ToString())} lanes={lanes}";
             Hull Role(int row)=>mixed && (row&1)!=0?Hull.Worker:kind;
-            int LaneOffset(int lane)=>lane*gap-(lanes-1)*gap/2;
+            int LaneOffset(int span,int lane)=>align[span]+lane*gap-(lanes-1)*gap/2;
+            // Stage the load on supported ground, facing down its real lane.
+            // The measured column may straddle a bank while queuing. Every
+            // member has to clear the full failure gap in every direction.
+            bool Line(int span,int count)
+            {
+                int outside=reach+pitch*(count-1);
+                for(int delta=0;delta<=map.LaneClearance(span);delta+=RowPaddingMm)
+                for(int sign=1;sign>=-1;sign-=2)
+                {
+                    align[span]=sign*delta;
+                    bool open=true;
+                    for(int i=0;i<lanes && open;i++)
+                    {
+                        int y=map.SpanY(span)+LaneOffset(span,i);
+                        open=RidgeConvoy.Clear(map,kind,OriginX+outside,y,OriginX-outside,y,heading);
+                    }
+                    if(open) return true;
+                }
+                return false;
+            }
+            int minimum=mixed ? MixedRows : 1;
+            while(reach>RidgeMap.BreakHalf &&
+                (!Line(0,minimum) || !Line(1,minimum))) reach-=RowPaddingMm;
+            Require(reach>RidgeMap.BreakHalf,$"{label} missing legal staging for {minimum} rows");
+            int measure=reach>=Bank ? Bank : RidgeMap.BreakHalf;
             // Increase depth one row at a time. Both directions must accept
             // every actual footprint, including the reversed order of rows.
             string? Obstruction(int count)
@@ -303,11 +381,11 @@ namespace Crossing
                 for(int lane=0;lane<lanes;lane++)
                 for(int row=0;row<count;row++)
                 {
-                    int y=map.SpanY(span)+LaneOffset(lane);
+                    int y=map.SpanY(span)+LaneOffset(span,lane);
                     int east=OriginX+reach+pitch*row,west=OriginX-reach-pitch*(count-1-row);
                     var role=Role(row);
-                    if(!RidgeConvoy.Fits(map,role,east,y) || !RidgeConvoy.Fits(map,role,west,y) ||
-                        !RidgeConvoy.Clear(map,role,east,y,west,y))
+                    if(!RidgeConvoy.Fits(map,role,east,y,heading) || !RidgeConvoy.Fits(map,role,west,y,heading) ||
+                        !RidgeConvoy.Clear(map,role,east,y,west,y,heading))
                         return $"approach(span={span},lane={lane},row={row},role={role},west={west},east={east},y={y})";
                 }
                 return null;
@@ -315,7 +393,7 @@ namespace Crossing
             int rows=0;
             string? blocked;
             while((blocked=Obstruction(rows+1))==null) rows++;
-            Console.WriteLine($"LOAD {label} rows={rows} next={blocked}");
+            Console.WriteLine($"LOAD {label} rows={rows} reachMm={reach} measureMm={measure} next={blocked}");
             Require(rows>0 && (!mixed || rows>=MixedRows),$"{label} insufficient legal rows");
             label+=$" rows={rows}";
             var column=new Dictionary<int,(int Span,int Y,int West,int East)>();
@@ -325,7 +403,7 @@ namespace Crossing
             for(int row=0;row<rows;row++)
             {
                 var role=Role(row);
-                int dy=LaneOffset(lane);
+                int dy=LaneOffset(span,lane);
                 int y=map.SpanY(span)+dy;
                 int east=OriginX+reach+pitch*row,west=OriginX-reach-pitch*(rows-1-row);
                 int id=d.SpanFixture(seat,role,span,east-OriginX,dy,ore:role==Hull.Worker);
@@ -349,7 +427,7 @@ namespace Crossing
                         if(At(actor,(direction<0?c.West:c.East,c.Y))) arrived++;
                         if(Math.Abs(actor.X-OriginX)<Bank && actor.Y!=c.Y)
                             throw Scenario.Timeout(d,$"{label} #{actor.Id} left assigned lane at {actor.X},{actor.Y}");
-                        if(direction*(actor.X-OriginX)<Bank || !cleared.Add(actor.Id)) continue;
+                        if(direction*(actor.X-OriginX)<measure || !cleared.Add(actor.Id)) continue;
                         if(first[c.Span]==0) first[c.Span]=d.Tick;
                         last[c.Span]=d.Tick;
                         cargo[c.Span]+=actor.Cargo;

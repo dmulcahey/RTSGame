@@ -15,7 +15,6 @@ namespace Crossing
         private const int MaxBytes = RidgeConfig.MaxTextLength, LastSlot = 99999999;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly string folder;
-        private readonly RidgeConfig standard;
         public string EditablePath => Path.Combine(folder, "rules.txt");
         private string DefaultPath => Path.Combine(folder, "default.txt");
 
@@ -27,7 +26,7 @@ namespace Crossing
             "Before starting a game, open Admin with F2 and choose Load rules.txt.\n" +
             "Check the displayed values. The game rejects incomplete or invalid files.\n" +
             "Loading stages rules for your next solo or hosted game. It never changes a running match.\n" +
-            "Earlier presets keep their original limits. Use Standard to start from current limits.\n" +
+            $"Use rules version {RidgeConfig.Version}. Other versions are rejected.\n" +
             "Review the CU and FS groups for faction units, support buildings and site limits.\n" +
             "Choose a coastal chart for docks and ships. Changing a preset keeps the current shoreline.\n" +
             "During solo play, lower limits keep existing sites and paid orders. Each side has its own allowance.\n" +
@@ -39,12 +38,11 @@ namespace Crossing
             "Choose Reset my default to restore Standard for future games.\n" +
             "Joining another host uses that host's rules and leaves your choices here unchanged.\n";
 
-        public RidgePresets(string absoluteFolder, bool worldScale = false)
+        public RidgePresets(string absoluteFolder)
         {
             if (string.IsNullOrWhiteSpace(absoluteFolder) || !Path.IsPathRooted(absoluteFolder))
                 throw new ArgumentException("An absolute local settings folder is required.", nameof(absoluteFolder));
             folder = Path.GetFullPath(absoluteFolder);
-            standard = worldScale ? RidgeConfig.Standard : RidgeConfig.Default;
         }
 
         public static bool ValidCharacter(char c) =>
@@ -64,7 +62,7 @@ namespace Crossing
 
         public bool TryBoot(out RidgeConfig rules, out string error)
         {
-            rules = standard;
+            rules = RidgeConfig.Standard;
             error = "";
             try
             {
@@ -84,7 +82,7 @@ namespace Crossing
 
         public bool TryReadEditable(out RidgeConfig rules, out string error)
         {
-            rules = RidgeConfig.Default;
+            rules = RidgeConfig.Standard;
             try
             {
                 CheckFolder();
@@ -113,7 +111,7 @@ namespace Crossing
             }
         }
 
-        public bool TryResetDefault(out string error) => TrySetDefault(standard, out error);
+        public bool TryResetDefault(out string error) => TrySetDefault(RidgeConfig.Standard, out error);
 
         public bool TrySave(string title, RidgeConfig rules, out int slot, out string error)
         {
@@ -145,7 +143,7 @@ namespace Crossing
         {
             last = 0;
             title = "";
-            rules = RidgeConfig.Default;
+            rules = RidgeConfig.Standard;
             error = "This revision is missing or changed. Check the numbered file.";
             try
             {

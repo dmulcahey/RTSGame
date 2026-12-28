@@ -18,53 +18,50 @@ namespace Crossing
                 double x=8500*Math.Cos(theta)-3750*Math.Sin(theta);
                 double y=8500*Math.Sin(theta)+3750*Math.Cos(theta);
                 int px=p.X+(int)Math.Round(x), py=p.Y+(int)Math.Round(y);
-                Require(sea.Wet(px,py) && sea.Depth(px,py)>=900,label+" hull on shore or shoal");
+                Require(sea.Wet(px,py) && sea.Depth(px,py)>=RidgeCoast.Draft,label+" hull on shore or shoal");
             }
+        }
+
+        // Find a real section through an offshore island. Require turning
+        // space on both sides without assuming its position or orientation.
+        internal static (int West,int East,int Mid,int Axis) IslandSection(RidgeCoast sea)
+        {
+            int turn=sea.Marine.StandOff;
+            foreach(var row in sea.Islands.ToArray().OrderByDescending(r=>(long)(r.R-r.L)*(r.B-r.T)))
+            {
+                int axis=(row.L+row.R)/2,mid=(row.T+row.B)/2;
+                int west=row.L-turn-1,east=row.R+turn+1;
+                while(west>sea.Left+turn && !sea.Navigable(west,mid)) west-=RidgeMap.ReliefPitch;
+                while(east<sea.Right-turn && !sea.Navigable(east,mid)) east+=RidgeMap.ReliefPitch;
+                if(west<=sea.Left+turn || east>=sea.Right-turn) continue;
+                Require(sea.Island(axis,mid) && !sea.Navigable(axis,mid) &&
+                    !sea.Clear(west,mid,east,mid),"A vessel crossed the solid centre of an island");
+                return (west,east,mid,axis);
+            }
+            throw new InvalidOperationException("No offshore island with two navigable approaches");
         }
 
         private static void CoastChannels(RidgeMap m,RidgeCoast sea)
         {
-            // Two independently navigable east/west corridors, each wide
-            // enough for two loaded turning envelopes abreast.
-            foreach(int offset in new[]{69000,92000,192000,216000})
+            var (west,east,mid,axis)=IslandSection(sea);
+            foreach(int x in new[]{west,east})
             {
-                int y=sea.BaseY-offset, a=sea.Left+15500,b=sea.Right-15500;
-                Require(sea.Clear(a,y,b,y) && m.Blocked(OriginX,y) &&
-                    !m.Clear(a,y,b,y) && m.Visible(a,y,b,y),m.Code+" maritime lane blocked or walkable");
+                Require(m.Blocked(x,mid) && !m.Clear(x,mid,x,mid) && sea.Clear(x,mid,x,mid),
+                    m.Code+" navigable sea also admitted land travel");
+                CoastSweep(sea,(x,mid),m.Code);
             }
-            int west=OriginX-80000, east=OriginX+80000, mid=sea.BaseY-145000;
-            Require(!sea.Clear(west,mid,east,mid) && !sea.Navigable(OriginX,mid),
-                m.Code+" channel ignores island");
-            int inlet=m.ShelfTop-20000;
-            Require(sea.Wet(OriginX,inlet) && !sea.Navigable(OriginX,inlet) &&
-                !sea.TryLanding(OriginX+10000,inlet,out _),m.Code+" vessel under old spans");
-            bool landed=false;
-            foreach(var edge in sea.Shores)
-            {
-                if(edge.Region!=2 || edge.DY!=-1 || edge.X>=OriginX || edge.X+edge.Length<=OriginX) continue;
-                var p=edge.At(OriginX+3171-edge.X);
-                Require(sea.TryLanding(p.X,p.Y,out var site),m.Code+" no island landing");
-                var ship=site.LandingBerth; var foot=site.Landing;
-                Require(ship.Y==p.Y-10250 && foot.Y==p.Y+1400 &&
-                    sea.Navigable(ship.X,ship.Y) && !m.Blocked(foot.X,foot.Y) &&
-                    m.FireLine(ship.X,ship.Y,foot.X,foot.Y) &&
-                    sea.Route(west,mid,ship.X,ship.Y)!=null &&
-                    m.Route(foot.X,foot.Y,OriginX-41000,m.ShelfTop-70000)==null,
-                    m.Code+" failed amphibious transfer or walked to island");
-                CoastSweep(sea,ship,m.Code);
-                landed=true;
-            }
-            Require(landed,m.Code+" missing central island");
+            Require(!sea.Navigable(OriginX,m.MainY) && !sea.TryLanding(OriginX,m.MainY,out _),
+                m.Code+" vessel under a fixed span");
             foreach(bool northern in new[]{false,true})
             {
-                // Shut one channel with a known obstruction. No order can
-                // tunnel through its centre or through the other side's land.
+                // Close one side of the island. A detour must pass through
+                // the remaining gap without tunnelling through either wall.
                 var blocks=new List<(int L,int T,int R,int B)> {
-                    (OriginX-10000,northern?mid:sea.Top,OriginX+10000,northern?sea.ShelfTop:mid)
+                    (axis,northern?mid:sea.Top,axis,northern?sea.Bottom:mid)
                 };
                 int start=northern?east:west, end=northern?west:east;
                 var path=sea.Route(start,mid,end,mid,blocks);
-                Require(path!=null && path.Count>1,m.Code+" no alternate");
+                Require(path!=null && path.Count>1,m.Code+" no alternate island channel");
                 var p=(X:start,Y:mid);
                 bool passed=false;
                 foreach(var q in path!)
@@ -76,80 +73,77 @@ namespace Crossing
                     p=q;
                 }
                 Require(passed && p==(end,mid),m.Code+" wrong side of island");
-                blocks.Add((OriginX-10000,sea.Top,OriginX+10000,sea.ShelfTop));
+                blocks.Add((axis,sea.Top,axis,sea.Bottom));
                 Require(sea.Route(start,mid,end,mid,blocks)==null,m.Code+" sealed water crossed");
             }
         }
 
         private static void CoastBanks(RidgeMap m,RidgeCoast sea,int seat)
         {
-            int side=seat==0?-1:1;
-            int chosen=OriginX+side*40123;
-            bool inner=false,outer=false,turned=false;
-            var yard=m.ExitAt(Yard(seat),0);
-            foreach(var edge in sea.Shores)
+            // Exercise actual usable anchors, including the normal, offset,
+            // service stand and turning clearance on the deployed chart.
+            bool landed=false,docked=false;
+            var home=m.Pad(Candidate(seat,0));
+            foreach(var p in sea.Beaches(seat,home.X,home.Y,false).Concat(sea.Beaches(seat,home.X,home.Y,true)))
             {
-                if(edge.Region!=seat) continue;
-                bool direct=edge.DY<0 && edge.X<=chosen && edge.X+edge.Length>=chosen;
-                bool beyond=edge.DY<0 && Math.Abs(edge.X+edge.Length/2-OriginX)>130000 && edge.Length>=35000;
-                bool sideFace=edge.DX==-side && Math.Abs(edge.X-OriginX)<=74000;
-                if(!direct && !beyond && !sideFace) continue;
-                var p=edge.At(direct?chosen-edge.X:edge.Length/2+83);
-                Require(sea.TryDock(p.X,p.Y,out var site) && site.X==p.X && site.Y==p.Y &&
-                    site.DX==p.DX && site.DY==p.DY && sea.TryLanding(p.X,p.Y,out _),
-                    m.Code+$" dock or landing {seat}/{p.X}/{p.Y}");
-                var off=site.At(1);
-                Require(!sea.TryDock(off.X,off.Y,out _) && sea.TryDock(off.X,off.Y,out var snap,1) &&
-                    snap.X==p.X && snap.Y==p.Y,m.Code+" order changed a shore point");
-                for(int lateral=-12000;lateral<=12000;lateral+=6000)
+                if(landed && docked) break;
+                if(!landed && RidgeFleet.TryLanding(m,p.X,p.Y,out var beach))
                 {
-                    var back=p.At(-9000,lateral);
-                    var lip=p.At(0,lateral);
-                    var mouth=p.At(21000,lateral);
-                    Require(!sea.Wet(back.X,back.Y) && m.Grade(back.X,back.Y)==-3250 &&
-                        m.Grade(lip.X,lip.Y)==-3250 && sea.Wet(mouth.X,mouth.Y) &&
-                        m.Grade(mouth.X,mouth.Y)==-4000 && m.Blocked(mouth.X,mouth.Y),
-                        m.Code+" inconsistent dock grade or extent");
+                    var ship=beach.LandingBerth;
+                    var foot=beach.Landing;
+                    Require(sea.Navigable(ship.X,ship.Y) && !m.Blocked(foot.X,foot.Y) &&
+                        ship==p.At(m.Marine.FerryDistance) && foot==p.At(-beach.Step) &&
+                        RidgeFleet.TryRamp(m,ship.X,ship.Y,out var ramp) && ramp.Landing==foot &&
+                        m.FireLine(ship.X,ship.Y,foot.X,foot.Y),m.Code+" failed amphibious transfer");
+                    CoastSweep(sea,ship,m.Code);
+                    landed=true;
                 }
-                var crew=p.Service; var berth=p.Berth; var exit=p.Exit;
-                Require(!m.Blocked(crew.X,crew.Y) && !sea.Navigable(crew.X,crew.Y) &&
+                if(docked || !sea.TryDock(p.X,p.Y,out var site) || m.Blocked(site.Service.X,site.Service.Y) ||
+                    !RidgeFleet.CanLaunch(m,site,seat) ||
+                    !m.Fits(RidgeSiting.Site(m,0,seat,Hull.Dock,site.X,site.Y,site.Heading))) continue;
+                var off=site.At(1);
+                int reach=(int)Math.Ceiling(Math.Sqrt((off.X-p.X)*(off.X-p.X)+(off.Y-p.Y)*(off.Y-p.Y)));
+                Require(site.X==p.X && site.Y==p.Y && site.DX==p.DX && site.DY==p.DY &&
+                    !sea.TryDock(off.X,off.Y,out _) && sea.TryDock(off.X,off.Y,out var snap,reach) &&
+                    sea.TryDock(snap.X,snap.Y,out var exact,heading:snap.Heading) && snap.Service==exact.Service,m.Code+" dock changed a shore point");
+                var crew=site.Service; var berth=site.Berth; var exit=site.Exit;
+                Require(!m.Blocked(crew.X,crew.Y) && !sea.Wet(crew.X,crew.Y) &&
                     sea.Clear(berth.X,berth.Y,exit.X,exit.Y) && m.Blocked(berth.X,berth.Y) &&
+                    m.Grade(berth.X,berth.Y)==RidgeCoast.Water &&
                     sea.Route(berth.X,berth.Y,crew.X,crew.Y)==null,m.Code+" wrong contact surface");
                 CoastSweep(sea,berth,m.Code);
                 CoastSweep(sea,exit,m.Code);
-                if(direct)
-                {
-                    var center=p.At(6000);
-                    var dock=new RidgeSite(9001,seat,Hull.Dock,center.X,center.Y,12000,15000);
-                    var live=m.WithSites(new[]{dock});
-                    var left=p.At(10500,-14000); var right=p.At(10500,14000);
-                    var dry=p.At(-4500);
-                    Require(live.Blocked(dry.X,dry.Y) && !live.Blocked(crew.X,crew.Y) &&
-                        live.Visible(p.X,p.Y,crew.X,crew.Y) && live.Visible(crew.X,crew.Y,p.X,p.Y) &&
-                        live.FireLine(exit.X,exit.Y,berth.X,berth.Y) &&
-                        live.FireLine(berth.X,berth.Y,exit.X,exit.Y) &&
-                        live.FireLine(crew.X,crew.Y,berth.X,berth.Y) &&
-                        m.Visible(left.X,left.Y,right.X,right.Y) &&
-                        !live.Visible(left.X,left.Y,right.X,right.Y),
-                        m.Code+" dock anchor, moored vessel or intervening dock");
-                }
-                if(direct || beyond)
-                    Require(m.Route(yard.X,yard.Y,crew.X,crew.Y)!=null &&
-                        m.Route(crew.X,crew.Y,yard.X,yard.Y)!=null,m.Code+" inland connection");
-                inner|=direct; outer|=beyond; turned|=sideFace;
+                var pier=site.Pier;
+                var dock=RidgeSiting.Site(m,9001,seat,Hull.Dock,site.X,site.Y,site.Heading);
+                var live=m.WithSites(new[]{dock});
+                var left=site.At(pier.BerthDistance,-pier.DockHalf-Clearance);
+                var right=site.At(pier.BerthDistance,pier.DockHalf+Clearance);
+                var dry=site.At(-pier.DryLength/2);
+                Require(live.Blocked(dry.X,dry.Y) && !live.Blocked(crew.X,crew.Y) &&
+                    live.Visible(p.X,p.Y,crew.X,crew.Y) && live.Visible(crew.X,crew.Y,p.X,p.Y) &&
+                    live.FireLine(exit.X,exit.Y,berth.X,berth.Y) &&
+                    live.FireLine(berth.X,berth.Y,exit.X,exit.Y) &&
+                    m.Visible(left.X,left.Y,right.X,right.Y) && !live.Visible(left.X,left.Y,right.X,right.Y),
+                    m.Code+" dock anchor, moored vessel or intervening dock");
+                docked=true;
             }
-            Require(inner && outer && turned,m.Code+" missing independent beaches or side approach");
-            for(int i=seat;i<sea.Seams.Length;i+=2)
+            Require(landed && docked,$"{m.Code} bank {seat} landing={landed} dock={docked}");
+            for(int i=seat;i<sea.Seams.Length;i+=RidgeMap.Banks)
             {
                 var seam=sea.Seams[i];
-                Require(sea.Dry(seam.X,seam.Y,3000,1500) && m.Grade(seam.X,seam.Y)==-3250,
-                    m.Code+" wet resource");
+                int node=m.DrySites-RidgeMap.MaxShoreSeams+i/RidgeCoast.SeamCount*RidgeCoast.SeamCount+
+                    seat*2+(i%RidgeCoast.SeamCount)/RidgeMap.Banks;
+                var p=m.Site(node);
+                var size=m.Scale.DryOre(p.Type);
+                Require((p.X,p.Y)==seam && p.Seat==seat && sea.Dry(p.X,p.Y,size.HalfX,size.HalfY) &&
+                    m.Grade(p.X,p.Y)>RidgeCoast.Water,m.Code+" wet or unbound coastal resource");
             }
-            for(int i=seat;i<sea.Shoals.Length;i+=2)
+            for(int i=seat;i<sea.Shoals.Length;i+=RidgeMap.Banks)
             {
                 var patch=sea.Shoals[i];
-                Require(sea.Navigable(patch.X,patch.Y) && m.Blocked(patch.X,patch.Y) &&
-                    sea.Route(patch.X,patch.Y,OriginX,sea.BaseY-80000)!=null,m.Code+" stranded shoal");
+                var p=m.Site(m.DrySites+i);
+                Require((p.X,p.Y)==patch && p.Seat==seat && sea.Navigable(p.X,p.Y) &&
+                    sea.Depth(p.X,p.Y)>=RidgeCoast.Draft && m.Blocked(p.X,p.Y),m.Code+" stranded shoal");
             }
         }
 
@@ -220,17 +214,22 @@ namespace Crossing
             void Dry(int x,int y,int hx,int hy)
             {
                 long l=(long)x-hx,r=(long)x+hx,t=(long)y-hy,b=(long)y+hy;
-                bool dry=hx>=0 && hy>=0 && l>=sea.Left && r<=sea.Right && t>=sea.Top && b<=MaxY;
+                bool dry=hx>=0 && hy>=0 && l>=sea.Left && r<=sea.Right && t>=sea.Top && b<=sea.Bottom;
                 foreach(var w in sea.WaterBoxes)
                     if(l<=w.R && r>=w.L && t<=w.B && b>=w.T) { dry=false; break; }
+                if(dry)
+                    foreach(var cut in sea.Cuts)
+                        if(cut.Meets((int)l,(int)t,(int)r,(int)b,false)) { dry=false; break; }
                 Require(sea.Dry(x,y,hx,hy)==dry,"Closed water test or inland bound changed");
             }
             bool Overlap(int x,int y,int angle)
             {
-                var site=new RidgeSite(0,0,Hull.Dock,x,y,Clearance,Clearance/2,angle,true);
+                var site=new RidgeSite(0,0,Hull.Dock,x,y,Clearance,Clearance/2,angle);
                 bool hit=false;
                 foreach(var w in sea.WaterBoxes)
                     if(site.OverlapsBox(w.L,w.T,w.R,w.B)) { hit=true; break; }
+                foreach(var cut in sea.Cuts)
+                    if(cut.Overlaps(site,false,0)) { hit=true; break; }
                 Require(sea.OverlapsWater(site)==hit,"Rotated water contact changed");
                 return hit;
             }
@@ -246,7 +245,7 @@ namespace Crossing
                 if(!touch && w.T==sea.Top && w.B>w.T && w.R-w.L>4*Clearance)
                 {
                     int edge=w.T-Clearance/2;
-                    int rotated=w.T-new RidgeSite(0,0,Hull.Dock,x,y,Clearance,Clearance/2,450,true).HalfY;
+                    int rotated=w.T-new RidgeSite(0,0,Hull.Dock,x,y,Clearance,Clearance/2,450).HalfY;
                     touch=!Overlap(x,edge,0) && Overlap(x,edge+1,0) && !sea.Dry(x,w.T,0,0) &&
                         !Overlap(x,rotated,450) && Overlap(x,rotated+1,450);
                 }
@@ -266,6 +265,8 @@ namespace Crossing
                 if(l<sea.Left || t<sea.Top || r>sea.Right || b>sea.Bottom) return false;
                 foreach(var land in sea.Land)
                     if(land.L<=r && land.R>=l && land.T<=b && land.B>=t) return false;
+                foreach(var cut in sea.Cuts)
+                    if(cut.Meets(l,t,r,b,true)) return false;
                 return true;
             }
             void Point(int x,int y)
@@ -274,11 +275,15 @@ namespace Crossing
                 bool island=false;
                 foreach(var p in sea.Islands)
                     if(p.L<=x && x<=p.R && p.T<=y && y<=p.B) island=true;
+                foreach(var cut in sea.Cuts)
+                    if(cut.Region>=RidgeMap.Banks && cut.Meets(x,y,x,y,true)) island=true;
                 Require(sea.Island(x,y)==island,"Island membership changed at a closed edge");
                 Require(sea.Wet(x,y)==wet && sea.OpenWater(x,y,x,y)==wet,"Shore point missed a closed edge");
                 int d=RidgeCoast.SoundingRange;
                 foreach(var p in sea.Land)
                     d=Math.Min(d,Math.Max(Math.Max(p.L-x,x-p.R),Math.Max(p.T-y,y-p.B)));
+                foreach(var cut in sea.Cuts)
+                    d=Math.Min(d,cut.Distance(x,y));
                 Require(sea.Depth(x,y)==(wet ? RidgeCoast.Sounding(d) : 0),"Shore sounding missed a feature");
             }
             void Line(int l,int t,int r,int b)
@@ -304,6 +309,45 @@ namespace Crossing
                 Line(land.L-1,y,land.R+1,y);
                 Line(x,land.T-1,x,land.B+1);
             }
+            // An oblique half-cell can contain water even inside the nominal
+            // slope band. Cross its separating diagonal in both directions.
+            int crossings=0;
+            foreach(var cut in sea.Cuts)
+            {
+                var p=cut.Bounds;
+                if(p.T>sea.ShelfTop-RidgeCoast.Slope+1 && p.L>OriginX-sea.SideEnd+1 &&
+                    p.R<OriginX+sea.SideEnd-1)
+                {
+                    double ax=(3d*p.L+p.R)/4,bx=(p.L+3d*p.R)/4;
+                    double ay=(3d*p.T+p.B)/4,by=(p.T+3d*p.B)/4;
+                    if((cut.EndX>cut.X)==(cut.EndY>cut.Y)) (ay,by)=(by,ay);
+                    Require(!sea.CutsClear(ax,ay,bx,by,0,0) && !sea.CutsClear(bx,by,ax,ay,0,0),
+                        $"A travel segment crossed a sheltered shore triangle at {p}");
+                    ++crossings;
+                }
+                Point(cut.X,cut.Y);
+                Point((cut.X+cut.EndX)/2,(cut.Y+cut.EndY)/2);
+            }
+            Require(crossings>0,"No sheltered shore crossing exercised");
+            // Probe a footprint offset from the outer lattice, including its
+            // interior. The sampled height must never escape the broad phase.
+            const int reach=RidgeMap.ReliefPitch;
+            bool varied=false;
+            foreach(var island in sea.Islands)
+            {
+                int x=(island.L+island.R)/2, y=(island.T+island.B)/2;
+                var limits=sea.DryBounds(x-reach,y-reach,x+reach,y+reach);
+                int baseHeight=sea.DryGrade(x,y);
+                for(int dx=-reach;dx<=reach;dx+=reach/4)
+                for(int dy=-reach;dy<=reach;dy+=reach/4)
+                {
+                    int z=sea.DryGrade(x+dx,y+dy);
+                    varied|=z!=baseHeight;
+                    Require(z>=limits.Low && z<=limits.High,
+                        $"Island elevation {z} escaped {limits} at ({x+dx},{y+dy})");
+                }
+            }
+            Require(varied,"No island relief sampled");
             foreach(var p in sea.Shoals) Require(sea.OpenWater(p.X,p.Y,p.X,p.Y),"Missing open water");
         }
 
@@ -313,7 +357,7 @@ namespace Crossing
         private static void CoastConnectivity(RidgeCoast sea)
         {
             var xs=new SortedSet<int>{sea.Left,OriginX,OriginX+1,sea.Right+1};
-            var ys=new SortedSet<int>{sea.Top,sea.ShelfTop,MaxY+1};
+            var ys=new SortedSet<int>{sea.Top,sea.ShelfTop,sea.Bottom+1};
             foreach(var w in sea.WaterBoxes)
             {
                 xs.Add(w.L); xs.Add(w.R+1);
@@ -353,15 +397,23 @@ namespace Crossing
                 return labels;
             }
             var open=Flood(false); var cut=Flood(true);
-            int shore=open[Cell(cols,OriginX),Cell(rows,MaxY)];
-            var anchors=new List<(int X,int Y)>{(OriginX-Bank,MaxY),(OriginX+Bank,MaxY)};
+            int shore=open[Cell(cols,OriginX),Cell(rows,sea.Bottom)];
+            var anchors=new List<(int X,int Y)>{(OriginX-Bank,sea.Bottom),(OriginX+Bank,sea.Bottom)};
             foreach(var island in sea.Islands) anchors.Add(((island.L+island.R)/2,(island.T+island.B)/2));
+            // A headland reaching across the axis can belong to the
+            // opposite bank. Sign alone cannot reject travel there. Use
+            // the open flood to distinguish such a spur from an island.
+            bool overhang=false;
+            foreach(var part in sea.Land)
+                if(part.T<sea.ShelfTop && part.L<=OriginX && part.R>=OriginX &&
+                    open[Cell(cols,OriginX),Cell(rows,part.T)]==shore) overhang=true;
             int separate=0,divided=0;
             void Check(int x,int y)
             {
                 int i=Cell(cols,x),j=Cell(rows,y);
+                int half=y==sea.ShelfTop ? RidgeCoast.MouthHalf : RidgeMap.ThirdHalf;
                 bool known=i>=0 && i<width && j>=0 && j<height && open[i,j]>0 &&
-                    (y<sea.ShelfTop || x<OriginX-RidgeMap.ThirdHalf || x>OriginX+RidgeMap.ThirdHalf);
+                    (y<sea.ShelfTop || x<OriginX-half || x>OriginX+half);
                 foreach(var (tx,ty) in anchors)
                 {
                     int u=Cell(cols,tx),v=Cell(rows,ty);
@@ -369,8 +421,9 @@ namespace Crossing
                     bool banks=known && open[i,j]==shore && open[u,v]==shore && cut[i,j]!=cut[u,v];
                     Require(sea.Disconnected(x,y,tx,ty)==island && sea.Disconnected(tx,ty,x,y)==island,
                         "Island separation disagrees with open-river water complement");
-                    Require(sea.RiverDivides(x,y,tx,ty)==banks && sea.RiverDivides(tx,ty,x,y)==banks,
-                        "Bank separation disagrees with closed-river water complement");
+                    bool reject=banks && !overhang;
+                    Require(sea.RiverDivides(x,y,tx,ty)==reject && sea.RiverDivides(tx,ty,x,y)==reject,
+                        $"Closed bank {x},{y} to {tx},{ty} expected exclusion={reject} split={banks} headland={overhang}");
                     if(island) separate++;
                     if(banks) divided++;
                 }
@@ -382,12 +435,14 @@ namespace Crossing
             foreach(var w in sea.WaterBoxes) Check(w.R,w.B);
             foreach(int d in new[]{-1,1})
             {
-                Check(OriginX+d*RidgeMap.ThirdHalf,sea.ShelfTop);
-                Check(OriginX+d*Bank,MaxY);
-                Check(OriginX+d*Bank,MaxY+1);
+                Check(OriginX+d*RidgeCoast.MouthHalf,sea.ShelfTop);
+                Check(OriginX+d*(RidgeCoast.MouthHalf+1),sea.ShelfTop);
+                Check(OriginX+d*RidgeMap.ThirdHalf,sea.ShelfTop+1);
+                Check(OriginX+d*Bank,sea.Bottom);
+                Check(OriginX+d*Bank,sea.Bottom+1);
             }
-            Check(OriginX,sea.ShelfTop); Check(sea.Right+1,sea.Top); Check(sea.Left-1,MaxY);
-            Require(separate>0 && divided>0,"Missing island or bank rejection on a coastal survey");
+            Check(OriginX,sea.ShelfTop); Check(sea.Right+1,sea.Top); Check(sea.Left-1,sea.Bottom);
+            Require(separate>0 && divided>0,"Missing island or closed-river bank controls on a coastal survey");
         }
 
         // Deliberately close a one-cell channel at just the two diagonal
@@ -411,17 +466,19 @@ namespace Crossing
         // and a deliberately dry subset to exercise the authority boundary.
         private static void CoastRoutes(RidgeMap map)
         {
-            var sea=map.Coast!;
+            var sea=map.Coast;
             var closed=map.WithPassages(0);
             var opened=closed.WithPassages(map.OpenMask);
-            int left=OriginX-Bank-5500,right=OriginX+Bank+5500;
-            int isle=sea.BaseY-145000,y=map.MainY;
             const Hull kind=Hull.Worker;
             int r=map.Scale.Wall(kind);
             var installed=map.ConvoyWalls(kind);
-            Require(map.FreeSpans && sea.Island(left,isle) && sea.Island(right,isle) &&
-                !map.Blocked(left,isle) && !map.Blocked(right,isle) && !map.Blocked(left,y) &&
-                !map.Blocked(right,y),"Coast route controls need dry endpoints");
+            int left=OriginX-Bank-2*r,right=OriginX+Bank+2*r,y=map.MainY;
+            var section=sea.Islands.ToArray().OrderByDescending(b=>(long)(b.R-b.L)*(b.B-b.T))
+                .Select(b=>(X:(b.L+b.R)/2,Y:(b.T+b.B)/2)).First(p=>
+                    RidgeConvoy.Fits(map,kind,p.X,p.Y) && RidgeConvoy.Fits(map,kind,p.X+r,p.Y));
+            int ix=section.X,isle=section.Y;
+            Require(map.FreePlacement && sea.Island(ix,isle) && !map.Blocked(ix,isle) &&
+                !map.Blocked(left,y) && !map.Blocked(right,y),"Coast route controls need dry endpoints");
             void Compare(RidgeMap shape,double x,int sy,int tx,int ty,bool possible,bool cut)
             {
                 var layer=shape.ConvoyWalls(kind);
@@ -438,21 +495,21 @@ namespace Crossing
             }
             try
             {
-                Compare(map,left,isle,left,y,false,true);
-                Compare(map,left,y,left,isle,false,true);
-                Compare(map,left+.25,isle,left,y,false,false);
-                Compare(closed,left,isle,right,isle,true,false);
+                Compare(map,ix,isle,left,y,false,true);
+                Compare(map,left,y,ix,isle,false,true);
+                Compare(map,ix+.25,isle,left,y,false,false);
+                Compare(closed,ix,isle,ix+r,isle,true,false);
                 Compare(closed,left,y,right,y,false,true);
                 Compare(opened,right,y,left,y,true,false);
                 Battlefield.ColdRoutes();
-                Require(map.Route(left,isle,left,y)==null && Battlefield.CompiledPortals==0 &&
+                Require(map.Route(ix,isle,left,y)==null && Battlefield.CompiledPortals==0 &&
                     Battlefield.DirectPortals==0,"Pedestrian route missed a disconnected island");
                 var dry=Array.Empty<(int,int,int,int)>();
                 var other=map.WithClearings(1UL<<RidgeFeature.Grove(0,0));
                 Require(map.LandPortals(installed.Boxes,r,r,installed)==installed.Portals &&
                     other.LandPortals(installed.Boxes,r,r,installed)==null &&
                     map.LandPortals(dry,r,r,installed)==null &&
-                    Battlefield.Route(left,isle,left,y,null,map,dry,halfX:r,halfY:r,land:installed)!=null,
+                    Battlefield.Route(ix,isle,left,y,null,map,dry,halfX:r,halfY:r,land:installed)!=null,
                     "Partial water walls or another survey borrowed an island rejection");
             }
             finally { Battlefield.ColdRoutes(); }
@@ -463,7 +520,7 @@ namespace Crossing
         // millimetre of retreat would already fail the rounded sweep.
         private static void ReliefRetreat(RidgeMap map)
         {
-            var sea=map.Coast!;
+            var sea=map.Coast;
             bool land=false,water=false;
             foreach(var cut in sea.Cuts)
             {
@@ -476,7 +533,16 @@ namespace Crossing
                 int side=ship ? -1 : 1;
                 int nx=-side*Math.Sign(dy),ny=side*Math.Sign(dx);
                 int r=ship ? map.Marine.StandOff : map.Scale.Wall(Hull.Lead);
-                x+=nx*r; y+=ny*r;
+                if(ship)
+                {
+                    // The rotating ship covers a disc. Shift the centre
+                    // along that normal and choose the last blocked mm.
+                    double length=Math.Sqrt((long)dx*dx+(long)dy*dy);
+                    x+=(int)Math.Round(dy*r/length);
+                    double lip=cut.Y+((double)dy*(x-cut.X)-length*r-(Math.Abs(dx)+Math.Abs(dy))*.5)/dx;
+                    y=dx>0 ? (int)Math.Ceiling(lip) : (int)Math.Floor(lip);
+                }
+                else { x+=nx*r; y+=ny*r; }
                 bool Fits(int a,int b)=>ship ? RidgeFleet.Navigable(map,a,b) : RidgeConvoy.Fits(map,Hull.Lead,a,b);
                 bool Clear(int a,int b,int c,int d)=>ship ? RidgeFleet.Clear(map,-1,a,b,c,d) :
                     RidgeConvoy.Clear(map,Hull.Lead,a,b,c,d);
@@ -496,7 +562,7 @@ namespace Crossing
         // including duplicate nodes that overflowed the Watch graph.
         private static void ReliefTurns(RidgeMap map)
         {
-            var sea=map.Coast!;
+            var sea=map.Coast;
             var seen=new HashSet<(int,int,int,int,int)>();
             foreach(var p in sea.RouteTurns)
                 Require(seen.Add(p),$"{map.Code} duplicate shoreline turn at {p.X},{p.Y}");
@@ -519,109 +585,76 @@ namespace Crossing
 
         // Public geometry controls. A rectangle-only scan must miss the
         // blocked point so a disconnected movement reader fails this test.
-        // Pin both banks, both widths and the stored v13 predecessor.
-        private static void ReliefSweeps()
+        // Pin both banks and widths for both pedestrian and convoy bodies.
+        private static void ReliefSweeps(RidgeMap map)
         {
-            foreach(bool compact in new[]{false,true})
-            foreach(int version in new[]{RidgeMap.ReliefVersion,RidgeMap.CapeVersion,RidgeMap.HeadlandVersion,RidgeMap.GullyVersion,RidgeMap.OutcropVersion,
-                RidgeMap.ForelandVersion,RidgeMap.TerraceVersion,RidgeMap.FoldVersion})
+            ReliefRetreat(map);
+            ReliefTurns(map);
+            var sea=map.Coast;
+            Require(!sea.Cuts.IsEmpty && map.WithPassages(0).Coast==sea,
+                "Movement chart changed across a passage edit");
+            foreach(var kind in new[]{Hull.Lead,Hull.Shuttle})
             {
-                var old=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds().WithCoast().WithBights();
-                var survey=version==RidgeMap.FoldVersion ? old.WithTerraces().WithFolds() :
-                    version==RidgeMap.TerraceVersion ? old.WithTerraces() :
-                    version==RidgeMap.ForelandVersion ? old.WithForeland() :
-                    version==RidgeMap.OutcropVersion ? old.WithOutcrops() :
-                    version==RidgeMap.GullyVersion ? old.WithGullies() :
-                    version==RidgeMap.HeadlandVersion ? old.WithHeadlands() :
-                    version==RidgeMap.CapeVersion ? old.WithCapes() : old.WithRelief();
-                var map=survey.AtScale().WithSites(Array.Empty<RidgeSite>());
-                ReliefRetreat(map);
-                ReliefTurns(map);
-                var sea=map.Coast!;
-                Require(old.TravelCuts==null && old.Coast!.Cuts.IsEmpty && map.TravelCuts==sea &&
-                    map.WithPassages(0).TravelCuts==sea,"Movement chart changed across passage or survey versions");
-                foreach(bool scaled in new[]{false,true})
+                var field=map;
+                var layer=field.ConvoyWalls(kind);
+                int radius=field.Scale.Wall(kind);
+                int seen=0;
+                foreach(var cut in sea.Cuts.ToArray().OrderByDescending(c=>Math.Abs(c.EndX-c.X)+Math.Abs(c.EndY-c.Y)))
                 {
-                    var field=scaled ? map : survey.WithSites(Array.Empty<RidgeSite>());
-                    var kind=scaled ? Hull.Lead : Hull.Shuttle;
-                    var layer=field.ConvoyWalls(kind);
-                    int radius=scaled ? field.Scale.Wall(kind) : field.Scale.Radius(kind)+Clearance;
-                    int seen=0;
-                    foreach(var cut in sea.Cuts.ToArray().OrderByDescending(c=>Math.Abs(c.EndX-c.X)+Math.Abs(c.EndY-c.Y)))
+                    if((uint)cut.Region>=RidgeMap.Banks || (seen&(1<<cut.Region))!=0) continue;
+                    int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                    if(Math.Min(Math.Abs(dx),Math.Abs(dy))<2*Battlefield.CornerPad) continue;
+                    int nx=-Math.Sign(dy),ny=Math.Sign(dx);
+                    // A square's extreme corner is two millimetres
+                    // either side of the diagonal before centre rounding.
+                    (int X,int Y) Point(int extra)=>((cut.X+cut.EndX)/2+(radius+extra)*nx,
+                        (cut.Y+cut.EndY)/2+(radius+extra)*ny);
+                    var a=Point(4); var b=Point(2); var bad=Point(-2);
+                    if(!Battlefield.Clear(layer.Boxes,a.X,a.Y,bad.X,bad.Y) ||
+                        !field.RiverClear(a.X,a.Y,bad.X,bad.Y,radius,radius)) continue;
+                    var label=$"{field.Code} {kind} shore {cut.Region} at {bad.X},{bad.Y}";
+                    Require(!sea.Wet(b.X-radius*nx,b.Y-radius*ny) &&
+                        sea.Wet(bad.X-radius*nx,bad.Y-radius*ny),label+" invalid hull controls");
+                    Require(RidgeConvoy.Fits(field,kind,b.X,b.Y) && !RidgeConvoy.Fits(field,kind,bad.X,bad.Y) &&
+                        RidgeConvoy.Clear(field,kind,a.X+.25,a.Y,b.X,b.Y) &&
+                        !RidgeConvoy.Clear(field,kind,a.X+.25,a.Y,bad.X,bad.Y) &&
+                        !field.OpenTravel(kind,bad.X,bad.Y,bad.X,bad.Y),label+" movement or travel proof");
+                    if(kind==Hull.Lead)
                     {
-                        if((uint)cut.Region>=RidgeMap.Banks || (seen&(1<<cut.Region))!=0) continue;
-                        int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
-                        if(Math.Min(Math.Abs(dx),Math.Abs(dy))<2*Battlefield.CornerPad) continue;
-                        int nx=-Math.Sign(dy),ny=Math.Sign(dx);
-                        // A square's extreme corner is two millimetres
-                        // either side of the diagonal before centre rounding.
-                        (int X,int Y) Point(int extra)=>((cut.X+cut.EndX)/2+(radius+extra)*nx,
-                            (cut.Y+cut.EndY)/2+(radius+extra)*ny);
-                        var a=Point(4); var b=Point(2); var bad=Point(-2);
-                        if(!Battlefield.Clear(layer.Boxes,a.X,a.Y,bad.X,bad.Y) ||
-                            !field.RiverClear(a.X,a.Y,bad.X,bad.Y,radius,radius)) continue;
-                        var label=$"{field.Code} {kind} shore {cut.Region} at {bad.X},{bad.Y}";
-                        Require(!sea.Wet(b.X-radius*nx,b.Y-radius*ny) &&
-                            sea.Wet(bad.X-radius*nx,bad.Y-radius*ny),label+" invalid hull controls");
-                        Require(RidgeConvoy.Fits(field,kind,b.X,b.Y) && !RidgeConvoy.Fits(field,kind,bad.X,bad.Y) &&
-                            RidgeConvoy.Clear(field,kind,a.X+.25,a.Y,b.X,b.Y) &&
-                            !RidgeConvoy.Clear(field,kind,a.X+.25,a.Y,bad.X,bad.Y) &&
-                            !field.OpenTravel(kind,bad.X,bad.Y,bad.X,bad.Y),label+" movement or travel proof");
-                        if(scaled)
-                        {
-                            Require(radius==Clearance && !field.Blocked(b.X,b.Y) && field.Blocked(bad.X,bad.Y) &&
-                                field.Clear(a.X,a.Y,b.X,b.Y) && !field.Clear(a.X,a.Y,bad.X,bad.Y) &&
-                                field.OpenTravel(kind,a.X,a.Y,a.X,a.Y),label+" pedestrian clearance");
-                        }
-                        var direct=RidgeConvoy.Plan(field,kind,a.X+.25,a.Y,b.X,b.Y);
-                        Require(direct?.Count==1 && direct.Peek()==b &&
-                            RidgeConvoy.Plan(field,kind,a.X+.25,a.Y,bad.X,bad.Y)==null,label+" route endpoint");
-                        seen|=1<<cut.Region;
+                        Require(radius==Clearance && !field.Blocked(b.X,b.Y) && field.Blocked(bad.X,bad.Y) &&
+                            field.Clear(a.X,a.Y,b.X,b.Y) && !field.Clear(a.X,a.Y,bad.X,bad.Y) &&
+                            field.OpenTravel(kind,a.X,a.Y,a.X,a.Y),label+" pedestrian clearance");
                     }
-                    Require(seen==(1<<RidgeMap.Banks)-1,$"{field.Code} {kind} missing bank control {seen}");
+                    var direct=RidgeConvoy.Plan(field,kind,a.X+.25,a.Y,b.X,b.Y);
+                    Require(direct?.Count==1 && direct.Peek()==b &&
+                        RidgeConvoy.Plan(field,kind,a.X+.25,a.Y,bad.X,bad.Y)==null,label+" route endpoint");
+                    seen|=1<<cut.Region;
                 }
-                // The central island is impassable. Ship motion and every
-                // installed turn must use the same chart as route planning.
-                // Use the two real channels. A fixed longitude can be wet
-                // yet inside the turning clearance of a shifted outer isle.
-                var cuts=sea.Cuts.ToArray();
-                var rock=sea.Rocks.ToArray().Single(r=>r.L<OriginX && r.R>OriginX);
-                int mid=(rock.T+rock.B)/2;
-                int Channel(int sign)
+                Require(seen==(1<<RidgeMap.Banks)-1,$"{field.Code} {kind} missing bank control {seen}");
+            }
+            var (west,east,mid,axis)=IslandSection(sea);
+            Require(RidgeFleet.Plan(map,west,mid,axis,mid,-1)==null,map.Code+" landed on an island without a ramp");
+            foreach(int start in new[]{west,east})
+            {
+                int goal=start==west ? east : west;
+                double x=start+.25,y=mid;
+                var path=RidgeFleet.Plan(map,x,y,goal,mid,-1);
+                Require(path!=null && path.Count>1 && !sea.Clear(x,y,goal,mid),map.Code+" ship detour");
+                foreach(var end in path!)
                 {
-                    var tip=cuts.Where(c=>c.Region==2).MaxBy(c=>sign*c.X);
-                    int far=cuts.Where(c=>c.Region>2 && sign*(c.X-OriginX)>0).Min(c=>sign*c.X);
-                    int x=(tip.X+sign*far)/2;
-                    int bad=tip.X+sign*sea.Marine.StandOff;
-                    Require(far-sign*tip.X>2*sea.Marine.StandOff && sea.Navigable(x,mid) &&
-                        sea.Wet(bad,tip.Y) && !sea.Navigable(bad,tip.Y) &&
-                        RidgeFleet.Plan(map,x,mid,bad,tip.Y,-1)==null,
-                        map.Code+$" channel {sign} at {x}, setback {bad}/{tip.Y}");
-                    return x;
+                    Require(RidgeFleet.Clear(map,-1,x,y,end.X,end.Y),map.Code+" unsafe ship leg");
+                    CoastSweep(sea,end,map.Code);
+                    x=end.X; y=end.Y;
                 }
-                int west=Channel(-1),east=Channel(1);
-                foreach(int start in new[]{west,east})
-                {
-                    int goal=start==west ? east : west;
-                    double x=start+.25,y=mid;
-                    var path=RidgeFleet.Plan(map,x,y,goal,mid,-1);
-                    Require(path!=null && path.Count>1 && !sea.Clear(x,y,goal,mid),map.Code+" ship detour");
-                    foreach(var end in path!)
-                    {
-                        Require(RidgeFleet.Clear(map,-1,x,y,end.X,end.Y),map.Code+" unsafe ship leg");
-                        CoastSweep(sea,end,map.Code);
-                        x=end.X; y=end.Y;
-                    }
-                    Require(x==goal && y==mid,map.Code+" ship missed destination");
-                }
+                Require(x==goal && y==mid,map.Code+" ship missed destination");
             }
         }
-
         public static void CoastChecks()
         {
+            ObliqueBeaches();
             DiagonalCoast();
             ReliefContours();
-            ReliefSweeps();
+            RidgeCoast? previous=null;
             var seeds=new[]{68231,615,972,25619}.AsEnumerable();
             if(Environment.GetEnvironmentVariable("CROSSING_COAST_SWEEP")=="1")
                 seeds=seeds.Concat(Enumerable.Range(0,64));
@@ -630,56 +663,41 @@ namespace Crossing
             foreach(int seed in seeds)
             foreach(bool compact in new[]{false,true})
             {
-                var origin=RidgeMap.Generate(seed,compact).WithFrontier(true,true);
-                var old=origin.WithWilds();
-                var both=old.WithCoast();
-                foreach(var shape in new[]{both,both.WithFlanks(),both.WithBights()})
+                var survey=RidgeMap.Generate(seed,compact);
+                var sea=survey.Coast;
+                Require(survey.Expanded && survey.Rich && sea.Top==survey.Top && sea.Bottom==survey.Bottom &&
+                    sea.ShelfTop==survey.ShelfTop && survey.Height*1000==sea.Bottom-sea.Top &&
+                    sea.Right-sea.Left==survey.Width*1000 && sea.Seams.Length==RidgeMap.MaxShoreSeams &&
+                    sea.Shoals.Length==RidgeMap.MaxWaterShoals && !sea.Cuts.IsEmpty,survey.Code+" survey extent");
+                Require(RidgeMap.TryBlueprint(survey.Blueprint(),out var copy) && copy.Code==survey.Code &&
+                    copy.Blueprint()==survey.Blueprint() && copy.Coast.Islands.SequenceEqual(sea.Islands) &&
+                    copy.Coast.Rocks.SequenceEqual(sea.Rocks) && copy.Coast.Shoals.SequenceEqual(sea.Shoals) &&
+                    copy.Coast.Seams.SequenceEqual(sea.Seams) &&
+                    copy.Coast.Cuts.ToArray().SequenceEqual(sea.Cuts.ToArray()),
+                    survey.Code+" changed shore on reopen");
+                Require(ReferenceEquals(survey.WithPassages(0).Coast,sea),survey.Code+" private shore drift");
+                ShoreIndexChecks(sea,previous);
+                previous=sea;
+                var m=survey.ForDeployment();
+                if(seed==68231)
                 {
-                    ShoreIndexChecks(shape.Coast!,shape==both ? null : both.Coast);
-                    var scaled=shape.AtScale();
-                    CoastConnectivity(scaled.Coast!);
-                    if(seed==68231 && !compact) CoastRoutes(scaled.WithSites(Array.Empty<RidgeSite>()));
+                    ReliefSweeps(m);
+                    if(!compact) CoastRoutes(m);
                 }
-                Require(old.BoardVersion==10 && old.Coast==null && origin.Coast==null &&
-                    origin.WithCoast().Blueprint()==both.Blueprint() &&
-                    old.Code!=both.Code && both.WithCoast()==both,"coast version drift");
-                foreach(bool expanded in new[]{false,true})
-                foreach(bool rich in new[]{false,true})
-                {
-                    var previous=old.WithFrontier(expanded,rich);
-                    var m=both.WithFrontier(expanded,rich);
-                    var sea=m.Coast??throw new InvalidOperationException("missing coastline");
-                    Require(m.BoardVersion==11 && m.FeederWoods && m.Wilds && m.Coastal &&
-                        m.Top==previous.Top-348000 && m.ShelfTop==previous.Top &&
-                        m.Height==(expanded?710:626) && m.Grove(0,1)==previous.Grove(0,1) &&
-                        m.Blueprint()==previous.WithCoast().Blueprint() &&
-                        m.Agreement(RidgeConfig.Default)!=previous.Agreement(RidgeConfig.Default),
-                        m.Code+" coastal identity");
-                    Require(RidgeMap.TryBlueprint(m.Blueprint(),out var copy) && copy.Code==m.Code &&
-                        copy.Blueprint()==m.Blueprint() && copy.Coast is RidgeCoast saved &&
-                        saved.Islands.SequenceEqual(sea.Islands) && saved.Rocks.SequenceEqual(sea.Rocks) &&
-                        saved.Shoals.SequenceEqual(sea.Shoals) && saved.Seams.SequenceEqual(sea.Seams),
-                        m.Code+" changed shore on reopen");
-                    if(expanded && rich) ShoreIndexChecks(copy.Coast!);
-                    Require(!RidgeMap.TryBlueprint("10"+m.Blueprint().Substring(2),out _) &&
-                        !RidgeMap.TryBlueprint("11"+previous.Blueprint().Substring(2),out _) &&
-                        !RidgeMap.TryBlueprint("12"+m.Blueprint().Substring(2),out _) &&
-                        ReferenceEquals(m.WithPassages(0).Coast,sea),
-                        m.Code+" cross-version identity or private terrain drift");
-                    CoastChannels(m,sea);
-                    for(int seat=0;seat<2;seat++) CoastBanks(m,sea,seat);
-                    int area=0;
-                    for(int x=sea.Left+2000;x<sea.Right;x+=4000)
-                        for(int y=sea.Top+2000;y<sea.BaseY;y+=4000)
-                            if(sea.Navigable(x,y)) area+=16;
-                    Require(area>=54000,m.Code+" too little navigable water");
-                    minArea=Math.Min(minArea,area);maxArea=Math.Max(maxArea,area);
-                    fronts.Add((sea.Shores[0].Length,sea.Shores[0].Y-sea.ShelfTop));
-                    profiles++;
-                }
+                CoastChannels(m,sea);
+                int area=0;
+                for(int x=sea.Left+2000;x<sea.Right;x+=4000)
+                    for(int y=sea.Top+2000;y<sea.BaseY;y+=4000)
+                        if(sea.Navigable(x,y)) area+=16;
+                Require(area>=54000,m.Code+" too little navigable water");
+                minArea=Math.Min(minArea,area);maxArea=Math.Max(maxArea,area);
+                var first=sea.Cuts[0];
+                fronts.Add((first.X,first.Y-sea.ShelfTop));
+                profiles++;
+                for(int seat=0;seat<RidgeMap.Banks;seat++) CoastBanks(m,sea,seat);
             }
             Require(fronts.Count>=3,"coast repeated");
-            Console.WriteLine($"PASS coast v11 {profiles} profiles, {fronts.Count} outer contours, "+
+            Console.WriteLine($"PASS coast v{RidgeMap.Version} {profiles} surveys, {fronts.Count} outer contours, "+
                 $"4m lattice {minArea}–{maxArea} navigable m2, both banks, two channels and turning clearance");
         }
     }

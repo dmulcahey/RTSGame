@@ -38,7 +38,7 @@ namespace Crossing
 
         private Frontage? AccessFor(RidgeMap map,RidgeSite site)
         {
-            if(!map.WorldScale || !map.FreePlacement || candidates?.Blockers==false) return null;
+            if(!map.FreePlacement || candidates?.Blockers==false) return null;
             var team=units.ForSeat(site.Seat);
             if(team.Approaches?.Map!=map) team.Approaches=new ServiceMap(map);
             return team.Approaches.At(site);
@@ -116,10 +116,10 @@ namespace Crossing
                 }
                 void Lane(int lane,bool upper)
                 {
-                    var point=layout.FreePlacement ? footprint.Delivery(lane,upper) : layout.DeliveryAt(site.Pad,lane,upper);
+                    var point=footprint.Delivery(lane,upper);
                     Consider(point,RidgeSite.Faces+2*lane+(upper ? 1 : 0));
                 }
-                for(int pass=0;pass<(layout.FreePlacement ? 3 : 1);pass++)
+                for(int pass=0;pass<3;pass++)
                 {
                     choices.Clear();
                     if(pass==2)
@@ -130,7 +130,7 @@ namespace Crossing
                     {
                         int lane=(slot+i)%RidgeLayout.SlotCount;
                         Lane(lane,north);
-                        if(layout.FreePlacement) Lane(lane,!north);
+                        Lane(lane,!north);
                     }
                     choices.Sort((a,b) => a.Bound!=b.Bound ? a.Bound.CompareTo(b.Bound) :
                         a.X!=b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
@@ -139,7 +139,7 @@ namespace Crossing
                     {
                         if(usable && p.Bound>length*length) break;
                         Stack<(int X,int Y)>? route;
-                        if(!direct && !automatic && FrontierCampus.Applies(map,BankOf(worker.Seat),x,y,p.X,p.Y))
+                        if(!direct && !automatic && FrontierCampus.Applies(BankOf(worker.Seat),x,y,p.X,p.Y))
                         {
                             report??=NorthReport(worker,map);
                             route=FrontierCampus.Plan(report.Value,worker.Speed,x,y,p.X,p.Y,game:this);

@@ -30,7 +30,7 @@ namespace Crossing
             RidgeConfig Rules(int plan, int patrol) =>
                 Preset((planning, plan), (reaction, patrol), (GridField("fog"), 1));
             var linked = Rules(30, 0);
-            Require(linked.PatrolInterval == 30 && RidgeConfig.Default.ReactionTicks == 0 &&
+            Require(linked.PatrolInterval == 30 && RidgeConfig.Standard.ReactionTicks == 0 &&
                 !linked.TrySet(reaction, 1, out _) && !linked.TrySet(reaction, 315, out _) &&
                 !RidgeScope.Supported(reaction), "Patrol interval default, step, limit or scope");
 

@@ -96,9 +96,36 @@ namespace Crossing
                     Actor(d, seat, guard).EscortId == replacement, "Failed replacement lost the old assignment");
                 d.StrikeSite(replacement);
                 d.Step();
-                Require(Actor(d, seat, guard).EscortId == 0 && Actor(d, seat, guard).Standby == Standby.NoWork,
+                Require(Actor(d, seat, guard).EscortId == 0 && Actor(d, seat, guard).Standby == Standby.EscortEnded,
                     "A fallen actor retained its escort");
+                // Both this interruption and a failed queued attack can have
+                // no target, no remaining orders and an idle patrol. The
+                // owner's current report must distinguish them after restore.
+                var restored = Duel.RestoreState(d.SaveState());
+                var own = ShelterPacket(restored, seat);
+                var ended = own.Units.Single(c => c.Id == guard);
+                var result = RidgeOrderResult.Current(own, guard);
+                var rivalView = ShelterPacket(restored, 1-seat);
+                var rivalGuard = rivalView.Units.Single(c => c.Id == guard);
+                Require(result.Stage == RidgeOrderStage.Interrupted && result.Reason == RidgeReason.EscortEnded &&
+                    result.Pending == 0 && RidgeSeatOverview.WaitingForOrders(ended) &&
+                    RidgeStanding.Support(own,ended) == RidgeOrderResult.Describe(result.Reason) &&
+                    rivalGuard.Standby == Standby.Ready && rivalGuard.EscortId == 0 &&
+                    RidgeOrderResult.Current(rivalView,guard).Reason == RidgeReason.Unavailable &&
+                    RidgeStanding.Support(rivalView,rivalGuard) == ("",""), "Escort interruption mislabelled or disclosed");
                 CheckSupport(d,seat,guard,"Escort ended · ally unavailable");
+                // Corrupt only the decoded copy. Reject an unknown standby
+                // and a valid code paired with a non-patrol hull.
+                void RejectStatus(Contact actor, Standby invalid)
+                {
+                    var prior = actor.Standby;
+                    actor.Standby = invalid;
+                    try { SeatPacket(own); throw new InvalidOperationException("Invalid escort status accepted"); }
+                    catch (System.IO.InvalidDataException) { }
+                    finally { actor.Standby = prior; }
+                }
+                RejectStatus(ended, (Standby)((byte)Standby.EscortEnded + 1));
+                RejectStatus(own.Units.Single(c => c.Id == worker), Standby.EscortEnded);
                 Order(d, seat, Maneuver.Escort, guard, worker);
                 Order(d, seat, Maneuver.March, guard, OriginX + sign * 8500, y);
                 Advance(d, 120);
@@ -119,9 +146,19 @@ namespace Crossing
                 Order(d, seat, Maneuver.Escort, guard, worker);
                 d.Step();
                 var held = Actor(d, seat, guard);
+                Require(held.Standby == Standby.Unsafe && held.X == stopped && held.Fire == FirePolicy.Hold &&
+                    held.FiringAt < 0 && held.AttackId < 0 && Actor(d, seat, raider).Health == Actor(d, seat, raider).Maximum,
+                    "Even a threatened escort must obey hold fire");
+                Order(d, seat, Maneuver.Stance, guard, (int)FirePolicy.ArmedOnly);
+                d.Step();
+                held = Actor(d, seat, guard);
                 Require(held.Standby == Standby.Unsafe && held.X == stopped && held.AttackId < 0 &&
-                    held.FiringAt == raider && Actor(d, seat, raider).Health < Actor(d, seat, raider).Maximum,
-                    "Local defence pursued or ignored an exposed raider");
+                    held.FiringAt == raider && Actor(d, seat, raider).Health == Actor(d, seat, raider).Maximum,
+                    $"Local defence launch wrong: standby={held.Standby}, guard={held.X} expected {stopped}, attack={held.AttackId}, firing={held.FiringAt} expected {raider}");
+                Require(CompleteGuardStrike(d,seat,guard,raider).Damage>0 &&
+                    Actor(d,seat,guard).X == stopped && Actor(d,seat,guard).AttackId < 0 &&
+                    Actor(d,seat,raider).Health < Actor(d,seat,raider).Maximum,
+                    "Local defence pursued or failed to hit the exposed raider");
                 CheckSupport(d,seat,guard,$"Escort #{worker} · armed enemy nearby");
                 Order(d,1-seat,Maneuver.Attack,raider,worker);
                 d.Step();
@@ -158,7 +195,7 @@ namespace Crossing
             CheckSupport(match,0,patrol,$"Escort #{load} · no direct sight");
             Order(match, 0, Maneuver.Shelter, load, hq);
             Until(match, 90, () => match.View(0).Residents.Any(c => c.Id == load), "Escort boarding");
-            Require(Actor(match, 0, patrol).EscortId == 0 && Actor(match, 0, patrol).Standby == Standby.NoWork,
+            Require(Actor(match, 0, patrol).EscortId == 0 && Actor(match, 0, patrol).Standby == Standby.EscortEnded,
                 "Guard followed a resident through the door");
 
             // A wide interval needs no approach. Tightening the live rule

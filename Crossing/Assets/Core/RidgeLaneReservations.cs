@@ -43,10 +43,10 @@ namespace Crossing
                 this.service=service;
                 if(service) return;
                 // Every blocking pair lies in the queried cell or a neighbour.
-                // Use the actual scale and both of the game's spacing policies.
+                // Use the matching physical clearance for every pair of hulls.
                 for(Hull a=0;a<=RidgeDesigns.Last;a++)
                 for(Hull b=0;b<=a;b++)
-                    pitch=Math.Max(pitch,game.layout.WorldScale ? game.Scale.Gap(a,b) : Gap(a,b,game.Scale));
+                    pitch=Math.Max(pitch,game.Scale.Gap(a,b));
             }
 
             // Called on attachment, just before release and on changes to

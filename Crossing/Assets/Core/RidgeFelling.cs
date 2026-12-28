@@ -117,7 +117,11 @@ namespace Crossing
             foreach (var p in stands)
             {
                 if (p.Distance>=best*best) break;
-                if (Clear(worker.X,worker.Y,p.X,p.Y))
+                // A dry sample near a bank or an inside elbow can still
+                // exclude the worker's body. Use the same endpoint and
+                // swept clearance as the accepted motion.
+                if (!RidgeConvoy.Fits(this,worker.Kind,p.X,p.Y)) continue;
+                if (RidgeConvoy.Clear(this,worker.Kind,worker.X,worker.Y,p.X,p.Y))
                     return new RidgeFellOffer(p.X,p.Y,ticks);
                 var path=view.WorkerRoute(this,worker,p.X,p.Y);
                 if (path==null) continue;

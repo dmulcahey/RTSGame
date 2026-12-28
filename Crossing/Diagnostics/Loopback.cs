@@ -86,7 +86,7 @@ namespace Crossing
             Directory.CreateDirectory(outputDirectory);
             string target = Path.Combine(outputDirectory, "host.json");
             using var client = Process.GetCurrentProcess();
-            var config = RidgeConfig.Default;
+            var config = RidgeConfig.Standard;
             var board = RidgeMap.Generate(Seed, false, config.CoverCount);
             var runs = new List<object>();
             string binaryHash;

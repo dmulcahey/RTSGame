@@ -28,14 +28,13 @@ namespace Crossing
             RidgeMap? board=null;
             if(args.Length>=7)
             {
-                if(!RidgeMap.TryBlueprint(args[6],out var specified) || specified.CoverCount!=config.CoverCount) return 2;
+                if(!RidgeMap.TryBlueprint(args[6],out var specified) || !specified.Playable(config)) return 2;
                 board=specified;
             }
             int? guardSpeed=null;
-            var pilot=RidgeCombatRules.Original;
             if (args.Length==8)
             {
-                if (!DuelSession.ReadTransit(bot,board,args[7],out int speed,out pilot)) return 2;
+                if (!DuelSession.ReadTransit(bot,board,args[7],out int speed)) return 2;
                 guardSpeed=speed;
             }
             using var listener = new TcpListener(address, port);
@@ -44,7 +43,23 @@ namespace Crossing
             {
                 using var owner = HostLibrary.Open(bot, freeSpace);
                 if (guardSpeed.HasValue && owner?.Restored != null) return 2;
-                listener.Start(8);
+                // READY offers a playable public board. Resolve a fresh
+                // survey before opening the socket, as for a chosen board,
+                // so no peer spends its first-frame deadline generating it
+                // twice in series (first here, then validating its report).
+                if (owner?.Restored == null && board == null)
+                {
+                    int seed=RandomNumberGenerator.GetInt32(int.MaxValue);
+                    if (!RidgeMap.TryRollBoard(seed,false,config.CoverCount,null,out board) || !board.Playable(config))
+                    {
+                        // The owner can reproduce a failed public draw.
+                        // No socket, invitation or private seat exists yet.
+                        Console.WriteLine(DuelSession.SurveyBlocked+" "+seed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        return 3;
+                    }
+                }
+                try { listener.Start(8); }
+                catch (SocketException) { Console.WriteLine(DuelSession.AddressBlocked); return 3; }
                 Console.WriteLine("READY " + ((IPEndPoint)listener.LocalEndpoint).Port);
                 Console.Out.Flush();
                 if (!Lobby(listener, Encoding.ASCII.GetBytes(args[3]), bot ? 1 : RidgeCapacity.PairedSeats, players)) return 3;
@@ -60,16 +75,12 @@ namespace Crossing
                 }
                 else
                 {
-                    // Public geometry and the independent occupancy draws never share a stream.
-                    // No invite, readiness order or public rules value predicts either draw.
-                    var survey = board;
-                    if (survey == null && !RidgeMap.TryRollBoard(RandomNumberGenerator.GetInt32(int.MaxValue),
-                        false, config.CoverCount, null, out survey)) return 3;
+                    // Draw occupancy only for the authenticated seats.
+                    var survey = board!;
                     int Draw(int bank) => survey.StartBasin(bank, RandomNumberGenerator.GetInt32(survey.Slots(bank)),
                         RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank * 2));
                     int starts = Draw(0) + RidgeMap.StartsPerBank * Draw(1);
-                    game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts, worldScale:true,
-                        combatRules:pilot,
+                    game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts,
                         guardProjectileSpeed:guardSpeed);
                 }
                 // Only the public paired lobby assigns seats by invitation order.
@@ -303,13 +314,13 @@ namespace Crossing
                     return Refused();
                 if (order.Action == Maneuver.Commit)
                 {
-                    if (!DirectiveCodec.ValidExtension(order, game.ScaledMatch) || order.Unit != 1 ||
+                    if (!DirectiveCodec.ValidExtension(order) || order.Unit != 1 ||
                         order.X != game.BoardAgreement || order.Y != game.ConfigRevision)
                         return Refused();
                     changed = game.Submit(seat, new Directive(Maneuver.Commit, 1), InputOrigin.Host);
                     return changed ? new RidgeOrderResult(game.Tick, seat, order.Unit, RidgeOrderStage.Accepted) : Refused();
                 }
-                if (!DirectiveCodec.RidgeFrame(order, game.Solo && seat == 0, game.ScaledMatch))
+                if (!DirectiveCodec.RidgeFrame(order, game.Solo && seat == 0))
                     return Refused();
                 changed = game.Apply(seat, order, out var decision);
                 return decision;
@@ -460,7 +471,7 @@ namespace Crossing
                             (epoch, sequence, order, next) = DuelTransport.ReadCommand(input);
                             if (next is { } second)
                             {
-                                if (duel == null || !duel.ScaledMatch || epoch != views.Epoch)
+                                if (duel == null || epoch != views.Epoch)
                                     return Stop("bad formation");
                                 pairTail = (sequence + 1, second);
                             }
@@ -468,8 +479,11 @@ namespace Crossing
                         if ((byte)order.Action == DuelWire.Pulse)
                         {
                             long revision = ((long)order.X << 32) | (uint)order.Y;
-                            if (sequence != 0 || (epoch != views.Epoch && (epoch != 0 || revision != 0)) ||
-                                order.Unit != 0 || DirectiveCodec.Extended(order) || !views.Acknowledge(revision))
+                            // The client can still be validating its first report when
+                            // a lobby heartbeat arrives. Only a session pulse can
+                            // reset the reference or acknowledge an offered revision.
+                            if (sequence != 0 || order.Unit != 0 || DirectiveCodec.Extended(order) ||
+                                (epoch == 0 ? revision != 0 : epoch != views.Epoch || !views.Acknowledge(revision)))
                                 return Stop("bad pulse");
                             LastPulse = Stopwatch.GetTimestamp();
                             continue;
@@ -553,7 +567,6 @@ namespace Crossing
             private int eventTick;
             private long queuedOrders, sentOrders, queuedGeneration, releasedGeneration, lastSource;
             private int viewer = -1, active, speed;
-            private RidgeCombatRules combatRules;
             private bool deferred, completed;
             private volatile byte failed;
             private Task? pump;
@@ -602,7 +615,7 @@ namespace Crossing
                 pump = WriteViews(stream, gzip, policy);
 
             internal bool CanDefer(Duel game, int seat) =>
-                game.CombatRules == combatRules && game.GuardSpeedMmPerSecond == speed &&
+                game.GuardSpeedMmPerSecond == speed &&
                 active == game.ActiveMask && revoked == game.EventsRetired(seat) &&
                 CanDefer(game.WatchSerial(seat));
 
@@ -656,8 +669,7 @@ namespace Crossing
             internal bool Request(Duel game, int seat, out bool due)
             {
                 due = false;
-                if (!game.Player(seat) || viewer >= 0 && (seat != viewer || game.CombatRules != combatRules ||
-                    game.GuardSpeedMmPerSecond != speed)) return Fail(DuelWire.EventFailure);
+                if (!game.Player(seat) || viewer >= 0 && (seat != viewer || game.GuardSpeedMmPerSecond != speed)) return Fail(DuelWire.EventFailure);
                 long serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
                 if (serial < queuedSerial || retired < revoked) return Fail(DuelWire.EventFailure);
                 // Sample outside the writer lock. The simulation owns
@@ -670,13 +682,12 @@ namespace Crossing
                     if (changed && (batch.Seat != seat || batch.Tick != game.Tick || batch.Through != serial ||
                         batch.Revoked != retired || batch.Retired < retired || batch.Retired > serial ||
                         !Append(batch.Tick, serial, batch.Retired > queuedSerial ? batch.Retired : retired,
-                            batch.Events, Stopwatch.GetTimestamp(), game.ScaledMatch, game.CombatRules)))
+                            batch.Events, Stopwatch.GetTimestamp())))
                         return Fail(DuelWire.EventFailure);
                     // Fixed roster grants shrink with the active mask. Retire
                     // at demand, even when a slow reader defers the new view.
                     if (viewer >= 0 && (active != game.ActiveMask || revoked != retired)) RetireGrant();
                     viewer = seat;
-                    combatRules = game.CombatRules;
                     speed = game.GuardSpeedMmPerSecond;
                     active = game.ActiveMask;
                     revoked = retired;
@@ -700,15 +711,13 @@ namespace Crossing
                     if (view != null)
                     {
                         if (view.PublicAudience || viewer >= 0 && (view.Seat != viewer ||
-                            view.CombatRules != combatRules || view.GuardSpeedMmPerSecond != speed) ||
+                            view.GuardSpeedMmPerSecond != speed) ||
                             view.EffectsThrough < revoked ||
-                            !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events, now,
-                                view.Layout.WorldScale, view.CombatRules))
+                            !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events, now))
                             return Fail(DuelWire.EventFailure);
                         if (granted?.Changed(view) == true) RetireGrant();
                         granted = new DuelTransport.Audience(view);
                         viewer = view.Seat;
-                        combatRules = view.CombatRules;
                         speed = view.GuardSpeedMmPerSecond;
                         active = view.ActiveMask;
                         revoked = view.EffectsThrough;
@@ -721,12 +730,9 @@ namespace Crossing
                 }
             }
 
-            private bool Append(int tick, long through, long cut, ReportRows<BattleEvent> events, long now,
-                bool scaled, RidgeCombatRules rules)
+            private bool Append(int tick, long through, long cut, ReportRows<BattleEvent> events, long now)
             {
-                // Legacy synthetic pressure batches may span more than a small map's local history.
-                int limit = rules.Travels() ? BattleEvent.HistoryLimit(scaled, rules) : BattleEvent.Limit;
-                if (through < queuedSerial || cut < 0 || cut > through || events.Length > limit ||
+                if (through < queuedSerial || cut < 0 || cut > through || events.Length > BattleEvent.HistoryLimit ||
                     (events.Length != 0 && events[^1].Serial != through)) return false;
                 // A lost sight grant retires cues even if this peer skipped the
                 // report containing them. Do not shorten our own backlog just
@@ -740,7 +746,7 @@ namespace Crossing
                 long due = through - queuedSerial;
                 if (due > events.Length) return false;
                 int first = events.Length - (int)due;
-                int backlog = BattleEvent.NetworkLimit(rules);
+                int backlog = BattleEvent.NetworkLimit;
                 for (int i = first; i < events.Length; i++)
                 {
                     var e = events[i];

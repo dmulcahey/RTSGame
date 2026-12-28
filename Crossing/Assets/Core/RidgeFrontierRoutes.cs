@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -113,15 +114,60 @@ namespace Crossing
         }
     }
 
+    public sealed partial class RidgeMap
+    {
+        // A remote dock crew can reconsider four worker pickups per plan.
+        // An industrial rig can test every face of each seam. Keep those
+        // two working sets separate on the seat's immutable map. Eviction
+        // only costs another search. A new foundation, scale, cleared stand
+        // or passage gets a new map. Never retain a live order or a path.
+        private const int RecentPickups=4;
+        private sealed class FailedPickup
+        {
+            internal readonly (Hull Kind,int Heading,double X,double Y,int TX,int TY) Trip;
+            internal FailedPickup((Hull,int,double,double,int,int) trip)=>Trip=trip;
+        }
+        private FailedPickup?[]? failedPickups,failedFaces;
+        private int pickupCursor,faceCursor;
+        partial void PickupMiss(bool reused);
+
+        // Only an exact static failure can be reused. Traffic, stand
+        // reservations, threats and access rules remain with the caller.
+        internal Stack<(int X,int Y)>? PickupApproach(Duel? game,Hull kind,double x,double y,
+            int tx,int ty,int heading=-1)
+        {
+            var trip=(kind,heading,x,y,tx,ty);
+            bool worker=kind==Hull.Worker;
+            ref var owner=ref (worker ? ref failedPickups : ref failedFaces);
+            var slots=Volatile.Read(ref owner);
+            if(slots!=null)
+                for(int i=0;i<slots.Length;i++)
+                    if(Volatile.Read(ref slots[i]) is { } miss && miss.Trip==trip)
+                    {
+                        PickupMiss(true);
+                        return null;
+                    }
+            var path=RidgeConvoy.Plan(game,this,kind,x,y,tx,ty,heading:heading);
+            if(path!=null) return path;
+
+            // Reports can be read concurrently. Publish the whole key at once.
+            slots??=PublishGeometry(ref owner,new FailedPickup?[worker ? RecentPickups : RecentPickups*RidgeSite.Faces]);
+            int next=worker ? Interlocked.Increment(ref pickupCursor) : Interlocked.Increment(ref faceCursor);
+            int slot=(int)(unchecked((uint)next)%slots.Length);
+            Volatile.Write(ref slots[slot],new FailedPickup(trip));
+            PickupMiss(false);
+            return null;
+        }
+    }
+
     // Public route geometry plus the reporting seat's weapon sightings only.
-    // Old surveys pair roads and ends. On a free survey, try the direct
-    // navigation graph first. Under visible threats try each combination
-    // of open feeder and final flank, always including live traffic.
+    // A disclosed firing position can close a route anywhere in the survey.
+    // Keep terrain, turning points and live traffic in the ordinary solver.
     internal static class FrontierCampus
     {
         internal const int ReactionSeconds=2;
-        internal static bool Applies(RidgeMap map,int bank,double x,double y,int tx,int ty) =>
-            map.Frontier && Math.Min(y,ty)<MinY && RidgeBridgePermit.BankOf(x)==bank && RidgeBridgePermit.BankOf(tx)==bank;
+        internal static bool Applies(int bank,double x,double y,int tx,int ty) =>
+            Math.Min(y,ty)<MinY && RidgeBridgePermit.BankOf(x)==bank && RidgeBridgePermit.BankOf(tx)==bank;
 
         // The route solver consumes the same terrain, bank and threat
         // selection from an authorized report or directly from the host.
@@ -142,7 +188,14 @@ namespace Crossing
             new Survey(view).Safe(speed,x,y,path);
 
         internal static bool Safe(RidgeMap layout,RidgeConfig config,int hostiles,DuelView.ContactList contacts,
-            int speed,double x,double y,RouteSteps path,Duel? harvest=null)
+            int speed,double x,double y,RouteSteps path,Duel? harvest=null) =>
+            Threat(layout,config,hostiles,contacts,speed,x,y,path,harvest)==null;
+
+        private static int Reach(RidgeConfig config,Contact enemy,int speed) =>
+            config.Range(enemy.Kind)+speed*ReactionSeconds;
+
+        private static Contact? Threat(RidgeMap layout,RidgeConfig config,int hostiles,DuelView.ContactList contacts,
+            int speed,double x,double y,RouteSteps path,Duel? harvest)
         {
             foreach(var p in path)
             {
@@ -152,24 +205,17 @@ namespace Crossing
                     if((hostiles & (1<<enemy.Seat))==0 || enemy.BuildTicks!=0 || enemy.Health<=0 ||
                         config.Damage(enemy.Kind)<=0) continue;
                     double a=enemy.X-x,b=enemy.Y-y;
-                    int radius=config.Range(enemy.Kind)+speed*ReactionSeconds;
                     double fraction=Math.Clamp((a*dx+b*dy)/Math.Max(1,dx*dx+dy*dy),0,1);
-                    if(layout.WorldScale)
-                    {
-                        int px=(int)Math.Round(x+fraction*dx),py=(int)Math.Round(y+fraction*dy);
-                        // The shared threat cut deliberately has no faction.
-                        // Industrial trips retain the firing body used by their
-                        // seat preview without mutating a borrowed contact.
-                        var line=RidgeTargeting.PointLine(enemy,px,py,harvest?.RuleSide(enemy.Seat));
-                        if(line.Within(layout,radius)) return false;
-                        continue;
-                    }
-                    a-=fraction*dx; b-=fraction*dy;
-                    if(a*a+b*b<=(long)radius*radius) return false;
+                    int px=(int)Math.Round(x+fraction*dx),py=(int)Math.Round(y+fraction*dy);
+                    // The shared threat cut deliberately has no faction.
+                    // Industrial trips retain the firing body used by their
+                    // seat preview without mutating a borrowed contact.
+                    var line=RidgeTargeting.PointLine(enemy,px,py,harvest?.RuleSide(enemy.Seat));
+                    if(line.Within(layout,Reach(config,enemy,speed))) return enemy;
                 }
                 x=p.X; y=p.Y;
             }
-            return true;
+            return null;
         }
 
         internal static Stack<(int X,int Y)>? TryPlan(DuelView view,Contact worker,(int X,int Y) goal) =>
@@ -182,50 +228,31 @@ namespace Crossing
             List<(int L,int T,int R,int B)>? traffic=null,Duel? game=null)
         {
             var board=view.Layout;
-            bool Crosses(int row) => Math.Min(y,ty)<row-1 && Math.Max(y,ty)>row+1;
-            int gate=SouthY-(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2;
-            int spine=SouthY-board.Spine;
-            bool fork=board.Frontier && Crosses(gate), flank=board.Frontier && Crosses(spine);
-            double best=double.PositiveInfinity;
-            Stack<(int X,int Y)>? chosen=null;
-            if(board.Wilds)
+            // Use the worker's swept footprint on the initial leg and every
+            // detour. A bare survey route can graze a tree or rock that
+            // physical movement rejects, leaving the load stuck in place.
+            // Traffic and every live threat retry are outside the static cut.
+            var path=traffic==null ? board.PickupApproach(game,Hull.Worker,x,y,tx,ty) :
+                RidgeConvoy.Plan(game,board,Hull.Worker,x,y,tx,ty,traffic);
+            List<(int L,int T,int R,int B)>? blocked=null;
+            while(path!=null && Threat(board,view.Config,view.Hostiles,view.Units,speed,x,y,path,null) is { } gun)
             {
-                var free=board.Route(x,y,tx,ty,traffic,game);
-                if(free!=null && view.Safe(speed,x,y,free)) return free;
-                if(!fork && !flank)return null;
+                // Only a weapon that actually threatens this polyline contributes
+                // a temporary exclusion. Recheck the alternative against every
+                // disclosed weapon. Never alter the caller's traffic snapshot.
+                int reach=Reach(view.Config,gun,speed);
+                if(RidgeTargeting.Within(board,gun,(int)Math.Round(x),(int)Math.Round(y),reach) ||
+                    RidgeTargeting.Within(board,gun,tx,ty,reach)) return null;
+                int r=reach+RidgeBody.Bound(gun.Kind,gun.Scale);
+                var bounds=(gun.X-r,gun.Y-r,gun.X+r,gun.Y+r);
+                blocked??=traffic==null ? new List<(int,int,int,int)>() : new List<(int,int,int,int)>(traffic);
+                // Each retry removes at least one new firing envelope. No
+                // stationary weapon can force an unbounded replanning loop.
+                if(blocked.Contains(bounds)) return null;
+                blocked.Add(bounds);
+                path=RidgeConvoy.Plan(game,board,Hull.Worker,x,y,tx,ty,blocked);
             }
-            for(int route=0;route<(board.Wilds && fork && flank ? 4 : fork || flank ? 2:1);route++)
-            {
-                int road=route&1, end=route>=2 ? 1-road : road;
-                var blocked=traffic==null ? new List<(int,int,int,int)>() :
-                    new List<(int,int,int,int)>(traffic);
-                void Close(int a,int b,int row)
-                {
-                    int l=board.SurveyPoint(view.Bank,a,0).X,r=board.SurveyPoint(view.Bank,b,0).X;
-                    blocked.Add((Math.Min(l,r),row,Math.Max(l,r),row));
-                }
-                if(fork)
-                {
-                    int other=board.GateRadius(1-road);
-                    Close(other-RidgeMap.GateHalf,other+RidgeMap.GateHalf,gate);
-                }
-                if(flank)
-                {
-                    if(end==0) Close(RidgeMap.BayOuter,board.FarEdge,spine);
-                    else Close(board.NearEdge,RidgeMap.BayInner,spine);
-                }
-                var path=board.Route(x,y,tx,ty,blocked,game);
-                if(path==null || !view.Safe(speed,x,y,path)) continue;
-                double cost=0,sx=x,sy=y;
-                foreach(var point in path)
-                {
-                    double dx=point.X-sx,dy=point.Y-sy;
-                    cost+=Math.Sqrt(dx*dx+dy*dy);
-                    sx=point.X; sy=point.Y;
-                }
-                if(cost<best) { best=cost; chosen=path; }
-            }
-            return chosen;
+            return path;
         }
     }
 
@@ -486,7 +513,7 @@ namespace Crossing
 
         private Contact WeaponContact(Unit u) =>
             new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=u.MapX,Y=u.MapY,
-                WorldScale=layout.WorldScale,Scale=Scale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY };
+                Scale=Scale,Heading=u.Heading,FaceX=u.FaceX,FaceY=u.FaceY };
 
         private Contact[] NorthWeapons(int seat,CandidateGrid? sensors,NorthView? moving=null)
         {
@@ -511,7 +538,7 @@ namespace Crossing
                     RidgePhase.Intents or RidgePhase.Idle)) return NorthWeapons(seat,null);
             // Borrow the idle pursuit grid. The collision grid still owns the
             // sequential swept pass, including parked traffic and ramps.
-            if(Phase==RidgePhase.Travel && layout.WorldScale && units.Count>=CandidateGrid.MinRoster &&
+            if(Phase==RidgePhase.Travel && units.Count>=CandidateGrid.MinRoster &&
                 FitsCandidateGrid(units.Count))
                 return (dependencies.Moving??=new NorthTravel(SeatCount)).Read(this,seat);
             var views=dependencies.North??=new WeaponProjection[SeatCount];
@@ -527,7 +554,7 @@ namespace Crossing
         }
 
         internal bool HarvestSafe(int seat,RidgeMap roads,int speed,int x,int y,Stack<(int X,int Y)> path) =>
-            !roads.Frontier || layout.FreePlacement && !BothReady ||
+            layout.FreePlacement && !BothReady ||
             FrontierCampus.Safe(roads,Config,HostileMask(seat),AuthorizedWeapons(seat),speed,x,y,path,this);
 
         private FrontierCampus.Survey NorthReport(Unit worker,RidgeMap? roads=null) =>
@@ -536,7 +563,7 @@ namespace Crossing
 
         private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off && !Committed(u) &&
             (u.State==Work.Commission || u.State==Work.Gather || u.State==Work.Return) &&
-            FrontierCampus.Applies(layout,BankOf(u.Seat),u.X,u.Y,u.TargetX,u.TargetY);
+            FrontierCampus.Applies(BankOf(u.Seat),u.X,u.Y,u.TargetX,u.TargetY);
 
         // Committed work takes the ordinary route on both legs. The safety
         // margin remains available to a delegated trip.
@@ -545,7 +572,7 @@ namespace Crossing
             // A standing worker has already checked every sample on its fully
             // observed FieldRoute. Never substitute an unexplored alternative.
             if(Committed(worker) || worker.Duty!=Duty.Off ||
-                !FrontierCampus.Applies(layout,BankOf(worker.Seat),worker.X,worker.Y,tx,ty))
+                !FrontierCampus.Applies(BankOf(worker.Seat),worker.X,worker.Y,tx,ty))
                 return RidgeRoute(worker,tx,ty);
             if(worker.Speed<=0) return false;
             var path=FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,tx,ty,game:this);

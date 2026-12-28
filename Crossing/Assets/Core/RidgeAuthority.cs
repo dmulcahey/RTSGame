@@ -200,7 +200,7 @@ namespace Crossing
             InvalidateOptics();
         }
         internal bool SameFixture(Duel other) => map == other.map &&
-            layout.Fingerprint == other.layout.Fingerprint && layout.WorldScale == other.layout.WorldScale &&
+            layout.Fingerprint == other.layout.Fingerprint &&
             layout.FreePlacement == other.layout.FreePlacement &&
             Participants.SameAs(other.Participants) && SameStarts(other) && ActiveMask == other.ActiveMask &&
             Solo == other.Solo && Tick == other.Tick &&
@@ -407,7 +407,7 @@ namespace Crossing
             internal static bool Between(RidgeMap prior,RidgeMap map,out SightBlockers span)
             {
                 span=default;
-                if(!prior.FreePlacement || !map.FreePlacement || !map.WorldScale ||
+                if(!prior.FreePlacement || !map.FreePlacement ||
                     !prior.SameSurvey(map) || prior.OpenMask!=map.OpenMask ||
                     prior.ClearedMask!=map.ClearedMask) return false;
                 // Travelling equipment contributes only to movement walls.
@@ -611,7 +611,7 @@ namespace Crossing
                     long outer=(long)Limit*Limit;
                     if(closest>outer) return -1;
                     if(Limit==longest) return outer;
-                    if(grade==int.MinValue) grade=RidgeTactics.SightGrade(game.layout,x,y);
+                    if(grade==int.MinValue) grade=game.layout.Grade(x,y);
                     int reach=RidgeTactics.GradedSight(game.Config,peak,grade,longest);
                     long bound=(long)reach*reach;
                     return closest<=bound ? bound : -1;
@@ -1109,7 +1109,7 @@ namespace Crossing
                         if((owners&mark)==0) { pair=default; owners|=mark; }
                         ref var group=ref (inputs[slot].Exposure==generation ? ref pair.Changed : ref pair.Still);
                         var sensor=profiles.At(keys[slot]);
-                        int grade=RidgeTactics.SightGrade(game.layout,xs[slot],ys[slot]);
+                        int grade=game.layout.Grade(xs[slot],ys[slot]);
                         next[slot]=group.Prepend(slot,xs[slot],ys[slot],sensor.Radius,grade,sensor.Range.Limit);
                     }
                 }
@@ -2121,7 +2121,7 @@ namespace Crossing
                     Cost.BlockerCuts++;
 #endif
                 }
-                var sensors=game.Config.Fog && game.layout.WorldScale && Grid.Sensors ? Grid : null;
+                var sensors=game.Config.Fog && Grid.Sensors ? Grid : null;
                 var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words??0]);
                 // A sparse edit keeps the existing per-seat witness path.
                 // Paired relays and shops are not roster observers.
@@ -2145,7 +2145,7 @@ namespace Crossing
         private CandidateGrid? PublicationSensors(int? seat=null,bool controller=false)
         {
             if(Phase!=RidgePhase.Idle) return PrepareSensors(seat);
-            if(!Config.Fog || !layout.WorldScale || units.Count<CandidateGrid.MinRoster ||
+            if(!Config.Fog || units.Count<CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             var cache=sightings?[0];
             if(cache==null) return null;
@@ -2780,7 +2780,7 @@ namespace Crossing
                 {
                     int y=survey.Bottom-row*cell-cell/2;
                     for(int col=0;col<width;col++)
-                        plane[row*width+col]=RidgeTactics.SightGrade(survey,left+col*cell+cell/2,y);
+                        plane[row*width+col]=survey.Grade(left+col*cell+cell/2,y);
                 }
                 samples=plane;
             }
@@ -3332,7 +3332,7 @@ namespace Crossing
         }
 
         public static (int X,int Y) BuildingCentre(RidgeMap map,Hull kind,int x,int y,int heading) =>
-            kind==Hull.Dock && map.Coast is RidgeCoast coast && coast.TryDock(x,y,out var site,heading:heading)
+            kind==Hull.Dock && map.Coast.TryDock(x,y,out var site,heading:heading)
                 ? site.At(site.Pier.Offset) : (x,y);
 
         internal bool Matches(RidgeMap map,int seat) => Seat==seat && survey.SameSurvey(map);

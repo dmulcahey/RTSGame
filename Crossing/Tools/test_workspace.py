@@ -1579,6 +1579,64 @@ esac
         self.assertEqual((event['result'], event['per_min']), (0, 1))
         self.assertNotIn(str(self.root), json.dumps(event))
 
+    def test_live_desk_yields_to_original_owners_only_then_drains_exclusively(self):
+        # A long managed run once blocked unrelated controls behind the desk.
+        # Use actual private leases and LOCK_EX, without a player or a timing.
+        original = self.launch('reach', 'managed')
+        self.until(original[1].exists)
+        owner = self.jobs()[0]['lease']
+        pause = isolation._pause
+        later = None
+        def progress(receipt, delay, peers):
+            nonlocal later
+            self.assertGreater(delay, 0)
+            if later is None:
+                self.assertEqual(set(peers), {owner})
+                self.assertEqual(len(self.jobs()), 1)
+                later = self.launch('independent', 'light')
+                self.until(later[1].exists)
+                self.release(original)
+            else:
+                # The later control is still running. The desk must have
+                # joined FIFO by now, keeping new work behind its drain.
+                self.assertFalse(peers)
+                self.assertEqual(receipt['reason'], 'draining earlier work')
+                self.assertIn('exclusive request ahead', self.invoke('--resource', 'managed', 'true').stderr)
+                self.release(later)
+            pause(receipt, min(.02, delay))
+        with mock.patch.object(isolation, '_pause', side_effect=progress), \
+                isolation.slot('measure', 12, live_desk=True) as receipt:
+            self.assertEqual([(j['resource'], j['active']) for j in self.jobs()], [('measure', True)])
+            with isolation._open() as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            self.assertEqual(set(receipt['blocked_s']), {'live desk yielding to original owners',
+                                                        'draining earlier work'})
+            self.assertGreaterEqual(receipt['queue_s'], sum(receipt['blocked_s'].values()))
+            with self.assertRaisesRegex(RuntimeError, 'fresh exclusive'):
+                with isolation.slot('measure', live_desk=True):
+                    self.fail('Inherited a desk reservation')
+        self.assertFalse(self.jobs())
+        with self.assertRaisesRegex(RuntimeError, 'fresh exclusive'):
+            with isolation.slot('player', live_desk=True):
+                self.fail('Admitted a nonexclusive desk')
+
+    def test_live_desk_queue_deadline_includes_yield(self):
+        original = self.launch('active', 'managed')
+        self.until(original[1].exists)
+        owners = self.jobs()
+        with mock.patch.object(isolation, '_pause', wraps=isolation._pause) as paused, \
+                self.assertRaisesRegex(SystemExit, 'wait expired .*live desk yielding'):
+            with isolation.slot('measure', .2, live_desk=True):
+                self.fail('Launched while the initial owner was active')
+        self.assertEqual(self.jobs(), owners)
+        receipt, _, peers = paused.call_args.args
+        self.assertEqual(set(peers), {owners[0]['lease']})
+        self.assertGreaterEqual(receipt['queue_s'], .2)
+        self.assertIsNone(receipt['started_s'])
+        self.assertEqual(receipt['run_s'], 0)
+        self.release(original)
+        self.assertFalse(self.jobs())
+
     def test_calibration_yields_between_batches_with_bounded_fifo_drain(self):
         state = {'jobs': [{'resource': 'native'}]}
         def ready(name, at):

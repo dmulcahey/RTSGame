@@ -18,18 +18,32 @@ namespace Crossing
             return (tower.Id, guard.Id);
         }
 
-        internal void GridDeplete(int site)
+        // Deplete the selected field in one staged observation. There are
+        // no intermediate player decisions between these simultaneous edits.
+        internal void GridDeplete(params int[] sites)
         {
             using var edit = new Scenario.Edit(this);
-            mined[site] = Config.Deposit(site);
+            foreach (int site in sites) mined[site] = layout.Deposit(Config,site);
             RefreshSeams();
         }
 
         internal int GridYardTarget()
         {
             using var edit = new Scenario.Edit(this);
-            var point = layout.PickupAt(RidgeLayout.HomeNode(homePads[0]), 0);
-            var guard = RidgeAdd(1, Hull.Patrol, point);
+            // Stage the lead beside the recovery lane. The actual starting
+            // lead and HQ can both be screened from the seam by relief.
+            var crew = units.First(u=>u.Seat==0 && u.Kind==Hull.Worker);
+            var lead = units.First(u=>u.Seat==0 && u.Kind==Hull.Lead);
+            int x=crew.MapX, y=crew.MapY+Scale.Gap(crew.Kind,Hull.Patrol);
+            int flank=x+Scale.Gap(lead.Kind,Hull.Patrol);
+            var guard = RidgeAdd(1, Hull.Patrol, (x,y));
+            if (!RidgeOpen(guard,x,y) ||
+                !CurrentPassages.Clear(crew.MapX,crew.MapY,x,y) ||
+                !RidgeOpen(lead,flank,y) || !CurrentPassages.FireLine(flank,y,x,y))
+                throw new System.InvalidOperationException("No clear staged recovery lane");
+            lead.X=flank;
+            lead.Y=y;
+            RidgeStop(lead);
             guard.Fire = FirePolicy.Hold;
             guard.Health = 1;
             return guard.Id;
@@ -41,8 +55,54 @@ namespace Crossing
         private static int GridField(string key) => Enumerable.Range(0, RidgeConfig.Count)
             .Single(i => RidgeConfig.Setting(i).Key == key);
 
+        // Stage a commissioned lab and dock on the current survey. Both
+        // jobs still need a real payment and an uninterrupted grid grant.
+        private static void DockDeployment()
+        {
+            const int seat=0;
+            var config=CapacityRules(("startAlloy",1000),("startRare",100),
+                ("doctrine.requiredAlloy",0),("doctrine.requiredRare",0),
+                ("deployTicks",RidgeConfig.Standard.ThinkTicks));
+            var game=CapacityGame(config);
+            CapacityStart(game);
+            var lot=ScaleLot(game,Hull.Depot,RidgeSite.Access,seat:seat);
+            int lab=game.StageScaleActor(seat,Hull.Depot,(lot.X,lot.Y),lot.Heading);
+            var shore=FleetShore(game.View(seat).Layout,seat);
+            int dock=game.StageScaleActor(seat,Hull.Dock,(shore.X,shore.Y),shore.Heading);
+            using var log=Scenario.Record(game,watch:true);
+            Order(game,seat,Maneuver.Train,dock,(int)Hull.Skimmer);
+            Order(game,seat,Maneuver.Research,lab,1);
+            Advance(game,config.Duration(Hull.Skimmer));
+            var ready=Actor(game,seat,dock);
+            int study=game.View(seat).ResearchTicks;
+            Require(config.PlanDue(game.Tick) && ready.QueueTicks==0 &&
+                ready.DeployTicks==config.ThinkTicks && study>0 && Actor(game,seat,lab).GridHeld==RidgeGrid.Compute,
+                "Expected simultaneous powered deployment and suspended study");
+            game.Think(seat);
+            var v=game.View(seat);
+            Require(v.GridPriority==RidgeGrid.Production && Actor(game,seat,dock).GridHeld==0,
+                $"Paid deployment preempted by study at {game.Tick} priority={v.GridPriority}");
+            Advance(game,ready.DeployTicks);
+            Require(Actor(game,seat,dock).Queued==0 &&
+                game.View(seat).Units.Count(c=>c.Seat==seat && c.Kind==Hull.Skimmer)==1 &&
+                game.View(seat).ResearchTicks==study,"Paid collector failed to launch exactly once");
+            game.Think(seat);
+            game.Step();
+            Require(game.View(seat).ResearchTicks==study-1,"Lab did not resume after collector deployment");
+            CapacityReplay(log,game);
+        }
+
+        private static Duel RecoveryOpening(RidgeConfig config)
+        {
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo:true);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady &&
+                d.View(0).Layout.FreePlacement,"Current recovery opening");
+            return d;
+        }
+
         private static void GridOpponentChecks(RidgeConfig funded)
         {
+            DockDeployment();
             // Dispatch through the real public Think cadence, never the
             // opponent's internal chooser. No extra simulation between orders.
             var d = Match(funded, true);
@@ -90,20 +150,19 @@ namespace Crossing
 
             // Open vision makes exhaustion observable. A fogged seat sees
             // starting geology on an unobserved bank, even after extraction.
-            d = Match(Preset((GridField("fog"), 0), (GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
-                (GridField("startingGuards"), 0), (GridField("salvagePercent"), 50)), true);
+            d = RecoveryOpening(Preset((GridField("fog"), 0), (GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
+                (GridField("startingGuards"), 0), (GridField("salvagePercent"), 50)));
             var opening = d.View(0);
-            for (int i = 0; i < opening.Remaining.Length; ++i)
-            {
-                var site = opening.Layout.Site(i);
-                if (!RidgeLayout.IsRare(site.Type)) d.GridDeplete(i);
-            }
+            d.GridDeplete(Enumerable.Range(0,opening.Layout.SiteTotal)
+                .Where(i=>!RidgeLayout.IsRare(opening.Layout.Site(i).Type)).ToArray());
             int victim = d.GridYardTarget();
             d.Step();
             var visible = d.View(0);
-            Require(Enumerable.Range(0, visible.Remaining.Length).All(i =>
+            Require(visible.Remaining.Length==visible.Layout.SiteTotal &&
+                Enumerable.Range(0, visible.Remaining.Length).All(i =>
                 RidgeLayout.IsRare(visible.Layout.Site(i).Type) || visible.Observed(i) && visible.Remaining[i] == 0),
                 "AI recovery fixture requires observed alloy exhaustion");
+            Require(visible.Wrecks.Count()==1,"No first-step kill on the AI recovery lane");
             var scrap = visible.Wrecks.Single();
             var idle = Own(d, 0, Hull.Worker);
             Require(scrap.Id == victim && idle.State == Work.Idle && idle.Cargo == 0 &&
@@ -138,10 +197,14 @@ namespace Crossing
             d.Step();
             Require(Actor(d, 0, hq).QueueTicks == job - 1 && d.View(0).ResearchTicks == paid.ResearchTicks,
                 "suspended research ran");
-            Require(!d.Apply(0, new Directive(Maneuver.Grid, hq, 1)) &&
+            Order(d,0,Maneuver.Grid,hq,RidgeGrid.First);
+            Require(!d.Apply(0,new Directive(Maneuver.Grid,Own(d,0,Hull.Worker).Id,RidgeGrid.First)) &&
+                !d.Apply(0,new Directive(Maneuver.Grid,hq,RidgeGrid.Suspended+1)) &&
+                Actor(d,0,hq).GridMode==RidgeGrid.First &&
                 !d.Apply(0, new Directive(Maneuver.Grid, 0, -1)) &&
                 !d.Apply(0, new Directive(Maneuver.Grid, 0, 256)) &&
                 !d.Apply(0, new Directive(Maneuver.Grid, 0, 1, 1)), "invalid grid directive");
+            Order(d,0,Maneuver.Grid,hq,RidgeGrid.Normal);
             var paired = Match(config);
             int producer = Own(paired, 0, Hull.Base).Id, peerLab=paired.ExtraWorks(0);
             Order(paired,0,Maneuver.Train,producer,(int)Hull.Worker);
@@ -201,13 +264,14 @@ namespace Crossing
                 !d.Apply(0, new Directive(Maneuver.Recover, collector, lane.Target)),
                 "recovery persisted after losing sight of the wreck");
 
-            d = Match(Preset((GridField("salvagePercent"), 50), (GridField("alloyRecovery"), 300)), true);
+            d = RecoveryOpening(Preset((GridField("salvagePercent"), 50), (GridField("alloyRecovery"), 300)));
             int victim = d.GridYardTarget();
             d.Step();
             var yard = d.View(0);
             var crews = yard.Units.Where(c => c.Seat == 0 && c.Kind == Hull.Worker).ToArray();
             collector = crews[0].Id;
-            Require(yard.Wrecks.Single().Amount == 35 && yard.Stock == d.Config.StartAlloy, "missing yard wreck");
+            Require(yard.Wrecks.Count()==1 && yard.Wrecks.Single().Id==victim &&
+                yard.Wrecks.Single().Amount == 35 && yard.Stock == d.Config.StartAlloy, "missing yard wreck");
             Order(d, 0, Maneuver.Recover, collector, victim);
             Require(!d.Apply(0, new Directive(Maneuver.Recover, crews[1].Id, victim)) &&
                 !d.Apply(1, new Directive(Maneuver.Recover, collector, victim)) &&
@@ -233,7 +297,7 @@ namespace Crossing
                 returned.AlloyFraction == 0 && Actor(d, 0, collector).Cargo == 0,
                 "salvage refined twice, paid into research or retained");
 
-            d = Match(solo: true);
+            d = AdminEconomy(RidgeConfig.Standard);
             var start = d.View(0);
             int node = RidgeLayout.HomeNode(start.HomePad);
             d.GridDeplete(node);

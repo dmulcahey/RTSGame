@@ -15,8 +15,8 @@ namespace Crossing
         private readonly Transform?[,] shapes=new Transform?[RidgeCapacity.PairedSeats,5];
         private readonly RidgeCampusArt.RunningGear[] gear=new RidgeCampusArt.RunningGear[RidgeCapacity.PairedSeats];
         private readonly Transform?[] ore=new Transform?[RidgeCapacity.PairedSeats],load=new Transform?[RidgeCapacity.PairedSeats],scar=new Transform?[RidgeCapacity.PairedSeats];
-        private readonly (int survey,string revision,int part,int x,int y,int heading,bool scaled,bool mine)?[] poses=
-            new (int,string,int,int,int,int,bool,bool)?[RidgeCapacity.PairedSeats];
+        private readonly (int survey,string revision,int part,int x,int y,int heading,bool mine)?[] poses=
+            new (int,string,int,int,int,int,bool)?[RidgeCapacity.PairedSeats];
         private bool fog;
         private RidgeScaleSnapshot scale=RidgeScale.Default;
         internal RidgeCampusScene(Transform parent,Material works)
@@ -48,25 +48,12 @@ namespace Crossing
         private static Vector3 Ground(RidgeMap map,(int X,int Y) p) =>
             RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*(.001f*map.Grade(p.X,p.Y));
         private static int Part(CampusReport k,bool shop)=>shop?(k.Committed?1:0):k.Independent?4:2;
-        internal static Vector3 Fit(int part,bool scaled,RidgeScaleSnapshot? scale=null) => !scaled ? Vector3.one :
+        internal static Vector3 Fit(int part,RidgeScaleSnapshot? scale=null) =>
             RidgeKit.Factor(part switch
             {
                 0 => "FS-Travelling", 1 => "FS-Anchored", 2 => "CU-District",
                 3 => "CU-Service", _ => "CU-Plant"
             },scale);
-
-        // Both receiving courts open toward -Z. A CU plant may turn
-        // end-for-end. Its 32 x 24 m walls stay aligned with the footprint
-        // when the crew works from a side instead of the loading court.
-        private static Quaternion Entrance(RidgeMap map,CampusReport k,int seat,int part,(int X,int Y) point)
-        {
-            if(k.WorldScale)return Quaternion.Euler(0,k.Heading*.1f,0);
-            if(!map.FreePlacement || part!=1 && part!=4)return Quaternion.identity;
-            var door=k.Door(map,seat);
-            if(part==4 && point.X!=door.X)return Quaternion.identity;
-            var back=new Vector3(point.X-door.X,0,door.Y-point.Y);
-            return back==Vector3.zero?Quaternion.identity:Quaternion.LookRotation(back);
-        }
 
         private const int TrayOffset=2100;
         internal static (int X,int Y) Tray((int X,int Y) source,int heading,RidgeScaleSnapshot? scale=null)
@@ -75,11 +62,11 @@ namespace Crossing
             // when the tray's own length changes. Rotate once in mm.
             var size=(scale ?? RidgeScale.Default).Get("Campus-Ore");
             int offset=TrayOffset+size.HalfY-(size.SourceDepth+1)/2;
-            return new RidgeSite(0,0,Hull.Depot,source.X,source.Y,size.HalfX,size.HalfY,heading,true,scale)
+            return new RidgeSite(0,0,Hull.Depot,source.X,source.Y,size.HalfX,size.HalfY,heading,scale)
                 .ToWorld(0,-offset);
         }
 
-        private void PlaceOre(RidgeMap map,int seat,int bank,CampusReport k,(int X,int Y) point)
+        private void PlaceOre(RidgeMap map,int seat,int bank,CampusReport k)
         {
             if(ore[seat]==null)
             {
@@ -89,24 +76,11 @@ namespace Crossing
             }
             var source=k.Ore(map,bank);
             var tray=ore[seat]!;
-            tray.localScale=k.WorldScale?RidgeKit.Factor("Campus-Ore",map.Scale):Vector3.one;
-            if(k.WorldScale)
-            {
-                // The stand and tray are collinear in the shop frame. Using
-                // the signs of both axes would lengthen a diagonal by sqrt(2).
-                var facing=Quaternion.Euler(0,k.Heading*.1f,0);
-                tray.SetLocalPositionAndRotation(Ground(map,Tray(source,k.Heading,map.Scale)),facing);
-                return;
-            }
-            // Keep the worker's pickup point open on whichever cardinal
-            // side the accepted site supplies. Ground the skid at its feet.
-            int dx=map.FreePlacement?Math.Sign(source.X-point.X):0;
-            int dy=map.FreePlacement?Math.Sign(source.Y-point.Y):-1;
-            var feet=map.FreePlacement ? Ground(map,(source.X+TrayOffset*dx,source.Y+TrayOffset*dy))
-                : Ground(map,source)+Vector3.forward*(TrayOffset*.001f);
-            var outward=new Vector3(dx,0,-dy);
-            tray.SetLocalPositionAndRotation(feet,
-                outward==Vector3.zero?Quaternion.identity:Quaternion.LookRotation(outward));
+            tray.localScale=RidgeKit.Factor("Campus-Ore",map.Scale);
+            // The stand and tray are collinear in the shop frame. Using
+            // the signs of both axes would lengthen a diagonal by sqrt(2).
+            var facing=Quaternion.Euler(0,k.Heading*.1f,0);
+            tray.SetLocalPositionAndRotation(Ground(map,Tray(source,k.Heading,map.Scale)),facing);
         }
 
         // The recovery marker was once outside a permanently reserved
@@ -124,7 +98,7 @@ namespace Crossing
         {
             if(view==null || view.SeatCount!=RidgeCapacity.PairedSeats || view.HomeWorks.Phase==SitePhase.None)
             {
-                foreach(var train in gear)train.Report(0,-1,SitePhase.None,Vector3.zero);
+                foreach(var train in gear)train.Reset();
                 Array.Clear(poses,0,poses.Length);
                 Show(root,false);
                 return;
@@ -162,7 +136,7 @@ namespace Crossing
                 int part=Part(k,shop);
                 bool linked=part==2 && visible;
                 if(!visible || part!=0 || fog!=view.Config.Fog || poses[s]?.survey!=map.Fingerprint)
-                    gear[s].Report(view.Tick,view.Seat,SitePhase.None,Vector3.zero);
+                    gear[s].Reset();
                 for(int j=0;j<5;j++)
                     Show(shapes[s,j],visible && (part==j || j==3 && linked));
                 bool mine=visible && own && shop && k.Committed;
@@ -174,7 +148,7 @@ namespace Crossing
                 var point=k.Point(map,bank);
                 // Public service-edge queries traverse survey obstacles.
                 // Resolve once per actual site, never once per rendered frame.
-                var pose=(survey:map.Fingerprint,revision:map.Scale.PhysicalRevision,part,x:point.X,y:point.Y,heading:k.Heading,scaled:k.WorldScale,mine);
+                var pose=(survey:map.Fingerprint,revision:map.Scale.PhysicalRevision,part,x:point.X,y:point.Y,heading:k.Heading,mine);
                 if(poses[s]!=pose)
                 {
                     var floor=Ground(map,point);
@@ -182,26 +156,18 @@ namespace Crossing
                     // Ground the free-standing slab at the lowest corner.
                     if(map.FreePlacement && part!=0)
                         floor.y=k.Footprint(s,shop?Side.FarShore:Side.Custodians).Grade(map).Low*.001f;
-                    RidgeSpecialistFit.Resize(host,Fit(part,k.WorldScale,map.Scale));
-                    host.SetLocalPositionAndRotation(floor,Entrance(map,k,bank,part,point));
+                    RidgeSpecialistFit.Resize(host,Fit(part,map.Scale));
+                    host.SetLocalPositionAndRotation(floor,Quaternion.Euler(0,k.Heading*.1f,0));
                     if(linked)
                     {
                         var service=Shape(s,3);
-                        RidgeSpecialistFit.Resize(service,Fit(3,k.WorldScale,map.Scale));
+                        RidgeSpecialistFit.Resize(service,Fit(3,map.Scale));
                         service.localPosition=Ground(map,map.Campus(bank,3));
                     }
-                    if(mine)PlaceOre(map,s,bank,k,point);
+                    if(mine)PlaceOre(map,s,bank,k);
                     poses[s]=pose;
                 }
-                if(part==0)
-                {
-                    if(map.FreePlacement)gear[s].Observe(view.Tick,view.Seat,k.Phase,point,k.Heading,host.localScale,k.WorldScale);
-                    else
-                    {
-                        var a=map.Campus(bank,0);var b=map.Campus(bank,1);
-                        gear[s].Report(view.Tick,view.Seat,k.Phase,new Vector3(b.X-a.X,0,a.Y-b.Y));
-                    }
-                }
+                if(part==0) gear[s].Observe(view.Tick,view.Seat,k.Phase,point,k.Heading,host.localScale);
                 if(mine)Show(load[s],k.Rack>0);
                 if(offline)
                 {
@@ -225,18 +191,18 @@ namespace Crossing
                 if(report.Phase==SitePhase.None)continue;
                 int current=Part(report,view.FactionOf(seat)==Side.FarShore);
                 if(poses[seat] is not { } shown || shown.survey!=view.Layout.Fingerprint || shown.revision!=view.Layout.Scale.PhysicalRevision ||
-                    shown.part!=current || shown.scaled!=report.WorldScale)continue;
+                    shown.part!=current)continue;
                 // A moving report can arrive before the next rendered frame.
                 // Pick the published kit at the position the player can see.
                 if(report.Phase!=SitePhase.Moving && (shown.heading!=report.Heading ||
-                    (current!=0 || report.WorldScale) && (shown.x,shown.y)!=report.Point(view.Layout,view.BankOf(seat))))continue;
+                    (shown.x,shown.y)!=report.Point(view.Layout,view.BankOf(seat))))continue;
                 for(int i=0;i<5;i++)
                 {
                     if(i!=current && !(i==3 && current==2))continue;
                     if(!(shapes[seat,i] is Transform site) || !site.gameObject.activeInHierarchy)continue;
                     foreach(var r in parts[seat,i]!)
-                        if(save!=null) save.Part(r,report.WorldScale,seat);
-                        else if(RidgeSpecialistFit.Hit(r,ray,report.WorldScale,out float d) && d>0)return true;
+                        if(save!=null) save.Part(r,seat);
+                        else if(RidgeSpecialistFit.Hit(r,ray,out float d) && d>0)return true;
                 }
             }
             return false;

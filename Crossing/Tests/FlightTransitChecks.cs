@@ -90,13 +90,14 @@ namespace Crossing
         // Read this seat's observations in their published order. Derive
         // distance budgets directly from speed. Independent rounding of both
         // endpoints can change a segment's length by at most sqrt(3) mm.
-        private static BattleEvent GuardTrace(DuelView view,int gun,int target)
+        private static BattleEvent GuardTrace(DuelView view,int gun,int target,long? serial=null)
         {
             var rows=view.Events;
-            var launches=rows.Where(e=>e.Phase==RidgeEventPhase.Launch && e.Source==gun).ToArray();
+            var launches=rows.Where(e=>e.Phase==RidgeEventPhase.Launch && e.Source==gun &&
+                (!serial.HasValue || e.Serial==serial)).ToArray();
             Require(launches.Length==1,$"Guard {gun} expected one launch, got {launches.Length}");
             var start=launches[0];
-            Require(start.ValidPayload(view.CombatRules) && start.Target==-1 && start.LaunchSerial==start.Serial &&
+            Require(start.ValidPayload() && start.Target==-1 && start.LaunchSerial==start.Serial &&
                 start.Damage==0 && !start.Lethal && start.Outcome==RidgeImpactOutcome.None,"Launch disclosed a future outcome");
             var linked=rows.Where(e=>e.LaunchSerial==start.Serial).ToArray();
             Require(linked.Length>=3 && linked[0].Serial==start.Serial,$"Guard {gun} incomplete flight, rows {linked.Length}");
@@ -118,7 +119,7 @@ namespace Crossing
             var terminal=target>0 ? RidgeEventPhase.Impact : RidgeEventPhase.Expire;
             Require(end.Phase==terminal && end.Tick==last.Tick && end.Serial>last.Serial && end.Source==-1 &&
                 end.Target==target && (end.X,end.Y,end.Z)==(last.TX,last.TY,last.TZ) &&
-                (end.X,end.Y,end.Z)==(end.TX,end.TY,end.TZ) && end.ValidPayload(view.CombatRules),
+                (end.X,end.Y,end.Z)==(end.TX,end.TY,end.TZ) && end.ValidPayload(),
                 $"Guard {gun} expected {terminal} on {target}, got {end.Phase} on {end.Target} at {end.Tick}");
             return end;
         }
@@ -142,7 +143,7 @@ namespace Crossing
                     int self=guns[seat],other=guns[1-seat];
                     var own=view.Units.Single(u=>u.Id==self);
                     var observed=view.Events.Where(e=>e.Phase==RidgeEventPhase.Impact && e.Target==self).ToArray();
-                    Require(view.CombatRules==RidgeCombatRules.Transit && view.Layout.Capes &&
+                    Require(view.Layout.SameSurvey(game.View(1-seat).Layout) &&
                         view.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Min &&
                         view.Events.Count(e=>e.Phase==RidgeEventPhase.Launch && e.Tick==1 &&
                             (e.Source==self || e.Source==other))==2,$"Paid launch pair missing seat {seat}, tick {tick}");
@@ -175,8 +176,8 @@ namespace Crossing
 
         private static Duel GuardSetup(RidgeConfig config)
         {
-            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true,true).WithCoast().WithCapes();
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:map,combatRules:RidgeCombatRules.Transit);
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:map);
             Scenario.Order(d,0,Ready);
             Scenario.Order(d,1,Ready);
             d.StageScaleDuel();
@@ -274,13 +275,12 @@ namespace Crossing
         // attacks produce the launches, ordered damage and private receipts.
         internal static void GuardClock()
         {
-            var board=RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true,true).WithCoast().WithCapes();
+            var board=RidgeMap.Generate(ScenarioRules.DefaultSeed);
             var map=board.WithScale(board.Scale.With(new RidgeScaleEdit("FS-Scout",height:1948)));
             var rules=CapacityRules(("fog",0),("progression",1));
             foreach(int shift in new[]{0,-1,1})
             {
-                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,map,
-                    combatRules:RidgeCombatRules.Transit,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
+                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,map,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
                 using var recording=Scenario.Record(game,seed:ScenarioRules.DefaultSeed);
                 Scenario.Order(game,0,Ready);
                 if(!game.BothReady) Scenario.Order(game,1,Ready);
@@ -331,9 +331,8 @@ namespace Crossing
             var rules=CapacityRules(("fog",0),("coverGuard",0),("progression",1),("veteranKills",1),
                 ("veteranPercent",25),("Patrol.damage",baseHit),("Patrol.rangeMm",12500),
                 ("Patrol.periodTicks",12),("fireRatePercent",200));
-            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true,true).WithCoast().WithCapes();
-            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:map,
-                combatRules:RidgeCombatRules.Transit,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:map,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
             using var recording=Scenario.Record(game,seed:ScenarioRules.DefaultSeed);
             Scenario.Order(game,0,Ready);
             Scenario.Order(game,1,Ready);
@@ -449,6 +448,36 @@ namespace Crossing
                 $"Unauthorized Guard link after new sight, visible at launch {visibleAtLaunch}");
         }
 
+        private const int GuardFanDepth=20000;
+
+        // Isolate the optical handoff from relief. Find gentle ground
+        // under the actual 20 m fan or the shorter gun and Scout lane.
+        private static RidgeSite GuardObservationLot(Duel game,int gap,bool fan)
+        {
+            const int pitch=RidgeMap.ReliefPitch;
+            int depth=fan ? GuardFanDepth : 5000;
+            var map=game.View(1).Layout;
+            int rise=RidgeTactics.SensorHeight;
+            RidgeSite best=default;
+            for(int x=RidgeLayout.OriginX+30000;x<=RidgeLayout.OriginX+RidgeLayout.HomeDepth;x+=pitch)
+            for(int y=map.Bottom-GuardFanDepth;y>=RidgeLayout.MinY-GuardFanDepth;y-=pitch)
+            {
+                var lot=new RidgeSite(0,1,Hull.Depot,x,y);
+                var p=lot.ToWorld(-lot.LocalHalfX-gap,0);
+                int width=fan ? gap : x-p.X;
+                var box=new RidgeSite(-1,1,Hull.Depot,p.X+width/2,y+depth/2,width/2,depth/2);
+                var band=box.Grade(map);
+                if(band.Low<=RidgeCoast.Water || band.High-band.Low>=rise ||
+                    !map.Fits(lot) || !RidgeConvoy.Fits(map,Hull.Patrol,p.X,y) ||
+                    !map.Clear(p.X,y,p.X+gap-pitch,y) || !map.Visible(p.X,y,p.X+gap,y) ||
+                    !map.Visible(p.X+4000,y+depth,p.X,y) || !map.Visible(p.X+4000,y+depth,p.X+gap,y)) continue;
+                rise=band.High-band.Low;
+                best=lot;
+            }
+            Require(rise<RidgeTactics.SensorHeight,$"No clear Guard handoff lane for {gap} mm");
+            return best;
+        }
+
         // The same legal attack exposed a segment in both cases when only
         // its start, midpoint and end were checked. Deliberately stage one
         // witness just beyond continuous coverage. Leave launches, links,
@@ -460,7 +489,7 @@ namespace Crossing
             {
                 var game=GuardSetup(rules);
                 const int gap=7000;
-                var lot=ScaleLot(game,Hull.Depot,gap);
+                var lot=GuardObservationLot(game,gap,fan:false);
                 var p=lot.ToWorld(-lot.LocalHalfX-gap,0);
                 int depot=game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
                 int gun=game.StageScaleActor(0,Hull.Patrol,p,hold:true);
@@ -475,7 +504,7 @@ namespace Crossing
                 int hidden=p.X+2000;
                 Require(s.Y==p.Y && s.TY==p.Y && s.X<hidden && hidden<s.TX &&
                     Visible(s.X) && Visible(s.TX) && Visible(s.X+(s.TX-s.X)/2) && Visible(hidden)==covered,
-                    $"Unexpected Guard observation geometry, covered {covered}");
+                    $"Guard lane at {p} covered {covered}, segment {s.X-p.X},{s.Y-p.Y} to {s.TX-p.X},{s.TY-p.Y}");
                 var view=game.View(1);
                 var linked=view.Events.Where(e=>e.Phase==RidgeEventPhase.Segment).ToArray();
                 Require(view.Units.Any(u=>u.Id==gun) && linked.Length==(covered ? 1 : 0) &&
@@ -491,7 +520,7 @@ namespace Crossing
         {
             const int length=8000;
             var game=GuardSetup(CapacityRules(("fog",1),("sightPercent",50),("Scout.sightMm",10000),("highSight",0)));
-            var lot=ScaleLot(game,Hull.Depot,length);
+            var lot=GuardObservationLot(game,length,fan:true);
             var p=lot.ToWorld(-lot.LocalHalfX-length,0);
             int x=p.X,y=p.Y;
             int a=game.StageScaleActor(1,Hull.Scout,(x,y+4500));
@@ -522,8 +551,8 @@ namespace Crossing
             // Narrow collision-only plate. Its shadow crosses neither the
             // midpoint nor either endpoint, and it rotates with the site.
             var map=game.View(1).Layout;
-            int ox=x+4000,oy=y+20000;
-            var plate=new RidgeSite(1,0,Hull.Depot,x+2350,y+2000,600,600,heading:137,worldScale:true);
+            int ox=x+4000,oy=y+GuardFanDepth;
+            var plate=new RidgeSite(1,0,Hull.Depot,x+2350,y+2000,600,600,heading:137);
             var wall=map.WithSites(new[]{plate});
             Require(wall.FireLine(ox,oy,x,y) && wall.FireLine(ox,oy,x+4000,y) &&
                 wall.FireLine(ox,oy,x+length,y) && !wall.FireLine(ox,oy,x+2000,y) &&
@@ -533,7 +562,34 @@ namespace Crossing
             // Default survey, public relief only. Both footprints and
             // terrain boxes clear the hidden points. Only grade blocks.
             var hill=GuardSetup(CapacityRules(("fog",1),("sightPercent",100),("Scout.sightMm",30000),("highSight",0)));
-            const int sx=137000,sy=-235000,ty=sy+18000;
+            var terrain=hill.View(1).Layout;
+            const int distance=18000;
+            // Choose the crest by an independent sweep over the survey
+            // triangles. Never select it by the visibility under test.
+            (int X,int Y) Crest()
+            {
+                const int pitch=RidgeMap.ReliefPitch;
+                for(int x=RidgeLayout.OriginX+terrain.LandMargin/2;x<RidgeLayout.OriginX+terrain.LandMargin-length;x+=pitch)
+                for(int y=terrain.Bottom-distance-pitch;y>terrain.ShelfTop+pitch;y-=pitch)
+                {
+                    int end=y+distance;
+                    if(!RidgeConvoy.Fits(terrain,Hull.Scout,x,y)) continue;
+                    int eye=terrain.Grade(x,y)+RidgeTactics.SensorHeight;
+                    bool Ray(int offset,bool blocked)
+                    {
+                        int tx=x+offset;
+                        int z=terrain.Grade(tx,end)+RidgeTactics.SensorHeight;
+                        var s=new RidgeFlightSweep.Segment(x,y,eye,tx,end,z);
+                        return Math.Min(eye,z)>RidgeCoast.Water+RidgeTactics.SensorHeight &&
+                            terrain.Visible(x,y,tx,end) &&
+                            FlightGeometryChecks.TriangleOracle(terrain.ReliefSurface,s).HasValue==blocked;
+                    }
+                    if(Ray(2000,true) && Ray(-4000,false) && Ray(0,false) && Ray(4000,false)) return (x,y);
+                }
+                throw new InvalidOperationException("Missing Guard surveyed interior crest");
+            }
+            var (sx,sy)=Crest();
+            int ty=sy+distance;
             hill.StageScaleActor(1,Hull.Scout,(sx,sy));
             bool Seen(int i) => hill.SurveyedNorth(1,sx+i,ty);
             Require(Seen(-4000) && Seen(0) && Seen(4000) && !Seen(2000) &&

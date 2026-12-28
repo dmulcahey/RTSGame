@@ -6,7 +6,7 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        public RidgeConfig Config { get; private set; } = RidgeConfig.Default;
+        public RidgeConfig Config { get; private set; } = RidgeConfig.Standard;
         public int ConfigRevision { get; private set; }
         public bool Solo { get; private set; }
         public bool Paused { get; private set; }
@@ -19,10 +19,8 @@ namespace Crossing
         private void RidgeConfigure(RidgeConfig? config, bool solo)
         {
             Solo = solo;
-            Config = config ?? (layout.WorldScale ? RidgeConfig.Standard : RidgeConfig.Default);
-            if (layout.WorldScale && Scale.Profile != RidgeCapacity.Default) Config = Scale.Profile.Settings(Config);
-            if (!layout.WorldScale && Config.PresetVersion == RidgeConfig.WorldVersion)
-                throw new ArgumentException("Expanded match limits require a current survey.", nameof(config));
+            Config = config ?? RidgeConfig.Standard;
+            if (Scale.Profile != RidgeCapacity.Default) Config = Scale.Profile.Settings(Config);
             Array.Fill(stock,Config.StartAlloy);
             Array.Fill(rare,Config.StartRare);
         }
@@ -94,8 +92,8 @@ namespace Crossing
                     int index = order.Unit;
                     if (order.Y != ConfigRevision || ConfigRevision == int.MaxValue ||
                         (uint)index >= RidgeConfig.Count || !RidgeConfig.Setting(index).Live ||
-                        !Config.TrySet(index, order.X, layout.WorldScale, out var next) ||
-                        layout.WorldScale && order.X > RidgeConfig.WorldSetting(index).AtScale(Scale.Profile).Max)
+                        order.X > RidgeConfig.Setting(index).AtScale(Scale.Profile).Max ||
+                        !Config.TrySet(index, order.X, out var next))
                         return false;
 
                     // Paid orders, active timers, agreed harvest loads and cargo stay intact.

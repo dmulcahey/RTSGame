@@ -70,7 +70,8 @@ namespace Crossing
             Order(d,1-seat,Maneuver.Stance,rival.Id,(int)FirePolicy.Hold);
             d.SetObserverFixture(rival.Id,(g.X+2300,g.Y));
             d.Step();
-            Require(d.View(seat).Events.Any(e=>e.Source==g.Id && e.Target==rival.Id),"guard failed to acquire");
+            Require(Actor(d,seat,g.Id).FiringAt==rival.Id && CompleteGuardStrike(d,seat,g.Id,rival.Id).Damage>0,
+                "Armed-only guard failed to acquire and strike the rival");
             d.SetObserverFixture(rival.Id,(rival.X,rival.Y));
             Advance(d,Duel.Rate+1);
             var guard=Actor(d,seat,g.Id);

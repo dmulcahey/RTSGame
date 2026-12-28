@@ -69,15 +69,38 @@ namespace Crossing
             var roster=Enumerable.Range(0,units.Count).ToArray();
             var shooters=expected ? roster.Where(i=>units[i].Damage>0).ToArray() : roster;
             var hurt=expected ? roster.Where(i=>units[i].Id==a || units[i].Id==b).ToArray() : roster;
-            var sample=ObserveVolley();
-            if(sample.Prepared || !sample.Shooters.SequenceEqual(shooters) ||
-                sample.Slots!=shooters.Length || !sample.Damage.SequenceEqual(hurt))
-                throw new Exception($"Sparse combat at {roster.Length} actors hold={hold} " +
-                    $"expected visits={shooters.Length} actual={sample.Shooters.Count} damage={sample.Damage.Count}.");
-            if(crossfire && (Find(a)!=null || Find(b)!=null ||
-                !WatchReport(RidgeWatch.All).Events.Where(e=>e.Tick==Tick)
-                    .Select(e=>(e.Source,e.Target,e.Lethal)).SequenceEqual(new[]{(a,b,true),(b,a,true)})))
-                throw new Exception("Sparse crossfire changed target priority, shot order or casualties.");
+            var quiet=expected ? Array.Empty<int>() : roster;
+            void Check(VolleySample sample,int[] damage)
+            {
+                if(sample.Prepared || !sample.Shooters.SequenceEqual(shooters) ||
+                    sample.Slots!=shooters.Length || !sample.Damage.SequenceEqual(damage))
+                    throw new Exception($"Sparse combat at {roster.Length} actors hold={hold} " +
+                        $"expected visits={shooters.Length} actual={sample.Shooters.Count} " +
+                        $"damage={sample.Damage.Count}/{damage.Length}.");
+            }
+            Check(ObserveVolley(),quiet);
+            if(!crossfire) return;
+            var launches=WatchReport(RidgeWatch.All).Events.Where(e=>e.Tick==Tick &&
+                e.Phase==RidgeEventPhase.Launch).ToArray();
+            if(!launches.Select(e=>e.Source).SequenceEqual(new[]{a,b}) ||
+                launches.Any(e=>e.Target!=-1 || e.Damage!=0 || e.Lethal) ||
+                Find(a)?.FiringAt!=b || Find(b)?.FiringAt!=a)
+                throw new Exception("Sparse crossfire changed target priority or launch order.");
+            for(int i=0;i<RidgeFlightPath.LongestLife;i++)
+            {
+                var sample=ObserveVolley();
+                bool arrived=Find(a)==null || Find(b)==null;
+                Check(sample,arrived ? hurt : quiet);
+                if(!arrived) continue;
+                var hits=WatchReport(RidgeWatch.All).Events.Where(e=>e.Tick==Tick &&
+                    e.Phase==RidgeEventPhase.Impact).ToArray();
+                if(Find(a)!=null || Find(b)!=null || hits.Length!=2 ||
+                    hits.Count(e=>e.LaunchSerial==launches[0].Serial && e.Target==b && e.Lethal)!=1 ||
+                    hits.Count(e=>e.LaunchSerial==launches[1].Serial && e.Target==a && e.Lethal)!=1)
+                    throw new Exception("Sparse crossfire lost a simultaneous linked casualty.");
+                return;
+            }
+            throw new Exception("Sparse reciprocal fire never reached either guard.");
         }
     }
 

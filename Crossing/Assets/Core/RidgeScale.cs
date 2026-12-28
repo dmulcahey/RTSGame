@@ -45,19 +45,11 @@ namespace Crossing
     // recoil and hit resolution do not belong in the scale catalogue.
     internal readonly struct RidgeMountGeometry
     {
-        // Transit records both the generated neutral fit and the model
-        // that uses it. Advance this revision for changes to the chassis
-        // bounds, rounding, admission or bore solution. Legacy scales omit it.
+        // Bind the neutral fit, tread and contact geometry to the aiming
+        // model. Advance the revision for changes to chassis bounds, rounding,
+        // admission or the bore solution.
         internal const int AimRevision = 2;
-
-        // Grounded alone also binds tread and contact geometry. Keep
-        // earlier flight profiles on the exact original launch identity.
-        internal static string Identity(RidgeCombatRules rules) => rules switch
-        {
-            RidgeCombatRules.Transit or RidgeCombatRules.Braced => RidgeScaleData.PatrolGeometry,
-            RidgeCombatRules.Grounded => RidgeScaleData.GroundedGeometry,
-            _ => throw new ArgumentOutOfRangeException(nameof(rules))
-        };
+        internal static string Identity() => RidgeScaleData.GroundedGeometry;
 
         internal readonly int PivotRight, PivotUp, PivotForward, PortRight, PortUp, PortForward;
 
@@ -183,8 +175,8 @@ namespace Crossing
 
     public static class RidgeScale
     {
-        // Older callers and saved fixtures always see the immutable default.
-        // New match owners retain a snapshot and pass it to dependent readers.
+        // The installed catalogue is immutable. Each match keeps its resolved
+        // physical dimensions in its own snapshot.
         public static RidgeScaleSnapshot Default { get; } =
             new(RidgeScaleData.Designs(), Array.Empty<RidgeScaleFit>(), RidgeCapacity.Default);
 

@@ -15,26 +15,24 @@ namespace Crossing
         // ceiling cheaply. Replay and shot resolution have separate controls.
         private static void TransitWire()
         {
-            const RidgeCombatRules transit=RidgeCombatRules.Transit;
-            var prior=RidgeMap.Generate(ScenarioRules.DefaultSeed).WithFrontier(true,true).WithCoast().WithBights();
-            var survey=prior.WithCapes();
-            Require(RidgeConfig.Standard.TrySet(RidgeConfig.IndexOf("fog"),0,out var config),"Transit wire sight");
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey,combatRules:transit);
+            var survey=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            Require(RidgeConfig.Standard.TrySet(RidgeConfig.IndexOf("fog"),0,out var config),"Projectile wire sight");
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey);
             var ready=new Directive(Maneuver.Commit,1);
-            Require(game.Apply(0,ready) && game.Apply(1,ready),"Transit wire opening");
+            Require(game.Apply(0,ready) && game.Apply(1,ready),"Projectile wire opening");
             game.Step();
             var live=game.View(0);
             var quiet=SeatPacket(live,out var staged);
             const int map=sizeof(byte)+5*sizeof(int), profile=map+sizeof(byte)+sizeof(int);
             const int geometry=profile+sizeof(int);
-            int speed=geometry+LaunchGeometry.Length;
-            Require(GeometryOffset(quiet,transit)==geometry,"Transit packet changed its recorded fit");
-            Require(live.Events.Length==0 && live.CombatRules==transit && staged.CombatRules==transit &&
+            int speed=geometry+RidgeScaleData.GroundedGeometry.Length;
+            Require(GeometryOffset(quiet)==geometry,"Projectile packet changed its recorded fit");
+            Require(live.Events.Length==0 &&
                 staged.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
-                quiet[map]==(0x80|0x20|(byte)Arena.Ridge) &&
+                quiet[map]==(0x88|(byte)Arena.Ridge) &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(profile))==RidgeMountGeometry.AimRevision &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(speed))==staged.GuardSpeedMmPerSecond,
-                "Transit wire lost active profile");
+                "Projectile wire lost active profile");
 
             static void Write(DuelView view)
             {
@@ -53,33 +51,22 @@ namespace Crossing
                 changed[offset]=value;
                 RefusePacket(changed,reason);
             }
-            Bad(quiet,map,(byte)(quiet[map]|0x40),"combined District and Transit");
+            foreach(byte tag in new byte[]{0x00,0x08,0x80,0x90,0xa0,0xc0,0x98,0xa8,0xc8,0x8c})
+                Bad(quiet,map,(byte)(tag|(byte)Arena.Ridge),$"retired or mixed report tag {tag:X2}");
             foreach(int invalid in new[]{ClearanceAimRevision,RidgeMountGeometry.AimRevision+1})
             {
                 var changed=(byte[])quiet.Clone();
                 BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(profile),invalid);
-                RefusePacket(changed,$"Transit packet aim revision {invalid}");
+                RefusePacket(changed,$"Projectile packet aim revision {invalid}");
             }
             Bad(quiet,geometry,(byte)(quiet[geometry]^1),"foreign Patrol geometry");
             var wrongFit=(byte[])quiet.Clone();
-            ReplaceGeometry(wrongFit,transit,RidgeCombatRules.Grounded);
-            RefusePacket(wrongFit,"Grounded fit in a Transit packet");
+            ReplaceGeometry(wrongFit);
+            RefusePacket(wrongFit,"stale chassis fit");
             Bad(quiet,speed,(byte)(quiet[speed]^1),"off-step projectile speed");
-            var flat=staged.WithEvents(staged.Events);
-            flat.Layout=prior.ForDeployment(true);
-            RejectRecording(()=>Write(flat),"Transit on a pre-relief survey");
-            foreach(var rules in new[]{RidgeCombatRules.Original,RidgeCombatRules.District})
-            {
-                var old=staged.WithEvents(staged.Events);
-                old.CombatRules=rules;
-                RejectRecording(()=>Write(old),"inactive rule carrying projectile speed");
-                old.GuardSpeedMmPerSecond=0;
-                old.EventSerial=int.MaxValue;
-                SeatPacket(old,out var previous);
-                Require(previous.EventSerial==old.EventSerial,"legacy last cursor");
-                old.EventSerial++;
-                RejectRecording(()=>Write(old),"wrapped legacy cursor");
-            }
+            var invalidSpeed=staged.WithEvents(staged.Events);
+            invalidSpeed.GuardSpeedMmPerSecond=0;
+            RejectRecording(()=>Write(invalidSpeed),"inactive projectile speed");
 
             // Deliberate packet-only stress. Include an altitude-only segment,
             // an anonymous contact, an unlinked expiry and an instant action.
@@ -127,22 +114,22 @@ namespace Crossing
                 BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(axis))==launch.BoreX &&
                 BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(axis+sizeof(short)))==launch.BoreY &&
                 BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(axis+2*sizeof(short)))==launch.BoreZ,
-                "Transit phase, launch direction or cursor width changed");
+                "Projectile phase, launch direction or cursor width changed");
             // Stress this opening with the widest row in every backlog slot
             // and full queue, sighting and receipt reserves at the same time.
             const int receipt=sizeof(long)+7*sizeof(int)+2*sizeof(byte), mark=2*sizeof(long)+sizeof(int);
-            int backlog=BattleEvent.NetworkLimit(transit);
+            int backlog=BattleEvent.NetworkLimit;
             long reserved=(long)RidgeCapacity.Wire.Contacts*(DirectiveCodec.QueueLimit*DirectiveCodec.Size+mark)
                 +(long)DuelOrders.OutcomeLimit*receipt;
             Require(TransitReportHeader+quiet.Length+(long)backlog*(row+bore)+reserved<=DuelTransport.MaxReport,
-                "Transit launch pressure exhausted the report reserve");
+                "Projectile launch pressure exhausted the report reserve");
             var excess=(byte[])quiet.Clone();
             BinaryPrimitives.WriteInt32LittleEndian(excess.AsSpan(quiet.Length-sizeof(int)),checked(backlog+1));
             BinaryPrimitives.WriteInt64LittleEndian(excess.AsSpan(quiet.Length-sizeof(int)-2*sizeof(long)),backlog+1L);
             using(var over=new BinaryReader(new MemoryStream(excess,false)))
             {
                 Require(over.ReadByte()==DuelWire.Playing,"pressure control marker");
-                RejectRecording(()=>DuelWire.ReadView(over),"oversized Transit backlog");
+                RejectRecording(()=>DuelWire.ReadView(over),"oversized projectile backlog");
             }
             const int phase=row-2*sizeof(int)-sizeof(long)-sizeof(byte);
             Bad(data,quiet.Length+phase,byte.MaxValue,"unknown flight phase");
@@ -167,7 +154,7 @@ namespace Crossing
                 Require(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(offset))==tail[index-skip].LaunchSerial,
                     "wrong launch-link byte control");
                 tail[index-skip].LaunchSerial=replacement;
-                Require(tail[index-skip].ValidPayload(transit),"control failed row validation");
+                Require(tail[index-skip].ValidPayload(),"control failed row validation");
                 RejectRecording(()=>Write(staged.WithEvents(tail,cut+skip)),reason+" sent");
                 BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(offset),replacement);
                 using var input=new BinaryReader(new MemoryStream(bytes,false));
@@ -203,9 +190,11 @@ namespace Crossing
             unlinked.BoreX=short.MaxValue;
             RejectRecording(()=>Write(staged.WithEvents(new[]{unlinked})),"bore on a hidden-source contact");
             var leak=hit;
+            leak.Serial=instant.Serial;
             leak.Source=guard.Id;
             RejectRecording(()=>Write(staged.WithEvents(new[]{leak})),"source on physical impact");
             var fake=launch;
+            fake.Serial=fake.LaunchSerial=instant.Serial;
             fake.Target=guard.Id;
             RejectRecording(()=>Write(staged.WithEvents(new[]{fake})),"target on physical launch");
             foreach(var c in staged.Units)
@@ -216,19 +205,17 @@ namespace Crossing
                     c.SeenAfter=cut;
                 }
             TransitDelivery(staged,rows,map,speed);
-            BracedWire(survey,config,quiet,map,speed,RidgeCombatRules.Braced,0x10);
-            BracedWire(survey,config,quiet,map,speed,RidgeCombatRules.Grounded,0x08);
+            BraceWire(survey,config,quiet,map,speed);
         }
 
         // Stage just the condition and two detached cue rows. Check a
         // production publication and incremental send as well as raw bytes.
         // These tests do not establish physical exposure or legal recovery.
-        private static void BracedWire(RidgeMap survey,RidgeConfig config,byte[] transit,int map,int speed,
-            RidgeCombatRules profile,byte tag)
+        private static void BraceWire(RidgeMap survey,RidgeConfig config,byte[] expected,int map,int speed)
         {
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey,combatRules:profile);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey);
             var ready=new Directive(Maneuver.Commit,1);
-            Require(game.Apply(0,ready) && game.Apply(1,ready),$"{profile} deployment");
+            Require(game.Apply(0,ready) && game.Apply(1,ready),"Guard deployment");
             game.Step();
             var publish=game.NetworkPublisher();
             using var body=new DuelTransport.ReportBody();
@@ -242,36 +229,22 @@ namespace Crossing
                     Array.Empty<(long,RidgeOrderResult)>(),cut.Number).WriteTo(buffer);
                 buffer.Position=0;
                 using var reader=new BinaryReader(buffer);
-                Require(reader.ReadByte()==DuelTransport.Report,"Braced delivery marker");
+                Require(reader.ReadByte()==DuelTransport.Report,"Guard brace delivery marker");
                 previous=receiver.Read(reader,previous,out _,bounded:true);
                 return previous;
             }
             var first=Deliver(publish(game.Participants.All));
             var quiet=SeatPacket(first);
-            var expected=(byte[])transit.Clone();
-            expected[map]=(byte)(0x80|tag|(byte)Arena.Ridge);
-            ReplaceGeometry(expected,RidgeCombatRules.Transit,profile);
-            Require(first.CombatRules==profile && quiet.SequenceEqual(expected),$"Quiet {profile} report changed legacy layout");
+            Require(quiet.SequenceEqual(expected),"Published opening disagrees with the seat view");
             static void Refuse(byte[] bad,DuelView? prior=null)
             {
                 using var input=new BinaryReader(new MemoryStream(bad,false));
-                Require(input.ReadByte()==DuelWire.Playing,"Braced control marker");
+                Require(input.ReadByte()==DuelWire.Playing,"Guard brace control marker");
                 RejectRecording(()=>DuelWire.ReadView(input,prior),"invalid brace report or rules change");
             }
-            Refuse(transit,first);
             var stale=(byte[])quiet.Clone();
-            ReplaceGeometry(stale,profile,profile==RidgeCombatRules.Grounded ?
-                RidgeCombatRules.Braced : RidgeCombatRules.Grounded);
-            Refuse(stale);
-            // Other known flags must conflict. The next low bit would
-            // instead be an unknown arena. Neither may silently alias Ridge.
-            foreach(byte flag in new byte[]{0x40,0x20,0x10,0x08,0x04})
-            {
-                if(flag==tag) continue;
-                var mixed=(byte[])quiet.Clone();
-                mixed[map]|=flag;
-                Refuse(mixed);
-            }
+            ReplaceGeometry(stale);
+            Refuse(stale,first);
             var actor=first.Units.First(c=>c.Kind==Hull.Patrol && c.Seat==0);
             int id=actor.Id;
             game.StageArchivedBraces(id,GuardBrace.Port);
@@ -289,8 +262,7 @@ namespace Crossing
                 "Lost brace-only update, changed frozen row or disclosed service");
             NetworkChecks.PrivateView(visible);
             var old=(byte[])packed.Clone();
-            old[map]=transit[map];
-            ReplaceGeometry(old,profile,RidgeCombatRules.Transit);
+            old[map]=(byte)(0xa0|(byte)Arena.Ridge);
             Refuse(old);
             var worker=staged.Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
             void BadPosture(Contact unit,GuardBrace value)
@@ -322,14 +294,14 @@ namespace Crossing
             const int code=sizeof(long)+9*sizeof(int)+sizeof(byte);
             Require(packet.Length==quiet.Length+2*row && packet[quiet.Length+code]==0x84 &&
                 packet[quiet.Length+row+code]==0x43 && received.Events.SequenceEqual(rows),
-                "Braced cue layout or side changed");
+                "Guard brace cue layout or side changed");
             NetworkChecks.PrivateView(received);
             foreach(var item in rows)
             {
                 var bytes=game.WriteArchiveEvents(item);
                 int offset=sizeof(int)+code;
                 Require(bytes.Length==sizeof(int)+row && bytes[offset]==(item.IsRepair ? 0x84 : 0x43) &&
-                    game.ReadArchiveEvent(bytes).Equals(item),"Braced checkpoint lost event flags");
+                    game.ReadArchiveEvent(bytes).Equals(item),"Guard brace checkpoint lost event flags");
                 var damaged=(byte[])packet.Clone();
                 bytes[offset]&=0x3f;
                 damaged[quiet.Length+code+(item.IsRepair ? 0 : row)]&=0x3f;
@@ -373,15 +345,15 @@ namespace Crossing
             var resumed=new DuelHost.ViewWriter();
             resumed.Resume(staged.EventSerial);
             resumed.Start(stream);
-            try { Require(resumed.Send(staged),"Resume refused Braced report"); }
+            try { Require(resumed.Send(staged),"Resume refused Guard brace report"); }
             finally { resumed.Complete(); }
             using var restart=new DuelTransport.Receiver();
             using var input=new BinaryReader(new MemoryStream(stream.ToArray(),false));
-            Require(input.ReadByte()==DuelTransport.Report,"Braced resume marker");
+            Require(input.ReadByte()==DuelTransport.Report,"Guard brace resume marker");
             var restored=restart.Read(input,null,out _,bounded:true);
             Require(restored.Events.Length==0 && restored.EventSerial==staged.EventSerial &&
                 restored.ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Port,
-                "Resume lost Braced condition or replayed retired cues");
+                "Resume lost Guard brace condition or replayed retired cues");
             game.StageArchivedBraces(id,GuardBrace.None);
             var cleared=Deliver(publish(game.Participants.All));
             Require(SeatPacket(cleared).SequenceEqual(quiet) && current.ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Port,
@@ -394,7 +366,7 @@ namespace Crossing
             var writer=new DuelHost.ViewWriter();
             writer.Resume(staged.EffectsThrough);
             writer.Start(output);
-            try { Require(writer.Send(staged),"Transit event queue rejected a resumed cursor"); }
+            try { Require(writer.Send(staged),"Projectile event queue rejected a resumed cursor"); }
             finally { writer.Complete(); }
             using var receiver=new DuelTransport.Receiver();
             DuelView Receive(byte[] packet,DuelView? prior)
@@ -414,15 +386,10 @@ namespace Crossing
             DuelTransport.WriteReport(w,writer.Epoch,2,retry,Array.Empty<BattleEvent>(),0,none);
             var valid=frame.ToArray();
             var stale=(byte[])valid.Clone();
-            // Between the two brace profiles even a fully valid payload
-            // cannot justify changing contact rules within a session.
-            bool braced=staged.CombatRules is RidgeCombatRules.Braced or RidgeCombatRules.Grounded;
-            var alternateFit=staged.CombatRules==RidgeCombatRules.Grounded ?
-                RidgeCombatRules.Braced : RidgeCombatRules.Grounded;
-            ReplaceGeometry(stale,staged.CombatRules,alternateFit);
-            RejectRecording(()=>Receive(stale,current),"changed live geometry with the same profile");
-            if(!braced) stale=(byte[])valid.Clone();
-            stale[TransitReportHeader+map]^=(byte)(braced ? 0x10|0x08 : 0x20);
+            ReplaceGeometry(stale);
+            RejectRecording(()=>Receive(stale,current),"changed live geometry");
+            stale=(byte[])valid.Clone();
+            stale[TransitReportHeader+map]=(byte)(0x90|(byte)Arena.Ridge);
             RejectRecording(()=>Receive(stale,current),"changed live combat tag");
             var change=(byte[])valid.Clone();
             var speedField=Duel.GuardProjectileSpeed;
@@ -433,18 +400,10 @@ namespace Crossing
                 "rejected report consumed the live receiver");
             using var body=new DuelTransport.ReportBody();
             body.Build(writer.Epoch,1,staged,rows,0,none,0);
-            if(braced)
-            {
-                retry.CombatRules=staged.CombatRules==RidgeCombatRules.Braced ?
-                    RidgeCombatRules.Grounded : RidgeCombatRules.Braced;
-                RejectRecording(()=>body.Build(writer.Epoch,2,retry,Array.Empty<BattleEvent>(),0,none,0),
-                    "sender switched contact rules");
-                retry.CombatRules=staged.CombatRules;
-            }
             retry.GuardSpeedMmPerSecond=alternate;
             RejectRecording(()=>body.Build(writer.Epoch,2,retry,Array.Empty<BattleEvent>(),0,none,0),
                 "sender changed projectile speed");
-            Console.WriteLine($"PASS {NetworkChecks.WireLabel} {staged.CombatRules} stages, launch-only bore, hidden endpoints, wide seat and sighting cursors, stable profile");
+            Console.WriteLine($"PASS {NetworkChecks.WireLabel} Grounded stages, launch-only bore, hidden endpoints, wide seat and sighting cursors, stable profile");
         }
     }
 }

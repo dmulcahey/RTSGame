@@ -18,7 +18,7 @@ namespace Crossing
         public bool LimitReached { get; }
         public bool Assigned => bookings.Builder > 0;
         public bool FieldDeck => IsField(span);
-        public bool ChooseSite => known.Wilds && !Built && !known.Open(span) && !Assigned;
+        public bool ChooseSite => !Built && known.HasBridgeSite(span) && !known.Open(span) && !Assigned;
         private bool Built => (known.BuiltMask & (1 << span)) != 0;
 
         // Restoring a lost field deck still uses field equipment and rates.
@@ -29,8 +29,8 @@ namespace Crossing
         // Use the seat's known map except at actual physical handoff.
         internal static bool Unavailable(RidgeMap map,int span,int y,int farY,RuleQuery? report=null) => map.Open(span) ||
             (map.BuiltMask & (1 << span)) != 0 && (map.SpanNearY(span) != y ||
-                map.FreeSpans && map.SpanFarY(span) != farY) ||
-            map.FreeBanks && IsField(span) && map.BridgeIssueFor(span,y,map.FreeSpans ? farY : y,report).Length!=0;
+                map.FreePlacement && map.SpanFarY(span) != farY) ||
+            map.FreePlacement && IsField(span) && map.BridgeIssueFor(span,y,farY,report).Length!=0;
 
         // A single new-crossing action hides empty storage rows. Start the
         // two seats at opposite ends so independent private jobs can proceed.
@@ -46,8 +46,8 @@ namespace Crossing
         {
             for(int k=2;k<map.SpanCount;k++)
             {
-                int i=map.FreeSpans && bank==1 ? map.SpanCount+1-k : k;
-                if((used&(1<<i))==0 && !Full(map,i,limit,used))
+                int i=map.FreePlacement && bank==1 ? map.SpanCount+1-k : k;
+                if((used&(1<<i))==0 && map.HasBridgeSite(i) && !Full(map,i,limit,used))
                     return i;
             }
             return -1;
@@ -57,7 +57,7 @@ namespace Crossing
             new Directive(Maneuver.SiteBridge,worker,span,westY,flags:OrderFlags.Exact,x2:OriginX+Bank,y2:eastY);
 
         public static int Limit(RidgeMap map,RidgeConfig config) =>
-            map.FreeSpans ? Math.Min(config.OuterLimit,map.SpanCount-RidgeMap.PassageCount) : config.OuterLimit;
+            map.FreePlacement ? Math.Min(config.OuterLimit,map.SpanCount-RidgeMap.PassageCount) : config.OuterLimit;
 
         // Capture only a seat's own reservations. An overlapping job on a
         // different permit has to move or release its commitment first.
@@ -66,7 +66,6 @@ namespace Crossing
         {
             internal int Owned, Builder, AssignedY, AssignedFarY;
             private List<(int Worker,int West,int East)>? spans;
-            private List<RidgeSite>? lots;
 
             internal void Add(int requested,int other,int worker,int west,int east,bool active)
             {
@@ -80,26 +79,12 @@ namespace Crossing
                     (spans ??= new List<(int,int,int)>()).Add((worker,west,east));
             }
 
-            // Only a seat's own pending placements are known. A foundation
-            // that has actually arrived is already in the map's footprint set.
-            internal void AddLot(RidgeSite lot) => (lots ??= new List<RidgeSite>()).Add(lot);
-            internal void AddLot(int worker,int seat,Hull kind,int x,int y) =>
-                AddLot(new RidgeSite(worker,seat,kind,x,y));
-
-            internal void AddFreight(int seat,FieldDetail load)
-            {
-                if(load.Load>0) AddLot(load.Load,seat,load.Payload,load.OriginX,load.OriginY);
-            }
-
             internal readonly bool Overlaps(int worker,int y,int farY)
             {
                 if (spans!=null)
                     foreach(var other in spans)
                         if(other.Worker!=worker && RidgeMap.DecksOverlap(other.West,other.East,y,farY))
                             return true;
-                if (lots!=null)
-                    foreach (var lot in lots)
-                        if (lot.Id!=worker && RidgeMap.MeetsLanding(y,lot)) return true;
                 return false;
             }
         }
@@ -148,18 +133,9 @@ namespace Crossing
             {
                 var p=passages[i];
                 if (p.Builder!=0 && p.Side==view.Seat)
-                    reservations.Add(span,i,p.Builder,p.Y,view.Layout.FreeSpans ? p.FarY : p.Y,
-                        !view.Layout.FreeSpans || p.Left<p.Total);
+                    reservations.Add(span,i,p.Builder,p.Y,view.Layout.FreePlacement ? p.FarY : p.Y,
+                        !view.Layout.FreePlacement || p.Left<p.Total);
             }
-            if (view.Layout.FreeBanks && !view.Layout.FreeSpans && IsField(span))
-                foreach (var actor in view.OwnContacts)
-                {
-                    if(actor.Seat!=view.Seat) continue;
-                    if(actor.Bay!=0) reservations.AddLot(RidgeFabrication.Lot(new RidgeSite(actor),actor.Bay));
-                    if(actor.Kind==Hull.Mover) reservations.AddFreight(actor.Seat,actor.Detail);
-                    if(actor.Placement && actor.FoundationId==0)
-                        reservations.AddLot(actor.Id,actor.Seat,actor.PlannedKind,actor.PlannedX,actor.PlannedY);
-                }
             return new RidgeBridgePermit(view.Layout, span, view.Config, view.Own, view.Seat,
                 view.Stock, reservations, view);
         }
@@ -169,14 +145,15 @@ namespace Crossing
         // Float and reel rigs stay on dry land with the full chassis clear
         // of the water. A survey marks the landing, not the driver's stand.
         internal static int StandX(RidgeMap map,int span,int bank,Hull kind) =>
-            map.FreeSpans ? OriginX+(bank==0 ? -1 : 1)*(Bank+map.Scale.Service(kind)) :
-            map.Approach(span,bank).X + (kind==Hull.Worker ? 0 : (bank==0 ? -1 : 1)*map.Scale.Radius(kind));
+            map.FreePlacement ? OriginX+(bank==0 ? -1 : 1)*(Bank+map.Scale.Service(kind)) :
+            OriginX+(bank==0 ? -1 : 1)*(kind==Hull.Worker
+                ? Math.Max(RidgeMap.ApproachOffset,RidgeMap.ThirdHalf+map.Scale.Wall(kind)+Battlefield.CornerPad)
+                : RidgeMap.ApproachOffset+map.Scale.Radius(kind));
 
-        // A Thimble certifies the bank pair from either end. On older maps
-        // FarMarker already mirrors a sighting across a fixed approach. A
-        // skew span must test the opposite shoe at its own latitude instead.
+        // A Thimble certifies the bank pair from either end. Test the
+        // opposite shoe at its own latitude for a skew span.
         internal static bool SurveyPair<T>(RidgeMap map,int span,int bank,int west,int east,
-            T source,Func<T,int,int,bool> surveyed) => map.FreeSpans ?
+            T source,Func<T,int,int,bool> surveyed) => map.FreePlacement ?
             surveyed(source,OriginX-Bank,west) || surveyed(source,OriginX+Bank,east) :
             surveyed(source,map.Approach(span,bank).X,west);
 
@@ -185,7 +162,7 @@ namespace Crossing
 
         internal bool Equipped(Hull kind,int speed,int cargo,int scrap,int pack,FieldDetail detail) =>
             Builder(kind) && speed>0 && cargo==0 && scrap==0 && pack==0 &&
-            (kind==Hull.Worker || known.FreeBanks && FieldDeck && RidgeDesigns.Supports(side,kind) &&
+            (kind==Hull.Worker || known.FreePlacement && FieldDeck && RidgeDesigns.Supports(side,kind) &&
                 detail.Mode==FieldOp.None && detail.Load==0 && detail.Partner==0 &&
                 (kind!=Hull.Cradle || detail.Fitted));
 
@@ -220,21 +197,17 @@ namespace Crossing
         private string EquipmentNeed(Contact actor,int? westY,int? eastY)
         {
             if (actor.Seat!=seat || !Builder(actor.Kind) || actor.Kind==Hull.Worker) return "";
-            if (!FieldDeck || !known.FreeBanks) return "Select a field crossing or use a worker.";
+            if (!FieldDeck || !known.FreePlacement) return "Select a field crossing or use a worker.";
             if (actor.Kind==Hull.Cradle && !actor.Detail.Fitted) return "Fit the Cradle with floats at a Hall.";
             if (!Eligible(actor)) return "Finish the current task before laying a bridge.";
             if (actor.Kind==Hull.Shuttle && view?.HomeWorks.Online!=true)
                 return "Bring the kiln online before laying cable.";
-            if (!westY.HasValue && ChooseSite)
-                return !known.FreeSpans && actor.Kind==Hull.Shuttle && !SuggestedLanding(actor,out _) ?
-                    "Use a Thimble to survey a clear landing." : "";
+            if (!westY.HasValue && ChooseSite) return "";
             int bank=BankOf(actor.X), west=westY??known.SpanNearY(span), east=eastY??known.SpanFarY(span);
             if (actor.Kind==Hull.Shuttle && !Certified(bank,west,east))
                 return "Use a Thimble to survey here with a working kiln.";
             // A blocked approach may reopen while this assignment waits.
-            if (known.FreeSpans) return "";
-            return RidgeConvoy.Fits(known,actor.Kind,StandX(known,span,bank,actor.Kind),west)
-                ? "" : "The rig needs room on its bank.";
+            return "";
         }
 
         // A breach requires the inland approach. The coastal basin has no
@@ -248,7 +221,8 @@ namespace Crossing
             Equipped(actor.Kind, actor.Speed, actor.Cargo, actor.Scrap, actor.AmmoPack, actor.Detail);
 
         // Reassignment releases only this worker's unspent reservation.
-        private bool CanStart(int escrow) => !known.Open(span) && !Assigned && !LimitReached && (long)stock + escrow >= Alloy;
+        private bool CanStart(int escrow) => (Built || known.HasBridgeSite(span)) && !known.Open(span) &&
+            !Assigned && !LimitReached && (long)stock + escrow >= Alloy;
         public bool CanSelect(Contact actor) => Eligible(actor) && CanStart(actor.PaidAlloy) &&
             Requirement(actor).Length==0;
 
@@ -258,7 +232,7 @@ namespace Crossing
         {
             if (actor.Standby != Standby.NoLane || actor.State != Work.Idle || actor.Duty != Duty.Off ||
                 !Eligible(actor) || System.Math.Abs(actor.X - StandX(known,span,BankOf(actor.X),actor.Kind)) > 1) return false;
-            return known.Wilds && FieldDeck ? known.BridgeCoordinate(span, actor.Y) :
+            return FieldDeck ? known.BridgeCoordinate(span, actor.Y) :
                 System.Math.Abs(actor.Y - known.SpanY(span)) <= 1;
         }
 
@@ -269,17 +243,13 @@ namespace Crossing
 
         internal static bool ReservesGround(RuleQuery view,int worker,RidgeSite site)
         {
-            if (!view.Layout.FreeBanks) return false;
+            if (!view.Layout.FreePlacement) return false;
             var passages=view.Passages;
             for (int i=2;i<passages.Length;i++)
             {
                 var p=passages[i];
                 if (p.Builder==0 || p.Builder==worker || p.Side!=view.Seat && !p.Seen) continue;
-                if(view.Layout.FreeSpans)
-                {
-                    if((p.Side!=view.Seat || p.Left<p.Total) && RidgeMap.MeetsLanding(p.Y,p.FarY,site)) return true;
-                }
-                else if(RidgeMap.MeetsLanding(p.Y,site)) return true;
+                if((p.Side!=view.Seat || p.Left<p.Total) && RidgeMap.MeetsLanding(p.Y,p.FarY,site)) return true;
             }
             return false;
         }
@@ -294,10 +264,10 @@ namespace Crossing
             {
                 y=order.Y;
                 farY=(order.Flags&OrderFlags.Exact)!=0 ? order.Y2 : y;
-                if(!known.FreeSpans && !known.CanBridge(span,y,farY)) return false;
+                if(!known.FreePlacement && !known.CanBridge(span,y,farY)) return false;
             }
-            else if(order.Action!=Maneuver.Engineer || known.Wilds && !Built) return false;
-            if(Unavailable(known,span,y,farY,view) || known.FreeBanks && bookings.Overlaps(order.Unit,y,farY))
+            else if(order.Action!=Maneuver.Engineer || !Built) return false;
+            if(Unavailable(known,span,y,farY,view) || known.FreePlacement && bookings.Overlaps(order.Unit,y,farY))
                 return false;
             return Assigned ? bookings.Builder==order.Unit && bookings.AssignedY==y &&
                 bookings.AssignedFarY==farY : CanStart(escrow);
@@ -307,7 +277,7 @@ namespace Crossing
         {
             if (order.Heading!=0) return false;
             if ((order.Flags&OrderFlags.Exact)==0) return order.X2==0 && order.Y2==0;
-            return map.FreeSpans && order.Action==Maneuver.SiteBridge && order.X2==OriginX+Bank &&
+            return map.FreePlacement && order.Action==Maneuver.SiteBridge && order.X2==OriginX+Bank &&
                 order.Y2>=map.ShelfTop && order.Y2<=map.Bottom;
         }
 
@@ -346,7 +316,7 @@ namespace Crossing
             SelectWorker(actors, selected, y, out unloaded);
 
         // With no pointer position, prefer a worker near any legal landing.
-        // The midpoint on previous surveys and a known repair stay unchanged.
+        // For a repair, use the actual footing on the worker's bank.
         private Contact? SelectWorker(DuelView.ContactList actors, ISet<int> selected, int? target, out bool unloaded)
         {
             unloaded = false;
@@ -361,15 +331,11 @@ namespace Crossing
                 if (!CanStart(actor.PaidAlloy)) continue;
                 if (ChooseSite && known.FreePlacement)
                 {
-                    if (!target.HasValue && !SuggestedLanding(actor,out y))
-                    {
-                        if(!known.FreeSpans) continue;
-                        y=actor.Y;
-                    }
+                    if (!target.HasValue && !SuggestedLanding(actor,out y)) y=actor.Y;
                     if (target.HasValue && bookings.Overlaps(actor.Id,y,y)) continue;
                 }
-                if ((!ChooseSite || target.HasValue || known.FreeSpans) && Requirement(actor,target).Length!=0) continue;
-                if(known.FreeSpans && !ChooseSite) y=known.BridgeAnchor(span,BankOf(actor.X)).Y;
+                if ((!ChooseSite || target.HasValue || known.FreePlacement) && Requirement(actor,target).Length!=0) continue;
+                if(known.FreePlacement && !ChooseSite) y=known.BridgeAnchor(span,BankOf(actor.X)).Y;
                 long dx = actor.X - StandX(known,span,BankOf(actor.X),actor.Kind), dy = actor.Y - y;
                 long distance = dx * dx + dy * dy;
                 if (choice != null)

@@ -28,7 +28,7 @@ namespace Crossing
                 {
                     int x=RidgeLayout.OriginX+sign*offset,target=x+sign*travel;
                     int seat=owners[next];
-                    if(layout.Coast is { } sea && (sea.Island(x,y) || sea.Island(target,y)) ||
+                    if(layout.Coast.Island(x,y) || layout.Coast.Island(target,y) ||
                         !RidgeConvoy.Fits(CurrentPassages,kind,x,y) || !RidgeConvoy.Fits(CurrentPassages,kind,target,y) ||
                         !ClearWatchLane(seat,kind,x,y,target,y) || !ClearWatchLane(seat,kind,target,y,x,y))
                         continue;
@@ -153,13 +153,14 @@ namespace Crossing
         // Stage one paid repair and, optionally, one ready patrol. Every
         // other weapon starts cooling down for the duration of the control.
         // After this cut only Watch drives the decisions, service and volley.
-        internal void StageWatchDamageControl(bool fire,int duration)
+        internal int StageWatchDamageControl(bool fire,int duration)
         {
             using var edit=new Scenario.Edit(this);
             foreach(var actor in units)
                 if(actor.Damage>0) actor.Cooldown=actor.Period=duration+1;
-            if(fire) units.Where(u=>u.Kind==Hull.Patrol)
-                .OrderBy(u=>Math.Abs(u.MapX-RidgeLayout.OriginX)).First().Cooldown=0;
+            var patrol=units.Where(u=>u.Kind==Hull.Patrol)
+                .OrderBy(u=>Math.Abs(u.MapX-RidgeLayout.OriginX)).First();
+            if(fire) patrol.Cooldown=0;
             var site=units.First(u=>u.Kind==Hull.Base);
             var worker=units.Where(u=>u.Seat==site.Seat && u.Kind==Hull.Worker)
                 .OrderBy(u=>Distance2(u,site.X,site.Y)).First();
@@ -174,11 +175,12 @@ namespace Crossing
             InvalidateDerived();
             if(!RepairReach(worker,site) || !Apply(site.Seat,new Directive(Maneuver.Repair,worker.Id,site.Id)))
                 throw new InvalidDataException("Could not stage a real repair order.");
+            return patrol.Id;
         }
 
         // One direct leg per clear lane, then alternating queued waypoints.
-        // Size for unobstructed motion. The real AI can replace these orders
-        // and real traffic can delay them. Never silently truncate the queue.
+        // Size for unobstructed motion. Real traffic can delay a leg.
+        // Never silently truncate the queue.
         // Authority evidence only. Neither the owner nor a controller can
         // choose an order using these private cross-seat observations.
         internal sealed class RenewalLosses : IDisposable
@@ -226,6 +228,46 @@ namespace Crossing
                 throw new ArgumentOutOfRangeException(nameof(ticks),
                     $"Worker shuttles require {leg*2} to {leg*(DirectiveCodec.QueueLimit+1)} ticks at this speed.");
             return (int)((ticks-1)/leg);
+        }
+
+        // Exercise the actual private controller cut. A full viewer sees
+        // complete queues and can mask a missing pending order in planning.
+        internal void CheckCrewOffers(DuelView view)
+        {
+            var input=ControllerView(view.Seat);
+            if(input.Patrol || !SameController(input,view))
+                throw new InvalidDataException("Crew planning projection lost private order facts.");
+            using var plan=new RidgeOpponent.Decision(input.Rules,null);
+            var queued=view.Units.Where(c=>c.Seat==view.Seat && c.Kind==Hull.Worker &&
+                c.State==Work.Move && c.Orders.Length>0).Select(c=>c.Id).ToHashSet();
+            if(queued.Count==0 || !queued.IsSubsetOf(plan.Team.Select(c=>c.Id)) ||
+                plan.Workers.Any(c=>queued.Contains(c.Id)) || !plan.Workers.Any(c=>c.NodeId>=0))
+                throw new InvalidDataException("Committed crew offered or founding crews missing.");
+        }
+
+        // Exercise both seats in the same preparation cut. Also check the
+        // foreign projection when a worker happens to be outside enemy sight.
+        internal void CheckMarchOffers(int seat,int eligible,params int[] reserved)
+        {
+            int enemy=1-seat,owners=(1<<seat)|(1<<enemy);
+            var own=View(seat);
+            var foe=View(enemy);
+            using var cut=controllerScratch.BeginCut(this);
+            var input=ControllerView(seat,owners);
+            var other=ControllerView(enemy,owners);
+            if(input.Patrol || !SameController(input,own) || !SameController(other,foe))
+                throw new InvalidDataException($"Wrong crew planning or seat projection at {Tick}.");
+            using var plan=new RidgeOpponent.Decision(input.Rules,null);
+            if(eligible>0 && !plan.Workers.Any(c=>c.Id==eligible))
+                throw new InvalidDataException($"Crew {eligible} unavailable after release.");
+            foreach(int id in reserved)
+            {
+                var crew=plan.Team.Single(c=>c.Id==id);
+                var foreign=controllerScratch.Foreign(Find(id)!.Row,crew);
+                if(plan.Workers.Contains(crew) || foreign.HasOwnerFacts || foreign.OrderInputs.Length!=0 ||
+                    other.Rules.ReportedContact(id)?.HasOwnerFacts==true)
+                    throw new InvalidDataException($"Crew {id} reassigned or exposed at {Tick}.");
+            }
         }
 
         // A staged cut begins after the real simultaneous deployment. Keep the
@@ -321,7 +363,7 @@ namespace Crossing
                 if(!ClearWatchLane(seat,kind,x,y,target,y) || !Reserve(kind,x,y,target)) return false;
                 if(maneuvers)
                 {
-                    if(layout.Coast?.Island(x,y)==true)
+                    if(layout.Coast.Island(x,y))
                     {
                         offshore[kind].Enqueue(plan.Count);
                         pending++;
@@ -374,17 +416,51 @@ namespace Crossing
             var formation=maneuvers
                 ? rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY)%sight).ThenBy(r=>Math.Abs(r.Y-layout.MainY))
                 : rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY));
-            foreach(var row in formation)
+            // A single full-width rank can supply an entire small game on
+            // a broad coast. Cover a share of every rank in the role
+            // cycle before extending it. Retain all candidate lanes,
+            // per-role proximity order and swept clearances. Crossfire
+            // already interleaves the role cycle across columns.
+            IEnumerable<(Hull Kind,int Y,int Pitch,int Start,int End)> Bands()
+            {
+                if(crossfire)
+                {
+                    foreach(var row in formation)
+                        yield return (row.Kind,row.Y,row.Pitch,row.Start,layout.LandMargin-stride);
+                    yield break;
+                }
+                var byKind=formation.GroupBy(r=>r.Kind).ToDictionary(g=>g.Key,
+                    g=>new Queue<(Hull Kind,int Y,int Pitch,int Start)>(g));
+                // Try a complete role cycle before one hull can fill a
+                // small cohort. Each column has a place on both banks.
+                int slots=Math.Max(1,missing/(ranks.Length*RidgeMap.Banks));
+                int width=Math.Min(sector,slots*rows.Min(r=>r.Pitch));
+                var bands=new List<(Hull Kind,int Y,int Pitch,int Start)>();
+                for(int first=0;first<rows.Count;first+=ranks.Length)
+                {
+                    bands.Clear();
+                    for(int i=first;i<Math.Min(rows.Count,first+ranks.Length);i++)
+                        bands.Add(byKind[ranks[i%ranks.Length]].Dequeue());
+                    for(int step=0;step*width<layout.LandMargin;step++)
+                    foreach(var row in bands)
+                    {
+                        int col=(step*width+row.Pitch-1)/row.Pitch;
+                        yield return (row.Kind,row.Y,row.Pitch,row.Start+col*row.Pitch,
+                            Math.Min(row.Start+(step+1)*width,layout.LandMargin-stride));
+                    }
+                }
+            }
+            foreach(var row in Bands())
             {
                 if(missing+pending==0) break;
-                for(int offset=row.Start;offset<layout.LandMargin-stride && missing+pending>0;offset+=row.Pitch)
+                for(int offset=row.Start;offset<row.End && missing+pending>0;offset+=row.Pitch)
                 for(int bank=0;bank<RidgeMap.Banks && missing+pending>0;bank++)
                 {
                     int sign=bank==0 ? -1 : 1;
                     int x=RidgeLayout.OriginX+sign*offset;
                     if(missing==0)
                     {
-                        if(layout.Coast!.Island(x,row.Y) ||
+                        if(layout.Coast.Island(x,row.Y) ||
                             bases.Any(h=>Distance2(h,x,row.Y)<(long)sector*sector)) continue;
                         // A spare wide lane can take a narrower hull only
                         // after checking its real terrain and body clearance.
@@ -457,7 +533,7 @@ namespace Crossing
                 throw new ArgumentOutOfRangeException(nameof(participants));
         }
 
-        private static Duel RosterOpening(int active,int participants,bool computers,bool bankTeams=true,bool relief=false)
+        private static Duel RosterOpening(int active,int participants,bool computers,bool bankTeams=true)
         {
             const int seed=ScenarioRules.DefaultSeed;
             CheckRosterSeats(participants);
@@ -469,13 +545,10 @@ namespace Crossing
             int capacity=RidgeWatchWorkload.MobileAt(active,participants,0);
             if(!standard.TrySet(RidgeConfig.IndexOf("capacity"),capacity,out var rules))
                 throw new ArgumentException("Invalid mobile capacity.");
-            // Preserve the recorded v13/v14 workload pair across changes to
-            // fresh lobby maps. Both still use the production survey checks.
-            var basis=RidgeMap.Generate(seed,false,rules.CoverCount).WithFrontier(true,true).WithCoast().WithBights();
-            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,basis,out var map,relief))
-                throw new InvalidOperationException("No playable integrated survey.");
-            int expected=relief ? RidgeMap.ReliefVersion : RidgeMap.BightVersion;
-            Require(map.BoardVersion==expected,$"Roster survey expected v{expected}, got v{map.BoardVersion}.");
+            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map))
+                throw new InvalidOperationException("No integrated survey.");
+            Require(map.SourceSeed is int accepted && map.SameSurvey(RidgeMap.Generate(accepted,false,rules.CoverCount)),
+                $"Roster opening lost its generated survey {map.Code}.");
             var people=MatchFixtures.People(participants,computers);
             if(!computers && bankTeams)
                 foreach(var p in people)
@@ -538,10 +611,14 @@ namespace Crossing
             return result;
         }
 
+        // The contested opening launches on one step. A swept hit can
+        // release an attack on the next, and retargeting needs another.
+        private const int CrossfireTicks=3;
+
         internal static RecordedMatch ActiveRoster(int active,int participants,int ticks,bool crossfire=false,
             bool shuttle=false,bool maneuvers=false)
         {
-            if(ticks<(crossfire ? 2 : 1)) throw new ArgumentOutOfRangeException(nameof(ticks));
+            if(ticks<(crossfire ? CrossfireTicks : 1)) throw new ArgumentOutOfRangeException(nameof(ticks));
             if(shuttle && crossfire || maneuvers && (shuttle || crossfire))
                 throw new ArgumentException("Choose one of worker shuttles, crossfire or maneuvers.");
             var game=RosterOpening(active,participants,computers:true);
@@ -721,10 +798,9 @@ namespace Crossing
             return journal.Capture();
         }
 
-        internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference,
-            bool relief=false)
+        internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference)
         {
-            var game=RosterOpening(active,seats,computers:false,bankTeams:false,relief:relief);
+            var game=RosterOpening(active,seats,computers:false,bankTeams:false);
             CommitRoster(game);
             game.StageWatchRoster(active,false,RenewalOpeningTicks(game,steps),maneuvers:true);
             var history=RunRenewal(game,active,steps);
@@ -752,19 +828,16 @@ namespace Crossing
             var game=cursor.Game;
             int seats=game.SeatCount;
             CheckRosterSeats(seats);
-            if(!history.StagedAtStart || !history.WorldScale || history.StartTick!=1 ||
+            if(!history.StagedAtStart || history.StartTick!=1 ||
                 history.Marks[0].Applied!=0 || game.Participants.Paired || !game.CanWatch || !game.BothReady ||
                 game.Config.Capacity!=RidgeWatchWorkload.MobileAt(active,seats,0))
                 throw new InvalidDataException("Expected a staged mixed opening at the first tick.");
             var jobs=new Renewals(game,active,ticks);
             var opening=game.WatchReport(RidgeWatch.All);
             var founders=opening.Units.Where(c=>c.Kind==Hull.Worker && c.State==Work.Gather).Select(c=>c.Id).ToHashSet();
-            if(opening.Layout.Coast is { } coast)
-            {
-                var homes=opening.Units.Where(c=>c.Kind==Hull.Base).ToDictionary(c=>c.Seat);
-                foreach(var actor in opening.Units)
-                    if(RidgeStats.Mobile(actor.Kind)) CheckLandAccess(coast,actor.X,actor.Y,homes[actor.Seat]);
-            }
+            var homes=opening.Units.Where(c=>c.Kind==Hull.Base).ToDictionary(c=>c.Seat);
+            foreach(var actor in opening.Units)
+                if(RidgeStats.Mobile(actor.Kind)) CheckLandAccess(opening.Layout.Coast,actor.X,actor.Y,homes[actor.Seat]);
             var owners=Enumerable.Range(0,seats).ToArray();
             int[] Credits() => owners.Select(s=>game.View(s).Delivered).ToArray();
             int[] baseline=Credits();
@@ -833,7 +906,7 @@ namespace Crossing
                 players!=jobs.Issued || rounds.Count(x=>x.Completed>0)<2 || a.Minimum!=perStep.Min() ||
                 a.Maximum!=perStep.Max() || a.ActorTicks!=perStep.Sum(x=>(long)x))
                 throw new InvalidDataException("Missing mixed work or two completed renewal rounds. "+
-                    $"Board {opening.Layout.Code} v{opening.Layout.BoardVersion}, active {active}, seats {seats}, "+
+                    $"Board {opening.Layout.Code} v{RidgeMap.Version}, active {active}, seats {seats}, "+
                     $"lanes {jobs.WorkerLanes}, reassigned {jobs.Reassigned}, player orders {players}/{jobs.Issued}, "+
                     $"refused {jobs.Refused}, completed rounds {rounds.Count(x=>x.Completed>0)}, "+
                     $"combat {a.Combat}, economy {a.Economy}, damage {game.WatchDamage}, "+
@@ -886,9 +959,10 @@ namespace Crossing
                     throw new InvalidDataException($"Fresh AI changed private packet {seat}.");
         }
 
-        // Replay two real volleys independently. The first must kill an
-        // ordered target. The second must automatically pick a new enemy
-        // and submit packed combat words. Only the player can certify Burst.
+        // Link an ordered launch to a later lethal impact. During that
+        // impact step there is no replacement aim. The next step must
+        // acquire a new target and submit packed combat words. Only the
+        // player can certify Burst.
         private static void CheckCrossfire(RecordedMatch match)
         {
             var cursor=match.Open(match.StartTick,0);
@@ -898,20 +972,43 @@ namespace Crossing
                 .Select(c=>c.Id).ToHashSet();
             var kernel=CandidateKernelChecks.PackedControl();
             game.CandidateKernel=kernel;
-            int first=match.StartTick+1;
-            cursor.Advance(first,match.Position(first,beforeOrders:true));
-            var killed=game.WatchReport(RidgeWatch.All).Events.Where(e=>e.Tick==first && e.Lethal &&
-                damaged.Contains(e.Target)).Select(e=>e.Target).ToHashSet();
-            var released=match.Inputs.Where(i=>i.Tick==match.StartTick && i.Origin==InputOrigin.Controller &&
-                i.Accepted && i.Order.Action==Maneuver.Attack && killed.Contains(i.Order.X))
-                .Select(i=>i.Order.Unit).ToHashSet();
+            int launch=match.StartTick+1,impact=launch+1,acquire=impact+1;
+            if(match.EndTick<acquire)
+                throw new InvalidDataException("Missing the step after impact.");
+            if(damaged.Count==0)
+                throw new InvalidDataException("No damaged Heavies in the staged opening.");
+            cursor.Advance(launch,match.Position(launch,beforeOrders:true));
+            var fired=game.WatchReport(RidgeWatch.All);
+            var directed=match.Inputs.Where(i=>i.Tick==match.StartTick && i.Origin==InputOrigin.Controller &&
+                i.Accepted && i.Order.Action==Maneuver.Attack && damaged.Contains(i.Order.X))
+                .Select(i=>(i.Order.Unit,i.Order.X)).ToHashSet();
+            var aims=fired.Units.Where(c=>c.Kind==Hull.Patrol && directed.Contains((c.Id,c.FiringAt)))
+                .ToDictionary(c=>c.Id,c=>c.FiringAt);
+            // Instant weapons can damage other targets in this same volley.
+            // Only credit casualties linked to these actual Guard launches.
+            var rounds=fired.Events.Where(e=>e.Tick==launch && e.Phase==RidgeEventPhase.Launch &&
+                aims.ContainsKey(e.Source) && e.Damage==0 && !e.Lethal).ToDictionary(e=>e.Serial,e=>e.Source);
+            cursor.Advance(impact,match.Position(impact,beforeOrders:true));
+            var arrived=game.WatchReport(RidgeWatch.All);
+            var killed=arrived.Events.Where(e=>e.Tick==impact && e.Phase==RidgeEventPhase.Impact &&
+                e.Lethal && e.Damage>0 && rounds.TryGetValue(e.LaunchSerial,out int shooter) &&
+                aims[shooter]==e.Target).Select(e=>e.Target).ToHashSet();
+            var released=aims.Where(p=>killed.Contains(p.Value)).Select(p=>p.Key).ToHashSet();
+            void CheckSimultaneous(Contact patrol)
+            {
+                if(released.Contains(patrol.Id) && patrol.FiringAt>0 && patrol.FiringAt!=aims[patrol.Id])
+                    throw new InvalidDataException("A patrol switched targets inside the simultaneous impact step.");
+            }
+            foreach(var c in arrived.Units) CheckSimultaneous(c);
             long before=kernel.BurstCombatWords;
-            cursor.Advance(first+1,match.Position(first+1,beforeOrders:true));
-            if(kernel.Failed || kernel.BurstCombatWords==before ||
-                !game.WatchReport(RidgeWatch.All).Units.Any(c=>c.Kind==Hull.Patrol && released.Contains(c.Id) &&
-                    c.AttackId<=0 && c.FiringAt>0 && !killed.Contains(c.FiringAt)))
+            cursor.Advance(acquire,match.Position(acquire,beforeOrders:true));
+            var next=game.WatchReport(RidgeWatch.All).Units.FirstOrDefault(c=>c.Kind==Hull.Patrol &&
+                released.Contains(c.Id) && c.AttackId<=0 && c.FiringAt>0 && !killed.Contains(c.FiringAt));
+            if(kernel.Failed || kernel.BurstCombatWords==before || next==null)
                 throw new InvalidDataException($"No packed automatic reacquisition after {killed.Count} Heavy losses " +
                     $"and {released.Count} released attacks. Try a larger crossfire roster. {kernel}");
+            // Moving the actual new aim back one step must fail.
+            RejectRecording(()=>CheckSimultaneous(next),"a replacement target before casualties committed");
         }
 
         // Keep the existing computer workload projection. Only a fully
@@ -966,18 +1063,37 @@ namespace Crossing
 
         private static void WatchDamageWindow(RecordedMatch original,int active,int seats)
         {
-            int ticks=BattleEvent.RetentionTicks+1;
+            // The short bridge shot crosses on the first sweep after
+            // launch. Age the impact itself through the complete cue window.
+            const int ticks=BattleEvent.RetentionTicks+2;
             foreach(bool fire in new[]{false,true})
             {
                 var game=original.Fork(original.StartTick,0);
-                game.StageWatchDamageControl(fire,ticks);
+                int patrol=game.StageWatchDamageControl(fire,ticks);
                 var opening=game.WatchReport(RidgeWatch.All);
                 using var recording=Scenario.Record(game,watch:true);
                 game.WatchTick();
                 var first=game.WatchReport(RidgeWatch.All);
-                long hit=first.Events.Where(e=>e.Tick>opening.Tick).Sum(e=>(long)e.Damage);
-                Require((hit>0)==fire,"Unexpected opening volley.");
-                for(int i=1;i<ticks;i++) game.WatchTick();
+                var launches=first.Events.Where(e=>e.Tick==first.Tick && e.Phase==RidgeEventPhase.Launch).ToArray();
+                Require(launches.Length==(fire ? 1 : 0) && game.WatchDamage==0 &&
+                    first.Events.All(e=>e.Tick<=opening.Tick || e.Damage==0) &&
+                    (!fire || launches[0].Source==patrol && launches[0].Target==-1 && !launches[0].Lethal),
+                    "Expected a damage-free launch step and only the armed patrol firing.");
+                int target=first.Units.Single(u=>u.Id==patrol).FiringAt;
+                game.WatchTick();
+                var arrival=game.WatchReport(RidgeWatch.All);
+                var hits=arrival.Events.Where(e=>e.Tick==arrival.Tick && e.Damage>0).ToArray();
+                long hit=hits.Sum(e=>(long)e.Damage);
+                Require(hits.Length==(fire ? 1 : 0) && game.WatchDamage==hit &&
+                    (!fire || hits[0].Phase==RidgeEventPhase.Impact && hits[0].Target==target &&
+                        hits[0].LaunchSerial==launches[0].Serial && arrival.Events.Any(e=>
+                            e.Tick==arrival.Tick && e.Phase==RidgeEventPhase.Segment &&
+                            e.LaunchSerial==launches[0].Serial && e.Serial<hits[0].Serial)),
+                    "Expected exactly the linked swept hit, or no damage on the repair-only cut.");
+                for(int i=2;i<ticks-1;i++) game.WatchTick();
+                var retained=game.WatchReport(RidgeWatch.All);
+                Require(retained.Events.Sum(e=>(long)e.Damage)==hit,"Impact expired before its final retained tick.");
+                game.WatchTick();
                 var final=game.WatchReport(RidgeWatch.All);
                 Require(final.Tick==opening.Tick+ticks && final.Events.All(e=>e.Damage==0) &&
                     final.Events.Any(e=>e.Repaired>0) && game.WatchDamage==hit &&
@@ -1013,10 +1129,10 @@ namespace Crossing
 
         internal static void HistoryHost(string host)
         {
-            // Use a real deployment with a second automatic volley. The
+            // Use a real deployment with automatic reacquisition. The
             // checks worker and the server independently reconstruct it.
             const int seats=RidgeCapacity.Participants,active=2*RidgeCandidateKernel.Width*seats;
-            var history=ActiveRoster(active,seats,2,crossfire:true);
+            var history=ActiveRoster(active,seats,CrossfireTicks,crossfire:true);
             var bytes=history.Encode();
             var end=history.Fork(history.EndTick);
             using var receipt=new MemoryStream();
@@ -1063,7 +1179,7 @@ namespace Crossing
         }
 
         // Independent oracle for the short, stationary-economy control. Its
-        // actors survive both ticks and all shots still fit the Full history.
+        // actors survive the cut and every firing event fits the Full history.
         // Later crossfire and long-window controls deliberately violate these
         // assumptions, which is why the real counters run at ordered commit.
         private static void CheckActivity(RecordedMatch history,Duel end,RidgeWatchActivity activity)
@@ -1092,9 +1208,13 @@ namespace Crossing
                     { working.Add(u.Id); now.Add(u.Id); }
                     previous[u.Id]=u;
                 }
-                foreach(var hit in view.Events)
-                    if(hit.Tick==tick && hit.Damage>0 && previous.ContainsKey(hit.Source))
-                    { firing.Add(hit.Source); now.Add(hit.Source); }
+                // Firing commits activity even if the round later misses
+                // or is stopped. A swept terminal cannot credit a second shot.
+                foreach(var shot in view.Events)
+                    if(shot.Tick==tick && !shot.IsRepair &&
+                        shot.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Instant &&
+                        previous.ContainsKey(shot.Source))
+                    { firing.Add(shot.Source); now.Add(shot.Source); }
                 foreach(var item in history.Inputs)
                     if(item.Tick==tick-1 && item.Accepted && item.Origin==InputOrigin.Controller &&
                         previous.ContainsKey(item.Order.Unit))
@@ -1112,20 +1232,156 @@ namespace Crossing
             game.CheckWatchHandles(end);
         }
 
+        // Reuse one paired opening. A non-Direct return used to be offered
+        // for a tower while pending, then again on its last active leg.
+        // Keep a free worker alongside it so a silent planner cannot pass.
+        private static void CheckWorkerAuthority(RecordedMatch history)
+        {
+            const int seat=0;
+            var game=history.Fork(history.StartTick,0);
+            // The distant shuttle rows guarantee a short march, not a route
+            // to work. Free a founding harvester on its legal pickup approach.
+            var workers=game.View(seat).Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).ToArray();
+            var free=workers.First(c=>c.State==Work.Gather && c.NodeId>=0);
+            var crew=workers.Where(c=>c.State==Work.Move && c.Orders.Length>0).Take(4).ToArray();
+            var back=crew[0]; var direct=crew[1]; var careful=crew[2]; var manual=crew[3];
+            using var log=Scenario.Record(game,watch:true);
+            void Start(Contact c,OrderFlags flags=OrderFlags.None) =>
+                Require(game.Apply(seat,new Directive(Maneuver.March,c.Id,c.TargetX,c.TargetY,flags:flags)),
+                    $"Worker {c.Id} declined its clear lane.");
+            void Return(Contact c,OrderFlags flags=OrderFlags.None) =>
+                Require(game.Apply(seat,new Directive(Maneuver.March,c.Id,c.X,c.Y,flags:flags|OrderFlags.Append)),
+                    $"Worker {c.Id} declined its return.");
+            Start(free);
+            var released=game.View(seat).ReportedContact(free.Id)!;
+            Require(released.State==Work.Move && released.Flags==OrderFlags.None && released.Orders.Length==0,
+                "Expected an unqueued, non-direct march before automatic assignment.");
+            Start(back); Return(back);
+            Start(direct,OrderFlags.Direct);
+            Start(careful); Return(careful,OrderFlags.Cautious);
+            Start(manual); Return(manual,OrderFlags.Direct);
+            game.CheckMarchOffers(seat,free.Id,back.Id,direct.Id,careful.Id,manual.Id);
+            game.CaptureCheckpoint().Restore().CheckMarchOffers(seat,free.Id,back.Id,direct.Id,careful.Id,manual.Id);
+            game.Think(seat);
+            var orders=Enumerable.Range(0,log.InputCount).Select(log.Input)
+                .Where(i=>i.Origin==InputOrigin.Controller).ToArray();
+            Require(!orders.Any(i=>crew.Any(c=>c.Id==i.Order.Unit)),
+                "Automatic work attempted to replace a direct or pending march.");
+            Require(orders.Any(i=>i.Seat==seat && i.Order.Unit==free.Id && i.Accepted) &&
+                game.View(seat).ReportedContact(free.Id)?.State is Work.Build or Work.Gather,
+                $"No accepted automatic work for free crew {free.Id}.");
+            int leg=RenewalLegTicks(game);
+            for(int i=0;i<leg;i++) game.Step();
+            var restored=game.CaptureCheckpoint().Restore();
+            foreach(var branch in new[]{game,restored})
+            {
+                var view=branch.View(seat);
+                foreach(var c in new[]{back,careful,manual})
+                {
+                    var moving=view.ReportedContact(c.Id)!;
+                    var expected=c==manual ? OrderFlags.Direct :
+                        c==careful ? OrderFlags.Cautious|OrderFlags.Append : OrderFlags.Append;
+                    Require(moving.State==Work.Move && moving.X==c.TargetX && moving.TargetX==c.X &&
+                        moving.Orders.Length==0 && moving.Flags==expected,$"Lost active return policy {c.Id}.");
+                }
+                branch.CheckMarchOffers(seat,0,back.Id,careful.Id,manual.Id);
+            }
+            var stop=new Directive(Maneuver.Stop,back.Id);
+            Require(!game.Apply(1-seat,stop) && !game.Apply(seat,new Directive(Maneuver.March,back.Id,int.MaxValue,0)),
+                "Foreign or malformed replacement accepted.");
+            game.CheckMarchOffers(seat,0,back.Id);
+            Require(game.Apply(seat,stop),"Manual stop refused.");
+            game.CheckMarchOffers(seat,back.Id);
+            for(int i=0;i<leg;i++) { game.Step(); restored.Step(); }
+            var stopped=game.View(seat).ReportedContact(back.Id)!;
+            var returned=restored.View(seat).ReportedContact(back.Id)!;
+            Require(stopped.X==back.TargetX && stopped.State==Work.Idle && returned.X==back.X &&
+                returned.State==Work.Idle && returned.Flags==OrderFlags.None,"Stop or saved return lost.");
+            restored.CheckMarchOffers(seat,back.Id);
+            log.Capture().Verify();
+        }
+
+        // Reuse the mixed opening instead of regenerating a second survey.
+        // A revealed Heavy several valleys away used to trigger one whole-map
+        // search per firing position, while a nearby patrol needs an actual shot.
+        // Revisit the witnesses if the formation or target priorities change.
+        private static void CheckManeuverOrders(Duel opening,RecordedMatch history)
+        {
+            CheckWorkerAuthority(history);
+            int shots=0,approaches=0;
+            int actor=-1,owner=-1,enemy=-1;
+            Contact? guard=null;
+            long Gap(int x,int y,Contact c) => (long)(x-c.X)*(x-c.X)+(long)(y-c.Y)*(y-c.Y);
+            for(int seat=0;seat<opening.SeatCount;seat++)
+            {
+                var view=opening.View(seat);
+                opening.CheckCrewOffers(view);
+                var seen=view.Units.Where(c=>view.Hostile(c.Seat) && c.Kind==Hull.Heavy).ToArray();
+                foreach(var input in history.Inputs.TakeWhile(i=>i.Tick==history.StartTick))
+                {
+                    if(input.Seat!=seat || input.Origin!=InputOrigin.Controller) continue;
+                    var order=input.Order;
+                    var unit=view.ReportedContact(order.Unit);
+                    if(unit==null || unit.Kind!=Hull.Patrol || unit.State!=Work.Move) continue;
+                    int sight=RidgeAdvance.Sight(view,unit.Kind);
+                    long chase=(long)sight+FrontierCampus.ReactionSeconds*unit.Speed;
+                    if(order.Action==Maneuver.Attack && view.ReportedContact(order.X) is { } foe)
+                    {
+                        var shot=RidgeTargeting.Line(unit,foe);
+                        if(shot.Square>Math.Max((long)unit.Reach*unit.Reach,chase*chase))
+                            throw new InvalidDataException("Requested an exact firing position outside local pursuit.");
+                        if(input.Accepted && shot.Within(view.Layout,unit.Reach))
+                        {
+                            shots++;
+                            guard??=unit;
+                        }
+                    }
+                    if(!input.Accepted || order.Action!=Maneuver.March || seen.Length==0) continue;
+                    var heavy=seen.OrderBy(c=>Gap(unit.X,unit.Y,c)).First();
+                    long start=Gap(unit.X,unit.Y,heavy);
+                    if(start<=chase*chase || Gap(order.X,order.Y,unit)>(long)sight*sight ||
+                        Gap(order.X,order.Y,heavy)>=start) continue;
+                    approaches++;
+                    actor=unit.Id; owner=seat; enemy=heavy.Id;
+                }
+            }
+            if(guard==null || approaches==0) throw new InvalidDataException("Missing local fire or advancing survey leg.");
+            // The policy belongs only to fresh AI. A player can still select the
+            // distant target by ID. A hostile seat cannot order the same patrol.
+            using var recording=Scenario.Record(opening,watch:true);
+            // Automatic defence must still fire while an individual order
+            // and its pending return are in force. No AI turn on this branch.
+            var march=new Directive(Maneuver.March,guard.Id,guard.X,guard.Y,
+                flags:OrderFlags.Direct|OrderFlags.Append);
+            Require(opening.Apply(guard.Seat,march),"Rejected pending return.");
+            opening.Step();
+            var viewAfter=opening.View(guard.Seat);
+            var moving=viewAfter.ReportedContact(guard.Id)!;
+            Require(moving.State==Work.Move && moving.AttackId<0 && moving.Orders.Length==1 &&
+                moving.Orders[0].Equals(march) && viewAfter.Events.Any(e=>e.Source==guard.Id &&
+                    e.Tick==viewAfter.Tick && e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Instant),
+                "Automatic fire missing or displaced a queued return.");
+            var manual=new Directive(Maneuver.Attack,actor,enemy,flags:OrderFlags.Direct);
+            Require(!opening.Apply(1-owner,manual) && opening.Apply(owner,manual) &&
+                opening.View(owner).ReportedContact(actor)?.AttackId==enemy,"Manual attack authority or target lost.");
+            recording.Capture().Verify();
+            Console.WriteLine($"Verified mixed AI shots={shots} advancing={approaches}, exact manual attack and hostile refusal.");
+        }
+
         // The opening can be busy while its workers run out of orders a few
         // ticks later. Check the actual restored queues and return travel, not
-        // just the option or final displacement. AI may replace any order.
+        // just the option or final displacement. Account for later accepted orders.
         private static void CheckWorkerShuttle(RecordedMatch history,HashSet<int>? founders=null)
         {
             int duration=history.EndTick-history.StartTick;
             var cursor=history.Open(history.StartTick,0);
             var opening=cursor.Game.WatchReport(RidgeWatch.All);
-            if(founders!=null && opening.Layout.Coast is { } coast)
+            if(founders!=null)
             {
                 var homes=opening.Units.Where(c=>c.Kind==Hull.Base).ToDictionary(c=>c.Seat);
                 foreach(var actor in opening.Units)
                     if(RidgeStats.Mobile(actor.Kind))
-                        CheckLandAccess(coast,actor.X,actor.Y,homes[actor.Seat]);
+                        CheckLandAccess(opening.Layout.Coast,actor.X,actor.Y,homes[actor.Seat]);
             }
             var starts=new Dictionary<int,(int X,int Y,int End)>();
             foreach(var u in opening.Units)
@@ -1237,6 +1493,50 @@ namespace Crossing
             return pairs;
         }
 
+        private static bool GuardHit(DuelView sample,int issued,(int Guard,int Patrol) pair) =>
+            sample.Events.Any(e=>e.Tick>issued && e.Tick<=issued+sample.Config.ThinkTicks &&
+                e.Phase==RidgeEventPhase.Instant && !e.IsRepair && e.Damage>0 &&
+                e.Source==pair.Guard && e.Target==pair.Patrol);
+
+        private static void CheckGuardFire(DuelView sample,int issued,HashSet<(int Guard,int Patrol)> assigned)
+        {
+            if(!assigned.Any(pair=>GuardHit(sample,issued,pair)))
+                throw new InvalidDataException("No confirmed opening guard hit on an assigned forward patrol.");
+        }
+
+        // A close legal start isolates the first decision from pursuit. Move
+        // one home eight metres on this survey, then let the game deploy both
+        // crews. Ordinary starts below still have to pursue and hit their foes.
+        private static void CheckMusterFire(RidgeDeployment source)
+        {
+            const int rival=3,approachMm=8000;
+            var starts=Enumerable.Range(0,source.Roster.Count).Select(i=>source[i]).ToArray();
+            var site=starts[rival];
+            starts[rival]=new RidgeStart(site.Bank,site.Basin,site.X,site.Y-approachMm,site.Heading);
+            var game=new Duel(RidgeDeployment.Restore(source.Roster,source.Map,source.Config,starts));
+            game.OpenAudience();
+            game.WatchTick();
+            using var recording=Scenario.Record(game,watch:true);
+            for(int tick=0;tick<game.Config.ThinkTicks;tick++) game.WatchTick();
+            var history=recording.Capture();
+            var cursor=history.Open(history.StartTick,0);
+            var assigned=MusterAttacks(history,cursor.Game);
+            var opening=cursor.Game.WatchReport(RidgeWatch.All);
+            RejectRecording(()=>CheckGuardFire(opening,history.StartTick,assigned),"damage before the guard assignment");
+            cursor.Advance(history.EndTick,history.InputCount);
+            CheckGuardFire(cursor.Game.WatchReport(RidgeWatch.All),history.StartTick,assigned);
+            Console.WriteLine($"PASS first-interval fire after {assigned.Count} close guard assignments.");
+        }
+
+        // A wider map used to fill a complete maneuver workload from
+        // only the first few ranks. Check the actual recorded mobile mix
+        // before interpreting any service, AI or combat measurements.
+        private static void CheckWatchRoles(DuelView opening)
+        {
+            foreach(var kind in new[]{Hull.Worker,Hull.Patrol,Hull.Scout,Hull.Heavy})
+                Require(opening.Units.Any(u=>u.Kind==kind),$"Missing {kind} in the mixed Watch opening");
+        }
+
         // The first queued return proves movement. This compact replay also
         // covers repeated decisions, combat and an actual second harvest.
         // Revisit the sample interval if standard planning or haul times change.
@@ -1244,14 +1544,20 @@ namespace Crossing
         {
             var cursor=history.Open(history.StartTick,0);
             var prior=cursor.Game.WatchReport(RidgeWatch.All);
+            CheckWatchRoles(prior);
             int seats=prior.SeatCount,interval=prior.Config.ThinkTicks;
             var guards=MusterAttacks(history,cursor.Game);
-            void CheckGuard(DuelView sample)
+            // On ordinary starts the guards begin outside range. Credit only
+            // the current authorized assignment in each decision interval.
+            var pursuit=guards.ToDictionary(p=>p.Guard,p=>p.Patrol);
+            bool retargeted=false;
+            if(seats==RidgeCapacity.Participants)
             {
-                if(!sample.Events.Any(e=>e.Tick>history.StartTick && e.Damage>0 && guards.Contains((e.Source,e.Target))))
-                    throw new InvalidDataException("No confirmed opening guard hit on an assigned forward patrol.");
+                var deployment=cursor.Game.Deployment!;
+                Require(guards.Select(p=>deployment[prior.ReportedContact(p.Guard)!.Seat].Bank).Distinct().Count()==
+                    RidgeMap.Banks,"Missing an opening guard pursuit on one bank.");
+                CheckMusterFire(deployment);
             }
-            RejectRecording(()=>CheckGuard(prior),"opening damage before the guard assignment");
             var founders=prior.Units.Where(c=>c.Kind==Hull.Worker && c.NodeId>=0)
                 .ToDictionary(c=>c.Id,c=>c.NodeId);
             var delivered=new HashSet<int>();
@@ -1280,21 +1586,40 @@ namespace Crossing
                     var item=history.Inputs[input++];
                     if(item.Origin==InputOrigin.Decision && item.Tick==prior.Tick) decisions.Add(item.Seat);
                     if(item.Origin!=InputOrigin.Controller || !item.Accepted) continue;
+                    int id=item.Order.Unit;
+                    if(seats==RidgeCapacity.Participants && item.Tick!=history.StartTick && pursuit.ContainsKey(id))
+                    {
+                        var view=cursor.Game.View(item.Seat);
+                        var foe=view.ReportedContact(item.Order.X);
+                        if(item.Tick!=prior.Tick || item.Order.Action!=Maneuver.Attack ||
+                            view.ReportedContact(id)?.Seat!=item.Seat ||
+                            foe==null || foe.Kind!=Hull.Patrol || !view.Hostile(foe.Seat))
+                            throw new InvalidDataException($"Invalid guard assignment for {id} at {item.Tick}.");
+                        pursuit[id]=foe.Id;
+                    }
                     if(item.Order.Action is Maneuver.March or Maneuver.Attack) directed.Add(item.Order.Unit);
                     else directed.Remove(item.Order.Unit);
                 }
                 cursor.Advance(tick,end);
                 var report=cursor.Game.WatchReport(RidgeWatch.All);
                 var old=prior.Units.ToDictionary(c=>c.Id);
-                if(rounds==0)
+                if(seats==RidgeCapacity.Participants)
                 {
-                    if(seats==RidgeCapacity.Participants)
+                    foreach(var (guard,patrol) in pursuit)
                     {
-                        CheckGuard(report);
-                        Console.WriteLine($"PASS guard fire after {guards.Count} forward patrol assignments.");
+                        var lead=report.ReportedContact(guard);
+                        var target=report.ReportedContact(patrol);
+                        if(lead==null || target==null || lead.State!=Work.Attack || lead.AttackId!=patrol)
+                            throw new InvalidDataException($"Lost guard {guard} assignment to {patrol} at {tick}.");
+                        if((lead.X,lead.Y)==(old[guard].X,old[guard].Y) &&
+                            (rounds==0 || !RidgeTargeting.Line(lead,target).Within(report.Layout,lead.Reach)))
+                            throw new InvalidDataException($"Guard {guard} stalled on approach to {patrol} through tick {tick}.");
+                        if(!guards.Contains((guard,patrol)) && GuardHit(report,prior.Tick,(guard,patrol)))
+                            retargeted=true;
                     }
-                    else RejectRecording(()=>CheckGuard(report),"unrelated fire as an assigned guard hit");
                 }
+                else if(rounds==0)
+                    RejectRecording(()=>CheckGuardFire(report,prior.Tick,guards),"unrelated fire as an assigned guard hit");
                 if(decisions.Count!=seats || !report.Events.Any(e=>e.Tick>prior.Tick && e.Damage>0) ||
                     !report.Units.Any(c=>c.Kind is Hull.Patrol or Hull.Scout or Hull.Heavy &&
                         directed.Contains(c.Id) && old.TryGetValue(c.Id,out var before) && (c.X!=before.X || c.Y!=before.Y)))
@@ -1323,6 +1648,11 @@ namespace Crossing
             }
             Require(unpaid,"Missed the negative control before the first alloy delivery.");
             CheckDistricts();
+            if(seats==RidgeCapacity.Participants)
+            {
+                Require(retargeted,"No confirmed fire on an authorized guard retarget.");
+                Console.WriteLine($"PASS {guards.Count} ordinary guard pursuits including a confirmed retarget.");
+            }
             Console.WriteLine($"PASS {rounds} mixed intervals on {seats} seats, {renewed.Count} returning harvesters " +
                 $"across {districts.Count} districts. Alloy credits {string.Join(',',ledger)}.");
         }
@@ -1459,10 +1789,10 @@ namespace Crossing
 
         // Exercise both an AI cut with player renewals and an intervening one.
         // The rejected commands below exist only in detached archive copies.
-        private static void CheckRenewalRoster(int active,int seats,bool relief=false)
+        private static void CheckRenewalRoster(int active,int seats)
         {
             const int ticks=2*RenewalWindow;
-            var history=RenewalRoster(active,seats,ticks,out var bytes,out _,relief);
+            var history=RenewalRoster(active,seats,ticks,out var bytes,out _);
             FreshRenewal(bytes,active);
             RejectRecording(()=>RidgeWatchWorkload.Read(bytes,active,seats,ticks),"renewals as computer-only play");
             var opening=history.Fork(history.StartTick,0);
@@ -1521,13 +1851,14 @@ namespace Crossing
             Require(from.State==Work.Idle && from.X!=away.X && away.X==first.Order.X &&
                 away.Y==from.Y && back.X==from.X && back.Y==from.Y && back.State==Work.Idle,
                 "The first controlled worker did not complete its own round trip.");
-            Console.WriteLine($"PASS staged renewal v{opening.View(0).Layout.BoardVersion}, "+
+            Console.WriteLine($"PASS staged renewal v{RidgeMap.Version}, "+
                 $"{active} actors on {seats} seats, first owner order at {first.Tick}, {history.InputCount} inputs.");
         }
 
         internal static void ActiveRosterChecks()
         {
-            const int active=100,ticks=2;
+            // Give the ordinary negative control the same time as crossfire.
+            const int active=100,ticks=CrossfireTicks;
             // Exactly one millimetre per tick, two ticks per leg. The queue
             // excludes the outbound order, including at its last legal slot.
             const int last=2*(DirectiveCodec.QueueLimit+1);
@@ -1555,7 +1886,8 @@ namespace Crossing
                 Reject(participants*limit+1,participants,ticks,"active");
                 Reject(active,participants,0,"ticks");
                 Reject(active,participants+1,ticks,"participants");
-                Reject(active,participants,ticks-1,"ticks",crossfire:true);
+                for(int shortCut=1;shortCut<CrossfireTicks;shortCut++)
+                    Reject(active,participants,shortCut,"ticks",crossfire:true);
                 // Test the installed human roster boundary through deployment.
                 // Opening the game needs only the founding crews. The small
                 // formation below exercises every order and worker slot.
@@ -1576,7 +1908,10 @@ namespace Crossing
                 var shuttle=ActiveRoster(columnSize,participants,Duel.Rate,shuttle:true);
                 var baseline=RidgeWatchWorkload.Read(shuttle.Encode(),columnSize,participants,Duel.Rate).Activity;
                 var maneuvers=ActiveRoster(columnSize,participants,Duel.Rate,maneuvers:true);
-                var mixedCut=maneuvers.Fork(maneuvers.StartTick,0).WatchReport(RidgeWatch.All);
+                var mixedStart=maneuvers.Fork(maneuvers.StartTick,0);
+                var mixedCut=mixedStart.WatchReport(RidgeWatch.All);
+                if(participants==RidgeCapacity.PairedSeats) CheckManeuverOrders(mixedStart,maneuvers);
+                CheckWatchRoles(mixedCut);
                 var assigned=mixedCut.Units.Where(c=>c.Kind==Hull.Worker && c.NodeId>=0).Select(c=>c.Id).ToHashSet();
                 // A clear legal scout start can still be on the wrong landmass.
                 var coast=mixedCut.Layout.Coast ?? throw new Exception("Expected the coastal workload.");
@@ -1594,11 +1929,10 @@ namespace Crossing
                 // A half-column keeps the multi-decision control small.
                 // Allow time for pickup, transport and another harvest.
                 CheckRenewalRoster(columnSize/2,participants);
-                // The relief opening can assign every half-column worker to
-                // an AI job on eight seats. Keep the historical control and
-                // exercise the same owner checks with a full column there.
+                // A full column also exercises renewal when eight seats
+                // can fill every smaller column with AI jobs.
                 if(participants==RidgeCapacity.Participants)
-                    CheckRenewalRoster(columnSize,participants,relief:true);
+                    CheckRenewalRoster(columnSize,participants);
                 var renewed=ActiveRoster(columnSize/2,participants,3*RidgeConfig.Standard.GatherTicks,maneuvers:true);
                 CheckRenewals(RecordedMatch.Read(renewed.Encode()));
                 var bytes=ActiveRoster(active,participants,ticks).Encode();
@@ -1759,15 +2093,15 @@ namespace Crossing
             // after the first volley. Exercise ordinary workload admission
             // and all AI inputs from the archived pre-decision opening.
             const int crossfireSeats=RidgeCapacity.Participants, mixed=2*RidgeCandidateKernel.Width*crossfireSeats;
-            var source=ActiveRoster(mixed,crossfireSeats,ticks,crossfire:true).Encode();
-            var crossfireWorkload=RidgeWatchWorkload.Read(source,mixed,crossfireSeats,ticks);
+            var source=ActiveRoster(mixed,crossfireSeats,CrossfireTicks,crossfire:true).Encode();
+            var crossfireWorkload=RidgeWatchWorkload.Read(source,mixed,crossfireSeats,CrossfireTicks);
             var live=crossfireWorkload.Open(out var capture);
             using(capture)
             {
                 var front=live.Observe(RidgeWatch.All);
                 Require(ClearRosterCut(front.Layout,front.Units.Where(c=>RidgeStats.Mobile(c.Kind)).ToArray()),
                     "Crossfire swept lanes intersect.");
-                live.PollLive((ticks*1_000_000L+Duel.Rate-1)/Duel.Rate);
+                live.PollLive((CrossfireTicks*1_000_000L+Duel.Rate-1)/Duel.Rate);
                 while(live.Tick<crossfireWorkload.EndTick)
                 {
                     live.DrainLive();

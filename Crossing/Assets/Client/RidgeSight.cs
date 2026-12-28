@@ -95,7 +95,7 @@ namespace Crossing
             coverageReport=null;
             rig.Apertures=0;
             rig.PlantAperture=default;
-            if(report==null || !report.Layout.WorldScale || !ReferenceEquals(report,view) || report.Seat!=Seat) return;
+            if(report==null || !ReferenceEquals(report,view) || report.Seat!=Seat) return;
             rig.PlantAperture=PlantWindow(report,selection,watch);
             if(selection==null || watch || report.PublicAudience) return;
             coverageReport=report;

@@ -57,8 +57,8 @@ namespace Crossing
 
         // A side's building allowance belongs to the rules, never to an
         // individual actor or a future trainee's quoted stats.
-        internal RidgeSetting(Hull building, string key, string label, int initial, int maximum)
-            : this("Buildings", key, label, initial, 1, maximum, 1, "")
+        internal RidgeSetting(Hull building, string key, string label)
+            : this("Buildings", key, label, RidgeCapacity.Sites, 1, RidgeCapacity.Sites, 1, "")
         {
             Role = building;
             Stat = RidgeStat.BuildingLimit;
@@ -91,7 +91,7 @@ namespace Crossing
 
     // Only a resolved actor contact has an outcome. Zero hull loss can
     // follow from integer rounding alone. It proves neither a deflection
-    // nor a damaged component. Original events keep their original shape.
+    // nor a damaged component.
     public enum RidgeImpactOutcome : byte { None, ZeroHull, Hull, BraceHit, BraceRepair }
 
     internal readonly struct RidgeImpactResult
@@ -105,31 +105,20 @@ namespace Crossing
             Outcome=damage==0 ? RidgeImpactOutcome.ZeroHull : RidgeImpactOutcome.Hull;
         }
 
-        internal static bool Known(RidgeCombatRules rules) =>
-            rules is RidgeCombatRules.Original or RidgeCombatRules.District || rules.Travels();
-
-        internal static void Validate(RidgeCombatRules rules)
+        internal static int Adjust(int amount,int percent)
         {
-            if(!Known(rules))
-                throw new ArgumentOutOfRangeException(nameof(rules));
-        }
-
-        internal static int Adjust(int amount,int percent,RidgeCombatRules rules)
-        {
-            Validate(rules);
             if(amount<0) throw new ArgumentOutOfRangeException(nameof(amount));
             if(percent<0) throw new ArgumentOutOfRangeException(nameof(percent));
-            int scaled=RidgeConfig.Scale(amount,percent);
-            return rules==RidgeCombatRules.Original && amount>0 ? Math.Max(1,scaled) : scaled;
+            return RidgeConfig.Scale(amount,percent);
         }
 
         // Preserve the separate half-up rounding points for counters,
         // facing with cover, and post protection. Never re-floor a zero.
-        internal static RidgeImpactResult Resolve(int counter,int protection,int shelter,RidgeCombatRules rules)
+        internal static RidgeImpactResult Resolve(int counter,int protection,int shelter)
         {
             if((uint)shelter>100) throw new ArgumentOutOfRangeException(nameof(shelter));
-            int protectedHit=Adjust(counter,protection,rules);
-            return new RidgeImpactResult(shelter==0 ? protectedHit : Adjust(protectedHit,100-shelter,rules));
+            int protectedHit=Adjust(counter,protection);
+            return new RidgeImpactResult(shelter==0 ? protectedHit : Adjust(protectedHit,100-shelter));
         }
     }
 
@@ -139,12 +128,11 @@ namespace Crossing
     {
         internal readonly Hull Attacker;
         internal readonly int Damage;
-        internal readonly RidgeCombatRules Rules;
         internal readonly int special,structure;
 
-        internal RidgeLaunchContext(Hull attacker,int damage,RidgeCombatRules rules,int special,int structure)
+        internal RidgeLaunchContext(Hull attacker,int damage,int special,int structure)
         {
-            Attacker=attacker; Damage=damage; Rules=rules;
+            Attacker=attacker; Damage=damage;
             this.special=special; this.structure=structure;
         }
 
@@ -155,21 +143,11 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 16, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 17, CoverIndex=106;
         public static int Count => settings.Length;
-        // Version widths refer to serialized prefixes, never to field lookups.
-        private const int WorksCount = 183;
-        private const int PermitCount = WorksCount + 1, PlacementCount = 187, CoastCount = 218, SpecialistCount = 295;
-        private const int MaxHeadquarters = 4, MaxDepots = 12, MaxTowers = 8;
-        public const int MaxDocks = 4, MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
+        public const int MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
         public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Banks;
         public const int MaxShoalPairs = RidgeCoast.ShoalCount / RidgeMap.Banks;
-        // Historical presets and recordings use these per-design ceilings.
-        // Current matches share the site pool defined by RidgeCapacity.
-        public const int MaxSupportBuildings = 10;
-        public const int MaxLandBuildingsPerSide = MaxHeadquarters + MaxDepots + MaxTowers + MaxSupportBuildings;
-        public const int MaxBuildingsPerSide = MaxLandBuildingsPerSide + MaxDocks;
-        private const int LegacyCount = 10, BalanceCount = 69, EncounterCount = 73, DepthCount = 82, StudyCount = 102, StandardCount = 109;
         public const int MaxTextLength = 32 * 1024;
 
         // The original per-role tables are the single source for stock stats.
@@ -195,7 +173,7 @@ namespace Crossing
         private static RidgeSetting TimeField(string label, Hull k, string? group = null) =>
             new RidgeSetting(k, RidgeStat.Duration, group ?? label, "ticks", label + " time", RidgeEconomy.Duration(k), 30, 1800, 30, " t");
 
-        private static RidgeSetting[] SharedSettings() => new RidgeSetting[CoastCount]
+        private static RidgeSetting[] SharedSettings() => new[]
         {
             // 0..9 retain the original preset order.
             new RidgeSetting("Economy", "startAlloy", "Start alloy", 220, 0, 2000, 10, "", false),
@@ -217,8 +195,8 @@ namespace Crossing
             new RidgeSetting("Deposits", "east.home", "East home", 5000, 100, 10000, 100, ""),
             new RidgeSetting("Deposits", "east.reserve", "East reserve", 6800, 100, 10000, 100, ""),
             new RidgeSetting("Deposits", "east.rare", "East rare", 1600, 20, 2000, 20, ""),
-            new RidgeSetting("Forces", "capacity", "Units per side", RidgeEconomy.Capacity, 9, RidgeEconomy.Capacity, 1, ""),
-            new RidgeSetting("Forces", "queueLimit", "Queue per works", RidgeEconomy.QueueLimit, 1, RidgeEconomy.QueueLimit, 1, ""),
+            new RidgeSetting("Forces", "capacity", "Units per side", RidgeCapacity.InitialMobile, 9, RidgeCapacity.Mobile, 1, ""),
+            new RidgeSetting("Forces", "queueLimit", "Queue per works", RidgeCapacity.InitialMobile, 1, RidgeCapacity.Queue, 1, ""),
             new RidgeSetting("Combat", "fireRatePercent", "Fire rate"),
             new RidgeSetting("Combat", "rangePercent", "Weapon range"),
             // 22..28 service and extraction. Repair values are absolute.
@@ -359,7 +337,7 @@ namespace Crossing
             new RidgeSetting("Civil works","relaySight","Local observation",12000,4000,18000,500," mm"),
             new RidgeSetting("Solo opponent","aiStyle","Strategy",0,0,2,1,""),
             new RidgeSetting("Solo opponent","aiMemory","Raid memory",900,0,5400,30," t"),
-            // New surveys only. A saved older survey keeps its opening regardless of this flag.
+            // Commissioning is locked when the match starts.
             new RidgeSetting("Commissioning","worksEnabled","Industrial support",1,0,1,1,"",false),
             new RidgeSetting("Commissioning","worksHP","Support strength",300,50,1200,25," HP"),
             new RidgeSetting("Commissioning","worksSpeed","Folded travel",2000,500,4500,100," mm/s"),
@@ -372,12 +350,11 @@ namespace Crossing
             new RidgeSetting("Terrace supply","worksPrime","Front deposit",200,10,1500,10," raw"),
             new RidgeSetting("Terrace supply","worksRelease","Rack draw per return",2,1,10,1," raw"),
             new RidgeSetting("Terrace supply","worksBuildPrice","Independent price",260,0,1000,10," alloy"),
-            new RidgeSetting("Crossings","outerLimit","Outer bridge limit",2,1,2,1,""),
-            new RidgeSetting(Hull.Base, "hqLimit", "HQs per side", 2, MaxHeadquarters),
-            new RidgeSetting(Hull.Depot, "depotLimit", "Depots per side", 6, MaxDepots),
-            new RidgeSetting(Hull.Tower, "towerLimit", "Towers per side", 6, MaxTowers),
-            // 187..208. Keep all older positions, including the land allowances.
-            new RidgeSetting(Hull.Dock, "dockLimit", "Docks per side", 2, MaxDocks),
+            new RidgeSetting("Crossings","outerLimit","Outer bridge limit",RidgeCapacity.Outer,1,RidgeCapacity.Outer,1,""),
+            new RidgeSetting(Hull.Base, "hqLimit", "HQs per side"),
+            new RidgeSetting(Hull.Depot, "depotLimit", "Depots per side"),
+            new RidgeSetting(Hull.Tower, "towerLimit", "Towers per side"),
+            new RidgeSetting(Hull.Dock, "dockLimit", "Docks per side"),
             HealthField("Dock", Hull.Dock), PriceField("Dock", Hull.Dock), TimeField("Dock", Hull.Dock),
             HealthField("Skimmer", Hull.Skimmer, "Workboats"), SpeedField("Skimmer", Hull.Skimmer, "Workboats"),
             MarineSight("Skimmer", Hull.Skimmer, "Workboats"),
@@ -405,9 +382,8 @@ namespace Crossing
             new RidgeSetting("Coastal ore", "shoalAlloy", "Shoal alloy", 8000, 500, MaxCoastAlloy, 100, " raw")
         };
 
-        // Keep the signed v14 prefix byte for byte. Each specialist has a single
-        // owner and exposes only its real capabilities. A tool without a gun
-        // cannot acquire one by editing the damage of another unit.
+        // Each specialist has a single owner and exposes only its real capabilities.
+        // A tool without a gun cannot acquire one by editing another unit's damage.
         private static RidgeSetting[] Catalogue()
         {
             var rows = new List<RidgeSetting>(SharedSettings())
@@ -427,7 +403,7 @@ namespace Crossing
                 rows.Add(TimeField(label, role, group));
                 if (design.Limit > 0)
                     rows.Add(new RidgeSetting(role, RidgeStat.BuildingLimit, group, "limit",
-                        label + " limit", design.Limit, 1, design.Limit, 1, ""));
+                        label + " limit", RidgeCapacity.Sites, 1, RidgeCapacity.Sites, 1, ""));
                 if (design.Speed > 0) rows.Add(SpeedField(label, role, group));
                 if (design.Damage > 0)
                 {
@@ -444,39 +420,28 @@ namespace Crossing
         }
 
         private static readonly RidgeSetting[] settings = Catalogue();
-        private static readonly RidgeSetting[] worldSettings = Array.ConvertAll(settings, s => s.AtScale(RidgeCapacity.Default));
-        // v17 widens the ranges for text presets and startup arguments.
-        // The fixed field layout and the hash of existing rules stay at v16.
-        public const int WorldVersion = 17;
         public static RidgeSetting Setting(int index) => settings[index];
-        public static RidgeSetting WorldSetting(int index) => worldSettings[index];
-
 
         // Bind once by stable preset key. Adding or moving an unrelated row
         // cannot change which setting a reader uses. The catalogue remains
         // the sole owner of serialization order, limits and initial values.
         private static readonly Dictionary<string,int> byKey = BindKeys();
         // A first read of Slot.Fog can itself initialize byKey. Construct
-        // presets only on demand, after the catalogue has been bound.
+        // Standard only on demand, after the catalogue has been bound.
         private static class Presets
         {
-            internal static readonly RidgeConfig Default,Standard;
-            static Presets()
-            {
-                Default=new RidgeConfig(Array.ConvertAll(settings,s=>s.Initial));
-                Standard=new RidgeConfig(Array.ConvertAll(worldSettings,s=>s.Initial));
-            }
+            internal static readonly RidgeConfig Standard;
+            static Presets() => Standard = new RidgeConfig(Array.ConvertAll(settings,s=>s.Initial));
         }
-        public static RidgeConfig Default => Presets.Default;
         public static RidgeConfig Standard => Presets.Standard;
 
         private static Dictionary<string,int> BindKeys()
         {
             var indices = new Dictionary<string,int>(settings.Length, StringComparer.Ordinal);
             for (int i=0; i<settings.Length; ++i) indices.Add(settings[i].Key,i);
-            // This public constant is also compiled into older board readers.
+            // Board readers share this fixed slot with the rules catalogue.
             if (indices["coverCount"] != CoverIndex)
-                throw new InvalidOperationException("Cover index requires a reviewed board migration.");
+                throw new InvalidOperationException("Cover index disagrees with the board layout.");
             return indices;
         }
 
@@ -831,24 +796,23 @@ namespace Crossing
             int index=Counters.Index(attacker,target);
             return index<0 ? direct : index==Slot.Siege || index==Slot.GuardVsBuilding ? structure : special;
         }
-        internal RidgeLaunchContext CaptureLaunch(Hull attacker,int damage,RidgeCombatRules rules)
+        internal RidgeLaunchContext CaptureLaunch(Hull attacker,int damage)
         {
             if(damage<=0) throw new ArgumentOutOfRangeException(nameof(damage));
             if(!RidgeStanding.Armed(attacker)) throw new ArgumentOutOfRangeException(nameof(attacker));
-            return new RidgeLaunchContext(attacker,damage,rules,
-                Shot(attacker,attacker==Hull.Patrol ? Hull.Heavy : Hull.Patrol,damage,rules),
-                Shot(attacker,Hull.Depot,damage,rules));
+            return new RidgeLaunchContext(attacker,damage,
+                Shot(attacker,attacker==Hull.Patrol ? Hull.Heavy : Hull.Patrol,damage),
+                Shot(attacker,Hull.Depot,damage));
         }
 
         // Minimum for a positive strike at a fully protected bearing.
-        // Derive it through the same rounding and floor as actual hits.
-        public static int PositiveHitFloor(RidgeCombatRules rules) => RidgeImpactResult.Adjust(1,0,rules);
+        // Derive it through the same rounding as actual hits.
+        public static int PositiveHitFloor() => RidgeImpactResult.Adjust(1,0);
 
-        public int Shot(Hull attacker,Hull target,int damage,RidgeCombatRules rules=RidgeCombatRules.Original)
+        public int Shot(Hull attacker,Hull target,int damage)
         {
             int index=attacker is Hull.Patrol or Hull.Heavy ? Counters.Index(attacker,target) : -1;
-            if(index>=0) return RidgeImpactResult.Adjust(damage,values[index],rules);
-            RidgeImpactResult.Validate(rules);
+            if(index>=0) return RidgeImpactResult.Adjust(damage,values[index]);
             if(damage<0) throw new ArgumentOutOfRangeException(nameof(damage));
             return damage;
         }
@@ -903,8 +867,7 @@ namespace Crossing
         internal int ProtectionPercent(int sector,bool covered)=>fieldTerms.Percent(sector,covered);
         internal int SensorPhase(int tick)=>fieldTerms.SensorPhase(RidgeTactics.Phase(this,tick));
 
-        public string Name => Equals(Standard) ? "Standard" : Equals(Default) ? "Classic" : "Custom";
-        public int PresetVersion { get; }
+        public string Name => Equals(Standard) ? "Standard" : "Custom";
         public int Hash { get; }
         public string Digest => Hash.ToString("X8", CultureInfo.InvariantCulture);
 
@@ -934,12 +897,7 @@ namespace Crossing
             ulong h = 14695981039346656037UL;
             void Add(int value) => h = unchecked((h ^ (uint)value) * 1099511628211UL);
             Add(Version);
-            PresetVersion = Version;
-            for (int i = 0; i < values.Length; i++)
-            {
-                if (values[i] > settings[i].Max) PresetVersion = WorldVersion;
-                Add(values[i]);
-            }
+            foreach (int value in values) Add(value);
             Hash = unchecked((int)(h ^ (h >> 32)));
         }
 
@@ -956,87 +914,57 @@ namespace Crossing
         public override int GetHashCode() => Hash;
         public int[] ToArray() => (int[])values.Clone();
 
-        public static bool TryCreate(int[]? draft, out RidgeConfig result) =>
-            TryCreate(draft, true, out result);
-
-        public static bool TryCreate(int[]? draft, bool worldScale, out RidgeConfig result)
+        public static bool TryCreate(int[]? draft, out RidgeConfig result)
         {
-            result = Default;
+            result = Standard;
             if (draft == null || draft.Length != Count) return false;
             var snapshot = (int[])draft.Clone();
-            var catalogue = worldScale ? worldSettings : settings;
-            bool standard = true, historical = true;
+            bool standard = true;
             for (int i = 0; i < Count; i++)
             {
-                if (!catalogue[i].Accepts(snapshot[i])) return false;
-                if (snapshot[i] != worldSettings[i].Initial) standard = false;
-                if (snapshot[i] != settings[i].Initial) historical = false;
+                if (!settings[i].Accepts(snapshot[i])) return false;
+                if (snapshot[i] != settings[i].Initial) standard = false;
             }
-            if (standard) result = Standard;
-            else if (!historical) result = new RidgeConfig(snapshot);
+            if (!standard) result = new RidgeConfig(snapshot);
             return true;
         }
 
-        public bool TrySet(int index, int value, out RidgeConfig result) =>
-            TrySet(index, value, PresetVersion == WorldVersion, out result);
-
-        public bool TrySet(int index, int value, bool worldScale, out RidgeConfig result)
+        public bool TrySet(int index, int value, out RidgeConfig result)
         {
             result = this;
-            var catalogue = worldScale ? worldSettings : settings;
-            if ((uint)index >= Count || !catalogue[index].Accepts(value)) return false;
+            if ((uint)index >= Count || !settings[index].Accepts(value)) return false;
             if (value == values[index]) return true;
             var copy = ToArray();
             copy[index] = value;
             // Speed affects later motion. The current cut observes positions,
             // headings and scanner state independently. Rebuild for all other
             // edits, including new rules until their dependencies are known.
-            var field=catalogue[index];
+            var field=settings[index];
             bool movement=field.Stat==RidgeStat.Speed || index==Slot.SpeedPercent;
             result = new RidgeConfig(copy,this,field.Role,movement);
             return true;
         }
 
-        // Canonical ASCII, safe as a single server launch argument. Upgrade
-        // only complete earlier versions. Preserve the old single outer permit.
+        // Canonical ASCII, safe as a single server launch argument.
         public string Encode()
         {
-            var text = new StringBuilder(PresetVersion.ToString(CultureInfo.InvariantCulture));
+            var text = new StringBuilder(Version.ToString(CultureInfo.InvariantCulture));
             foreach (int value in values)
                 text.Append(',').Append(value.ToString(CultureInfo.InvariantCulture));
             return text.ToString();
         }
 
-        private static int SizeFor(int version) => version switch
-        {
-            1 => LegacyCount, 2 => BalanceCount, 3 => EncounterCount, 4 => DepthCount, 5 => StudyCount, 6 => StandardCount, 7 => 124, 8 => 125, 9 => 149,
-            10 => 171, 11 => WorksCount, 12 => PermitCount, 13 => PlacementCount,
-            14 => CoastCount, 15 => SpecialistCount, Version or WorldVersion => Count, _ => 0
-        };
-
-        // Older imports inherit new building, coastal and specialist settings from Default.
-        // Only fields with historical defaults need fixes.
-        private static void RestoreLegacyDefaults(int[] draft, int supplied)
-        {
-            if (supplied == BalanceCount) draft[Slot.AttackStrength] = 5;
-            if (supplied <= WorksCount) draft[Slot.OuterLimit] = 1;
-        }
-
         public static bool TryParse(string? text, out RidgeConfig result)
         {
-            result = Default;
+            result = Standard;
             if (text == null || text.Length > 6 * Count + 8) return false;
             string[] parts = text.Split(',');
-            if (!WholeNumber(parts[0], out int version)) return false;
-            int count = SizeFor(version);
-            if (count == 0 || parts.Length != count + 1) return false;
-            var draft = Default.ToArray();
-            RestoreLegacyDefaults(draft, count);
-            for (int i = 0; i < parts.Length - 1; i++)
-            {
+            if (parts.Length != Count + 1 || !WholeNumber(parts[0], out int version) || version != Version)
+                return false;
+            var draft = new int[Count];
+            for (int i = 0; i < Count; i++)
                 if (!WholeNumber(parts[i + 1], out draft[i])) return false;
-            }
-            return TryCreate(draft, version == WorldVersion, out result);
+            return TryCreate(draft, out result);
         }
 
         private static bool WholeNumber(string number, out int value)
@@ -1055,13 +983,9 @@ namespace Crossing
             text.AppendLine("# Ridge match rules. Use whole numbers. A switch is 1 for on, 0 for off.");
             text.AppendLine("# Each accepted order locks its fee, training and deployment. Cancel before exit to recover payment.");
             text.AppendLine("# Bridge jobs reserve alloy on dispatch. Stop before arrival for a refund. Assembly and evacuation use their original quotes.");
-            if (PresetVersion == WorldVersion)
-            {
-                text.AppendLine("# outerLimit is shared across the map. Middle is separate. Lower limits preserve paid work, footings and repairs.");
-                text.AppendLine($"# Each side can hold {RidgeCapacity.Sites} building sites in total. Setting a type to that value removes its separate restriction.");
-                text.AppendLine($"# Each side starts with a limit of {RidgeCapacity.InitialMobile} mobile crews, including paid jobs and garrisons. The maximum is {RidgeCapacity.Mobile}.");
-            }
-            else text.AppendLine("# outerLimit covers North and South together across the map. Middle is separate. Lowering the limit preserves paid work, footings and repairs.");
+            text.AppendLine("# outerLimit is shared across the map. Middle is separate. Lower limits preserve paid work, footings and repairs.");
+            text.AppendLine($"# Each side can hold {RidgeCapacity.Sites} building sites in total. Setting a type to that value removes its separate restriction.");
+            text.AppendLine($"# Each side starts with a limit of {RidgeCapacity.InitialMobile} mobile crews, including paid jobs and garrisons. The maximum is {RidgeCapacity.Mobile}.");
             text.AppendLine("# Salvage is the share of a destroyed enemy guard or heavy available for worker recovery.");
             text.AppendLine("# Renewal adds one raw unit per active depleted land deposit per interval. Zero disables it. Shoals never renew.");
             text.AppendLine("# Power is continuous. Compute is simultaneous capacity. A shortage pauses the affected job.");
@@ -1092,10 +1016,10 @@ namespace Crossing
             text.AppendLine("# A worker pays for a repairable wreck once when the new crew can deploy. Stripping the first load forecloses capture.");
             text.AppendLine("# Phase length 0 keeps clear daylight. Day, rain, night and dawn cycle in simulation time. Game end never depends on weather.");
             text.AppendLine($"# Solo aiStyle 0 = {Style(0)}, 1 = {Style(1)}, 2 = {Style(2)}.");
-            text.Append("version=").AppendLine(PresetVersion.ToString(CultureInfo.InvariantCulture));
+            text.Append("version=").AppendLine(Version.ToString(CultureInfo.InvariantCulture));
             for (int i = 0; i < Count; i++)
             {
-                var f = PresetVersion == WorldVersion ? worldSettings[i] : settings[i];
+                var f = settings[i];
                 text.Append("# ").Append(f.Label).Append(f.Suffix)
                     .AppendFormat(CultureInfo.InvariantCulture, " [{0}..{1}] step {2}", f.Min, f.Max, f.Step)
                     .AppendLine(f.Live ? " live" : " setup only");
@@ -1106,16 +1030,15 @@ namespace Crossing
 
         public static bool TryImportText(string? text, out RidgeConfig result, out string error)
         {
-            result = Default;
+            result = Standard;
             if (text == null || text.Length > MaxTextLength)
             {
                 error = "Missing or oversized rules file.";
                 return false;
             }
-            var draft = Default.ToArray();
+            var draft = new int[Count];
             var seen = new bool[Count];
-            int expected = 0;
-            bool worldScale = false;
+            bool versionSeen = false;
             using var reader = new StringReader(text);
             int lineNumber = 0;
             while (reader.ReadLine() is string raw)
@@ -1132,13 +1055,12 @@ namespace Crossing
                 string key = line.Substring(0, equals).Trim();
                 if (key == "version")
                 {
-                    if (expected != 0 || value < 2 || SizeFor(value) == 0)
+                    if (versionSeen || value != Version)
                     {
-                        error = $"Line {lineNumber} repeats or changes the rules version.";
+                        error = $"Line {lineNumber} requires one declaration of rules version {Version}.";
                         return false;
                     }
-                    expected = SizeFor(value);
-                    worldScale = value == WorldVersion;
+                    versionSeen = true;
                     continue;
                 }
                 int index = IndexOf(key);
@@ -1150,26 +1072,19 @@ namespace Crossing
                 draft[index] = value;
                 seen[index] = true;
             }
-            if (expected == 0) { error = "Missing rules version."; return false; }
-            var catalogue = worldScale ? worldSettings : settings;
+            if (!versionSeen) { error = "Missing rules version."; return false; }
             for (int i = 0; i < Count; i++)
             {
-                if (i < expected && !seen[i]) { error = $"Missing {settings[i].Key}."; return false; }
-                if (i >= expected && seen[i])
-                {
-                    error = $"{settings[i].Key} is outside the declared rules version.";
-                    return false;
-                }
-                var field = catalogue[i];
-                if (seen[i] && !field.Accepts(draft[i]))
+                var field = settings[i];
+                if (!seen[i]) { error = $"Missing {field.Key}."; return false; }
+                if (!field.Accepts(draft[i]))
                 {
                     error = $"{field.Key} requires {field.Min} to {field.Max} in steps of {field.Step}.";
                     return false;
                 }
             }
-            RestoreLegacyDefaults(draft, expected);
             error = "";
-            return TryCreate(draft, worldScale, out result);
+            return TryCreate(draft, out result);
         }
 
         // Always derive from base values. A zero cost, passive weapon or fixed

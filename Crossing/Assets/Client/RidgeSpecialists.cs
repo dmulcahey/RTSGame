@@ -232,7 +232,7 @@ namespace Crossing
         private void RequestOperation(DuelView v,int actor,FieldOp op,int target)
         {
             if (v!=view || !OperationReady(v,actor) || (target>0 && operationTarget!=op)) return;
-            if (v.Layout.WorldScale && op is FieldOp.Relocate or FieldOp.Unload &&
+            if (op is FieldOp.Relocate or FieldOp.Unload &&
                 RidgeSelection.Find(v,actor)?.Kind==Hull.Mover)
             {
                 string reason=RidgeOrders.OperationNeed(v,selected,actor,op,target);
@@ -330,7 +330,7 @@ namespace Crossing
             if (v==null || !OperationReady(v,id)) return;
             string need=RidgeDesigns.Eligible(v,RidgeSelection.Find(v,id)!,kind);
             if (need.Length>0) { Notice(need); return; }
-            if (v.Layout.WorldScale && RidgeDesigns.Landmark(kind))
+            if (RidgeDesigns.Landmark(kind))
             {
                 BeginOperationSite(v,new Directive(Maneuver.Train,id,(int)kind));
                 return;
@@ -393,7 +393,7 @@ namespace Crossing
                 bool build=RidgeDesigns.Building(kind);
                 if (build ? actor.Kind!=Hull.Worker || !v.Layout.FreePlacement :
                     !RidgeDesigns.CanProduce(actor.Kind,kind)) continue;
-                string label=(build ? "Place " : v.Layout.WorldScale && RidgeDesigns.Landmark(kind) ? "Assemble " : "Train ")+design.Name;
+                string label=(build ? "Place " : RidgeDesigns.Landmark(kind) ? "Assemble " : "Train ")+design.Name;
                 string price=OperationPrice(v.Config.Price(kind),v.Config.RareCost(kind));
                 string time=JobTime(v.Config.Duration(kind));
                 if (build)

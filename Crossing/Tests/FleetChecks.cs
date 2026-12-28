@@ -11,35 +11,53 @@ namespace Crossing
         internal int FleetActor(int seat,Hull kind,(int X,int Y) p,int hp=0,bool loaded=false)
         {
             using var edit = new Scenario.Edit(this);
-            var u=RidgeAdd(seat,kind,p);
+            ShoreSite site=default;
+            if(kind==Hull.Dock && !layout.Coast.TryDock(p.X,p.Y,out site)) throw new Exception("Fixture shore");
+            var u=RidgeAdd(seat,kind,p,heading:site.Heading);
+            // Like a non-assembly launch, publish the same initial hull
+            // bearing that travel uses for the stationary obstacle.
+            if(RidgeConvoy.Large(kind)) u.Heading=TravelHeading(u);
             if(hp>0) u.Health=hp;
             if(loaded) {u.Cargo=7;u.LoadNode=RidgeLayout.HomeNode(homePads[seat]);}
-            if(kind==Hull.Dock)
-            {
-                if(!layout.Coast!.TryDock(p.X,p.Y,out var site)) throw new Exception("Fixture shore");
-                FaceOffshore(u,site);
-                RefreshBuildings();
-            }
+            if(kind==Hull.Dock) RefreshBuildings();
             return u.Id;
         }
     }
 
     public static partial class DuelChecks
     {
-        private static ShoreSite FleetShore(RidgeMap m,int seat)
+        private static ShoreSite FleetShore(RidgeMap m,int seat,Func<ShoreSite,bool>? accept=null)
         {
-            foreach(var edge in m.Coast!.Shores)
-                if(edge.Region==seat && edge.DY==-1)
-                    for(int a=13037;a<=edge.Length-13000;a+=4000)
-                    {
-                        var p=edge.At(a);
-                        if(!RidgeFleet.TryLanding(m,p.X,p.Y,out var s) ||
-                            !m.Coast!.TryDock(p.X,p.Y,out _) ||
-                            !m.Fits(RidgeSiting.Site(m,0,seat,Hull.Dock,p.X,p.Y))) continue;
-                        var far=s.At(35000);
-                        if(m.Coast!.Clear(s.Exit.X,s.Exit.Y,far.X,far.Y)) return s;
-                    }
-            throw new Exception("No shared clear pier and beach trial position");
+            var home=m.Home(seat);
+            foreach(var p in m.Coast.Beaches(seat,home.X,home.Y,dock:true)
+                .OrderBy(p=>(long)(p.X-home.X)*(p.X-home.X)+(long)(p.Y-home.Y)*(p.Y-home.Y)))
+            {
+                if(m.Blocked(p.Service.X,p.Service.Y) ||
+                    !m.Fits(RidgeSiting.Site(m,0,seat,Hull.Dock,p.X,p.Y,p.Heading)) ||
+                    !RidgeFleet.CanLaunch(m,p,seat)) continue;
+                var far=p.At(35000);
+                if(m.Coast.Clear(p.Exit.X,p.Exit.Y,far.X,far.Y) && (accept==null || accept(p))) return p;
+            }
+            throw new Exception("No clear trial pier or exit");
+        }
+
+        // Ferry ramps follow the exact shore normal. A dock follows a command
+        // bearing quantized to tenths of a degree and needs a different apron.
+        private static ShoreSite FleetLanding(RidgeMap map,int seat)
+        {
+            var home=map.Home(seat);
+            foreach(var beach in map.Coast.Beaches(seat,home.X,home.Y,dock:false))
+            {
+                var berth=beach.LandingBerth;
+                var start=beach.At(13500);
+                if(RidgeFleet.TryLanding(map,beach.X,beach.Y,out var lip) && lip.Landing==beach.Landing &&
+                    RidgeFleet.TryRamp(map,berth.X,berth.Y,out var reverse) && reverse.Landing==beach.Landing &&
+                    RidgeConvoy.Fits(map,Hull.Heavy,beach.Landing.X,beach.Landing.Y) &&
+                    RidgeConvoy.Fits(map,Hull.Worker,beach.Landing.X,beach.Landing.Y) &&
+                    RidgeConvoy.Clear(map,Hull.Lead,beach.At(-5000).X,beach.At(-5000).Y,beach.Landing.X,beach.Landing.Y) &&
+                    map.Coast.Clear(start.X,start.Y,berth.X,berth.Y)) return beach;
+            }
+            throw new InvalidOperationException("No trial ramp and ferry approach");
         }
 
         internal static void FleetChecks()
@@ -48,36 +66,43 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 int rival=1-seat;
-                var board=RidgeMap.Generate(68231,seat!=0).WithFrontier(true,true)
-                    .WithWilds(RidgeMap.FeederVersion).WithCoast();
+                var board=RidgeMap.Generate(68231,seat!=0);
                 Duel Start()
                 {
-                    var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,0,freePlacement:true,worldScale:false);
+                    var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,0,freePlacement:true);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Fleet readiness");
                     return d;
                 }
                 var d=Start();
-                var p=FleetShore(d.View(seat).Layout,seat);
-                int ferry=d.FleetActor(seat,Hull.Ferry,p.At(13500),1);
-                int heavy=d.FleetActor(seat,Hull.Heavy,p.Landing);
-                Order(d,seat,Maneuver.Land,ferry,p.X,p.Y);
+                var field=d.View(seat).Layout;
+                var p=FleetShore(field,seat);
+                var beach=FleetLanding(field,seat);
+                int ferry=d.FleetActor(seat,Hull.Ferry,beach.At(13500),1);
+                int heavy=d.FleetActor(seat,Hull.Heavy,beach.Landing);
+                Order(d,seat,Maneuver.Land,ferry,beach.X,beach.Y);
                 Require(!d.Apply(seat,new Directive(Maneuver.Shelter,heavy,ferry,0)),
                     "Moving ferry accepted boarder");
-                Until(d,180,()=>At(Actor(d,seat,ferry),p.LandingBerth) &&
+                Until(d,180,()=>At(Actor(d,seat,ferry),beach.LandingBerth) &&
                     Actor(d,seat,ferry).State==Work.Idle,"Empty ferry failed to reach lip");
                 Order(d,seat,Maneuver.Shelter,heavy,ferry);
-                Until(d,5,()=>d.View(seat).Residents.Length==1,"Heavy admission");
-                int worker=d.FleetActor(seat,Hull.Worker,p.Landing,loaded:true);
+                void Board(int actor,int slot)
+                {
+                    int walk=RidgeGangway.Length(d.View(seat).Own,slot,d.Scale)*Duel.Rate/Actor(d,seat,actor).Speed;
+                    Until(d,RidgeGangway.OpenTicks+walk+5,()=>d.View(seat).Residents.Any(r=>r.Id==actor && r.Ramp==0),
+                        $"Stowed passenger {actor}");
+                }
+                Board(heavy,0);
+                int worker=d.FleetActor(seat,Hull.Worker,beach.Landing,loaded:true);
                 int guard=Own(d,seat,Hull.Patrol).Id;
                 Order(d,seat,Maneuver.Shelter,worker,ferry);
                 Require(!d.Apply(seat,new Directive(Maneuver.Shelter,guard,ferry,0)),
                     "Two-place Heavy and one reserved place exceeded weight");
-                Until(d,5,()=>d.View(seat).Residents.Length==2,"Loaded worker admission");
+                Board(worker,1);
                 var held=ShelterPacket(d,seat);
-                Require(held.Residents.All(r=>r.Host==ferry && (r.Id==worker||r.Id==heavy)) &&
+                Require(held.Residents.Length==2 && held.Residents.All(r=>r.Host==ferry && (r.Id==worker||r.Id==heavy)) &&
                     held.Units.All(c=>c.Id!=worker && c.Id!=heavy) &&
                     !d.Apply(seat,new Directive(Maneuver.Stop,worker,0,0)),"Embarked identities");
-                int gun=d.FleetActor(rival,Hull.Cutter,p.Exit);
+                int gun=d.FleetActor(rival,Hull.Cutter,beach.Exit);
                 var seen=ShelterPacket(d,rival);
                 Require(seen.Residents.Length==0 && seen.Units.Any(c=>c.Id==ferry) &&
                     seen.Units.All(c=>c.Id!=heavy && c.Id!=worker),"Passenger disclosure");

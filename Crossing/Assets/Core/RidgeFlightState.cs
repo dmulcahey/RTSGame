@@ -10,19 +10,19 @@ namespace Crossing
         // against today's attacker, target, crew or visibility.
         private static class GuardArchive
         {
-            private static RidgeSetting Field(string key) => RidgeConfig.WorldSetting(RidgeConfig.IndexOf(key));
+            private static RidgeSetting Field(string key) => RidgeConfig.Setting(RidgeConfig.IndexOf(key));
             internal static readonly int MaxDamage=Boost(
                 RidgeConfig.Scale(Field("Patrol.damage").Max,Field("damagePercent").Max),
                 CrewInfo.TopRank*Field("veteranPercent").Max);
             internal static readonly RidgeSetting Heavy=Field("guardVsHeavy"), Building=Field("guardVsBuilding");
 
-            internal static bool Captured(int damage,int value,in RidgeSetting rule,RidgeCombatRules profile)
+            internal static bool Captured(int damage,int value,in RidgeSetting rule)
             {
                 // Counter settings are discrete. A min/max interval could
                 // admit a value no legal launch can produce.
                 for(int p=rule.Min;p<=rule.Max;p+=rule.Step)
                 {
-                    int result=RidgeImpactResult.Adjust(damage,p,profile);
+                    int result=RidgeImpactResult.Adjust(damage,p);
                     if(result>=value) return result==value;
                 }
                 return false;
@@ -98,13 +98,12 @@ namespace Crossing
                 MatchStream.Check(Tick-round.Tick<round.Path.Steps,"Expired round.");
 
                 var launch=round.Launch;
-                MatchStream.Check(io.Byte((byte)launch.Attacker)==(byte)Hull.Patrol &&
-                    io.Byte((byte)launch.Rules)==(byte)CombatRules,"Invalid launch profile.");
+                MatchStream.Check(io.Byte((byte)launch.Attacker)==(byte)Hull.Patrol,"Invalid launch attacker.");
                 int damage=io.Number(launch.Damage),special=io.Number(launch.special),structure=io.Number(launch.structure);
                 MatchStream.Check(damage>0 && damage<=GuardArchive.MaxDamage &&
-                    GuardArchive.Captured(damage,special,GuardArchive.Heavy,CombatRules) &&
-                    GuardArchive.Captured(damage,structure,GuardArchive.Building,CombatRules),"Invalid launch damage.");
-                round.Launch=new RidgeLaunchContext(Hull.Patrol,damage,CombatRules,special,structure);
+                    GuardArchive.Captured(damage,special,GuardArchive.Heavy) &&
+                    GuardArchive.Captured(damage,structure,GuardArchive.Building),"Invalid launch damage.");
+                round.Launch=new RidgeLaunchContext(Hull.Patrol,damage,special,structure);
 
                 // The source may be lost or an old launch cue may have expired.
                 // A zero link stays absent. Never infer it from current sight.

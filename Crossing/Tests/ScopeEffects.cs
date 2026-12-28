@@ -14,7 +14,7 @@ namespace Crossing
             int neighbour=Own(d,0,Hull.Patrol).Id;
             Order(d,0,Maneuver.Stance,guard,(int)FirePolicy.Free);
             d.Step();
-            var first=d.View(0).Events.Single(e=>e.Source==guard);
+            var first=CompleteGuardStrike(d,0,guard,heavy);
             Require(first.Damage==9 && Actor(d,1,heavy).Health==171,"Control volley");
             ChangeActor(d,guard,"Patrol.rangeMm",8000);
             ChangeActor(d,guard,"Patrol.periodTicks",15);
@@ -28,12 +28,29 @@ namespace Crossing
             Advance(d,31);
             Require(Actor(d,1,heavy).Health==171,"Personal range ineffective");
             ChangeActor(d,guard,"Patrol.rangeMm",9000);
-            d.Step();
-            Require(Actor(d,1,heavy).Health==153,"Personal volley damage ignored");
-            Advance(d,14);
-            Require(Actor(d,1,heavy).Health==153,"Early personal follow-up");
-            d.Step();
-            Require(Actor(d,1,heavy).Health==135,"Personal period ignored");
+            // The period governs launch cadence. Damage belongs to the
+            // later swept contact and must be linked to that launch.
+            int launch=d.Tick+1;
+            for(int i=0;i<2;i++)
+            {
+                int before=171-18*i;
+                while(d.Tick<launch-1)
+                {
+                    d.Step();
+                    Require(Actor(d,1,heavy).Health==before && d.View(0).Events.All(e=>
+                        e.Tick!=d.Tick || e.Source!=guard || e.Phase!=RidgeEventPhase.Launch),
+                        "Early personal follow-up");
+                }
+                d.Step();
+                var shot=d.View(0).Events.Single(e=>e.Tick==launch && e.Source==guard && e.Phase==RidgeEventPhase.Launch);
+                Require(Actor(d,1,heavy).Health==before && shot.Damage==0,"Personal damage applied on launch");
+                Until(d,RidgeFlightPath.LongestLife,()=>d.View(0).Events.Any(e=>
+                    e.Phase==RidgeEventPhase.Impact && e.LaunchSerial==shot.Serial),"Personal shot missed");
+                var hit=d.View(0).Events.Single(e=>e.Phase==RidgeEventPhase.Impact && e.LaunchSerial==shot.Serial);
+                Require(hit.Tick>launch && hit.Target==heavy && hit.Damage==18 &&
+                    Actor(d,1,heavy).Health==before-18,"Personal volley damage ignored");
+                launch+=15;
+            }
 
             var travel=Match(Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0)),solo:true);
             int slow=travel.SpanFixture(0,Hull.Patrol,0,-4000);

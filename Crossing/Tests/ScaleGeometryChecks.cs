@@ -29,11 +29,11 @@ namespace Crossing
                     ref readonly var axis=ref RidgeHeading.At(heading);
                     Require(DirectiveCodec.Bearing(heading) && Same(c,axis.Cos) && Same(s,axis.Sin) &&
                         Same(rc,axis.SiteCos) && Same(rs,axis.SiteSin),"Discrete heading basis changed");
-                    var site=new RidgeSite(true,1,0,kind,0,0,heading,profile);
+                    var site=new RidgeSite(1,0,kind,0,0,heading,profile);
                     Require(site.HalfX==Math.Ceiling(Math.Abs(rc)*shape.HalfX+Math.Abs(rs)*shape.HalfY) &&
                         site.HalfY==Math.Ceiling(Math.Abs(rs)*shape.HalfX+Math.Abs(rc)*shape.HalfY),
                         "Rotated footprint used the wrong profile or projection");
-                    var pier=new ShoreSite(0,0,1,0,0,true,heading,profile);
+                    var pier=new ShoreSite(0,0,1,0,0,heading,profile);
                     Require(pier.Along(1,0)==rs && pier.Along(0,1)==-rc,
                         "Pier should use the site basis");
                     var sweep=RidgeConvoy.SweepBody(kind,0,0,shape.Depth,0,heading,profile);
@@ -47,7 +47,7 @@ namespace Crossing
             var east=RidgeConvoy.SweepBody(kind,0,0,size.Depth,0,turn/4,map.Scale);
             Require(east.LocalHalfX==RidgeConvoy.Half(size.Width)+1 &&
                 RidgeHeading.At(turn/4).SiteCos==0,"Snapping the raw cardinal cosine loses swept clearance");
-            var natural=new ShoreSite(0,0,-1,0,0,true);
+            var natural=new ShoreSite(0,0,-1,0,0);
             Require(natural.Heading==3*turn/4 && natural.At(2,1)==(-2,-1),"Implicit shore direction");
             Require(!default(RidgeSite).SameOccupancy(new RidgeSite(0,0,default,0,0,0,0)),
                 "Zero heading must retain an identity basis");
@@ -110,7 +110,7 @@ namespace Crossing
                 Clip(0,1,site.LocalHalfY); Clip(0,-1,site.LocalHalfY);
                 foreach(var p in polygon)
                 {
-                    int z=(int)Math.Floor(p.Z+.5);
+                    int z=(int)Math.Round(p.Z,MidpointRounding.AwayFromZero);
                     low=Math.Min(low,z); high=Math.Max(high,z);
                 }
             }
@@ -139,7 +139,7 @@ namespace Crossing
                 int direction=Math.Sign(dy);
                 int dryX=direction*(int)Math.Floor(direction*contact);
                 var stand=new RidgeSite(-2,0,Hull.Depot,edge+pitch/2,y+pitch+map.Scale.Service(Hull.Worker),
-                    2*pitch,pitch,0,true);
+                    2*pitch,pitch,0);
                 Require(map.ExposedFrontage(stand).Any(p=>p.X==edge && p.Y==y) &&
                     map.Clear(dryX-direction,y,dryX,y) && !map.Clear(dryX-direction,y,dryX+direction,y),
                     $"Worker frontage on {map.Code} at {edge},{y}, last dry X {dryX}, blocked X {dryX+direction}");
@@ -148,7 +148,7 @@ namespace Crossing
                 {
                     RidgeSite At(int step) => new RidgeSite(-2,0,Hull.Depot,
                         x-(across ? Math.Sign(dy)*step : 0),y+(across ? 0 : Math.Sign(dx)*step),
-                        pitch/8,pitch/6,heading,true);
+                        pitch/8,pitch/6,heading);
                     int wet=0,dry=pitch/2;
                     if(!sea.OverlapsWater(At(wet)) || sea.OverlapsWater(At(dry))) continue;
                     while(dry-wet>1)
@@ -174,48 +174,61 @@ namespace Crossing
             throw new InvalidOperationException("No near-tangent dry control on "+map.Code);
         }
 
-        // Staged bearing checks on dry coastal faces. The coast falls
-        // seaward. Scan the two long faces at every wire mm so no bound
-        // or monotonicity assumption along a seam enters the oracle.
+        // A face can now rise or fall in either direction. Sample every
+        // rounded wire point along all four edges plus every enclosed
+        // coastal vertex, independently of the production bounds query.
         private static bool ReliefCoastPlate(RidgeMap map,int seat,bool rear)
         {
             const int pitch=RidgeMap.ReliefPitch,half=2*pitch;
-            var sea=map.Coast!;
+            var sea=map.Coast;
             int sign=seat==0 ? -1 : 1;
-            int distance=(rear ? sea.MaximumSideEnd-sea.SideStart : sea.MaximumNorthSlope)/2;
-            int near=distance-pitch,far=distance+pitch;
             (int X,int Y) At(int t,int d) => rear
                 ? (OriginX+sign*(sea.SideStart+d),t) : (OriginX+sign*t,map.ShelfTop-d);
-            int Height(int t,int d)
-            {
-                var p=At(t,d);
-                return sea.DryGrade(p.X,p.Y);
-            }
             int first=(rear ? map.ShelfTop : Bank)+half,last=(rear ? map.Bottom : sea.SideStart)-half;
-            int station=first,miss=int.MinValue;
+            int span=rear ? sea.MaximumSideEnd-sea.SideStart : sea.MaximumNorthSlope;
+            int hx=rear ? pitch : half,hy=rear ? half : pitch;
+            int best=int.MinValue;
+            (int X,int Y) centre=default;
+            for(int d=span/2;d>half && best<=0;d-=pitch)
             for(int t=first;t<=last;t+=pitch)
             {
-                int high=Height(t,near)-Math.Max(Height(t-half,near),Height(t+half,near));
-                int low=Math.Min(Height(t-half,far),Height(t+half,far))-Height(t,far);
-                int difference=Math.Max(high,low);
-                if(difference>miss) { station=t; miss=difference; }
+                var p=At(t,d);
+                if(!sea.Dry(p.X,p.Y,half,half)) continue;
+                int a=sea.DryGrade(p.X-hx,p.Y-hy),b=sea.DryGrade(p.X+hx,p.Y-hy);
+                int c=sea.DryGrade(p.X-hx,p.Y+hy),e=sea.DryGrade(p.X+hx,p.Y+hy);
+                int min=Math.Min(Math.Min(a,b),Math.Min(c,e)),max=Math.Max(Math.Max(a,b),Math.Max(c,e));
+                int h=sea.DryGrade(p.X,p.Y),miss=Math.Max(h-max,min-h);
+                if(miss>best) { centre=p; best=miss; }
             }
-            var centre=At(station,distance);
-            var lot=new RidgeSite(-2,seat,Hull.Base,centre.X,centre.Y,rear ? pitch : half,rear ? half : pitch,0,true);
+            Require(best>int.MinValue,$"No dry coastal plate on {map.Code}, bank {seat}, rear {rear}");
             int lo=int.MaxValue,hi=int.MinValue;
-            for(int t=station-half;t<=station+half;t++)
+            void Include(int dx,int dy)
             {
-                lo=Math.Min(lo,Height(t,far));
-                hi=Math.Max(hi,Height(t,near));
+                int z=sea.DryGrade(centre.X+dx,centre.Y+dy);
+                lo=Math.Min(lo,z); hi=Math.Max(hi,z);
             }
+            void Vertices(bool rotated)
+            {
+                int col=(centre.X-sea.Left)/pitch,row=(centre.Y-sea.Top)/pitch;
+                for(int x=col-2;x<=col+2;x++)
+                for(int y=row-2;y<=row+2;y++)
+                {
+                    int dx=Math.Abs(sea.Left+x*pitch-centre.X),dy=Math.Abs(sea.Top+y*pitch-centre.Y);
+                    if(rotated ? (dx+dy)*(dx+dy)>2*pitch*pitch : dx>hx || dy>hy) continue;
+                    Include(sea.Left+x*pitch-centre.X,sea.Top+y*pitch-centre.Y);
+                }
+            }
+            var lot=new RidgeSite(-2,seat,Hull.Base,centre.X,centre.Y,hx,hy,0);
+            for(int dx=-hx;dx<=hx;dx++) { Include(dx,-hy); Include(dx,hy); }
+            for(int dy=-hy;dy<=hy;dy++) { Include(-hx,dy); Include(hx,dy); }
+            Vertices(false);
             var actual=lot.Grade(map);
             Require(!sea.OverlapsWater(lot) && actual==(lo,hi),
                 $"Coast bearing {map.Code} at {centre}: expected {lo}..{hi}, found {actual}");
 
-            // On a 45-degree square the unrounded perimeter has constant
-            // Manhattan radius. Its rounded samples occupy just the two
-            // adjoining integer rings, clipped at the axial tips.
-            var diamond=new RidgeSite(-2,seat,Hull.Depot,centre.X,centre.Y,pitch,pitch,450,true);
+            // A 45-degree square has constant Manhattan radius. Its
+            // perimeter rounds to the two adjacent integer rings.
+            var diamond=new RidgeSite(-2,seat,Hull.Depot,centre.X,centre.Y,pitch,pitch,450);
             double radius=Math.Sqrt(2)*pitch;
             int tip=(int)Math.Round(radius);
             lo=int.MaxValue; hi=int.MinValue;
@@ -224,13 +237,129 @@ namespace Crossing
             {
                 int y=ring-Math.Abs(x);
                 if(y<0 || y>tip) continue;
-                int a=sea.DryGrade(centre.X+x,centre.Y+y),b=sea.DryGrade(centre.X+x,centre.Y-y);
-                lo=Math.Min(lo,Math.Min(a,b)); hi=Math.Max(hi,Math.Max(a,b));
+                Include(x,y); Include(x,-y);
             }
+            Vertices(true);
             actual=diamond.Grade(map);
             Require(!sea.OverlapsWater(diamond) && actual==(lo,hi),
                 $"Rotated coast bearing {map.Code} at {centre}: expected {lo}..{hi}, found {actual}");
-            return miss>0;
+            return best>0;
+        }
+
+        // The old channel strip rejected level, dry land even where the
+        // catchment departed from the centre. Independent clipping of the
+        // actual mesh must also reject wet roots and interior peaks. Keep
+        // this small local geometry control in SCALE as that terrain evolves.
+        private static void SoilAndTimberChecks(RidgeMap map)
+        {
+            const int pitch=RidgeMap.ReliefPitch;
+            bool dry=false,wet=false,steep=false;
+            // ClippedBearing is an inland-only oracle. Keep both outside
+            // rows of mesh vertices out of the coast and wake handoffs.
+            int inset=new RidgeSite(1,0,Hull.Tower,OriginX,0,437,map.Scale).HalfY+pitch;
+            for(int y=map.ShelfTop+inset;y<map.MainY-RidgeMap.DrainageStart-inset;y+=pitch)
+            {
+                var site=new RidgeSite(1,0,Hull.Tower,OriginX,y,437,map.Scale);
+                var clip=ClippedBearing(map,site);
+                var footing=site.Foundation(map);
+                Require((footing.Low,footing.High)==clip,$"Footprint extrema diverged at ({site.X},{y}): {footing} versus clipped {clip}");
+                if(clip.Low<=RidgeCoast.Water)
+                {
+                    Require(!footing.Supported && !map.Fits(site),"A wet bearing carried a tower");
+                    wet=true;
+                }
+                else if(clip.High-clip.Low>2*RidgeSite.MaxRetainingDepth)
+                {
+                    Require(!footing.Supported && !map.Fits(site),"A cliff carried a tower");
+                    steep=true;
+                }
+                else if(!dry && clip.High-clip.Low<=RidgeSite.MaxRelief &&
+                    map.SiteObstaclesClear(site) && !map.BridgeOverlap(site))
+                {
+                    Require(map.Fits(site) && !map.WithSites(new[]{site}).Fits(site),
+                        "Dry land in a meander rejected, or duplicate site admitted");
+                    dry=true;
+                }
+                if(dry && wet && steep) break;
+            }
+            Require(dry && wet && steep,$"Missing soil controls on {map.Code}: dry={dry}, wet={wet}, steep={steep}");
+
+            // No placement modifies the public survey. Only the installed
+            // plate clears a local root, including on a rotated footprint.
+            foreach(var tree in map.HighlandForest())
+            {
+                int x=tree.X,y=tree.Y;
+                var site=new RidgeSite(1,0,Hull.Tower,x,y,437,map.Scale);
+                if(!map.Fits(site) || !site.WorkFrontage(map).Any()) continue;
+                bool Free(RidgeMap field)=>field.TimberClear(x,y,x,y,0,0);
+                int r=(int)Math.Round(.002*tree.Radius*RidgeMap.FlareMmPerMetre);
+                Require(!Free(map) && !map.TimberClear(x-pitch,y,x+pitch,y,0,0,out var hit) &&
+                    (hit.X,hit.Y)==(x,y) && hit.Radius==r &&
+                    !map.TimberClear(x+r,y,x+r,y,0,0) && map.TimberClear(x+r+1,y,x+r+1,y,0,0),
+                    "A stem vanished, changed size or blocked yielding ground beyond its base");
+                var field=map.WithSites(new[]{site});
+                Require(Free(field) && !Free(map) && !Free(field.WithSites(Array.Empty<RidgeSite>())),
+                    "Occupation leaked into a different report or persisted without its footing");
+                var cuts=new HashSet<(int X,int Y)>();
+                map.TrimRoots(site,cuts);
+                Require(cuts.Contains((x,y)) && cuts.All(p=>site.Distance(p.X,p.Y)<=RidgeMap.MaxFlare+.5),
+                    "A footing erased trees beyond its root contacts");
+                return;
+            }
+            throw new InvalidOperationException("No accessible timber site on "+map.Code);
+        }
+
+        // These two ordinary surveys had roots inside both new landings.
+        // Compare the root index to independent circle/plate distances, and
+        // exercise a private sight change without altering the public forest.
+        private static void DeckTimberChecks(RidgeMap map,bool compact)
+        {
+            const int field=2;
+            int y=map.MainY+(compact ? -47000 : 12000);
+            var joined=map.WithGround(map.OpenMask|(1<<field),field,y,map.ClearedMask);
+            var lost=joined.WithPassages(map.OpenMask);
+            bool Crosses(RidgeMap land)=>RidgeConvoy.Clear(land,Hull.Worker,OriginX-Bank,y,OriginX+Bank,y);
+            Require(!Crosses(map) && Crosses(joined) && !Crosses(lost) &&
+                Crosses(lost.WithPassages(joined.OpenMask)),"Unseated steel, blocked deck or passable breach");
+            Require(joined.DeckMeetsStem(field,OriginX,y,0) && !lost.DeckMeetsStem(field,OriginX,y,0) &&
+                lost.DeckMeetsStem(field,OriginX+Bank,y,0),"A failed deck retained steel inside the missing section");
+            var cuts=new HashSet<(int X,int Y)>();
+            foreach(var land in new[]{joined,lost})
+            {
+                cuts.Clear();
+                land.TrimDeckRoots(field,cuts);
+                int contact=0,near=0;
+                foreach(var tree in map.HighlandForest())
+                {
+                    int dx=Math.Abs(tree.X-OriginX),dy=Math.Abs(tree.Y-y);
+                    if(dx>Bank+RidgeMap.BridgeHalfWidth || dy>RidgeMap.BridgeHalfWidth+RidgeMap.MaxFlare) continue;
+                    int a=Math.Max(0,Math.Max(dx-Bank,(land.Open(field) ? 0 : RidgeMap.GapHalf(field))-dx));
+                    int b=Math.Max(0,dy-RidgeMap.BridgeHalfWidth);
+                    int r=Math.Clamp((int)Math.Round(.002*tree.Radius*RidgeMap.FlareMmPerMetre),
+                        RidgeMap.MinFlare,RidgeMap.MaxFlare);
+                    bool touches=a*a+b*b<=r*r;
+                    int x=tree.X,z=tree.Y;
+                    Require(cuts.Contains((x,z))==touches && land.TimberClear(x,z,x,z,0,0)==touches &&
+                        !map.TimberClear(x,z,x,z,0,0),"Landed roots and public woodland diverged");
+                    if(touches) contact++; else near++;
+                }
+                Require(contact==cuts.Count && contact>0 && near>0,"Missing seated or adjacent tree control");
+            }
+            var reports=new RidgePassage[map.SpanCount];
+            DuelView View()=>new DuelView { Seat=0,Layout=joined,Passages=reports }
+                .WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
+            var hidden=View();
+            Require(RidgeMap.ReportedTimberDeck(hidden,0)==map.Survey &&
+                RidgeMap.ReportedTimberDeck(hidden,field)==null,"Unreported bridge disclosed by root trim");
+            reports[field]=new RidgePassage{Builder=1,Y=y,FarY=y,Open=true};
+            Require(RidgeMap.ReportedTimberDeck(View(),field)==null,"A pending reservation cleared roots");
+            reports[field].Built=true;
+            reports[field].LastSeen=-1;
+            Require(RidgeMap.ReportedTimberDeck(View(),field)==null,"A never-observed field deck cleared roots");
+            reports[field].LastSeen=1;
+            Require(RidgeMap.ReportedTimberDeck(View(),field)==joined,"Reported deck failed to seat");
+            reports[field].FarY++;
+            Require(RidgeMap.ReportedTimberDeck(View(),field)==null,"Mismatched hidden landing disclosed");
         }
 
         private static void ReliefBearingChecks()
@@ -238,8 +367,9 @@ namespace Crossing
             const int pitch=RidgeMap.ReliefPitch;
             foreach(bool compact in new[]{false,true})
             {
-                var map=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithCoast().WithRelief()
-                    .AtScale().WithSites(Array.Empty<RidgeSite>());
+                var map=RidgeMap.Generate(68231,compact).WithSites(Array.Empty<RidgeSite>());
+                SoilAndTimberChecks(map);
+                DeckTimberChecks(map,compact);
                 ReliefLipCheck(map);
                 var sea=map.Coast!;
                 var grid=map.ReliefSurface;
@@ -258,7 +388,7 @@ namespace Crossing
                         if((px-OriginX)*sign<=0 || grid.Height(i,j)<=peak) continue;
                         peak=grid.Height(i,j); x=px; y=grid.Top+j*pitch;
                     }
-                    var crest=new RidgeSite(-2,seat,Hull.Base,x+pitch,y-pitch,5*pitch,4*pitch,437,true);
+                    var crest=new RidgeSite(-2,seat,Hull.Base,x+pitch,y-pitch,5*pitch,4*pitch,437);
                     bool missed=map.Grade(crest.X,crest.Y)<peak;
                     foreach(int dx in new[]{-crest.LocalHalfX,crest.LocalHalfX})
                     foreach(int dy in new[]{-crest.LocalHalfY,crest.LocalHalfY})
@@ -268,37 +398,61 @@ namespace Crossing
                     }
                     Require(missed && crest.Grade(map).High==peak,
                         $"Interior crest lost on {map.Code}, bank {seat}, at {x},{y} expected {peak}");
+                    var hall=new RidgeSite(1,seat,Hull.Hall,x+pitch,y-pitch,1325);
+                    var bearing=ClippedBearing(map,hall);
+                    Require(bearing.High==peak && hall.Grade(map)==bearing,
+                        $"Rotated hall on {map.Code}, bank {seat}, missed the surveyed crest");
+                    foreach(int dx in new[]{-hall.LocalHalfX,hall.LocalHalfX})
+                    foreach(int dy in new[]{-hall.LocalHalfY,hall.LocalHalfY})
+                    {
+                        var p=hall.ToWorld(dx,dy);
+                        Require(map.Grade(p.X,p.Y)<peak,
+                            "A four-corner estimate must miss this foundation's highest point");
+                    }
                     foreach(int heading in new[]{0,437,900,1337})
                     {
-                        var lot=new RidgeSite(-2,seat,Hull.Base,x+3*pitch,y-pitch,pitch*4,pitch*2,heading,true);
+                        var lot=new RidgeSite(-2,seat,Hull.Base,x+3*pitch,y-pitch,pitch*4,pitch*2,heading);
                         var expected=ClippedBearing(map,lot);
                         var actual=lot.Grade(map);
                         Require(actual==expected,$"Rotated relief on {map.Code}, bank {seat}, heading {heading}: {actual} vs {expected}");
                     }
                     // This narrow support stays inside one cell. A
                     // diagonal crossing is its only possible mesh edge.
-                    var narrow=new RidgeSite(-2,seat,Hull.Depot,x+pitch/2,y+pitch/2,pitch/4,pitch/8,437,true);
+                    var narrow=new RidgeSite(-2,seat,Hull.Depot,x+pitch/2,y+pitch/2,pitch/4,pitch/8,437);
                     Require(narrow.Grade(map)==ClippedBearing(map,narrow),
                         $"Missed the interior diagonal on {map.Code}, bank {seat}, cell {x},{y}");
                     missedCoast|=ReliefCoastPlate(map,seat,true);
                     missedCoast|=ReliefCoastPlate(map,seat,false);
                     int side=OriginX+sign*sea.SideStart;
-                    var seam=new RidgeSite(-2,seat,Hull.Base,side,map.ShelfTop,pitch,pitch,450,true);
-                    Require(seam.Grade(map).High==map.Grade(side,map.ShelfTop) &&
-                        seam.Grade(map).Low<map.Grade(side,map.ShelfTop),
-                        $"Rear and north seam mismatch on {map.Code}, bank {seat}");
-                    // Round an odd run outwards, so the far edge reaches
-                    // the actual toe on this bank at the surveyed station.
-                    int toe=sea.SideToe(side,map.MainY);
-                    int span=(toe-sea.SideStart+1)/2;
-                    var steep=new RidgeSite(-2,seat,Hull.Base,side+sign*span,map.MainY,span,pitch,0,true);
-                    var footing=steep.Foundation(map);
-                    int highest=int.MinValue;
-                    for(int t=map.MainY-pitch;t<=map.MainY+pitch;t++)
-                        highest=Math.Max(highest,sea.DryGrade(side,t));
-                    Require(!sea.OverlapsWater(steep) && map.Grade(OriginX+sign*toe,map.MainY)==RidgeCoast.BankHeight &&
-                        footing.Low==RidgeCoast.BankHeight && footing.High==highest &&
-                        !footing.Supported && !map.Fits(steep),$"Unsupported return slope accepted on {map.Code}, bank {seat}");
+                    var seam=new RidgeSite(-2,seat,Hull.Base,side,map.ShelfTop,pitch,pitch,450);
+                    var join=seam.Grade(map);
+                    int low=int.MaxValue,high=int.MinValue;
+                    for(int i=-pitch;i<=pitch;i++)
+                    {
+                        int a=sea.DryGrade(side+i,map.ShelfTop),b=sea.DryGrade(side,map.ShelfTop+i);
+                        low=Math.Min(low,Math.Min(a,b)); high=Math.Max(high,Math.Max(a,b));
+                    }
+                    Require(low<high && join.Low<=low && join.High>=high,
+                        $"Rear and north seam mismatch on {map.Code}, bank {seat}: {join} missed {low}..{high}");
+                    // Use the physical return, including local cuts. The
+                    // edge and all interior vertices contribute to support.
+                    bool rejected=false;
+                    for(int t=map.ShelfTop+pitch;t<=map.Bottom-pitch && !rejected;t+=4*pitch)
+                    for(int run=sea.MaximumSideEnd-sea.SideStart;run>=2*pitch;run-=pitch)
+                    {
+                        int span=run/2;
+                        var steep=new RidgeSite(-2,seat,Hull.Base,side+sign*span,t,span,pitch);
+                        if(sea.OverlapsWater(steep)) continue;
+                        var footing=steep.Foundation(map);
+                        if(footing.Supported) break;
+                        int l=steep.X-span,r=steep.X+span;
+                        var bounds=sea.DryBounds(l,t-pitch,r,t+pitch);
+                        Require(footing.Low==bounds.Low && footing.High==bounds.High && !map.Fits(steep),
+                            $"Unsupported return slope accepted on {map.Code}, bank {seat}");
+                        rejected=true;
+                        break;
+                    }
+                    Require(rejected,$"No unsupported coastal slope on {map.Code}, bank {seat}");
                 }
                 Require(missedCoast,$"No control on {map.Code} rejected the four-corner coast estimate");
             }
@@ -308,34 +462,33 @@ namespace Crossing
         // substituted here. The ordering and actor tests cover those layers.
         internal static void ScaleGeometryChecks()
         {
-            const int x=OriginX+186000,y=-17500;
-            var map=RidgeMap.Reference.AtScale().WithSites(Array.Empty<RidgeSite>());
+            var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
+            var (x,y)=OpenBearingPatch(map);
             HeadingChecks(map);
             ReliefBearingChecks();
-            var home=new RidgeSite(true,1,0,Hull.Base,x,y);
-            var tower=new RidgeSite(true,2,0,Hull.Tower,x,y);
+            var home=new RidgeSite(1,0,Hull.Base,x,y);
+            var tower=new RidgeSite(2,0,Hull.Tower,x,y);
             var size=RidgeScale.Site(Hull.Base);
             Require(home.LocalHalfX==size.HalfX && home.LocalHalfY==size.HalfY &&
                 map.Margin==RidgeMap.Reference.Margin && map.Top==RidgeMap.Reference.Top &&
                 map.Bottom==RidgeMap.Reference.Bottom,"Scaled site dimensions and unchanged survey");
-            var legacy=new RidgeSite(1,0,Hull.Base,x,y);
-            Require(legacy.HalfX==PadHalfX && legacy.HalfY==PadHalfZ &&
-                legacy.Blocks(x+PadHalfX+Clearance,y+PadHalfZ+Clearance),
-                "Historical fixture retains the original home and square clearance");
-            Require(!map.Fits(new RidgeSite(true,3,0,Hull.Base,int.MaxValue,int.MinValue,35)),
+            Require(home.Blocks(x+size.HalfX+Clearance,y+size.HalfY) &&
+                !home.Blocks(x+size.HalfX+Clearance+1,y+size.HalfY),
+                "Home clearance must include exactly the occupied boundary");
+            Require(!map.Fits(new RidgeSite(3,0,Hull.Base,int.MaxValue,int.MinValue,35)),
                 "Off-map order rejected without integer overflow");
             bool invalid=false;
-            try { _=new RidgeSite(true,1,0,Hull.Base,x,y,3600); }
+            try { _=new RidgeSite(1,0,Hull.Base,x,y,3600); }
             catch (ArgumentOutOfRangeException) { invalid=true; }
             Require(invalid,"Reject malformed heading");
 
             foreach (int seat in new[]{0,1})
             foreach (var kind in new[]{Hull.Base,Hull.Tower,Hull.Depot,Hull.Hall})
             {
-                var axis=new RidgeSite(true,1,seat,kind,0,0);
+                var axis=new RidgeSite(1,seat,kind,0,0);
                 foreach (int heading in new[]{0,1,137,450,899,900,1427,1800,2300,2700,3599})
                 {
-                    var site=new RidgeSite(true,1,seat,kind,x,y,heading);
+                    var site=new RidgeSite(1,seat,kind,x,y,heading);
                     void Rotates((int X,int Y) local,(int X,int Y) actual)
                     {
                         var expected=site.ToWorld(local.X,local.Y);
@@ -366,8 +519,8 @@ namespace Crossing
                 }
             }
 
-            var axisTower=new RidgeSite(true,2,0,Hull.Tower,x+home.HalfX+tower.HalfX,y);
-            var intruding=new RidgeSite(true,2,0,Hull.Tower,axisTower.X-1,y);
+            var axisTower=new RidgeSite(2,0,Hull.Tower,x+home.HalfX+tower.HalfX,y);
+            var intruding=new RidgeSite(2,0,Hull.Tower,axisTower.X-1,y);
             Require(!home.Overlaps(axisTower) && !axisTower.Overlaps(home) && home.Overlaps(intruding) &&
                 !home.OverlapsBox(x+home.HalfX,y,x+home.HalfX+1,y+1) &&
                 home.OverlapsBox(x+home.HalfX-1,y,x+home.HalfX,y+1),
@@ -375,11 +528,11 @@ namespace Crossing
             Require(!home.Blocks(x+home.HalfX+1000,y+home.HalfY+1000) &&
                 home.Blocks(x+home.HalfX+800,y+home.HalfY+800),
                 "Turning clearance follows a circular corner");
-            var angled=new RidgeSite(true,1,0,Hull.Base,x,y,450);
+            var angled=new RidgeSite(1,0,Hull.Base,x,y,450);
             var free=angled.ToWorld(0,-angled.LocalHalfY-2400);
-            var small=new RidgeSite(-2,1,Hull.Depot,free.X,free.Y,800,1500,316,true);
+            var small=new RidgeSite(-2,1,Hull.Depot,free.X,free.Y,800,1500,316);
             var touch=angled.ToWorld(0,-angled.LocalHalfY-1100);
-            var solid=new RidgeSite(-2,1,Hull.Depot,touch.X,touch.Y,800,1500,316,true);
+            var solid=new RidgeSite(-2,1,Hull.Depot,touch.X,touch.Y,800,1500,316);
             Require(!angled.Contains(free.X,free.Y) && !angled.Overlaps(small) && !small.Overlaps(angled) &&
                 solid.Overlaps(angled) && angled.Overlaps(solid),"Rotated bodies separate on their local axes");
             var occupied=map.WithSites(new[]{angled});
@@ -389,7 +542,7 @@ namespace Crossing
             var support=map.WithSites(Array.Empty<RidgeSite>(),new[]{angled});
             Require(support.Fits(small) && !support.Fits(solid) && !support.Blocked(free.X,free.Y) &&
                 support.Blocked(touch.X,touch.Y),"Rotated equipment blocks its own body");
-            var mirror=occupied.WithSites(new[]{new RidgeSite(true,1,0,Hull.Base,x,y,3150)});
+            var mirror=occupied.WithSites(new[]{new RidgeSite(1,0,Hull.Base,x,y,3150)});
             Require(!ReferenceEquals(occupied,mirror) && mirror.Structures[0].Heading==3150 &&
                 mirror.Blocked(free.X,free.Y) && !occupied.Blocked(free.X,free.Y),
                 "Equal broad-phase bounds do not alias different orientations");
@@ -424,9 +577,9 @@ namespace Crossing
                 Require(at==to,"Path retains the exact goal");
             }
 
-            var north=new RidgeSite(true,3,0,Hull.Base,x,y-home.HalfY*2);
-            var south=new RidgeSite(true,4,0,Hull.Base,x,y+home.HalfY*2);
-            var west=new RidgeSite(true,5,0,Hull.Tower,x-home.HalfX-tower.HalfX,y);
+            var north=new RidgeSite(3,0,Hull.Base,x,y-home.HalfY*2);
+            var south=new RidgeSite(4,0,Hull.Base,x,y+home.HalfY*2);
+            var west=new RidgeSite(5,0,Hull.Tower,x-home.HalfX-tower.HalfX,y);
             var ring=new[]{north,south,west,axisTower};
             var sealedMap=map.WithSites(ring);
             Require(Array.TrueForAll(ring,map.Fits) && sealedMap.Fits(home),
@@ -442,8 +595,8 @@ namespace Crossing
             var reopened=map.WithSites(new[]{north,south,west});
             Require(reopened.Route(x,y,goal,y)?.Count==1 && sealedMap.Route(x,y,goal,y)==null,
                 "Removal opens the route without mutating the earlier snapshot");
-            var left=new RidgeSite(-4,0,Hull.Base,x-2200,north.Y,5400,north.HalfY,0,true);
-            var right=new RidgeSite(-5,0,Hull.Base,x+7400,north.Y,1400,north.HalfY,0,true);
+            var left=new RidgeSite(-4,0,Hull.Base,x-2200,north.Y,5400,north.HalfY,0);
+            var right=new RidgeSite(-5,0,Hull.Base,x+7400,north.Y,1400,north.HalfY,0);
             var opening=map.WithSites(new[]{south,west,axisTower,home},new[]{left,right});
             Require(Enumerable.Range(0,RidgeSite.Faces).Select(home.Approach).All(p=>opening.Blocked(p.X,p.Y)),
                 "The service opening must miss every original stand");
@@ -452,32 +605,80 @@ namespace Crossing
                 opening.Clear(p.X,p.Y,p.X,y-home.HalfY*4)),
                 "Find the remaining half-metre of usable frontage, and respect a complete seal");
 
-            int slope=OriginX+(OuterToe+OuterCrest)/2;
-            var sloping=new RidgeSite(true,1,0,Hull.Base,slope,10000,450);
-            var foundation=sloping.Foundation(map);
-            Require(foundation.Supported && foundation.High-foundation.Low>RidgeSite.MaxRelief &&
-                foundation.Cut==foundation.High-foundation.Floor &&
-                foundation.Fill==foundation.Floor-foundation.Low &&
-                foundation.Floor==map.Grade(sloping.X,sloping.Y) && map.Fits(sloping),
-                "A sloped site has local bearing support with real cut and fill");
-            var obstructed=new RidgeSite(true,1,0,Hull.Base,slope,-24000,450);
-            Require(obstructed.Foundation(map).Supported && !map.Fits(obstructed),
-                "A bearing plate cannot remove the terrain obstruction");
-            var tooDeep=new RidgeSite(-2,0,Hull.Base,slope,-24000,20000,5000,0,true);
-            Require(!tooDeep.Foundation(map).Supported,"Reject earthwork exceeding the supported terrace step");
-            var legacySlope=new RidgeSite(-2,0,Hull.Base,slope,-24000,8000,6000);
-            Require(!legacySlope.Foundation(RidgeMap.Reference).Supported,"Preserve the historical relief limit");
-            var terrace=RidgeMap.Generate(68231,true).AtScale();
-            var hall=new RidgeSite(true,1,1,Hull.Hall,OriginX+170000,-67500,1325);
-            int peak=hall.Grade(terrace).High;
-            Require(peak==FirstRise+FinalRise,"The rotated edge crosses the upper lip of the north feeder");
-            foreach (int dx in new[]{-hall.LocalHalfX,hall.LocalHalfX})
-            foreach (int dy in new[]{-hall.LocalHalfY,hall.LocalHalfY})
+            EarthworkChecks(map);
+        }
+
+        // Keep the staged routing controls independent of any particular
+        // site's hills and trees. The ring extends three base half-depths
+        // from its centre, plus the worker's outside clearance.
+        private static (int X,int Y) OpenBearingPatch(RidgeMap map)
+        {
+            var size=map.Scale.Site(Hull.Base);
+            int half=3*Math.Max(size.HalfX,size.HalfY)+map.Scale.Service(Hull.Worker);
+            const int pitch=RidgeMap.ReliefPitch;
+            for(int y=map.Bottom-half;y>map.ShelfTop+half;y-=4*pitch)
+            for(int x=OriginX+Bank+half;x<OriginX+map.LandMargin-half;x+=4*pitch)
             {
-                var corner=hall.ToWorld(dx,dy);
-                Require(terrace.Grade(corner.X,corner.Y)<peak,
-                    "A four-corner estimate would miss this foundation's highest point");
+                var area=new RidgeSite(-2,1,Hull.Base,x,y,half,half);
+                if(!map.SiteObstaclesClear(area) || map.BridgeOverlap(area)) continue;
+                // Each building levels its own footprint. A neighbourhood
+                // can slope substantially and still support the whole ring.
+                bool Bears(Hull kind,int dx,int dy,int heading=0) =>
+                    new RidgeSite(1,1,kind,x+dx,y+dy,heading).Foundation(map).Supported;
+                int side=size.HalfX+map.Scale.Site(Hull.Tower).HalfX;
+                if(Bears(Hull.Base,0,0) && Bears(Hull.Base,0,0,450) &&
+                    Bears(Hull.Base,0,-2*size.HalfY) && Bears(Hull.Base,0,2*size.HalfY) &&
+                    Bears(Hull.Tower,-side,0) && Bears(Hull.Tower,side,0))
+                    return (x,y);
             }
+            throw new InvalidOperationException($"No unobstructed bearing patch on {map.Code}");
+        }
+
+        // Find the controls from measured ground on this survey. Neither
+        // a prescribed ramp nor a fixed elevation is a terrain requirement.
+        private static void EarthworkChecks(RidgeMap map)
+        {
+            const int pitch=RidgeMap.ReliefPitch;
+            bool supported=false,deep=false,blocked=false;
+            for(int bank=0;bank<RidgeMap.Banks && !blocked;bank++)
+            for(int i=0;i<map.GroveCount && !blocked;i++)
+            foreach(var body in map.GroveBodies(bank,i))
+            {
+                var lot=new RidgeSite(1,bank,Hull.Base,body.X,body.Y,450);
+                if(!lot.Foundation(map).Supported) continue;
+                Require(!map.SiteObstaclesClear(lot) && !map.Fits(lot),
+                    "A supported bearing plate cannot erase a stand of trees");
+                blocked=true;
+                break;
+            }
+            const int half=10*pitch;
+            for(int t=map.ShelfTop+half;t<map.Bottom-half && !(supported && deep);t+=4*pitch)
+            for(int r=Bank+half;r<map.LandMargin-half && !(supported && deep);r+=4*pitch)
+            {
+                int x=OriginX+r;
+                int floor=map.Grade(x,t);
+                if(!deep && Math.Abs(map.Grade(x+half,t)-floor)>RidgeSite.MaxRetainingDepth)
+                {
+                    var large=new RidgeSite(-2,1,Hull.Base,x,t,half,5*pitch/2);
+                    Require(!large.Foundation(map).Supported && !map.Fits(large),
+                        "Earthwork deeper than a retaining step was accepted");
+                    deep=true;
+                }
+                if(supported) continue;
+                var site=new RidgeSite(1,1,Hull.Base,x,t,450);
+                if(!map.SiteObstaclesClear(site) || map.BridgeOverlap(site)) continue;
+                var grade=ClippedBearing(map,site);
+                int cut=grade.High-floor,fill=floor-grade.Low;
+                if(cut<=0 || fill<=0 || cut+fill<=RidgeSite.MaxRelief ||
+                    Math.Max(cut,fill)>RidgeSite.MaxRelief) continue;
+                var foundation=site.Foundation(map);
+                Require(foundation.Supported && foundation.Floor==floor && foundation.Cut==cut &&
+                    foundation.Fill==fill && map.Fits(site),
+                    $"Sloped bearing mismatch at {x},{t}, expected floor {floor}, cut {cut}, fill {fill}");
+                supported=true;
+            }
+            Require(supported && deep && blocked,
+                $"Missing survey controls on {map.Code}: cut and fill {supported}, too deep {deep}, obstruction {blocked}");
         }
     }
 }

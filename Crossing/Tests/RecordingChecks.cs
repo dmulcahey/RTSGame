@@ -20,7 +20,7 @@ namespace Crossing
             using var writer = new BinaryWriter(output);
             writer.Write(Magic);
             writer.Write(SourceVersion);
-            writer.Write((int)CombatRules);
+            writer.Write(Duel.SimulationVersion);
             writer.Write(StateVersion);
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
@@ -57,6 +57,11 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        internal bool PassingWorker(int mover,int blocker) =>
+            Find(mover) is { Kind: Hull.Worker, Stalled: > 0 } worker &&
+            worker.AvoidId==blocker && Math.Abs(worker.Turn)==1 &&
+            CurrentPassages.FreePlacement && CurrentPassages.Supports.Length==0;
+
         // The platform BinaryWriter remains the byte oracle. Only Transfer
         // knows the field order, collection limits and reference identities.
         internal void CheckpointOracle(Stream sink)
@@ -225,7 +230,7 @@ namespace Crossing
             SyntheticInputs();
             BlockedTurn();
             int seed = 68231;
-            var map = RidgeMap.Generate(seed).WithFrontier(true, true).WithWilds();
+            var map = RidgeMap.Generate(seed);
             var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, survey:map, deployments:7);
             using var recorder = game.Record(701, 107, watch:true);
             for (int i = 0; i < 4561; i++)
@@ -266,6 +271,18 @@ namespace Crossing
             {
                 try { RecordedMatch.Decode(bad); throw new Exception("Accepted " + reason); }
                 catch (InvalidDataException) { }
+            }
+            // A stale envelope with an intact checksum must fail schema
+            // admission. Plain bit flips below also exercise digest checks.
+            foreach (int offset in new[]{1,2,3,4,5})
+            {
+                var stale = bytes.ToArray();
+                int at = offset * sizeof(int);
+                BinaryPrimitives.WriteInt32LittleEndian(stale.AsSpan(at),
+                    BinaryPrimitives.ReadInt32LittleEndian(stale.AsSpan(at))-1);
+                var digest = MatchRecording.Fingerprint(stale[..^SHA256.HashSizeInBytes]);
+                digest.CopyTo(stale,stale.Length-digest.Length);
+                Reject(stale,"obsolete envelope field "+offset);
             }
             Reject(bytes[..^1], "short file");
             Reject(bytes.Append((byte)1).ToArray(), "appended data");
@@ -340,26 +357,34 @@ namespace Crossing
         // first restored tick, resetting the stalled worker's avoidance path.
         private static void BlockedTurn()
         {
-            // This fixed route and tick 618 describe the original survey.
-            // Keep its recorded footprint and collision rules intact.
-            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, deployments:7, worldScale:false);
-            using var record = game.Record(618, 100);
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, deployments:7);
             Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Traffic deployment");
             game.Step();
-            Order(game, 0, Maneuver.March, 7, -207950, -48210);
-            Advance(game, 301);
-            Order(game, 0, Maneuver.March, 5, -209400, -47255);
-            Advance(game, 315);
-            Order(game, 0, Maneuver.March, 5, -196600, -47255);
+            // Stage just the centres on the actual surveyed deck. Avoidance
+            // must be produced by the real movement order before the cut.
+            var view = game.View(0);
+            var workers = view.Units.Where(u => u.Seat == 0 && u.Kind == Hull.Worker).Take(2).ToArray();
+            int mover = workers[0].Id, blocker = workers[1].Id;
+            int gap = game.Scale.Gap(Hull.Worker, Hull.Worker);
+            game.CrewLane(blocker, 0);
+            game.CrewLane(mover, -gap);
+            using var record = game.Record(1, 1);
+            March(game, 0, mover, (RidgeLayout.OriginX + 2 * gap, view.Layout.MainY));
             game.Step();
-            Require(game.Tick == 618, "Worker did not enter the recorded turn");
-            var path = record.Capture().Fork(618);
+            Require(game.PassingWorker(mover, blocker), "No active turn against the parked worker");
+            int turn = game.Tick;
+            var recorded = record.Capture();
+            recorded.Verify();
+            var cursor = recorded.Open(turn);
+            var path = cursor.Game;
+            Require(cursor.RestoredTick == turn && path.PassingWorker(mover, blocker),
+                "Replay missed the active turn checkpoint");
             for (int i = 0; i < 12; ++i)
             {
                 game.Step(); path.Step();
                 Require(game.SaveState().SequenceEqual(path.SaveState()), $"Worker avoidance changed at {game.Tick}");
             }
-            Console.WriteLine("PASS empty supports and blocked worker continuation, ticks 618–630");
+            Console.WriteLine($"PASS empty supports and verified blocked worker continuation, ticks {turn}–{game.Tick}");
         }
 
         private static void SyntheticInputs()
@@ -389,14 +414,18 @@ namespace Crossing
         private static void ControllerHistory()
         {
             const int seed = 68231;
-            for (int version = 2; version <= 4; ++version)
+            var rules = CapacityRules(("thinkTicks", 60), ("reactionTicks", 15));
+            var survey = RidgeMap.Generate(seed);
+            // Exercise default dimensions, a distinct physical revision and a
+            // launch speed edit under the same current controller protocol.
+            foreach (var (scale, speed) in new[] {
+                (RidgeScale.Default, Duel.GuardProjectileSpeed.Initial),
+                (RidgeScale.Default.With(new RidgeScaleEdit("CU-Base", width:16010)), Duel.GuardProjectileSpeed.Initial),
+                (RidgeScale.Default, Duel.GuardProjectileSpeed.Min) })
             {
-                var scale = version == 4 ? RidgeScale.Default.With(new RidgeScaleEdit("CU-Base", width:16010))
-                    : RidgeScale.Default;
-                var rules = version == 2 ? Preset((GridField("thinkTicks"), 60), (GridField("reactionTicks"), 15))
-                    : CapacityRules(("thinkTicks", 60), ("reactionTicks", 15));
-                var map = RidgeMap.Generate(seed, extended:false).WithScale(scale);
-                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, false, map, worldScale:version != 2);
+                var map = survey.WithScale(scale);
+                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, false, map,
+                    guardProjectileSpeed:speed);
                 using var recording = game.Record(seed:seed);
                 int changedWithoutOrders = 0;
                 var prior = new byte[RidgeCapacity.PairedSeats][];
@@ -421,7 +450,9 @@ namespace Crossing
                 var bytes = CheckedArchive(recording.Capture());
                 var history = RecordedMatch.Decode(bytes, scale);
                 history.Verify();
-                Require(history.SourceVersion == version && history.Encode().SequenceEqual(bytes), "Controller archive drift");
+                Require(history.SourceVersion == RecordedMatch.FileVersion && history.GuardSpeedMmPerSecond == speed &&
+                    history.Scale.PhysicalRevision == scale.PhysicalRevision && history.Encode().SequenceEqual(bytes),
+                    "Controller archive drift");
                 var fork = history.Fork(history.EndTick);
                 using var loaded = fork.Continue(history);
                 Require(loaded.Capture().Encode().SequenceEqual(bytes), "History changed on Continue");
@@ -441,7 +472,7 @@ namespace Crossing
                 int full = decisions.Sum(i => end.Input(i).Data!.Length);
                 var blocks = decisions.Select(i => recording.ControllerBlock(i)).Distinct().ToArray();
                 int retained = blocks.Sum(b => b.Length);
-                int inputWidth = RecordedMatch.InputBytes + (end.WorldScale ? DirectiveCodec.Size : DirectiveCodec.LegacySize);
+                int inputWidth = RecordedMatch.InputBytes + DirectiveCodec.Size;
                 int budget = full + end.InputCount * inputWidth +
                     end.Marks.Sum(m => RecordedMatch.MarkBytes + (m.State?.Length ?? 0));
                 Require(changedWithoutOrders > 0 && blocks.Length < decisions.Length && retained < full &&
@@ -451,14 +482,14 @@ namespace Crossing
                         !ReferenceEquals(history.Input(i).Data, loaded.ControllerBlock(i))) &&
                     recording.CapturedBytes == budget && loaded.CapturedBytes == budget,
                     "Missing idle memory, mutable alias, unchanged storage or incorrect canonical cost");
-                Console.WriteLine($"PASS v{version} {decisions.Length} decisions, {changedWithoutOrders} changed " +
+                Console.WriteLine($"PASS v{history.SourceVersion} speed {speed} {decisions.Length} decisions, {changedWithoutOrders} changed " +
                     $"without orders, {full} canonical, {retained} retained in {blocks.Length} blocks");
-                Console.WriteLine($"Controller v{version} prior {RecordedMatch.Hex(MatchRecording.Fingerprint(bytes))} " +
+                Console.WriteLine($"Controller v{history.SourceVersion} prior {RecordedMatch.Hex(MatchRecording.Fingerprint(bytes))} " +
                     $"complete {RecordedMatch.Hex(MatchRecording.Fingerprint(file))}");
                 Play(game);
                 Play(game);
                 Require(recording.InputCount > end.InputCount, "Expected unsealed decision");
-                if (version == 3) RejectControllerChanges(recording, end.InputCount, decisions, file);
+                RejectControllerChanges(recording, end.InputCount, decisions, file);
                 recording.Dispose();
                 Require(recording.LastValid().Encode().SequenceEqual(file), "Aborted capture changed its sealed prefix");
             }
@@ -529,7 +560,7 @@ namespace Crossing
         private static void RecordingProvenance()
         {
             const int seed = 5139;
-            var map = RidgeMap.Generate(seed).WithFrontier(true, true).WithWilds();
+            var map = RidgeMap.Generate(seed);
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:map);
             static void RejectSeed(Duel match)
             {
@@ -551,7 +582,9 @@ namespace Crossing
             RejectRecording(() => replay.Continue(unrelated), "continuation with conflicting provenance");
             using var resumed = replay.Continue(saved);
             Require(resumed.Capture().Encode().SequenceEqual(saved.Encode()), "Matching seed changed archive bytes");
-            var imported = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Reference);
+            Require(RidgeMap.TryBlueprint(map.Blueprint(),out var chart) && !chart.SourceSeed.HasValue &&
+                chart.SameSurvey(map),"Saved public survey changed geometry or inferred a roll seed");
+            var imported = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:chart);
             using var annotated = imported.Record(seed:seed);
             Require(imported.SourceSeed == null && annotated.Capture().Seed == seed,
                 "Lost supplied provenance for an unseeded blueprint");
@@ -560,7 +593,7 @@ namespace Crossing
             Require(imported.SourceSeed==null && local.SourceSeed==seed &&
                 continuation.Capture().Encode().SequenceEqual(annotated.Capture().Encode()),
                 "Checkpoint lost the annotation or relabeled the original blueprint");
-            var replacement=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:RidgeMap.Reference);
+            var replacement=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:chart);
             using var attached=replacement.Continue(annotated.Capture());
             Require(replacement.SourceSeed==null && replacement.CaptureCheckpoint().Restore().SourceSeed==seed,
                 "Checkpoint lost a resumed journal annotation");

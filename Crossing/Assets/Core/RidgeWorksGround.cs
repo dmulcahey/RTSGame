@@ -7,24 +7,19 @@ namespace Crossing
     public partial struct CampusReport
     {
         internal const int StandOff=Clearance+900;
-        private const int OreDistance=30000, TrayClearance=3000;
-        private const int FoldedHalf=RidgeMap.FoldedDiameter/2, RingHalf=RidgeMap.RingDiameter/2;
-        // The rigid apron on both industrial kits has a 180 mm kerb.
-        public const int MaxRelief=180;
+        private const int OreDistance=30000;
         // Campus geometry occupies negative IDs, separate from all actors.
         private static int WorksId(int seat)=>-(seat+1);
 
         private static RidgeSite Part(int id,int seat,int x,int y,RidgeScaleSnapshot scale,RidgeSize size,int heading=0)=>
-            new RidgeSite(id,seat,Hull.Depot,x,y,size.HalfX,size.HalfY,heading,true,scale);
-        public RidgeSite Footprint(int seat,Side side)=>WorldScale ?
-            Part(WorksId(seat),seat,X,Y,Scale,Size(side),Heading) :
-            new RidgeSite(WorksId(seat),seat,Hull.Depot,X,Y,Width(side)/2,Depth(side)/2);
+            new RidgeSite(id,seat,Hull.Depot,x,y,size.HalfX,size.HalfY,heading,scale);
+        public RidgeSite Footprint(int seat,Side side)=>
+            Part(WorksId(seat),seat,X,Y,Scale,Size(side),Heading);
 
         public static RidgeSite Service(int seat,RidgeMap m)
         {
             var p=m.Campus(seat,3);
-            if(m.WorldScale) return Part(-3-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-Service"));
-            return new RidgeSite(-3-seat,seat,Hull.Depot,p.X,p.Y,RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2);
+            return Part(-3-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-Service"));
         }
 
         // Keep the landed hall available for cancellation until the paid
@@ -32,15 +27,14 @@ namespace Crossing
         public static RidgeSite Landed(int seat,RidgeMap m)
         {
             var p=m.Campus(seat,2);
-            if(m.WorldScale) return Part(-5-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-District"));
-            return new RidgeSite(-5-seat,seat,Hull.Depot,p.X,p.Y,RidgeMap.CivicWidth/2,RidgeMap.CivicDepth/2);
+            return Part(-5-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-District"));
         }
 
         // The public seam describes geology, not the opponent's active mines
         // or remaining stock. The works has one finite rack for its lifetime.
         public static bool PrimeAt(RidgeMap m,int x,int y)
         {
-            int diameter=m.WorldScale ? m.Scale.Get("FS-Anchored").Width : RidgeMap.RingDiameter;
+            int diameter=m.Scale.Get("FS-Anchored").Width;
             for(int i=SiteCount;i<m.DrySites;i++)
             {
                 var seam=m.Site(i);
@@ -52,105 +46,35 @@ namespace Crossing
             return false;
         }
 
-        // Resolve the service edge from the immutable public survey. A new
-        // building, a felled tree or a sight change cannot move a loaded tray.
-        private static (int X,int Y) Axis(RidgeMap m,Side side,int x,int y)
-        {
-            var ground=m.Survey;
-            bool shop=side==Side.FarShore;
-            bool Outside(int px,int py)=>px<OriginX-ground.Margin || px>OriginX+ground.Margin ||
-                py<ground.Top || py>ground.Bottom ||
-                ground.Coast is RidgeCoast sea && !sea.Dry(px,py,Clearance,Clearance);
-            for(int i=0;i<4;i++)
-            {
-                int dx=i==2?1:i==3?-1:0,dy=i==0?-1:i==1?1:0;
-                int half=shop?RingHalf:dx==0?RidgeMap.PlantDepth/2:RidgeMap.PlantWidth/2;
-                int reach=half+StandOff;
-                int standX=x-dx*reach,standY=y-dy*reach;
-                // The original travel graph contains a reserved industrial
-                // strip. Only its terrain and public resources count here.
-                if(Outside(standX,standY) || !ground.Visible(standX,standY,standX,standY)) continue;
-                if(shop)
-                {
-                    int endX=x+dx*(OreDistance+TrayClearance),endY=y+dy*(OreDistance+TrayClearance);
-                    if(Outside(endX,endY) || !ground.Visible(x+dx*reach,y+dy*reach,endX,endY)) continue;
-                }
-                return (dx,dy);
-            }
-            return (0,-1);
-        }
-
         public static (int X,int Y) DoorAt(RidgeMap m,Side side,int x,int y,bool north=false,int heading=0)
         {
-            if(m.WorldScale)
-            {
-                var site=Proposed(0,side,x,y,true,true,heading,m.Scale);
-                return site.ToWorld(0,(north?-1:1)*(site.LocalHalfY+StandOff));
-            }
-            var d=Axis(m,side,x,y);
-            int half=side==Side.FarShore?RingHalf:d.X==0?RidgeMap.PlantDepth/2:RidgeMap.PlantWidth/2;
-            int step=(north?1:-1)*(half+StandOff);
-            return (x+d.X*step,y+d.Y*step);
+            var site=Proposed(0,side,x,y,true,heading,m.Scale);
+            return site.ToWorld(0,(north?-1:1)*(site.LocalHalfY+StandOff));
         }
 
-        public static (int X,int Y) OreAt(RidgeMap m,int x,int y,int heading=0)
-        {
-            if(m.WorldScale)
-                return Proposed(0,Side.FarShore,x,y,true,true,heading,m.Scale).ToWorld(0,-OreDistance);
-            var d=Axis(m,Side.FarShore,x,y);
-            return (x+d.X*OreDistance,y+d.Y*OreDistance);
-        }
+        public static (int X,int Y) OreAt(RidgeMap m,int x,int y,int heading=0) =>
+            Proposed(0,Side.FarShore,x,y,true,heading,m.Scale).ToWorld(0,-OreDistance);
 
-        internal static RidgeSite Proposed(int seat,Side side,int x,int y,bool anchor,bool worldScale=false,int heading=0,
+        internal static RidgeSite Proposed(int seat,Side side,int x,int y,bool anchor,int heading=0,
             RidgeScaleSnapshot? scale=null)
         {
             scale??=RidgeScale.Default;
-            if(worldScale)
-                return Part(side==Side.Custodians?-7-seat:WorksId(seat),seat,x,y,scale,
-                    scale.Get(side==Side.Custodians?"CU-Plant":anchor?"FS-Anchored":"FS-Travelling"),heading);
-            if(side==Side.Custodians)
-                return new RidgeSite(-7-seat,seat,Hull.Depot,x,y,RidgeMap.PlantWidth/2,RidgeMap.PlantDepth/2);
-            int r=anchor?RingHalf:FoldedHalf;
-            return new RidgeSite(WorksId(seat),seat,Hull.Depot,x,y,r,r);
+            return Part(side==Side.Custodians?-7-seat:WorksId(seat),seat,x,y,scale,
+                scale.Get(side==Side.Custodians?"CU-Plant":anchor?"FS-Anchored":"FS-Travelling"),heading);
         }
 
-        internal static bool GroundFits(RidgeMap m,RidgeSite lot)
-        {
-            if(!m.Fits(lot)) return false;
-            if(m.WorldScale) return true;
-            var grade=lot.Grade(m);
-            return grade.High-grade.Low<=MaxRelief;
-        }
-
-        internal static bool Fits(RidgeMap m,RidgeSite lot,Side side,bool anchor)
-        {
-            int x=lot.X,y=lot.Y;
-            if(!GroundFits(m,lot)) return false;
-            if(m.WorldScale) return true;
-            if(side==Side.FarShore && !anchor) return true;
-            var door=DoorAt(m,side,x,y);
-            if(m.Blocked(door.X,door.Y)) return false;
-            if(side!=Side.FarShore) return true;
-            var receiver=DoorAt(m,side,x,y,true);
-            var axis=Axis(m,side,x,y);
-            int gap=OreDistance+TrayClearance;
-            return !m.Blocked(x+axis.X*gap,y+axis.Y*gap) &&
-                m.Clear(receiver.X,receiver.Y,x+axis.X*gap,y+axis.Y*gap);
-        }
-
-        private static string Space(RuleQuery v,int x,int y,bool anchor,int crew=0,int heading=0)
+        private static string Space(RuleQuery v,int x,int y,bool anchor,int heading=0)
         {
             if(!DirectiveCodec.Bearing(heading) || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
-            var lot=Proposed(v.Seat,v.Own,x,y,anchor,v.Layout.WorldScale,heading,v.Layout.Scale);
-            if(!Fits(RidgeSiting.ForPlacement(v,lot),lot,v.Own,anchor)) return v.Layout.WorldScale ?
-                "The works footprint needs supported, unobstructed ground." : "Choose level ground with room for access.";
+            var lot=Proposed(v.Seat,v.Own,x,y,anchor,heading,v.Layout.Scale);
+            if(!RidgeSiting.ForPlacement(v,lot).Fits(lot))
+                return "The works footprint needs supported, unobstructed ground.";
             // A paid construction order may wait for a body to move. A
             // folded rig tests collisions along its path, including the end.
-            if(v.Layout.WorldScale && !anchor) return "";
+            if(!anchor) return "";
             foreach(var u in v.Visible)
-                if(u.Id!=crew && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
-                    (lot.WorldScale ? Duel.BlocksFoundation(v.Layout,lot,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading) :
-                        RidgeConvoy.Blocks(lot,u.Kind,u.X,u.Y)))
+                if(u.Health>0 && RidgeStats.Mobile(u.Kind) &&
+                    Duel.BlocksFoundation(lot,v.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading))
                     return "Clear the footprint first.";
             foreach(var w in v.Wrecks)
                 if(lot.Contains(w.X,w.Y)) return "Clear the wreck first.";
@@ -179,9 +103,9 @@ namespace Crossing
             {
                 if(unit!=0 || k.Phase!=SitePhase.Cold && k.Phase!=SitePhase.Moving)
                     return "A folded shop is required.";
-                if(k.X==x && k.Y==y && (!v.Layout.WorldScale || heading==k.Heading)) return "The shop is already here.";
+                if(k.X==x && k.Y==y && heading==k.Heading) return "The shop is already here.";
                 if(k.Phase==SitePhase.Moving && k.TargetX==x && k.TargetY==y &&
-                    (!v.Layout.WorldScale || heading==k.TargetHeading)) return "Already travelling here.";
+                    heading==k.TargetHeading) return "Already travelling here.";
                 if((x<OriginX)!=(k.X<OriginX) && !CanCross(v.Layout,heading)) return "The shop is wider than the crossings.";
             }
             else
@@ -198,17 +122,22 @@ namespace Crossing
                 if(!crew) return "Choose an empty worker.";
                 if(!sponsor) return "A completed base or depot is required.";
             }
-            return Space(v,x,y,false,unit,heading);
+            return Space(v,x,y,false,heading);
         }
 
         internal static bool CanCross(RidgeMap map,int heading)
         {
-            if(!map.WorldScale || !DirectiveCodec.Bearing(heading)) return false;
-            var body=Proposed(0,Side.FarShore,0,0,false,true,heading,map.Scale);
+            if(!DirectiveCodec.Bearing(heading)) return false;
+            var body=Proposed(0,Side.FarShore,0,0,false,heading,map.Scale);
             for(int i=0;i<map.SpanCount;i++)
                 if(map.Open(i) && map.LaneClearance(i)>=body.HalfY) return true;
             return false;
         }
+
+        // Keep the rig outside the public deposit and the worker's
+        // loading lane. Both generation and navigation use this offset.
+        internal static int SeamOffset(RidgeMap m,int type) =>
+            m.Scale.Get("FS-Anchored").HalfX+m.Scale.DryOre(type).HalfX+2*Clearance;
 
         // A short candidate list for keyboard help and the opponent only.
         // Player coordinates never pass through this search or snap to a pad.
@@ -224,11 +153,17 @@ namespace Crossing
             var start=v.HomeWorks.Point(m,v.BankOf(v.Seat));
             long best=long.MaxValue;
             int bx=0,by=0;
+            bool requireOre=preferPrime && shop;
             void Consider(int px,int py)
             {
                 long dx=(long)start.X-px,dy=(long)start.Y-py,d=dx*dx+dy*dy;
-                if(d>=best || Preview(v,unit,px,py).Length!=0 ||
-                    shop && Space(v,px,py,true).Length!=0) return;
+                if(d>=best || Preview(v,unit,px,py).Length!=0) return;
+                if(shop)
+                {
+                    if(requireOre && !PrimeAt(m,px,py) || Space(v,px,py,true).Length!=0) return;
+                    var body=Proposed(v.Seat,v.Own,px,py,false,scale:m.Scale);
+                    if(!m.Fits(Duel.ShopSweep(body,start.X,start.Y))) return;
+                }
                 bx=px;by=py;best=d;
             }
             void Around(int cx,int cy,int radius)
@@ -242,17 +177,23 @@ namespace Crossing
                 {
                     var p=m.Site(i);
                     if(!IsRare(p.Type) && (p.X<OriginX)==(start.X<OriginX))
-                        Around(p.X,p.Y,(m.WorldScale ? m.Scale.Get("FS-Anchored").HalfX+
-                            m.Scale.DryOre(p.Type).HalfX : RingHalf+PadHalfX)+2*Clearance);
+                        Around(p.X,p.Y,SeamOffset(m,p.Type));
                 }
             }
-            if(best==long.MaxValue)
+            if(best==long.MaxValue && !requireOre)
             {
-                int radius=m.WorldScale ? shop ? m.Scale.Get("FS-Anchored").Width :
-                    m.Scale.Get("CU-District").Depth+m.Scale.Get("CU-Plant").Depth :
-                    shop ? RidgeMap.RingDiameter : RidgeMap.CivicDepth+RidgeMap.PlantDepth;
+                int radius=shop ? m.Scale.Get("FS-Anchored").Width :
+                    m.Scale.Get("CU-District").Depth+m.Scale.Get("CU-Plant").Depth;
                 Around(start.X,start.Y,radius);
                 Around(start.X,start.Y,2*radius);
+                // A valid terrace may lie between the two sampled rings,
+                // or within the first one. Resolve it at survey pitch.
+                int pitch=RidgeMap.ReliefPitch;
+                for(int delta=pitch;delta<radius && best==long.MaxValue;delta+=pitch)
+                {
+                    Around(start.X,start.Y,radius-delta);
+                    Around(start.X,start.Y,radius+delta);
+                }
             }
             x=bx;y=by;
             return best!=long.MaxValue;

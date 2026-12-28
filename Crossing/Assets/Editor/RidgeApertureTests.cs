@@ -16,7 +16,7 @@ namespace Crossing.Editor
     {
         private const int Size=257; // One row of pixel centres on the optical axis.
         private const string Count="_RidgeApertureCount", Data="_RidgeApertures";
-        private const string Plants="_RidgePlantAperture";
+        private const string Plants="_RidgePlantAperture", Clearance="_RidgePlantClearance";
 
         private static void Check(bool valid,string message)
         {
@@ -115,11 +115,11 @@ namespace Crossing.Editor
             var valley=Empty<ValleyScene>();
             var motion=new RidgeMotion();
             var camera=new RidgeCamera(rig,lens.transform,mirror.transform,motion);
-            var map=RidgeMap.Reference.AtScale();
+            var map=RidgeMap.Reference;
             int x=RidgeLayout.OriginX+3*RidgeLayout.Bank;
             Contact Worker(int id,int offset) => new() { Id=id,Kind=Hull.Worker,X=x+offset,
-                Y=map.MainY-12000,Health=10,WorldScale=true };
-            var pad=new Contact { Id=1,Kind=Hull.Tower,X=x,Y=map.MainY,Health=10,WorldScale=true };
+                Y=map.MainY-12000,Health=10 };
+            var pad=new Contact { Id=1,Kind=Hull.Tower,X=x,Y=map.MainY,Health=10 };
             var actor=Worker(2,0);
             var clear=Worker(3,20000);
             var view=new DuelView { Map=Arena.Ridge,Layout=map,
@@ -325,6 +325,23 @@ namespace Crossing.Editor
             Draw(mirror,lone,front,false,0,false);
             camera.Cutaway(lone,new HashSet<int>());
             Check(rig.PlantAperture==Vector4.zero,"Deselection kept a plant opening.");
+            // Unselected camera. A branch crossing the orbit obstructs the
+            // centre, while a rear or peripheral branch is part of the view.
+            int savedEdge=outside;
+            var clearance=typeof(ViewRig).GetField("plantClearance",instance)!;
+            try
+            {
+                outside=Size/16;
+                var shape=ViewRig.ForegroundCone(lens,35,0);
+                Check(shape.y>18 && shape.y<35 && ViewRig.ForegroundCone(lens,0,0)==Vector4.zero,
+                    "Foreground window must stop short of the subject.");
+                clearance.SetValue(rig,shape);
+                Draw(lens,lone,18,true,0,false);
+                Draw(lens,lone,35,false,0,false);
+                Draw(mirror,lone,18,false,0,false);
+                Check(Shader.GetGlobalVector(Clearance)==Vector4.zero,"Orbit cut leaked.");
+            }
+            finally { clearance.SetValue(rig,Vector4.zero); outside=savedEdge; }
             camera.Cutaway(lone,selection,watch:true);
             Check(rig.PlantAperture==Vector4.zero,"Watch inherited a private selection.");
             camera.Start(lone,true);
@@ -358,6 +375,7 @@ namespace Crossing.Editor
             int saved=Shader.GetGlobalInteger(Count);
             var data=Shader.GetGlobalTexture(Data);
             var plants=Shader.GetGlobalVector(Plants);
+            var clearance=Shader.GetGlobalVector(Clearance);
             var root=new GameObject("Command aperture test");
             var target=RenderTexture.GetTemporary(Size,Size,24,RenderTextureFormat.ARGBFloat,RenderTextureReadWrite.Linear);
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
@@ -386,6 +404,7 @@ namespace Crossing.Editor
                 Shader.SetGlobalTexture(Data,data);
                 Shader.SetGlobalInteger(Count,saved);
                 Shader.SetGlobalVector(Plants,plants);
+                Shader.SetGlobalVector(Clearance,clearance);
                 ShaderUtil.allowAsyncCompilation=asynchronous;
                 RenderTexture.active=prior;
                 Object.DestroyImmediate(root);

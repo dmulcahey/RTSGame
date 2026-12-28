@@ -18,7 +18,7 @@ internal static partial class NetworkChecks
 
     private static Duel FrozenGame()
     {
-        var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true, worldScale:true);
+        var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, solo:true);
         var ready = new Directive(Maneuver.Commit, 1);
         Require(game.Apply(0, ready) && game.Apply(1, ready), "transport fixture opening");
         game.Step();
@@ -168,7 +168,16 @@ internal static partial class NetworkChecks
         var cadence = new HostCadence(Stopwatch.Frequency);
         void Publish() => Require(peers.Publish(cadence, clock, true), "lost a mixed peer");
         Publish();
+        // Send a lobby heartbeat before decoding the private opening, then
+        // drain it after the host has offered that revision. No timed sleep.
+        high.Ack();
         game.CheckViewerRows(high.Read(false));
+        Require(!peers.Receive() && high.Peer.LastPulse != 0 && high.Peer.Acknowledged == 0,
+            "lobby heartbeat changed the opening");
+        high.Ack();
+        Require(!peers.Receive() && high.Peer.Acknowledged == 1 && low.Peer.Acknowledged == 0 &&
+            high.Peer.ReceivedOrders == 0 && !high.Peer.ReportDue && log.InputCount == 0,
+            "lobby heartbeat fenced the first private acknowledgement");
         game.CheckViewerRows(low.Read(false));
         var commit = new Directive(Maneuver.Commit, 1, game.BoardAgreement, game.ConfigRevision);
         high.Write(1, commit, retry:true);
@@ -216,13 +225,14 @@ internal static partial class NetworkChecks
         Require(game.Submit(retired, new Directive(Maneuver.Concede), InputOrigin.Host) && !game.InPlay(retired),
             "lost controller still active");
         int start = log.InputCount;
-        var watch = Duel.RestoreState(game.SaveState());
+        int beforeTick = game.Tick;
+        var before = game.SaveState();
         var inputs = game.CheckControllerCut(() => peers.Advance(true));
         var expected = Enumerable.Range(0, count)
             .Where(i => i != retired && roles[i].Controller == RidgeController.Computer).ToArray();
         var issued = Enumerable.Range(start, log.InputCount - start).Select(log.Input).ToArray();
-        Require(game.Tick == watch.Tick + 1 && inputs.Select(v => v.Seat).SequenceEqual(expected) &&
-            issued.All(i => i.Tick == watch.Tick && expected.Contains(i.Seat) &&
+        Require(game.Tick == beforeTick + 1 && inputs.Select(v => v.Seat).SequenceEqual(expected) &&
+            issued.All(i => i.Tick == beforeTick && expected.Contains(i.Seat) &&
                 i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
             issued.Select(i => i.Seat).SequenceEqual(issued.Select(i => i.Seat).OrderBy(i => i)) &&
             issued.Where(i => i.Origin == InputOrigin.Decision).Select(i => i.Seat).SequenceEqual(expected) &&
@@ -239,9 +249,7 @@ internal static partial class NetworkChecks
             Require(input.ReportedContact(item.Order.X) is Contact target && input.Hostile(target.Seat),
                 $"controller {item.Seat} attacked an undisclosed or protected contact");
         }
-        var watched = watch.CheckControllerCut(() => watch.WatchTick());
-        Require(watched.Select(v => v.Seat).SequenceEqual(expected) &&
-            watch.SaveState().SequenceEqual(game.SaveState()), "mixed Watch and host AI diverged");
+        var after = game.SaveState();
 
         high.HangUp();
         Require(peers.Receive() && !game.InPlay(last) && game.InPlay(other) && game.Winner == RidgeOutcome.Playing &&
@@ -260,6 +268,14 @@ internal static partial class NetworkChecks
                 Require(game.Submit(i, new Directive(Maneuver.Concede), InputOrigin.Host), "AI departure");
         Publish();
         Require(low.Read(false).Winner == other && !low.Peer.Receive(game, other, out _), "terminal authority");
+        // Recreate the independent Watch turn after terminal delivery.
+        // Replaying it while both test clients are idle can itself expire
+        // the surviving connection before the host handles the half-close.
+        var watch = Duel.RestoreState(before);
+        var watched = watch.CheckControllerCut(() => watch.WatchTick());
+        Require(watched.Select(v => v.Seat).SequenceEqual(expected) &&
+            watch.SaveState().SequenceEqual(after), "mixed Watch and host AI diverged");
+
         var replay = RecordedMatch.Read(log.Capture().Encode());
         replay.Verify();
         Require(replay.Input(0).Seat == other && replay.Input(1).Seat == last &&
@@ -268,6 +284,16 @@ internal static partial class NetworkChecks
         // A host routing error must fail before writing a foreign view or
         // consuming even the first input. Neither peer has a retry key here.
         var control = MatchFixtures.Open(new RidgeRoster(roles));
+        using (var invalid = new HostSeat(listener, invite, control, other))
+        {
+            Require(invalid.Peer.Bind(control, other) && invalid.Peer.Send(control.View(other)), "pulse control");
+            // Revision one exists, but a sender without its epoch cannot claim it.
+            invalid.Write(0, new Directive((Maneuver)DuelWire.Pulse, 0, 0, 1));
+            invalid.Read(false);
+            Require(!invalid.Peer.Receive(control, other, out _) && invalid.Peer.Disconnect == "bad pulse" &&
+                invalid.Peer.Acknowledged == 0 && invalid.Peer.LastPulse == 0 && control.Operation == 0,
+                "lobby pulse acknowledged a private revision");
+        }
         using var routes = new DuelHost.MatchPeers(control);
         using var first = new HostSeat(listener, invite, control, other);
         using var second = new HostSeat(listener, invite, control, last);
@@ -405,9 +431,8 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS cancellation after report tag leaves stream disposal to each worker");
     }
 
-    private static void LostTerminal(DuelLink link, Stream stream)
+    private static void LostTerminal(Duel duel, DuelLink link, Stream stream)
     {
-        var duel = Duel.RidgeVolleyFixture();
         using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
         WriteOpening(writer, duel.View(0));
         Wait(() => link.Latest != null, "truncated terminal opening");
@@ -424,7 +449,7 @@ internal static partial class NetworkChecks
         Require(link.Status.Contains("lost") && link.Latest!.Winner == -1 && link.Latest.EventSerial == 0 &&
             opening.IsPublished && link.Consume() == opening && opening.Events.Length == 0,
             "partial terminal published or silent loss");
-        Console.WriteLine("PASS missing final byte disconnects before any of 70 impacts or the result publish");
+        Console.WriteLine("PASS missing final byte disconnects before any launches or the result publish");
     }
 
     private static void ZeroProgress()
@@ -534,7 +559,7 @@ internal static partial class NetworkChecks
         var valid = Packet(returned,3,false);
         var reader = new DuelTransport.Receiver();
         var initial = Receive(reader,Packet(seen,1,false),null);
-        void BadSighting(long serial, int tick, int through)
+        void BadSighting(long serial, int tick, long through)
         {
             // Deliberately corrupt a detached sender. Receiver output is
             // sealed, including the validated sighting used for recovery.
@@ -549,7 +574,7 @@ internal static partial class NetworkChecks
             Reject(() => Packet(isolated,3,false),"invalid outgoing sighting");
             var corrupt = (byte[])valid.Clone();
             using var patch = new BinaryWriter(new MemoryStream(corrupt));
-            patch.Seek(-sizeof(long)-2*sizeof(int),SeekOrigin.End);
+            patch.Seek(-2*sizeof(long)-sizeof(int),SeekOrigin.End);
             patch.Write(serial);
             patch.Write(tick);
             patch.Write(through);
@@ -562,8 +587,8 @@ internal static partial class NetworkChecks
         BadSighting(1,-1,0);
         BadSighting(1,returned.Tick+1,0);
         BadSighting(1,0,-1);
-        // This fixture patches the Original report's Int32 sighting fence.
-        BadSighting(1,0,checked((int)returned.EventSerial+1));
+        BadSighting(1,0,checked(returned.EventSerial+1));
+        BadSighting(1,0,(long)uint.MaxValue+1);
         Require(Actor(Receive(reader,valid,initial),scout).SameSighting(Actor(returned,scout)),
             "valid sighting failed after rejected reports");
         Console.WriteLine("PASS paused scout loss and reacquisition across skipped observation and raw or compressed delivery");
@@ -805,7 +830,7 @@ internal static partial class NetworkChecks
         ReceiptConnection();
         ReceiptPressure();
         CloseBetweenTagAndBody();
-        VolleyConnection(LostTerminal);
+        VolleyConnection(Duel.RidgeVolleyFixture(), LostTerminal);
         ZeroProgress();
     }
 }
@@ -849,21 +874,39 @@ namespace Crossing
         internal static void SightShot()
         {
             int sight=GridField("sightPercent");
-            var d=Match(Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0)));
+            var config=Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config);
+            var map=d.View(0).Layout;
             int west=Own(d,0,Hull.Patrol).Id, east=Own(d,1,Hull.Patrol).Id;
-            var left=(RidgeLayout.OriginX-6000,RidgeLayout.SouthY);
-            var right=(RidgeLayout.OriginX+6000,RidgeLayout.SouthY);
-            var centre=(RidgeLayout.OriginX,RidgeLayout.SouthY);
+            // Use ordinary deployment at the two surveyed approaches.
+            // SouthY is the wire origin and need not be on this deck.
+            var centre=(X:RidgeLayout.OriginX,Y:map.SpanY(0));
+            int half=(config.Sight(Hull.Patrol)+config.Range(Hull.Patrol))/4;
+            var left=(X:centre.X-half,centre.Y);
+            var right=(X:centre.X+half,centre.Y);
+            Require(map.Open(0) && map.Clear(left.X,left.Y,right.X,right.Y) &&
+                map.FireLine(left.X,left.Y,right.X,right.Y) && map.FireLine(right.X,right.Y,left.X,left.Y) &&
+                2*half>config.Sight(Hull.Patrol) && 2*half<config.Range(Hull.Patrol),
+                $"No open firing lane on {map.Code} at {centre}");
+            void Deploy(int seat,int id)
+            {
+                var p=map.Approach(0,seat);
+                Scenario.Order(d,seat,new Directive(Maneuver.FoundHome,id,p.X,p.Y,flags:OrderFlags.Exact));
+            }
+            Deploy(0,west);
+            Deploy(1,east);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Guard deployment failed");
             March(d,0,west,left);
             March(d,1,east,right);
-            Until(d,3300,()=>At(Actor(d,0,west),left) && At(Actor(d,1,east),right),"guard approach");
+            int budget=Math.Max(TravelTicks(d,0,west,left),TravelTicks(d,1,east,right));
+            Until(d,budget+Rate,()=>At(Actor(d,0,west),left) && At(Actor(d,1,east),right),"guard approach");
             bool Hidden(DuelView v) => v.Units.All(c=>c.Id!=east);
             Contact Rival(DuelView v) => v.Units.Single(c=>c.Id==east);
             Require(Hidden(d.View(0)),"guards started in sight");
             March(d,0,west,centre);
             Until(d,360,()=>!Hidden(d.View(0)),"first sight");
             var first=d.View(0);
-            var shot=first.Events.Single(e=>e.Tick==first.Tick && e.Source==east && e.Target==west);
+            var shot=first.Events.Single(e=>e.Tick==first.Tick && e.Phase==RidgeEventPhase.Launch && e.Source==east && e.Target==-1);
             d.Step();
             var host=d.View(0);
             Require(Rival(host).SameSighting(Rival(first)) && Rival(host).InSighting(shot),"ordinary host lost first shot");
@@ -903,8 +946,9 @@ namespace Crossing
             Check(history,host,shot,true,"8x march");
             Check(history,host,shot,true,"8x before first display",deferred:true);
 
-            // Reciprocal fire alone cannot distinguish a newly visible
-            // shooter from a newly visible target. Exercise both separately.
+            // Exercise sighting time for a newly visible shooter and a
+            // newly visible rival while only the observer fires. No launch
+            // may disclose the intended target.
             foreach (int hold in new[] {0,1})
             {
                 var one=history.Fork(shot.Tick-1);
@@ -913,7 +957,8 @@ namespace Crossing
                 one.Step();
                 var volley=one.View(0);
                 var lone=volley.Events.Single(e=>e.Tick==one.Tick);
-                Require(lone.Source==(hold==0?east:west) && lone.Target==(hold==0?west:east),"one-way shot");
+                Require(lone.Phase==RidgeEventPhase.Launch && lone.Source==(hold==0?east:west) && lone.Target==-1,
+                    "one-way launch exposed a target or named the wrong shooter");
                 one.Step();
                 Check(record.Capture(),one.View(0),lone,true,hold==0?"shooter":"target");
             }
@@ -942,7 +987,7 @@ namespace Crossing
             Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
             paused.Step();
             var fired=paused.View(0);
-            var hit=fired.Events.Single(e=>e.Tick==paused.Tick && e.Source==east && e.Target==west);
+            var hit=fired.Events.Single(e=>e.Tick==paused.Tick && e.Phase==RidgeEventPhase.Launch && e.Source==east && e.Target==-1);
             Require(Rival(fired).InSighting(hit),"paused control lost first shot");
             Order(paused,0,Maneuver.Pause,1);
             Order(paused,0,Maneuver.Tune,sight,50,paused.ConfigRevision);
@@ -950,26 +995,66 @@ namespace Crossing
             Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
             Check(edits.Capture(),paused.View(0),hit,false,"paused loss");
             Check(edits.Capture(),paused.View(0),hit,false,"unread paused loss",deferred:true);
-            Console.WriteLine("PASS first shooter and target survive 8x Watch and Reserve, retire on a hidden tick or paused sight loss");
+            Console.WriteLine("PASS first launches survive 8x Watch and Reserve, retire on a hidden tick or paused sight loss");
         }
 
         // At this wooded edge the stationary scanner can detect the rival.
         // Broadcasting disables its long scan, even between two paused orders.
         internal static (DuelView Before,DuelView After,int Scout) ScoutSightings()
         {
-            var d=Match(Preset((GridField("Scout.ticks"),30),(GridField("weatherTicks"),0),
+            var rules=Preset((GridField("Scout.ticks"),30),(GridField("weatherTicks"),0),
                 (GridField("speedPercent"),200),(GridField("Scout.speedMm"),3000),
-                (GridField("startingGuards"),0)),solo:true);
+                (GridField("startingGuards"),0));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:true);
+            // Deploy both producers beside a surveyed wooded face. The
+            // receiver test needs a legal scan, not a cross-map expedition.
+            var west=d.View(0);
+            var east=d.View(1);
+            var map=west.Layout;
+            int gap=(rules.CloseDetect+rules.ScanRadius)/2;
+            ((int X,int Y) Sensor,(int X,int Y) Lip) Deploy()
+            {
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
+                for(int i=0;i<map.CoverCount;i++)
+                foreach(int side in new[]{-1,1})
+                {
+                    var p=map.Cover(bank,i);
+                    int x=p.X, y=p.Y+side*(p.Depth+rules.EdgeDepth), sy=y+side*gap;
+                    var a=RidgeHomestead.Survey(west,x-RidgeHomestead.Radius,sy);
+                    var b=RidgeHomestead.Survey(east,x+RidgeHomestead.Radius,sy);
+                    if(!a.Allowed || !b.Allowed) continue;
+                    var field=map.Survey.WithSites(new[]{a.Site,b.Site});
+                    var l=RidgeConvoy.Door(a.Site,Hull.Scout,0);
+                    var r=RidgeConvoy.Door(b.Site,Hull.Scout,0);
+                    if(!field.FireLine(x,sy,x,y) ||
+                        RidgeConvoy.Plan(field,Hull.Scout,l.X,l.Y,x,sy)==null ||
+                        RidgeConvoy.Plan(field,Hull.Scout,r.X,r.Y,x,y)==null) continue;
+                    Order(d,0,Maneuver.FoundHome,0,a.Site.X,a.Site.Y);
+                    Order(d,1,Maneuver.FoundHome,0,b.Site.X,b.Site.Y);
+                    return ((x,sy),(x,y));
+                }
+                throw new InvalidOperationException($"No supported scout rendezvous on {map.Code}");
+            }
+            var (sensor,lip)=Deploy();
+            // Keep the opening crews at their own suggested starts.
+            foreach(var opening in new[]{west,east})
+            foreach(var actor in opening.Units)
+                if(actor.Seat==opening.Seat && RidgeStats.Mobile(actor.Kind))
+                    Scenario.Order(d,opening.Seat,new Directive(Maneuver.FoundHome,actor.Id,actor.X,actor.Y,flags:OrderFlags.Exact));
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Scout deployment conflict");
             for(int seat=0;seat<2;seat++)
-                Order(d,seat,Maneuver.Train,Own(d,seat,Hull.Base).Id,(int)Hull.Scout);
+            {
+                int hq=Own(d,seat,Hull.Base).Id;
+                Order(d,seat,Maneuver.Stance,hq,(int)FirePolicy.Hold);
+                Order(d,seat,Maneuver.Train,hq,(int)Hull.Scout);
+            }
             Advance(d,d.Config.Duration(Hull.Scout));
             int eye=Own(d,0,Hull.Scout).Id, rival=Own(d,1,Hull.Scout).Id;
-            var wood=d.View(0).Layout.Cover(0,0);
-            var sensor=(wood.X-wood.Width-13500,wood.Y);
-            var lip=(wood.X-wood.Width-1000,wood.Y);
+            int budget=Math.Max(TravelTicks(d,0,eye,sensor),TravelTicks(d,1,rival,lip));
             March(d,0,eye,sensor);
             March(d,1,rival,lip);
-            Until(d,5000,()=>At(Actor(d,0,eye),sensor) && At(Actor(d,1,rival),lip),"scout rendezvous");
+            Until(d,budget+Rate,()=>At(Actor(d,0,eye),sensor) && At(Actor(d,1,rival),lip),"scout rendezvous");
+            Require(Actor(d,1,rival).Concealed,"Rival scout did not settle in cover");
             Order(d,0,Maneuver.Pause,1);
             var original=Actor(d,0,rival);
             March(d,0,eye,sensor);

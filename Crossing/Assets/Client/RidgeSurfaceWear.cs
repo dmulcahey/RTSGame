@@ -116,7 +116,7 @@ namespace Crossing
             if (length<.001f || length>1.5f) return 0; // never join teleports or disembarkation
             Side side=view.FactionOf(unit.Seat);
             bool heavy=RidgeCompany.Armoured(unit.Kind,side);
-            var fit=RidgeWalkerFit.For(side,unit.Kind,unit.WorldScale,unit.Scale);
+            var fit=RidgeWalkerFit.For(side,unit.Kind,unit.Scale);
             float track=fit.PlantRadius;
             float cycle=(heavy ? WalkerFactory.HeavyCycle : WalkerFactory.LightCycle)*fit.Stride;
             // A diagonal pair plants each half cycle. At low resolution the

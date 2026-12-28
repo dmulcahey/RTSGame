@@ -17,21 +17,51 @@ namespace Crossing
         // Optional capture stops expose only a pair of decoded player reports.
         internal static void ConvoyDecision(int seat, Action<string, DuelView, DuelView>? capture)
         {
-            var m = RidgeMap.Generate(68231, false).WithFrontier(true, true).WithWilds();
+            var survey = RidgeMap.Generate(68231, false);
             var cfg = Preset((GridField("startAlloy"), 500));
-            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m, freePlacement:false);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, survey);
+            var m = d.View(seat).Layout;
             const int link = 2, load = 7;
             int rival = 1-seat, sign = seat == 0 ? -1 : 1;
-            int y = m.MainY-15537, dy = y-m.SpanY(link);
+            // Choose an off-grid footing between the two original decks.
+            int y = m.BypassY+2*RidgeMap.BridgeHalfWidth+237;
             int far = OriginX-sign*16000, near = OriginX+sign*20000;
-            int pad = seat*3+1;
-            var bay = m.BuildAt(pad);
-            int builder = d.SpanFixture(seat, Hull.Worker, link, bay.X-OriginX, bay.Y-m.SpanY(link));
-            int engineer = d.SpanFixture(seat, Hull.Worker, link, m.Approach(link,seat).X-OriginX, dy);
-            int worker = d.SpanFixture(seat, Hull.Worker, link, far-OriginX, dy, true);
-            int guard = d.SpanFixture(seat, Hull.Patrol, link, -sign*18800, dy);
-            int scout = d.SpanFixture(seat, Hull.Scout, link, -sign*22000, dy);
-            int gun = d.SpanFixture(rival, Hull.Patrol, 0, far-OriginX, 19000);
+            // A fixed pad can be entirely surrounded by timber. Use the
+            // actual placement command at an accessible service face.
+            int builder=Own(d,seat,Hull.Worker).Id;
+            RidgeSite ReceivingYard()
+            {
+                var view=d.View(seat);
+                for(int depth=Bank*2;depth<=Bank*4;depth+=RidgeMap.ReliefPitch)
+                foreach(int i in new[]{0,-1,1,-2,2,-3,3,-4,4,-5,5,-6,6})
+                {
+                    int ux=OriginX+sign*depth, uy=y+i*RidgeMap.ReliefPitch;
+                    var site=RidgeSiting.Site(m,0,seat,Hull.Depot,ux,uy);
+                    if(!m.Fits(site) || RidgeSiting.Probe(view,builder,Hull.Depot,ux,uy)!="") continue;
+                    foreach(var stand in site.WorkFrontage(m))
+                    {
+                        if(!d.OpenForStage(builder,stand.X,stand.Y)) continue;
+                        d.StageReach(builder,stand);
+                        return site;
+                    }
+                }
+                throw new InvalidOperationException($"No receiving yard on {m.Code} bank {seat}");
+            }
+            var yard=ReceivingYard();
+            int Stage(int team,Hull role,int x,int at,bool load=false)
+            {
+                Require(d.OpenProjectStand(role,x,at),$"No {role} stand {(x,at)}");
+                return d.SpanFixture(team,role,link,x-OriginX,at-m.SpanY(link),load);
+            }
+            int engineer=Stage(seat,Hull.Worker,RidgeBridgePermit.StandX(m,link,seat,Hull.Worker),y);
+            int worker=Stage(seat,Hull.Worker,far,y,true);
+            int guard=Stage(seat,Hull.Patrol,far-sign*2800,y);
+            int scout=Stage(seat,Hull.Scout,far-sign*6000,y);
+            int ambush=Enumerable.Range(0,cfg.Sight(Hull.Patrol)/(RidgeMap.ReliefPitch/2))
+                .Select(i=>m.MainY+cfg.Sight(Hull.Patrol)-i*(RidgeMap.ReliefPitch/2))
+                .First(at=>d.OpenProjectStand(Hull.Patrol,far,at) &&
+                    m.FireLine(far,at,far,m.MainY) && at-y>cfg.Sight(Hull.Scout));
+            int gun=Stage(rival,Hull.Patrol,far,ambush);
             void Mark(string name) => capture?.Invoke(name, ShelterPacket(d,seat), ShelterPacket(d,rival));
             bool Knows(int s,int id) => d.View(s).Units.Any(c=>c.Id==id);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && cfg.Fog && !Knows(seat,gun) &&
@@ -42,7 +72,7 @@ namespace Crossing
             int price = cfg.BridgePrice(side,true), duration = cfg.BridgeTicks(side,true);
             int balance = cfg.StartAlloy-cfg.Price(Hull.Depot)-price;
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
-            Order(d,seat,Maneuver.Build,builder,pad,(int)Hull.Depot);
+            Order(d,seat,Maneuver.PlaceDepot,builder,yard.X,yard.Y);
             var unseen = SeatPacket(d.View(rival));
             Order(d,seat,Maneuver.SiteBridge,engineer,link,y);
             var quote = ShelterPacket(d,seat).Passages[link];
@@ -61,7 +91,7 @@ namespace Crossing
             var open = ShelterPacket(d,seat);
             Require(open.Layout.Open(link) && open.Layout.SpanY(link)==y && open.Layout.Clear(far,y,near,y) &&
                 open.Stock==balance && open.HomeWorks.Online && !d.View(rival).Layout.Open(link) &&
-                open.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Depot && c.Pad==pad && c.BuildTicks==0),
+                open.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Depot && c.X==yard.X && c.Y==yard.Y && c.BuildTicks==0),
                 "Missing receiving works, hidden deck or paid footing");
             var rest = (OriginX+sign*16000,y+5500);
             March(d,seat,engineer,rest);
@@ -71,6 +101,7 @@ namespace Crossing
             Order(d,seat,Maneuver.Escort,guard,worker);
             Order(d,seat,Maneuver.Stance,guard,(int)FirePolicy.ArmedOnly);
             int crossed = -1, followed = -1, peak = 0;
+            int clearance=m.Scale.Gap(Hull.Worker,Hull.Patrol);
             int stride = cfg.Speed(Hull.Worker,side)/Duel.Rate;
             int leash = cfg.EscortGap+cfg.Speed(Hull.Worker,side)/5+2;
             var prev = d.CrewStepSample(worker,guard);
@@ -89,7 +120,7 @@ namespace Crossing
                     int gap = (int)Math.Ceiling(Length(s.X-s.GX,s.Y-s.GY));
                     peak = Math.Max(peak,gap);
                     bool paid = unloading && s.Stock==balance+total && s.Cargo==0;
-                    if (!s.Free || !s.InSight || s.Escort!=worker || gap<1700 || gap>leash ||
+                    if (!s.Free || !s.InSight || s.Escort!=worker || gap<clearance || gap>leash ||
                         Length(prev.X-s.X,prev.Y-s.Y)>stride+2 ||
                         Length(prev.GX-s.GX,prev.GY-s.GY)>cfg.Speed(Hull.Patrol,side)/Duel.Rate+2 ||
                         (!paid && (s.Cargo!=load || s.Stock!=balance)))
@@ -129,8 +160,18 @@ namespace Crossing
             Order(d,rival,Maneuver.Attack,gun,target.Id);
             Travel("fire",()=>prev.Status==Standby.Unsafe && Actor(d,seat,worker).Health<target.Health);
             var fight = ShelterPacket(d,seat);
-            Require(prev.Y==halt && prev.X==far && fight.Events.Any(e=>e.Source==gun && e.Target==worker && e.Damage>0) &&
-                fight.Events.Any(e=>e.Source==guard && e.Target==gun && e.Damage>0) &&
+            // A physical impact discloses the target. The shooter is
+            // reported on the matching launch, never inferred from aim.
+            bool Hit(int from,int to)
+            {
+                foreach(var shot in fight.Events)
+                    if(shot.Source==from && shot.Phase==RidgeEventPhase.Launch &&
+                        fight.Events.Any(hit=>hit.Phase==RidgeEventPhase.Impact &&
+                            hit.LaunchSerial==shot.Serial && hit.Target==to && hit.Damage>0))
+                        return GuardTrace(fight,from,to,shot.Serial).Damage>0;
+                return false;
+            }
+            Require(prev.Y==halt && prev.X==far && Hit(gun,worker) && Hit(guard,gun) &&
                 RidgeStanding.Support(fight,fight.Units.Single(c=>c.Id==guard)).Status.Contains("enemy"),
                 "Expected an interrupted haul and local counterfire");
             Mark("under-fire");
@@ -153,7 +194,10 @@ namespace Crossing
             unloading=true;
             Travel("receive",()=>prev.Stock!=balance);
             var receipt = ShelterPacket(d,seat);
-            Require(Enumerable.Range(0,SlotCount).Any(i=>m.DeliveryAt(pad,i,false)==(prev.X,prev.Y)) &&
+            var receiver=new RidgeSite(receipt.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Depot &&
+                c.X==yard.X && c.Y==yard.Y && c.BuildTicks==0));
+            Require(Enumerable.Range(0,SlotCount).Any(i=>receiver.Delivery(i,true)==(prev.X,prev.Y) ||
+                receiver.Delivery(i,false)==(prev.X,prev.Y)) &&
                 prev.Cargo==0 && receipt.Delivered==total && receipt.Stock==balance+total &&
                 receipt.HomeWorks.Rack==open.HomeWorks.Rack-extra && !Knows(rival,worker),
                 "Incorrect depot, private load, rack or credit");
@@ -163,7 +207,7 @@ namespace Crossing
             Travel("settle",()=>d.Tick==finish);
             Require(prev.Status==Standby.Ready && d.View(seat).Delivered==total &&
                 d.View(rival).Stock==cfg.StartAlloy && d.View(rival).Delivered==0,"Duplicated or rival payment");
-            Console.WriteLine($"PASS convoy bank={seat} y={y} quote={price}/{duration} scout={spotted.Tick} hit={fight.Tick} worker={worker}@{crossed} guard={guard}@{followed} peak={peak} depot={pad}@{receipt.Tick} cargo={load} rack={extra} stock={balance}->{receipt.Stock}");
+            Console.WriteLine($"PASS convoy bank={seat} y={y} quote={price}/{duration} scout={spotted.Tick} hit={fight.Tick} worker={worker}@{crossed} guard={guard}@{followed} peak={peak} depot={yard.X}/{yard.Y}@{receipt.Tick} cargo={load} rack={extra} stock={balance}->{receipt.Stock}");
         }
     }
 }

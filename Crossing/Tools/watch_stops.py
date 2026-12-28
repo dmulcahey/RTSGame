@@ -423,7 +423,7 @@ def bind(folder, request_path, source, player, root, player_hash):
     inputs = [player, receipt, Path(__file__), Path(__file__).with_name('watch.py'),
               Path(__file__).with_name('watch_graphics.py'), Path(__file__).with_name('feature_evidence.py'),
               Path(__file__).with_name('watch_metal.py'), Path(__file__).with_name('watch_defaults.py'),
-              Path(__file__).with_name('unity_log.py'),
+              Path(__file__).with_name('unity_log.py'), Path(__file__).with_name('watch_experiment.py'),
               INSPECTION/'stage.py', INSPECTION/'stop_geometry.py', INSPECTION/'verify.py', INSPECTION/'check_workers.py',
               INSPECTION.parent/'regions/atlas_regions.py',
               INSPECTION.parent/'motion/envelope.py', INSPECTION.parents[1]/'KitTransfer/conifers.py',
@@ -770,6 +770,7 @@ def verify(folder, source, plan=None):
     readback = readback_evidence(folder, log, expected['shots'], records, size)
     request = folder/'experiment.json'
     import watch_experiment
+    watch_experiment.direct_plants(log)
     config = watch_experiment.decode(read(request)) if request.exists() else {}
     import watch_defaults
     scenes = watch_defaults.replay_scenes(log, size, folder=folder, config=config)

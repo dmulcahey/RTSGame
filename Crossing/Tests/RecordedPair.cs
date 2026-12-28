@@ -3,6 +3,60 @@ using System;
 using System.IO;
 using System.Linq;
 using Crossing;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class RidgeMap
+    {
+        // Only test assemblies can observe construction of the default.
+        internal static bool ReferenceCreated => reference.IsValueCreated;
+    }
+
+    public static partial class DuelChecks
+    {
+        // Cover a disjoint travel band, a remote harbour district and a
+        // service approach that used to cut the district off from both
+        // decks. Start with the host's actual roll, never a second draw.
+        internal static void PrivateSurveyAdmission()
+        {
+            foreach(int seed in new[]{2084856628,1408601680,2134721695}) CheckAdmission(seed);
+        }
+
+        private static void CheckAdmission(int seed)
+        {
+            var rules=RidgeConfig.Standard;
+            Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var board) &&
+                board.SourceSeed==seed && board.Playable(rules),$"Rejected fresh private survey {seed}");
+            var fields=RidgeMap.DrawSurvey(seed,false,rules.CoverCount,true,true,RidgeMap.MaxStarts);
+            Require(Enumerable.Range(0,RidgeMap.Fields).All(i=>board[i]==fields[i]),"Changed private survey draw");
+            var field=board.ForDeployment();
+            var shortest=new double[RidgeMap.Banks,RidgeMap.StartsPerBank];
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+            {
+                var opening=RidgeHomestead.Opening(field,bank,Candidate(bank,slot),rules);
+                Require(opening.Allowed && opening.Site.Foundation(field).Supported,"Unsupported private opening");
+                var land=field.WithSites(new[]{opening.Site});
+                var from=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(opening.Site,Hull.Scout,i))
+                    .First(p=>RidgeConvoy.Fits(land,Hull.Scout,p.X,p.Y));
+                shortest[bank,slot]=Math.Min(SurveyRoute(land,from,(OriginX,land.MainY),Hull.Scout),
+                    SurveyRoute(land,from,(OriginX,land.BypassY),Hull.Scout));
+            }
+            double worst=1;
+            for(int a=0;a<RidgeMap.StartsPerBank;a++)
+            for(int b=0;b<RidgeMap.StartsPerBank;b++)
+            {
+                CheckOpeningDistance(board,board.Pad(Candidate(0,a)),board.Pad(Candidate(1,b)));
+                double x=shortest[0,a],y=shortest[1,b];
+                worst=Math.Max(worst,Math.Max(x/y,y/x));
+            }
+            Require(worst<=1.18,$"Private survey travel ratio {worst:F3}");
+            Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} worstTravelRatio={worst:F3}");
+        }
+    }
+
+}
 
 internal static class RecordedPair
 {
@@ -17,6 +71,8 @@ internal static class RecordedPair
             Environment.SetEnvironmentVariable(keys[1], "4");
             Environment.SetEnvironmentVariable(keys[2], "3");
             Environment.SetEnvironmentVariable(keys[3], "2");
+            CheckAdmissionStatus();
+            DuelChecks.PrivateSurveyAdmission();
             CheckStorage(root.FullName);
             NetworkChecks.RecordedRounds(executable, root.FullName);
             Environment.SetEnvironmentVariable(keys[0], null);
@@ -42,6 +98,23 @@ internal static class RecordedPair
         if (Environment.GetEnvironmentVariable("CROSSING_KEEP_RECORDED_PAIR") == "1")
             Console.WriteLine("Retained pair in " + root.FullName);
         else root.Delete(true);
+    }
+
+    internal static void CheckAdmissionStatus()
+    {
+        static string Refusal(string? line)
+        {
+            try { DuelSession.ReadyPort(line,false); }
+            catch(IOException failure) { return failure.Message; }
+            throw new InvalidOperationException("Invalid host readiness was accepted");
+        }
+        string survey=Refusal("SURVEY_BLOCKED 2084856628");
+        string bind=Refusal("ADDRESS_BLOCKED");
+        string stopped=Refusal(null);
+        if(DuelSession.ReadyPort("READY 65535",false)!=65535 || Refusal("READY 0")!=stopped ||
+           Refusal("READY 65536")!=stopped || Refusal("SURVEY_BLOCKED private")!=stopped ||
+           !survey.Contains("2084856628") || !bind.Contains("address") || stopped==bind || stopped==survey)
+            throw new InvalidOperationException("Private startup confused a blocked survey, bind failure or interrupted host");
     }
 
     private static void CheckStorage(string root)
@@ -84,11 +157,12 @@ internal static partial class NetworkChecks
         string Round(bool rematch)
         {
             var before = Files();
-            var rules = rematch ? RoleRules(true) : RidgeConfig.Default;
+            bool defaultReady = RidgeMap.ReferenceCreated;
+            var rules = rematch ? RoleRules(true) : RidgeConfig.Standard;
             var board = rematch ? RoleBoard() : null;
             var west = rematch ? Side.FarShore : Side.Custodians;
             using var host = new DuelSession(executable, west, Arena.Ridge, false, "127.0.0.1", rules, board);
-            Wait(() => { host.Poll(); return host.Link?.Status == "Waiting for opponent"; }, "recorded pair lobby");
+            WaitForLobby(host, "recorded pair lobby");
             using var guest = DuelSession.Join(rematch ? Side.Custodians : Side.FarShore, host.Invite);
             var links = new[] { host.Link!, guest.Link! };
             DuelView[] Views() => links.Select(l => l.Latest!).ToArray();
@@ -107,6 +181,10 @@ internal static partial class NetworkChecks
                 }
             }
             Until(v => v.Tick == 0, "recorded opening");
+            // The first live packet supplies the complete board. Avoid
+            // paying for the unrelated default landscape on this path.
+            Require(rematch || RidgeMap.ReferenceCreated == defaultReady,
+                "Opening a private pair generated an unrelated default survey");
             var opening = Views();
             RidgePair(opening[0], opening[1]);
             Require(opening[0].Own == west && opening.All(v => v.Plan == 0 && v.Stock == rules.StartAlloy &&
@@ -166,7 +244,7 @@ internal static partial class NetworkChecks
         File.WriteAllText(unrelated, "original");
         using (var solo = new DuelSession(executable, Side.Custodians, Arena.Ridge, true, "127.0.0.1"))
         {
-            Wait(() => { solo.Poll(); return solo.Link?.Latest != null; }, "recorded solo admission");
+            WaitForHost(solo, link => link.Latest != null, "recorded solo admission");
             Require(solo.Link!.Send(new Directive(Maneuver.Commit, 1)), "recorded solo ready");
             Wait(() => solo.Link.Latest!.Tick >= 6, "recorded solo play");
             solo.Link.Dispose();

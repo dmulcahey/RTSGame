@@ -50,7 +50,7 @@ namespace Crossing.Editor
             var shots = new BattleEvent[volley + 3];
             for (int i = 0; i < shots.Length; i++)
                 shots[i] = new BattleEvent { Tick = 1, Serial = i + 1, Source = source.Id, Target = target.Id,
-                    Damage = 1, Lethal = i >= volley };
+                    Outcome = RidgeImpactOutcome.Hull, Damage = 1, Lethal = i >= volley };
             var view = new DuelView { Tick = 1, EventSerial = shots.Length, Events = shots,
                 Units = new[] { source, target } }.PairedView();
             ListenerEvent Event(int row) => ListenerEvent.Hit(view, null, row);
@@ -78,13 +78,13 @@ namespace Crossing.Editor
                 "A listener cut left an occupied slot.");
         }
 
-        // The paid coastal opening in MatchLibraryChecks.LegalGuardTransit.
+        // The paid crossing opening in MatchLibraryChecks.LegalGuardTransit.
         // Keep the eastern guard on hold and make the first impact lethal.
         // An authorized contact can lie off centre without naming a shooter.
-        private static void WitnessedTransitLoss()
+        private static DuelView WitnessedTransitLoss()
         {
             const int seed = 68231, west = 17, east = 16;
-            var map = RidgeMap.Generate(seed).WithFrontier(true,true).WithCoast().WithCapes();
+            var map = RidgeMap.Generate(seed);
             var draft = RidgeConfig.Standard.ToArray();
             int Index(string key) => Enumerable.Range(0, RidgeConfig.Count).Single(i => RidgeConfig.Setting(i).Key == key);
             draft[Index("startAlloy")] = 310;
@@ -92,17 +92,17 @@ namespace Crossing.Editor
             int health = Index("Patrol.hp"), damage = Index("Patrol.damage");
             draft[health] = RidgeConfig.Setting(health).Min;
             draft[damage] = RidgeConfig.Setting(damage).Max;
-            Check(RidgeConfig.TryCreate(draft, true, out var rules), "Invalid Transit loss preset.");
+            Check(RidgeConfig.TryCreate(draft, out var rules), "Invalid Transit loss preset.");
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, survey: map,
-                combatRules: RidgeCombatRules.Transit, guardProjectileSpeed: Duel.GuardProjectileSpeed.Min);
+                guardProjectileSpeed: Duel.GuardProjectileSpeed.Min);
             using var journal = game.Record(snapshotEvery: 1, watch: true, seed: seed);
             void Place(int seat, int id, int x, int y) =>
                 Check(game.Apply(seat, new Directive(Maneuver.FoundHome, id, x, y, flags: OrderFlags.Exact)),
                     "Guard deployment refused " + id);
-            Place(0,5,-218950,-428000);
-            Place(1,east,-235150,-436900);
-            Place(0,15,-8600,-11000);
-            Place(0,west,-242550,-436900);
+            const int halfSeparation = 3700;
+            int crossing = map.SpanY(0);
+            Place(1,east,RidgeLayout.OriginX+halfSeparation,crossing);
+            Place(0,west,RidgeLayout.OriginX-halfSeparation,crossing);
             Check(game.Apply(0, new Directive(Maneuver.Commit, 1)) &&
                   game.Apply(1, new Directive(Maneuver.Commit, 1)) &&
                   game.Apply(1, new Directive(Maneuver.Stance, east, (int)FirePolicy.Hold)) &&
@@ -116,6 +116,35 @@ namespace Crossing.Editor
                 if (game.View(0).Wrecks.Any(w => w.Id == east)) break;
             }
             var tape = journal.Capture();
+            var live = game.View(1);
+            var watch = new RidgeWatch(tape);
+            watch.Seek(game.Tick - 1);
+            var receiving = watch.Display(1);
+            var cursor = new RidgeEffects.EventCursor();
+            cursor.Begin(receiving);
+            var prior = cursor.Unread(receiving, BattleEvent.PresentationTicks);
+            Check(receiving.EventSerial > 0 && !prior.Read(out _), "Seek replayed a pre-checkpoint cue.");
+            cursor.Accept(prior);
+            watch.SpeedTenths = RidgeWatch.Maximum;
+            Check(watch.Advance(1_000_000) == 0, "Speed change advanced paused playback.");
+            watch.PlaybackPaused = false;
+            watch.Advance(1_000_000);
+            var replay = watch.Display(1);
+            var audience = watch.Observe(RidgeWatch.All);
+            Check(watch.Finished && watch.Applied == journal.InputCount && replay.Tick == live.Tick &&
+                replay.Seat == 1 && !replay.PublicAudience && audience.PublicAudience && !cursor.Begin(replay) &&
+                replay.EventSerial == live.EventSerial && replay.Events.SequenceEqual(live.Events),
+                "Watch changed the seated impact history.");
+            var current = cursor.Unread(replay, BattleEvent.PresentationTicks);
+            int losses = 0;
+            while (current.Read(out var receipt))
+                if (receipt.Lethal && receipt.Phase == RidgeEventPhase.Impact && receipt.Target == east) losses++;
+            cursor.Accept(current);
+            watch.SpeedTenths = RidgeWatch.Minimum;
+            var held = watch.Display(1);
+            Check(losses == 1 && !cursor.Begin(held) && !cursor.Unread(held, BattleEvent.PresentationTicks).Read(out _),
+                "A held loss was repeated or absent.");
+            RidgeIncidentTests.RecordedLoss(receiving,replay,audience,east);
             var previous = tape.Fork(game.Tick - 1);
             var before = previous.View(0);
             var now = tape.Fork(game.Tick).View(0);
@@ -138,6 +167,7 @@ namespace Crossing.Editor
             wrong = hit;
             wrong.LaunchSerial = 0;
             Check(Bare(before, now.WithEvents(new[] { wrong })), "A redacted point bypassed the centre check.");
+            return audience;
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -145,65 +175,38 @@ namespace Crossing.Editor
 #endif
         public void SaturatedPrivateVolleyKeepsAuthorizedLosses()
         {
-            WitnessedTransitLoss();
-            // Record a legal two-crossing fight. The northern patrols exchange
-            // fire, then each southern escort kills the opposing front guard.
-            // Test admission at event centres, independent of mesh ports or DSP.
-            const int seat = 0;
-            int Index(string key) => Enumerable.Range(0, RidgeConfig.Count).Single(i => RidgeConfig.Setting(i).Key == key);
-            var draft = RidgeConfig.Default.ToArray();
-            draft[Index("speedPercent")] = RidgeConfig.Setting(Index("speedPercent")).Max;
-            draft[Index("rangePercent")] = 150;
-            foreach (string key in new[] { "Patrol.periodTicks", "Patrol.hp", "weatherTicks" })
-                draft[Index(key)] = RidgeConfig.Setting(Index(key)).Min;
-            Check(RidgeConfig.TryCreate(draft, out var rules), "Invalid patrol preset.");
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules, freePlacement: false, worldScale: false);
-            // Pin this recording's checkpoint between the approach and the final exchange.
-            using var journal = game.Record(snapshotEvery: 30 * Duel.Rate, watch: true);
-            for (int side = 0; side < game.SeatCount; side++)
-                Check(game.Apply(side, new Directive(Maneuver.Commit, 1)), "Failed to deploy.");
-            int[] March(int side, int dx)
+            var other = WitnessedTransitLoss();
+            int lossRow = Array.FindIndex(other.Events.ToArray(),e=>e.Lethal && e.Phase==RidgeEventPhase.Impact);
+            var foreign = ListenerEvent.Hit(other,null,lossRow);
+            Check(foreign.Allows(other) && foreign.Shot.Lethal,"No public loss in the recorded volley.");
+
+            // Stage four instant Heavy receipts for the simultaneous class
+            // saturation boundary. The real Guard launches above are separate
+            // from their impacts, and cannot exercise this boundary alone.
+            const int tick = 2;
+            int[] shooters = { 1, 2, 3, 4 };
+            int[] victims = { 2, 1, 6, 5 };
+            Contact Body(int id) => new() { Id=id, Kind=Hull.Heavy, Seat=(id-1)%2,
+                X=RidgeLayout.OriginX+(id%2==1 ? -3700 : 3700),
+                Y=id<=2 ? RidgeLayout.NorthY : RidgeLayout.SouthY, Health=id>4 ? 1 : 2, Maximum=2 };
+            var bodies=Enumerable.Range(1,6).Select(Body).ToArray();
+            var before=new DuelView { Tick=tick-1, Map=Arena.Ridge, Layout=RidgeMap.Reference, Units=bodies }.PairedView();
+            var shots=shooters.Select((id,i)=>
             {
-                var guards = game.View(side).Units.Where(u => u.Seat == side && u.Kind == Hull.Patrol).Select(u => u.Id).ToArray();
-                Check(guards.Length == 3, "Expected a northern guard and two southern guards.");
-                for (int i = 0; i < guards.Length; i++)
-                    Check(game.Apply(side, new Directive(Maneuver.March, guards[i], RidgeLayout.OriginX + dx,
-                        i == 2 ? RidgeLayout.NorthY : RidgeLayout.SouthY)), "Failed crossing order.");
-                return guards;
-            }
-            var west = March(0, 2000);
-            var east = March(1, -2000);
-            long through = 0;
-            while (game.Tick < 40 * Duel.Rate && game.Winner < 0)
-            {
-                game.Step();
-                var batch = game.EventsSince(seat, through);
-                through = batch.Through;
-                if (batch.Events.Any(shot => shot.Lethal)) break;
-            }
-            var live = game.View(seat);
-            int checkpoint = journal.LastCheckpoint;
-            var watch = new RidgeWatch(journal.Capture());
-            watch.Seek(checkpoint);
-            var before = watch.Display(seat);
+                var source=bodies[id-1];
+                var target=bodies[victims[i]-1];
+                return new BattleEvent { Tick=tick, Serial=i+1, Source=id, Target=target.Id, Damage=1,
+                    X=source.X, Y=source.Y, TX=target.X, TY=target.Y, Outcome=RidgeImpactOutcome.Hull, Lethal=i>=2 };
+            }).ToArray();
+            var survivors=Enumerable.Range(1,4).Select(Body).ToArray();
+            survivors[0].Health=survivors[1].Health=1;
+            var view=new DuelView { Tick=tick, Map=Arena.Ridge, Layout=before.Layout, Units=survivors,
+                EventSerial=shots.Length, Events=shots }.PairedView();
             var cursor = new RidgeEffects.EventCursor();
             cursor.Begin(before);
-            var prior = cursor.Unread(before, BattleEvent.PresentationTicks);
-            Check(before.EventSerial > 0 && !prior.Read(out _), "Seek replayed a pre-checkpoint cue.");
-            cursor.Accept(prior);
-            watch.SpeedTenths = RidgeWatch.Maximum;
-            Check(watch.Advance(1_000_000) == 0, "Speed change advanced paused playback.");
-            watch.PlaybackPaused = false;
-            watch.Advance(1_000_000);
-            var view = watch.Display(seat);
-            var other = watch.Observe(RidgeWatch.All);
-            int[] shooters = { west[2], east[2], west[1], east[1] };
-            int[] victims = { east[2], west[2], east[0], west[0] };
-            Check(watch.Finished && watch.Applied == journal.InputCount && view.Tick == live.Tick &&
-                  view.Seat == seat && !view.PublicAudience && other.PublicAudience &&
-                  view.EventSerial == through && through - before.EventSerial == victims.Length &&
-                  !cursor.Begin(view), "Playback lost the private history or changed the volley.");
-            RidgeIncidentTests.Recorded(before,view,other,west[2],west[0]);
+            cursor.Accept(cursor.Unread(before,BattleEvent.PresentationTicks));
+            Check(!cursor.Begin(view),"Staged volley cut its own seat.");
+            RidgeIncidentTests.TwoFronts(before,view,other,1,5);
 
             var warnings = new DuelDesk.AttackWindow();
             Check(warnings.Allows(view, view, IncidentUrgency.High, false, 0) &&
@@ -220,15 +223,13 @@ namespace Crossing.Editor
                 bool loss = i >= pair;
                 Check(i < victims.Length && shot.Source == shooters[i] && shot.Target == victims[i] &&
                       shot.Serial == before.EventSerial + count && shot.Lethal == loss &&
-                      shot.Equals(live.Events[live.Events.Length - victims.Length + i]), "Wrong recorded shot.");
+                      shot.Equals(shots[i]), "Wrong staged shot.");
                 var cue = ListenerEvent.Hit(view, cursor.Previous, row);
                 var origin = RidgeField.World(shot.X, shot.Y);
                 var impact = RidgeField.World(shot.TX, shot.TY);
                 if (loss)
                 {
-                    var foreign = ListenerEvent.Hit(other, null, other.Events.Length - victims.Length + i);
-                    Check(foreign.Allows(other) && foreign.Shot.Lethal && foreign.Shot.Target == shot.Target &&
-                          bank.Reserve(view, foreign, impact) == null && bank.Reserve(view, foreign, origin, true) == null,
+                    Check(bank.Reserve(view, foreign, impact) == null && bank.Reserve(view, foreign, origin, true) == null,
                           "Public cue probed a private bank.");
                     Check(RidgeSelection.Find(view, shot.Target) == null && bank.Count == pair + i,
                           "The loss did not arrive against a saturated bank.");
@@ -244,8 +245,7 @@ namespace Crossing.Editor
             cursor.Accept(receipt);
             for (int slot = 0; slot < expected.Length; slot++)
                 Check(bank[slot] == expected[slot], "A later cue displaced an accepted position.");
-            watch.SpeedTenths = RidgeWatch.Minimum;
-            var held = watch.Display(seat);
+            var held = view.WithEvents(view.Events);
             Check(count == victims.Length && bank.Count == 3 * pair && !cursor.Begin(held) &&
                   !cursor.Unread(held, BattleEvent.PresentationTicks).Read(out _), "Held volley duplicated or short.");
         }
@@ -264,8 +264,8 @@ namespace Crossing.Editor
             var transferred = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 0, Sighting = 1 };
             DuelView Report(bool seen, params Contact[] units) =>
                 new DuelView { Tick = tick, EventSerial = 2, Map = Arena.Ridge, Layout = RidgeMap.Reference, Units = units,
-                    Events = new[] { new BattleEvent { Tick = tick, Serial = 1, Source = gun.Id, Target = body.Id, Damage = 1 },
-                        new BattleEvent { Tick = tick, Serial = 2, Source = gun.Id, Target = body.Id, Damage = 1, Lethal = true } },
+                    Events = new[] { new BattleEvent { Tick = tick, Serial = 1, Source = gun.Id, Target = body.Id, Outcome = RidgeImpactOutcome.Hull, Damage = 1 },
+                        new BattleEvent { Tick = tick, Serial = 2, Source = gun.Id, Target = body.Id, Outcome = RidgeImpactOutcome.Hull, Damage = 1, Lethal = true } },
                     Features = new[] { new RidgeFeature { Seen = seen } } }.PairedView();
             // Afloat contacts need no land surface. Observe real presentation tracks.
             var motion = new RidgeMotion();
@@ -452,7 +452,7 @@ namespace Crossing.Editor
             {
                 var shooter = new Contact { Id = 1, Seat = 1, Kind = hull, Health = 1, Sighting = 1 };
                 var target = new Contact { Id = 2, Health = 1 };
-                var shot = new BattleEvent { Source = source, Target = 2, Tick = 1, Serial = 1, Damage = 1 };
+                var shot = new BattleEvent { Source = source, Target = 2, Tick = 1, Serial = 1, Outcome = RidgeImpactOutcome.Hull, Damage = 1 };
                 var report = new DuelView { Map = Arena.Ridge, Tick = 1, EventSerial = 1, Events = new[] { shot },
                     Units = new[] { shooter, target } }.PairedView(east: faction);
                 var cue = ListenerEvent.Hit(report, null, 0);
@@ -481,7 +481,7 @@ namespace Crossing.Editor
             var body = new Contact { Id = 2, Health = 1 };
             var later = new Contact { Id = 3, Health = 1, Seat = 1, Sighting = 2, SeenFrom = tick, SeenAfter = 2 };
             BattleEvent Shot(int serial, int source, int target = 2, bool loss = false) =>
-                new() { Tick = tick, Serial = serial, Source = source, Target = target, Damage = 1, Lethal = loss };
+                new() { Tick = tick, Serial = serial, Source = source, Target = target, Outcome = RidgeImpactOutcome.Hull, Damage = 1, Lethal = loss };
             // -1 is the game redaction. Row seven separately stages invalid source zero.
             var rows = new[] { Shot(1, -1), Shot(2, later.Id), Shot(3, gun.Id, 4), Shot(4, gun.Id),
                 Shot(5, later.Id), Shot(6, -1, 4, true), Shot(7, 0) };
@@ -602,7 +602,7 @@ namespace Crossing.Editor
             const long wide = 1L << 32;
             var probe = new WatchCombatAudio.Pool();
             var voice = new WatchCombatAudio.Voice();
-            probe.Bind(ref voice, 0, 0, 1, new BattleEvent { Serial = wide, Tick = 1, Source = 1, Target = 2, Damage = 1 });
+            probe.Bind(ref voice, 0, 0, 1, new BattleEvent { Serial = wide, Tick = 1, Source = 1, Target = 2, Outcome = RidgeImpactOutcome.Hull, Damage = 1 });
             voice.Playing = voice.Gated = true;
             Check(voice.Serial == wide && voice.Concurrent, "Wide event misidentified as a site sound.");
             probe.Release(ref voice);

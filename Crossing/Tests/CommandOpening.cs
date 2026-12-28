@@ -28,7 +28,7 @@ namespace Crossing
                     string label = $"Seat {seat} {faction}, style {style}, {funds} alloy, {field} {value}";
                     (byte[] Input, Directive[] Orders) Decide(int deployment)
                     {
-                        var d = Scenario.Open(Arena.Ridge, west, Side.FarShore, cfg, false, board, deployment, freePlacement:false);
+                        var d = Scenario.Open(Arena.Ridge, west, Side.FarShore, cfg, false, board, deployment);
                         Require(d.Apply(0, Ready) && d.Apply(1, Ready), label + " readiness");
                         var view = d.View(seat);
                         Require(view.Own == faction && view.WorksFor(1-view.Seat).Phase == SitePhase.None &&
@@ -36,32 +36,42 @@ namespace Crossing
                         var before = SeatPacket(view);
                         var sent = new List<Directive>();
                         var brain = Duel.TrialOpponent();
+                        static bool Founding(Directive order) =>
+                            order.Action == Maneuver.Found || order.Action == Maneuver.SiteWorks;
                         bool Apply(int owner, Directive order)
                         {
                             Require(owner == seat, label + " wrong owner");
+                            if (order.Action == Maneuver.SiteWorks)
+                                Require(CampusReport.Preview(d.View(owner),order.Unit,order.X,order.Y,order.Heading).Length == 0,
+                                    label + " industrial site unavailable before order");
                             bool accepted = d.Apply(owner, order);
-                            if (order.Action == Maneuver.Found)
-                                Require(accepted, label + $" refused industrial order {order.X}");
+                            if (Founding(order))
+                                Require(accepted, label + $" refused {order.Action} ({order.X},{order.Y})");
                             if (accepted) sent.Add(order);
                             return accepted;
                         }
                         brain(view, Apply);
-                        var founding = sent.Where(a => a.Action == Maneuver.Found).ToArray();
+                        var founding = sent.Where(Founding).ToArray();
                         var k = d.View(seat).HomeWorks;
                         if (expected == 0)
                         {
                             Require(founding.Length == 0 && k.Phase == SitePhase.None, label + " disabled order");
                             return (before, sent.ToArray());
                         }
-                        Require(founding.Length == 1 && founding[0].X == expected, label +
-                            $" expected {expected}, got [{string.Join(",", founding.Select(a => a.X))}]");
-                        int builder = founding[0].Unit;
+                        Require(founding.Length == 1, label + $" expected one industrial order, got {founding.Length}");
+                        var issued = founding[0];
+                        int builder = issued.Unit;
+                        Require(expected == (int)WorksAction.Commission
+                            ? issued.Action == Maneuver.Found && issued.X == expected
+                            : issued.Action == Maneuver.SiteWorks && (issued.X,issued.Y) == (k.TargetX,k.TargetY) &&
+                                issued.Heading == k.TargetHeading,
+                            label + $" unexpected {issued.Action} ({issued.X},{issued.Y})");
                         if (expected == 1)
                             Require(builder == 0 && k.Phase == SitePhase.Seating && !k.Independent &&
                                 k.Quote == 0, label + " lost immediate option");
                         else if (!fs)
                         {
-                            Require(k.Phase == SitePhase.Seating && k.Independent && k.Quote == cfg.WorksBuildPrice &&
+                            Require(k.Phase == SitePhase.Seating && k.Pending && !k.Independent && k.Quote == cfg.WorksBuildPrice &&
                                 builder > 0 && k.Builder == builder && Actor(d, seat, builder).State == Work.Commission,
                                 label + " lost escrow or builder during the decision");
                             Advance(d, cfg.ThinkTicks);
@@ -69,25 +79,48 @@ namespace Crossing
                             k = d.View(seat).HomeWorks;
                             Require(k.Builder == builder && k.Quote == cfg.WorksBuildPrice &&
                                 Actor(d, seat, builder).State == Work.Commission &&
-                                sent.Count(a => a.Action == Maneuver.Found) == 1, label + " replaced active crew");
+                                sent.Count(Founding) == 1, label + " replaced active crew");
                         }
                         else
                         {
-                            Require(builder == 0 && k.Phase == SitePhase.Moving && k.Target == RidgeMap.BayInner,
-                                label + " wrong destination");
-                            int route = RidgeMap.BayOuter - RidgeMap.BayInner;
-                            int travel = (route * Duel.Rate + cfg.WorksSpeed - 1) / cfg.WorksSpeed;
-                            // Probe in transit and at arrival, skipping quiet decisions.
+                            var goal = (issued.X,issued.Y);
+                            Require(builder == 0 && k.Phase == SitePhase.Moving && (k.X,k.Y) != goal &&
+                                CampusReport.PrimeAt(board,goal.X,goal.Y), label + " wrong destination");
+                            // A routed shop can take longer than the straight-line minimum.
+                            long dx = (long)goal.X-k.X, dy = (long)goal.Y-k.Y;
+                            int travel = (int)Math.Ceiling(Math.Sqrt(dx*dx+dy*dy)*Duel.Rate/cfg.WorksSpeed);
                             Advance(d, travel - 1);
                             brain(d.View(seat), Apply);
-                            Require(d.View(seat).HomeWorks.Phase == SitePhase.Moving, label + " early seal");
-                            d.Step();
+                            Require(d.View(seat).HomeWorks.Phase == SitePhase.Moving && sent.Count(Founding) == 1,
+                                label + " early seal or reroute");
+                            Until(d, (board.Margin*2 + board.Bottom-board.Top)*Duel.Rate/cfg.WorksSpeed + 1,
+                                () => d.View(seat).HomeWorks.Phase != SitePhase.Moving, label + " shop never arrived");
+                            k = d.View(seat).HomeWorks;
+                            Require(k.Phase == SitePhase.Cold && (k.X,k.Y) == goal, label + " stopped before arrival");
                             brain(d.View(seat), Apply);
                             Advance(d, cfg.WorksSeat);
                             k = d.View(seat).HomeWorks;
-                            Require(k.Online && k.Committed && k.Radial == RidgeMap.BayInner &&
-                                k.Rack == cfg.WorksPrime && sent.Where(a => a.Action == Maneuver.Found)
-                                    .Select(a => a.X).SequenceEqual(new[] { 2, 1 }), label + " failed to anchor");
+                            var orders = sent.Where(Founding).ToArray();
+                            Require(k.Online && k.Committed && (k.X,k.Y) == goal && k.Rack == cfg.WorksPrime &&
+                                orders.Length == 2 && orders[1].Action == Maneuver.Found &&
+                                orders[1].X == (int)WorksAction.Commission, label + " failed to anchor");
+                            // The premium is tied to a real public deposit.
+                            // Anchoring must leave a walkable loading apron.
+                            var game = d.View(seat);
+                            var hand = game.Units.First(c => c.Seat == seat && c.Kind == Hull.Worker);
+                            int reach = board.Scale.Get("FS-Anchored").Width;
+                            var nearby = Enumerable.Range(RidgeLayout.SiteCount,board.DrySites-RidgeLayout.SiteCount)
+                                .Where(i => {
+                                    var p = board.Site(i);
+                                    long u = goal.X-p.X, v = goal.Y-p.Y;
+                                    return p.Seat == game.BankOf(seat) && !RidgeLayout.IsRare(p.Type) &&
+                                        u*u+v*v <= (long)reach*reach;
+                                }).ToArray();
+                            Require(nearby.Length > 0,label + " no nearby public alloy");
+                            var apron = board.PickupAt(nearby[0],RidgeLayout.SlotCount/2);
+                            var route = RidgeConvoy.Plan(game.Layout,Hull.Worker,hand.X,hand.Y,apron.X,apron.Y);
+                            Require(route != null,label + " anchored shop blocked loading");
+                            SurveyTrip(game.Layout,(hand.X,hand.Y),apron,route!,label);
                         }
                         return (before, sent.ToArray());
                     }
@@ -104,7 +137,7 @@ namespace Crossing
                 if (fs)
                 {
                     Pair(0, 500, 1);
-                    Pair(2, 500, 1, "worksPrime", RidgeConfig.Default.WorksStock);
+                    Pair(2, 500, 1, "worksPrime", RidgeConfig.Standard.WorksStock);
                 }
                 else Pair(2, 500, 1, "worksBuildPrice", 600);
                 Console.WriteLine($"PASS seat {seat} {faction} industrial openings, {pairs} private deployment pairs, funded choice and fallback");

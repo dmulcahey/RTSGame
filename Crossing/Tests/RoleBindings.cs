@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -22,7 +21,6 @@ namespace Crossing
         internal static void RoleBindings()
         {
             CheckRoleExports();
-            CheckRoleMigration();
             SpecialistSettings();
             CheckDerivedRoles();
             CheckProfileReuse();
@@ -30,7 +28,7 @@ namespace Crossing
             CheckInteractions();
             CheckColdPresets();
 
-            // The signed v11 positions, v13 limits and v14 maritime roles. A dash (-1)
+            // Validate role bindings independently of the catalogue. A dash (-1)
             // means the actor has no such ability or uses fixed 19 m sight.
             (Hull Kind, int HP, int Hit, int Range, int Period, int CU, int FS, int Price, int Rare, int Time, int Sight, int Cap)[] rows =
             {
@@ -47,7 +45,7 @@ namespace Crossing
                 (Hull.Cutter,  197, 198, 199, 200, 201, 201, 205, -1, 206, 202,  -1),
                 (Hull.Ferry,   194,  -1,  -1,  -1, 195, 195, 207, -1, 208, 196,  -1)
             };
-            var stock = RidgeConfig.Default;
+            var stock = RidgeConfig.Standard;
             var bound = new bool[218];
             foreach (var row in rows)
             {
@@ -95,7 +93,7 @@ namespace Crossing
             }
             Require(!RidgeScope.Supported(-1) && !RidgeScope.Renewable(RidgeConfig.Count) &&
                 !RidgeScope.Matches(int.MaxValue, Hull.Base, Side.FarShore), "Invalid role field accepted");
-            Console.WriteLine("PASS Ridge 144 role fields, both factions, typed scope, v11-v16 catalogues and v1-v16 preset fingerprints");
+            Console.WriteLine("PASS Ridge 144 role fields, both factions, typed scope and current preset fingerprints");
         }
 
         // Load the same assembly with fresh static fields in this process.
@@ -115,14 +113,11 @@ namespace Crossing
                 var fog=rules.GetProperty(nameof(RidgeConfig.FogIndex),
                     System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
                 Require((int)fog.GetValue(null)! == GridField("fog"),"Cold fog binding");
-                foreach(string key in new[]{nameof(RidgeConfig.Default),nameof(RidgeConfig.Standard)})
-                {
-                    var preset=rules.GetProperty(key)!.GetValue(null);
-                    int ticks=(int)rules.GetProperty(nameof(RidgeConfig.GatherTicks))!.GetValue(preset)!;
-                    var basis=key==nameof(RidgeConfig.Default) ? RidgeConfig.Default : RidgeConfig.Standard;
-                    int expected=(basis[GridField("gatherTicks")]*basis[GridField("gatherPercent")]+50)/100;
-                    Require(ticks==expected,$"Cold {key} gathering terms were bound before the slots");
-                }
+                var preset=rules.GetProperty(nameof(RidgeConfig.Standard))!.GetValue(null);
+                int ticks=(int)rules.GetProperty(nameof(RidgeConfig.GatherTicks))!.GetValue(preset)!;
+                var basis=RidgeConfig.Standard;
+                int expected=(basis[GridField("gatherTicks")]*basis[GridField("gatherPercent")]+50)/100;
+                Require(ticks==expected,"Cold Standard gathering terms were bound before the slots");
             });
 
             foreach(string first in new[]{nameof(RidgeStats.Mobile),nameof(RidgeConvoy.Large),nameof(RidgeScale.Gap)})
@@ -179,11 +174,11 @@ namespace Crossing
                         (Hull.Heavy,_) when RidgeDesigns.Building(target)=>Value("siege"),
                         _=>100
                     };
-                    // Zero damage, the one-point floor, half steps and
+                    // Zero damage, sub-point strikes, half steps and
                     // a full percentage unit distinguish all multipliers.
                     foreach(int raw in damages)
                     {
-                        int hit=raw==0 ? 0 : Math.Max(1,Rounded(raw,pct));
+                        int hit=Rounded(raw,pct);
                         if(c.Shot(attacker,target,raw)!=hit)
                             throw new InvalidOperationException($"Shot {attacker} against {target} for {raw} in {c.Digest}");
                     }
@@ -198,7 +193,6 @@ namespace Crossing
                     Require(c.ProtectionPercent(sector,cover)==Math.Max(0,hit),"Stale directional protection");
                 }
             }
-            Verify(RidgeConfig.Default);
             Verify(RidgeConfig.Standard);
             var low=Preset(fields.Select(i=>(i,RidgeConfig.Setting(i).Min)).ToArray());
             Verify(low);
@@ -274,7 +268,6 @@ namespace Crossing
                         throw new InvalidOperationException("Equal light split a retained sensor across weather phases");
                 }
             }
-            Verify(RidgeConfig.Default);
             Verify(RidgeConfig.Standard);
             int scout=GridField("Scout.sightMm"),weather=GridField("weatherTicks");
             var fields=new[]{scout,weather,GridField("sightPercent"),GridField("opticsPercent"),
@@ -321,7 +314,7 @@ namespace Crossing
 
         private static void CheckDerivedRoles()
         {
-            var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.WorldSetting).ToArray();
+            var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
             var indices = Enumerable.Range(0, fields.Length);
             var bindings = indices.ToLookup(i => fields[i].Role);
             var hulls = Enum.GetValues<Hull>();
@@ -365,14 +358,13 @@ namespace Crossing
             var edits = indices.Where(i => fields[i].Role.HasValue).Concat(scales).ToArray();
             var low = Preset(edits.Select(i => (i, fields[i].Min)).ToArray());
             var current = low;
-            Verify(RidgeConfig.Default);
             Verify(RidgeConfig.Standard);
             Verify(Preset(scales.Select(i => (i, fields[i].Max)).ToArray())); // Odd base periods round up at half ticks.
             Verify(low);
             foreach (int i in edits.Concat(edits.Reverse()))
             {
                 int prior = current[i], value = prior == fields[i].Min ? fields[i].Max : fields[i].Min;
-                Require(current.TrySet(i, value, true, out var next) && next[i] == value && current[i] == prior,
+                Require(current.TrySet(i, value, out var next) && next[i] == value && current[i] == prior,
                     $"Immutable edit of {fields[i].Key}");
                 Verify(next);
                 current = next;
@@ -393,163 +385,36 @@ namespace Crossing
             }
         }
 
-        // Preserve historical identities as independent checks on the unchanged
-        // prefix. Only the upgraded config is used for live agreement.
-        private static string ArchivedDigest(int[] values, int version, int count)
-        {
-            ulong hash = 14695981039346656037UL;
-            foreach (int value in values.Take(count).Prepend(version))
-                hash = unchecked((hash ^ (uint)value) * 1099511628211UL);
-            return unchecked((uint)(hash ^ (hash >> 32))).ToString("X8");
-        }
-
+        // The packaged catalogue fixes the order, defaults, units and edit scopes.
+        // Only storage-dependent maxima can vary across builds. Check them against
+        // the actual consumers before excluding them from the fixed fingerprints.
         private static void CheckRoleExports()
         {
-            // Frontier, outer limit, role-specific allowances and maritime fields.
             static string Sha(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
             var table = new StringBuilder("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit\n");
+            var current = RidgeConfig.Standard.ExportText().Replace("\r\n", "\n");
             for (int i = 0; i < RidgeConfig.Count; i++)
             {
-                if (i == 183)
-                    Require(Sha(table.ToString()) == "6D548335A71808AE5006F0BCA2EBB94349CD4CAE7A036AF418E8D909C7D8DFB8",
-                        "The signed v11 catalogue changed");
-                if (i == 184)
-                    Require(Sha(table.ToString()) == "95A8A8A96835E927C053B9F03318C5DCD113FC845616D0BB0C338874F91BAB20",
-                        "The v12 catalogue changed");
-                if (i == 187)
-                    Require(Sha(table.ToString()) == "1E83F0B6F74BE28415DBFF78A69EDB2A75DEB7450E53DADC48C1BA289A10705D",
-                        "The v13 catalogue changed");
-                if (i == 218)
-                    Require(Sha(table.ToString()) == "F257027E7E00CA3AAEC23EC17888F5152DD1F5F2906B89D24BA0B75FF1B35639",
-                        "The v14 catalogue changed");
-                if (i == 295)
-                    Require(Sha(table.ToString()) == "B6FEF300249D3DC7220301188B9F5F37E26668AC2C32AE6DE53D08E21D78FC7A",
-                        "The v15 catalogue changed");
                 var f = RidgeConfig.Setting(i);
+                string max = f.Max.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (f.Key is "capacity" or "queueLimit")
+                {
+                    var limit = f.Key == "capacity" ? RidgeCapacity.Mobile : RidgeCapacity.Queue;
+                    Require(f.Max == limit && f.Initial == RidgeCapacity.InitialMobile,
+                        $"Wrong installed limit for {f.Key}");
+                    string start = $"# {f.Label} [{f.Min}..";
+                    current = current.Replace(start + max + "]", start + "*]");
+                    max = "*";
+                }
                 table.Append(FormattableString.Invariant(
-                    $"{i}\t{f.Group}\t{f.Key}\t{f.Label}\t{f.Initial}\t{f.Min}\t{f.Max}\t{f.Step}\t{f.Live}\t{f.Suffix}\n"));
+                    $"{i}\t{f.Group}\t{f.Key}\t{f.Label}\t{f.Initial}\t{f.Min}\t{max}\t{f.Step}\t{f.Live}\t{f.Suffix}\n"));
             }
-            Require(Sha(table.ToString()) == "09AA7F11EB9A2CB459D500E1BE171C683E475BFDA1325966275C1B7C7D6058CD",
+            current = current.Replace($"The maximum is {RidgeCapacity.Mobile}.", "The maximum is *.");
+            Require(Sha(table.ToString()) == "0EBCD241846CD480DE518C80D4111F36F304CCF7136C6179A666AF435BAF3D74",
                 "Ridge setting order, groups, keys, labels, units, limits or setup locks changed");
-            var current = RidgeConfig.Default.ExportText().Replace("\r\n", "\n");
-            Require(RidgeConfig.Default.Digest == "56F0DE88" &&
-                Sha(current) == "FAB7B596662DEF8CE172BB6B370FFAD56FF230239BF85C6BB87B18751BB58C55",
+            Require(RidgeConfig.Standard.Digest == "E0F67B30" &&
+                Sha(current) == "532CAF9007B0F75F09E8E2A4CED72FBA877ABFA7FC1A0098C5BF22376F1ADB49",
                 "Standard fingerprint or editable rules changed");
-            int patrol = current.IndexOf("# Home patrol reaction ", StringComparison.Ordinal);
-            Require(patrol > 0, "Missing home patrol rule");
-            var roles = current.Substring(0, patrol).Replace("version=16\n", "version=15\n")
-                .Replace("# Solo AI plans on tick", "# Solo AI decides on tick")
-                .Replace("# reactionTicks sets the home patrol response interval from tick 1. Zero follows planning. Automatic fire is unchanged.\n", "");
-            Require(Sha(roles) == "43961CD8D649552038DFA3AF72BCAE030E047171EE28FDF8620E4BCBB1B27FCC" &&
-                RidgeConfig.TryImportText(roles, out var specialist, out _) && ArchivedDigest(specialist.ToArray(), 15, 295) == "F22A0993" &&
-                specialist.Equals(RidgeConfig.Default), "The v15 default or its migration changed");
-            CheckPresetHistory("Roles", roles.Replace("thinkTicks=60", "thinkTicks=90"), Preset((71, 90)),
-                "650938C04D80708061FD5A98B952F01658487C3DAD0E6CAF03F77943E70EFEBD");
-            int clinic = roles.IndexOf("# Clinic demand ", StringComparison.Ordinal);
-            Require(clinic > 0, "Missing clinic demand in the editable rules");
-            var coast = roles.Substring(0, clinic).Replace("version=15\n", "version=14\n");
-            Require(Sha(coast) == "523F45CEC1089A51969D2B501152BA37B3FE4AD0505EF62A83C72C6CCC231EAD" &&
-                RidgeConfig.TryImportText(coast, out var shore, out _) && ArchivedDigest(shore.ToArray(), 14, 218) == "219A2C6E" &&
-                shore.Equals(RidgeConfig.Default), "The v14 default or its migration changed");
-            CheckPresetHistory("Coast", coast.Replace("shoalAlloy=8000", "shoalAlloy=7900"), Preset((217, 7900)),
-                "33E2E9BA6FDB27FAF0D0A849B3A84645EF7FC0EF882A551504CE35134F274588");
-            int dock = coast.IndexOf("# Docks per side ", StringComparison.Ordinal);
-            Require(dock > 0, "Missing dock limit in the editable rules");
-            var placement = coast.Substring(0, dock).Replace("version=14\n", "version=13\n")
-                .Replace("# Renewal adds one raw unit per active depleted land deposit per interval. Zero disables it. Shoals never renew.",
-                    "# Renewal adds one raw unit per active depleted deposit per interval. Zero disables it.")
-                .Replace("# Coastal stocks are per site. Skimmer pickups use gather and yield percentages. Felling time is per grove.\n", "");
-            Require(Sha(placement) == "AFB6B1C53D54A63C973996DB3B24BE5A020AFF95D544F7639FCD75A5E6D3D4BF" &&
-                RidgeConfig.TryImportText(placement, out var land, out _) && ArchivedDigest(land.ToArray(), 13, 187) == "EC9A5042" &&
-                land.Equals(RidgeConfig.Default), "The v13 default or its migration changed");
-            int appended = placement.IndexOf("# HQs per side ", StringComparison.Ordinal);
-            Require(appended > 0, "Missing building limits in the editable rules");
-            var previous = placement.Substring(0, appended).Replace("version=13\n", "version=12\n")
-                .Replace("# Building limits count paid orders, foundations and completed sites per side. Lower limits block new orders only.\n", "");
-            Require(Sha(previous) == "F44A40FA8F2E63289DF34975AEA6695343339B604E1656B2F09EB18F0B3749F6" &&
-                RidgeConfig.TryImportText(previous, out var permit, out _) && ArchivedDigest(permit.ToArray(), 12, 184) == "4FF27ED2" &&
-                permit.Equals(RidgeConfig.Default), "The v12 default or its migration changed");
-            var archived = string.Join("\n", previous.Replace("version=12\n", "version=11\n").Split('\n')
-                .Where(line => !line.StartsWith("# outerLimit ", StringComparison.Ordinal) &&
-                    !line.StartsWith("# Outer bridge limit ", StringComparison.Ordinal) &&
-                    !line.StartsWith("outerLimit=", StringComparison.Ordinal)));
-            Require(Sha(archived) == "6C97727C8892EAE475BB64F8ED03229B9D575F96D6F2573E0CD1A895FACDD373" &&
-                RidgeConfig.TryImportText(archived, out var prior, out _) && ArchivedDigest(prior.ToArray(), 11, 183) == "65021D4B" &&
-                prior.OuterLimit == 1 && ArchivedDigest(prior.ToArray(), 12, 184) == "4FF270AB" &&
-                ArchivedDigest(prior.ToArray(), 13, 187) == "D6A7C6C9" &&
-                ArchivedDigest(prior.ToArray(), 14, 218) == "A7289656",
-                "The signed v11 default or its migration changed");
-        }
-
-        // A pre-upgrade numbered revision carries its original checksum.
-        // Appending a current copy must leave the v14 and v15 files untouched.
-        private static void CheckPresetHistory(string name, string draft, RidgeConfig expected, string checksum)
-        {
-            var root = Directory.CreateTempSubdirectory("RidgePresetHistory-");
-            try
-            {
-                var local = new RidgePresets(root.FullName);
-                string path = Path.Combine(root.FullName, "00000001.txt");
-                string chosen = Path.Combine(root.FullName, "default.txt");
-                string original = $"# SHA256 {checksum}\n# Local revision 00000001\n# Name {name}\n" + draft;
-                File.WriteAllText(path, original);
-                File.WriteAllText(chosen, draft);
-                File.WriteAllText(local.EditablePath, draft);
-                Require(local.TryBoot(out var loaded, out _) && loaded.Equals(expected) &&
-                    local.TryReadEditable(out var edited, out _) && edited.Equals(expected) &&
-                    local.TryRead(1, out _, out var title, out var saved, out _) && title == name &&
-                    saved.Equals(expected) && local.TrySave(title, saved, out int slot, out _) && slot == 2 &&
-                    local.TryRead(slot, out _, out _, out var copy, out _) && copy.Equals(expected) &&
-                    File.ReadAllText(path) == original && File.ReadAllText(chosen) == draft &&
-                    File.ReadAllText(local.EditablePath) == draft, $"Personal {name} history changed or failed migration");
-            }
-            finally { root.Delete(recursive: true); }
-        }
-
-        private static void CheckRoleMigration()
-        {
-            // Change every supplied field. Each expected digest includes the
-            // historical tail defaults after upgrade, including v2 attack strength.
-            (int Count, string V11, string V12, string V13, string V14, string V15)[] versions =
-            {
-                (10,  "8355623E", "FB845613", "FAB03D88", "AC60D3BD", "AE258374"),
-                (69,  "81BE13D6", "F29AE5D9", "03DEEA15", "201F8EBA", "7A43193D"),
-                (73,  "43CB9976", "1210842F", "CA6FD8BF", "27860434", "A07A77F2"),
-                (82,  "B3B0D918", "A9861478", "5376677A", "9A0F922A", "EE4490A7"),
-                (102, "32682870", "69BDB3EC", "3D4E2B8B", "91931901", "8BE5D45B"),
-                (109, "E57C64AB", "2D2C7C5D", "E1BFDA4E", "FC025A87", "F8BDD9E6"),
-                (124, "C87718E7", "1376AB19", "45C75013", "34B16CD8", "0D23ED81"),
-                (125, "9B8154E8", "9244F1C7", "53E142FE", "F45E7B7D", "1E983B09"),
-                (149, "E8394E7C", "B00486AF", "AC3D83C7", "2BD4076B", "FE263AE0"),
-                (171, "C1C4A691", "7FE5E82A", "700D344A", "F9192BC6", "EACCB559"),
-                (183, "AA4FF099", "5A4EBD10", "E27C65BA", "F87C1B0C", "CE34DFCB"),
-                (184, "AA4FF099", "5A4EBD10", "E27C65BA", "F87C1B0C", "CE34DFCB"),
-                (187, "AA4FF099", "5A4EBD10", "A649C9B8", "445D5745", "3E3865AF"),
-                (218, "AA4FF099", "5A4EBD10", "A649C9B8", "6FD8619B", "04316283"),
-                (295, "AA4FF099", "5A4EBD10", "A649C9B8", "6FD8619B", "0DBAB0F7"),
-                (296, "AA4FF099", "5A4EBD10", "A649C9B8", "6FD8619B", "0DBAB0F7")
-            };
-            var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
-            var values = fields.Select(f => f.Initial == f.Max ? f.Min : f.Max).ToArray();
-            for (int version = 1; version <= versions.Length; version++)
-            {
-                var (count, v11, v12, v13, v14, v15) = versions[version - 1];
-                string compact = version + "," + string.Join(",", values.Take(count));
-                string named = "version=" + version + "\n" + string.Join("\n", Enumerable.Range(0, count)
-                    .Reverse().Select(i => fields[i].Key + "=" + values[i]));
-                Require(RidgeConfig.TryParse(compact, out var parsed) && ArchivedDigest(parsed.ToArray(), 11, 183) == v11 &&
-                    ArchivedDigest(parsed.ToArray(), 12, 184) == v12 &&
-                    ArchivedDigest(parsed.ToArray(), 13, 187) == v13 &&
-                    ArchivedDigest(parsed.ToArray(), 14, 218) == v14 &&
-                    ArchivedDigest(parsed.ToArray(), 15, 295) == v15 && parsed.OuterLimit == 1 &&
-                    (version < 16 ? parsed.ReactionTicks == 0 : parsed.ReactionTicks == 300 && parsed.Digest == "D7A491A1") &&
-                    !RidgeConfig.TryParse(compact + ",1", out _) &&
-                    !RidgeConfig.TryParse(compact.Substring(0, compact.LastIndexOf(',')), out _),
-                    $"Compact preset v{version} migration or length");
-                bool imported = RidgeConfig.TryImportText(named, out var reordered, out _);
-                Require(version == 1 ? !imported : imported && reordered.Equals(parsed),
-                    $"Named preset v{version} migration");
-            }
         }
     }
 }

@@ -32,11 +32,12 @@ namespace Crossing
                 return true;
             }
 
-            float top=RidgeLensFit.PublicHeight(.25f);
+            var survey=RidgeMap.Reference;
+            float top=RidgeLensFit.PublicHeight(.25f,survey.Scale,survey.HighGround);
             foreach(var size in RidgeScale.All)
                 if(size.Kind.HasValue)
-                    Require(top>=size.HeightM+(RidgeLayout.FirstRise+RidgeLayout.FinalRise)*.001f,
-                        "Overview lost a roof on the highest shelf");
+                    Require(top>=size.HeightM+survey.HighGround*.001f,
+                        "Overview lost a roof on the highest surveyed ground");
 
             foreach(float aspect in new[]{4f/3,1.6f,16f/9})
             {
@@ -63,7 +64,7 @@ namespace Crossing
                     float visible=1-332/Math.Max(810f,1440/aspect);
                     var yard=new RidgeLensFit.Yard(pitch,fov,aspect,visible);
                     var home=RidgeScale.For(side,Hull.Base);
-                    var site=new RidgeSite(true,3,0,Hull.Base,0,0,bearing);
+                    var site=new RidgeSite(3,0,Hull.Base,0,0,bearing);
                     var ore=RidgeScale.DryOre(0);
                     var guard=RidgeScale.For(side,Hull.Patrol);
                     var boxes=new[]{
@@ -90,11 +91,11 @@ namespace Crossing
                 }
 
                 foreach(bool compact in new[]{false,true})
-                foreach(float halfZ in new[]{54f,181,355})
+                foreach(float halfZ in new[]{54f,181,355,.5f*RidgeMap.SurveyDimensions(compact).Height})
                 foreach(float tilt in new[]{28f,41,65})
                 for(int yaw=0;yaw<360;yaw+=5)
                 {
-                    float halfX=.5f*RidgeMap.WidthMetres(compact);
+                    float halfX=.5f*RidgeMap.SurveyDimensions(compact).Width;
                     float d=RidgeLensFit.Board(halfX,halfZ,top,tilt,fov,aspect,yaw);
                     Require(Fits(d,aspect,tilt,yaw,halfX,halfZ,0,top,1,1),
                         "Rotating the survey cropped a bank or a high corner");

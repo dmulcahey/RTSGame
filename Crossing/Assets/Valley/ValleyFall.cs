@@ -61,12 +61,12 @@ namespace Crossing
             internal static int Lane(RidgeMap map, int span, in RidgePassage site, DuelView? view) =>
                 // A builder can carry a different kit on repair. It must
                 // not resize the existing bed or the loose steel in flight.
-                view == null || map.FreeSpans && site.Built ? map.LaneClearance(span) : site.ReportedClearance(view);
+                view == null || map.FreePlacement && site.Built ? map.LaneClearance(span) : site.ReportedClearance(view);
 
             internal static Deck Survey(RidgeMap map, int span, in RidgePassage site, int lane)
             {
                 bool proposal = site.Builder > 0 && !map.Open(span) && !site.Built;
-                bool field = map.FreeSpans && span >= 2;
+                bool field = map.FreePlacement && span >= 2;
                 int west = proposal ? site.Y : map.SpanNearY(span);
                 int east = !field ? west : proposal ? site.FarY : map.SpanFarY(span);
                 Vector3 origin = RidgeField.SpanPoint(map, RidgeLayout.OriginX, west);
@@ -81,7 +81,7 @@ namespace Crossing
             internal float Along(float projected) => projected / cosine;
             internal float ServiceOffset(RidgeMap map, int span, int lane) =>
                 FieldShoes ? (lane + RidgeMap.BridgeHalfWidth) * .0005f :
-                map.FreeBanks || map.Wilds && span >= 2 ? (lane + RidgeLayout.Clearance) * .001f : map.MiddleZ * .5f;
+                map.FreePlacement || span >= 2 ? (lane + RidgeLayout.Clearance) * .001f : map.MiddleZ * .5f;
 
             internal Vector3 ServicePoint(int bank, float lateral)
             {

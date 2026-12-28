@@ -33,7 +33,7 @@ namespace Crossing
             // The survey is a diagnostic input. When a stand was first
             // requested is not. Exercise an actually cold pickup table and
             // retain a control that changes the recorded passage status.
-            var map=new RidgeMap(new int[RidgeMap.Fields],true);
+            var map=RidgeMap.Generate(0, false, RidgeConfig.Standard.CoverCount);
             var before=EncodeDigestValue(map);
             Require(map.PickupRows==null,"Diagnostic read populated survey pickups");
             _=map.PickupAt(0,0);

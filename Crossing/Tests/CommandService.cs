@@ -17,13 +17,13 @@ namespace Crossing
                 Duel Fresh(Side own, RidgeConfig cfg)
                 {
                     Side west=seat==0 ? own : own==Side.FarShore ? Side.Custodians : Side.FarShore;
-                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board,0, freePlacement:false);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board,0);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Industrial decision setup");
                     return d;
                 }
                 foreach(Side faction in new[]{Side.FarShore,Side.Custodians})
                 {
-                    var opening=Fresh(faction,RidgeConfig.Default);
+                    var opening=Fresh(faction,RidgeConfig.Standard);
                     opening.AskToFound(seat);
                     Require(opening.View(seat).HomeWorks.Phase==SitePhase.Seating &&
                         !opening.View(seat).HomeWorks.Independent && opening.View(seat).HomeWorks.Quote==0,
@@ -36,7 +36,9 @@ namespace Crossing
                     Order(d,seat,Maneuver.Found,0,1);
                     Advance(d,30);
                     var site=d.View(seat).HomeWorks;
-                    var door=site.Door(board,seat);
+                    var door=site.CrewGoal(board,seat,faction,WorksAction.Rebuild);
+                    Require(site.Footprint(seat,faction).Distance(door.X,door.Y)==CampusReport.StandOff,
+                        "Repair goal missed actual industrial wall");
                     var gun=d.SpanFixture(rival,Hull.Heavy,0,0);
                     var original=Actor(d,rival,gun);
                     Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Free);
@@ -49,13 +51,29 @@ namespace Crossing
                     Require(d.View(seat).HomeWorks.Phase==SitePhase.Disabled &&
                         Actor(d,rival,gun).Rounds==original.Rounds-1,"Stationary attacker failed to disable support");
                     // A worker sighting the gun must not pay to recommission.
-                    d.StageReach(actor,(door.X+1800,door.Y));
+                    // Use a real, unoccupied witness position on this
+                    // bank. The old fixed offset can be a trunk or cliff.
+                    int gap=board.Scale.Gap(Hull.Worker,Hull.Heavy);
+                    var witness=(from radius in new[]{gap,2*gap,3*gap}
+                        from direction in new[]{(1,0),(-1,0),(0,1),(0,-1)}
+                        let x=door.X+direction.Item1*radius
+                        let y=door.Y+direction.Item2*radius
+                        where d.OpenForStage(actor,x,y) && board.FireLine(x,y,door.X,door.Y)
+                        select (x,y)).First();
+                    d.StageReach(actor,witness);
                     Require(d.View(seat).Units.Any(u=>u.Id==gun),"Threat was outside sight");
+                    // Far Shore may also release its free founding
+                    // surveyor. Exactly one paid job may consume alloy.
                     d.AskToFound(seat);
                     var danger=d.View(seat);
+                    var queue=danger.Units.Where(c=>c.Seat==seat).SelectMany(c=>c.Jobs).ToArray();
+                    var paid=queue.Where(j=>j.Alloy>0 || j.Rare>0).ToArray();
                     Require(danger.HomeWorks.Builder==0 && danger.HomeWorks.Quote==0 && danger.Stock==70 &&
-                        danger.Units.SelectMany(c=>c.Jobs).Single().Kind==Hull.Worker,
-                        "Threatened site took resources reserved for the replacement worker");
+                        queue.Length==(faction==Side.FarShore?2:1) &&
+                        queue.Count(j=>j.Kind==Hull.Thimble && j.Alloy==0 && j.Rare==0)==(faction==Side.FarShore?1:0) &&
+                        paid.Length==1 && paid[0].Kind==Hull.Worker && paid[0].Alloy==30 && paid[0].Rare==0,
+                        $"Threatened site took resources reserved for the replacement worker. Seat {seat} {faction}, stock={danger.Stock} " +
+                        string.Join(",",danger.Units.SelectMany(c=>c.Jobs.Select(j=>$"{c.Seat}/{c.Id}.{c.Kind}: {j.Kind} {j.Alloy}"))));
                     d.StageReach(gun,(original.X,original.Y));
                     d.StageReach(actor,door);
                     d.AskToFound(seat);

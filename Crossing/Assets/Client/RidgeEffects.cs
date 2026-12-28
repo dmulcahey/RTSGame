@@ -351,7 +351,7 @@ namespace Crossing
             internal bool Begin(DuelView view)
             {
                 bool cut = Previous != null && (!RidgeSelection.SameSession(Previous, view) ||
-                    view.CombatRules != Previous.CombatRules || view.EventSerial < Previous.EventSerial);
+                    view.EventSerial < Previous.EventSerial);
                 if (cut) Cut(view.EventSerial);
                 if (view.EffectsThrough <= Retired) return cut;
                 Previous = null;
@@ -404,7 +404,7 @@ namespace Crossing
                     if (action.Serial > View.EventSerial || action.Tick > View.Tick) break;
                     if (action.Serial <= Serial) continue;
                     Serial = action.Serial;
-                    if (action.Tick >= 0 && View.Tick - action.Tick <= window && action.ValidPayload(View.CombatRules))
+                    if (action.Tick >= 0 && View.Tick - action.Tick <= window && action.ValidPayload())
                     {
                         row = next - 1;
                         return true;
@@ -530,11 +530,11 @@ namespace Crossing
                 return;
             }
             if (cursor.Begin(view)) Retire();
-            if (previous == null || previous.Layout.WorldScale != view.Layout.WorldScale)
+            if (previous == null)
             {
                 // The impulse shader retains LEqual against actual geometry.
                 // Neither the sight texture nor the observer's history changes.
-                ink.renderQueue = contact.renderQueue = view.Layout.WorldScale ? field.Survey.ExposureQueue : -1;
+                ink.renderQueue = contact.renderQueue = field.Survey.ExposureQueue;
             }
             bool changed = level != Detail;
             if (changed)
@@ -699,10 +699,8 @@ namespace Crossing
         // exposed fitting has no dependence on an attacker's position.
         private static Vector3 Vent(DuelView view,Contact target)
         {
-            if (RidgeDesigns.Added(target.Kind)) return RidgeSpecialistView.Vent(view,target);
+            if (RidgeDesigns.Added(target.Kind)) return RidgeSpecialistView.Vent(target);
             bool tower=target.Kind==Hull.Tower;
-            if(!target.WorldScale)
-                return tower ? new Vector3(.34f,2.53f,0) : new Vector3(1.58f,3.625f,-1.27f);
             var fit=new RidgeBuildingFit(view.FactionOf(target.Seat),target.Kind,target.Scale);
             var corner=tower ? new Vector3(fit.Ring*.2f,fit.Bearing,0) :
                 new Vector3(fit.Width*.30f,fit.Top,-fit.Depth*.30f);
@@ -725,7 +723,7 @@ namespace Crossing
         {
             if (target.Health <= 0 || target.BuildTicks != 0 || target.Health >= target.Maximum ||
                 target.Detail.DamagedBraces != GuardBrace.None) return false;
-            if (target.Kind != Hull.Patrol || !before.CombatRules.HasBraces()) return true;
+            if (target.Kind != Hull.Patrol) return true;
             var old = RidgeSelection.Find(before, target.Id);
             return old != null && target.SameSighting(old) && old.Detail.DamagedBraces == GuardBrace.None;
         }
@@ -781,7 +779,7 @@ namespace Crossing
         // payment record survives a new order, a retune and either unit's loss.
         // Look up shape only. Never move the weld to a later position.
         internal static bool PaidBrace(DuelView view, in BattleEvent action, Contact? provider, Contact? guard) =>
-            action.Outcome == RidgeImpactOutcome.BraceRepair && action.ValidPayload(view.CombatRules) &&
+            action.Outcome == RidgeImpactOutcome.BraceRepair && action.ValidPayload() &&
             provider != null && provider.Id == action.Source && RidgeCombatProfile.BraceService(provider.Kind) &&
             guard != null && guard.Id == action.Target && guard.Kind == Hull.Patrol &&
             provider.Seat == guard.Seat && view.Reports(guard) && guard.InSighting(action) &&
@@ -813,19 +811,11 @@ namespace Crossing
         {
             // Contacts use exact awarded coordinates, including the last
             // visible shot of a moving vessel. Unknown hulls stay anonymous.
-            if (body != null ? RidgeFleetView.Afloat(body.Kind) : view.Layout.Coast?.Wet(x, y) == true)
+            if (body != null ? RidgeFleetView.Afloat(body.Kind) : view.Layout.Coast.Wet(x, y))
                 return RidgeField.World(x, y, view.Layout.Station) + Vector3.up * RidgeFleetView.Water;
             var surface = field.Ground(x,y);
             return body == null || body.X != x || body.Y != y ? surface :
                 RidgeIndustry.Bearing(view,body,surface,out _);
-        }
-
-        // The outpost canopy is mounted backwards on the same slab.
-        private static Vector3 ServicePost(Hull kind, Vector3 center, Vector3 from)
-        {
-            float facing = kind == Hull.Base ? 1 : -1;
-            float z = from.z * facing < -.35f ? -1.48f : .78f;
-            return center + new Vector3(Mathf.Sign(from.x) * 1.82f, .68f, facing * z);
         }
 
         private void Repair(DuelView view, Vector3 origin, Vector3 center, Contact? target, bool restored,
@@ -838,23 +828,8 @@ namespace Crossing
             if (target == null) point = center + Vector3.up * .5f;
             else if (current && field.DamagePoint(view, target) is Vector3 scar) point = scar;
             else if (marine) point = field.FleetHitPoint(view, target, center, from);
-            else if (target.WorldScale && target.Kind is Hull.Base or Hull.Depot or Hull.Tower)
+            else if (target.Kind is Hull.Base or Hull.Depot or Hull.Tower)
                 point = RidgeIndustry.ServicePoint(target,faction,center,from,out _,bank:view.BankOf(target.Seat));
-            else if (target.Kind == Hull.Base || target.Kind == Hull.Depot)
-                point = ServicePost(target.Kind, center, from);
-            else if (target.Kind == Hull.Tower)
-            {
-                // WatchTowerCU straddles an open arch. Place the arc on the
-                // near blue shoe. WatchTowerFS has one bronze central collar.
-                if (faction == Side.Custodians)
-                {
-                    float side = Mathf.Sign(from.x);
-                    point = center + new Vector3(.741f * side, .656f, 0);
-                    point += Mathf.Abs(from.x) > Mathf.Abs(from.z)
-                        ? Vector3.right * (.206f * side) : Vector3.forward * (.482f * Mathf.Sign(from.z));
-                }
-                else point = center + Vector3.up * .55f + from.normalized * .36f;
-            }
             else
                 point = center + Vector3.up * RidgeField.Height(view, target) +
                     from.normalized * RidgeField.Radius(view, target);
@@ -872,7 +847,7 @@ namespace Crossing
                 // A current firing pose can still be interpolating. A later
                 // report at another position must not move a historical shot.
                 var station = unit.X == shot.X && unit.Y == shot.Y ? field.Member(unit) : ground;
-                if (unit.WorldScale && unit.Kind != Hull.Cutter) aim += ground - station;
+                if (unit.Kind != Hull.Cutter) aim += ground - station;
                 return field.CombatPort(view, unit, station, aim);
             }
             // Neither Lead nor the Eccentric's sweep has a modeled bore.
@@ -902,7 +877,7 @@ namespace Crossing
                 var target=RidgeSelection.ImpactTarget(view,old,shot);
                 if (prior==null || !actor.SameSighting(prior) ||
                     target==null || !target.SameSighting(RidgeSelection.Find(old,shot.Target)) ||
-                    !target.WorldScale || target.BuildTicks!=0 || !RidgeDesigns.Building(target.Kind) ||
+                    target.BuildTicks!=0 || !RidgeDesigns.Building(target.Kind) ||
                     RidgeFleetView.Afloat(target.Kind)) continue;
                 var start=At(old,prior,shot.X,shot.Y)+Vector3.up*RidgeField.Height(old,prior);
                 var face=At(old,target,shot.TX,shot.TY);
@@ -921,7 +896,7 @@ namespace Crossing
             // Mid-height tower hits aim down through an HQ's own roof.
             // Try its exposed upper works from the actual raised bearing.
             // The battery still checks clearance and selects a single bore.
-            if(actor.WorldScale && actor.Kind==Hull.Base && victim.Kind==Hull.Tower && victim.BuildTicks==0)
+            if(actor.Kind==Hull.Base && victim.Kind==Hull.Tower && victim.BuildTicks==0)
             {
                 var source=new RidgeBuildingFit(view.FactionOf(actor.Seat),actor.Kind,field.Presentation);
                 var pivot=field.Member(actor)+Vector3.up*RidgeIndustry.PadHeight+
@@ -937,7 +912,7 @@ namespace Crossing
                 // need a fitted panel or the exposed upper works instead.
                 var middle=centre+Vector3.up*RidgeField.Height(view,victim);
                 if (camera.ImpactPoint(view,victim,from,middle,out hit)) return hit;
-                var panel=field.DamagePoint(view,victim) ?? centre+RidgeSpecialistView.Vent(view,victim);
+                var panel=field.DamagePoint(view,victim) ?? centre+RidgeSpecialistView.Vent(victim);
                 if (camera.ImpactPoint(view,victim,from,panel,out hit)) return hit;
                 return camera.ImpactPoint(view,victim,from,middle,out hit,upperWorks:true) ? hit : face;
             }
@@ -984,9 +959,9 @@ namespace Crossing
                 if ((uint)row >= (uint)view.Events.Length) return default;
                 var shot = view.Events[row];
                 if (shot.Phase is not (RidgeEventPhase.Instant or RidgeEventPhase.Impact) ||
-                    shot.Serial <= 0 || shot.IsRepair || !shot.ValidPayload(view.CombatRules)) return default;
+                    shot.Serial <= 0 || shot.IsRepair || !shot.ValidPayload()) return default;
                 var victim = RidgeSelection.ImpactTarget(view, previous, shot);
-                if (victim == null ? !shot.Lethal : !view.CombatRules.ValidBraces(victim.Kind, shot.Brace))
+                if (victim == null ? !shot.Lethal : !RidgeCombatProfile.ValidBraces(victim.Kind, shot.Brace))
                     return default;
                 return new ListenerEvent(view, shot, Shooter(view, shot), victim, -1);
             }
@@ -995,7 +970,7 @@ namespace Crossing
             {
                 if ((uint)row >= (uint)view.Events.Length) return default;
                 var shot = view.Events[row];
-                if (shot.Phase != RidgeEventPhase.Launch || !shot.ValidPayload(view.CombatRules) ||
+                if (shot.Phase != RidgeEventPhase.Launch || !shot.ValidPayload() ||
                     shot.Tick < 0 || shot.Tick > view.Tick || shot.Serial <= view.EffectsThrough ||
                     shot.Serial > view.EventSerial || Shooter(view, shot) is not { Kind: Hull.Patrol } actor)
                     return default;
@@ -1064,7 +1039,7 @@ namespace Crossing
             {
                 var body = cue.Target;
                 if (!cue.Allows(view) || body == null || !Owned(view, body.Seat) ||
-                    !view.CombatRules.ValidBraces(body.Kind, cue.Shot.Brace) ||
+                    !RidgeCombatProfile.ValidBraces(body.Kind, cue.Shot.Brace) ||
                     (Lost && !cue.Shot.Lethal && Visible(view))) return this;
                 return new OwnImpact(body, cue.Shot);
             }
@@ -1223,9 +1198,9 @@ namespace Crossing
             {
                 Vector3 origin = At(view,actor,shot.X,shot.Y);
                 if (marine) hit = field.FleetHitPoint(view, victim!, target, Vector3.ProjectOnPlane(origin - target, Vector3.up));
-                bool wall = victim!=null && victim.WorldScale && !marine && RidgeDesigns.Building(victim.Kind)
+                bool wall = victim!=null && !marine && RidgeDesigns.Building(victim.Kind)
                     && (!specialist || victim.BuildTicks==0);
-                if (specialist && !wall) hit = field.SpecialistHitPoint(view,victim!,target,origin-target);
+                if (specialist && !wall) hit = field.SpecialistHitPoint(victim!,target,origin-target);
                 Vector3 displacement = Vector3.ProjectOnPlane(hit - origin, Vector3.up);
                 Vector3 aim = displacement.normalized;
                 bool mounted = wall && !shot.Lethal;
@@ -1241,8 +1216,8 @@ namespace Crossing
                     if (mounted)
                         hit = BuildingImpact(view,actor,victim!,origin+Vector3.up*RidgeField.Height(view,actor),hit);
                 }
-                bool battery = actor.WorldScale && actor.Kind is Hull.Base or Hull.Tower;
-                bool traverse = battery || actor.WorldScale && actor.Kind is Hull.Heavy or Hull.Patrol;
+                bool battery = actor.Kind is Hull.Base or Hull.Tower;
+                bool traverse = battery || actor.Kind is Hull.Heavy or Hull.Patrol;
                 // Each call drives a real recoil. Articulated mounts need the
                 // final 3D endpoint, cutters retain their planar displacement.
                 Vector3? port = traverse ? null : Port(view, actor, shot, origin,
@@ -1360,10 +1335,10 @@ namespace Crossing
             line.SetPosition(1, end);
         }
 
-        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, in BattleEvent shot, RidgeCombatRules rules)
+        private void Streak(Vector3 start, Vector3 end, float now, in Gun gun, in BattleEvent shot)
         {
             float depth = Vector3.Distance(field.Lens.transform.position, (start + end) * .5f);
-            int i = shots.Add(shot, rules, start, end, depth, now, gun);
+            int i = shots.Add(shot, start, end, depth, now, gun);
             if (i < 0) return; // Impact and sound are independent of the ribbon budget.
             ref readonly var trace = ref shots.Live[i];
             if (batch == null)

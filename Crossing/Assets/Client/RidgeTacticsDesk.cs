@@ -40,9 +40,7 @@ namespace Crossing
                 !RidgeStats.Mobile(u.Kind) || u.State!=Work.Idle || u.Damage<=0 ||
                 u.Kind==Hull.Heavy && u.Rounds==0 || id==RidgeFeature.Service(v.BankOf(v.Seat))) return false;
             var p=RidgeFeature.Point(v.Layout,id,u.X,u.Y);
-            if (v.Layout.WorldScale) return RidgeTargeting.Within(v.Layout,u,p.X,p.Y,u.Reach);
-            long x=u.X-p.X,y=u.Y-p.Y;
-            return x*x+y*y<=(long)u.Reach*u.Reach && v.Layout.FireLine(u.X,u.Y,p.X,p.Y);
+            return RidgeTargeting.Within(v.Layout,u,p.X,p.Y,u.Reach);
         }
         private static bool TacticalValid(DuelView v,Contact u,Directive d)
         {
@@ -86,7 +84,7 @@ namespace Crossing
         private void DrawFellingPreview(DuelView v)
         {
             woodlots.Clear();
-            if(!tacticsOpen || !CanCommand || !v.Layout.Wilds) return;
+            if(!tacticsOpen || !CanCommand) return;
             var u=TacticalActor(v);
             if(u==null || u.Kind!=Hull.Worker) { woodWorker=0; return; }
             int job=u.State==Work.Fell ? u.AimSite : -1;
@@ -117,12 +115,6 @@ namespace Crossing
         // exactly those edges for the single selectable woodlot outline.
         private void DrawWoodlot(RidgeField scene,RidgeMap map,int id,Color tint)
         {
-            if(!map.Estuary)
-            {
-                var g=RidgeFeature.Woodlot(map,id);
-                DrawSiteFootprint(new RidgeSite(id,RidgeFeature.Bank(id),default,g.X,g.Y,g.Width,g.Depth),tint);
-                return;
-            }
             var lens=scene.Lens;
             Vector3 Pixel(int x,int y)=>lens.WorldToScreenPoint(scene.Ground(x,y));
             foreach(var face in map.GroveLips(id))
@@ -197,11 +189,11 @@ namespace Crossing
             return Compass[(dir+8)%8];
         }
         // A prospective angle says nothing about a future interception or
-        // a component. Only the original rules guarantee chip damage.
-        internal static string IncomingEffect(int percent,RidgeCombatRules rules,bool compact)
+        // a component. A zero multiplier can leave the hull untouched.
+        internal static string IncomingEffect(int percent,bool compact)
         {
             if(percent>0) return compact ? $"{percent}%" : $"{percent}% damage";
-            int floor=RidgeConfig.PositiveHitFloor(rules);
+            int floor=RidgeConfig.PositiveHitFloor();
             if(floor==0) return compact ? "0 damage" : "No hull damage";
             return compact ? $"{floor} per hit" : $"{floor} damage per hit";
         }
@@ -211,7 +203,7 @@ namespace Crossing
             var hit=RidgeTactics.Incoming(v,u);
             if(hit.Source==0) return "";
             string arc=u.Kind==Hull.Heavy ? hit.Sector>0 ? "front · " : hit.Sector<0 ? "rear · " : "side · " : "";
-            string effect=IncomingEffect(hit.Percent,v.CombatRules,false);
+            string effect=IncomingEffect(hit.Percent,false);
             return $"Aimed at by #{hit.Source}   ·   {arc}{(hit.Covered?"cover":"open angle")}   ·   {effect}";
         }
         private static string HeavyStatus(DuelView v,Contact u)
@@ -226,7 +218,7 @@ namespace Crossing
             if(hit.Source>0)
             {
                 string side=hit.Sector>0?"Front":hit.Sector<0?"Rear":"Side";
-                action=side+(hit.Covered?" + cover ":" ")+IncomingEffect(hit.Percent,v.CombatRules,true);
+                action=side+(hit.Covered?" + cover ":" ")+IncomingEffect(hit.Percent,true);
             }
             return $"{face} · {u.Rounds}/{v.Config.Magazine} rounds · {action}";
         }
@@ -274,8 +266,7 @@ namespace Crossing
             {
                 Line(248,"Select one mobile unit to give field orders.",White,18,true);
                 Line(295,"Heavy     Face its armour toward an approach.",Quiet);
-                Line(330,v.Layout.Wilds ? "Worker   Clear a visible woodlot or move ammunition." :
-                    "Worker   Bring ammunition or return a paid pack.",Quiet);
+                Line(330,"Worker   Clear a visible woodlot or move ammunition.",Quiet);
                 Line(365,"Scout      Hide at a wooded edge, scan or jam.",Quiet);
                 Line(400,"Gun         Strip a nearby screen or cut a civil relay.",Quiet);
                 Line(460,"Use U at a wreck to strip scrap or rebuild the chassis.",Mint,15);
@@ -340,11 +331,7 @@ namespace Crossing
                 }
                 else Line(305,"No Heavy needs ammunition.",Quiet);
                 Line(384,u.ResupplyId>0?$"Serving #{u.ResupplyId}. Stop keeps collected rounds.":"Unload ore first. The receiving Heavy must stop.",Quiet,15);
-                if(v.Layout.Wilds) { FellingControls(v,u); return; }
-                Line(431,"Standing orders   O    Assign Service for local resupply.",White,16,true);
-                Line(467,"After collection the pack travels with its worker.",Quiet);
-                Line(497,"Stop and bring leftovers back to a powered producer.",Quiet);
-                Line(528,"Use U at a visible wreck for rebuilding or scrap.",Quiet);
+                FellingControls(v,u);
                 return;
             }
             else if(u.Kind==Hull.Scout)
@@ -400,9 +387,8 @@ namespace Crossing
                 ui.Button(new Rect(208,474,352,37),u.AimSite==choice?"Firing   ·   Stop to cancel":"Attack "+item.ToLowerInvariant(),()=>FieldCommand(d),
                     active:u.AimSite==choice,enabled:u.AimSite!=choice,size:15,binding:new HudTarget(actorId,target:choice));
             }
-            Line(533,v.Layout.Wilds?"Clear a blocking grove to pass. Rock under tree screens stays solid.":
-                "Trees hide scouts. Relays watch the bank. Rock stays solid.",Quiet,15,
-                compact:v.Layout.Wilds ? "Clear groves to pass. Rock under tree screens stays solid." : "");
+            Line(533,"Clear a blocking grove to pass. Rock under tree screens stays solid.",Quiet,15,
+                compact:"Clear groves to pass. Rock under tree screens stays solid.");
         }
     }
 }

@@ -94,11 +94,11 @@ namespace Crossing
                 if (!solo) throw new InvalidDataException();
                 // Read rejects staged matches and unfinished multiplayer
                 // recordings, and checks summary metadata against the body.
-                var source = Library.Read(id);
-                if (tick >= 0) Restored = source.Practice(tick, applied);
+                var source = Library.Read(id, out var verified);
+                if (tick >= 0) Restored = source.Practice(tick, applied, verified);
                 else
                 {
-                    Restored = source.Fork(source.EndTick);
+                    Restored = verified.VerifiedGame;
                     ContinueFrom = source;
                 }
                 if (Restored.West != West || !Restored.Solo || Restored.Map != Arena.Ridge ||

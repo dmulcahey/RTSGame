@@ -123,7 +123,7 @@ namespace Crossing
             // A local negative test can submit a malformed order. Keep its
             // full bytes and require the authority to reject it again during
             // playback. Accepted inputs and non-order records stay strict.
-            if (!ok || Accepted && !DirectiveCodec.ValidExtension(Order, true))
+            if (!ok || Accepted && !DirectiveCodec.ValidExtension(Order))
                 throw new InvalidDataException($"Invalid {Origin} at tick {Tick}, operation {index}.");
             if(Origin==InputOrigin.Fixture)
             {
@@ -609,10 +609,9 @@ namespace Crossing
 
         private void Append(MatchInput item,bool prior=false,ReadOnlySpan<byte> decision=default)
         {
-            int width=game.ScaledMatch ? DirectiveCodec.Size : DirectiveCodec.LegacySize;
             if(decision.IsEmpty) decision=item.Data;
             // Charge the full canonical size before retaining a block.
-            if(!Reserve(RecordedMatch.InputBytes+width+decision.Length,prior)) return;
+            if(!Reserve(RecordedMatch.InputBytes+DirectiveCodec.Size+decision.Length,prior)) return;
             if(item.Origin==InputOrigin.Decision) item=WithState(item,Retain(item.Seat,decision));
             inputs.Add(item);
         }
@@ -623,7 +622,7 @@ namespace Crossing
         private int published;
         internal void CompleteMarch(int start,ReadOnlySpan<Directive> planned)
         {
-            if(closed || start==inputs.Count || !game.ScaledMatch) return;
+            if(closed || start==inputs.Count) return;
             int count=inputs.Count-start;
             bool identical=count==planned.Length;
             for(int i=0;identical && i<count;i++)

@@ -31,7 +31,7 @@ namespace Crossing
                 !d.Apply(0, new Directive(Maneuver.Train, hq, (int)Hull.Worker, Own(d, 1, Hull.Patrol).Id)),
                 "Invalid recovery consumed a crew or normal order auto-converted");
             Order(d, 0, Maneuver.Train, hq, (int)Hull.Worker, donor);
-            Require(!RidgeEconomy.CanRetrain(d.View(0)) && !Go(d, 0, donor, 6000, 4000) &&
+            Require(!RidgeEconomy.CanRetrain(d.View(0)) && !Go(d, 0, donor, RidgeLayout.OriginX, d.View(0).Layout.MainY) &&
                 !d.Apply(0, new Directive(Maneuver.Train, hq, (int)Hull.Worker, donor)) &&
                 Actor(d, 0, hq).Queued == 1 && d.View(0).Stock == 0, "Recovery was not a one-for-one exchange");
             Advance(d, d.Config.Duration(Hull.Worker));
@@ -89,23 +89,24 @@ namespace Crossing
                 (69, 1), (70, 0)), solo: true);
             int lead = Own(d, 0, Hull.Lead).Id, rival = Own(d, 1, Hull.Lead).Id;
             int worker = Own(d, 0, Hull.Worker).Id;
-            March(d, 0, lead, (-1000, 4000));
-            March(d, 1, rival, (13000, 4000));
-            Until(d, 5400, () => At(Actor(d, 0, lead), (-1000, 4000)) &&
-                At(Actor(d, 1, rival), (13000, 4000)), "Lead staging before service");
-            March(d, 0, lead, (2000, 4000));
-            March(d, 1, rival, (10000, 4000));
+            int row = d.View(0).Layout.MainY;
+            March(d, 0, lead, (-1000, row));
+            March(d, 1, rival, (13000, row));
+            Until(d, 5400, () => At(Actor(d, 0, lead), (-1000, row)) &&
+                At(Actor(d, 1, rival), (13000, row)), "Lead staging before service");
+            March(d, 0, lead, (2000, row));
+            March(d, 1, rival, (10000, row));
             Until(d, 90, () => Actor(d, 0, lead).Health < d.Config.Hits(Hull.Lead),
                 "Lead took no damage before service");
             var hit = d.View(0).Events.Single(e => e.Target == lead);
             Require(hit.Source == rival && hit.Damage == 7 && hit.Repaired == 0 && !hit.Lethal,
                 "First lead hit misclassified");
-            March(d, 0, lead, (-8000, 4000));
-            March(d, 1, rival, (20000, 4000));
-            Until(d, 400, () => At(Actor(d, 0, lead), (-8000, 4000)) &&
-                At(Actor(d, 1, rival), (20000, 4000)), "Retreat before service");
-            March(d, 0, worker, (-10200, 4000));
-            Until(d, 3500, () => At(Actor(d, 0, worker), (-10200, 4000)), "Service crew staging");
+            March(d, 0, lead, (-8000, row));
+            March(d, 1, rival, (20000, row));
+            Until(d, 400, () => At(Actor(d, 0, lead), (-8000, row)) &&
+                At(Actor(d, 1, rival), (20000, row)), "Retreat before service");
+            March(d, 0, worker, (-10200, row));
+            Until(d, 3500, () => At(Actor(d, 0, worker), (-10200, row)), "Service crew staging");
 
             Order(d, 0, Maneuver.Pause, 1);
             var before = d.View(0);
@@ -168,18 +169,19 @@ namespace Crossing
         private static void RidgeRepairs()
         {
             var d = Match();
+            int row = d.View(0).Layout.MainY;
             int left = Own(d, 0, Hull.Patrol).Id, right = Own(d, 1, Hull.Patrol).Id;
             int worker = Own(d, 0, Hull.Worker).Id;
             int other = d.View(0).Units.First(c => c.Kind == Hull.Worker && c.Id != worker).Id;
             Require(!d.Apply(0, new Directive(Maneuver.Repair, worker, worker)) &&
                 !d.Apply(0, new Directive(Maneuver.Repair, worker, left)), "Self or healthy repair");
-            March(d, 0, left, (2000, 4000));
-            March(d, 1, right, (10000, 4000));
+            March(d, 0, left, (2000, row));
+            March(d, 1, right, (10000, row));
             Until(d, 5400, () => Actor(d, 0, left).Health < d.Config.Hits(Hull.Patrol) &&
                 Actor(d, 1, right).Health < d.Config.Hits(Hull.Patrol), "Patrols did not exchange hits");
             Require(!d.Apply(0, new Directive(Maneuver.Repair, worker, right)), "Foreign target repaired");
-            March(d, 0, left, (-8000, 4000));
-            March(d, 1, right, (20000, 4000));
+            March(d, 0, left, (-8000, row));
+            March(d, 1, right, (20000, row));
             Require(!d.Apply(0, new Directive(Maneuver.Repair, worker, left)), "Moving target accepted repair");
             Advance(d, 400);
             Order(d, 0, Maneuver.Gather, worker, 0);
@@ -190,7 +192,7 @@ namespace Crossing
             long prior = d.View(0).EventSerial;
             Order(d, 0, Maneuver.Repair, worker, left);
             Require(!d.Apply(0, new Directive(Maneuver.Repair, other, left)), "Stacked mobile repairs");
-            March(d, 0, left, (-8000, 5500));
+            March(d, 0, left, (-8000, row + 1500));
             Advance(d, 60);
             Require(Actor(d, 0, worker).RepairId < 0 && Actor(d, 0, left).Health == injured.Health &&
                 d.View(0).Stock == stock && d.View(0).EventSerial == prior,

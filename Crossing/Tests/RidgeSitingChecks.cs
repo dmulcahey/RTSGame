@@ -11,19 +11,19 @@ namespace Crossing
         {
             // This opening sends a main patrol past an already paid tower.
             // Reuse its legal orders and endpoint checks, including the rival.
-            var crossing=RidgeMap.Generate(615,true).WithFrontier(true,true).WithCoast().WithEstuary();
+            var crossing=RidgeMap.Generate(615,true);
             OpportunityJourney(crossing,RidgeMap.StartsPerBank,true,"compact crossing",crossing:true);
             FreeSites();
             FreeSupply();
             FreeBankChecks();
             FreeCampus();
-            FreeRoads();
+            TerrainOccupancy();
         }
 
         internal static void FreeSites()
         {
             FreeDeployment();
-            HistoricalLots();
+            PaidDeploymentLots();
             AutonomousSites();
             foreach(int bank in new[]{0,1})
             {
@@ -37,13 +37,14 @@ namespace Crossing
             int reports=0;
             foreach(bool compact in new[]{false,true})
             {
-                var core=RidgeMap.Generate(615,compact);
-                var frontier=core.WithFrontier(true,true);
-                foreach(var chart in new[]{core,frontier,frontier.WithWilds(RidgeMap.WildVersion),frontier.WithWilds()})
+                foreach(bool expanded in new[]{false,true})
+                foreach(bool rich in new[]{false,true})
                 {
+                    var chart=RidgeMap.Generate(615,compact,expanded:expanded,rich:rich);
                     string save=chart.Blueprint();
-                    Require(RidgeMap.TryBlueprint(save,out var restored),"Saved layout refused");
-                    for(int start=0;start<9;start++)
+                    Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Expanded==expanded && restored.Rich==rich,
+                        "Saved layout refused or changed resource settings");
+                    for(int start=0;start<RidgeMap.PairedDrawCount;start++)
                     {
                         var game=Scenario.Open(Arena.Ridge,start%2==0?Side.FarShore:Side.Custodians,Side.Custodians,
                             null,false,restored,start);
@@ -54,11 +55,11 @@ namespace Crossing
                             Require(v.Layout.FreePlacement && v.Layout.Blueprint()==save && home.Pad==-1 &&
                                 v.Layout.Structures.Length==1 && v.Layout.Structures[0].Id==home.Id &&
                                 v.Layout.Blocked(home.X,home.Y) && v.Units.All(c=>c.Seat==seat &&
-                                    (c.Kind==Hull.Base || !v.Layout.Blocked(c.X,c.Y))),"A start or old board became inoperable");
+                                    (c.Kind==Hull.Base || !v.Layout.Blocked(c.X,c.Y))),"A generated start became inoperable");
                             var neutral=restored.WithSites(Array.Empty<RidgeSite>());
                             Require(!neutral.Blocked(home.X,home.Y) && neutral.Structures.Length==0 &&
                                 Enumerable.Range(0,PadCount).Count(i=>!neutral.Blocked(restored.Pad(i).X,restored.Pad(i).Y))>=15,
-                                "Unoccupied historical rectangles still blocked movement");
+                                "Unoccupied pad rectangles still blocked movement");
                             var hidden=SeatPacket(game.View(1-seat));
                             int x=home.X+(seat==0?931:-931), y=home.Y-327;
                             var choose=new Directive(Maneuver.FoundHome,0,x,y);
@@ -76,21 +77,20 @@ namespace Crossing
                     }
                 }
             }
-            Console.WriteLine($"PASS {reports} exact personal HQ changes, private preview and commitment on reloaded v7–10, both widths, banks and all nine paired allocations");
+            Console.WriteLine($"PASS {reports} exact personal HQ changes, private preview and commitment on reloaded resource settings, both widths, banks and all nine paired allocations");
         }
 
-        private static void HistoricalLots()
+        private static void PaidDeploymentLots()
         {
             foreach(bool compact in new[]{false,true})
             {
-                var chart=RidgeMap.Generate(615,compact,extended:false).WithGap(RidgeMap.DefaultGapMetres);
-                foreach(int version in new[]{4,5,6})
+                var chart=RidgeMap.Generate(615,compact).WithGap(RidgeMap.DefaultGapMetres);
+                foreach(int gap in new[]{RidgeMap.MinGapMetres,RidgeMap.DefaultGapMetres,RidgeMap.MaxGapMetres})
                 {
-                    var old=version==6 ? chart.WithGap(RidgeMap.MaxGapMetres) : chart;
-                    string save=old.Blueprint(version==4);
-                    Require(save.StartsWith(version+",",StringComparison.Ordinal),"Expected archived version "+version);
-                    Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Blueprint(version==4)==save &&
-                        restored.Code==old.Code,"Historic survey identity changed");
+                    var survey=chart.WithGap(gap);
+                    string save=survey.Blueprint();
+                    Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Blueprint()==save &&
+                        restored.Code==survey.Code && restored.GapMetres==gap,"Survey identity changed");
                     var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                         Preset((GridField("startAlloy"),1800)),false,restored);
                     foreach(int seat in new[]{0,1})
@@ -100,7 +100,7 @@ namespace Crossing
                         int x=home.X+(seat==0?931:-931),y=home.Y-327;
                         Require(game.Apply(seat,new Directive(Maneuver.FoundHome,0,x,y)) &&
                             SeatPacket(game.View(1-seat)).SequenceEqual(hidden) && game.Apply(seat,Ready),
-                            $"v{version} private deployment {seat}");
+                            $"{gap}m private deployment {seat}");
                     }
                     game.Step();
                     foreach(int seat in new[]{0,1})
@@ -109,19 +109,19 @@ namespace Crossing
                         var p=LotPoint(game,seat,hand.Id,Hull.Depot,seat==0?1:-1);
                         int cash=game.View(seat).Stock;
                         Require(game.Apply(seat,new Directive(Maneuver.PlaceDepot,hand.Id,p.X,p.Y)),
-                            $"v{version} seat {seat} unmarked site {p}");
+                            $"{gap}m seat {seat} unmarked site {p}");
                         var report=ShelterPacket(game,seat);
                         var builder=report.Units.Single(c=>c.Id==hand.Id);
                         Require(report.Stock==cash-report.Config.Price(Hull.Depot) && builder.Placement &&
                             builder.PlannedX==p.X && builder.PlannedY==p.Y && report.Layout.FreePlacement &&
-                            report.Layout.Structures.All(s=>s.Id>0),"Historical paid ground order");
+                            report.Layout.Structures.All(s=>s.Id>0),"Paid ground order");
                     }
                     Until(game,1800,()=>new[]{0,1}.All(seat=>game.View(seat).Units.Any(c=>
                         c.Seat==seat && c.Kind==Hull.Depot && c.BuildTicks==0 && c.Pad==-1)),
-                        "Historic depot completion v"+version);
+                        "Depot completion, gap "+gap);
                     foreach(int seat in new[]{0,1})
-                        Require(ShelterPacket(game,seat).Layout.Structures.Length==2,"Historic walls match built sites");
-                    Console.WriteLine($"PASS v{version} {old.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each bank");
+                        Require(ShelterPacket(game,seat).Layout.Structures.Length==2,"Walls must match built sites");
+                    Console.WriteLine($"PASS {gap}m {survey.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each bank");
                 }
             }
         }
@@ -130,7 +130,7 @@ namespace Crossing
         {
             foreach(bool compact in new[]{true,false})
             {
-                var board=RidgeMap.Generate(68231,compact).WithFrontier(true,true).WithWilds();
+                var board=RidgeMap.Generate(68231,compact);
                 var game=Scenario.Open(Arena.Ridge,compact?Side.FarShore:Side.Custodians,
                     compact?Side.Custodians:Side.FarShore,Preset((GridField("startAlloy"),1500)),false,board);
                 var starts=new int[2];var reached=new int[2];
@@ -164,7 +164,7 @@ namespace Crossing
             var config=Preset((GridField("startAlloy"),1800),(GridField("startingWorkers"),count),
                 (GridField("startingGuards"),0),(GridField("weatherTicks"),0));
             var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.Custodians,
-                config,solo,RidgeMap.Generate(68231).WithFrontier(true,true).WithWilds());
+                config,solo,RidgeMap.Generate(68231));
             Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"Free sites readiness");
             d.Step();
             return d;

@@ -17,6 +17,7 @@ namespace Crossing.Editor
         public static void Verify()
         {
             SurveyReading();
+            TidalArms();
             var hud=new FieldHud { LayoutOnly=true };
             var markers=new DuelDesk.MarkerLayout();
             var map=RidgeMap.Reference;
@@ -92,6 +93,83 @@ namespace Crossing.Editor
             Check(old.Overlaps(DuelDesk.OrdersCard) && candidate.width>0 &&
                 !candidate.Overlaps(DuelDesk.OrdersCard) && !candidate.Overlaps(actionsBar) &&
                 !candidate.Overlaps(projects),"expanded map obscured orders or research");
+        }
+
+        // One ordinary roll and its production chart. A road stroke across
+        // a tidal cut can suggest a nonexistent crossing. The field ray must
+        // reach the same public surface without turning it into a ship lane.
+        // Revisit with the survey pitch, terrain datum or navigable waters.
+        private static void TidalArms()
+        {
+            const int draw=-1241888511;
+            int cover=RidgeConfig.Standard.CoverCount;
+            Check(RidgeMap.TryRollBoard(draw,false,cover,null,out var fresh) && fresh.Tributaries.Length>0,
+                "ordinary roll did not select the inlet");
+            var map=fresh;
+            var prior=RidgeMap.Generate(68231,false,cover);
+            Check(ValleyScene.RiverChanged(prior,map) &&
+                !ValleyScene.RiverChanged(map,map.WithSites(Array.Empty<RidgeSite>())),
+                "tidal mesh retained on survey change or retired for a private occupant");
+            var pixels=DuelDesk.SurveyPixels(map,out int w,out int h);
+            Check(w*1000==2*map.Margin && h*1000==map.Bottom-map.Top && pixels.Length==w*h,
+                "inlet chart lost its full extent");
+            // The inset draws the same wet strip through the surveyed lip
+            // and into the sea. Check the full width at metre-cell centres.
+            for(int dx=500-RidgeCoast.MouthHalf;dx<RidgeCoast.MouthHalf;dx+=1000)
+            for(int dy=-500;dy<=500;dy+=1000)
+            {
+                int x=RidgeLayout.OriginX+dx,y=map.ShelfTop+dy;
+                int col=(dx+map.Margin)/1000,row=(y-map.Top)/1000;
+                Color32 pixel=pixels[(h-1-row)*w+col];
+                Check(pixel.b>pixel.g && pixel.g>2*pixel.r && (dy<0 ? map.Coast.Wet(x,y) : map.RiverWet(x,y)),
+                    $"clipped inlet on the public chart {x},{y}");
+            }
+            int banks=0,mouths=0;
+            foreach(var p in map.Tributaries)
+            {
+                int col=(p.X-RidgeLayout.OriginX+map.Margin)/1000;
+                int row=((p.Low+p.High)/2-map.Top)/1000;
+                int x=RidgeLayout.OriginX-map.Margin+col*1000+500;
+                int y=map.Top+row*1000+500;
+                if(Math.Abs(p.X-RidgeLayout.OriginX)==RidgeMap.ThirdHalf && map.TributaryWet(p.X,y))
+                {
+                    // Between the last section and the meandering main
+                    // channel the chart must agree with the rendered mouth.
+                    int side=Math.Sign(p.X-RidgeLayout.OriginX);
+                    for(int dx=500;dx<RidgeMap.ThirdHalf;dx+=1000)
+                    {
+                        int u=p.X-side*dx;
+                        if(!RiverBanks.InTributary(map,RidgeField.World(u,y,map.Station))) continue;
+                        Check(map.RiverWet(u,y),$"chart pinched off a tidal mouth at {u},{y}");
+                        mouths++;
+                    }
+                }
+                if(Math.Abs(x-RidgeLayout.OriginX)<30000 || !map.TributaryWet(x,y)) continue;
+                Color32 water=pixels[(h-1-row)*w+col];
+                Check(water.b>water.g && water.g>2*water.r && map.RiverWet(x,y) && !map.Coast!.Wet(x,y),
+                    $"missing arm or false road/ship lane at {x},{y}");
+                int bank=x<RidgeLayout.OriginX ? 1 : 2;
+                if((banks&bank)!=0) continue;
+                // Select a real dry control on a second current map. A
+                // low bank alone extends an oblique pick to the water plane.
+                int dry=x+(bank==1 ? -1000 : 1000);
+                if(y<=prior.ShelfTop || Mathf.Abs(dry-RidgeLayout.OriginX)>=prior.LandMargin ||
+                    prior.Grade(x,y)<=0 || prior.Grade(dry,y)<=0 ||
+                    prior.RiverWet(x,y) || prior.RiverWet(dry,y)) continue;
+                banks|=bank;
+                float Pick(RidgeMap layout)
+                {
+                    var target=RidgeField.World(x,y,layout.Station);
+                    target.y=ValleyFall.Water;
+                    var approach=new Vector3(bank==1 ? .25f : -.25f,-1,0).normalized;
+                    var ray=new Ray(target-approach*12,approach);
+                    float limit=ValleyScene.GroundLimit(ray,layout,(layout.MainY-layout.ShelfTop)*.001f);
+                    return ValleyScene.RayPoint(ray,limit).y;
+                }
+                Check(Mathf.Abs(Pick(map)-ValleyFall.Water)<.001f && Mathf.Abs(Pick(prior))<.001f,
+                    $"oblique ray stopped short or extended the dry chart at {x},{y}");
+            }
+            Check(banks==3 && mouths>0,"missing tidal chart, mouth or pick witnesses");
         }
 
         // Synthetic overlap, reorientation and lost-view controls. Use the

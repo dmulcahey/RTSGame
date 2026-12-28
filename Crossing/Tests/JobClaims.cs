@@ -16,8 +16,7 @@ namespace Crossing
             foreach (int seat in new[] { 0, 1 })
             {
                 int rival = 1 - seat;
-                var d = Match(setup, solo: true);
-                int site = d.ExtraWorks(seat);
+                var (d,site)=SiegePost(setup,seat,solo:true);
                 int hq = Own(d, seat, Hull.Base).Id;
                 int alloy = d.View(seat).Stock, rare = d.View(seat).Rare;
                 int fee = setup.Price(Hull.Heavy), premium = setup.RareCost(Hull.Heavy);
@@ -26,8 +25,7 @@ namespace Crossing
                 Advance(d, 5);
                 // A solo helper cannot serialize seat 1. Read both wire views
                 // from identically issued jobs in a genuine two-seat game.
-                var peer=Match(setup);
-                var peerSite=peer.ExtraWorks(seat);
+                var (peer,peerSite)=SiegePost(setup,seat,solo:false);
                 for(int k=0;k<3;k++) Order(peer,seat,Maneuver.Train,peerSite,(int)Hull.Heavy);
                 Advance(peer,5);
                 Require(peerSite==site && Actor(d,seat,site).Jobs.SequenceEqual(Actor(peer,seat,site).Jobs),

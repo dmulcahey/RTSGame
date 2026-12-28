@@ -8,11 +8,10 @@ namespace Crossing
     {
         // West and east are geographical. Neither depends on who issued the
         // order, which bank their rig is on, or the direction of travel.
-        private int SpanCentre(int i) => !WorldScale || !Wilds ? deckSites![i] :
-            deckSites![i] + (deckSites[SpanCount+i]-deckSites[i])/2;
+        private int SpanCentre(int i) => deckSites![i] + (deckSites[SpanCount+i]-deckSites[i])/2;
         public int SpanNearY(int i) => deckSites==null ? SpanY(i) :
             (uint)i<SpanCount ? deckSites[i] : throw new ArgumentOutOfRangeException(nameof(i));
-        public int SpanFarY(int i) => deckSites==null || !WorldScale || !Wilds ? SpanY(i) :
+        public int SpanFarY(int i) => deckSites==null ? SpanY(i) :
             (uint)i<SpanCount ? deckSites[SpanCount+i] : throw new ArgumentOutOfRangeException(nameof(i));
         public (int X,int Y) BridgeAnchor(int i,int bank) => bank switch
         {
@@ -90,9 +89,26 @@ namespace Crossing
         internal static bool MeetsLanding(int west,int east,RidgeSite site) =>
             new BridgeBody(west,east).Meets(site);
 
+        // A stem is a circle, not a square reservation. Rotate into the
+        // same steel frame used for lots and clip the surviving ramps at
+        // the same failure planes, including the half-mm midpoint.
+        internal bool DeckMeetsStem(int i,int x,int y,int radius)
+        {
+            if ((uint)i>=SpanCount || (BuiltMask&(1<<i))==0) return false;
+            var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
+            double dx=(double)x-OriginX,dy=y-deck.Centre;
+            double along=Math.Abs(dx*deck.Cos+dy*deck.Sin);
+            double side=Math.Abs(dy*deck.Cos-dx*deck.Sin);
+            double end=Math.Max(along-deck.Half,Open(i) ? 0 : GapHalf(i)/deck.Cos-along);
+            double u=Math.Max(0,end),v=Math.Max(0,side-BridgeHalfWidth);
+            return u*u+v*v<=(double)radius*radius;
+        }
+
         public bool BridgeOverlap(RidgeSite site)
         {
-            if (!FreeSpans) return BridgeOverlap(site.X,site.Y,site.HalfX,site.HalfY);
+            foreach(var road in CrossingApproaches)
+                if(site.IntersectsPath(road.X,road.Y,road.TX,road.TY,road.HalfWidth,road.HalfWidth,false)) return true;
+            if (!FreePlacement) return BridgeOverlap(site.X,site.Y,site.HalfX,site.HalfY);
             for(int i=0;i<SpanCount;i++)
                 if ((BuiltMask&(1<<i))!=0 &&
                     new BridgeBody(SpanNearY(i),SpanFarY(i)).Meets(site,Open(i) ? 0 : GapHalf(i))) return true;
@@ -103,17 +119,20 @@ namespace Crossing
         {
             if ((uint)span>=SpanCount) return "Choose an existing crossing or a new field span.";
             if (span<2) return west==SpanY(span) && east==west ? "" : "The original footings are fixed.";
-            if (west<ShelfTop || east<ShelfTop || west>Bottom || east>Bottom)
+            var bank=BankLimits;
+            if (west<bank.Min || east<bank.Min || west>bank.Max || east>bank.Max)
                 return "Keep both ends on the river banks.";
             var deck=new BridgeBody(west,east);
             // At a sharp angle the inner corner of the shoe hangs over the
             // water. A valid pair also needs the whole ramp on one terrace.
             if (!deck.Supported) return "Reduce the angle until both ends rest fully on shore.";
             double top=deck.Centre-deck.ExtentY, bottom=deck.Centre+deck.ExtentY;
-            if (!(top>=ShelfTop && bottom<=SouthY-ShelfEntry || top>=MinY && bottom<=Bottom))
-                return "Keep both ramps on the same level bank.";
+            if (top<bank.Min || bottom>bank.Max)
+                return "Keep both ramps on the level river reach.";
             if (deck.Meets(new BridgeBody(MainY,MainY)) || deck.Meets(new BridgeBody(BypassY,BypassY)))
                 return "The span would overlap an original crossing.";
+            foreach (var box in TidalWalls)
+                if (deck.Meets(box)) return "Keep both ramps on dry ground clear of the inlet.";
             foreach (var box in terrain)
                 if (deck.Meets(box)) return "The ramp intersects solid terrain.";
             for (int i=Structures.Length;i<footprints.Length;i++)
@@ -121,7 +140,7 @@ namespace Crossing
             return "";
         }
 
-        public bool BridgeCoordinate(int span,int westY,int eastY) => FreeSpans ?
+        public bool BridgeCoordinate(int span,int westY,int eastY) => FreePlacement ?
             AnchorIssue(span,westY,eastY).Length==0 : westY==eastY && BridgeCoordinate(span,westY);
         public bool CanBridge(int span,int westY,int eastY) => BridgeIssue(span,westY,eastY).Length==0;
         public string BridgeIssue(int span,int westY,int eastY,DuelView? report=null) =>
@@ -129,7 +148,7 @@ namespace Crossing
 
         internal string BridgeIssueFor(int span,int westY,int eastY,RuleQuery? report)
         {
-            if(!FreeSpans) return westY==eastY && CanBridge(span,westY) ? "" : "Choose a supported landing.";
+            if(!FreePlacement) return westY==eastY && CanBridge(span,westY) ? "" : "Choose a supported landing.";
             if(span<2 || span>=SpanCount) return "Select a field crossing.";
             if((BuiltMask&(1<<span))!=0)
                 return westY==SpanNearY(span) && eastY==SpanFarY(span) ? "" : "Repair at the existing footings.";

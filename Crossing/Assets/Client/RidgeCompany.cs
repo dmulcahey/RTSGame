@@ -75,19 +75,18 @@ namespace Crossing
             // yaw inflates the world AABB and reuse only this exact design.
             private RidgeScaleSnapshot? design;
             private Hull role;
-            private bool scaled, fitted;
+            private bool fitted;
             private (Vector3 Body,float Stride,float Tread,float Breadth) fit;
             internal (Vector3 Body,float Stride,float Tread,float Breadth) Fit(
-                Hull kind,bool worldScale,RidgeScaleSnapshot? snapshot)
+                Hull kind,RidgeScaleSnapshot? snapshot)
             {
-                if (!fitted || role!=kind || scaled!=worldScale || !ReferenceEquals(snapshot,design))
+                if (!fitted || role!=kind || !ReferenceEquals(snapshot,design))
                 {
-                    var shape=RidgeWalkerFit.For(Faction,kind,worldScale,snapshot);
+                    var shape=RidgeWalkerFit.For(Faction,kind,snapshot);
                     var size=Sweep.size;
                     fit=(shape.Body,shape.Stride,-shape.Body.x/shape.Body.z,
                          Mathf.Min(size.x*shape.Body.x,size.z*shape.Body.z));
                     role=kind;
-                    scaled=worldScale;
                     design=snapshot;
                     fitted=true;
                 }
@@ -352,16 +351,26 @@ namespace Crossing
         }
 
         public void Add(in RidgeActorKey actor, Vector3 position, Quaternion heading, float distance, float weight,
-                        Vector4 deck, bool heavy, Vector4 plane=default, Vector4 flight=default, float loss=0,
-                        bool worldScale=false,RidgeScaleSnapshot? snapshot=null,RidgeMotion.Interval interpolation=default)
+                        Vector4 deck, Vector4 plane=default, Vector4 flight=default, float loss=0,
+                        RidgeScaleSnapshot? snapshot=null,RidgeMotion.Interval interpolation=default) =>
+            AddBody(actor,Body(Armoured(actor.Kind,actor.Faction),actor.Faction,actor.Kind),position,heading,
+                distance,weight,deck,plane,flight,loss,snapshot,interpolation);
+
+#if UNITY_EDITOR
+        // A mismatched chassis must invalidate retained Metal inputs for the
+        // same actor and pose. Leave this fault injection out of the player.
+        internal void AddIncompatibleBody(in RidgeActorKey actor,Vector3 position,Quaternion heading) =>
+            AddBody(actor,Body(!Armoured(actor.Kind,actor.Faction),actor.Faction,actor.Kind),position,heading,
+                0,0,default,default,default,0,null,default);
+#endif
+
+        private void AddBody(in RidgeActorKey actor,Chassis body,Vector3 position,Quaternion heading,
+            float distance,float weight,Vector4 deck,Vector4 plane,Vector4 flight,float loss,
+            RidgeScaleSnapshot? snapshot,RidgeMotion.Interval interpolation)
         {
             if (!collecting) throw new InvalidOperationException("No active company sample.");
             int id=actor.Id;
-            Side faction=actor.Faction;
-            Hull kind=actor.Kind;
-            if (worldScale) heavy = Armoured(kind,faction);
-            var body = Body(heavy,faction,kind);
-            var fit = body.Fit(kind,worldScale,snapshot);
+            var fit=body.Fit(actor.Kind,snapshot);
             int index = rows.Add(actor,body,out var last);
             ref var slot=ref poses.AsSpan()[index];
             // Only the rigid transform and its envelope can survive a new

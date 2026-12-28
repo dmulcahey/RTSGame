@@ -115,7 +115,7 @@ namespace Crossing
                     previous.Tick <= shot.Tick && RidgeSelection.Find(view, shot.Target) == null &&
                     RidgeSelection.Find(previous, shot.Target) is { } prior &&
                     Impact.Owned(view, prior.Seat) && prior.InSighting(shot) &&
-                    view.CombatRules.ValidBraces(prior.Kind, shot.Brace) &&
+                    RidgeCombatProfile.ValidBraces(prior.Kind, shot.Brace) &&
                     RidgeSelection.SameSession(previous, view))
                 {
                     lastSerial = shot.Serial;

@@ -18,9 +18,6 @@ namespace Crossing
         private Local.Field localField=Local.Hdr;
         private string? localEntry;
         private RidgeConfig adminNext = RidgeConfig.Standard;
-        private bool WorldLimits => view == null || view.Layout.WorldScale;
-        private RidgeSetting AdminField(int index) =>
-            WorldLimits ? RidgeConfig.WorldSetting(index) : RidgeConfig.Setting(index);
         private RidgeConfig? adminSaved, adminPreview;
         private readonly List<string> adminGroups = new List<string>();
         private readonly List<List<int>> adminPages = new List<List<int>>();
@@ -35,7 +32,7 @@ namespace Crossing
         private bool adminMenu, adminClosing, soloPilotPage;
         private DuelSession.GuardPilot? soloPilot;
         private int? SoloGuardSpeed => soloPilot?.Speed;
-        private string PilotLabel => $"Solo • {soloPilot?.Rules}";
+        private const string PilotLabel = "Solo • Guard speed";
         private int adminEdit = -1, adminRevision;
         private enum EditScope { Type, Actor, Future }
         private EditScope adminScope, entryScope;
@@ -69,7 +66,7 @@ namespace Crossing
                 keys.Load(profile);
                 hudSettings.Load(profile);
             }
-            personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"), worldScale: true);
+            personalRules = new RidgePresets(Path.Combine(profile, "RidgeRules"));
             library = new MatchLibrary(Path.Combine(profile, "RidgeMatches"));
             if (!personalRules.TryBoot(out adminNext, out adminError)) adminNext = RidgeConfig.Standard;
             for (int i = 0; i < RidgeConfig.Count; i++)
@@ -198,7 +195,7 @@ namespace Crossing
             }
             else
             {
-                if (!int.TryParse(text, out int value) || !cfg.TrySet(adminEdit, value, WorldLimits, out _))
+                if (!int.TryParse(text, out int value) || !cfg.TrySet(adminEdit, value, out _))
                 {
                     adminNote = "Choose a value within the range and use the indicated step.";
                     return;
@@ -236,7 +233,7 @@ namespace Crossing
             {
                 adminNote = "";
                 adminPreview = int.TryParse(adminTitle, out int value) &&
-                    adminSaved!.TrySet(adminEdit, value, WorldLimits, out var proposal) ? proposal : null;
+                    adminSaved!.TrySet(adminEdit, value, out var proposal) ? proposal : null;
             }
             return input.Length != 0;
         }
@@ -361,7 +358,7 @@ namespace Crossing
 
         private void ChangeRule(RidgeConfig shown, int revision, int index, int value, EditScope scope, int actor)
         {
-            if (!shown.TrySet(index, value, WorldLimits, out var next)) return;
+            if (!shown.TrySet(index, value, out var next)) return;
             var current = view;
             if (session == null && current == null && scope == EditScope.Type && actor == 0 &&
                 shown.Equals(adminNext) && adminError.Length == 0)
@@ -393,7 +390,7 @@ namespace Crossing
 
         private void AdjustAdmin(RidgeConfig shown, int revision, int index, int direction, EditScope scope, int actor)
         {
-            var field = AdminField(index);
+            var field = RidgeConfig.Setting(index);
             int stride = RidgeBindings.Shift ? 5 : 1;
             int value = Mathf.Clamp(shown[index] + direction * stride * field.Step, field.Min, field.Max);
             ChangeRule(shown, revision, index, value, scope, actor);
@@ -508,14 +505,14 @@ namespace Crossing
             else AdminButton(new Rect(x + 446, y + 20, 164, 42), "Close    "+Shortcut(RidgeKey.Admin), () => SetAdmin(false));
             if (live)
             {
-                ui.Label(x, y + 75, $"TYPE {cfg.Digest}   /   V{cfg.PresetVersion}   /   REV {revision}", Mint, 338);
+                ui.Label(x, y + 75, $"TYPE {cfg.Digest}   /   V{RidgeConfig.Version}   /   REV {revision}", Mint, 338);
                 ui.Text(new Rect(x+340,y+75,270,22), $"{v!.Stock:N0} alloy   ·   {v.Rare:N0} rare",
                     15,White,false,TextAnchor.MiddleRight);
                 DrawEditScope(v!,x,y+102);
             }
             else
             {
-                ui.Label(x, y + 80, $"{cfg.Name.ToUpperInvariant()}    /    V{cfg.PresetVersion}    /    REV {revision}    /    {cfg.Digest}", Mint, 600);
+                ui.Label(x, y + 80, $"{cfg.Name.ToUpperInvariant()}    /    V{RidgeConfig.Version}    /    REV {revision}    /    {cfg.Digest}", Mint, 600);
                 ui.Text(new Rect(x,y+101,610,20),
                     "Untimed   •   Keep at least one completed HQ, depot or tower to survive.",16,White);
                 string disabled = v == null || v.Tick == 0 ? RidgeAdvance.SetupExclusions(cfg) : "";
@@ -771,37 +768,17 @@ namespace Crossing
                 $"↑ ↓   Select       ← →   Adjust       Shift   Larger step       Enter   Type value       {Shortcut(RidgeKey.Browse)}   Browse buttons       Esc   Back",16,Quiet);
         }
 
-        // The physical Guard pilot belongs to the next fresh Solo match,
-        // never to a personal preset, spectator session or invited opponent.
+        // A speed override belongs to the next fresh Solo match alone.
         private void SetSoloPilot(bool open)
         {
             soloPilotPage=open;
             ++adminEpoch;
         }
 
-        private void PilotMap()
+        private void PilotSpeed(int? speed)
         {
-            // Opt in explicitly. The previous survey and saved files stay intact.
-            var fresh=board;
-            if (fresh==null && !TryFreshBoard(false,out fresh))
-            {
-                adminNote=boardNote;
-                return;
-            }
-            var chosen=fresh!;
-            if (!chosen.FeederWoods) { adminNote="Roll a current map before preparing relief."; return; }
-            var candidate=chosen.Coastal ? chosen.WithEstuary() : chosen.WithRelief();
-            if (!candidate.Playable()) { adminNote="The new relief blocks a route. Roll a different map."; return; }
-            UseBoard(candidate,"Relief draft ready. Save a copy to keep this map.");
-            adminNote=boardNote;
-            ++adminEpoch;
-        }
-
-        private void PilotSpeed(int? speed,RidgeCombatRules? mode=null)
-        {
-            if (speed is int value && (!DuelSession.ValidTransit(true,board,value) || adminError.Length!=0)) return;
-            soloPilot=speed.HasValue ? new DuelSession.GuardPilot(
-                mode ?? soloPilot?.Rules ?? RidgeCombatRules.Transit,speed.Value) : null;
+            if (speed is int value && (!DuelSession.ValidTransit(true,value) || adminError.Length!=0)) return;
+            soloPilot=speed.HasValue ? new DuelSession.GuardPilot(speed.Value) : null;
             ++adminEpoch;
         }
 
@@ -811,36 +788,25 @@ namespace Crossing
             bool active=SoloGuardSpeed.HasValue;
             int speed=SoloGuardSpeed ?? rule.Initial;
             bool free=adminSlot==0 && adminSaved==null && !adminNaming;
-            bool ready=free && board?.Relief==true && adminError.Length==0;
-            ui.Label(x,y+17,"SOLO    /    COMBAT PILOT",Mint,415);
+            bool ready=free && adminError.Length==0;
+            ui.Label(x,y+17,"SOLO    /    GUARD SPEED",Mint,415);
             AdminButton(new Rect(x+431,y+8,170,38),"Back to rules",()=>SetSoloPilot(false),enabled:!adminNaming);
-            ui.Text(new Rect(x,y+64,600,46),"Guard projectile travel",26,White,true);
+            ui.Text(new Rect(x,y+64,600,46),"Guard projectile speed",26,White,true);
             ui.Text(new Rect(x,y+117,600,72),
-                "Transit adds travel. Braced adds support damage.\n" +
-                "Grounded fits Guard hulls and Far Shore braces to slopes.\n" +
-                "Your choice applies only to the next Solo match.",18,Quiet);
-            string map=board==null ? "No map selected" : $"Map {board.Code}   ·   v{board.BoardVersion}";
-            ui.Text(new Rect(x,y+205,600,34),map+(board?.Relief==true ? "    /    Relief ready" : "    /    Relief required"),19,White,true);
-            AdminButton(new Rect(x,y+251,296,43),"Prepare relief map",PilotMap,enabled:free && board?.Relief!=true);
-            ui.Text(new Rect(x+310,y+243,290,60),"Changes the map draft.\nSaved maps stay intact.",16,Quiet);
-            void Flight(float offset, RidgeCombatRules mode)
-            {
-                bool selected=soloPilot?.Rules==mode;
-                AdminButton(new Rect(x+offset,y+327,143,45),mode.ToString(),
-                    ()=>PilotSpeed(speed,mode),selected,ready && !selected);
-            }
-            AdminButton(new Rect(x,y+327,143,45),"Original",()=>PilotSpeed(null),!active,free);
-            Flight(153,RidgeCombatRules.Transit);
-            Flight(306,RidgeCombatRules.Braced);
-            Flight(459,RidgeCombatRules.Grounded);
+                "Guards fire moving rounds. Faster rounds reach a target sooner.\n" +
+                "Your adjustment applies only to the next Solo match.",18,Quiet);
+            ui.Text(new Rect(x,y+205,600,34),board==null ? "Random map" : $"Map {board.Code}",19,White,true);
+            ui.Text(new Rect(x,y+251,600,43),$"Standard speed   ·   {rule.Format(rule.Initial)}",18,Quiet);
+            AdminButton(new Rect(x,y+327,296,45),"Standard",()=>PilotSpeed(null),!active,free && active);
+            AdminButton(new Rect(x+305,y+327,296,45),"Custom",()=>PilotSpeed(speed),active,ready && !active);
             ui.Text(new Rect(x,y+400,600,30),rule.Label,19,White,true);
             AdminButton(new Rect(x,y+445,90,45),"−",()=>PilotSpeed(speed-rule.Step),
                 enabled:ready && active && speed>rule.Min,size:22,value:speed);
-            ui.Text(new Rect(x+100,y+445,400,45),active ? rule.Format(speed) : "Instant",23,Mint,true,TextAnchor.MiddleCenter);
+            ui.Text(new Rect(x+100,y+445,400,45),rule.Format(speed),23,Mint,true,TextAnchor.MiddleCenter);
             AdminButton(new Rect(x+511,y+445,90,45),"+",()=>PilotSpeed(speed+rule.Step),
                 enabled:ready && active && speed<rule.Max,size:22,value:speed);
             ui.Text(new Rect(x,y+505,600,38),$"{rule.Format(rule.Min)} to {rule.Format(rule.Max)}    ·    Step {rule.Format(rule.Step)}",17,Quiet);
-            ui.Text(new Rect(x,y+559,600,86),active && !ready ? "Choose a relief map and valid rules, or switch to Original." :
+            ui.Text(new Rect(x,y+559,600,86),active && !ready ? "Choose valid rules or restore the standard speed." :
                 "Invites, saved rules and Watch keep their own settings.\nResuming a match restores its recorded speed.",
                 17,active && !ready ? Amber : Quiet);
         }
@@ -871,11 +837,8 @@ namespace Crossing
             adminOpen=true;
             var unchanged=adminNext.Encode();
             var rule=Duel.GuardProjectileSpeed;
-            // An explicitly loaded older coast must still reject travel
-            // until its owner chooses a new draft. Fresh rolls have relief.
-            var starting=RidgeMap.Generate(68231,false,adminNext.CoverCount)
-                .WithCapacity(RidgeMap.MaxStarts).WithFrontier(true,true).WithCoast().WithBights();
-            check(starting.Playable(),"historical Solo pilot map");
+            check(RidgeMap.TryRollBoard(68231,false,adminNext.CoverCount,null,out var starting),
+                "Solo speed map");
             UseBoard(starting,"");
             check(BoardOptions().Code==starting.Code,"changed explicit Solo map");
             void Click(float x,float y)
@@ -885,25 +848,14 @@ namespace Crossing
                 check(ui.Hit(ui.Actual(new Rect(x,y,1,1)).center,true),"Solo pilot target");
             }
             Click(540,62);
-            check(soloPilotPage && !SoloGuardSpeed.HasValue && !starting.Relief,"open Solo pilot");
-            PilotSpeed(rule.Initial);
-            check(!SoloGuardSpeed.HasValue,"historical board admitted");
-            Click(170,267);
-            check(board?.Estuary==true && !starting.Relief,"relief draft or old survey changed");
-            Click(268,350);
-            check(SoloGuardSpeed==rule.Initial && soloPilot?.Rules==RidgeCombatRules.Transit,"Guard speed default");
-            Click(421,350);
-            check(soloPilot?.Rules==RidgeCombatRules.Braced && SoloGuardSpeed==rule.Initial,"Braced Solo pilot");
-            Click(574,350);
-            check(soloPilot?.Rules==RidgeCombatRules.Grounded && SoloGuardSpeed==rule.Initial,"Grounded Solo pilot");
+            check(soloPilotPage && !SoloGuardSpeed.HasValue,"open Solo speed");
+            Click(500,350);
+            check(SoloGuardSpeed==rule.Initial,"Guard speed default");
             Click(592,464);
-            check(soloPilot?.Rules==RidgeCombatRules.Grounded && SoloGuardSpeed==rule.Initial+rule.Step,
-                "Changing speed lost the terrain fit");
+            check(SoloGuardSpeed==rule.Initial+rule.Step && BoardOptions().Code==starting.Code,
+                "Guard speed step or changed map");
             Click(92,465);
-            Click(268,350);
-            check(soloPilot?.Rules==RidgeCombatRules.Transit && SoloGuardSpeed==rule.Initial,"return to Transit");
-            Click(592,464);
-            check(SoloGuardSpeed==rule.Initial+rule.Step,"Guard speed step");
+            check(SoloGuardSpeed==rule.Initial,"Guard speed decrement");
             PilotSpeed(rule.Max);
             PilotSpeed(rule.Max+rule.Step);
             check(SoloGuardSpeed==rule.Max,"Guard speed upper bound");
@@ -913,11 +865,11 @@ namespace Crossing
             Click(115,350);
             Click(540,27);
             check(!soloPilotPage && !soloPilot.HasValue && adminNext.Encode()==unchanged,
-                "Original control or preset drift");
+                "Standard speed control or preset drift");
             if (launch)
             {
                 Click(540,62);
-                Click(268,350);
+                Click(500,350);
                 Click(92,465);
                 check(SoloGuardSpeed==rule.Initial-rule.Step,"Solo launch adjustment");
             }
@@ -941,7 +893,7 @@ namespace Crossing
             {
                 int page = g, differences = 0;
                 foreach (int k in adminPages[g])
-                    if (cfg[k] != AdminField(k).Initial) ++differences;
+                    if (cfg[k] != RidgeConfig.Setting(k).Initial) ++differences;
                 changed += differences;
                 int slot = g-first;
                 if ((uint)slot>=IndexSize) continue;
@@ -949,14 +901,13 @@ namespace Crossing
                 AdminButton(new Rect(x + slot % 2 * 305, y + 90 + slot / 2 * IndexPitch, 297, IndexPitch - 5), caption,
                     () => AdminPage(page, live), g == adminGroup, !adminNaming,control:page);
             }
-            bool transit=v!=null && v.CombatRules.Travels();
-            ui.Fit(new Rect(x,y+43,v==null || transit ? 388 : 600,38),
+            ui.Fit(new Rect(x,y+43,388,38),
                 $"{RidgeConfig.Count} preset settings   /   {changed} changed",20,White);
             if (v==null)
-                AdminButton(new Rect(x+398,y+47,203,36),SoloGuardSpeed.HasValue ? PilotLabel : "Solo pilot",
+                AdminButton(new Rect(x+398,y+47,203,36),SoloGuardSpeed.HasValue ? PilotLabel : "Solo Guard speed",
                     ()=>SetSoloPilot(true),enabled:!adminNaming && adminSaved==null && adminSlot==0);
-            else if (transit)
-                ui.Fit(new Rect(x+396,y+47,205,36),v.CombatRules+" "+Duel.GuardProjectileSpeed.Format(v.GuardSpeedMmPerSecond),17,Mint);
+            else
+                ui.Fit(new Rect(x+396,y+47,205,36),"Guard "+Duel.GuardProjectileSpeed.Format(v.GuardSpeedMmPerSecond),17,Mint);
             if (v == null)
             {
                 bool free = adminSaved == null && adminSlot == 0;
@@ -1070,10 +1021,10 @@ namespace Crossing
                 "evacPercent" => $"Below {cfg.EvacPercent}% HP",
                 "coverPerGuard" => $"{RidgeShelter.Reduction(1,cfg)}% per gunner",
                 "salvageTicks" => $"{cfg.SalvageTicks/(float)Duel.Rate:0.#} s per load",
-                "guardVsBuilding" => $"{cfg.Shot(Hull.Patrol,Hull.Base,cfg.Damage(Hull.Patrol),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
-                "guardVsHeavy" => $"{cfg.Shot(Hull.Patrol,Hull.Heavy,cfg.Damage(Hull.Patrol),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
-                "heavyVsGuard" => $"{cfg.Shot(Hull.Heavy,Hull.Patrol,cfg.Damage(Hull.Heavy),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
-                "siege" => $"{cfg.Shot(Hull.Heavy,Hull.Base,cfg.Damage(Hull.Heavy),view?.CombatRules ?? RidgeCombatRules.Original)} per hit",
+                "guardVsBuilding" => $"{cfg.Shot(Hull.Patrol,Hull.Base,cfg.Damage(Hull.Patrol))} per hit",
+                "guardVsHeavy" => $"{cfg.Shot(Hull.Patrol,Hull.Heavy,cfg.Damage(Hull.Patrol))} per hit",
+                "heavyVsGuard" => $"{cfg.Shot(Hull.Heavy,Hull.Patrol,cfg.Damage(Hull.Heavy))} per hit",
+                "siege" => $"{cfg.Shot(Hull.Heavy,Hull.Base,cfg.Damage(Hull.Heavy))} per hit",
                 "west.yardAlloy" or "east.yardAlloy" => "Initial alloy ore",
                 "west.rare" or "east.rare" or "west.yardRare" or "east.yardRare" => "Initial rare ore",
                 "west.home" or "east.home" or "west.reserve" or "east.reserve" => "Initial alloy",
@@ -1160,7 +1111,7 @@ namespace Crossing
             for (int row = 0; row < page.Count; row++)
             {
                 int k = page[row];
-                var field = AdminField(k);
+                var field = RidgeConfig.Setting(k);
                 hasLive |= field.Live;
                 outerPage |= field.Key == "outerLimit";
                 buildingPage |= field.Stat == RidgeStat.BuildingLimit;
@@ -1216,12 +1167,10 @@ namespace Crossing
                 live && !hasLive ? "Set these values in match setup before hosting or playing solo." :
                 live && adminPending != null ? "Values shown here come from the last confirmed match state." :
                 live && !canEdit ? "Setup values stay locked for this match." :
-                outerPage && view != null && !view.Layout.Wilds ? "This map has no outer bridge sites. Middle remains independent." :
                 outerPage ? "Shared outer limit. Middle is separate. Paid jobs, footings and repairs stay." :
-                buildingPage && WorldLimits ? $"{RidgeCapacity.Sites} total sites per side. Lower limits keep paid work and existing sites." :
-                buildingPage ? "Lower limits keep paid orders, foundations and completed buildings." :
-                adminGroups[adminGroup] == "Forces" && WorldLimits ?
-                    $"{cfg.Capacity} mobile slots per side ({RidgeConfig.WorldSetting(RidgeConfig.IndexOf("capacity")).Max} max) include riders and paid jobs." :
+                buildingPage ? $"{RidgeCapacity.Sites} total sites per side. Lower limits keep paid work and existing sites." :
+                adminGroups[adminGroup] == "Forces" ?
+                    $"{cfg.Capacity} mobile slots per side ({RidgeConfig.Setting(RidgeConfig.IndexOf("capacity")).Max} max) include riders and paid jobs." :
                 adminGroups[adminGroup] == "Solo opponent" ? "Home patrols check for raiders. Zero follows planning under Opening." :
                 adminGroups[adminGroup] == "Coastal ore" ? "Shore crews work on land. Skimmers collect finite shoals and unload at docks." :
                 live && adminScope == EditScope.Actor && AdminActor(soloView!,adminId) == null ?
@@ -1245,7 +1194,7 @@ namespace Crossing
                 string confirm = "Apply value";
                 if (adminEdit >= 0)
                 {
-                    var field = AdminField(adminEdit);
+                    var field = RidgeConfig.Setting(adminEdit);
                     var quoted = adminSaved!;
                     string target = !live ? "Draft" : !RidgeScope.Supported(adminEdit) ? "Global" :
                         entryScope == EditScope.Actor ? $"#{entryActor}" : entryScope == EditScope.Future ? "Future" : "Type";
@@ -1331,7 +1280,7 @@ namespace Crossing
                 if (v.Tick == 0 && v.Plan == 0)
                 {
                     AdminButton(new Rect(x, y + 79, 142, 48), "Leave lobby", Leave);
-                    AdminButton(new Rect(x + 150, y + 79, 162, 48), v.Layout.WorldScale ? "HQ and crew" : "Place HQ", BeginHomestead,
+                    AdminButton(new Rect(x + 150, y + 79, 162, 48), "HQ and crew", BeginHomestead,
                         enabled:v.Layout.FreePlacement && !homePending);
                     AdminButton(new Rect(x + 320, y + 79, 290, 48), "Accept rules & ready", () =>
                     {

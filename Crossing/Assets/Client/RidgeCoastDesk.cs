@@ -38,15 +38,15 @@ namespace Crossing
         private void ViewCoast(Hull mode)
         {
             var v=view;
-            var coast=v?.Layout.Coast;
-            if (!CanCommand || v==null || placement!=mode || coast==null || ridge==null) return;
+            if (!CanCommand || v==null || placement!=mode || ridge==null) return;
+            var coast=v.Layout.Coast;
             Contact? crew=null;
             foreach (var u in v.Units)
                 if (u.Seat==v.Seat && selected.Contains(u.Id) &&
                     (mode==Hull.Dock ? u.Kind==Hull.Worker : u.Id==landingFerry))
                 { crew=u; break; }
             if (crew==null) return;
-            int half=mode==Hull.Dock ? RidgePier.For(v.Layout.WorldScale,v.Layout.Scale).DockHalf : v.Layout.Marine.LandingHalf;
+            int half=mode==Hull.Dock ? coast.DockFrontHalf : v.Layout.Marine.LandingHalf;
             long nearest=long.MaxValue;
             ShoreSite focus=default;
             foreach (var edge in coast.Shores)
@@ -54,6 +54,11 @@ namespace Crossing
                 if (edge.Length<2*half) continue;
                 int along=(crew.Y-edge.Y)*edge.DX-(crew.X-edge.X)*edge.DY;
                 var p=edge.At(System.Math.Clamp(along,half,edge.Length-half));
+                if(mode==Hull.Dock && !coast.TryDock(p.X,p.Y,out _))
+                {
+                    p=edge.At(edge.Length/2);
+                    if(!coast.TryDock(p.X,p.Y,out _))continue;
+                }
                 long dx=p.X-crew.X,dy=p.Y-crew.Y,d=dx*dx+dy*dy;
                 if (d>=nearest) continue;
                 nearest=d;
@@ -114,9 +119,8 @@ namespace Crossing
             RidgeOrders.FerryLoad(v,id,out int aboard,out int inbound);
             bool parked=RidgeOrders.AtRamp(v,ferry);
             Resident crossing=default;
-            if(v.Layout.WorldScale)
-                foreach(var r in v.Residents)
-                    if(r.Host==id && r.Ramp>0) { crossing=r; break; }
+            foreach(var r in v.Residents)
+                if(r.Host==id && r.Ramp>0) { crossing=r; break; }
             title=ferry.BlockedExit ? "Exit blocked. Clear the beach or choose another landing." :
                 crossing.Id>0 && !parked ? "Sailing when the ramp is clear." :
                 crossing.Id>0 ? $"#{crossing.Id} is {(crossing.Leaving ? "walking ashore" : "backing aboard")}." :
@@ -154,7 +158,7 @@ namespace Crossing
         {
             var coast=v.Layout.Coast;
             var scene=ridge;
-            if (coast==null || scene==null) return false;
+            if (scene==null) return false;
             ShoreSite s;
             bool fit=landing ? coast.TryLanding(x,y,out s) : coast.TryDock(x,y,out s,heading:heading);
             if (!fit) return false;
@@ -171,7 +175,7 @@ namespace Crossing
             var pier=s.Pier;
             int dry=landing ? -s.Step : -pier.DryLength;
             int half=landing ? s.Marine.LandingHalf : pier.DockHalf;
-            int wet=landing && s.WorldScale ? s.Marine.LandingDepth : pier.WetLength;
+            int wet=landing ? s.Marine.LandingDepth : pier.WetLength;
             var left=Face(s.At(dry,-half));
             var right=Face(s.At(dry,half));
             var port=Face(s.At(wet,-half));
@@ -182,7 +186,7 @@ namespace Crossing
             Stroke(port,left);
             if (ink==Coral) { Stroke(left,starboard); Stroke(right,port); }
             bool closed=false;
-            if(v.Layout.WorldScale && !landing)
+            if(!landing)
             {
                 // The apron can be sound even if the approach is unusable.
                 // Draw the slip and turning room using only known contacts.
@@ -208,9 +212,9 @@ namespace Crossing
             var berth=Face(landing ? s.LandingBerth : s.Berth,true);
             var exit=Face(s.Exit,true);
             Stroke(door,berth);
-            if(!landing || !v.Layout.WorldScale) Stroke(berth,exit);
+            if(!landing) Stroke(berth,exit);
             if (ui.Project(lens,door,out var p)) ui.Edge(Center(p,11),ink,2);
-            if ((!landing || !v.Layout.WorldScale) && ui.Project(lens,exit,out var q)) ui.Edge(Center(q,11),ink,2);
+            if ((!landing) && ui.Project(lens,exit,out var q)) ui.Edge(Center(q,11),ink,2);
             if (preview.HasValue && ui.Project(lens,berth,out var pin))
             {
                 string caption=ink==Coral ? "Blocked" : closed ? "Launch blocked" : ink==Amber ? "Clear site" : landing ? "Ramp" : "Berth";

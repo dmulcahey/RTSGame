@@ -44,7 +44,7 @@ namespace Crossing
             int hits, int alloy, int ticks, int speed = 0, int rare = 0, int limit = 0,
             int range = 0, int damage = 0, int period = 0)
         {
-            // Legacy catalogue displays use the immutable installed size.
+            // Catalogue displays use the immutable installed size.
             // Match readers take dimensions from their own survey.
             var size = RidgeScale.Default.Site(kind);
             Kind = kind; Side = side; Name = name; Width = size.Width; Depth = size.Depth;

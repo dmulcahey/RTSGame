@@ -25,7 +25,7 @@ namespace Crossing
             var start=(long[])shotSerial.Clone();
             long full=audienceSerial;
             var batch=new ImpactBatch(this);
-            int size=BattleEvent.HistoryLimit(layout.WorldScale,CombatRules);
+            int size=BattleEvent.HistoryLimit;
             Reject(()=>batch.Begin(size+1,size),"Accepted an undersized event batch");
             batch.Begin(size,size);
             Impact Hit(int amount) => new Impact(new BattleEvent {

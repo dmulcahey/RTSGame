@@ -9,6 +9,103 @@ from unittest.mock import patch
 import watch_experiment as experiment
 
 
+# A synthetic direct path fixture shared across fresh, retained and stop checks.
+DIRECT_PLANTS = (
+    "Ridge plant path direct\n"
+    "PUBLIC BOUNDS frame=1 rows=1 batches=1 indices=3 casters=0 faces=3,0,0,0,0,0\n"
+    "PILOT PLANTS sites=4 rows=3 batches=1 indices=9 casters=3 faces=12\n"
+    "PILOT PLANT ROUTING mirror=True casterRejects=0 components=2 directOnly=1 reflectedOnly=1 shared=0 "
+    "shadowOnly=0 crossShadows=0 rejectedAfterSelection=1 submittedRows=2 draws=2 indices=6 casterIndices=3 "
+    "shadowRows=0 fullShadowOnlyIndices=0 reducedRows=0 savedIndices=0 shadowOnlyIndices=0 "
+    "directColorIndices=3 reflectedColorIndices=3 directCasterIndices=3 reflectedCasterIndices=0\n"
+    "PILOT PLANTS DIRECT rows=2 batches=2 indices=6 casters=3 allocatedPoseBytes=128 catalogueRows=0\n"
+    "Ridge plant submissions indexed=0 direct=2 probes=1\n"
+    "Plant completion fences=0 readbacks=1 pending=0 errors=0 deferredFenceFrames=0\n")
+
+
+class LandscapeLightTests(unittest.TestCase):
+    # A fixed lens is safe to reuse only when the study cannot affect the
+    # baked survey, submission counts or LOD. Keep this linked to the shader.
+    def test_grove_response_is_fragment_only(self):
+        import re
+        import watch
+        valley = watch.ROOT/"Crossing/Assets/Valley/Resources/Valley"
+        source = "\n".join(p.read_text() for p in [valley/"ValleySurface.shader", *valley.glob("*.hlsl")])
+        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.S)
+        def affected(code):
+            uses = {}
+            reads = 0
+            symbol = "_RidgeGroveStudy"
+            for m in re.finditer(r"(?ms)^([ \t]*)\w+ +(\w+)\s*\([^;{}]*\)\s*(?::\s*\w+)?\s*\{(.*?)^\1\}", code):
+                reads += m[3].count(symbol)
+                uses.setdefault(m[2], set()).update(re.findall(r"\b\w+\b", m[3]))
+            self.assertEqual(reads+1, code.count(symbol))  # uniform declaration
+            changed = {symbol}
+            while more := {name for name, words in uses.items() if words & changed} - changed:
+                changed.update(more)
+            return {name for name in re.findall(r"#pragma (?:vertex|fragment) (\w+)",code) if name in changed}
+        self.assertEqual(affected(source), {"Fragment","ShadowFragment","DepthFragment","NormalsFragment"})
+        self.assertIn("SurveyVertex", affected(source.replace("SurveyPoint o;", "SurveyPoint o; o.clip.x=_RidgeGroveStudy.x;")))
+
+    def test_static_material_authority_and_restoration(self):
+        import watch
+        from types import SimpleNamespace
+        base = dict(schema=2,sky="Day",heath=[0]*4,grove=[0]*4,succession=0,receiver=0)
+        a, b = dict(grove=[-1]*4), dict(grove=[1]*4)
+        valid = dict(base, groveAlternatives=[a,b])
+        raw = json.dumps(valid).encode()
+        self.assertEqual(watch.checked_study(raw), valid)
+        with tempfile.TemporaryDirectory() as d:
+            file = Path(d)/"study.json"
+            file.write_bytes(raw+b" ")
+            with self.assertRaisesRegex(ValueError, "Study changed"):
+                watch.locked_study(SimpleNamespace(landscape_study=str(file), study_sha256=watch.stops.sha(raw)))
+        for invalid in (dict(sky="Rain"),dict(succession=.5),dict(heath=[1]*4),dict(receiver=1),
+                        *(dict(groveAlternatives=choices) for choices in
+                          ([],[a],[a,a],[a,b,a],[a,base],[a,dict(grove=[0]*4)],[b,dict(a,sky="Day")],
+                           [b,dict(grove=[True]*4)],[a,dict(grove=[1.001]*4)]))):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                watch.checked_study(json.dumps(dict(valid,**invalid)).encode())
+        rows = [dict(pixelsSha256=i,frameSha256=i,eye=0,grove=i) for i in (0,1,2,0)]
+        watch.material_match(rows, rows[:3])
+        for i, delta in ((1,dict(eye=1)),(2,dict(pixelsSha256=1)),(3,dict(frameSha256=2)),(3,dict(grove=1))):
+            with self.assertRaises(ValueError):
+                watch.material_match(rows[:i]+[dict(rows[i], **delta)]+rows[i+1:])
+        with self.assertRaises(ValueError):
+            watch.material_match(rows, rows[1:])
+        with self.assertRaisesRegex(ValueError,"Cannot mix motion"):
+            watch.landscape_receipt("",False,watch.CLIFF,materials=True)
+
+    # A baked low key would make updated terrain look unchanged. Exercise
+    # the same shelf changes independently of the sealed player and require
+    # the actual light on all receivers, including a signed-equivalent key.
+    def test_default_light_refuses_a_relabelled_control(self):
+        import watch
+        empty = [0]*4
+        args = dict(schema=2, heath=empty, grove=empty, succession=0, receiver=0)
+        measured = dict(study="", receiver=0, succession=0,
+                        heath=dict.fromkeys("xyzw", 0), grove=dict.fromkeys("xyzw", 0),
+                        climate=dict.fromkeys("xyzw", 0), rainVertices=0, cloud=0, bank=.08, weatherEV=0, sun=3.76)
+        rays = dict(Low=(-.001329069,.989543021,-.143942207,-.009136798),
+                    Angled=(-.063102802,.889433288,-.129379918,-.433805600),
+                    High=(-.142719685,.849826466,-.292618719,-.414488062),
+                    Day=(-.065769323,.931794727,-.215121763,-.284878237))
+        for label in rays:
+            look = watch.checked_study(json.dumps(dict(args, sky=label)).encode())
+            for actual, light in rays.items():
+                with self.subTest(label=label, actual=actual):
+                    row = dict(measured, treatment=label, key=dict(zip("xyzw", light)))
+                    if actual != label:
+                        with self.assertRaisesRegex(ValueError, "reach the renderer"):
+                            watch.observed_study(row, look, "")
+                    else:
+                        watch.observed_study(row, look, "")
+                        row["key"] = {k: -v for k, v in row["key"].items()}
+                        watch.observed_study(row, look, "")
+        with self.assertRaises(ValueError):
+            watch.checked_study(json.dumps(dict(args, sky="Low", receiver=1)).encode())
+
+
 class ExperimentTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -74,7 +171,7 @@ class ExperimentTests(unittest.TestCase):
             plan.write_text(json.dumps(dict(version=1, expected=["here"], shots=[
                 dict(name="here", action="seek", cursor=cursor, camera="home")])))
             args = watch.parse_case(["--output", str(folder), "--sequence", str(plan),
-                                     "--replay", str(replay)] + (["--dry-run"] if dry else []))
+                                     "--replay", str(folder/".."/replay.name)] + (["--dry-run"] if dry else []))
             with patch.dict(os.environ, CROSSING_EXPERIMENT=str(self.input)), patch.object(watch.stops, "bind", bind):
                 watch.prepare_case(args, folder, source, None, known)
 
@@ -97,7 +194,7 @@ class ExperimentTests(unittest.TestCase):
             attempt("partial", before, known)
             attempt("raw", before["cursor"], known)
             inspect.assert_called_once_with([], self.directory/"partial"/"issue-source",
-                                            [dict(key="end", args=["replay", str(replay)])])
+                                            [dict(key="end", args=["replay", str(replay.resolve(strict=True))])])
             output.return_value = receipt(2, -1)
             with self.assertRaisesRegex(ValueError, "finished multiplayer"):
                 attempt("partial-unfinished", before)
@@ -299,69 +396,52 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting local workload"):
             experiment.binding(self.directory, experiment.sha(raw))
 
-    def test_brg_requires_culled_commands_and_zero_double_submission(self):
-        root = self.directory
-        for name in ("brg", "silent", "drop"):
-            self.directory = root/name
-            self.directory.mkdir()
-            self.env = {"CROSSING_EXPERIMENT": str(self.input)}
-            raw = self.prepare(plants=name)
-            self.assertEqual(self.env["CROSSING_PLANT_DRAWS"], name)
-            active, original = (2 if name == "brg" else 0), (9 if name == "silent" else 0)
-            log = (f"Ridge plant path {name}\nRidge plant submissions indexed={original+1} direct=0 probes=27\n"
-                   "Plant BRG groups=1 released=0 uploadBytes=864 rows=9 contexts=2 cameras=2 "
-                   f"candidates=6 commands={active} emitted={6 if active else 0} original={original} fallback=0\n"
-                   "Plant completion fences=3 readbacks=0 pending=0 errors=0 deferredFenceFrames=0\n")
-            self.assertEqual(experiment.proof(self.directory, raw, log)[0], {"plants": name})
-            self.assertEqual(experiment.execution(log, {"plants":name}), {"plants":active})
-            if name == "brg":
-                empty = log.replace("commands=2 emitted=6", "commands=0 emitted=0")
-                with self.assertRaises(experiment.feature_evidence.InvalidExperiment) as error:
-                    experiment.proof(self.directory, raw, empty)
-                self.assertEqual(error.exception.classification, "inconclusive")
-            faults = [("groups=1", "groups=0"), ("uploadBytes=864", "uploadBytes=0"),
-                      ("candidates=6", "candidates=0"), ("contexts=2", "contexts=0"),
-                      ("cameras=2", "cameras=1"), ("fallback=0", "fallback=1"),
-                      ("direct=0", "direct=1"), ("errors=0", "errors=1"),
-                      (f"commands={active}", f"commands={2-active}"),
-                      (f"emitted={6 if active else 0}", "emitted=1"),
-                      (f"original={original}", f"original={9-original}")]
-            for good, bad in faults:
-                with self.subTest(path=name, fault=bad), self.assertRaises(ValueError):
-                    experiment.proof(self.directory, raw, log.replace(good, bad))
-            if name != "brg":
-                with self.assertRaisesRegex(ValueError, "functional BRG"):
-                    experiment.decode(raw, timing=True)
+    def test_single_plant_path_rejects_controls_before_capture(self):
+        # No experiment can switch the camera-routing implementation.
+        for key in ("plants","upload"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                experiment.decode(json.dumps({"version":1,key:"direct","wear":"region"}))
+        for key in ("CROSSING_PLANT_DRAWS","CROSSING_PLANT_UPLOAD"):
+            for value in ("","direct"):
+                with self.subTest(key=key,value=value),self.assertRaisesRegex(ValueError,"retired plant"):
+                    self.env={"CROSSING_EXPERIMENT":str(self.input),key:value}
+                    self.prepare(traces="mesh")
 
-    def test_plant_submission_proof_requires_actual_rows(self):
-        root = self.directory
-        for name in ("reference", "resident"):
-            with self.subTest(name=name):
-                self.directory = root/name
-                self.directory.mkdir()
-                self.env = {"CROSSING_EXPERIMENT": str(self.input)}
-                raw = self.prepare(plants=name)
-                self.assertEqual(self.env["CROSSING_PLANT_DRAWS"], name)
-                log = f"Ridge plant path {name}\n"
-                report = "Ridge plant submissions indexed={} direct={} probes=27\n"
-                mixed = report.format(1, 1)
-                direct = report.format(0, 8)
-                indexed = report.format(8, 0)
-                good, wrong = (direct, indexed) if name == "reference" else (indexed, direct)
-                self.assertEqual(experiment.proof(self.directory, raw, log+good)[0], {"plants": name})
-                for bad in ("", mixed, wrong, good+wrong, report.format(0, 0), good.replace(" probes=27", "")):
-                    with self.assertRaises(ValueError):
-                        experiment.proof(self.directory, raw, log+bad)
+    def test_direct_plant_evidence_reconciles_batches_and_completion(self):
+        self.assertEqual(experiment.direct_plants(DIRECT_PLANTS),
+                         dict(path="direct",viewerRows=2,probeRows=1,passes=1,emptyPasses=0))
+        for old,new in (("plant path direct","plant path other"),("indexed=0","indexed=1"),
+                        ("direct=2","direct=0"),("probes=1","probes=2"),("PUBLIC BOUNDS","OMITTED"),
+                        ("PLANTS DIRECT","OMITTED"),("submittedRows=2","submittedRows=1"),
+                        ("catalogueRows=0","catalogueRows=3"),("allocatedPoseBytes=128","allocatedPoseBytes=64"),
+                        ("directOnly=1","directOnly=9"),("mirror=True","mirror=False"),
+                        ("rows=1 batches=1","rows=1 batches=0"),("indices=3 casters=0","indices=0 casters=0"),
+                        ("faces=3,0,0,0,0,0","faces=0,0,0,0,0,0"),("shadowRows=0","shadowRows=1"),
+                        (" reflectedCasterIndices=0",""),("directColorIndices=3","directColorIndices=0"),
+                        ("pending=0","pending=1"),("errors=0","errors=1"),
+                        ("Plant completion","Plant BRG groups=1\nPlant completion"),
+                        ("Plant completion","Plant draws Unknown\nPlant completion")):
+            with self.subTest(old=old),self.assertRaises(ValueError):
+                self.assertIn(old,DIRECT_PLANTS)
+                experiment.direct_plants(DIRECT_PLANTS.replace(old,new))
+        with self.assertRaises(ValueError):
+            experiment.direct_plants(DIRECT_PLANTS*2)
+        # A stop can face bare water. A public probe cannot earn viewer credit.
+        zero = DIRECT_PLANTS.replace("direct=2","direct=0").replace("rows=3 batches=1 indices=9 casters=3 faces=12",
+                "rows=0 batches=0 indices=0 casters=0 faces=0").replace("components=2 directOnly=1 reflectedOnly=1",
+                "components=0 directOnly=0 reflectedOnly=0").replace("rejectedAfterSelection=1","rejectedAfterSelection=0")
+        zero = zero.replace("submittedRows=2 draws=2","submittedRows=0 draws=0").replace("rows=2 batches=2","rows=0 batches=0")
+        zero = zero.replace("indices=6 caster","indices=0 caster").replace("casterIndices=3","casterIndices=0").replace("casters=3","casters=0")
+        zero = zero.replace("ColorIndices=3","ColorIndices=0").replace("CasterIndices=3","CasterIndices=0")
+        self.assertEqual(experiment.direct_plants(zero),
+                         dict(path="direct",viewerRows=0,probeRows=1,passes=1,emptyPasses=1))
 
     def test_exact_launch_and_refuse_fallback(self):
-        raw = self.prepare(plants="compute", upload="mapped", traces="graph", visibility="shared", wear="full")
+        raw = self.prepare(traces="graph", visibility="shared", wear="full")
         self.assertEqual(self.cmd, ["-ridgeTraceGraph"])
-        self.assertEqual(self.env["CROSSING_PLANT_UPLOAD"], "mapped")
-        log = ("Plant draws Compute mapped=True draws=12 poses=900 changed=18 fallback=0 busy=0\n"
-               "Ridge trace mesh True\nRidge trace alternative RidgeTraceGraph\n"
+        log = ("Ridge trace mesh True\nRidge trace alternative RidgeTraceGraph\n"
                "Ridge ground wear full updates\nRidge visibility shared RG16\n")
-        for bad in (log.replace("busy=0", "busy=1"), log.replace("mapped=True", "mapped=False"),
-                    log.replace("draws=12", "draws=0"), log.replace("Graph","Particles"),
+        for bad in (log.replace("mesh True","mesh False"), log.replace("Graph","Particles"),
                     log+"Ridge visibility separate RGBA32 overlay\n"):
             with self.subTest(log=bad), self.assertRaises(ValueError):
                 experiment.proof(self.directory, raw, bad)

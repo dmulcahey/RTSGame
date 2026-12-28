@@ -95,14 +95,16 @@ namespace Crossing
         {
             const int count=RidgeCapacity.Participants;
             var rules=MatchFixtures.Rules(count);
-            Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map) && map.Extended,
-                "Missing extended lobby survey");
+            Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map) &&
+                map.Capacity==RidgeMap.MaxStarts && map.Coast!.Seams.Length==RidgeMap.MaxShoreSeams &&
+                map.Coast.Shoals.Length==RidgeMap.MaxWaterShoals && map.SpanCount==RidgeMap.MaxPassages,
+                "Missing coastal lobby survey, resource coverage or bridge slots");
             var roster=new RidgeRoster(MatchFixtures.People(count,computers:true));
             var game=new Duel(new RidgeDeployment(roster,map,rules));
             using var record=game.Record(2,1,watch:true);
             game.WatchTick();
             game.WatchTick();
-            Require(game.BothReady && game.Tick==2 && game.Winner<0,"Extended roster did not advance");
+            Require(game.BothReady && game.Tick==2 && game.Winner<0,"Coastal roster did not advance");
             var playback=RecordedMatch.Read(record.Capture().Encode());
             playback.Verify();
             var restored=playback.Fork(game.Tick);
@@ -110,8 +112,8 @@ namespace Crossing
             {
                 var view=game.View(i);
                 game.CheckViewerRows(view);
-                Require(view.Layout.Extended && view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
-                    SeatPacket(view).SequenceEqual(SeatPacket(restored.View(i))),"Extended deployment or replay drift");
+                Require(view.Layout.SameSurvey(map) && view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
+                    SeatPacket(view).SequenceEqual(SeatPacket(restored.View(i))),"Coastal deployment or replay drift");
             }
             Console.WriteLine("PASS coastal multiplayer deployment, all controller reports and replay");
         }
