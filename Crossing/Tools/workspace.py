@@ -21,7 +21,9 @@ Use null for absent files. Sources are relative to the overlay directory. Use
 --take for an explicit file from this checkout, including additions/deletions.
 Plan reads an intact base without writing. Layers are numbered from 1. Identical
 writes share one source. Any unresolved ordering or stale base fails the plan.
-Warm is a diagnostic pilot only. Supply a reviewed build receipt with the donor
+Warm is a diagnostic pilot only. Schedule from the original checkout with
+an independent unsealed evidence directory as --project. Warm takes both
+workspace pins exclusively. Supply a reviewed build receipt with the donor
 seal SHA-256 (source), explicit changed import hashes (imports), and diagnostics
 log SHA-256 (log). Run a fresh scheduled Editor build afterwards and compare
 with a clean control. No compiled player, assemblies or session state is reused.
@@ -469,6 +471,17 @@ def cache_inventory(library, names):
             manifest[key] = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
     require(library.resolve() == library and library.is_dir() and library.stat().st_uid == os.getuid(),
             'Unowned Library')
+    if any(name.startswith('ShaderCache/') for name in names):
+        # A partial tree skips its ancestors. Check ownership, links and
+        # freshness there too, and never transfer across an unfinished write.
+        for parent in (library/'ShaderCache', library/'ShaderCache/shader'):
+            info = parent.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(), f'Invalid shader cache {parent}')
+            latest = max(latest, info.st_ctime_ns)
+        temp = library/'ShaderCache/temp'
+        if os.path.lexists(temp):
+            require(stat.S_ISDIR(temp.lstat().st_mode), f'Invalid shader cache {temp}')
+            visit(temp)
     for name in names:
         visit(library/name)
     # Unity can retire segment zero during a successful import. Verify the
@@ -505,8 +518,8 @@ def pointer_state(donor, receipt, player):
 
 def editor_fixture(key, source):
     """Return the fixed parts of a standalone NUnit fixture, or None.
-    Only test bodies and private static void helpers may differ. Test
-    attributes alone are often conditional, so validate the entire file.
+    Only test bodies, private static void helpers and literal float constants
+    may differ. Test attributes alone can be conditional, so check the whole file.
     """
     name = Path(key).stem
     if not re.fullmatch(r'Crossing/Assets/Editor/[a-zA-Z_]\w*Tests\.cs', key, re.ASCII):
@@ -571,6 +584,11 @@ def editor_fixture(key, source):
     signature = (rf'(?:private|internal|public) (?:static )?{result}(?:\[\])?\s+{ident}(?:<T>)?'
                  rf'\(\s*(?:{param}(?:,\s*{param})*)?\s*\)(?: where T\s*:\s*{ident})?')
     method = re.compile(signature + r'\s*#')
+    # A private numeric constant cannot install or run a hook. Never
+    # generalize this to fields, named expressions or initializers.
+    number = r'\d+(?:\.\d+)?f?(?:/[1-9]\d*)?'
+    definition = rf'{ident}\s*=\s*{number}'
+    constant = re.compile(rf'private const float {definition}(?:,\s*{definition})*;')
     # Only allow unchanged read-only references, expression helpers and
     # private collection / disposal stubs. No custom bases or import hooks.
     stable = re.compile(
@@ -579,7 +597,7 @@ def editor_fixture(key, source):
         rf'|private sealed class {ident} : (?:IDisposable|IReadOnlyCollection<int>)\s*#')
     start = space.match(members).end()
     while start < len(members):
-        match = method.match(members, start) or stable.match(members, start)
+        match = method.match(members, start) or stable.match(members, start) or constant.match(members, start)
         if not match:
             return None
         offset = body.start(1)+start
@@ -594,7 +612,7 @@ def editor_fixture(key, source):
             fixed.append(marked)
         if match.re is method and marked:
             fixed.append(block[:len(match[0][:-1].rstrip())])
-        elif match.re is stable or not block.startswith('private static void '):
+        elif match.re is not constant and (match.re is stable or not block.startswith('private static void ')):
             fixed.append(block)
         start = space.match(members, match.end()).end()
     return tuple(fixed) if not tests else None
@@ -627,7 +645,82 @@ def shader_compatible(changed, donor, dest):
                 declarations.append(editor_fixture(key, source.read_text(errors='replace')))
             if declarations[0] is None or declarations[0] != declarations[1]:
                 return False
+        elif key.lower().endswith('.cs'):
+            # Editor hooks can be conditionally compiled even outside Editor/.
+            # An added or removed hook invalidates both whole and partial copies.
+            for root in (donor, dest):
+                source = input_path(root, key)
+                if not source.is_file() or re.search(
+                        r'UnityEditor|ScriptedImporter|AssetPostprocessor|IPreprocess|\bInitializeOnLoad|\\[uU]|\ufffd',
+                        source.read_text(errors='replace')):
+                    return False
     return True
+
+
+# Recheck the observed GUID-prefix layout before admitting another Editor.
+SHADER_LAYOUT_EDITOR = '6000.7.1f1 (d6f3d73be958)'
+
+
+def shader_caches(changed, donor, dest, files, editor):
+    """Full cache for the normal path. A single HLSL program edit can
+    instead carry only independent sibling bins, never global state or
+    the edited shader. This layout is empirical for this diagnostic Editor.
+    Unity still chooses each variant key. Require clean build comparison.
+    """
+    if shader_compatible(changed, donor, dest):
+        return ['ShaderCache', 'ShaderCache.db']
+    roots = [k for k in changed if k.endswith('.shader')]
+    other = [k for k in changed if k not in roots]
+    if (editor != SHADER_LAYOUT_EDITOR or len(roots) != 1 or
+            not roots[0].startswith('Crossing/Assets/') or roots[0] not in files or
+            not all(k.endswith('.cs') or k.startswith('Crossing/Tools/') and k.endswith('.py') for k in other) or
+            not shader_compatible(other, donor, dest)):
+        return []
+    edit = roots[0]
+    folder = Path(edit).parent
+    if not input_path(dest, edit).exists() or {'editor', 'settings'} & set(folder.as_posix().lower().split('/')):
+        return []
+    # Admit only a closed folder of literal local HLSL includes and pinned
+    # engine/URP headers. Conditional and transitive includes count too.
+    def source(root, key):
+        return input_path(root, key).read_text(errors='replace')
+    old, new = source(donor, edit), source(dest, edit)
+    program = re.compile(r'(?ms)^ *HLSLPROGRAM *$.*?^ *ENDHLSL *$')
+    def layout(text):
+        return program.sub(lambda m: '\n'.join(re.findall(r'(?m)^[ \t]*#.*$', m[0])) + '\0', text)
+    if not program.search(old) or layout(old) != layout(new):
+        return []
+    keys = [key for key in files if key.endswith(('.hlsl', '.shader')) and Path(key).parent == folder]
+    bins, guids = [], set()
+    stems = [Path(k).stem.lower() for k in files if k.lower().endswith('.shader')]
+    for key in keys:
+        stem = Path(key).stem
+        for text in ([old, new] if key == edit else [source(donor, key)]):
+            code = re.sub(r'//[^\n]*', '', text)
+            if (not code.isascii() or '\\' in text or '/*' in text or '\0' in text or
+                    re.search(r'(?i)\b(?:UsePass|Dependency|CustomEditor\w*|CGPROGRAM|CGINCLUDE)\b|\bFallback\s*(?:"|off\b)', code)):
+                return []
+            for directive in re.findall(r'#[ \t]*(?:include\w*|import).*', code, re.I):
+                header = re.fullmatch(r'#include(?:_with_pragmas)? "([^"]+)"', directive.strip())
+                if not header or not (re.fullmatch(r'Packages/com\.unity\.render-pipelines\.(?:universal|core)/'
+                                                   r'ShaderLibrary/\w+\.hlsl|UnityIndirect\.cginc', header[1]) or
+                        re.fullmatch(r'\w+\.hlsl', header[1]) and str(folder/header[1]) in keys):
+                    return []
+        if key.endswith('.shader'):
+            meta = key+'.meta'
+            if (meta not in files or stems.count(stem.lower()) != 1 or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', stem) or
+                    re.findall(r'(?i)\bShader\s*"([^"]*)"', code) != ['Crossing/'+stem]):
+                return []
+            guid = re.fullmatch(r'fileFormatVersion: 2\nguid: ([a-f0-9]{32})\nShaderImporter:\n'
+                                r'  externalObjects: \{\}\n  defaultTextures: \[\]\n  nonModifiableTextures: \[\]\n'
+                                r'  ignoreFastBuildMode: 0\n(?:  userData: *\n  assetBundleName: *\n  assetBundleVariant: *\n)?',
+                                source(donor, meta))
+            if not guid or guid[1] in guids:
+                return []
+            guids.add(guid[1])
+            if key != edit:
+                bins.append('ShaderCache/shader/'+stem+guid[1][:4])
+    return sorted(k for k in bins if os.path.lexists(donor/'Crossing/Library'/k))
 
 
 def warm(dest, owner, donor, donor_owner, receipt):
@@ -686,9 +779,21 @@ def warm(dest, owner, donor, donor_owner, receipt):
         lock = json.loads((dest/'Crossing/Packages/packages-lock.json').read_bytes())
         toolchain.check_import(library, versions['editor'], lock['dependencies'])
         names = ['ArtifactDB', 'SourceAssetDB', 'DataStore']
-        if os.path.lexists(library/'ShaderCache') and shader_compatible(changed, donor, dest):
-            names.extend(['ShaderCache', 'ShaderCache.db'])
+        if os.path.lexists(library/'ShaderCache'):
+            names.extend(shader_caches(changed, donor, dest, old['files'], editor))
         prior, directories, latest = cache_inventory(library, names)
+        # Selected directories can be empty. Count verified variant files,
+        # leaving actual reuse to the next Editor's compilation log.
+        partial = any(name.startswith('ShaderCache/') for name in names)
+        shader_bins = {key: 0 for key in sorted(directories) if re.fullmatch(r'ShaderCache/shader/[^/]+', key)}
+        for key, entry in prior.items():
+            if not key.startswith('ShaderCache/'):
+                continue
+            match = re.fullmatch(r'(ShaderCache/shader/[^/]+)/[a-f0-9]{2}/[a-f0-9]{32}\.bin', key)
+            if match and entry[-1]:
+                shader_bins[match[1]] += 1
+            else:
+                require(not partial, 'Unexpected partial shader cache')
         # A retained build predates the cache digest. Refuse files touched after
         # its reviewed receipt, then compare the copy byte for byte. Only a clean
         # control can qualify the resulting player.
@@ -721,7 +826,7 @@ def warm(dest, owner, donor, donor_owner, receipt):
             stage.rename(dest/'Crossing/Library')
         digest = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
         return dict(pilot=True, source=proof[donor/SEAL], target=proof[dest/SEAL], receipt=proof[receipt],
-                    editor=editor, changed=changed, caches=names, files=len(prior), bytes=size,
+                    editor=editor, changed=changed, caches=names, shader_bins=shader_bins, files=len(prior), bytes=size,
                     sha256=digest, cloned=cloned, free_before=free_before, free_after=shutil.disk_usage(dest).free,
                     pointer_rebuild_required=pointer is not None, clean_comparison_required=True)
 

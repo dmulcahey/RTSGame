@@ -143,14 +143,19 @@ For [Watch sequences](../Watch.md#compare-a-sequence-of-settled-stops), include 
 
 For a pointer-enabled donor, keep both the source plug-in and its packaged copy unchanged. Set `player["Contents/PlugIns/CrossingWindow.bundle"]` to their lowercase SHA-256. Before writing the receipt, save `pointer.sha` beside it with that digest, two spaces, `Crossing/Assets/Plugins/CrossingWindow.bundle` and a final newline. Keep those three files untouched after sealing.
 
+Run this from the original Git root. Use the private, unsealed evidence directory outside both workspaces for scheduler admission. Scheduling either sealed copy registers a reader and prevents `warm` from taking the two exclusive owner locks. Leave a busy donor alone.
+
 ```sh
-"$py" -B benchmark/isolation.py --resource light --project "$copy" --wait 1200 --timeout 420 \
+set -eu
+"$py" -B benchmark/isolation.py --resource light --project "$evidence" --wait 1200 --timeout 420 \
   "$py" -B "$ws" warm "$copy" --owner "$owner" --from "$donor" \
   --from-owner "$donor_owner" --receipt "$receipt" > "$evidence/warm.json"
 "$py" "$ws" verify "$copy" > "$evidence/post-warm.json"
 ```
 
-Only verified import caches transfer. Rebuild the pointer with `Crossing/Tools/pointer.sh` in the destination when required. Run the scheduled Editor build there. Preserve refusals, locks, originals and receipts. Use a new clean copy on refusal. Compare with a clean build at integration and before delivery. Reuse a qualified player for [independent Watch sequences](../Watch.md#batch-independent-functional-sequences).
+Only verified import caches transfer. On the validated Editor revision, an isolated HLSL program edit may transfer independent sibling shader directories. Shared include, metadata or shader variant changes invalidate that partial transfer. In `warm.json`, `caches` lists the selected roots and `shader_bins` counts nonempty variant files copied per shader directory, including zero for an empty directory. Check the next Editor log for actual cache hits.
+
+Rebuild the pointer with `Crossing/Tools/pointer.sh` in the destination when required. Run the scheduled Editor build there. Preserve refusals, locks, originals and receipts. Use a new clean copy on refusal. Compare with a clean build at integration and before delivery. Reuse a qualified player for [independent Watch sequences](../Watch.md#batch-independent-functional-sequences).
 
 ## Compile before an engine build
 

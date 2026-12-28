@@ -226,13 +226,16 @@ class Fixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Repeated --take'):
                 ws.main([*plan, '--take', self.key, '--take', self.key])
 
-    def prepare_warm(self, *, change=None, watch=None, fixture=None):
+    def prepare_warm(self, *, change=None, watch=None, fixture=None, shaders=None):
         self.donor = self.dest
         self.setting = 'Crossing/ProjectSettings/ProjectSettings.asset'
         package = self.root/'package'
         package.write_text('{"dependencies":{}}')
         sources = [(self.setting, None, self.original), ('Crossing/Packages/packages-lock.json', None, package)]
         changes = []
+        if shaders:
+            sources.extend(shaders[0])
+            changes.extend(shaders[1])
         if fixture:
             key, before, after = fixture
             old_source, new_source = self.root/'before', self.root/'after'
@@ -414,6 +417,132 @@ class Fixture(unittest.TestCase):
         self.assertEqual(ws.main(self.cmd)['files'], 4)
         self.assertFalse((self.target/'ShaderCache').exists())
 
+    def shader_fixture(self):
+        # Tiny private cache model. A blade edit used to discard the terrain
+        # pass too. Keep a clean Editor build as the separate integration oracle.
+        before, after = [], []
+        self.edit = 'Crossing/Assets/Blade.shader'
+        def write(key, text):
+            source = self.root/Path(key).name
+            source.write_text(text)
+            before.append((key, None, source))
+            return source
+        for name, token in (('Blade', 'a'), ('Rock', 'b'), ('Mist', 'c')):
+            key = f'Crossing/Assets/{name}.shader'
+            src = write(key, f'Shader "Crossing/{name}"\n{{\nHLSLPROGRAM\n#include "Sun.hlsl"\n'
+                             'float shade() { return 1; }\nENDHLSL\n}\n')
+            write(key+'.meta', f'fileFormatVersion: 2\nguid: {token*32}\nShaderImporter:\n'
+                               '  externalObjects: {}\n  defaultTextures: []\n  nonModifiableTextures: []\n'
+                               '  ignoreFastBuildMode: 0\n')
+            if key == self.edit:
+                update = self.root/'candidate'
+                update.write_text(src.read_text().replace('return 1;', 'return 2;'))
+                after.append((key, ws.sha(src), update))
+        write('Crossing/Assets/Sun.hlsl', 'float sky;')
+        write('Crossing/Assets/Sun.hlsl.meta', 'header')
+        self.prepare_warm(shaders=(before, after))
+        self.enterContext(mock.patch.object(ws, 'SHADER_LAYOUT_EDITOR', '6 (abc)'))
+        (self.library/'ShaderCache/shader').unlink()
+        for name in ('Bladeaaaa', 'Rockbbbb', 'Unknownbbbb'):
+            cache = self.library/'ShaderCache/shader'/name/'00'
+            cache.mkdir(parents=True)
+            (cache/('1'*32+'.bin')).write_text(name)
+        (self.library/'ShaderCache/shader/Mistcccc').mkdir()
+        self.receipt.touch()
+
+    def test_shader_program_copies_only_independent_sibling_bins(self):
+        self.shader_fixture()
+        result = ws.main(self.cmd)
+        kept = 'ShaderCache/shader/Rockbbbb'
+        empty = 'ShaderCache/shader/Mistcccc'
+        self.assertEqual(result['caches'][3:], [empty, kept])
+        self.assertEqual(result['shader_bins'], {empty: 0, kept: 1})
+        self.assertTrue(result['clean_comparison_required'])
+        copied = [f for f in (self.target/'ShaderCache').rglob('*') if f.is_file()]
+        self.assertEqual([f.read_text() for f in copied], ['Rockbbbb'])
+        self.assertFalse((self.target/'ShaderCache.db').exists())
+
+    def test_shader_warm_scheduler_must_not_pin_either_sealed_copy(self):
+        # Rehearse the light launcher's lifecycle attachment in isolation.
+        # Scheduling the sealed target used to block the transfer itself.
+        source = self.root/'checkout'
+        source.mkdir()
+        self.enterContext(mock.patch.object(ws, 'ROOT', source))
+        evidence = self.root/'evidence'
+        evidence.mkdir()
+        self.shader_fixture()
+        def launch(project):
+            with isolation._workspace(project, {'resource': 'light'}, {'result': 0}):
+                return ws.main(self.cmd)
+        with self.assertRaisesRegex(ValueError, 'Workspace not idle'):
+            launch(self.dest)
+        self.assertFalse(self.target.exists())
+        with life.consumer(self.donor, 'light'), self.assertRaisesRegex(ValueError, 'Workspace not idle'):
+            launch(evidence)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(launch(evidence)['shader_bins']['ShaderCache/shader/Rockbbbb'], 1)
+
+    def test_shader_program_refuses_unknown_inputs_and_indirect_readers(self):
+        self.shader_fixture()
+        files, target = [json.loads((root/ws.SEAL).read_text())['files'] for root in (self.donor, self.dest)]
+        changed = sorted(k for k in files.keys() | target.keys() if files.get(k) != target.get(k))
+        self.assertCountEqual(changed, (self.edit, self.key))
+        def selected(*extra, editor=ws.SHADER_LAYOUT_EDITOR):
+            return ws.shader_caches([*changed, *extra], self.donor, self.dest, files, editor)
+        self.assertTrue(selected())
+        self.assertFalse(selected(editor='other'))
+        for blocked in ('Assets/Rock.shader', 'Assets/Blade.shader.meta', 'Assets/Sun.hlsl', 'Assets/Import.asmdef',
+                        'Assets/Editor/Import.cs', 'Assets/Settings/PC.asset', 'Packages/packages-lock.json',
+                        'Assets/Importer.py'):
+            self.assertFalse(selected('Crossing/'+blocked))
+        for root, key, edit in ((self.dest, self.edit, '#pragma multi_compile _ EXTRA'),
+                                (self.donor, self.edit, '#define OTHER'),
+                                (self.donor, 'Crossing/Assets/Rock.shader', 'UsePass "Crossing/Blade/PASS"'),
+                                (self.donor, 'Crossing/Assets/Rock.shader', 'FallBack "Crossing/Blade"'),
+                                (self.donor, 'Crossing/Assets/Sun.hlsl', '#include "Blade.shader"'),
+                                (self.donor, 'Crossing/Assets/Sun.hlsl', '#include FILE'),
+                                (self.donor, self.edit+'.meta', '  custom: true'),
+                                (self.donor, self.key, 'class Hook : AssetPostprocessor {}'),
+                                (self.dest, self.key, '#if UNITY_EDITOR\nclass Hook : IPreprocessShaders {}\n#endif')):
+            path = root/key
+            saved = path.read_text()
+            path.write_text(saved.replace('ENDHLSL', edit+'\nENDHLSL') if key == self.edit else saved+'\n'+edit+'\n')
+            with self.subTest(edit=edit):
+                self.assertFalse(selected())
+                if key == self.key:
+                    self.assertFalse(ws.shader_compatible([key], self.donor, self.dest))
+            path.write_text(saved)
+        self.assertTrue(selected())
+
+    def test_shader_program_rejects_an_unexpected_cache_payload(self):
+        self.shader_fixture()
+        root = self.library/'ShaderCache/shader/Rockbbbb'
+        (root/'unrelated.bin').write_bytes(b'not a compiled shader variant')
+        self.receipt.touch()
+        with self.assertRaisesRegex(ValueError, 'Unexpected partial shader cache'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_shader_program_partial_copy_still_checks_unfinished_writes(self):
+        self.shader_fixture()
+        temp = self.library/'ShaderCache/temp'
+        temp.mkdir()
+        (temp/'pending').write_text('not a completed cache')
+        self.receipt.touch()
+        with self.assertRaisesRegex(ValueError, 'Unfinished cache writes'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
+    def test_shader_program_refuses_linked_partial_tree(self):
+        self.shader_fixture()
+        root = self.library/'ShaderCache/shader'
+        root.rename(self.root/'outside')
+        root.symlink_to(self.root/'outside')
+        self.receipt.touch()
+        with self.assertRaisesRegex(ValueError, 'Invalid shader cache'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
     # A test edit alone once discarded all Metal variants. Exercise the real
     # fixture shape and tiny import copies here, leaving rendering parity to
     # the clean diagnostic comparison. Revisit if the Editor starts invoking
@@ -437,6 +566,15 @@ namespace Crossing.Editor
         after = before.replace('VerifyDryBank() { }', 'VerifyDryBank() { Extra(); }\n'
                                '        private static void Extra() { if (true) { Debug.Log("ok"); } }')
         return key, before, after
+
+    def test_private_numeric_test_constant_never_allows_an_initializer(self):
+        key, before, _ = self.mirror_fixture()
+        def parts(field):
+            return ws.editor_fixture(key, before.replace('#if UNITY_INCLUDE_TESTS',field+'\n#if UNITY_INCLUDE_TESTS'))
+        self.assertEqual(parts('private const float Field=39,Aspect=16f/9;'),ws.editor_fixture(key,before))
+        for invalid in ('private static float Field=Run();','private const float Field=Run();',
+                        'private const float Field=0; static RiverMirrorFormatTests() { }'):
+            self.assertIsNone(parts(invalid))
 
     def test_warm_editor_test_helper_preserves_compiled_shader_cache(self):
         self.prepare_warm(fixture=self.mirror_fixture())
