@@ -816,7 +816,7 @@ def live_source(path, census_hash):
 def live_memory(raw):
     # isolation._player_guard persists the first nonempty observation, then
     # successive sixteenths of the cap. These are sparse high-water points.
-    cap = isolation.GPU_MIB * isolation.MIB
+    cap = isolation.PLAYER_STOP_BYTES
     stamp = bucket = -1
     points = raw.splitlines()
     require(0 < len(points) <= 16 and raw.endswith(b"\n"), "Missing or incomplete live player memory trace")
@@ -850,7 +850,7 @@ def live_desk_settings(args):
             and (args.seed,args.west,args.starts,args.view)==(905595137,"FarShore",0,"west")
             and (args.width,args.height,args.speed,args.cycles,args.warmup_ticks,args.ticks)==(1920,1080,10,1,60,60)
             and os.getenv("CROSSING_GPU_TAGS","0")=="0" and "CROSSING_GPU_CONTROL" not in os.environ
-            and getattr(isolation,"GPU_MIB",None)==6144 and getattr(isolation,"PLAYER_SAMPLE_SEC",1)<=.1,
+            and isolation._player_budget_valid() and getattr(isolation,"PLAYER_SAMPLE_SEC",1)<=.1,
             "Expected a supervised two-cycle ordinary 60 tick west live desk with defaults")
     require(not any(k.startswith("CROSSING_WATCH_") and k != "CROSSING_WATCH_WRAPPER"
                     for k in os.environ) and "CROSSING_EXPERIMENT" not in os.environ,
@@ -1360,7 +1360,7 @@ def verify_material_parity(batch, baseline, first, second):
                     ("output","landscape","landscape_study","study_sha256","material_triad","timeout")}
         geometry = re.findall(r"^(?:LANDSCAPE STATIC |PILOT PLANTS |PILOT PLANT ROUTING ).*$", log, re.M)
         trace = stops.read(folder/"player-memory.jsonl").splitlines()
-        require(trace and all(max(json.loads(line)[1:]) < isolation.LANDSCAPE_STOP_BYTES for line in trace) and
+        require(trace and all(max(json.loads(line)[1:]) < isolation.PLAYER_STOP_BYTES for line in trace) and
                 geometry and geometry == geometry[:4] * (MATERIAL_FRAMES+1 if index == 0 else 2),
                 "Memory or geometry changed outside the verified bounds")
         identity = (settings, summary["player"], run["architecture"], run["backend"], extras, scenes,
@@ -1860,9 +1860,7 @@ def parse_case(argv=None):
                 abs(lock["pose"][5]) <= 360 and type(lock["seed"]) is int and
                 (0 < lock["lift"] < lock["pose"][3] if lock["name"] == "command" else not lock["lift"]),
                 "Unexpected landscape camera or draw")
-        require(getattr(isolation, "LANDSCAPE_CEILING", 0) == 16_000_000_000 and
-                0 < isolation.LANDSCAPE_STOP_BYTES <= isolation.LANDSCAPE_CEILING and
-                isolation.LANDSCAPE_MIB == (isolation.LANDSCAPE_STOP_BYTES + (1 << 20) - 1) >> 20,
+        require(isolation._player_budget_valid(),
                 "Missing private landscape memory guard")
         args.landscape = str(request.resolve(strict=True))
         args.landscape_sha256 = camera_digest
@@ -2564,7 +2562,7 @@ def _single(args):
             evidence = landscape_frames(folder, entry, row, args, fresh_survey(ROOT), size, log)
             trace = stops.read(folder/"player-memory.jsonl").splitlines()
             river_queue = getattr(args,"river_queue",None)
-            stop = isolation.GPU_MIB * isolation.MIB if river_queue else isolation.LANDSCAPE_STOP_BYTES
+            stop = isolation.PLAYER_STOP_BYTES
             require(trace and all(max(json.loads(line)[1:]) < stop for line in trace),
                     "Missing or out-of-bounds player memory samples")
             _, scenes = watch_defaults.scene_targets(log, size)

@@ -16,6 +16,7 @@ trap './Tools/python.sh ../benchmark/isolation.py check crossing-exit-preview' E
 if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
   set -- -job-worker-count "$MERIDIAN_JOB_WORKERS" "$@"
 fi
-"$app" -screen-fullscreen 0 -screen-width 1440 -screen-height 810 -logFile "$PWD/Logs/preview.log" -crossing-review -capture-sdr "$@"
+./Tools/python.sh ../benchmark/isolation.py owned-player "$app" \
+  -screen-fullscreen 0 -screen-width 1440 -screen-height 810 -logFile "$PWD/Logs/preview.log" -crossing-review -capture-sdr "$@"
 if grep -E 'Exception|Shader error|Error:|timed out|stripped from the build' Logs/preview.log; then exit 1; fi
 grep -E 'RESCUE VERIFIED|AUDIO VERIFIED|RIVER CAPTURE|LIGHT CHECK|ORDER PROOF acknowledged' Logs/preview.log

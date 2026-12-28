@@ -4,7 +4,7 @@ Run before workspace retirement tests. These checks use short child processes
 and exercise actual queue/lock semantics. Revisit when scheduler admission,
 guard inheritance or workspace attachment ownership changes.
 """
-from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr
+from contextlib import ExitStack, chdir, contextmanager, nullcontext, redirect_stderr
 import errno
 import fcntl
 import io
@@ -33,7 +33,7 @@ import workspace_lifecycle as lifecycle
 
 def scheduler_clock():
     # Patching the shared time module also intercepts subprocess polling.
-    return patch.object(isolation, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=time.sleep))
+    return patch.object(isolation, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=time.sleep, time_ns=time.time_ns))
 
 
 def blocked_provider(request):
@@ -67,7 +67,7 @@ class PlayerMemory(unittest.TestCase):
             read.assert_not_called()
             for kind in ('-batchmode', '-screen-fullscreen'):
                 self.assertEqual(isolation._player_limit([self.bundle, kind]),
-                                 isolation.COST['player'][1] * isolation.MIB)
+                                 16_000_000_000)
             with patch.object(isolation.subprocess, 'Popen') as launch:
                 read.return_value = dict(self.healthy, pressure=2)
                 with self.assertRaisesRegex(RuntimeError, 'pressure before launch'):
@@ -76,6 +76,60 @@ class PlayerMemory(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, 'counter unavailable'):
                     isolation.command([self.bundle])
                 launch.assert_not_called()
+
+    def test_whole_game_budget_and_supervised_headroom(self):
+        # Regression: exact bytes, reserved MiB and the two supervised
+        # entry points diverged. Exercise all three without allocating GB.
+        cap = 16_000_000_000
+        host = dict(memory_mib=49152)
+        desk = dict(resource='measure', active=True, pid=os.getpid())
+        field = dict(resource='player', active=True, pid=os.getpid(),
+                     landscape=True, cost=[1.5, 15259, 1])
+        for resource in ('player', 'gpu'):
+            self.assertEqual(isolation.COST[resource][1], 15259)
+        with patch.object(isolation, 'hardware', return_value=host), \
+                patch.object(isolation, 'player_memory', return_value=self.healthy):
+            self.assertEqual(isolation._player_limit([self.bundle]), cap)
+            self.assertEqual(isolation._exclusive_preview_limit(desk, cap), cap)
+            self.assertEqual(isolation._landscape_limit(field), cap)
+            for bad in (6 << 30, 9 << 30, cap-1, cap+1, 15259 << 20):
+                with self.assertRaises(RuntimeError):
+                    isolation._exclusive_preview_limit(desk, bad)
+            for reserved in (6144, 9216, 15258, 15260):
+                with self.assertRaises(RuntimeError):
+                    isolation._landscape_limit(dict(field, cost=[1.5, reserved, 1]))
+            room = dict(degraded=False, pressure_level=1, used_mib=21605)
+            self.assertFalse(isolation._landscape_room(room, host))
+            for available in (None, 0, 12, 101):
+                self.assertFalse(isolation._landscape_room(dict(room, memory_free_pct=available), host))
+            room['memory_free_pct'] = 13
+            self.assertTrue(isolation._landscape_room(room, host))
+            self.assertFalse(isolation._landscape_room(dict(room, used_mib=21606), host))
+            self.assertFalse(isolation._landscape_room(dict(room, pressure_level=2), host))
+            with patch.dict(isolation.COST, player=(1.5, 2560, .125)):
+                self.assertEqual(isolation._player_limit(['editor'],declared=True), 2560 << 20)
+                with self.assertRaises(RuntimeError):
+                    isolation._player_limit([self.bundle])
+
+    def test_actual_game_stop_on_either_ledger(self):
+        # Only counters are simulated. Never allocate gigabytes in a safety test.
+        cap = 16_000_000_000
+        for ledger in ('footprint', 'resident'):
+            for value in (cap-1, cap):
+                with self.subTest(ledger=ledger, value=value), \
+                        patch.object(isolation, 'hardware', return_value=dict(memory_mib=49152)), \
+                        patch.object(isolation, 'player_memory', return_value=dict(self.healthy, **{ledger:value})), \
+                        redirect_stderr(io.StringIO()) as log:
+                    argv = [sys.executable, '-IB', '-c', 'import time; time.sleep(.25)']
+                    if value == cap:
+                        with self.assertRaisesRegex(RuntimeError, 'Player memory stop'):
+                            isolation.command(argv, timeout=3, declared_player=True)
+                    else:
+                        self.assertEqual(isolation.command(argv, timeout=3, declared_player=True).returncode, 0)
+                    receipt = json.loads(log.getvalue().split(' ', 1)[1])
+                    self.assertEqual(receipt['limit_bytes'], cap)
+                    self.assertEqual(receipt['peak_'+ledger], value)
+                    self.assertEqual('failure' in receipt, value == cap)
 
     def test_guard_stops_only_owned_child_and_rejects_missing_samples(self):
         for change in (dict(footprint=1024), dict(resident=1024), dict(pressure=2),
@@ -170,7 +224,7 @@ class PlayerMemory(unittest.TestCase):
         with patch.object(isolation, 'owned') as lease, \
                 patch.object(isolation, 'hardware', return_value={'memory_mib': 49152}), \
                 patch.object(isolation, 'player_memory',
-                             return_value=dict(self.healthy, footprint=6144 * isolation.MIB)), \
+                             return_value=dict(self.healthy, footprint=16_000_000_000)), \
                 redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, 'Player memory stop'):
                 isolation.main(args)
@@ -228,6 +282,70 @@ class SchedulerLifecycle(unittest.TestCase):
         with isolation._open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return self.token
+
+    def test_diagnostic_editor_workers(self):
+        # Use the real shell and lease with an offline engine. Changing worker
+        # routing must charge the scheduler before launch and prove activation.
+        self.enterContext(chdir(self.project))
+        tools = Path('Tools')
+        tools.mkdir()
+        launcher = tools / 'editor.sh'
+        launcher.write_bytes(Path(__file__).with_name('editor.sh').read_bytes())
+        launcher.chmod(0o700)
+        (tools / 'pointer.sh').write_text('#!/bin/bash\nexit 0\n')
+        (tools / 'pointer.sh').chmod(0o700)
+        stub = tools / 'python.sh'
+        stub.write_text("""#!/bin/bash
+set -eu
+case "$*" in
+  '-B ../benchmark/isolation.py --resource editor '*) shift 2; printf '%s\\n' "$@";;
+  '-B Tools/toolchain.py editor --path editor') echo "$PWD/Tools/python.sh";;
+  '-batchmode '*)
+    [[ "$*" == *"-job-worker-count $MERIDIAN_JOB_WORKERS" ]] || exit 17
+    echo "JobSystem: Creating JobQueue using job-worker-count value $MERIDIAN_JOB_WORKERS" > Logs/diagnostics.log;;
+esac
+""")
+        stub.chmod(0o700)
+        for n in (None, 3, 6, 9, 12):
+            with self.subTest(n=n):
+                requested = [str(n)] if n else []
+                expected = n or isolation.WORKERS['editor']
+                argv = subprocess.check_output([launcher, 'diagnostics', *requested], text=True).splitlines()
+                def launch(command, timeout):
+                    with isolation._registry() as state:
+                        job, = state['jobs']
+                        self.assertTrue(job['active'])
+                        self.assertEqual(job['cost'], [expected, *isolation.COST['editor'][1:]])
+                    self.assertEqual(os.environ['MERIDIAN_JOB_WORKERS'], str(expected))
+                    return subprocess.call(command, timeout=5)
+                with patch.object(isolation, 'run', side_effect=launch):
+                    self.assertEqual(isolation.main(argv), 0)
+                receipt = json.loads(self.log.getvalue().rsplit('MERIDIAN_JOB ', 1)[1])
+                self.assertEqual((receipt['workers'], receipt.get('editor_workers_active')), (expected, n))
+                self.assertNotIn('MERIDIAN_JOB_WORKERS', os.environ)
+
+    def test_diagnostic_editor_refusal(self):
+        args = ['--resource', 'editor', '--diagnostic-workers', '6', './Tools/editor.sh', 'diagnostics']
+        with patch.object(isolation, 'run') as launch:
+            for bad in (args[:3] + ['8'] + args[4:], args[:-1] + ['build'], ['--resource', 'player'] + args[2:]):
+                with self.assertRaises(SystemExit):
+                    isolation.main(bad)
+            with patch.dict(os.environ, MERIDIAN_OWNER='fixture'), self.assertRaises(SystemExit):
+                isolation.main(args)
+            with patch.object(isolation, 'hardware', return_value=dict(test_workspace.Isolation.host, cpu_count=6)), \
+                    self.assertRaisesRegex(SystemExit, 'host budget'):
+                isolation.main(args)
+            with patch.object(isolation, 'sample', return_value=dict(test_workspace.Isolation.quiet, pressure_level=2)), \
+                    self.assertRaisesRegex(SystemExit, 'memory pressure'):
+                isolation.main(args)
+            launch.assert_not_called()
+        log = self.root / 'editor.log'
+        for content in ('-job-worker-count\n6', 'JobSystem: Creating JobQueue using job-worker-count value 3'):
+            log.write_text(content)
+            with self.assertRaisesRegex(ValueError, 'Expected 6'):
+                isolation._diagnostic_activation(log, 0, dict(workers=6))
+        with self.assertRaisesRegex(ValueError, 'Stale'):
+            isolation._diagnostic_activation(log, log.stat().st_mtime_ns + 1, dict(workers=3))
 
     def test_child_failure_releases_once_after_queue_and_execution(self):
         self.hooks.attach.side_effect = self.outside

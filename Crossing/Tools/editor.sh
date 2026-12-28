@@ -2,10 +2,11 @@
 set -euo pipefail
 cd -P "$(dirname "$0")/.."
 case "${1:-}" in
-  import|build|diagnostics) [[ "$#" == 1 ]] || { echo 'Unexpected Editor arguments' >&2; exit 2; };;
+  diagnostics) [[ "$#" == 1 || ( "$#" == 2 && -z "${MERIDIAN_OWNER:-}" ) ]] || { echo 'Worker trial requires a fresh diagnostic build' >&2; exit 2; };;
+  import|build) [[ "$#" == 1 ]] || { echo 'Unexpected Editor arguments' >&2; exit 2; };;
   pipeline) ;;
   *)
-    echo "Usage: Tools/editor.sh import|pipeline [serve|check|test FILTER]|build|diagnostics"
+    echo "Usage: Tools/editor.sh import|pipeline [serve|check|test FILTER]|build|diagnostics [WORKERS]"
     [[ "${1:-}" == --help || "${1:-}" == -h ]] && exit 0
     exit 2;;
 esac
@@ -26,7 +27,12 @@ if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
     if [[ "$1" == diagnostics ]]; then targets+=(--target diagnostic-client); fi
     ./Tools/check.sh preflight "${targets[@]}" >&2
   fi
-  exec ./Tools/python.sh -B ../benchmark/isolation.py --resource editor --wait 5400 --timeout 2700 ./Tools/editor.sh "$@"
+  admission=(--resource editor --wait 5400 --timeout 2700)
+  if [[ "$1" == diagnostics && "$#" == 2 ]]; then
+    admission+=("--diagnostic-workers=$2")
+    set -- diagnostics
+  fi
+  exec ./Tools/python.sh -B ../benchmark/isolation.py "${admission[@]}" ./Tools/editor.sh "$@"
 fi
 ./Tools/python.sh -B ../benchmark/isolation.py owned editor
 ./Tools/python.sh -B ../benchmark/isolation.py check crossing-editor-preview

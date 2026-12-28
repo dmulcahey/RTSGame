@@ -70,18 +70,15 @@ MAX_SCATTER = .25
 CALIBRATION_IDLE_S = 3
 CALIBRATION_YIELD_S = 45
 # CPU equivalents, working set in MiB and fraction of the functional GPU budget.
-GPU_MIB = 6144
 MIN_AVAILABLE_PCT = 12
 PLAYER_SAMPLE_SEC = .1
-# Dave's 16 GB outer approval stays exclusive to dedicated supervised
-# previews on an eligible host. Reserve the complete, stricter working
-# stop for this landscape. No waiting request can consume its budget.
-LANDSCAPE_CEILING = 16_000_000_000
-LANDSCAPE_STOP_BYTES = 9 * 1024 * MIB
-LANDSCAPE_MIB = (LANDSCAPE_STOP_BYTES + MIB - 1) // MIB
+# One stop in bytes for the whole game process, including resident
+# pages and the Darwin footprint. Only the scheduler rounds up to MiB.
+PLAYER_STOP_BYTES = 16_000_000_000
+PLAYER_MIB = (PLAYER_STOP_BYTES + MIB - 1) // MIB
 COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
-            editor=(3, 7680, .12), player=(1.5, GPU_MIB, .125),
-            blender=(2, 4608, 0), gpu=(2, GPU_MIB, .25))
+            editor=(3, 7680, .12), player=(1.5, PLAYER_MIB, .125),
+            blender=(2, 4608, 0), gpu=(2, PLAYER_MIB, .25))
 
 
 def _open(path=None):
@@ -745,19 +742,25 @@ def _pause(receipt, delay, peers=()):
 
 
 @contextmanager
-def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=False, live_desk=False):
+def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=False, live_desk=False,
+          diagnostic_workers=None):
     if not math.isfinite(wait) or wait < 0:
         raise ValueError('Invalid wait')
     if live_desk and (resource != 'measure' or trial or experiment):
         raise RuntimeError('Live desk needs a fresh exclusive reservation')
     preflight(resource)
     job = _request(resource, project, trial, experiment)
+    if diagnostic_workers is not None:
+        if resource != 'editor' or trial or experiment or _inherited():
+            raise ValueError('Worker trial needs a fresh Editor admission')
+        _target(resource, job['limit'], diagnostic_workers)
+        job.update(workers=diagnostic_workers, cost=_cost(resource, diagnostic_workers))
     if landscape:
         if resource != 'player' or trial or experiment or _inherited():
             raise RuntimeError('Need dedicated landscape admission')
-        if hardware()['memory_mib'] * MIB < 3 * LANDSCAPE_CEILING:
+        if hardware()['memory_mib'] * MIB < 3 * PLAYER_STOP_BYTES:
             raise RuntimeError('Insufficient physical memory for the landscape reservation')
-        job.update(landscape=True, cost=[job['cost'][0], LANDSCAPE_MIB, 1], limit=1)
+        job.update(landscape=True, cost=[job['cost'][0], PLAYER_MIB, 1], limit=1)
     # Managed checks schedule independent scratch directories. Charge the
     # only sealed tree, keeping the scratch identity for exclusion and retry.
     source = (_lifecycle().managed_source(project)
@@ -1039,45 +1042,54 @@ def _retire_process(child, guard):
 
 def _landscape_room(data, host):
     used = data.get('used_mib')
+    available = data.get('memory_free_pct')
     return (not data.get('degraded', True) and data.get('pressure_level') == 1
-            and used is not None and 0 < used <= host['memory_mib'] * .75 - LANDSCAPE_MIB)
+            and available is not None and MIN_AVAILABLE_PCT < available <= 100
+            and used is not None and 0 < used <= host['memory_mib'] * .75 - PLAYER_MIB)
 
 
 def _exclusive_preview_limit(job, regular):
-    # Both isolated diagnostics retain the smaller ordinary player stop.
-    # Also apply all supervised landscape host checks before every launch.
+    # An isolated lease excludes every other job. The supervised host
+    # headroom check still charges the full game before each launch.
     if (job.get("resource") != "measure" or job.get("trial") or job.get("landscape") or
             job.get("pid") != os.getpid() or not job.get("active") or
-            hardware()["memory_mib"] * MIB < 3 * LANDSCAPE_CEILING or
-            regular is None or not (0 < regular <= GPU_MIB * MIB <= LANDSCAPE_STOP_BYTES <= LANDSCAPE_CEILING)):
+            hardware()["memory_mib"] * MIB < 3 * PLAYER_STOP_BYTES or
+            regular != PLAYER_STOP_BYTES or not _player_budget_valid()):
         raise RuntimeError("Missing exclusive preview reservation")
     return regular
 
 
+def _player_budget_valid():
+    return (0 < PLAYER_STOP_BYTES <= PLAYER_MIB * MIB < PLAYER_STOP_BYTES + MIB and
+            COST['player'][1] == COST['gpu'][1] == PLAYER_MIB and
+            0 < PLAYER_SAMPLE_SEC <= .1 and MIN_AVAILABLE_PCT >= 12)
+
+
 def _landscape_limit(job):
-    # Only the dedicated supervised player uses this allocation. Other
-    # players still share the ordinary budget and smaller stop.
-    if (not (0 < LANDSCAPE_STOP_BYTES <= LANDSCAPE_CEILING) or
-            not (LANDSCAPE_STOP_BYTES <= LANDSCAPE_MIB * MIB < LANDSCAPE_STOP_BYTES + MIB) or
-            job.get('resource') != 'player' or not job.get('landscape') or job.get('trial')
+    if (not _player_budget_valid() or job.get('resource') != 'player'
+            or not job.get('landscape') or job.get('trial')
             or job.get('pid') != os.getpid() or not job.get('active')
-            or job.get('cost', [])[1:] != [LANDSCAPE_MIB, 1]
-            or hardware()['memory_mib'] * MIB < 3 * LANDSCAPE_CEILING):
+            or job.get('cost', [])[1:] != [PLAYER_MIB, 1]
+            or hardware()['memory_mib'] * MIB < 3 * PLAYER_STOP_BYTES):
         raise RuntimeError('Missing dedicated landscape reservation')
-    return LANDSCAPE_STOP_BYTES
+    return PLAYER_STOP_BYTES
 
 
 def _player_limit(argv, *, declared=False):
-    # Watch, scale sessions and signed menu runs exec the bundle binary
-    # directly. Atlas declares its disposable executable after setting HOME.
-    if not declared and Path(argv[0]).parts[-3:] != ('Contents', 'MacOS', 'The Crossing'):
+    # Watch, scale sessions and signed menus execute the game directly.
+    # Declared non-game tool probes can impose a smaller local budget.
+    game = Path(argv[0]).parts[-3:] == ('Contents', 'MacOS', 'The Crossing')
+    if not (game or declared):
         return None
     reading = player_memory(os.getpid())
     if reading['pressure'] != 1 or reading['available_pct'] <= MIN_AVAILABLE_PCT:
         raise RuntimeError('Player memory pressure before launch')
-    # Keep this safety stop within a single GPU reservation, even on a
-    # machine with abundant swap. Do not treat admission as a memory limit.
-    return min(COST['player'][1], hardware()['memory_mib'] // 4) * MIB
+    physical = hardware()['memory_mib'] * MIB
+    if not game and COST['player'][1] < PLAYER_MIB:
+        return min(COST['player'][1] * MIB, physical // 4)
+    if not _player_budget_valid():
+        raise RuntimeError('Inconsistent game memory reservation')
+    return PLAYER_STOP_BYTES if physical >= 3 * PLAYER_STOP_BYTES else physical // 4
 
 
 @contextmanager
@@ -1205,7 +1217,7 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
         queue = environment.get("CROSSING_WATCH_RIVER_QUEUE")
         if desk is not None:
             if (desk != "1" or "CROSSING_WATCH_LANDSCAPE" in environment or queue is not None
-                    or GPU_MIB != 6144 or limit != GPU_MIB * MIB or not 0 < PLAYER_SAMPLE_SEC <= .1
+                    or limit != PLAYER_STOP_BYTES or not 0 < PLAYER_SAMPLE_SEC <= .1
                     or MIN_AVAILABLE_PCT < 12 or environment.get("CROSSING_GPU_TAGS","0") != "0"):
                 raise RuntimeError("Invalid supervised live desk admission")
             limit = _exclusive_preview_limit(job, limit)
@@ -1325,7 +1337,7 @@ def check_live_desk(label, environment):
                 "CROSSING_WATCH_REPLAY", "CROSSING_WATCH_WORKLOAD", "CROSSING_WATCH_TIMING",
                 "CROSSING_WATCH_LANDSCAPE", "CROSSING_WATCH_RIVER_QUEUE"))):
         raise RuntimeError("Invalid exclusive live desk session")
-    _exclusive_preview_limit(_authenticate(), GPU_MIB * MIB)
+    _exclusive_preview_limit(_authenticate(), PLAYER_STOP_BYTES)
     _check(label, False, live_desk=True)
 
 
@@ -1361,6 +1373,18 @@ def _check(label, functional, *, trial=False, live_desk=False):
     sys.exit(f"CPU busy before {label}. Last idle percentages {idle}")
 
 
+def _diagnostic_activation(log, started_ns, receipt):
+    """Unity reports queue creation separately from the requested argument."""
+    if log.stat().st_mtime_ns < started_ns:
+        raise ValueError('Stale diagnostic Editor log')
+    prefix = 'JobSystem: Creating JobQueue using job-worker-count value '
+    with log.open(errors='replace') as stream:
+        counts = [line.removeprefix(prefix).strip() for line in stream if line.startswith(prefix)]
+    if counts != [str(receipt['workers'])]:
+        raise ValueError(f"Expected {receipt['workers']} diagnostic Editor workers, observed {counts}")
+    receipt['editor_workers_active'] = receipt['workers']
+
+
 def main(argv):
     if argv[:1] == ['owned-player'] and len(argv) >= 2:
         # Atlas launches here *inside* the existing mesh wrapper after it
@@ -1384,6 +1408,7 @@ def main(argv):
         return check(argv[1])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--resource', choices=(*INITIAL, 'measure'), default='native')
+    parser.add_argument('--diagnostic-workers', type=int, choices=(3, 6, 9, 12))
     parser.add_argument('--project', type=Path, help='isolated project directory (default: this checkout)')
     parser.add_argument('--wait', type=float, default=0, help='seconds to wait for admission')
     parser.add_argument('--timeout', type=float, help='maximum wall seconds for the owned process group')
@@ -1396,14 +1421,22 @@ def main(argv):
         a.command.pop(0)
     if not a.command:
         parser.error('Expected a command')
+    if a.diagnostic_workers is not None and (a.resource != 'editor' or a.project is not None
+            or _inherited() or a.command != ['./Tools/editor.sh', 'diagnostics']):
+        parser.error('Worker trial requires a fresh diagnostic Editor build')
 
     def interrupt(signum, frame):
         raise SystemExit(128 + signum)
 
     old = {s: signal.signal(s, interrupt) for s in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        with slot(a.resource, a.wait, a.project) as receipt:
+        admission = (slot(a.resource, a.wait, a.project) if a.diagnostic_workers is None else
+                     _slot(a.resource, a.wait, None, diagnostic_workers=a.diagnostic_workers))
+        with admission as receipt:
+            started_ns = time.time_ns()
             receipt['result'] = run(a.command, a.timeout)
+            if a.diagnostic_workers is not None and receipt['result'] == 0:
+                _diagnostic_activation(Path('Logs/diagnostics.log'), started_ns, receipt)
             return receipt['result']
     except (ValueError, OSError) as exc:
         raise SystemExit(f'Isolation failed: {exc.strerror if isinstance(exc, OSError) and exc.strerror else exc}') from None

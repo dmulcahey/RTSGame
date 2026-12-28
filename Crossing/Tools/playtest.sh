@@ -29,4 +29,6 @@ trap './Tools/python.sh ../benchmark/isolation.py check finished-playing-preview
 if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
   args+=(-job-worker-count "$MERIDIAN_JOB_WORKERS")
 fi
-"Builds/$folder/The Crossing.app/Contents/MacOS/The Crossing" "${args[@]}" -logFile "$PWD/Logs/manual-$1.log" >"Logs/manual-$1-stdout.log" 2>&1
+./Tools/python.sh ../benchmark/isolation.py owned-player \
+  "Builds/$folder/The Crossing.app/Contents/MacOS/The Crossing" "${args[@]}" \
+  -logFile "$PWD/Logs/manual-$1.log" >"Logs/manual-$1-stdout.log" 2>&1

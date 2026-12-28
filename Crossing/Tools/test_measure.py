@@ -56,6 +56,12 @@ class LauncherTests(unittest.TestCase):
             for path in (root / "node", root / "npm", tools / "python.sh", bench / "run-unreal.sh"):
                 path.write_text("#!/bin/bash\nexit 0\n")
                 path.chmod(0o700)
+            # A reservation protects a shell, but only owned-player samples the
+            # game. Make a refused monitor fatal before the stand-in can run.
+            (tools / "python.sh").write_text(
+                '#!/bin/bash\n[[ "$1" == ../benchmark/isolation.py && "$2" == owned-player ]] || exit 0\n'
+                '[[ "$PWD" == "$HOME/Crossing" && "$3" == "Builds/Stage/The Crossing.app/Contents/MacOS/The Crossing" ]] || exit 69\n'
+                '[[ ! -e "$HOME/deny" ]] || exit 73\nshift 2\nexec "$@"\n')
             for path in ("package.json", "finish.hlsl", "Unity/Assets/Resources/Finish.hlsl", "matched.bin", "art/Atlas.png"):
                 (bench / path).parent.mkdir(parents=True, exist_ok=True)
                 (bench / path).touch()
@@ -69,23 +75,30 @@ class LauncherTests(unittest.TestCase):
                                  'echo "AUDIO VERIFIED" > "$2"; fi; shift; done\n')
                 probe.chmod(0o700)
 
-            def launch(*command):
+            def launch(*command, expected=0):
                 env = dict(HOME=str(root), PATH=str(root) + ":/usr/bin:/bin", MERIDIAN_OWNER="fixture",
                            MERIDIAN_JOB_WORKERS="3")
                 (root / "arguments").unlink(missing_ok=True)
                 result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, (command, result.stdout, result.stderr))
+                self.assertEqual(result.returncode, expected, (command, result.stdout, result.stderr))
+                if expected:
+                    self.assertFalse((root / "arguments").exists())
+                    return
                 return (root / "arguments").read_text().splitlines()
 
             wrapper = bench / "run-comparison.sh"
             # Sandboxed shells cannot open /dev/fd for tee. Keep the fixture log local.
             wrapper.write_text(wrapper.read_text().replace(">(tee logs/matched-run)", "logs/matched-run"))
-            for command in ((tools / "playtest.sh", "stage"), (tools / "preview.sh", "review argument"),
-                            (wrapper, "--preview")):
+            players = ((tools / "playtest.sh", "stage"), (tools / "preview.sh", "review argument"))
+            for command in (*players, (wrapper, "--preview")):
                 with self.subTest(command=command):
                     args = launch(*command)
                     self.assertEqual(args.count("-job-worker-count"), 1)
                     self.assertEqual(args[args.index("-job-worker-count") + 1], "3")
+            (root / "deny").touch()
+            for command in players:
+                with self.subTest(denied=command):
+                    launch(*command, expected=73)
             tail = ["--python", "preflight.py", "--", "two words", "-t", "unchanged"]
             for prior in ([], ["-t", "8"]):
                 args = launch(wrapper, "--mesh", "lane", "run", root / "blender", "--background", *prior, *tail)
