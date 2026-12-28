@@ -504,59 +504,104 @@ def pointer_state(donor, receipt, player):
 
 
 def editor_fixture(key, source):
-    """Recognize only the project's method-only, standalone NUnit fixtures.
-
-    UNITY_INCLUDE_TESTS often guards just the attributes. The class itself
-    compiles for ordinary imports, so refuse base types, other attributes,
-    constructors, fields, extra declarations and unfamiliar syntax.
+    """Return the fixed parts of a standalone NUnit fixture, or None.
+    Only test bodies and private static void helpers may differ. Test
+    attributes alone are often conditional, so validate the entire file.
     """
     name = Path(key).stem
-    if not re.fullmatch(r'Crossing/Assets/Editor/\w+Tests\.cs', key):
-        return False
-    # Restrict the lexical subset before examining braces. Never interpret
-    # arbitrary C# escapes, conditional branches or multiline literals.
-    if not source.isascii() or any(t in source for t in ('\0', '\\', '@', '"""', '/*')):
-        return False
-    text = re.sub(r'//[^\n]*|\$?"[^"\n]*"', lambda m: ' ' if m[0].startswith('/') else '""', source)
+    if not re.fullmatch(r'Crossing/Assets/Editor/[a-zA-Z_]\w*Tests\.cs', key, re.ASCII):
+        return None
+    # Preserve offsets into the original file. Allow Unicode in single-line
+    # captions, but no C# escapes, extra line separators or ambiguous literals.
+    if any(t in source for t in ('\0', '\\', '@', '"""', '/*', '\r', '\x85', '\u2028', '\u2029', '\ufffd')):
+        return None
+    def mask(match):
+        return ' ' * len(match[0])
+    literal = r'"[^"\n]*"'
+    interpolation = r'\$"(?:[^"{}\n]|\{(?:[^"{}\n]|"[^"{}\n]*")+\})*"'
+    text = re.sub(rf'//[^\n]*|{interpolation}|{literal}',
+                  lambda m: mask(m) if m[0].startswith('/') else '""' + mask(m)[2:], source)
+    if not text.isascii() or '$' in text:
+        return None
+    space = re.compile(r'\s*')
+    tests = {}
+    def test(match):
+        start = space.match(match.string, match.end()).end()
+        tests[start] = source[slice(*match.span())].strip()
+        return mask(match)
     guarded = re.fullmatch(r'#if UNITY_INCLUDE_TESTS\n(.*)\n#endif\s*', text, re.DOTALL)
     if guarded:
-        text, tests = re.subn(r'(?m)^\s*\[Test\](?=\s+public )', '', guarded[1])
+        source = source[slice(*guarded.span(1))]
+        text = re.sub(r'(?m)^\s*\[Test\](?=\s+public )', test, guarded[1])
     else:
-        text, tests = re.subn(
-            r'(?m)^#if UNITY_INCLUDE_TESTS\s+\[NUnit\.Framework\.Test(?:, NUnit\.Framework\.Explicit\(""\))?\]'
-            r'\s+#endif[ \t]*$(?=\s+public )', '', text)
-    if not tests or re.search(r'[#"\'\r]', text.removeprefix('#nullable enable').replace('""', '')):
-        return False
+        text = re.sub(
+            r'(?m)^#if UNITY_INCLUDE_TESTS\s+\[NUnit\.Framework\.Test(?:, NUnit\.Framework\.Explicit\("" *\))?\]'
+            r'\s+#endif[ \t]*$(?=\s+public )', test, text)
+    if not tests or re.search(r'[#"\']', text.removeprefix('#nullable enable').replace('""', '')):
+        return None
+    ident = r'[a-zA-Z_]\w*'
+    simple = rf'{ident}(?:\.{ident})*'
+    alias = rf'using (?!(?:IDisposable|IReadOnlyCollection|NUnit|System|Crossing|UnityEngine)\b){ident} *= *Crossing\.{simple};'
     body = re.fullmatch(
-        r'#nullable enable\s+(?:using (?:Object = )?(?:System|UnityEngine|NUnit\.Framework)(?:\.\w+)*;\s+)*'
+        rf'#nullable enable\s+(?:(?:using (?:Object = )?(?:System|UnityEngine|NUnit\.Framework)(?:\.\w+)*;|{alias})\s+)*'
         r'namespace Crossing\.Editor\s*\{\s*public (?:static|sealed) class ' + name +
         r'\s*\{(.*)\}\s*\}\s*', text, re.DOTALL)
     if not body:
-        return False
-    # Discarding method bodies must not hide an attributed static local function.
+        return None
+    fixed = [bool(guarded), source[:body.start(1)]]
+    # Only array types, indexing and numeric dictionary initializers remain.
+    # Attributes on locals, members and nested types must never be hidden.
     members = body[1]
-    if re.search(r'\[[^[\]]+\]\s*static\b', members):
-        return False
-    # '#' was excluded above. Only a balanced method body can produce this
-    # marker, so a stray semicolon cannot stand in for one.
+    if re.search(r'(?<![\w!\])>])\[(?!\]|\d+\]\s*=)|\[[^[\]]+\]\s*static\b', members):
+        return None
+    # Only balanced bodies can generate '#'. Keep each complete original
+    # span available when deciding whether declarations are identical.
     while '{' in members:
-        members, count = re.subn(r'\{[^{}]*\}', '#', members)
+        members, count = re.subn(r'\{[^{}]*\}', lambda m: mask(m)[1:] + '#', members)
         if not count:
-            return False
+            return None
     # Bound the signature grammar to the fixture helpers we use. A named
-    # tuple can include one nested tuple array. Keep attributes, fields and
-    # other declarations out even when a helper takes a nullable callback.
-    ident = r'[a-zA-Z_]\w*'
-    simple = rf'{ident}(?:\.{ident})*'
+    # tuple can include one nested tuple array.
     result = simple
     for _ in range(2):
         field = rf'{result}(?:\[\])?\s+{ident}'
         result = rf'(?:{simple}|\({field}(?:,\s*{field})+\))'
-    arg = rf'{simple}(?:<{simple}(?:,\s*{simple})*>)?(?:\[\])?\??'
-    param = rf'(?:(?:params|ref|in|out) )?{arg}\s+{ident}(?:\s*=\s*(?:{simple}|\d+))?'
-    return bool(re.fullmatch(
-        rf'(?:\s*(?:private|internal|public) (?:static )?{result}(?:\[\])?\s+{ident}'
-        rf'\(\s*(?:{param}(?:,\s*{param})*)?\s*\)\s*#)+\s*', members))
+    arg = rf'{result}(?:<{result}(?:,\s*{result})*>)?(?:\[\])?\??'
+    param = rf'(?:(?:params|ref|in|out) )?{arg}\s+{ident}(?:\s*=\s*(?:{simple}|\d+|""))?'
+    signature = (rf'(?:private|internal|public) (?:static )?{result}(?:\[\])?\s+{ident}(?:<T>)?'
+                 rf'\(\s*(?:{param}(?:,\s*{param})*)?\s*\)(?: where T\s*:\s*{ident})?')
+    method = re.compile(signature + r'\s*#')
+    # Only allow unchanged read-only references, expression helpers and
+    # private collection / disposal stubs. No custom bases or import hooks.
+    stable = re.compile(
+        rf'private (?:const|static readonly) {ident} {ident}\s*=\s*{ident}\.{ident};'
+        rf'|{signature}\s*=>[\w\s.,()\[\]<>#]+;'
+        rf'|private sealed class {ident} : (?:IDisposable|IReadOnlyCollection<int>)\s*#')
+    start = space.match(members).end()
+    while start < len(members):
+        match = method.match(members, start) or stable.match(members, start)
+        if not match:
+            return None
+        offset = body.start(1)+start
+        block = source[offset:body.start(1)+match.end()]
+        if block.startswith('private sealed class') and re.search(
+                r'\b(?:static|class|struct|interface)\b', block.partition('{')[2]):
+            return None
+        marked = tests.pop(offset, None)
+        if marked:
+            if not re.match(r'public (?:static )?void ', block):
+                return None
+            fixed.append(marked)
+        if match.re is method and marked:
+            fixed.append(block[:len(match[0][:-1].rstrip())])
+        elif match.re is stable or not block.startswith('private static void '):
+            fixed.append(block)
+        start = space.match(members, match.end()).end()
+    return tuple(fixed) if not tests else None
+
+
+def import_input(key):
+    return key.lower().startswith(('crossing/packages/', 'crossing/projectsettings/')) or key in IMPORT_WRITES
 
 
 def shader_compatible(changed, donor, dest):
@@ -565,6 +610,8 @@ def shader_compatible(changed, donor, dest):
         if asset.endswith(('.shader', '.hlsl', '.hlsli', '.cginc', '.compute', '.shadergraph',
                            '.shadersubgraph', '.metal', '.asmdef', '.asmref', '.rsp')):
             return False
+        if import_input(key):
+            return False
         if not asset.startswith('crossing/assets/'):
             continue
         if asset.startswith('crossing/assets/settings/') or asset == 'crossing/assets/settings':
@@ -572,10 +619,14 @@ def shader_compatible(changed, donor, dest):
         if '/editor/' in asset or asset.endswith('/editor'):
             if not key.endswith('Tests.cs'):
                 return False
+            declarations = []
             for root in (donor, dest):
                 source = input_path(root, key)
-                if not source.exists() or not editor_fixture(key, source.read_text(errors='replace')):
+                if not source.exists():
                     return False
+                declarations.append(editor_fixture(key, source.read_text(errors='replace')))
+            if declarations[0] is None or declarations[0] != declarations[1]:
+                return False
     return True
 
 
@@ -617,8 +668,7 @@ def warm(dest, owner, donor, donor_owner, receipt):
         validate()
         changed = sorted(k for k in old['files'].keys() | new['files'].keys()
                          if old['files'].get(k) != new['files'].get(k))
-        require(not any(k.startswith(('Crossing/Packages/', 'Crossing/ProjectSettings/'))
-                        or k in IMPORT_WRITES for k in changed), 'Package or project settings changed')
+        require(not any(map(import_input, changed)), 'Package or project settings changed')
         versions = toolchain.resolve('editor', dest/'Crossing')['versions']
         editor = versions['editor'] + ' (' + versions['revision'] + ')'
         log = input_path(donor, 'Crossing/Logs/diagnostics.log')

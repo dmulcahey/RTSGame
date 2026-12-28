@@ -474,6 +474,72 @@ namespace Crossing.Editor
                     self.assertFalse(ws.shader_compatible([key], self.donor, self.dest))
             (root/key).write_text(source)
 
+    # Warm pilot depends on sealed Editor sources on both sides. These
+    # in-memory cases cover the actual fixture constructs without another
+    # player build. Revisit if build code starts invoking test helpers.
+    def test_warm_keeps_identical_fixture_scaffolding_and_rejects_changed_declarations(self):
+        key, before, _ = self.mirror_fixture()
+        before = before.replace('using System;', 'using System;\nusing Cause=Crossing.Field.Cause;').replace(
+            'public static class', 'public sealed class').replace(
+            'public static void VerifyDryBank() { }', '''public static void VerifyDryBank()
+        {
+            var text=$"→{string.Join(",", Array.Empty<int>())} ×";
+        }
+        public static void Other() { }
+        private static readonly Map Chart=Map.Reference;
+        private const int Tick=Clock.Rate;
+        private static T Empty<T>() where T:class => Get<T>();
+        private static Plane[] Box() => new[] { new Plane() };
+        private static void Survey(Func<string,(Bounds[] boxes,Vector3 factor)> read) { }
+        private sealed class Lens : IDisposable
+        {
+            internal Lens(int size) { }
+            public void Dispose() { }
+        }''')
+        after = before.replace('var text=', 'Probe(); var text=').replace(
+            'private const', 'private static void Probe() { if (true) { Debug.Log("test"); } }\n        private const')
+        self.prepare_warm(fixture=(key, before, after))
+        report = ws.main(self.cmd)
+        self.assertIn('ShaderCache', report['caches'])
+        self.assertTrue(report['clean_comparison_required'])
+        for old, new in [('Field.Cause', 'Other.Cause'), ('Map.Reference', 'Map.Other'),
+                         ('Clock.Rate', 'Clock.Next'), ('Get<T>()', 'Load<T>()'),
+                         ('Other() { }', 'Other() { Setup(); }'),
+                         ('new Plane()', 'new Plane(1)'), ('int size', 'float size'),
+                         ('IDisposable', 'UnityEditor.AssetPostprocessor'),
+                         ('public void Dispose()', '[InitializeOnLoadMethod] static void Import() { } public void Dispose()'),
+                         ('private const', 'static RiverMirrorFormatTests() { } private const'),
+                         ('var text=', '[UnityEditor.InitializeOnLoadMethod] static void Import() { } var text='),
+                         ('var text=', '#if UNITY_EDITOR\n#endif\nvar text='),
+                         ('[NUnit.Framework.Test]', '[NUnit.Framework.Test, NUnit.Framework.Explicit("skip")]'),
+                         ('using Cause=', 'using IDisposable='),
+                         ('→', '\u2028'), ('var text=', 'var broken=";\nvar text=')]:
+            for root, source in ((self.donor, before), (self.dest, after)):
+                with self.subTest(root=root, replacement=new):
+                    self.assertIn(old, source)
+                    (root/key).write_text(source.replace(old, new))
+                    self.assertFalse(ws.shader_compatible([key], self.donor, self.dest))
+                    (root/key).write_text(source)
+        for extra in ('Assets/Editor/Import.cs', 'Assets/Settings/Settings.asset',
+                      'Assets/Editor/Case.asmdef', 'Assets/Editor/Case.asmref.meta', 'Assets/Editor/other.rsp',
+                      'Assets/Field.shader', 'Assets/Field.hlsl', 'Assets/Field.cginc.meta',
+                      'Packages/manifest.json', 'ProjectSettings/ProjectSettings.asset'):
+            with self.subTest(extra=extra):
+                self.assertFalse(ws.shader_compatible([key, 'Crossing/'+extra], self.donor, self.dest))
+
+    def test_shader_cache_rejects_matching_unsafe_scaffolding(self):
+        key, before, after = self.mirror_fixture()
+        self.prepare_warm(fixture=(key, before, after))
+        for hook in ('private static readonly object Item=Load();',
+                     'private static int Changed=0;', '[InitializeOnLoadMethod] static void Import() { }',
+                     'private sealed class Lens : IDisposable { static Lens() { } }',
+                     'private sealed class Lens : IDisposable { class Hook : AssetPostprocessor { } }',
+                     'private sealed class Lens : AssetPostprocessor { }'):
+            for root, source in ((self.donor, before), (self.dest, after)):
+                (root/key).write_text(source.replace('#if', hook+'\n#if'))
+            with self.subTest(hook=hook):
+                self.assertFalse(ws.shader_compatible([key], self.donor, self.dest))
+
     def test_warm_editor_test_cannot_hide_an_import_change(self):
         self.prepare_warm(fixture=self.mirror_fixture(), change='Crossing/Assets/Editor/ValleyImport.cs')
         self.assertNotIn('ShaderCache', ws.main(self.cmd)['caches'])
