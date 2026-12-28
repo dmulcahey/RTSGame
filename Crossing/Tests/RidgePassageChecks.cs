@@ -12,23 +12,32 @@ namespace Crossing
         internal void PassageHaul(int seat, bool bypass)
         {
             int pad=seat*3+1;
+            const int slot=SlotCount/2;
+            // Home ore uses the middle of the scaled depot's south face.
+            // Validate the unloading point independently of the dispatch code.
+            var depot=layout.Pad(pad);
+            var drop=(depot.X,Y:depot.Y+Scale.Site(Hull.Depot).HalfY+Scale.Service(Hull.Worker));
+            if (layout.DeliveryAt(pad,slot,false)!=drop ||
+                !RidgeConvoy.Fits(CurrentPassages,Hull.Worker,drop.X,drop.Y))
+                throw new Exception($"Inaccessible home-ore delivery at {drop}, pad {pad} on {layout.Code}");
             var w=units.First(a=>a.Seat==seat && a.Kind==Hull.Worker);
             int direction=seat==0 ? -1 : 1;
             int before=stock[seat];
             using (new Scenario.Edit(this))
             {
-                var destination=RidgeAdd(seat,Hull.Depot,layout.Pad(pad));
+                var destination=RidgeAdd(seat,Hull.Depot,depot);
                 destination.Pad=pad;
                 w.X=OriginX-direction*14000;
                 w.Y=layout.MainY;
                 RidgeStop(w);
                 w.Cargo=7;
                 w.LoadNode=w.NodeId=HomeNode(homePads[seat]);
-                w.Slot=2;
+                w.Slot=slot;
                 w.Duty=Duty.Alloy;
                 RidgeReturn(w);
                 if (w.Receiver!=destination.Id || !(w.Path?.Count>0))
-                    throw new Exception("No initial ore return route");
+                    throw new Exception($"No initial ore return to pad {pad} on {layout.Code}, " +
+                        $"expected {destination.Id}, got {w.Receiver} at slot {w.Slot}");
                 if (bypass) ChangeSpan(2,true);
                 ChangeSpan(0,false);
                 ChangeSpan(1,false);
@@ -62,9 +71,9 @@ namespace Crossing
                 }
                 if (w.Cargo>0 && stock[seat]!=before) throw new Exception("Remote ore credit");
             }
-            var drop=layout.DeliveryAt(pad,2,false);
             if (!crossed || w.Cargo!=0 || stock[seat]!=before+7 || Distance2(w,drop.X,drop.Y)>1)
-                throw new Exception($"Physical detour failed for seat {seat} at {w.X},{w.Y}");
+                throw new Exception($"Physical detour failed for seat {seat} at {w.X},{w.Y}, expected {drop}, " +
+                    $"crossed {crossed}, cargo {w.Cargo}, credited {stock[seat]-before}, works {works[seat].Phase}");
         }
 
         internal void PassageThreat(int seat)
@@ -123,6 +132,10 @@ namespace Crossing
     {
         private static void PassageChecks()
         {
+            // The fixed bridges lose a 4 m centre section. The middle bridge
+            // loses the full 20 m channel. Keep these independent of GapHalf.
+            const int brokenHalf=2000,channelHalf=10000;
+            const int stand=channelHalf+Clearance+Battlefield.CornerPad;
             foreach (int station in new[]{-RidgeMap.StationSteps,RidgeMap.StationSteps})
             foreach (int inset in new[]{0,RidgeMap.CompactInset})
             {
@@ -139,7 +152,7 @@ namespace Crossing
                     for (int i=0;i<3;i++)
                     {
                         int y=survey.MainY-(i==0 ? 0 : i==1 ? 26000 : 13000);
-                        int half=i==2 ? 10000 : 2000;
+                        int half=i==2 ? channelHalf : brokenHalf;
                         bool open=(mask & (1<<i))!=0;
                         Require(map.Open(i)==open && map.SpanY(i)==y &&
                             map.Visible(OriginX-11000,y,OriginX+11000,y) &&
@@ -149,11 +162,13 @@ namespace Crossing
                         {
                             int sign=bank==0 ? -1 : 1;
                             var end=map.Approach(i,bank);
-                            Require(end==(OriginX+sign*11000,y) && !map.Blocked(end.X,end.Y) &&
-                                map.Blocked(OriginX+sign*half,y)!=open &&
-                                !map.Blocked(OriginX+sign*(half+1),y) &&
+                            Require(end==(OriginX+sign*stand,y) && !map.Blocked(end.X,end.Y) &&
                                 map.Clear(OriginX+sign*14000,y,end.X,end.Y),
-                                $"Bad work site or gap boundary at {i}, bank {bank}, mask {mask}");
+                                $"Bad passage {i} work site {end}, bank {bank}, mask {mask}");
+                            int edge=OriginX+sign*half;
+                            Require(map.OnFailedSection(i,edge,y) && !map.OnFailedSection(i,edge+sign,y) &&
+                                map.Blocked(edge,y)!=open && !map.Blocked(edge+sign,y),
+                                $"Bad passage {i} gap boundary at {edge},{y}, bank {bank}, mask {mask}");
                         }
                     }
                     int x=OriginX-14000, z=map.MainY;
@@ -177,7 +192,16 @@ namespace Crossing
                 var clear=Preset((GridField("fog"),0),(GridField("alloyRecovery"),100));
                 Match(clear).PassageThreat(seat);
                 Match(clear).PassageHaul(seat,false);
-                Match(clear).PassageHaul(seat,true);
+                var returning=Match(clear);
+                // Far Shore cannot unload at a cold kiln. Commission through
+                // the player order before isolating the loaded detour.
+                if (returning.View(seat).Own==Side.FarShore)
+                {
+                    Order(returning,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                    Until(returning,clear.WorksSeat+1,()=>returning.View(seat).HomeWorks.Online,
+                        "Passage delivery kiln never commissioned");
+                }
+                returning.PassageHaul(seat,true);
             }
             Console.WriteLine("PASS passage masks, both station extremes and sizes, private scouting, " +
                 "loaded hold and physical middle-span return from both banks");

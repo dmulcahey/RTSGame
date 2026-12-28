@@ -71,11 +71,149 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // One generated deployment. A previous joint assignment admitted
+        // six trapped crew members despite valid single-HQ rehearsals.
+        // Keep an independent full-map check and the first real orders.
+        private static void OpeningTravelClearance()
+        {
+            const int count=RidgeCapacity.Participants;
+            var game=RosterOpening(count*RidgeCapacity.MobilePerSeat(count,RidgeCapacity.Default),count,
+                computers:false,bankTeams:false);
+            var deployment=game.Deployment!;
+            var roster=deployment.Roster;
+            var map=deployment.Map;
+            var seats=Enumerable.Range(0,count);
+            var starts=seats.Select(i=>deployment[i]).ToArray();
+            var field=map.WithSites(seats.Select(i=>deployment.Home(i).Site).ToArray(),map.Supports);
+            foreach(int seat in seats)
+            {
+                var crew=deployment.Home(seat).Crew;
+                for(int i=0;i<crew.Length;i++)
+                {
+                    if(!RidgeHomestead.Included(deployment.Config,i)) continue;
+                    var p=crew[i];
+                    Require(RidgeConvoy.Fits(field,RidgeHomestead.Role(i),p.X,p.Y),
+                        $"Blocked opening at seat {seat}, crew {i}, {p}");
+                }
+            }
+
+            // Find a real pair of supported sites at the worker's clearance
+            // boundary. A new survey can move either side of this witness.
+            (int Seat,RidgeStart Blocked) Neighbor()
+            {
+                foreach(int first in seats)
+                {
+                    var anchor=starts[first];
+                    int next=Array.FindLastIndex(starts,s=>s.Bank==anchor.Bank && s.Basin==anchor.Basin);
+                    if(first==next) continue;
+                    int pad=RidgeLayout.Candidate(anchor.Bank,anchor.Basin);
+                    var prior=deployment.Home(first).Site;
+                    int gap=Math.Abs(prior.Muster(0).X-anchor.X)+prior.HalfX+map.Scale.Wall(Hull.Worker);
+                    foreach(int sign in new[]{1,-1})
+                    for(int dy=0;dy<=prior.HalfY*2;dy+=RidgeLayout.Clearance)
+                    foreach(int side in new[]{1,-1})
+                    {
+                        int x=anchor.X+sign*gap,y=anchor.Y+side*dy;
+                        var alone=RidgeHomestead.Survey(map,next,pad,deployment.Config,x,y,0,
+                            RidgeHomestead.InitialHQ(next,false),anchor.Bank);
+                        if(!alone.Allowed || prior.Overlaps(alone.Site)) continue;
+                        var pair=map.WithSites(new[]{prior,alone.Site},map.Supports);
+                        if(Enumerable.Range(0,alone.Crew.Length).Any(i=>
+                            RidgeHomestead.Included(deployment.Config,i) && RidgeHomestead.Role(i)==Hull.Worker &&
+                            !Duel.IndustryOverlap(prior,roster[next].Faction,Hull.Worker,alone.Crew[i].X,alone.Crew[i].Y,0) &&
+                            !RidgeConvoy.Fits(pair,Hull.Worker,alone.Crew[i].X,alone.Crew[i].Y)))
+                            return (next,new RidgeStart(anchor.Bank,anchor.Basin,x,y));
+                    }
+                }
+                throw new Exception("Lost the clear-body, blocked-movement witness");
+            }
+            var (next,blocked)=Neighbor();
+            starts[next]=blocked;
+            bool rejected=false;
+            try { _=RidgeDeployment.Restore(roster,map,deployment.Config,starts); }
+            catch(ArgumentException e) when(e.Message.Contains("footprints overlap")) { rejected=true; }
+            Require(rejected,"Restored a deployment trapping another participant's crew");
+
+            CommitRoster(game);
+            Require(game.GuardRoundsForCheck()==0 && seats.All(i=>!game.View(i).Events.Any(e=>e.Tick==game.Tick)),
+                "Automatic eight-seat starts exchanged fire before the first player order.");
+            int accepted=0;
+            foreach(int seat in seats)
+            {
+                var home=deployment[seat];
+                int node=RidgeLayout.HomeNode(RidgeLayout.Candidate(home.Bank,home.Basin));
+                foreach(var worker in game.View(seat).Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker))
+                {
+                    Require(game.Apply(seat,new Directive(Maneuver.Gather,worker.Id,node,flags:OrderFlags.Direct)),
+                        $"Rejected opening harvest for seat {seat}, worker {worker.Id}");
+                    ++accepted;
+                }
+            }
+            Require(accepted==count*deployment.Config.StartingWorkers,"Missing initial workers");
+        }
+
+        // The opponent's unseen HQ cannot influence the private rehearsal.
+        // At commitment the body fits but its travel envelope touches the HQ.
+        private static void CrewCommitClearance()
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard);
+            game.OpenAudience();
+            var own=game.View(0);
+            var other=game.View(1);
+            var worker=own.Units.First(c=>c.Kind==Hull.Worker);
+            var hq=other.Layout.Structures.Single();
+            int x=hq.X+hq.HalfX+hq.Scale.Wall(worker.Kind), y=hq.Y;
+            Require(!Duel.IndustryOverlap(hq,own.Own,worker.Kind,x,y,0) &&
+                !RidgeConvoy.Fits(other.Layout,worker.Kind,x,y) &&
+                other.Units.Where(c=>RidgeStats.Mobile(c.Kind)).All(c=>
+                {
+                    long dx=(long)x-c.X,dy=(long)y-c.Y,gap=hq.Scale.Gap(worker.Kind,c.Kind);
+                    return dx*dx+dy*dy>=gap*gap;
+                }),"Missing a clear body at the rival HQ's movement boundary");
+            Directive Place(int px,int py)=>new Directive(Maneuver.FoundHome,worker.Id,px,py,flags:OrderFlags.Exact);
+            Require(game.Apply(0,Place(x,y)) && game.Apply(0,Ready) && !game.View(0).DeploymentConflict &&
+                game.Apply(1,Ready) && !game.BothReady && game.View(0).DeploymentConflict && game.View(1).DeploymentConflict,
+                "A joint clearance conflict leaked early or accepted trapped crew");
+            Require(game.Apply(0,Place(worker.X,worker.Y)) && game.Apply(1,Ready) && game.Apply(0,Ready) && game.BothReady,
+                "Restored crew position failed to commit");
+        }
+
+        // Same human seats and terrain. Allied neighbours can explicitly
+        // become opponents at these close positions. Their real first volley
+        // proves that the automatic separation did not suppress combat.
+        private static void OpeningFireSeparation()
+        {
+            const int count=4;
+            var map=RidgeMap.Reference;
+            var rules=RidgeConfig.Standard;
+            var people=MatchFixtures.People(count,teamSize:2,sight:true);
+            var roster=new RidgeRoster(people);
+            bool Fires(RidgeDeployment deployment)
+            {
+                var game=new Duel(deployment);
+                CommitRoster(game);
+                return game.GuardRoundsForCheck()!=0 || Enumerable.Range(0,count).Any(i=>game.View(i).Events.Any(e=>
+                    e.Tick==game.Tick && e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Instant));
+            }
+            Require(!Fires(new RidgeDeployment(roster,map,rules)),"Automatic hostile neighbours opened in firing range");
+            var friends=new RidgeRoster(people.Select(p=>new RidgeParticipant(p.Id,p.Bank,p.Faction,p.Controller,p.Bank)).ToArray());
+            var close=new RidgeDeployment(friends,map,rules);
+            var sites=Enumerable.Range(0,count).Select(i=>close[i]).ToArray();
+            var exact=RidgeDeployment.Restore(roster,map,rules,sites);
+            Require(Enumerable.Range(0,count).All(i=>exact[i].Equals(sites[i])) && Fires(exact),
+                "Explicit hostile neighbours were moved or their opening volley was suppressed");
+        }
+
         internal static void DeploymentAvailability()
         {
+            OpeningFireSeparation();
+            OpeningTravelClearance();
+            CrewCommitClearance();
             // Same authored land, crews, factions and shared HQ footprint in both cases.
             // Only the last bank's second basin is withdrawn from the smaller survey.
-            const int seed=7, basins=2*RidgeMap.Banks, widthMm=36000, depthMm=20000;
+            // The standard compact survey fills the first eastern basin at
+            // three headquarters. The fourth needs the final basin.
+            const int seed=ScenarioRules.DefaultSeed, basins=2*RidgeMap.Banks, widthMm=36000, depthMm=20000;
             int[] banks={0,1,1,0,0,1,0,1};
             int count=banks.Length, last=count-1, bank=banks[last];
             var people=MatchFixtures.People(count);
@@ -177,7 +315,22 @@ namespace Crossing
                 throw new Exception("Accepted a recorded HQ without room for its full footprint");
             }
             RejectFootprint(new RidgeStart(bank,site.Basin,RidgeLayout.OriginX+full.Margin,site.Y));
-            RejectFootprint(new RidgeStart(bank,site.Basin,site.X,site.Y,137));
+            RidgeStart UnsupportedRotation()
+            {
+                var land=admitted.Map.WithSites(Array.Empty<RidgeSite>(),admitted.Map.Supports);
+                foreach(int i in Enumerable.Range(0,count).Where(i=>banks[i]==bank))
+                {
+                    var origin=admitted[i];
+                    foreach(int heading in new[]{450,900,1350})
+                    {
+                        var rotated=new RidgeSite(RidgeHomestead.InitialHQ(last,false),last,Hull.Base,
+                            origin.X,origin.Y,heading,scale,bank:bank);
+                        if(!land.Fits(rotated)) return new RidgeStart(bank,origin.Basin,origin.X,origin.Y,heading);
+                    }
+                }
+                throw new Exception("No supported HQ lost support when rotated.");
+            }
+            RejectFootprint(UnsupportedRotation());
             starts[last]=site;
 
             // Select a legal rotated start through the host. Keep its precise

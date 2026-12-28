@@ -749,12 +749,14 @@ def _pause(receipt, delay, peers=()):
 
 
 @contextmanager
-def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=False, live_desk=False,
+def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=False, live_desk=False, fresh_menu=None,
           diagnostic_workers=None):
     if not math.isfinite(wait) or wait < 0:
         raise ValueError('Invalid wait')
     if live_desk and (resource != 'measure' or trial or experiment):
         raise RuntimeError('Live desk needs a fresh exclusive reservation')
+    if fresh_menu is not None and (not landscape or project is not None):
+        raise RuntimeError('Fresh menu needs a dedicated reservation on the player project')
     preflight(resource)
     job = _request(resource, project, trial, experiment)
     if diagnostic_workers is not None:
@@ -768,6 +770,8 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
         if hardware()['memory_mib'] * MIB < 3 * PLAYER_STOP_BYTES:
             raise RuntimeError('Insufficient physical memory for the landscape reservation')
         job.update(landscape=True, cost=[job['cost'][0], PLAYER_MIB, 1], limit=1)
+        if fresh_menu is not None:
+            job['fresh_menu'] = _menu_binding(fresh_menu)
     # Managed checks schedule independent scratch directories. Charge the
     # only sealed tree, keeping the scratch identity for exclusion and retry.
     source = (_lifecycle().managed_source(project)
@@ -902,19 +906,20 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
 
 
 @contextmanager
-def slot(resource='native', wait=0, project=None, *, landscape=False, live_desk=False):
+def slot(resource='native', wait=0, project=None, *, landscape=False, live_desk=False, fresh_menu=None):
     if resource not in (*INITIAL, 'measure'):
         raise ValueError('Unknown isolation class')
     owner = _authenticate() if _inherited() else None
     if live_desk and owner:
         raise RuntimeError('Live desk needs a fresh exclusive reservation')
-    if landscape and owner:
+    if (landscape or fresh_menu is not None) and owner:
         raise RuntimeError('Landscape needs a fresh launcher')
     if owner and owner['resource'] != 'calibration':
         _compatible(owner, resource, project)
         yield {}
         return
-    with _slot(resource, wait, project, owner, landscape=landscape, live_desk=live_desk) as receipt:
+    with _slot(resource, wait, project, owner, landscape=landscape, live_desk=live_desk,
+               fresh_menu=fresh_menu) as receipt:
         yield receipt
 
 
@@ -1086,6 +1091,31 @@ def _landscape_limit(job):
     return PLAYER_STOP_BYTES
 
 
+def _menu_binding(environment, *, launch=None):
+    # Validate before enrollment and again at the point of use. A hash of
+    # caller-supplied flags alone cannot establish a qualified Watch case.
+    if str(TOOLS) not in sys.path:
+        sys.path.insert(0, str(TOOLS))
+    from watch import verify_menu_reservation
+    try:
+        verify_menu_reservation(ROOT, environment, launch=launch)
+    except (KeyError, ValueError, TypeError, OSError, SystemExit) as exc:
+        raise RuntimeError(f"Invalid fresh menu controls: {exc}") from exc
+    controls = sorted((key, value) for key, value in environment.items()
+                      if key.startswith(("CROSSING_", "ATLAS_", "DYLD_", "METAL_", "MTL_"))
+                      or key in ("HOME", "TMPDIR", "CFFIXED_USER_HOME", "DOTNET_CLI_HOME", "F17_GPU"))
+    return hashlib.sha256(json.dumps(controls).encode()).hexdigest()
+
+
+def _desk_limit(job, regular, environment, *, launch=None):
+    if "CROSSING_WATCH_FRESH_MENU" not in environment and "fresh_menu" not in job:
+        return _exclusive_preview_limit(job, regular)
+    if (regular != PLAYER_STOP_BYTES or job.get("project") != _project(None) or
+            job.get("fresh_menu") != _menu_binding(environment, launch=launch)):
+        raise RuntimeError("Changed or unreserved fresh menu capture")
+    return _landscape_limit(job)
+
+
 def _player_limit(argv, *, declared=False):
     # Watch, scale sessions and signed menus execute the game directly.
     # Declared non-game tool probes can impose a smaller local budget.
@@ -1221,6 +1251,9 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
         raise ValueError('Expected a monitored player for the memory trace')
     environment = options.get("env") or {}
     desk = environment.get("CROSSING_WATCH_LIVE_DESK")
+    if desk is None and ("CROSSING_WATCH_FRESH_MENU" in environment or
+                         limit is not None and _inherited() and "fresh_menu" in _authenticate()):
+        raise RuntimeError("Missing fresh menu desk")
     if desk is not None or 'CROSSING_WATCH_LANDSCAPE' in environment:
         if limit is None or memory_trace is None:
             raise ValueError("A supervised preview must use the monitored Watch player")
@@ -1231,7 +1264,8 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
                     or limit != PLAYER_STOP_BYTES or not 0 < PLAYER_SAMPLE_SEC <= .1
                     or MIN_AVAILABLE_PCT < 12 or environment.get("CROSSING_GPU_TAGS","0") != "0"):
                 raise RuntimeError("Invalid supervised live desk admission")
-            limit = _exclusive_preview_limit(job, limit)
+            launch = (argv, options.get("cwd"), memory_trace, job.get("workers"))
+            limit = _desk_limit(job, limit, environment, launch=launch)
         elif queue == "queue-v1":
             limit = _exclusive_preview_limit(job, limit)
         elif queue is None:
@@ -1243,7 +1277,8 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
             # handoff. Revalidate once without sleeping under the lease.
             # Exclusive measurements never retry a prelaunch refusal.
             if job.get('landscape'):
-                limit = _landscape_limit(_authenticate())
+                owner = _authenticate()
+                limit = _desk_limit(owner, limit, environment, launch=launch) if desk is not None else _landscape_limit(owner)
             if not job.get('landscape') or not _landscape_room(sample(None), hardware(), fresh=True):
                 raise RuntimeError('Insufficient landscape memory headroom before launch')
     child = subprocess.Popen(argv, start_new_session=True, **options)
@@ -1312,7 +1347,7 @@ def _supports(resource, name):
     return resource in ('editor', 'gpu')
 
 
-def _other_blockers(*, trial):
+def _other_blockers(*, trial, live_desk=False):
     rows = subprocess.check_output(['/bin/ps', '-axo', 'pid=,ppid=,comm='], text=True)
     parents, tasks = {}, []
     for line in rows.splitlines():
@@ -1323,13 +1358,16 @@ def _other_blockers(*, trial):
             name = Path(command.strip()).name
             if name in BLOCKERS and (trial or name not in MEASUREMENT_ONLY):
                 tasks.append((int(pid), name))
+    if live_desk and parents.get(os.getpid()) != os.getppid():
+        raise RuntimeError("Missing fresh menu owner in process survey")
     with _registry() as state:
         owners = {job['pid']: job for job in state['jobs'] if job['active'] and job['resource'] in INITIAL}
     busy = []
     for pid, name in tasks:
         # An outer peer must not hide this launcher's own exiting helpers.
         owner = owners.get(_nearest_owner(pid, owners, parents))
-        if not owner or owner['ticket'] == os.environ['MERIDIAN_TICKET'] or not _supports(owner['resource'], name):
+        if (not owner or owner['ticket'] == os.environ['MERIDIAN_TICKET'] or not _supports(owner['resource'], name)
+                or live_desk and name in ('The Crossing', 'Meridian')):
             busy.append(name)
     return busy
 
@@ -1343,8 +1381,8 @@ def check(label):
 
 
 def check_live_desk(label, environment):
-    # This functional capture still drains all jobs, checks idle and holds
-    # LOCK_EX. Never infer a session exception from a label or a shell flag.
+    # A fresh menu needs its own bound, full-GPU player lease. The pinned
+    # live desk still drains all jobs, checks idle and holds LOCK_EX.
     if (label not in ("watch-start", "watch-exit") or
             environment.get("CROSSING_WATCH_LIVE_DESK") != "1" or
             environment.get("CROSSING_WATCH_LOBBY") != "1" or
@@ -1353,16 +1391,17 @@ def check_live_desk(label, environment):
             any(key in environment for key in ("CROSSING_GPU_CONTROL", "CROSSING_EXPERIMENT",
                 "CROSSING_WATCH_REPLAY", "CROSSING_WATCH_WORKLOAD", "CROSSING_WATCH_TIMING",
                 "CROSSING_WATCH_LANDSCAPE", "CROSSING_WATCH_RIVER_QUEUE"))):
-        raise RuntimeError("Invalid exclusive live desk session")
-    _exclusive_preview_limit(_authenticate(), PLAYER_STOP_BYTES)
-    _check(label, False, live_desk=True)
+        raise RuntimeError("Invalid supervised live desk session")
+    job = _authenticate()
+    _desk_limit(job, PLAYER_STOP_BYTES, environment)
+    _check(label, "fresh_menu" in job, live_desk=True)
 
 
 def _check(label, functional, *, trial=False, live_desk=False):
     idle = []
     for attempt in range(90):
         if functional:
-            busy = _other_blockers(trial=trial)
+            busy = _other_blockers(trial=trial, live_desk=live_desk)
         else:
             busy = blockers(subprocess.check_output(['/bin/ps', '-axo', 'comm='], text=True))
             if live_desk:

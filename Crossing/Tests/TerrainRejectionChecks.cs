@@ -15,7 +15,12 @@ internal static class TerrainRejectionChecks
         foreach(int seed in new[]{68231,615,972,25619})
         foreach(bool compact in new[]{false,true})
         {
+            // Wide 972 needs a distinct inland district. Never replace
+            // a rejected survey to reach the sounding and route controls.
             var chart=RidgeMap.Generate(seed,compact);
+            var fields=RidgeMap.DrawSurvey(seed,compact,RidgeMap.Breaks,true,true,RidgeMap.MaxStarts);
+            Require(chart.SourceSeed==seed && Enumerable.Range(0,RidgeMap.Fields).All(i=>chart[i]==fields[i]),
+                $"Different shore drawn for seed {seed}, compact={compact}");
             var sea=chart.Coast;
             var counts=Points(sea);
             points+=counts.Checked;

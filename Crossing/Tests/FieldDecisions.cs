@@ -21,7 +21,7 @@ namespace Crossing
 
         private static void ScoutApproach(int seat)
         {
-            var d=Match();
+            var d=DeployedMatch();
             var opening=d.View(seat);
             var m=opening.Layout;
             var cfg=opening.Config;
@@ -31,12 +31,47 @@ namespace Crossing
             int node=RidgeLayout.HomeNode(empty);
             int guard=Own(d,seat,Hull.Patrol).Id;
             int radius=(cfg.Sight(Hull.Patrol)+cfg.Sight(Hull.Scout))/2;
-            int sign= Math.Sign(m.Pad(occupied).X-RidgeLayout.OriginX);
-            var edge=(X:m.Pad(occupied).X+sign*radius,Y:m.Pad(occupied).Y);
-            var quiet=(edge.X,m.Site(node).Y);
+            // Observe a deployed headquarters at its near face. Fixed-pad
+            // sight boxes admit only their centre, unlike the live frontage.
+            var pad=m.Pad(occupied);
+            var hq=new RidgeSite(occupied,rival,Hull.Base,pad.X,pad.Y,scale:m.Scale);
+            var basin=m.Site(node);
+            var other=m.Site(RidgeLayout.HomeNode(occupied));
+            int far=RidgeTactics.MaximumSight(cfg,cfg.Sight(Hull.Scout));
+            // Choose from public geometry alone. The actual units and fog
+            // are checked only after committing to both positions.
+            ((int X,int Y) edge,(int X,int Y) quiet) Survey()
+            {
+                const int bearings=36;
+                int direction=Math.Sign(basin.X-pad.X);
+                for(int i=0;i<bearings;i++)
+                {
+                    var a=RidgeHeading.At(i*RidgeHeading.Turn/bearings);
+                    int dx=(int)Math.Round(direction*radius*a.Cos),dy=(int)Math.Round(radius*a.Sin);
+                    var face=hq.Nearest(pad.X+dx,pad.Y+dy);
+                    int x=face.X+dx,y=face.Y+dy;
+                    if(m.Blocked(x,y) || !RidgeConvoy.Fits(m,Hull.Patrol,x,y) ||
+                        !m.Visible(x,y,pad.X,pad.Y) || !m.FireLine(x,y,face.X,face.Y)) continue;
+                    foreach(int range in new[]{radius/2,radius})
+                    for(int j=0;j<bearings;j++)
+                    {
+                        var b=RidgeHeading.At(j*RidgeHeading.Turn/bearings);
+                        int u=basin.X+(int)Math.Round(range*b.Cos),v=basin.Y+(int)Math.Round(range*b.Sin);
+                        var near=hq.Nearest(u,v);
+                        if(Battlefield.Length(near.X-u,near.Y-v)<=far || Battlefield.Length(other.X-u,other.Y-v)<=far ||
+                            m.Blocked(u,v) || !m.FireLine(u,v,basin.X,basin.Y) ||
+                            !RidgeConvoy.Clear(m,Hull.Scout,u,v,x,y)) continue;
+                        return ((x,y),(u,v));
+                    }
+                }
+                throw new InvalidOperationException($"No clear survey approach to basin {node} on {m.Code}");
+            }
+            var (edge,quiet)=Survey();
+            Console.WriteLine($"Probe {seat}: {edge} {quiet}");
             Require(d.View(rival).HomePad==occupied && opening.HomeFor(1-opening.Seat)<0 &&
                 radius>cfg.Sight(Hull.Patrol) && radius<cfg.Sight(Hull.Scout) &&
-                m.Visible(edge.X,edge.Y,m.Pad(occupied).X,m.Pad(occupied).Y),
+                m.Visible(edge.X,edge.Y,pad.X,pad.Y) && d.OpenProjectStand(Hull.Patrol,edge.X,edge.Y) &&
+                d.OpenProjectStand(Hull.Scout,quiet.X,quiet.Y),
                 "Reference basin or sight fixture changed");
             Order(d,seat,Maneuver.Train,home,(int)Hull.Scout);
             Advance(d,cfg.Duration(Hull.Scout));
@@ -57,7 +92,7 @@ namespace Crossing
             void Travel((int X,int Y) p)
             {
                 March(d,seat,scout,p);
-                int limit=Duel.Rate*(2+Math.Abs(edge.Y-quiet.Y)/cfg.Speed(Hull.Scout,opening.Own));
+                int limit=OrderedTravelTicks(d,seat,scout,p)+2*Duel.Rate;
                 Until(d,limit,()=>At(Actor(d,seat,scout),p),"Survey path blocked");
             }
             Travel(edge);

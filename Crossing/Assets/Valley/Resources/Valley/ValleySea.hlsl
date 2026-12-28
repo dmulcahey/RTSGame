@@ -96,7 +96,8 @@ static const float SeaChopLimit = 2.10;
 // WaterDetail's mip-filtered height gradients in independent wind frames.
 // Use the same field in channels so no fixed-frequency crest spans a bend.
 float2 SeaChop(float2 p, float2 curl, float4 groups, float blend,
-               float fetch, float depth, float pixel, float2 inland, float2 flow)
+               float fetch, float depth, float pixel, float2 inland, float2 flow,
+               float windBias, out float3 gusts)
 {
     float2 wind = _Estuary.zw;
     float2 along = float2(wind.y,-wind.x);
@@ -111,7 +112,14 @@ float2 SeaChop(float2 p, float2 curl, float4 groups, float blend,
     float2 current = float2(dot(slip,along),dot(slip,wind));
     float2 sweep = 2.7*(eddy.rg-.5) + .87*(groups.rg-.5) + .64*curl;
     sweep += inland.x*current*(1.37*eddy.b+.79*groups.b-1);
-    float gust = smoothstep(.31,.71,.62*eddy.b+.38*groups.b);
+    // Resolved patches of rough and sheltered water, about 6–10 m
+    // across. The strong return alternates between the two opposing
+    // shoulders. Drift lines survive as the rest of a cove goes still.
+    // Reuse this front in the short-wave field and where it meets land.
+    float seam = 1-smoothstep(.011,.065,abs(groups.b-.47+.33*(eddy.r-.5)));
+    float gust = smoothstep(.347,.568,eddy.b+.24*(groups.g-.5)+.091*windBias);
+    float turn = smoothstep(.34,.66,.70*eddy.r+.30*groups.b+.21*(eddy.g-.5));
+    float roughness = saturate(.76*gust+.22*seam+.18*max(0,windBias));
 
     // Broad packets take the strongest return. The two finer layers
     // cross their crests. Rotate each slope back into the same basis.
@@ -131,15 +139,16 @@ float2 SeaChop(float2 p, float2 curl, float4 groups, float blend,
     float2 b = (shortWave-.5)*float2(.070,.137);
     float2 crosswind = float2(.8*b.x+.6*b.y,.8*b.y-.6*b.x);
     float packet = smoothstep(.31,.65,.47*groups.b+.32*crest.b+.21*chop.b);
-    float2 rough = broad*(.47+.71*gust) + a*(.39+.66*packet)
-                 + crosswind*(.96-.48*packet);
+    float2 rough = broad*(.53+.75*gust) + a*(.28+.92*turn)*(.58+.78*packet)
+                 + crosswind*(1.19-.89*turn)*(.67+.56*(1-packet));
     // Under a headland wind fetch fades but a moving stream still
     // roughens the surface. Let calm pools keep their quieter sky.
     float running = smoothstep(.08,1.26,length(flow));
     rough += current*dot(current,rough)*(.48*running*inland.x);
     float energy = lerp(.24+.76*fetch,lerp(.39+.44*running,.17,inland.y),inland.x);
     float scale = blend*energy*(.29+.71*smoothstep(.13,1.78,depth));
-    scale *= (.52+.68*gust)*(.51+.84*packet);
+    scale *= (.40+1.03*roughness)*(.51+.84*packet);
+    gusts = float3(roughness,turn,smoothstep(.343,.603,.61*crest.b+.39*groups.b+.22*(crest.g-.5)));
     // The normal texture's final mips converge a little below 0.5.
     // Withdraw their residual slope when one pixel spans a whole packet.
     return (along*rough.x+wind*rough.y)*(scale*(1-smoothstep(SeaNearSpan,SeaChopLimit,pixel)));
@@ -240,7 +249,7 @@ float ColumnSun(float3 surface, float2 eyeRay, float pixel, float height, float 
 // The windward fairway absorbs the bed to a cooler blue. A visible pile
 // or shallow bottom always shortens the *actual* refracted path.
 float3 SeaBed(float3 world, float2 eyeRay, float pixel, float3 bed, float path, float inclination,
-              float depth, float fetch, float2 inland, float2 basin, float sun, float daylight, float caustic, float irradiance, float sky)
+              float depth, float fetch, float2 inland, float2 basin, float3 banks, float sun, float daylight, float caustic, float irradiance, float sky)
 {
     float2 p = world.xz;
     float deep = smoothstep(.85,6.5,depth);
@@ -285,10 +294,17 @@ float3 SeaBed(float3 world, float2 eyeRay, float pixel, float3 bed, float path, 
                  * (1-smoothstep(2.7,5.7,depth)) * (.68+.32*rill.b);
     absorb += float3(.161,.148,.094) * pocket;
     scatter = lerp(scatter,float3(.012,.073,.078),.62*pocket);
-    // Clear stone in the wash, blue-green in the scoured channel and
-    // amber-green light through the wooded pools. Use the existing
-    // world-space silt samples on both legs of the bent light path.
+    // Separate the clear scoured bars from deeper, silty cuts in the
+    // same shoal. Apply the extra extinction to both light paths. At a
+    // hull or stone the shorter depth still wins and the seam stays clear.
     float height = min(depth,path*inclination);
+    float mineral = smoothstep(.31,.63,.68*rill.r+.32*drift-.24*(rill.g-.5));
+    float apron = smoothstep(.17,.96,height)*(1-smoothstep(2.61,5.38,height))*(1-_Still);
+    float clear = (1-silt)*mineral;
+    absorb *= 1+apron*(.53*silt-.52*clear);
+    scatter = lerp(scatter,lerp(float3(.004,.047,.051),float3(.018,.129,.098),clear),.71*apron);
+    // Blue-green light through the scoured channel and amber-green
+    // light through wooded pools. Keep the same silt field through the mouth.
     UNITY_BRANCH if (inland.x > 0)
     {
         // CutTides reaches its full sounding 4.17 m from the bank.
@@ -311,6 +327,19 @@ float3 SeaBed(float3 world, float2 eyeRay, float pixel, float3 bed, float path, 
         // can clear between fans even in an otherwise turbid reach.
         float3 loss = lerp(float3(.93,.44,.34),float3(.91,.48,.74),inland.y);
         loss += float3(.31,.26,.29)*load + float3(.13,.16,.24)*(fan*shelf);
+        // A washed gravel tongue shows its sunlit floor. Behind it,
+        // humic colour collects in the sheltered pocket. Apply the same
+        // attenuation to the direct beam and the actual refracted path.
+        // The surveyed depth controls the offshore end of either lobe.
+        float gravelRun = saturate(.83*banks.x+.41*banks.y);
+        float peatRun = banks.z*(1-gravelRun);
+        float settling = smoothstep(.032,.26,height);
+        float3 clearTint = lerp(float3(.032,.176,.159),float3(.076,.246,.182),mineral);
+        float3 peatTint = lerp(float3(.049,.064,.039),float3(.148,.113,.049),rill.b);
+        scatter = lerp(scatter,clearTint,gravelRun*settling*inland.x);
+        scatter = lerp(scatter,peatTint,peatRun*settling*inland.x);
+        loss = lerp(loss,float3(.39,.175,.22),gravelRun);
+        loss += peatRun*float3(.29,.31,.16);
         float veil = smoothstep(.035,.96-.54*fan,height);
         absorb = lerp(absorb,loss,inland.x*veil);
     }

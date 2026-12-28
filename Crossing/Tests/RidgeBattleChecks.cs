@@ -21,10 +21,15 @@ namespace Crossing
         {
             // Park the lead, pass it, then deliberately ask for its occupied
             // point. The mover must resume without a second order.
-            var d = Match();
+            var d = DeployedMatch();
             int lead = Own(d, 0, Hull.Lead).Id, guard = Own(d, 0, Hull.Patrol).Id;
+            var south = d.View(0).Layout;
+            // Stage the queue at the surveyed approach. All movement and yielding use live orders.
+            var entry = south.Approach(0, 0);
+            d.StageReach(lead, entry);
+            d.StageReach(guard, (entry.X - 2 * south.Scale.Gap(Hull.Patrol, Hull.Lead), entry.Y));
             var stationary = d.View(0).Units.Where(u => u.Id != lead && u.Id != guard).ToArray();
-            int row = d.View(0).Layout.MainY;
+            int row = south.MainY;
             var centre = (RidgeLayout.OriginX, row);
             March(d, 0, lead, centre);
             Until(d, TravelTicks(d, 0, lead, centre) + 3000, () => At(Actor(d, 0, lead), centre), "South deck parked lead");
@@ -35,7 +40,7 @@ namespace Crossing
                 d.Step();
                 var mover = Actor(d, 0, guard);
                 CheckGap(mover, Actor(d, 0, lead));
-                Require(!RidgeMap.Reference.Blocked(mover.X, mover.Y), "South deck grounding");
+                Require(!south.Blocked(mover.X, mover.Y), "South deck grounding");
             }
             Require(At(Actor(d, 0, guard), (11000, row)), "Could not pass parked lead");
             March(d, 0, guard, centre);
@@ -47,11 +52,14 @@ namespace Crossing
             Require(At(Actor(d, 0, guard), centre) && At(Actor(d, 0, lead), (2000, row)) &&
                 stationary.All(u => At(Actor(d, 0, u.Id), (u.X, u.Y))), "Occupied goal did not clear");
 
-            d = Match();
+            d = DeployedMatch();
             guard = Own(d, 0, Hull.Patrol).Id;
             int left = Own(d, 0, Hull.Worker).Id, right = Own(d, 1, Hull.Worker).Id;
-            var west = RidgeLayout.Berth(0, 26);
-            var east = RidgeLayout.Berth(1, 26);
+            var north = d.View(0).Layout;
+            var west = north.Approach(1, 0);
+            var east = north.Approach(1, 1);
+            d.StageReach(left, west);
+            d.StageReach(right, east);
             March(d, 0, left, east);
             March(d, 1, right, west);
             bool sighted = false, crossed = false;
@@ -62,9 +70,9 @@ namespace Crossing
                 var a = Actor(d, 0, left);
                 var b = Actor(d, 1, right);
                 CheckGap(a, b);
-                Require(!RidgeMap.Reference.Blocked(a.X, a.Y) &&
-                    !RidgeMap.Reference.Blocked(b.X, b.Y), "North deck grounding");
-                if (Math.Abs(a.X - RidgeLayout.OriginX) < 100 && Math.Abs(a.Y - RidgeMap.Reference.BypassY) <=
+                Require(!north.Blocked(a.X, a.Y) &&
+                    !north.Blocked(b.X, b.Y), "North deck grounding");
+                if (Math.Abs(a.X - RidgeLayout.OriginX) < 100 && Math.Abs(a.Y - north.BypassY) <=
                     RidgeLayout.LaneHalfWidth) crossed = true;
                 var seen = d.View(0).Units.SingleOrDefault(u => u.Id == right);
                 if (seen == null || b.State != Work.Move) continue;
@@ -77,17 +85,13 @@ namespace Crossing
                 "Opposing northern traffic did not cross");
             March(d, 0, left, west);
             March(d, 1, right, east);
-            Advance(d, 1200);
+            Advance(d, crossing);
             Require(At(Actor(d, 0, left), west) && At(Actor(d, 1, right), east) &&
                 d.View(0).Units.All(u => u.Seat == 0 && u.FiringAt < 0) &&
                 d.View(1).Units.All(u => u.Seat == 1 && u.FiringAt < 0) &&
                 !d.Apply(0, new Directive(Maneuver.Attack, guard, right)), "Hidden contact lingered");
             Console.WriteLine("PASS Ridge both spans, opposing traffic, occupied goal release and loss of sight");
         }
-
-        // The northern shelf overlooks the depot. The HQ is on the rear terrace.
-        private static (int X, int Y) Shelf(int seat) =>
-            (RidgeLayout.OriginX + (seat == 0 ? -21000 : 21000), RidgeMap.Reference.BypassY - 1000);
 
         // Exercise HQ recruitment and combat in isolation from the separate
         // depot, research and resupply scenarios.
@@ -99,45 +103,57 @@ namespace Crossing
         private static int RecruitHeavy(Duel d, int seat)
         {
             int hq = Own(d, seat, Hull.Base).Id;
-            var p = Shelf(seat);
-            Order(d, seat, Maneuver.Rally, hq, p.X, p.Y);
+            var p = d.View(seat).Layout.Approach(1, seat);
+            Scenario.Order(d, seat, new Directive(Maneuver.Rally, hq, p.X, p.Y, flags: OrderFlags.Exact));
             Order(d, seat, Maneuver.Train, hq, (int)Hull.Heavy);
             Advance(d, d.Config.Duration(Hull.Heavy));
             return Own(d, seat, Hull.Heavy).Id;
         }
 
-        // Approach the rear HQ from the north, between HQ and Heavy range.
-        // Hold fire on the road so neither side spends rounds on passing units.
+        // The HQ and lead can engage from their hull edges, even on the
+        // northern flank. Keep the drill under orders until the focus shot.
         private static void ApproachHQ(Duel d, int seat, int heavy)
         {
             int enemy = 1 - seat;
-            foreach (var unit in d.View(enemy).Units.Where(u => u.Seat == enemy && u.Kind == Hull.Patrol))
+            foreach (var unit in d.View(enemy).Units.Where(u => u.Seat == enemy && RidgeStanding.Armed(u.Kind)))
                 Order(d, enemy, Maneuver.Stance, unit.Id, (int)FirePolicy.Hold);
             Order(d, seat, Maneuver.Stance, heavy, (int)FirePolicy.Hold);
-            var home = RidgeLayout.Home(enemy);
+            var home = new RidgeSite(Own(d, enemy, Hull.Base));
             int range = (d.Config.Range(Hull.Heavy) + d.Config.Range(Hull.Base)) / 2;
-            var gun = (home.X, home.Y - range);
+            // Leave the centre clear for the crew at its original berth.
+            int flank = (enemy == 1 ? -1 : 1) * (home.HalfX - RidgeLayout.LaneHalfWidth);
+            var gun = (home.X + flank, home.Y - range);
             March(d, seat, heavy, gun);
-            Until(d, TravelTicks(d, seat, heavy, gun) + 1000, () => At(Actor(d, seat, heavy), gun),
-                "Heavy failed to reach the rear HQ");
+            Until(d, OrderedTravelTicks(d, seat, heavy, gun) + 1000, () =>
+                At(Actor(d, seat, heavy), gun) && d.View(seat).Units.Any(c => c.Id == home.Id),
+                "Heavy failed to reach and scout the rear HQ");
         }
 
         private static void RidgeSiege(bool finish)
         {
-            var d = Match(SiegeRules());
+            var d = OpenNearBypass(SiegeRules(), solo: false);
             int builder = Own(d, 1, Hull.Worker).Id;
             int hq = Own(d, 1, Hull.Base).Id;
-            int other = d.View(1).Units.First(u => u.Kind == Hull.Worker && u.Id != builder).Id;
-            Order(d, 1, Maneuver.Build, builder, 4, (int)Hull.Depot);
+            // Use the worker on the northern face for the later focus check.
+            int other = d.View(1).Units.Where(u => u.Seat == 1 && u.Kind == Hull.Worker && u.Id != builder)
+                .OrderBy(u => u.Y).First().Id;
+            var lot = BypassDepot(d, builder);
+            Order(d, 1, Maneuver.PlaceDepot, builder, lot.X, lot.Y);
+            var claim = Actor(d, 1, builder);
+            var stand = (claim.TargetX, claim.TargetY);
+            var lotSite = new RidgeSite(0, 1, Hull.Depot, lot.X, lot.Y, scale: claim.Scale);
+            Require(lotSite.WorkFrontage(d.View(1).Layout).Contains(stand), "Invalid depot work position");
             int paid = d.View(1).Stock;
             Require(paid == d.Config.StartAlloy - d.Config.Price(Hull.Depot) &&
-                !d.Apply(1, new Directive(Maneuver.Build, other, 4, (int)Hull.Depot)) &&
+                !d.Apply(1, new Directive(Maneuver.PlaceDepot, other, lot.X, lot.Y)) &&
+                !d.Apply(0, new Directive(Maneuver.PlaceDepot, other, lot.X, lot.Y)) &&
                 !d.Apply(1, new Directive(Maneuver.Build, other, 1, (int)Hull.Depot)) &&
                 !d.View(1).Units.Any(u => u.Kind == Hull.Depot), "Duplicate or remote construction");
-            Until(d, TravelTicks(d, 1, builder, RidgeLayout.Build(1, true)) + 1000, () => d.View(1).Units.Any(u => u.Kind == Hull.Depot), "Builder did not arrive");
+            Until(d, OrderedTravelTicks(d, 1, builder, stand) + 1000,
+                () => Actor(d, 1, builder).FoundationId > 0, "Builder did not arrive");
             var site = Own(d, 1, Hull.Depot);
-            Require(At(Actor(d, 1, builder), RidgeLayout.Build(1, true)) &&
-                At(site, RidgeLayout.Expansion(1)) && site.BuildTicks > 0 &&
+            Require(At(Actor(d, 1, builder), stand) &&
+                At(site, lot) && Actor(d, 1, builder).FoundationId == site.Id && site.BuildTicks > 0 &&
                 !d.Apply(1, new Directive(Maneuver.Train, site.Id, (int)Hull.Worker)), "Foundation active too early");
             // Leave a substantial unfinished shell at elimination.
             if (!finish)
@@ -152,26 +168,30 @@ namespace Crossing
                 d.View(1).Stock == paid, "Interrupted building advanced or refunded a placed foundation");
             if (finish)
             {
-                Order(d, 1, Maneuver.Build, builder, 4, (int)Hull.Depot);
+                Order(d, 1, Maneuver.ResumeSite, builder, site.Id);
                 Advance(d, site.BuildTicks + 1);
                 var depot = Actor(d, 1, site.Id);
                 Require(depot.BuildTicks == 0 && depot.Health == depot.Maximum && d.View(1).Stock == paid,
                     "Resuming the paid foundation lost work or spent twice");
             }
 
+            var west = d.View(0).Layout.Approach(1, 0);
+            var east = d.View(0).Layout.Approach(1, 1);
             int heavy = RecruitHeavy(d, 0);
-            Until(d, TravelTicks(d, 0, heavy, Shelf(0)) + 1000, () => At(Actor(d, 0, heavy), Shelf(0)), "Heavy failed to rally");
+            Until(d, OrderedTravelTicks(d, 0, heavy, west) + 1000, () => At(Actor(d, 0, heavy), west), "Heavy failed to rally");
             Require(!d.Apply(0, new Directive(Maneuver.Attack, heavy, hq)), "Target acquired through fog");
             Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Hold);
-            March(d, 0, heavy, Shelf(1));
-            Until(d, 1700, () => At(Actor(d, 0, heavy), Shelf(1)), "Heavy failed to cross north");
+            March(d, 0, heavy, east);
+            Until(d, 1700, () => At(Actor(d, 0, heavy), east), "Heavy failed to cross north");
             ApproachHQ(d, 0, heavy);
             // Put a second target between the gun and HQ to exercise focus.
-            var home = RidgeLayout.Home(1);
-            var decoy = (home.X, home.Y - 6000);
+            var home = new RidgeSite(Own(d, 1, Hull.Base));
+            var decoy = (X: Actor(d, 0, heavy).X, Y: home.Y - home.HalfY - home.Scale.Service(Hull.Worker));
             March(d, 1, other, decoy);
-            Until(d, TravelTicks(d, 1, other, decoy) + 300, () => At(Actor(d, 1, other), decoy),
+            Until(d, OrderedTravelTicks(d, 1, other, decoy) + 300, () => At(Actor(d, 1, other), decoy),
                 "Closer target failed to arrive");
+            Require(d.View(0).Units.Any(c => c.Id == other) && Actor(d, 0, heavy).Y < decoy.Y &&
+                decoy.Y < home.Y - home.HalfY, "Closer worker missing from the firing lane");
             Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Free);
             Order(d, 0, Maneuver.Attack, heavy, hq);
             Until(d, 600, () => d.View(0).Events.Any(e => e.Source == heavy && e.Target == hq),
@@ -210,8 +230,9 @@ namespace Crossing
             Require(d.View(1).Units.Count(u => u.Seat == 1 && u.Kind == Hull.Worker) == workers + 1,
                 "Surviving depot cannot replace workers");
             Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Hold);
-            March(d, 0, heavy, Shelf(1));
-            Until(d, TravelTicks(d, 0, heavy, Shelf(1)) + 1000, () => At(Actor(d, 0, heavy), Shelf(1)),
+            var approach = (lot.X, lot.Y - d.Config.Range(Hull.Heavy));
+            March(d, 0, heavy, approach);
+            Until(d, OrderedTravelTicks(d, 0, heavy, approach) + 1000, () => At(Actor(d, 0, heavy), approach),
                 "Heavy failed to return to surviving depot");
             Order(d, 0, Maneuver.Attack, heavy, site.Id);
             Until(d, 1400, () => d.Winner >= 0, "Surviving depot immune to siege");
@@ -222,15 +243,17 @@ namespace Crossing
 
         private static void RidgeTrade()
         {
-            var d = Match(SiegeRules(), solo: true);
+            var d = OpenNearBypass(SiegeRules(), solo: true);
             int left = RecruitHeavy(d, 0), right = RecruitHeavy(d, 1);
             int west = Own(d, 0, Hull.Base).Id, east = Own(d, 1, Hull.Base).Id;
-            int rally = Math.Max(TravelTicks(d, 0, left, Shelf(0)), TravelTicks(d, 1, right, Shelf(1)));
-            Until(d, rally + 1000, () => At(Actor(d, 0, left), Shelf(0)) && At(Actor(d, 1, right), Shelf(1)),
+            var leftBank = d.View(0).Layout.Approach(1, 0);
+            var rightBank = d.View(1).Layout.Approach(1, 1);
+            int rally = Math.Max(OrderedTravelTicks(d, 0, left, leftBank), OrderedTravelTicks(d, 1, right, rightBank));
+            Until(d, rally + 1000, () => At(Actor(d, 0, left), leftBank) && At(Actor(d, 1, right), rightBank),
                 "Paired rallies");
-            March(d, 0, left, Shelf(1));
-            March(d, 1, right, Shelf(0));
-            Until(d, 1700, () => At(Actor(d, 0, left), Shelf(1)) && At(Actor(d, 1, right), Shelf(0)),
+            March(d, 0, left, rightBank);
+            March(d, 1, right, leftBank);
+            Until(d, 1700, () => At(Actor(d, 0, left), rightBank) && At(Actor(d, 1, right), leftBank),
                 "Paired northern crossing");
             Advance(d, RidgeStats.Period(Hull.Heavy));
             var wounded = Actor(d, 0, left);

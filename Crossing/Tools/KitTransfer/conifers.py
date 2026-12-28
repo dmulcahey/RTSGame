@@ -16,9 +16,9 @@ TREES = ("Fir", "FirSlim", "FirWide", "Larch", "LarchSlim", "LarchWide")
 # A refreshed companion alone cannot supersede a needle stream.
 STUDY = "083fd09065af88c4ff2523e3a348ae4938ef21d2a40db0b8a12399d5e17ba4ff"
 REBUILT = {
-    "Fir": "169f5bb799922e25df3cad8e93aaaf8b2e48da15f935bb6a3bdddd313814edd9",
-    "FirWide": "fc3463082e09e67401b9a988df2306ada52f9d7dd68788e5112e6249867061d2",
-    "LarchWide": "ab5c8f1e77addcddb6eb53a0cc0b74c5aafa3b77e5485587b4131cbb0f77cc65"
+    "Fir": "e859e8f1d188b0d0f641966e7e6fb3118ee959a417c775f0db44293ebef861ef",
+    "FirWide": "88ecad2619c8f28518ab0bf44c01df3fa2dfde5fea89160be53eba2fb1ea7d2d",
+    "LarchWide": "90db3e4125248021708884bc7cb180aa64ccd346d58ede7807b56978248910b5"
 }
 
 

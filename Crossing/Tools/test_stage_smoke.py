@@ -74,7 +74,7 @@ class StageSmoke(unittest.TestCase):
         return (LOBBY+
                 f"Stage geometry marginMm={survey['marginMm']} topMm={survey['topMm']} bottomMm={survey['bottomMm']} "
                 f"expectedWidth={survey['width']} expectedHeight={survey['height']} expectedBoard=A0001111 "
-                "sameSurvey=True expanded=True rich=True freePlacement=True mainReaches=9 channelDriftMm=52000 cliffWalls=31\n"
+                "sameSurvey=True sameLots=True sameRoots=True expanded=True rich=True freePlacement=True mainReaches=9 channelDriftMm=52000 cliffWalls=31\n"
                 f"Stage defaults ordinary=True defaults=True standardRules=DEF01234 guardSpeedMmPerSecond={survey['guardSpeedMmPerSecond']} "
                 f"local={catalogue}\n"
                 f"Stage menu draws=-7,1 repeated=False board=A0001111 v={survey['version']} "
@@ -83,8 +83,9 @@ class StageSmoke(unittest.TestCase):
                 "channelVertices=32000 channelIndices=90000 channelTriangles=30000 "
                 f"channelEndMm={survey['basinEndMm']} channelSpanMm=131000 habitat=True heights=True foliage=True\n"
                 "Stage landform acrossMm=700 alongMm=1020 shoreRiseMm=3250 dry=True approach=-200000,-389000\n"
-                "Stage ground floor=True litter=True ballast=True shader=Crossing/ValleySurface\n"
+                "Stage ground floor=True litter=True ballast=True loam=True track=True shader=Crossing/ValleySurface\n"
                 "Stage inspection patrol=13 seat=0 at=-201000,-32000\n"
+                "Stage highland sampled=7 mainCrownViews=2 overviewCrownViews=2 pixels=unknown\n"
                 "Stage menu complete frames=541 tick=541 applied=2 replay="+"A"*64+"\n"
                 "Input System module state changed to: Shutdown.\n")
 
@@ -107,7 +108,7 @@ class StageSmoke(unittest.TestCase):
 
     def test_ordinary_menu_needs_real_bank_materials(self):
         # A valid signed build can ship the assets but skip the floor or
-        # either scan on a default roll. Keep this independent of Watch.
+        # a scan on a default roll. Keep this independent of Watch.
         survey = smoke.fresh_survey(smoke.ROOT)
         version = survey["version"]
         text = self.menu_log(survey)
@@ -122,10 +123,10 @@ class StageSmoke(unittest.TestCase):
         self.assertTrue(smoke.menu_result(repeat, [-7, 1])["repeated"])
         with self.assertRaisesRegex(ValueError, "entropy"):
             smoke.menu_result(repeat, [-7, 2])
-        for key in ("floor", "litter", "ballast"):
+        for key in ("floor", "litter", "ballast", "loam", "track"):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "presentation fallback"):
                 smoke.menu_result(text.replace(key+"=True", key+"=False"))
-        for original, changed in (("pov=-1", "pov=0"), ("relief=True", "relief=False"),
+        for original, changed in ((" loam=True track=True", ""), ("pov=-1", "pov=0"), ("relief=True", "relief=False"),
                                   ("sky=Day", "sky=Night"),
                                   ("acrossMm=700", "acrossMm=0"), ("alongMm=1020", "alongMm=0"),
                                   ("shoreRiseMm=3250", "shoreRiseMm=0"), ("dry=True", "dry=False"),
@@ -136,6 +137,17 @@ class StageSmoke(unittest.TestCase):
                 smoke.menu_result(text.replace(original, changed))
         with self.assertRaises(ValueError):
             smoke.menu_result(text+text)
+
+    def test_woodlot_and_reflected_trees_cannot_replace_highland_draws(self):
+        text = self.menu_log(smoke.fresh_survey(smoke.ROOT))
+        key = "Stage highland sampled=7 mainCrownViews=2 overviewCrownViews=2 pixels=unknown"
+        self.assertEqual(smoke.menu_result(text)["highland"],
+                         dict(sampled=7, mainCrownViews=2, overviewCrownViews=2, pixels=None))
+        for bad in ("", key.replace("mainCrown", "reflectionCrown"), key.replace("sampled=7", "sampled=6"),
+                    key.replace("overviewCrownViews=2", "overviewCrownViews=0"), key.replace("pixels=unknown", "pixels=1"),
+                    key.replace("mainCrownViews=2", "mainCrownViews=1"), key.replace("mainCrownViews=2", "mainCrownViews=8")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(key, bad))
 
     def test_current_label_needs_standard_extents_and_live_geometry(self):
         # No player launch. Even a consistent fake width in both runtime
@@ -160,7 +172,7 @@ class StageSmoke(unittest.TestCase):
                    mainReaches=0, channelDriftMm=0, cliffWalls=0, bankVertices=0, bankWidthMm=1000,
                    channelVertices=0, channelEndMm=0, channelSpanMm=51999, rules="AA000000",
                    standardRules="ABC01234", guardSpeedMmPerSecond=survey["guardSpeedMmPerSecond"]+1)
-        for key in ("sameSurvey", "expanded", "rich", "freePlacement", "habitat", "heights", "foliage",
+        for key in ("sameSurvey", "sameLots", "sameRoots", "expanded", "rich", "freePlacement", "habitat", "heights", "foliage",
                     "ordinary", "defaults"):
             bad[key] = False
         for key, value in bad.items():

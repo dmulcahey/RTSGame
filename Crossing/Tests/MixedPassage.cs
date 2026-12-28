@@ -25,16 +25,31 @@ namespace Crossing
             foreach (bool fog in new[]{false,true})
             {
                 var cfg=RiverSettings(fog);
-                var d=Match(cfg);
+                var d=DeployedMatch(cfg);
                 var m=d.View(seat).Layout;
                 int direction=seat==0 ? 1 : -1;
                 int gun=d.SpanFixture(seat,Hull.Heavy,0,-direction*6000);
-                int fitter=d.SpanFixture(seat,Hull.Worker,0,-direction*RidgeMap.ApproachOffset);
+                int fitter=StageBridgeWorker(d,seat,0);
+                // The largest vehicle sets the file spacing. A 2.4 m file
+                // wedged the Guard inside the Heavy's swept clearance at
+                // tick zero, before a cut could exercise any travel.
+                int flank=m.Scale.Gap(Hull.Heavy,Hull.Heavy);
                 int[] group={
-                    d.SpanFixture(seat,Hull.Scout,0,-direction*17000,-2400),
+                    d.SpanFixture(seat,Hull.Scout,0,-direction*17000,-flank),
                     d.SpanFixture(seat,Hull.Patrol,0,-direction*17000,0),
-                    d.SpanFixture(seat,Hull.Heavy,0,-direction*17000,2400)
+                    d.SpanFixture(seat,Hull.Heavy,0,-direction*17000,flank)
                 };
+                foreach(int id in group)
+                {
+                    var u=Actor(d,seat,id);
+                    Require(RidgeConvoy.Fits(m,u.Kind,u.X,u.Y) && group.All(other=>
+                    {
+                        if(other==id) return true;
+                        var v=Actor(d,seat,other);
+                        long dx=u.X-v.X,dy=u.Y-v.Y,gap=m.Scale.Gap(u.Kind,v.Kind);
+                        return dx*dx+dy*dy>=gap*gap;
+                    }),$"Invalid mixed crossing formation at {u.Kind} {id}");
+                }
                 (int X,int Y) Goal(int i) => (OriginX+direction*(20000-2100*i),m.MainY);
                 // One March per living member is the command stream produced
                 // by the formation panel. Stop detaches the slow specialist.
@@ -46,12 +61,17 @@ namespace Crossing
                 {
                     var c=warning.Units.Single(u=>u.Id==id);
                     Require(c.RouteHeld==fog && (!fog || c.Standby==Standby.Unsafe),
-                        $"Seat {seat} member {id} did not respect route knowledge under fog={fog}");
+                        $"Seat {seat} {c.Kind} {id} did not respect route knowledge under fog={fog}: "+
+                        $"{c.State}/{c.Standby} held={c.RouteHeld} at {(c.X,c.Y)} to {(c.TargetX,c.TargetY)}, corners {string.Join(';',d.OrderedNorth(id))}");
                 }
                 Order(d,seat,Maneuver.Stop,group[2]);
                 var stop=d.PassageLocation(group[2]);
                 Advance(d,warning.Passages[0].Warning);
                 Require(!d.View(seat).Layout.Open(0),"Cut never took effect");
+                // The breach gun occupies the surviving ramp. Clear it by
+                // order before the worker rebuilds the original landing.
+                var refuge=(X:OriginX-direction*(Bank+2*flank),Y:m.MainY-RidgeMap.BridgeHalfWidth-flank);
+                March(d,seat,gun,refuge);
                 if(fog)
                 {
                     for(int i=0;i<2;i++)
@@ -90,7 +110,9 @@ namespace Crossing
                 var arrived=ShelterPacket(d,seat);
                 Require(restore && crossed.All(c=>c) && finished && arrived.Layout.Open(0) &&
                     group.All(id=>!arrived.Units.Single(c=>c.Id==id).RouteHeld),
-                    $"Incomplete mixed detour seat={seat}, fog={fog}, positions={d.PassageLocation(group[0])}/{d.PassageLocation(group[1])}");
+                    $"Incomplete mixed detour seat={seat}, fog={fog}, positions={d.PassageLocation(group[0])}/{d.PassageLocation(group[1])}, "+
+                    $"crossed={crossed[0]}/{crossed[1]} restore={restore} open={arrived.Layout.Open(0)} "+
+                    $"gun={d.PassageLocation(gun)} fitter={d.PassageLocation(fitter)} {Actor(d,seat,fitter).Standby}");
             }
             Console.WriteLine("PASS mixed cut both banks: private warning, safe bypass or held, manual release, detachment and opening during detour");
         }

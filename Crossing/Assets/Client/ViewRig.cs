@@ -81,6 +81,40 @@ namespace Crossing
         private static readonly int PlantCut = Shader.PropertyToID("_RidgePlantAperture");
         private static readonly int PlantClearance = Shader.PropertyToID("_RidgePlantClearance");
         private Vector4 plantClearance;
+
+        // One small uniform block for the nearest ground crew. This is a
+        // screen-detail budget, independent of roster and selection sizes.
+        internal const int CrewLimit=8;
+        private static readonly int PlantCrew=Shader.PropertyToID("_RidgePlantCrew");
+        private static readonly int PlantBounds=Shader.PropertyToID("_RidgePlantBounds");
+        private static readonly int PlantCount=Shader.PropertyToID("_RidgePlantCount");
+        private static readonly Vector4[] EmptyCrew=new Vector4[CrewLimit];
+        private Vector4[]? plantCrew;
+        private Vector4 crewBounds;
+        internal int CrewCount { get; set; }
+
+        internal void PublishCrew(Vector4[] windows,int count)
+        {
+            if(windows.Length!=CrewLimit || count<1 || count>CrewLimit)
+                throw new System.ArgumentOutOfRangeException(nameof(count));
+            var bounds=new Vector4(float.PositiveInfinity,float.PositiveInfinity,
+                float.NegativeInfinity,float.NegativeInfinity);
+            for(int i=0;i<count;i++)
+            {
+                var p=windows[i];
+                // Include the feather and the maximum near-lens widening.
+                float extent=2.1f*p.w;
+                bounds.x=Mathf.Min(bounds.x,p.x-extent);
+                bounds.y=Mathf.Min(bounds.y,p.y-extent);
+                bounds.z=Mathf.Max(bounds.z,p.x+extent);
+                bounds.w=Mathf.Max(bounds.w,p.y+extent);
+            }
+            System.Array.Clear(windows,count,CrewLimit-count);
+            plantCrew=windows;
+            crewBounds=bounds;
+            CrewCount=count;
+        }
+
         internal Vector4 PlantAperture { get; set; }
         internal int Apertures { get; set; }
         internal void OpenAperture(float x,float y,float near,float radius)
@@ -276,6 +310,12 @@ namespace Crossing
             Shader.SetGlobalVector(PlantClearance,plantClearance);
             if(Apertures!=0) apertureIndex.Bind();
             if(PlantAperture.w>0) Shader.SetGlobalVector(PlantCut,PlantAperture);
+            if(CrewCount>0)
+            {
+                Shader.SetGlobalVectorArray(PlantCrew,plantCrew!);
+                Shader.SetGlobalVector(PlantBounds,crewBounds);
+                Shader.SetGlobalInteger(PlantCount,CrewCount);
+            }
         }
 
         private void UnbindApertures()
@@ -283,6 +323,12 @@ namespace Crossing
             Shader.SetGlobalVector(PlantClearance,Vector4.zero);
             if(Apertures!=0) apertureIndex.Unbind();
             if(PlantAperture.w>0) Shader.SetGlobalVector(PlantCut,Vector4.zero);
+            if(CrewCount>0)
+            {
+                Shader.SetGlobalInteger(PlantCount,0);
+                Shader.SetGlobalVector(PlantBounds,Vector4.zero);
+                Shader.SetGlobalVectorArray(PlantCrew,EmptyCrew);
+            }
         }
 
         private void BeginApertures(ScriptableRenderContext context,Camera camera)
@@ -293,7 +339,7 @@ namespace Crossing
                 if (apertureDepth++ == 1) UnbindApertures();
                 return;
             }
-            if(camera!=Tactical || (plantClearance.y<=0 && Apertures==0 && PlantAperture.w<=0)) return;
+            if(camera!=Tactical || (plantClearance.y<=0 && Apertures==0 && PlantAperture.w<=0 && CrewCount==0)) return;
             if(Apertures!=0) apertureIndex.Upload(apertures,Apertures);
             BindApertures();
             apertureDepth = 1;

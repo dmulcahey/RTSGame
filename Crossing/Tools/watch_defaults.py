@@ -16,7 +16,7 @@ from workspace import unique
 def controls(config):
     result = {}
     for key, value in config.items():
-        if value is None:
+        if value is None or key == "allocation_only":  # Verification scope only. Same guarded lobby player.
             continue
         if isinstance(value, list):
             value = ",".join(map(str, value))
@@ -527,7 +527,9 @@ def observe(folder, args, fields):
     defaults = args.configuration == "defaults"
     selected, differences, policy = profile(text, defaults)
     require(0 < policy["pairedDraws"] < 2**31 and (args.workload or
-            policy["pairedDraws"] == args.paired_draws and 0 <= args.starts < args.paired_draws),
+            policy["pairedDraws"] == args.paired_draws and
+            (args.starts is None and 0<=int(fields["starts"])<args.paired_draws if getattr(args,"fresh_menu",False)
+             else 0 <= args.starts < args.paired_draws)),
             "Paired deployment count disagrees with the live player")
     phases = probes(text, "Watch device ", "phase configuration width height scale fps vsync high aa dynamic "
                     "profile input presentation capture settings locked")
@@ -879,14 +881,15 @@ def require_activation(native, *, crossfire=False):
 
 
 def diagnostic_run(args, backend, overrides):
-    return bool(getattr(args,"live_desk",False) or overrides or args.verify_live_issues or not args.record or
+    return bool(getattr(args,"live_desk",False) or getattr(args,"allocation_only",False) or
+                overrides or args.verify_live_issues or not args.record or
                 args.metal_walkers != "production" or backend != "IL2CPP" or
                 args.graphics not in ("native", "build"))
 
 
 def configuration(folder, args, run, text, runtime, device, differences):
     """Separate intentional controls from observed activation and unavailable evidence."""
-    plants = watch_experiment.direct_plants(text)
+    plants = watch_experiment.routed_plants(text)
     paths, _, _ = watch_experiment.check_paths(
         folder, dict(visibility="shared", wear="region", traces="mesh"), text)
     paths["plants"] = plants["path"]
@@ -927,7 +930,9 @@ def configuration(folder, args, run, text, runtime, device, differences):
     if run["architecture"] == "unknown":
         unknown.append("architecture")
     executions = dict(**watch_experiment.execution(text, paths), walkerSnapshots=walkers,
-                      plants=plants["viewerRows"], plantProbeRows=plants["probeRows"])
+                      plants=plants["viewerRows"], plantProbeRows=plants["probeRows"],
+                      plantIndexedMain=plants["indexedMain"], plantIndexedMirror=plants["indexedMirror"],
+                      plantPlans=plants["plans"])
     if not plants["viewerRows"]:
         unknown.append("plantSubmission")
     traces = native_traces(text, device["overrides"], args.cycles)

@@ -23,6 +23,27 @@ namespace Crossing
         public static int Landing=>LandingFor(RidgeScale.Default);
         public static int LandingFor(RidgeScaleSnapshot scale)=>scale.Marine.FerryDistance+StepFor(scale);
 
+        // The planner can check physical shore access against the same
+        // outward steps. Only the releasing crew can claim an actual route.
+        internal static bool Disperse(int gap,int waiting,Func<int,int,bool> clear)
+        {
+            // Three single-gap stands fit the inland semicircle. For a
+            // larger unloading, fill an outer arc first. Its 30-degree
+            // rays clear the preceding stand by 2*gap*sin(30°). Account
+            // for the millimetres lost when projecting onto the wire.
+            int distance=gap+2;
+            if(waiting>=3)
+            {
+                if(clear(2*distance,0)) return true;
+                int offset=(int)Math.Round(Math.Sqrt(3)*distance);
+                if(clear(offset,distance) || clear(offset,-distance) ||
+                   clear(distance,offset) || clear(distance,-offset)) return true;
+            }
+            if(clear(distance,0) || clear(0,distance) || clear(0,-distance)) return true;
+            int diagonal=(int)Math.Ceiling(distance/Math.Sqrt(2));
+            return clear(diagonal,diagonal) || clear(diagonal,-diagonal);
+        }
+
         public static (int X,int Z) Station(Side side,int slot)=>Station(RidgeScale.Default.For(side,Hull.Ferry),slot);
 
         public static (int X,int Z) Station(RidgeSize ferry,int slot)
@@ -339,23 +360,9 @@ namespace Crossing
                 crew.State=Work.Move;
                 return true;
             }
-            // Three single-gap stands fit the inland semicircle. For a
-            // larger unloading, fill an outer arc first. Its 30-degree
-            // rays clear the preceding stand by 2*gap*sin(30°). Account
-            // for the millimetres lost when projecting onto the wire.
-            int distance=gap+2;
             int waiting=0;
             foreach(var next in room.Guests) if(next.Leaving) waiting++;
-            if(waiting>=3)
-            {
-                if(ClearTo(2*distance,0)) return;
-                int offset=(int)Math.Round(Math.Sqrt(3)*distance);
-                if(ClearTo(offset,distance) || ClearTo(offset,-distance) ||
-                   ClearTo(distance,offset) || ClearTo(distance,-offset)) return;
-            }
-            if(ClearTo(distance,0) || ClearTo(0,distance) || ClearTo(0,-distance)) return;
-            int diagonal=(int)Math.Ceiling(distance/Math.Sqrt(2));
-            if(!ClearTo(diagonal,diagonal)) ClearTo(diagonal,-diagonal);
+            RidgeGangway.Disperse(gap,waiting,ClearTo);
         }
     }
 }

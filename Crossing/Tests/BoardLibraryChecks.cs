@@ -85,6 +85,17 @@ namespace Crossing
                 writer.Write(site.X);
                 writer.Write(site.Y);
             }
+            // Root sockets and their flare sizes govern travel and founding
+            // clearance. They can change even when all surveyed lots survive.
+            writer.Write(RidgeMap.FlareMmPerMetre);
+            writer.Write(RidgeMap.MinFlare);
+            writer.Write(RidgeMap.MaxFlare);
+            foreach(var stem in map.HighlandForest())
+            {
+                writer.Write(stem.X);
+                writer.Write(stem.Y);
+                writer.Write(stem.Radius);
+            }
             writer.Flush();
             return Convert.ToHexString(SHA256.HashData(bytes.GetBuffer().AsSpan(0,(int)bytes.Length)));
         }
@@ -111,6 +122,11 @@ namespace Crossing
                 !map.Contains(coast.Left,coast.Top-1) && !map.Contains(coast.Right,coast.Bottom+1) &&
                 DirectiveCodec.Point(coast.Left,coast.Top) && DirectiveCodec.Point(coast.Right,coast.Bottom),
                 $"Command bounds disagree with the coastal chart on {map.Code}");
+            // Drainage may use the entire catchment to choose its course.
+            // No reach may be published in the outer coastal triangles.
+            foreach(var reach in map.Tributaries)
+                Require(Math.Abs(reach.X-RidgeLayout.OriginX)+RidgeMap.ReliefCollar<=map.LandMargin,
+                    $"Inland channel meets the side sound on {map.Code} at {reach.X}");
             int exposed=0;
             foreach(var cut in coast.Cuts)
             {
@@ -129,7 +145,47 @@ namespace Crossing
                     $"Broken rock and water contact on {map.Code} at {lip}");
             }
             Require(exposed>0,$"Missing exposed shore rock on {map.Code}");
+
+            // Cheap whole-map regression on the two public survey fixtures.
+            // Sample the actual waterline, independent of the construction
+            // margin. Broad bays must survive across several transects, with
+            // separate headlands and different returns on opposite sides.
+            // Revisit these proportions when the basin scale changes.
+            const int rows=32,pitch=8000;
+            int depth=coast.Bottom-coast.ShelfTop;
+            int Inset(int edge,int direction,int y)
+            {
+                int distance=0;
+                while(distance<(coast.Right-coast.Left)/2 && coast.Wet(edge+direction*distance,y))
+                    distance+=pitch;
+                return distance;
+            }
+            bool OpenCoast(int[] a,int[] b)
+            {
+                int deep=0,offset=0;
+                for(int i=0;i<rows;i++)
+                {
+                    if(Math.Max(a[i],b[i])>depth/3) deep++;
+                    offset+=Math.Abs(a[i]-b[i]);
+                }
+                return deep>=rows/8 && offset>=rows*depth/12 &&
+                    a.Max()-a.Min()>depth/6 && b.Max()-b.Min()>depth/6;
+            }
+            var west=new int[rows];
+            var eastBank=new int[rows];
+            for(int i=0;i<rows;i++)
+            {
+                int y=coast.ShelfTop+(2*i+1)*depth/(2*rows);
+                west[i]=Inset(coast.Left,1,y);
+                eastBank[i]=Inset(coast.Right,-1,y);
+            }
+            Require(OpenCoast(west,eastBank),$"Boxed or mirrored coast on {map.Code}");
+            int[] Boxed(int[] bank)=>bank.Select(d=>Math.Min(d,depth/4)).ToArray();
+            Require(!OpenCoast(west,west) && !OpenCoast(Boxed(west),Boxed(eastBank)),
+                "Asymmetric bay check accepted a mirrored or clipped coast");
         }
+
+        private const string WideSurveyWitness="5D706D3C7B4A94B911AE7EED01DEB3064452DAEF31A92CFE22E1D260E5A59D84";
 
         // The public blueprint, raw survey and deployed view must agree.
         // Reject an obsolete header even when the fields and checksum are valid.
@@ -144,10 +200,13 @@ namespace Crossing
                 Require(actual==expected,
                     $"Physical survey changed for v{RidgeMap.Version} {map.Code}: {actual}");
             }
-            CheckPhysical(last,"6E169C2F3706958C56E31418D7549EFFD5C348C17DB16F554CB9662E36B3225F");
+            // A physically dry approach can lose its exit after grading.
+            // Check all six founding sites on the finished wide survey.
+            Require(last.Playable(),$"Unusable crossing approaches on {last.Code}");
+            CheckPhysical(last,WideSurveyWitness);
             // The compact opening also exercises a deposit near a workshop
             // whose swept footprint must clear the earlier ore sites.
-            CheckPhysical(RidgeMap.Generate(68231,true),"449D6DFF1C1BEDAAD4F8513117DEF161E1B0A48D8FB2EC9940238ADF6663F8CD");
+            CheckPhysical(RidgeMap.Generate(68231,true),"2CE833A852501E52D25D69F6164096256BDF527831DF6D5184477CBC67C758BA");
             Require(!first.Expanded && !first.Rich && last.Expanded && last.Rich &&
                 last[extension]-first[extension]+1==4*RidgeMap.ShelfVariants,
                 "Missing resource settings or survey shapes");
@@ -159,7 +218,9 @@ namespace Crossing
                 var wire=new RidgeMap(raw);
                 Require(line.StartsWith(RidgeMap.Version.ToString(CultureInfo.InvariantCulture)+",",StringComparison.Ordinal) &&
                     wire.SameSurvey(survey) && wire.Code==survey.Code &&
+                    wire.HighlandForest().SequenceEqual(survey.HighlandForest()) &&
                     RidgeMap.TryBlueprint(line,out var copy) && copy.SameSurvey(survey) && copy.Blueprint()==line &&
+                    copy.HighlandForest().SequenceEqual(survey.HighlandForest()) &&
                     copy.Coast.Cuts.ToArray().SequenceEqual(survey.Coast.Cuts.ToArray()) && copy.Coast.Seams.SequenceEqual(survey.Coast.Seams) &&
                     copy.Coast.Shoals.SequenceEqual(survey.Coast.Shoals),
                     $"Survey, public wire or terrain changed across reload {survey.Code}");
@@ -167,7 +228,8 @@ namespace Crossing
                 var physical=wire.Scale.With(new RidgeScaleEdit(worker.Key,width:3*wire.Scale.Wall(Hull.Worker)));
                 var changed=wire.WithScale(physical);
                 Require(!wire.SameSurvey(changed) && changed.ForDeployment().SameSurvey(changed) &&
-                    changed.WithScale(wire.Scale).SameSurvey(survey),"Scale change lost the survey or reused stale geometry");
+                    changed.Playable() && changed.WithScale(wire.Scale).SameSurvey(survey),
+                    $"Scale change lost a supported opening or reused stale geometry on {wire.Code}");
 
                 string payload=line[line.IndexOf(',')..];
                 foreach(int wrong in new[]{RidgeMap.Version-1,RidgeMap.Version+1})
@@ -194,6 +256,24 @@ namespace Crossing
         private static void FreshCoasts()
         {
             int cover=RidgeConfig.Standard.CoverCount;
+            // Compact 1 was refused when the nearest and largest eastern
+            // districts coincided. Confirm the original draw, an actual
+            // Watch opening, and rejection of a deliberately blocked haul.
+            Require(RidgeMap.TryRollBoard(1,true,cover,null,out var inlet) &&
+                inlet.SourceSeed==1 && inlet.Playable(RidgeConfig.Standard) &&
+                inlet.SameSurvey(RidgeMap.Generate(1,true,cover)),"Lost the compact inland opening");
+            var live=Scenario.Watch(Side.FarShore,RidgeConfig.Standard,inlet,0);
+            var east=live.Observe(1);
+            var home=RidgeHomestead.FoundingHQ(east,1);
+            Require(home!=null && (home.X,home.Y)==inlet.Pad(east.HomePad),"Changed the selected eastern district");
+            var yard=new RidgeSite(home!);
+            int lane=RidgeLayout.SlotCount/2;
+            var load=east.Layout.OpeningPickup(RidgeLayout.HomeNode(east.HomePad),lane);
+            var door=yard.Delivery(lane,false);
+            var wall=new RidgeSite(-1,1,Hull.Tower,door.X,door.Y,scale:inlet.Scale);
+            var blocked=east.Layout.WithSites(new[]{yard,wall},east.Layout.Supports);
+            bool Clear(RidgeMap field)=>RidgeConvoy.Clear(field,Hull.Worker,load.X,load.Y,door.X,door.Y);
+            Require(Clear(east.Layout) && !Clear(blocked),"Changed district bypassed the blocked delivery lane");
             var field=RidgeConfig.Setting(RidgeConfig.CoverIndex);
             int change=cover==field.Min ? field.Max : field.Min;
             foreach(int seed in new[]{int.MinValue,-76039,int.MaxValue})

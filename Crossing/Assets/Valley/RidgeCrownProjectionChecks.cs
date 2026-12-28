@@ -53,6 +53,15 @@ namespace Crossing
                 }
                 float a=Screen(false,WindMargin),b=Screen(true,WindMargin);
                 Need(expected==(a<=MaxSpanPixels && b<=MaxSpanPixels),label+" independent corners");
+                var padded=new Bounds(centre,2*(half+Vector3.one*WindMargin));
+                if(shear==0)
+                {
+                    bool stand=both.FitsStand(padded,footprint,footprint,3,MaxSpanPixels);
+                    Need(!stand || expected,label+" aggregate outside source envelope");
+                    if(expected) Need(stand,label+" missing distant stand");
+                    Need(!both.FitsStand(padded,footprint,footprint,3,SprayPixels+1) &&
+                        !both.FitsStand(padded,footprint,0,3,MaxSpanPixels),label+" invalid group optics");
+                }
                 Need(both.Fits(centre,half,pose,footprint)==expected,label+" selection");
                 Need(!both.Fits(centre,half,pose,0),label+" missing scale");
                 float main=direct*(1+tx*tx+ty*ty),water=reflected*(1+mx*mx+my*my);
@@ -100,6 +109,8 @@ namespace Crossing
             bool Accepted(CrownProfile profile)=>optics.FitsMiddle(profile,model,mainScale,waterScale,3);
             Need(!optics.Fits(focus,bounds.extents,model,footprint*MaxSpanPixels/SprayPixels) &&
                 Accepted(thin),"middle taper");
+            Need(!optics.FitsMiddle(thin,model,mainScale,waterScale,3,SprayPixels+1) &&
+                !optics.FitsMiddle(thin,model,mainScale,waterScale,3,float.NaN),"invalid hysteresis");
             Need(!Accepted(new CrownProfile(bounds,tree,extra)) &&
                 !Accepted(new CrownProfile(bounds,extra,tree)) &&
                 !Accepted(new CrownProfile(bounds,tree,default)),"both middle meshes");

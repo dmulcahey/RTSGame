@@ -109,14 +109,23 @@ namespace Crossing
             // try each displaced inland district on the same natural ground.
             int alternatives=0;
             for(int bank=0;bank<Banks;bank++) if(interior[bank]!=null) alternatives|=1<<bank;
-            for(int inland=0;inland<=alternatives;inland++)
-                if((inland&~alternatives)==0)
-                    foreach(var result in DistrictPairs(Place,inland,interior)) yield return result;
+            // A bank whose nearest and broadest districts coincide may
+            // also have a third, inland approach. Only try it once every
+            // established near, harbour and distant pairing has failed.
+            static IEnumerable<int> Choices(int banks)
+            {
+                for(int subset=0;subset<=banks;subset++)
+                    if((subset&~banks)==0) yield return subset;
+            }
+            foreach(int reserve in Choices(alternatives&access.DistantBanks))
+            foreach(int distant in Choices(access.DistantBanks&~reserve))
+            foreach(int inland in Choices(alternatives&~access.DistantBanks))
+                foreach(var result in DistrictPairs(Place,inland|reserve,distant,interior)) yield return result;
             throw new UnsupportedOpening();
         }
 
         private IEnumerable<SurveyAccess> DistrictPairs(Func<int,int,int,int,bool> place,
-            int inland,System.Collections.BitArray?[] interior)
+            int inland,int distant,System.Collections.BitArray?[] interior)
         {
             // The road ties the public spans to this district. Reserve
             // that grade ahead of lots, so two structurally different
@@ -132,7 +141,7 @@ namespace Crossing
             int available=access.BanksWithChoices&~inland;
             for(int shift=0;shift<=available;shift++)
             {
-                if((shift&~available)!=0) continue;
+                if((shift&~available)!=0 || (shift&access.DistantBanks)!=distant) continue;
                 access.Choose(shift,inland,interior);
                 ClearStarts();
                 if(TrySeatCrossingApproaches())

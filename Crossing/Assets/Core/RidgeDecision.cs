@@ -439,11 +439,12 @@ namespace Crossing
                     internal bool Intruder(Contact c) =>
                         c.Health>0 && RidgeStanding.Armed(c.Kind) && RidgeStats.Mobile(c.Kind) && Near(c);
 
-                    internal bool Hits(RidgeMap map,Contact c)
+                    internal bool Hits(DuelView view,Contact c,RidgeFireRange gun)
                     {
-                        if(!map.FreePlacement)
-                            return Distance(site,c.X,c.Y)<=Squared(site.Reach) && map.FireLine(site.X,site.Y,c.X,c.Y);
-                        return !Outside(c,RidgeBody.Bound(c.Kind,c.Scale)) && body.To(RidgeBody.From(c)).Within(map,site.Reach);
+                        if(Outside(c,RidgeBody.Bound(c.Kind,c.Scale))) return false;
+                        var shot=view.Layout.FreePlacement ? body.To(RidgeBody.From(c)) :
+                            new RidgeShotLine(site.X,site.Y,c.X,c.Y);
+                        return gun.Within(view.Config,view.Layout,site.X,site.Y,shot);
                     }
                 }
 
@@ -497,10 +498,11 @@ namespace Crossing
                     foreach(var site in Team)
                     {
                         if(site.Kind!=Hull.Tower || site.BuildTicks!=0 || Seen.Length==0) continue;
-                        var zone=new Zone(site,site.Reach,enemies);
+                        var gun=RidgeTargeting.GunRange(View,site);
+                        var zone=new Zone(site,gun.Limit,enemies);
                         if(zone.Distant) continue;
                         foreach(var c in Seen)
-                            if(zone.Hits(View.Layout,c)) return true;
+                            if(zone.Hits(View,c,gun)) return true;
                     }
                     return false;
                 }

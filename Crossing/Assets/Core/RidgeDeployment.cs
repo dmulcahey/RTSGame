@@ -53,6 +53,7 @@ namespace Crossing
             homes=new RidgeHomestead[roster.Count];
             // Only host suggestions can skip crew setup for an occupied HQ.
             // Restore must validate the recorded crew before testing conflicts.
+            bool spread=recorded==null && roster.Count>RidgeCapacity.PairedSeats;
             bool early=recorded==null;
             DeferOverlap(ref early);
             int[] used=new int[RidgeMap.Banks];
@@ -69,14 +70,25 @@ namespace Crossing
                 {
                     for(int j=0;j<i;j++)
                         if((!early && candidate.Site.Overlaps(homes[j].Site)) ||
-                           CrewConflict(candidate,roster[i].Faction,homes[j],roster[j].Faction,config)) return false;
+                           CrewConflict(candidate,roster[i].Faction,homes[j],roster[j].Faction,config) ||
+                           spread && (roster.HostileMask(i)&(1<<j))!=0 && InOpeningRange(candidate,homes[j])) return false;
                     return true;
                 }
 
                 if(recorded==null)
                 {
-                    int basin=used[bank]++%Map.Slots(bank);
-                    var home=RidgeHomestead.Suggest(Map,i,Candidate(bank,basin),config,Available,early ? Occupied : null);
+                    int slots=Map.Slots(bank),first=used[bank]++%slots,basin=first;
+                    // Keep the round-robin resource assignment where possible.
+                    // A bank may offer several eligible basins to the same seat.
+                    RidgeHomestead? home=null;
+                    for(int trial=0;trial<(spread ? slots : 1);trial++)
+                    {
+                        basin=(first+trial)%slots;
+                        home=RidgeHomestead.TryAssign(Map,i,Candidate(bank,basin),config,Available,early ? Occupied : null);
+                        if(home!=null) break;
+                    }
+                    if(home==null) throw new InvalidOperationException(
+                        $"No accessible headquarters site for participant {i} in basin {Candidate(bank,first)}.");
                     homes[i]=home;
                     starts[i]=new RidgeStart(bank,basin,home.Site.X,home.Site.Y,home.Site.Heading);
                 }
@@ -96,14 +108,55 @@ namespace Crossing
             }
         }
 
+        // Host suggestions only. The occupied surfaces, not HQ centres,
+        // determine whether any armed founder could already fire. Do not
+        // rely on fog or a temporary screen to separate hostile starts.
+        private bool InOpeningRange(RidgeHomestead a,RidgeHomestead b)
+        {
+            RidgeBody Body(RidgeHomestead home,int index,Hull kind)
+            {
+                var site=home.Site;
+                var point=index<0 ? (site.X,site.Y) : home.Crew[index];
+                return RidgeBody.From(kind,point.X,point.Y,site.Heading,0,0,Roster[site.Seat].Faction,Map.Scale);
+            }
+            for(int i=-1;i<a.Crew.Length;i++)
+            {
+                if(i>=0 && !RidgeHomestead.Included(Config,i)) continue;
+                var gun=i<0 ? Hull.Base : RidgeHomestead.Role(i);
+                var x=Body(a,i,gun);
+                int reach=Config.Damage(gun)>0 ? Config.Range(gun) : 0;
+                for(int j=-1;j<b.Crew.Length;j++)
+                {
+                    if(j>=0 && !RidgeHomestead.Included(Config,j)) continue;
+                    var other=j<0 ? Hull.Base : RidgeHomestead.Role(j);
+                    int radius=Math.Max(reach,Config.Damage(other)>0 ? Config.Range(other) : 0);
+                    if(radius==0) continue;
+                    var y=Body(b,j,other);
+                    if(x.To(y).Square<=(long)radius*radius) return true;
+                }
+            }
+            return false;
+        }
+
+        // A headquarters can miss a crew member's solid body and still
+        // trap its movement envelope. Rehearsal checked only its own HQ.
+        // Resolve the other sites here, before the first order, using the
+        // same oriented zero-length sweep as an actual ground march.
+        internal static bool BlocksStart(RidgeSite site,Side side,Hull kind,int x,int y,int heading)
+        {
+            if(Duel.IndustryOverlap(site,side,kind,x,y,heading)) return true;
+            int wall=site.Scale.Wall(kind);
+            return site.IntersectsPath(x,y,x,y,wall,wall,false);
+        }
+
         private static bool CrewConflict(RidgeHomestead a,Side sa,RidgeHomestead b,Side sb,RidgeConfig rules)
         {
             for(int i=0;i<a.Crew.Length;i++)
             {
                 if(!RidgeHomestead.Included(rules,i)) continue;
                 var p=a.Crew[i]; var q=b.Crew[i];
-                if(Duel.IndustryOverlap(b.Site,sa,RidgeHomestead.Role(i),p.X,p.Y,0) ||
-                   Duel.IndustryOverlap(a.Site,sb,RidgeHomestead.Role(i),q.X,q.Y,0)) return true;
+                if(BlocksStart(b.Site,sa,RidgeHomestead.Role(i),p.X,p.Y,0) ||
+                   BlocksStart(a.Site,sb,RidgeHomestead.Role(i),q.X,q.Y,0)) return true;
                 for(int j=0;j<b.Crew.Length;j++)
                 {
                     if(!RidgeHomestead.Included(rules,j)) continue;

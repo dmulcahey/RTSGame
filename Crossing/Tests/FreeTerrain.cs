@@ -40,10 +40,23 @@ namespace Crossing
                     Require(!board.RiverWet(OriginX+s*10001,y+edge) && board.RiverWet(OriginX,y+edge) &&
                         board.Grade(OriginX+s*10000,y+edge)==0,"upper bank approach");
                 int spanY=seat==0?lo+127:hi-913;
-                int dy=spanY-board.SpanY(RidgeMap.NorthSite);
+                int foot=RidgeBridgePermit.StandX(board,RidgeMap.NorthSite,seat,Hull.Worker);
                 var d=FreeStart(board); var quiet=FreeStart(board);
-                int crew=d.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*RidgeMap.ApproachOffset,dy);
-                quiet.SpanFixture(seat,Hull.Worker,RidgeMap.NorthSite,sign*RidgeMap.ApproachOffset,dy);
+                // Survey the actual bank before adding a lookout or
+                // moving the gun clear. A valid deck need not have clear
+                // ground beyond its footings. Preserve the chosen alignment.
+                int Shore(int bank,Hull kind,int y,int clearance)
+                {
+                    int edge=RidgeBridgePermit.StandX(board,RidgeMap.NorthSite,bank,Hull.Worker);
+                    for(int i=0;i<=RidgeMap.BridgeHalfWidth;i+=RidgeMap.ReliefPitch/2)
+                    {
+                        int x=edge+(bank==0?-1:1)*(clearance+i);
+                        if(d.OpenProjectStand(kind,x,y)) return x;
+                    }
+                    throw new InvalidOperationException($"No clear {kind} approach on {board.Code}, bank {bank} at {y}");
+                }
+                int crew=TerrainStand(d,board,seat,Hull.Worker,foot,spanY);
+                TerrainStand(quiet,board,seat,Hull.Worker,foot,spanY);
                 Require(!board.Clear(OriginX-18000,spanY,OriginX+18000,spanY),"upper daylight shortcut");
                 Order(d,seat,Maneuver.SiteBridge,crew,RidgeMap.NorthSite,spanY);
                 int cost=seat==0?120:150, ticks=seat==0?90:60;
@@ -52,7 +65,7 @@ namespace Crossing
                 Require(SeatPacket(quiet.View(1-seat)).SequenceEqual(SeatPacket(d.View(1-seat))) &&
                     v.Layout.SpanY(RidgeMap.NorthSite)==spanY && v.Layout.Open(RidgeMap.NorthSite) && v.Stock==1000-cost,"shelf secrecy");
                 d.StageReach(crew,(OriginX+sign*12000,spanY+2900));
-                int tank=d.SpanFixture(seat,Hull.Heavy,RidgeMap.NorthSite,sign*18000,dy);
+                int tank=TerrainStand(d,board,seat,Hull.Heavy,OriginX+sign*18000,spanY);
                 var target=(X:OriginX-sign*18000,Y:spanY);
                 March(d,seat,tank,target);
                 bool used=false;
@@ -70,15 +83,16 @@ namespace Crossing
                 Require(used && budget>0,"heavy failed northern crossing");
                 // A distant compass target must not disclose either construction
                 // or collapse. Only scouting changes the other seat's answer.
-                int remote=d.SpanFixture(1-seat,Hull.Heavy,0,-sign*18000,2000);
+                int remote=TerrainStand(d,board,1-seat,Hull.Heavy,OriginX-sign*18000,board.MainY+2000);
                 var faceDeck=new Directive(Maneuver.Face,remote,OriginX,spanY);
                 Require(!d.Apply(1-seat,faceDeck),"facing exposed an unseen deck");
-                var scout=d.SpanFixture(1-seat,Hull.Scout,RidgeMap.NorthSite,-sign*15500,dy+3000);
+                int watch=spanY+WatchLane;
+                var scout=TerrainStand(d,board,1-seat,Hull.Scout,Shore(1-seat,Hull.Scout,watch,0),watch);
                 var seen=ShelterPacket(d,1-seat);
                 Require(seen.Layout.SpanY(RidgeMap.NorthSite)==spanY && seen.Passages[RidgeMap.NorthSite].Seen && seen.Passages[RidgeMap.NorthSite].Built,"unreported crossing");
                 Require(d.Apply(1-seat,faceDeck) && Actor(d,1-seat,remote).FaceY<0,"cannot face scouted deck");
                 d.StageReach(scout,(OriginX-sign*16300,board.MainY-2000));
-                int siege=d.SpanFixture(seat,Hull.Heavy,RidgeMap.NorthSite,sign*RidgeMap.ApproachOffset,dy-2100);
+                int siege=TerrainStand(d,board,seat,Hull.Heavy,OriginX+sign*RidgeMap.ApproachOffset,spanY-2100);
                 // The T panel aims 1.2 m from the hull, here just inside the deck.
                 var across=new Directive(Maneuver.Face,siege,OriginX+sign*9800,spanY-2100);
                 Require(d.Apply(seat,across),"cannot face onto commissioned deck");
@@ -88,8 +102,9 @@ namespace Crossing
                     !d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,RidgeMap.NorthSite,board.MainY+13500)),"lost deck, stale visibility or relocation");
                 Require(Actor(d,seat,siege).State==Work.Idle && !d.Apply(seat,across) && d.Apply(1-seat,faceDeck),
                     "facing ignored a witnessed collapse or exposed it under fog");
-                d.StageReach(siege,(OriginX+sign*15500,spanY));
-                d.StageReach(crew,(OriginX+sign*RidgeMap.ApproachOffset,spanY));
+                int park=Shore(seat,Hull.Heavy,spanY,board.Scale.Gap(Hull.Worker,Hull.Heavy));
+                d.StageReach(siege,(park,spanY));
+                d.StageReach(crew,(foot,spanY));
                 Order(d,seat,Maneuver.Engineer,crew,RidgeMap.NorthSite);
                 Advance(d,ticks);
                 Require(ShelterPacket(d,seat).Layout.Open(RidgeMap.NorthSite) && d.View(seat).Stock==1000-2*cost &&
@@ -103,10 +118,10 @@ namespace Crossing
         {
             var d=FreeStart(board);var control=FreeStart(board);
             int id=CuttingStand(board,seat);
-            var g=CuttingBody(board,id);
+            var g=CuttingPoint(board,id);
             int a=g.Y+g.Depth+2100,b=g.Y;
-            int fighter=d.SpanFixture(seat,Hull.Patrol,0,g.X-OriginX,a-board.MainY);
-            control.SpanFixture(seat,Hull.Patrol,0,g.X-OriginX,a-board.MainY);
+            int fighter=TerrainStand(d,board,seat,Hull.Patrol,g.X,a);
+            TerrainStand(control,board,seat,Hull.Patrol,g.X,a);
             var own=ShelterPacket(d,seat);
             Require(own.Features[id].Seen && !board.Clear(g.X,a,g.X,b) &&
                 !d.Apply(1-seat,new Directive(Maneuver.ClearSite,fighter,id)),"screen fixture");
@@ -123,7 +138,7 @@ namespace Crossing
                 !unseen.SiteObstaclesClear(probe),"Placement disclosed the clearing to a held or unobserved seat");
             March(d,seat,fighter,(g.X,b));
             Require(d.OrderedNorth(fighter).Length==1,"new ground still detours");
-            int door=d.SpanFixture(1-seat,Hull.Scout,0,g.X+1700-OriginX,b-board.MainY);
+            int door=TerrainStand(d,board,1-seat,Hull.Scout,g.X+1700,b);
             var scouted=ShelterPacket(d,1-seat).Layout;
             Require(scouted.Cleared(id) && scouted.SiteObstaclesClear(probe) &&
                 !unseen.SiteObstaclesClear(probe),"Scouting failed to refresh the observing seat alone");
@@ -139,12 +154,28 @@ namespace Crossing
             int speed=cfg.Speed(Hull.Worker,Side.FarShore);
             int reach=cfg.Range(Hull.Patrol)+speed*FrontierCampus.ReactionSeconds;
             int offset=reach/2,station=reach+offset,run=3*reach;
+            // A clear centre and two rails do not guarantee that the
+            // worker can cross between opposite flanks. Verify both
+            // mirrored corridors on public geometry before planning.
+            int radius=reach+RidgeBody.Bound(Hull.Patrol,map.Scale)+Battlefield.CornerPad;
+            bool Leg(int x0,int y0,int x1,int y1)=>
+                RidgeConvoy.Clear(map,Hull.Worker,x0,y0,x1,y1) &&
+                RidgeConvoy.Clear(map,Hull.Worker,x1,y1,x0,y0);
             var (x,y)=OpenStrip(map,seat,run,offset+RidgeMap.ReliefPitch,accept:(px,py)=>
             {
                 foreach(int side in new[]{-1,1})
-                foreach(int row in new[]{py-station,py+station})
-                    if(!map.Clear(px+side*offset,row,px,row) ||
-                       !map.FireLine(px+side*offset,row,px,row)) return false;
+                {
+                    int north=px+side*(radius-offset),south=px-side*(radius-offset);
+                    if(!Leg(px,py-run,north,py-station-radius) ||
+                       !Leg(north,py-station-radius,north,py-station+radius) ||
+                       !Leg(north,py-station+radius,south,py+station-radius) ||
+                       !Leg(south,py+station-radius,south,py+station+radius) ||
+                       !Leg(south,py+station+radius,px,py+run)) return false;
+                    foreach(int row in new[]{py-station,py+station})
+                        if(!RidgeConvoy.Fits(map,Hull.Patrol,px+side*offset,row) ||
+                           !map.Clear(px+side*offset,row,px,row) ||
+                           !map.FireLine(px+side*offset,row,px,row)) return false;
+                }
                 return true;
             });
             var from=(X:x,Y:y+run);var to=(X:x,Y:y-run);
@@ -170,7 +201,8 @@ namespace Crossing
                     int crossings=0;
                     foreach(var p in path!)
                     {
-                        Require(map.Clear(a.X,a.Y,p.X,p.Y),"Mixed route crossed an obstacle");
+                        Require(map.Clear(a.X,a.Y,p.X,p.Y) &&
+                            RidgeConvoy.Clear(map,Hull.Worker,a.X,a.Y,p.X,p.Y),"Mixed route crossed an obstacle");
                         for(int i=0;i<guns.Count;i++)
                         {
                             var gun=guns[i];

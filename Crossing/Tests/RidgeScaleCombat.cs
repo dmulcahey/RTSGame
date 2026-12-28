@@ -67,7 +67,9 @@ namespace Crossing
         private static RidgeSite ScaleLot(Duel d,Hull kind,int gap,int heading=0,int seat=1)
         {
             var m=d.View(seat).Layout;
-            for(int x=OriginX+30000;x<=OriginX+64000;x+=2000)
+            // Keep the operating strip and search outwards on the same
+            // bank. Relief can leave every lot near the channel unsupported.
+            for(int x=OriginX+30000;x<=OriginX+m.LandMargin;x+=2000)
             for(int y=MinY+12000;y<=MaxY-12000;y+=2000)
             {
                 var lot=new RidgeSite(0,seat,kind,x,y,heading);
@@ -275,20 +277,23 @@ namespace Crossing
 
         private static void ScaleVisibility()
         {
-            var cfg=Preset((GridField("sightPercent"),50));
-            foreach(int gap in new[]{9500,9501})
+            // Isolate exact radial ties from the generated slope bonus.
+            // SightingGapChecks exercises downhill limits on both widths.
+            var cfg=Preset((GridField("sightPercent"),50),(GridField("highSight"),0));
+            int reach=cfg.Sight(Hull.Heavy);
+            foreach(int gap in new[]{reach,reach+1})
             {
                 var d=ScaleBattle(cfg);
                 var lot=ScaleLot(d,Hull.Base,gap);
                 int hq=d.StageScaleActor(1,Hull.Base,(lot.X,lot.Y),hold:true);
                 int gun=d.StageScaleActor(0,Hull.Heavy,lot.ToWorld(-lot.LocalHalfX-gap,0));
                 d.Step();
-                bool seen=gap==9500;
+                bool seen=gap==reach;
                 var view=d.View(0);
                 Require(view.Units.Any(c=>c.Id==hq)==seen && view.Events.Any(e=>e.Target==hq)==seen &&
                     d.Apply(0,new Directive(Maneuver.Attack,gun,hq))==seen,$"Low sight and attack disagree, gap {gap}");
-                // A 9.5 m wall gap does not put the attacker within the HQ's
-                // independent 9.5 m sensor, even though its gun can reach.
+                // Reaching a wall does not put the attacker inside the
+                // HQ's own centre-based sight, even if its gun can reach.
                 var defender=d.View(1);
                 Require(!defender.Units.Any(c=>c.Id==gun) && !d.Apply(1,new Directive(Maneuver.Attack,hq,gun)),
                     "A wall gave an observer unearned vision");

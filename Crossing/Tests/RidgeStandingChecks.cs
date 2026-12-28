@@ -14,11 +14,20 @@ namespace Crossing
             if (roster) serviceRows++; else serviceWarnings++;
         }
 
+        // This staged claim test deliberately ties distances. Keep the post
+        // outside the actual headquarters footprint, on a visible work face.
+        private (int X,int Y) ServicePost(int seat)
+        {
+            var home=SiteOf(units.First(u=>u.Seat==seat && u.Kind==Hull.Base));
+            var field=CurrentPassages;
+            return home.WorkFrontage(field).First(p=>field.Visible(p.X,p.Y,home.X,home.Y));
+        }
+
         internal void ServiceCompetition(int seat, bool ammunition)
         {
             using var edit = new Scenario.Edit(this);
             var yard=units.First(u=>u.Seat==seat && u.Kind==Hull.Base);
-            var p=layout.BuildAt(homePads[seat]);
+            var p=ServicePost(seat);
             Unit Post()
             {
                 var u=RidgeAdd(seat,Hull.Worker,p);
@@ -44,7 +53,7 @@ namespace Crossing
             serviceRows=serviceWarnings=0;
             StandingStep();
             if(serviceRows!=units.Count || first.Standby!=Standby.Ready)
-                throw new Exception("Service did not share its roster in one pass");
+                throw new Exception($"Service did not share its roster in one pass seat={seat} ammo={ammunition} rows={serviceRows}/{units.Count} response={first.Standby} at {p}");
             if(ammunition)
             {
                 if(first.ResupplyId!=a.Id || first.Receiver!=yard.Id || first.Escrow!=0 ||
@@ -75,7 +84,7 @@ namespace Crossing
             if(!(ammunition ? RidgeResupply(second,a.Id) : RidgeRepair(second,a.Id)))
                 throw new Exception("Could not prepare a claimed service trip");
             second.SetPath(new());
-            second.Path!.Push(layout.BuildAt(homePads[1-seat]));
+            second.Path!.Push(ServicePost(1-seat));
             first.CheckAt=second.CheckAt=last.CheckAt=0;
             StandingStep();
             if(first.Standby!=Standby.NoWork || second.Standby!=Standby.Unsafe ||
@@ -87,7 +96,7 @@ namespace Crossing
         internal void ServiceSight(int seat)
         {
             using var edit=new Scenario.Edit(this);
-            var p=layout.BuildAt(homePads[seat]);
+            var p=ServicePost(seat);
             void Post()
             {
                 var worker=RidgeAdd(seat,Hull.Worker,p);
@@ -96,26 +105,31 @@ namespace Crossing
                 worker.Duty=Duty.Service;
             }
             Post();
-            var away=layout.BuildAt(homePads[1-seat]);
-            var scout=RidgeAdd(seat,Hull.Scout,away);
+            var contact=layout.Approach(1,1-seat);
+            int step=(seat==0 ? -1 : 1)*Scale.Gap(Hull.Scout,Hull.Patrol);
+            var scout=RidgeAdd(seat,Hull.Scout,(contact.X+step,contact.Y));
             scout.Duty=Duty.ReturnOnContact;
-            scout.PostX=away.X;
-            scout.PostY=away.Y;
-            scout.X+=3000;
-            RidgeAdd(1-seat,Hull.Patrol,away);
+            scout.PostX=contact.X+2*step;
+            scout.PostY=contact.Y;
+            RidgeAdd(1-seat,Hull.Patrol,contact);
+            if(!RidgeConvoy.Clear(CurrentPassages,Hull.Scout,scout.MapX,scout.MapY,scout.PostX,scout.PostY) ||
+                !Threat(seat,scout.MapX,scout.MapY))
+                throw new Exception($"Service scout lacks a threat or open return on {layout.Code}, seat {seat}");
             Post();
             RidgeAdd(seat,Hull.Patrol,p).Health--;
             stock[seat]=0;
             serviceWarnings=0;
             StandingStep();
-            if(scout.Standby!=Standby.Returning || serviceWarnings!=2)
-                throw new Exception("Service reused a warning across a scout's return");
+            if(scout.Standby!=Standby.Returning || (scout.TargetX,scout.TargetY)!=(scout.PostX,scout.PostY))
+                throw new Exception($"Service scout did not return on {layout.Code}, seat {seat}: {scout.Standby}");
+            if(serviceWarnings!=2)
+                throw new Exception($"Service reused a warning across a scout's return: {serviceWarnings} checks");
         }
 
         internal void ServiceDemand(int seat, bool ammunition)
         {
             using var edit = new Scenario.Edit(this);
-            var p=layout.BuildAt(homePads[seat]);
+            var p=ServicePost(seat);
             const int width=16;
             for(int i=0;i<width;i++)
             {
@@ -149,9 +163,14 @@ namespace Crossing
             using var edit = new Scenario.Edit(this);
             var w=Find(worker)!;
             var t=Find(target)!;
-            var p=layout.DeliveryAt(t.Pad,2,false);
+            // A nominal delivery slot may be inside the placed foundation.
+            // Stage the patch on a free, visible face of the actual post.
+            var field=CurrentPassages;
+            var p=SiteOf(t).WorkFrontage(field).First(p=>RidgeOpen(w,p.X,p.Y) &&
+                field.Visible(p.X,p.Y,t.MapX,t.MapY));
             w.X=p.X; w.Y=p.Y;
             RidgeStop(w);
+            if(!RepairReach(w,t)) throw new InvalidOperationException($"No repair access at {p} on {field.Code}");
             t.Health-=Config.RepairAmount*3;
         }
         internal void CheckDefence(int id)
@@ -198,28 +217,57 @@ namespace Crossing
         {
             var w=Find(id)!;
             var near=units.First(u=>u.Kind==Hull.Base && u.Seat==w.Seat);
-            int far=ExtraWorks(w.Seat);
-            int source=RidgeLayout.HomeNode(near.Pad);
+            int far=units.First(u=>u.Kind==Hull.Depot && u.Seat==w.Seat).Id;
+            int source=RidgeLayout.HomeNode(homePads[w.Seat]);
             using (new Scenario.Edit(this))
             {
                 remaining[source]=0;
-                var p=layout.DeliveryAt(near.Pad,2,false);
-                w.X=p.X+16000; w.Y=p.Y;
-                w.Cargo=7; w.LoadNode=w.NodeId=source; w.Slot=2;
+                // Blocking a delivery lane alone still leaves the HQ's
+                // service stands. Cover its exposed flank too, keeping
+                // the loaded worker and the paid depot's route clear.
+                var home=SiteOf(near);
+                w.Slot=RidgeLayout.SlotCount/2;
+                var lane=home.Delivery(w.Slot,false);
+                var side=Enumerable.Range(0,RidgeSite.Faces).Select(home.Approach)
+                    .Where(p=>home.Forward*(p.X-home.X)>home.HalfX)
+                    .OrderBy(p=>Math.Abs(p.Y-lane.Y)).First();
+                int gap=Scale.Gap(Hull.Worker,Hull.Patrol);
+                w.X=side.X+home.Forward*(Config.Reach(Hull.Patrol)+gap); w.Y=home.Y;
+                w.Cargo=7; w.LoadNode=w.NodeId=source;
                 w.Duty=Duty.Alloy;
-                var guard=RidgeAdd(1,Hull.Patrol,p);
+                var guard=RidgeAdd(1,Hull.Patrol,lane);
+                var flank=RidgeAdd(1,Hull.Patrol,side);
+                if(!RidgeConvoy.Fits(CurrentPassages,w.Kind,w.MapX,w.MapY) ||
+                    !RidgeConvoy.Fits(CurrentPassages,guard.Kind,lane.X,lane.Y) ||
+                    !RidgeConvoy.Fits(CurrentPassages,flank.Kind,side.X,side.Y) ||
+                    !Threat(w.Seat,lane.X,lane.Y) || !Threat(w.Seat,side.X,side.Y) || Threat(w.Seat,w.MapX,w.MapY))
+                    throw new Exception("Delivery warning did not isolate the headquarters approaches");
                 RidgeReturn(w);
-                if(w.Receiver!=far) throw new Exception($"expected alternate works {far}, got {w.Receiver}");
+                if(w.Receiver!=far || !(w.Path?.Count>0) || !SafeTrip(w,w.Path))
+                    throw new Exception($"expected safe alternate works {far}, got {w.Receiver} at {(w.TargetX,w.TargetY)}");
                 w.Duty=Duty.Off;
                 RidgeReturn(w);
-                if(w.Receiver!=near.Id) throw new Exception("manual haul not preserved");
-                w.Duty=Duty.Alloy;
+                // A northern haul without a direct order retains its
+                // reservation but waits for safety. Override on the same
+                // source with the player's actual command, then delegate.
+                if(w.Receiver!=near.Id || w.Cargo!=7 || w.RouteHeld &&
+                    (w.Path?.Count>0 || w.Standby!=Standby.Unsafe))
+                    throw new Exception($"Manual return lost the HQ reservation for {w.Id}");
+                if(!Apply(w.Seat,new Directive(Maneuver.Gather,w.Id,source,flags:OrderFlags.Direct)) ||
+                    w.Receiver!=near.Id || !Committed(w) || !(w.Path?.Count>0) || SafeTrip(w,w.Path))
+                    throw new Exception($"Direct haul failed for {w.Id} at {(w.TargetX,w.TargetY)}");
+                if(!Apply(w.Seat,new Directive(Maneuver.Duty,w.Id,(int)Duty.Alloy)) || Committed(w))
+                    throw new Exception("Resuming alloy duty retained the direct order");
                 RidgeReturn(w);
-                var threat=RidgeAdd(1,Hull.Patrol,(Round(w.X)+2000,Round(w.Y)));
+                if(w.Receiver!=far || !(w.Path?.Count>0) || !SafeTrip(w,w.Path))
+                    throw new Exception("Delegated haul lost the safe depot");
+                var threat=RidgeAdd(1,Hull.Patrol,(w.MapX+home.Forward*gap,w.MapY));
+                if(!RidgeConvoy.Fits(CurrentPassages,threat.Kind,threat.MapX,threat.MapY) ||
+                    !Threat(w.Seat,w.MapX,w.MapY)) throw new Exception("Missing threat to the loaded worker");
                 StandingStep();
                 if(w.Standby!=Standby.Unsafe || w.Cargo!=7 || w.NodeId!=source || !w.Returning ||
                    w.Receiver>=0 || w.Path?.Count>0) throw new Exception("unsafe loaded worker did not hold");
-                units.Remove(threat); units.Remove(guard);
+                units.Remove(threat); units.Remove(flank); units.Remove(guard);
             }
             int before=stock[0];
             for(int i=0;i<=Rate+1;i++) Step();
@@ -234,6 +282,44 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void StandingYard(Duel d)
+        {
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Standing order opening");
+            int worker=Own(d,0,Hull.Worker).Id;
+            var p=LotPoint(d,0,worker,Hull.Depot,1);
+            Order(d,0,Maneuver.PlaceDepot,worker,p.X,p.Y);
+            var claim=Actor(d,0,worker);
+            var face=(claim.TargetX,claim.TargetY);
+            Until(d,OrderedTravelTicks(d,0,worker,face)+Rate*60,
+                ()=>new Duel.ScenarioPoll(d,0).OwnCount(Hull.Depot)==1,"standing orders builder did not reach the yard");
+            int yard=Own(d,0,Hull.Depot).Id;
+            Until(d,d.Config.Duration(Hull.Depot),()=>Actor(d,0,yard).BuildTicks==0,"standing orders need completed works");
+            Require(At(Actor(d,0,yard),p) && d.View(0).Stock==d.Config.StartAlloy-d.Config.Price(Hull.Depot),
+                "works placement or payment");
+        }
+
+        private static Duel StandingObserver(int deployment)
+        {
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",1)),deployments:deployment);
+            var v=d.View(0);
+            var map=v.Layout;
+            int guard=Own(d,0,Hull.Patrol).Id;
+            var home=new RidgeSite(Own(d,0,Hull.Base));
+            // Put the only forward observer beside a remote seam, with a
+            // sight gap even between the headquarters and guard sight rings.
+            var post=(from id in Enumerable.Range(0,map.DrySites)
+                      let site=map.Site(id)
+                      where site.Seat==0 && RidgeLayout.IsRare(site.Type) && map.Active(v.Config,id)
+                      where home.Distance(site.X,site.Y)>2*(v.Config.Sight(Hull.Patrol)+v.Config.Sight(Hull.Base))
+                      from slot in Enumerable.Range(0,RidgeLayout.SlotCount)
+                      let p=map.PickupAt(id,slot)
+                      where RidgeHomestead.CanPlaceCrew(v,guard,p.X,p.Y) && map.Visible(p.X,p.Y,site.X,site.Y)
+                      select p).First();
+            PlaceBridgeCrew(d,0,guard,post.X,post.Y);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"policy ready");
+            return d;
+        }
+
         private static void StandingChecks()
         {
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
@@ -245,18 +331,15 @@ namespace Crossing
                     Match().ServiceDemand(seat,ammunition);
                 }
             }
-            var d=Match(Preset((0,1000),(1,100),(10,0)));
-            // Managed probes already own a recorder. Only dispose one this case starts.
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
+                CapacityRules(("startAlloy",1000),("startRare",100),("fog",0)));
             using var owned=d.Recording==null ? Scenario.Record(d) : null;
+            StandingYard(d);
             int home=Own(d,0,Hull.Base).Id, worker=Own(d,0,Hull.Worker).Id;
-            int pad=RidgeLayout.Yard(0), available=d.Config.StartAlloy-d.Config.Price(Hull.Depot);
-            int travel=TravelTicks(d,0,worker,d.View(0).Layout.BuildAt(pad));
-            Order(d,0,Maneuver.Build,worker,pad,(int)Hull.Depot);
-            Until(d,travel+Rate*60,()=>new Duel.ScenarioPoll(d,0).OwnCount(Hull.Depot)==1,
-                "standing orders builder did not reach the yard");
-            int yard=Own(d,0,Hull.Depot).Id;
-            Until(d,d.Config.Duration(Hull.Depot),()=>Actor(d,0,yard).BuildTicks==0,"standing orders need completed works");
-            Require(Actor(d,0,yard).Pad==pad && d.View(0).Stock==available,"works placement or payment");
+            int yard=Own(d,0,Hull.Depot).Id, available=d.Config.StartAlloy-d.Config.Price(Hull.Depot);
+            var placed=d.Recording!.Capture();
+            placed.Verify();
+            int placedTick=d.Tick;
             int guard=Own(d,0,Hull.Patrol).Id, count=d.Config.StartingGuards+1;
             int node=RidgeLayout.HomeNode(d.View(0).HomePad);
             byte[] guest=SeatPacket(d.View(1));
@@ -300,14 +383,13 @@ namespace Crossing
             Require(Actor(d,0,yard).Maintain==0 && Queued()==1,"stop refunded paid order");
             d=Match();
             d.CheckDefence(Own(d,0,Hull.Patrol).Id);
-            d=Match(Preset((10,0)));
+            d=Scenario.Fork(placed,placedTick);
             d.CheckUnsafeTrip(Own(d,0,Hull.Worker).Id);
             // The forward guards can observe a seam across a corridor that the
             // worker cannot see. Remove those observers for the unknown case.
             for(int deployment=0;deployment<=RidgeMap.StartsPerBank;deployment+=RidgeMap.StartsPerBank)
             {
-                d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,null,deployment, freePlacement:false);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"policy ready");
+                d=StandingObserver(deployment);
                 worker=Own(d,0,Hull.Worker).Id;
                 Require(d.SeesRare(0),"test needs forward observer");
                 Order(d,0,Maneuver.Duty,worker,(int)Duty.Rare);
@@ -316,7 +398,9 @@ namespace Crossing
                 Require(idle.NodeId<0 && idle.Cargo==0 && idle.Standby==Standby.Unsafe,
                     "known deposit beyond sight corridor should hold irrespective of hidden enemy start");
             }
-            d=Match(Preset((70,0)));
+            d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",0)));
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"hidden test ready");
+            Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission); // Far Shore needs a live kiln to unload.
             worker=Own(d,0,Hull.Worker).Id;
             Require(!d.SeesRare(0),"test needs hidden deposit");
             Order(d,0,Maneuver.Duty,worker,(int)Duty.Rare);

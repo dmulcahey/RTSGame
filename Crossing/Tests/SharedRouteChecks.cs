@@ -3897,18 +3897,33 @@ internal static class SharedRouteChecks
             "A temporary blockage or a different site map poisoned the worker approach");
     }
 
-    // The two actual 541 Watch scout approaches on the generated survey.
-    // Replay the recorded starts without private occupancy or AI decisions.
-    // Every submitted leg must sweep the published scout footprint and
-    // reach its commanded bank. Exact route shape is free to improve.
+    // These fractional Watch starts now serve as terrain probes. The west
+    // detour outlasts a reduced half-cell search. Keep both starts and the
+    // commanded banks fixed, verify each sweep and allow different turns.
     private static void ScoutApproaches()
     {
         var board=RidgeMap.Generate(-1241888511,false,RidgeConfig.Standard.CoverCount).ForDeployment();
         void Cross(double x,double y,int tx)
         {
             const int ty=-22350;
+            Require(RidgeConvoy.Clear(board,Hull.Scout,x,y,x,y) && RidgeConvoy.Fits(board,Hull.Scout,tx,ty),
+                $"Unsupported scout endpoints on {board.Code} at {(x,y)} -> {(tx,ty)}");
             var path=RidgeConvoy.Plan(board,Hull.Scout,x,y,tx,ty);
-            Require(path is {Count:>1} && path.Last()==(tx,ty),"Lost a surveyed Watch scout approach");
+            Require(path is {Count:>1} && path.Last()==(tx,ty),
+                $"Lost a surveyed Watch scout approach on {board.Code} at {(x,y)} -> {(tx,ty)}");
+            // A legal destination can still be unreachable. Park a closed
+            // ring around the west scout's goal, leaving the point clear.
+            if(x<OriginX)
+            {
+                int r=board.Scale.Wall(Hull.Scout);
+                var ring=new List<Box>{
+                    (tx-2*r,ty-2*r,tx+2*r,ty-r),(tx-2*r,ty+r,tx+2*r,ty+2*r),
+                    (tx-2*r,ty-2*r,tx-r,ty+2*r),(tx+r,ty-2*r,tx+2*r,ty+2*r)
+                };
+                Require(Battlefield.Clear(ring.ToArray(),tx,ty,tx,ty) &&
+                    RidgeConvoy.Plan(board,Hull.Scout,x,y,tx,ty,ring)==null,
+                    "A scout entered a sealed approach");
+            }
             foreach(var step in path!)
             {
                 Require(RidgeConvoy.Clear(board,Hull.Scout,x,y,step.X,step.Y),

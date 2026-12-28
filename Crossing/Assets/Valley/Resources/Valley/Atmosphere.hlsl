@@ -10,6 +10,18 @@ SAMPLER(sampler_CrossingReflection);
 TEXTURE2D(_RidgeClouds);
 SAMPLER(sampler_RidgeClouds);
 float4 _ValleySun;
+// These projections are unset in a normal game. Keep the field continuous
+// across bank, water and understory. The world-space inputs are in metres.
+float4 _RidgeStudyField, _RidgeStudyFold, _RidgeStudyTurns;
+float RidgeStudyAt(float2 p,int family)
+{
+    float4 u = _RidgeStudyField;
+    if (u.z == 0) return 0;
+    float a = _RidgeStudyTurns[family]-dot(p,u.xy) - .52*sin(dot(p,_RidgeStudyFold.xy)) - .25*cos(dot(p,_RidgeStudyFold.zw));
+    float i = floor(a);
+    float start = i-3*floor(i/3)-1;
+    return lerp(start,start==1 ? -1 : start+1,smoothstep(u.w,1-u.w,a-i));
+}
 // Rain carries the public cloud deck. A dry relight may introduce
 // cover independently, without setting the rain or surface film fields.
 float _RidgeDryCloud;
@@ -33,6 +45,34 @@ float RidgeClearDay()
 
 // Fraction of the low beam already treated as diffuse under the
 // estuary's cloud deck. Follow the same public transition over land.
+// A point on a sun ray has one address on the mean water plane, even
+// across tilted crowns, cliffs and their reflections. Use the public field
+// clock, never a viewer, a shadow caster list or the render frame count.
+// The sky's clear gaps are bluer than neutral cloud. Compare each patch
+// with its broad neighbourhood to separate thick cloud from bright edges.
+float RidgeSunWindow(float3 world, float3 lightDir)
+{
+    float day = RidgeClearDay()*smoothstep(.08,.30,lightDir.y);
+    UNITY_BRANCH if (_ValleySun.w < .5 || day <= 0) return 1;
+    float2 land = world.xz - world.y*lightDir.xz / max(.08,lightDir.y);
+    // Advection follows the public shower lean. The warped swath stays in
+    // the upper sky (v=.575 to .941) and cannot sample the sun disc.
+    land += float2(.71,-.32)*_ValleySeconds;
+    float u = .59961 + dot(land,float2(1,.31)) / 1440;
+    float2 phase = float2(dot(land,float2(-.004,.0087)),dot(land,float2(.0059,.0168)));
+    float2 uv = float2(u,.7578 + dot(sin(phase),float2(.117,.066)));
+    float3 patchSky = SAMPLE_TEXTURE2D_LOD(_RidgeClouds,sampler_RidgeClouds,uv,3).rgb;
+    float3 wideSky = SAMPLE_TEXTURE2D_LOD(_RidgeClouds,sampler_RidgeClouds,uv,6).rgb;
+    const float3 sensitivity = float3(.2126,.7152,.0722);
+    float power = max(.001,dot(patchSky,sensitivity));
+    float veil = power/max(.001,dot(wideSky,sensitivity))-1;
+    float gap = smoothstep(.18,1.04,(patchSky.b-patchSky.r)/power-1.55*veil);
+    // Redistribute the clear key, retaining open skylight and the full
+    // authored storm, dawn and night response. Exposure stays fixed.
+    return lerp(1,lerp(.50,1.21,gap),day);
+}
+
+
 float RidgeCloudReturn()
 {
     return RidgeCloudCover() * (1 - saturate(_ValleySun.y));
@@ -137,26 +177,34 @@ float3 RidgeDome(float3 ambient, float3 n, float3 key, float3 direction, float s
     return result;
 }
 
-// Light from the lit rim around a low receiver is not the direct beam
-// on that receiver. Integrate the nearby earth and litter as one broad
-// diffuse horizon, using the same sky and weather as the open bank.
-// An upward-facing cushion sees nearby inclined banks that are missed
-// by the flat lower hemisphere. Upright faces already see more of it.
-// Caller applies its roof and local aperture to the complete return.
-float3 RidgeBankReturn(float3 dome, float3 key, float3 direction, float3 n)
+// Blue in the public floor is the surveyed horizon above the tangent
+// plane. Green records old litter and cannot say whether a tree stands.
+// Fade the outer survey margin in metres on both ground and rooted blades.
+float RidgeHorizonSpan(float2 p, float4 area)
 {
-    float day = RidgeClearDay();
-    float gap = .27 + .39*saturate(n.y);
-    float3 field = dome*(day + .46*RidgeCloudCover());
-    field += key*(day*saturate(direction.y)*RidgeBeam());
-    return (field*RidgeBankAlbedo)*gap;
+    float2 site = p-area.xy;
+    float2 border = min(site,area.zw-site);
+    return smoothstep(0,6,min(border.x,border.y));
 }
 
-// A stand sees both the litter below and diffuse light returned by the
-// surrounding crown. The direct sky and opposite leaf face have already
-// been evaluated. Reuse their irradiance and the projected bank key for
-// a single scattered return. Both local masks follow at the receiver.
-float3 RidgeWoodReturn(float3 sky, float3 key, float3 direction, float3 n,
+// RidgeDome already integrates the lower hemisphere and RidgeDiffuseAccess
+// returns scattered skylight. Only return incident beam energy from the
+// terrain rising into the upper hemisphere. A level plain adds none.
+// Do not project a receiver's own shadow back onto the facing bank.
+float3 RidgeBankReturn(float3 key, float3 direction, float3 n, float horizon)
+{
+    float upper = saturate(.5+.5*n.y);
+    float projected = saturate(horizon)*upper*saturate(direction.y);
+    float day = saturate(RidgeClearDay()+RidgeCloudCover());
+    return key*RidgeBankAlbedo*(day*RidgeBeam()*projected);
+}
+
+// The opposite side of the leaf already received its diffuse sky. A
+// neighbouring crown can scatter sunlight into the gap it occupies, but
+// an open shoot cannot assume a second illuminated canopy around it.
+// Use only the live aperture for that solid angle. The roof and local
+// diffuse visibility are applied once to the total at the receiver.
+float3 RidgeWoodReturn(float3 key, float3 direction, float3 n, float aperture,
                        float leaf, float reach)
 {
     float daylight = saturate(1-_RidgeClimate.z-_RidgeClimate.w);
@@ -166,8 +214,7 @@ float3 RidgeWoodReturn(float3 sky, float3 key, float3 direction, float3 n,
     // a clear key has a preferred direction here. Keep a cast shadow
     // out of this projection to avoid an inverse penumbra.
     float beam = RidgeClearDay()*saturate(dot(n,direction));
-    float3 diffuse = lerp(sky,dot(sky,float3(.2126,.7152,.0722)).xxx,.52);
-    float3 field = diffuse+key*(saturate(direction.y)*RidgeBeam());
+    float3 field = key*(saturate(direction.y)*RidgeBeam()*(1-saturate(aperture)));
     // Reflectance of soft growth and its dry woody support. Undersides
     // see the warm foot. Exposed shoulders receive light from adjacent
     // leaves, strongest on the folded side away from the direct beam.
@@ -379,30 +426,51 @@ float RidgeSkyWeight(float keyFade)
         !MainLightScreenShadowsAvailable() ? (1-keyFade)*saturate(_MainLightShadowParams.x) : 0;
 }
 
-// Ground cover shares the same live, viewer-specific aperture as its
-// support. A blade is thin and folds through both windings: look above
-// it, not along its animated face. Two of the receiver's existing four
-// chords sample overhanging limbs and the lower canopy. A remote ridge
-// blocking both ends has no local weight. The beam is masked separately.
 static const float RidgeContactReach = .125;
-float RidgeBladeAccess(float3 world, float3 lightDir, float shade, float shadowFade)
+
+// Share the upper footprint between terrain and its low vegetation.
+// All three chords stay inside the existing viewer shadow envelope.
+// A remote ridge blocking both ends has no local weight.
+float RidgeUpperCover(float3 p, float3 axis, float3 lateral, float3 lightDir,
+                      float reach, float chord)
+{
+    float crown = RidgeSkyBlocker(p+axis*reach, reach*chord, lightDir);
+    float3 fork = p+axis*6;
+    float left = RidgeSkyBlocker(fork-lateral, 6*chord, lightDir);
+    float right = RidgeSkyBlocker(fork+lateral, 6*chord, lightDir);
+    return .5*crown + .25*(left+right);
+}
+
+// A short and a long chord can hit the same limb. Count their shared
+// angle once and preserve the stronger contact. No inverse sun shadow.
+float RidgeSkyOpening(float nearLoss, float upper)
+{
+    float farLoss = .68*upper;
+    float overlap = min(nearLoss,farLoss);
+    return (1-max(nearLoss,farLoss))*(1-.36*overlap);
+}
+
+// A blade folds through both windings. Keep the contact axis upright
+// through wind and LOD changes, with two lower samples and the same
+// 10.125 m crown and lateral forks as the underlying ground.
+float RidgeBladeAccess(float3 world, float3 lightDir, float shadowFade)
 {
     float weight = RidgeSkyWeight(shadowFade);
-    float loss = 0;
+    float aperture = 1;
     UNITY_BRANCH if (weight > 0)
     {
         const float low = RidgeContactReach*3;
         const float high = low*3*3;
-        float stem = RidgeSkyBlocker(world+float3(0,low,0),low,lightDir);
-        float crown = RidgeSkyBlocker(world+float3(0,high,0),high,lightDir);
-        // Each of these chords probes the same overhead axis. A single
-        // nearby limb can intersect both. Cover its solid angle once,
-        // retaining local contact. A grazing ray across a distant crown
-        // has a long, unreliable footprint, as on the terrain beneath.
-        float upper = .44*crown*smoothstep(0,.25,abs(lightDir.y));
-        loss = max(.58*stem,upper)*(1-.29*saturate(shade));
+        float3 axis = float3(0,1,0);
+        float3 lateral = cross(axis,lightDir)*2.75;
+        float canopyWeight = smoothstep(0,.25,abs(lightDir.y));
+        float stem = RidgeSkyBlocker(world+axis*low,low,lightDir);
+        float crown = RidgeSkyBlocker(world+axis*high,high,lightDir);
+        float upper = RidgeUpperCover(world,axis,lateral,lightDir,high*3,1);
+        float contact = max(.58*stem,.44*crown*canopyWeight);
+        aperture = RidgeSkyOpening(contact,upper*canopyWeight);
     }
-    return 1-weight*loss;
+    return lerp(1,aperture,weight);
 }
 
 float RidgeLocalSky(float3 p, float3 normalWS, float3 lightDir, float keyFade)
@@ -442,24 +510,9 @@ float RidgeLocalSky(float3 p, float3 normalWS, float3 lightDir, float keyFade)
         // endpoints stay outside its plane. Keep local contact if the
         // ground is sheltered, even where the high hemisphere is open.
         float3 lateral = cross(normalWS,lightDir) * 2.75;
-        float crown = RidgeSkyBlocker(p+axis*reach, reach*chord, lightDir);
-        float3 fork = p+axis*6;
-        float left = RidgeSkyBlocker(fork-lateral, 6*chord, lightDir);
-        float right = RidgeSkyBlocker(fork+lateral, 6*chord, lightDir);
-        float upper = (.5*crown + .25*(left+right))*canopyWeight;
+        float upper = RidgeUpperCover(p,axis,lateral,lightDir,reach,chord)*canopyWeight;
         float localCover = .5*overhead + .125*blocked;
-        float aperture = (1 - .82*localCover)*(1 - .68*upper);
-        UNITY_BRANCH if (RidgeTransport().y > 0)
-        {
-            // Reuse the same authorized chord samples. Two high chords
-            // covering the same crown are correlated. Preserve the darker
-            // local contact and fill only their overlapping solid angle.
-            float nearLoss = .82*localCover;
-            float farLoss = .68*upper;
-            float overlap = min(nearLoss,farLoss);
-            float separate = (1-max(nearLoss,farLoss))*(1-.36*overlap);
-            aperture = lerp(aperture,separate,RidgeTransport().y);
-        }
+        float aperture = RidgeSkyOpening(.82*localCover,upper);
         UNITY_BRANCH if (RidgeTransport().z > 0)
         {
             // Sample the shoulders of the short contact cone. Keep both

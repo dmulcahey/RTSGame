@@ -174,15 +174,36 @@ namespace Crossing
         {
             var v=d.View(seat);
             var centre=Own(d,seat,Hull.Base);
-            for(int offset=14383;offset<=36000;offset+=2997)
+            const int radius=36000; // local worker-site tests, millimetres
+            string reason=RidgeSiting.Ready(v,worker,type);
+            if(reason.Length!=0) throw new InvalidOperationException($"Unavailable lot {seat} {worker} {type}: {reason}");
+
+            bool Open(int x,int y)
+            {
+                var site=RidgeSiting.Site(v.Layout,0,seat,type,x,y,bank:v.BankOf(seat));
+                return !v.Units.Any(c=>site.Blocks(c.X,c.Y)||site.Blocks(c.TargetX,c.TargetY)) &&
+                    !Enumerable.Range(0,PadCount).Any(i=>v.Layout.Pad(i)==(x,y)) &&
+                    RidgeSiting.Probe(v,worker,type,x,y).Length==0;
+            }
+
+            // Prefer the dispersed off-grid sites tested by the placement
+            // cases. All can miss usable ground on the requested flank.
+            for(int offset=14383;offset<=radius;offset+=2997)
             foreach(int shift in new[]{0,-6231,5991,-12201,13851})
             {
                 int x=centre.X+direction*offset, y=centre.Y+shift-847;
-                if(RidgeSiting.Probe(v,worker,type,x,y).Length!=0) continue;
-                var site=new RidgeSite(0,seat,type,x,y);
-                if(v.Units.Any(c=>site.Blocks(c.X,c.Y)||site.Blocks(c.TargetX,c.TargetY))) continue;
-                if(Enumerable.Range(0,PadCount).Any(i=>v.Layout.Pad(i)==(x,y))) continue;
-                return (x,y);
+                if(Open(x,y)) return (x,y);
+            }
+            // Recovery on the east bank can leave usable strips between
+            // samples. Search the same flank at survey pitch, near first.
+            const int pitch=RidgeMap.ReliefPitch;
+            for(int ring=1;ring<=radius/pitch;ring++)
+            for(int dx=1;dx<=ring;dx++)
+            for(int dy=-ring;dy<=ring;dy++)
+            {
+                if(Math.Max(dx,Math.Abs(dy))!=ring) continue;
+                int x=centre.X+direction*dx*pitch,y=centre.Y+dy*pitch;
+                if(Open(x,y)) return (x,y);
             }
             throw new InvalidOperationException($"Missing local lot {seat} {worker} {type} {direction}");
         }

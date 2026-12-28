@@ -451,7 +451,7 @@ namespace Crossing.Editor
                 CheckMap("Stone","rock_face_03",2.7f,147,(14,7,55),(12,3,128),(9,13,212));
                 CheckMap("Soil","rocky_terrain_02",90,102,(5,12,48),(6,15,128),(7,14,138));
                 CheckMap("Asphalt","worn_asphalt",2,84,(1,3,67),(8,0,98));
-                // Every current survey must bind both scan pairs.
+                // Every current survey must bind all active scan pairs.
                 bool Registered(Material m)=>Mathf.Abs(m.GetFloat("_LitterMetres")-3.001f)<.0001f &&
                     m.GetTexture("_LitterResponse")==Resources.Load<Texture2D>("Valley/BankLitterResponse");
                 bool AggregateBound()=>Mathf.Abs(stone.GetFloat("_BallastMetres")-1.300f)<.0001f &&
@@ -459,20 +459,29 @@ namespace Crossing.Editor
                     stone.GetTexture("_BallastResponse")==Resources.Load<Texture2D>("Valley/BankBallastResponse");
                 bool ForestBound()=>Registered(stone) && Registered(wood) && Registered(trees) &&
                     stone.GetTexture("_Litter")==Resources.Load<Texture2D>("Valley/BankLitter");
+                bool GroundPair(string key,float metres)
+                {
+                    bool Is(string suffix)=>stone.GetTexture("_"+key+suffix) is Texture2D actual &&
+                        actual==Resources.Load<Texture2D>("Valley/Bank"+key+suffix);
+                    return Mathf.Abs(stone.GetFloat("_"+key+"Metres")-metres)<.0001f && Is("") && Is("Response");
+                }
                 void Bind()
                 {
                     ValleyScene.BindBankLitter(stone,wood,trees);
                     Check(ForestBound() && AggregateBound(),"Missing forest floor or service bed.");
+                    Check(GroundPair("Loam",2.4f) && GroundPair("TrackBed",2.17f),"Missing soil or track scan pair.");
                 }
                 Bind();
-                foreach(string slot in new[]{"_Litter","_LitterResponse","_Ballast","_BallastResponse"})
+                foreach(string slot in new[]{"_Litter","_LitterResponse","_Ballast","_BallastResponse",
+                    "_Loam","_LoamResponse","_TrackBed","_TrackBedResponse"})
                 {
                     var image=stone.GetTexture(slot) as Texture2D ??
                         throw new InvalidOperationException("Missing scan "+slot);
                     var profile=(TextureImporter)AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(image));
                     bool ballast=slot=="_Ballast" || slot=="_BallastResponse";
                     int extent=ballast ? 1024 : 2048;
-                    Check(profile.sRGBTexture==(slot=="_Litter" || slot=="_Ballast") && !profile.alphaIsTransparency &&
+                    bool response=slot.EndsWith("Response",StringComparison.Ordinal);
+                    Check(profile.sRGBTexture==!response && !profile.alphaIsTransparency &&
                         image.width==extent && image.height==extent && image.mipmapCount==(ballast ? 11 : 12) &&
                         !image.isReadable && image.filterMode==FilterMode.Trilinear &&
                         image.wrapMode==TextureWrapMode.Repeat,"Invalid texture import "+slot);
@@ -491,7 +500,7 @@ namespace Crossing.Editor
                         request.WaitForCompletion();
                         Check(!request.hasError,"Bank scan readback failed "+slot);
                         var block=request.GetData<Color32>();
-                        if(slot=="_BallastResponse" || slot=="_LitterResponse")
+                        if(response)
                         {
                             // BedPatch rotates a scan's mean tilt into a visible lattice.
                             // Reuse this mip readback. Allow three byte levels for mip
@@ -512,7 +521,25 @@ namespace Crossing.Editor
                         // Independent source-block means, bottom row first. Alpha
                         // is registered height or normal X, never transparency.
                         int high=block[13*side+12].a,low=block[5*side+8].a,rough=block[4*side+1].b;
-                        if(slot=="_Ballast")
+                        if(slot=="_Loam")
+                            Check(Math.Abs(high-86)<16 && Math.Abs(low-124)<16,
+                                $"Woodland soil height expected 86/124, got {high}/{low}.");
+                        else if(slot=="_TrackBed")
+                            Check(Math.Abs(high-141)<16 && Math.Abs(low-162)<16,
+                                $"Track height expected 141/162, got {high}/{low}.");
+                        else if(slot=="_LoamResponse" || slot=="_TrackBedResponse")
+                        {
+                            bool loam=slot=="_LoamResponse";
+                            var sample=block[4*side+1];
+                            // The source 128 px blocks have different roughness
+                            // and cavities even when both normal maps average flat.
+                            Check(Math.Abs(sample.a-(loam ? 131 : 126))<16 &&
+                                Math.Abs(sample.g-(loam ? 139 : 129))<16 &&
+                                Math.Abs(sample.b-(loam ? 133 : 222))<16 &&
+                                Math.Abs(sample.r-(loam ? 237 : 222))<16,
+                                $"Unregistered {slot} X/Y/roughness/cavity {sample.a}/{sample.g}/{sample.b}/{sample.r}.");
+                        }
+                        else if(slot=="_Ballast")
                         {
                             int peak=block[15*side+7].a, dip=block[2*side+13].a;
                             Check(Math.Abs(peak-169)<16 && Math.Abs(dip-43)<16,
@@ -538,6 +565,11 @@ namespace Crossing.Editor
                         RenderTexture.ReleaseTemporary(sampled);
                     }
                 }
+                stone.SetTexture("_TrackBed",stone.GetTexture("_Loam"));
+                stone.SetTexture("_LoamResponse",null);
+                Check(!GroundPair("TrackBed",2.17f) && !GroundPair("Loam",2.4f),
+                    "Wrong or absent ground scans were accepted.");
+                Bind();
                 stone.SetTexture("_Ballast",stone.GetTexture("_BallastResponse"));
                 Check(!AggregateBound(),"Exchanged gravel maps were accepted.");
                 stone.SetTexture("_Litter",stone.GetTexture("_LitterResponse"));

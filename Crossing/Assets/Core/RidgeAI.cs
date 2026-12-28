@@ -1902,6 +1902,13 @@ namespace Crossing
                 wave.Assign(view,army,roles,writer,scratch?.Guards);
                 var (main,wing)=advancing ? PatrolCrossings(plan,homeBank,wave.Destination) : (-1,-1);
                 int patrol=0;
+                // An occupied survey stop can make an incoming column face
+                // the wrong way down a one-body pass. Use only our own
+                // settled troops in the same authorized report.
+                HashSet<(int X,int Y)>? held=null;
+                if(advancing && free)
+                    foreach(var ally in army)
+                        if(ally.State==Work.Idle) (held??=new()).Add((ally.X,ally.Y));
                 GuardBerths? berths=null;
                 bool hostileWorks=false;
                 for (int owner=0; owner<view.SeatCount; owner++)
@@ -1941,7 +1948,7 @@ namespace Crossing
                         var b=wing<0 ? a : view.Layout.BridgeAnchor(wing,1-homeBank);
                         var entry=(patrol++&1)==0 ? a : b;
                         if (unit.State==Work.Move && unit.TargetX==a.X && (unit.TargetY==a.Y || unit.TargetY==b.Y)) continue;
-                        if(!exploring && !distant || SurveyLeg(view,unit,ref entry.X,ref entry.Y,anchoring))
+                        if(!exploring && !distant || SurveyLeg(view,unit,ref entry.X,ref entry.Y,anchoring,held:held))
                         {
                             if(!Reposition(view,unit,entry.X,entry.Y) ||
                                 apply(seat,new Directive(Maneuver.March,unit.Id,entry.X,entry.Y))) continue;
@@ -1986,7 +1993,7 @@ namespace Crossing
                         : guard ? view.Layout.StartAt(homeBank, home, 0)
                         : Reserve(view,wave.ReservePad,i);
                     if(blocked) Retry(view,wave.Destination);
-                    if(exploring && (blocked || !SurveyLeg(view,unit,ref point.X,ref point.Y,anchoring))) continue;
+                    if(exploring && (blocked || !SurveyLeg(view,unit,ref point.X,ref point.Y,anchoring,held:held))) continue;
                     if (Reposition(view,unit,point.X,point.Y))
                         apply(seat, new Directive(Maneuver.March, unit.Id, point.X, point.Y));
                 }
@@ -2077,12 +2084,11 @@ namespace Crossing
                 }
             }
 
-            // Survey towards distant objectives through shared local
-            // lookouts. A long straight line through intervening mountains
-            // is not a reason to order an exhaustive route across the map.
-            // Re-evaluate from this seat's reported terrain, never the host.
+            // Prefer a clear local leg towards distant objectives. If the
+            // hillside forces a retreat, the normal command solver can take
+            // the long way round. Use this seat's report throughout.
             private static bool SurveyLeg(DuelView view,Contact unit,ref int x,ref int y,
-                RidgeSite? anchoring=null,bool approach=false)
+                RidgeSite? anchoring=null,bool approach=false,HashSet<(int X,int Y)>? held=null)
             {
                 var map=view.Layout;
                 int sx=unit.X,sy=unit.Y;
@@ -2101,6 +2107,8 @@ namespace Crossing
                 // Only the actual destination must admit this hull.
                 if(sight<=0 || remaining<=Squared(sight)) return Valid(x,y);
                 if(!approach && !Valid(x,y)) return false;
+                if(unit.State==Work.Move && held?.Contains((unit.TargetX,unit.TargetY))==true &&
+                    !approach && !anchoring.HasValue) return true;
                 // Let an accepted leg finish unless it no longer advances
                 // towards this objective. The movement system owns detours.
                 if(unit.State==Work.Move && (sx!=unit.TargetX || sy!=unit.TargetY) &&
@@ -2130,7 +2138,14 @@ namespace Crossing
                     if(!clear && (direct || gap>=best)) continue;
                     best=gap;bestX=px;bestY=py;direct=clear;
                 }
+                // An open grid centre can be stranded on a ledge. When
+                // every nearer leg is obstructed, request the actual legal
+                // destination instead of a detour to that arbitrary point.
+                // Enemy bodies are never destinations, and a just-unfolded
+                // workshop still needs the conservative local cut.
                 if(best==remaining) return false;
+                if(!direct && !approach && !anchoring.HasValue &&
+                    RidgeConvoy.Plan(map,unit.Kind,sx,sy,bestX,bestY)==null) return true;
                 x=bestX;y=bestY;
                 return true;
             }

@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -11,6 +12,44 @@ namespace Crossing.Editor
 {
     public sealed class RidgePlantSubmissionTests
     {
+        private static void Check(bool pass,string issue)
+        {
+            if (!pass) throw new InvalidOperationException(issue);
+        }
+
+        // Keep the production byte and dispatch ceilings coupled to the
+        // admitted viewer. No graphics device is required for these checks.
+        private static void CheckViewPlan()
+        {
+            var (rows,batches)=RidgePlanting.Submissions.ViewCapacity;
+            long bytes=(long)rows*Stream.MatrixBytes;
+            Check(Stream.Viewer.Supported(true,Stream.Depth,bytes,rows,batches) &&
+                !Stream.Viewer.Supported(false,Stream.Depth,bytes,rows,batches) &&
+                !Stream.Viewer.Supported(true,Stream.Depth+1,bytes,rows,batches) &&
+                !Stream.Viewer.Supported(true,Stream.Depth,bytes-1,rows,batches) &&
+                !Stream.Viewer.Supported(true,Stream.Depth,long.MaxValue,rows*2,batches) &&
+                !Stream.Viewer.Supported(true,Stream.Depth,bytes,0,batches) &&
+                !Stream.Viewer.Supported(true,Stream.Depth,bytes,rows,0),
+                "GPU plant page budget, supported depth or undersized graphics buffer.");
+            Check(Marshal.SizeOf<Stream.Viewer.Site>()==8*sizeof(float) &&
+                Marshal.SizeOf<Stream.Viewer.Run>()==8*sizeof(uint) &&
+                2*RidgePlanting.Capacity<=Stream.Viewer.Lanes*Stream.Viewer.Lanes,
+                "Plant shader layout or words per group.");
+            var unsealed=new RidgePresentationFrame(new DuelView(),3,2,4,.5f);
+            Check(!Stream.Viewer.Current(unsealed,unsealed),"An unpublished viewer acquired a GPU grant.");
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var report=DuelView.EditorAudience(roster,0,Array.Empty<Contact>());
+            var sample=new RidgePresentationFrame(report,3,2,4,.5f);
+            Check(Stream.Viewer.Current(sample,sample) &&
+                !Stream.Viewer.Current(default,default) &&
+                !Stream.Viewer.Current(sample,new RidgePresentationFrame(DuelView.EditorAudience(roster,1,Array.Empty<Contact>()),3,2,4,.5f)) &&
+                !Stream.Viewer.Current(sample,new RidgePresentationFrame(report,4,2,4,.5f)) &&
+                !Stream.Viewer.Current(sample,new RidgePresentationFrame(report,3,3,4,.5f)) &&
+                !Stream.Viewer.Current(sample,new RidgePresentationFrame(report,3,2,5,.5f)) &&
+                !Stream.Viewer.Current(sample,new RidgePresentationFrame(report,3,2,4,0)),
+                "A plant grant survived an audience, sequence, session or sample change.");
+        }
+
         private sealed class Column : IDisposable
         {
             private readonly bool fail;
@@ -21,6 +60,40 @@ namespace Crossing.Editor
                 Calls++;
                 if(fail && Calls==1) throw new InvalidOperationException("Injected plant column failure.");
             }
+        }
+
+        private static void CheckViewDenials()
+        {
+            var gate=new Stream.Viewer.Admission();
+            ExpectStorageRefusal(()=>gate.Accept(false,1,1,Stream.Depth,0));
+            ExpectStorageRefusal(()=>gate.Accept(true,1,1,Stream.Depth,1));
+            Check(!gate.Accept(false,0,1,Stream.Depth,0) &&
+                gate.Accept(true,1,1,Stream.Depth,0),"A busy viewer could not resume.");
+            for(int n=0;n<Stream.Depth;n++)
+                Check(!gate.Accept(false,n,n+1,Stream.Depth,0),"Busy reader was mistaken for an open page.");
+            ExpectStorageRefusal(()=>gate.Accept(false,Stream.Depth,Stream.Depth+1,Stream.Depth,0));
+            ExpectStorageRefusal(()=>gate.Accept(true,0,0,Stream.Depth,0));
+            Check(gate.Stalled,"An unresolved GPU queue escaped quarantine.");
+
+            var cut=new Stream.Viewer.Admission();
+            cut.RequireReady(false,Stream.Depth);
+            for(int i=0;i<Stream.Depth;i++)
+            {
+                ExpectStorageRefusal(()=>cut.RequireReady(true,Stream.Depth));
+                Check(!cut.Stalled,"A pending camera cut suppressed normal GPU shutdown proof.");
+            }
+            ExpectStorageRefusal(()=>cut.RequireReady(true,Stream.Depth));
+            Check(cut.Stalled,"A hung last reader escaped quarantine.");
+            var budget=Stream.Viewer.Budget;
+            Check(budget.Count==0,"Viewer test requires an idle plant owner.");
+            using(var held=budget.Reserve(1,1))
+            {
+                ExpectStorageRefusal(()=>budget.Reserve(1,1));
+                Check(RidgePlanting.StorageBlocked,"Viewer charge missing from plant shutdown guard.");
+                ExpectStorageRefusal(()=>Stream.Viewer.CheckStorage(true));
+                ExpectStorageRefusal(()=>Stream.Viewer.CheckStorage(false));
+            }
+            Stream.Viewer.CheckStorage(true);
         }
 
         private static void CheckColumnCleanup()
@@ -37,9 +110,110 @@ namespace Crossing.Editor
                 "A successful lease was released twice or an owned column was skipped.");
         }
 
-        private static void Check(bool pass,string issue)
+        // Explicit Metal reader only. GeometryUtility supplies the independent
+        // oracle. Exercise the final bit of each full run, a partial word,
+        // omitted rows, changed views, zero survivors and exact recovery.
+        private static void CheckViewCommands()
         {
-            if (!pass) throw new InvalidOperationException(issue);
+            var shader=Resources.Load<ComputeShader>(Stream.Viewer.Resource);
+            int kernel=Stream.Viewer.Kernel(shader);
+            const int size=RidgePlanting.Capacity;
+            var sites=new Stream.Viewer.Site[2*size];
+            var runs=new[]{new Stream.Viewer.Run { First=0,Length=size,Other=size,Command=0,
+                IndexCount=30,StartIndex=3,BaseVertex=1,Lens=1 }};
+            var planes=new Vector4[12];
+            var result=new GraphicsBuffer.IndirectDrawIndexedArgs[2];
+            var visible=new uint[sites.Length];
+            using var empty=new NativeArray<GraphicsBuffer.IndirectDrawIndexedArgs>(result.Length,Allocator.Temp,
+                NativeArrayOptions.ClearMemory);
+            using var inputs=new GraphicsBuffer(GraphicsBuffer.Target.Structured,sites.Length,Marshal.SizeOf<Stream.Viewer.Site>());
+            using var groups=new GraphicsBuffer(GraphicsBuffer.Target.Structured,runs.Length,Marshal.SizeOf<Stream.Viewer.Run>());
+            using var output=new GraphicsBuffer(GraphicsBuffer.Target.Structured,sites.Length,sizeof(uint));
+            using var commands=new GraphicsBuffer(GraphicsBuffer.Target.Structured|GraphicsBuffer.Target.IndirectArguments,
+                result.Length,GraphicsBuffer.IndirectDrawIndexedArgs.size);
+            groups.SetData(runs);
+            void Run(bool cut)
+            {
+                var lenses=new[]{Box(-4,-1),Box(1,4)};
+                var expected=new[]{new List<uint>(),new List<uint>()};
+                for(int lens=0;lens<2;lens++)
+                {
+                    for(int p=0;p<6;p++)
+                    {
+                        var plane=lenses[lens][p];
+                        planes[6*lens+p]=new Vector4(plane.normal.x,plane.normal.y,plane.normal.z,plane.distance);
+                    }
+                    for(int n=0;n<size;n++)
+                    {
+                        int row=lens*size+n;
+                        float x=cut || n%7==2 ? 8 : lens==0 ? -2 : 2;
+                        var box=new Bounds(new Vector3(x,0,0),Vector3.one);
+                        int grant=n%11==3 ? 2-lens : lens+1;
+                        sites[row]=new Stream.Viewer.Site(box,grant);
+                        if(grant==lens+1 && GeometryUtility.TestPlanesAABB(lenses[lens],box))
+                            expected[lens].Add((uint)row);
+                    }
+                }
+                inputs.SetData(sites);
+                Stream.Viewer.Dispatch(shader,kernel,inputs,groups,output,commands,empty,runs.Length,result.Length,sites.Length,planes);
+                commands.GetData(result);
+                output.GetData(visible);
+                for(int lens=0;lens<2;lens++)
+                {
+                    var args=result[lens];
+                    Check(args.instanceCount==expected[lens].Count && args.indexCountPerInstance==runs[0].IndexCount &&
+                        args.startIndex==runs[0].StartIndex && args.baseVertexIndex==runs[0].BaseVertex &&
+                        args.startInstance==0,"Plant GPU count or geometry differed from the independent camera list.");
+                    for(int n=0;n<expected[lens].Count;n++)
+                        Check(visible[lens*size+n]==expected[lens][n],"Plant GPU order, omission or cross-lens leak.");
+                }
+            }
+            // An earlier larger audience left a drawable command for each lens.
+            // Omit the next dispatch entirely, then omit just one arm. Dirty
+            // row IDs are harmless only while no command can consume them.
+            void Empty(int lens)
+            {
+                var v=result[lens];
+                Check(v.instanceCount==0 && v.indexCountPerInstance==0 && v.startIndex==0 &&
+                    v.baseVertexIndex==0 && v.startInstance==0,"An omitted plant arm reused a previous command.");
+            }
+            Run(false);
+            Check(result[0].instanceCount>0 && result[1].instanceCount>0,"Missing reuse control.");
+            bool denied=false;
+            try { Stream.Viewer.Dispatch(null!,kernel,inputs,groups,output,commands,empty,1,2,size,planes); }
+            catch(ArgumentException) { denied=true; }
+            Check(denied,"Missing plant kernel accepted.");
+            commands.GetData(result);
+            Empty(0);
+            Empty(1);
+
+            Run(false);
+            var original=runs[0];
+            runs[0].Other=0;
+            groups.SetData(runs);
+            Stream.Viewer.Dispatch(shader,kernel,inputs,groups,output,commands,empty,1,2,size,planes);
+            commands.GetData(result);
+            Check(result[0].instanceCount>0,"Single arm command failed.");
+            Empty(1);
+            // The next claim is smaller than the same page. Neither an
+            // oversized run nor a skipped group can publish orphaned rows.
+            void Rejected(Stream.Viewer.Run malformed,int rows)
+            {
+                groups.SetData(new[]{malformed});
+                Stream.Viewer.Dispatch(shader,kernel,inputs,groups,output,commands,empty,1,2,rows,planes);
+                commands.GetData(result);
+                Empty(0);
+                Empty(1);
+            }
+            Rejected(original,size);
+            var bad=original; bad.First=-1; Rejected(bad,sites.Length);
+            bad=original; bad.Lens=3; Rejected(bad,sites.Length);
+            bad=original; bad.Command=1; Rejected(bad,sites.Length);
+            bad=original; bad.Length=size+1; bad.Other=0; Rejected(bad,sites.Length);
+            runs[0]=original;
+            groups.SetData(runs);
+            Run(true);
+            Run(false);
         }
 
         private static void ExpectStorageRefusal(Action attempt)
@@ -124,6 +298,8 @@ namespace Crossing.Editor
 #endif
         public void CompletionRequiresTheDeviceCapabilities()
         {
+            CheckViewPlan();
+            CheckViewDenials();
             CheckColumnCleanup();
             // Detached resident buffers must stay charged until proven idle.
             // Exercise the aggregate byte boundary independently of generation
@@ -798,24 +974,49 @@ namespace Crossing.Editor
         {
             var field=new RidgePlanting(surface,8);
             var tile=new ValleyMesh();
-            void Add(float x,float y,float size) => tile.AddStand("NurseryGreen",Matrix4x4.TRS(
-                new Vector3(x,y,2),Quaternion.Euler(0,17,0),new Vector3(size*.8f,size,size*.9f)));
-            for (int i=0;i<513;i++) { Add(1+i*.001f,0,.1f); Add(1+i*.001f,0,2); }
+            // The short roots are well inside or outside the horizontal
+            // cuts, with the submerged row visible only in reflection.
+            // Keep both tall caster sets even when outside both lenses.
+            var roots=new List<(Matrix4x4 pose,bool casts)>();
+            void Add(float x,float y,float size,bool casts=false)
+            {
+                var pose=Matrix4x4.TRS(new Vector3(x,y,2),Quaternion.Euler(0,17,0),
+                    new Vector3(size*.8f,size,size*.9f));
+                tile.AddStand("NurseryGreen",pose);
+                roots.Add((pose,casts));
+            }
+            for (int i=0;i<513;i++) { Add(1+i*.001f,0,.1f); Add(1+i*.001f,0,2,true); }
             for (int i=0;i<32;i++) { Add(70+i*.01f,0,.1f); Add(3+i*.01f,2*ValleyFall.Water,.1f); }
-            Add(45,0,5);
+            Add(45,0,5,true);
             field.Add(tile,root);
             int tick=0;
+            var clearing=new Rect(.5f,1,2,2);
+            bool occupied=false;
             void Capture(float left,float right,int expected,bool finish=true)
             {
+                var required=new Dictionary<Matrix4x4,bool>();
+                foreach(var (pose,casts) in roots)
+                    if((casts || pose.m03>=left && pose.m03<=right) &&
+                        !(occupied && clearing.Contains(new Vector2(pose.m03,pose.m23))))
+                        required.Add(pose,casts);
+                Check(required.Count==expected,$"Field fixture [{left},{right}] expected {expected}, planned {required.Count}.");
                 Matrix4x4[]? source=null;
                 var views=new List<(RenderParams settings,Mesh mesh,int start,int count)>();
                 int size=0;
                 field.Inspect(new Vector3(0,0,-8),1,Box(left,right),(settings,mesh,poses,start,count)=>{
+                    for(int i=start;i<start+count;i++)
+                    {
+                        var pose=poses[i];
+                        Check(required.TryGetValue(pose,out bool casts) && required.Remove(pose) &&
+                            settings.shadowCastingMode==(casts ? ShadowCastingMode.On : ShadowCastingMode.Off),
+                            $"Unexpected, duplicate or mistiered plant at {pose.GetColumn(3)} in [{left},{right}] tick {tick}.");
+                    }
                     source=poses;
                     views.Add((settings,mesh,start,count));
                     size+=count;
                 });
-                Check(size==expected && source!=null,"Unexpected reference visible set.");
+                Check(size==expected && source!=null && required.Count==0,
+                    $"Field [{left},{right}] tick {tick} expected {expected} rows, saw {size}, missing {required.Count}.");
                 Check(stream.Begin(tick,size,views.Count),"Acquisition failed.");
                 foreach (var v in views) stream.Add(v.settings,v.mesh,v.start,v.count);
                 int index=0;
@@ -834,7 +1035,10 @@ namespace Crossing.Editor
                 Check(stream.Submit(source!) && index==views.Count,"Missing indirect draw.");
                 if (finish) { stream.CompleteInspection(); tick++; }
             }
-            Capture(0,5,1091,false); // Opening includes all probe sites.
+            // Inspect is a viewer even on its first frame. Keep the full
+            // population through a real wide view in the same upload page.
+            Capture(0,5,1059,false);
+            Capture(0,80,1091,false);
             Capture(0,5,1059,false); // AfterPosition includes mirror-only sites.
             long reused=stream.Reused, uploaded=stream.Uploaded, draws=stream.Draws;
             Capture(0,5,1059); // First settled render, still in the same frame.
@@ -843,9 +1047,11 @@ namespace Crossing.Editor
                 $"{stream.Uploaded-uploaded} uploaded and {stream.Draws-draws} submitted draws.");
             Capture(60,80,546);
             Capture(0,5,1059);
-            field.ClearGround(new List<Rect>{new Rect(.5f,1,2,2)});
+            field.ClearGround(new List<Rect>{clearing});
+            occupied=true;
             Capture(0,5,33);
             field.ClearOccupied();
+            occupied=false;
             Capture(0,5,1059);
         }
 
@@ -1181,6 +1387,7 @@ namespace Crossing.Editor
             Check(SystemInfo.supportsComputeShaders && SystemInfo.supportsIndirectArgumentsBuffer &&
                 Stream.DeviceCompletion!=Stream.Completion.Unsupported && SystemInfo.graphicsShaderLevel>=45,
                 "Requires graphics-enabled offscreen Metal or equivalent.");
+            CheckViewCommands();
             Stream.ProbePageCompletion();
             VerifyFinalSignal();
             var root=new GameObject("Plant upload diagnostics");

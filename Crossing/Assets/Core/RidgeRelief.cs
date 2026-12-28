@@ -68,11 +68,12 @@ namespace Crossing
 
             internal ReliefGrid(RidgeMap map)
             {
-                // Odd metre extents land midway through the outside cell.
-                // One ghost row keeps all terrain triangles the same size.
+                // The full divide steers the springs before the tide
+                // claims their outer ends. Odd metre extents land halfway
+                // through the outside cells on this two-metre lattice.
                 Rock=new Bedrock(map);
-                Left=OriginX-map.LandMargin-Guard;
-                Right=OriginX+map.LandMargin+Guard;
+                Left=OriginX-map.WatershedMargin-Guard;
+                Right=OriginX+map.WatershedMargin+Guard;
                 Top=map.ShelfTop-Guard;
                 drainageY=map.MainY-DrainageStart;
                 Bottom=map.Bottom+Guard;
@@ -82,6 +83,26 @@ namespace Crossing
                 // Shoreline, roots and resource sites consume these heights.
                 // Their placement cannot feed back into the relief.
                 Headland=CarveHeights(map);
+            }
+
+            // Plan drainage on the complete watershed. Only after the
+            // courses are known do the side sounds take ownership of the
+            // outer triangles. Keep both ghost columns for interpolation.
+            internal ReliefGrid(ReliefGrid catchment,int margin)
+            {
+                Left=OriginX-margin-Guard;
+                Right=OriginX+margin+Guard;
+                Rock=catchment.Rock;
+                Headland=catchment.Headland;
+                drainageY=catchment.drainageY;
+                Top=catchment.Top;
+                Bottom=catchment.Bottom;
+                columns=(Right-Left)/Pitch+1;
+                int rows=(Bottom-Top)/Pitch+1;
+                samples=new int[checked(rows*columns)];
+                int start=(Left-catchment.Left)/Pitch;
+                for(int j=0;j<rows;j++)
+                    Array.Copy(catchment.samples,start+j*catchment.columns,samples,j*columns,columns);
             }
 
             // Linked sections of one watershed share crest height and width.
@@ -184,9 +205,9 @@ namespace Crossing
                     ref int coastal,int side,int north)
                 {
                     span=pitch;
-                    int inner=(map.LandMargin+Guard)/span+1;
+                    int inner=(map.WatershedMargin+Guard)/span+1;
                     int depth=(map.NorthEnd+Guard+96000)/span+2;
-                    int half=(map.LandMargin+Guard+side)/span+1;
+                    int half=Math.Max(inner,(map.LandMargin+Guard+side)/span+1);
                     offset=half*span;
                     stride=half*2+1;
                     int lines=(map.NorthEnd+Guard+96000+north)/span+2;
@@ -258,7 +279,7 @@ namespace Crossing
 
             private Func<int,int,int> CarveHeights(RidgeMap map)
             {
-                int rows=samples.Length/columns,margin=map.LandMargin;
+                int rows=samples.Length/columns,margin=map.WatershedMargin;
                 int Draw(int id,int lo,int hi)=>map.WildRange(980000+id,lo,hi);
                 int side=Draw(0,0,100)==0 ? -1 : 1;
                 int polar=Draw(1,0,100)==0 ? -1 : 1;
@@ -948,7 +969,7 @@ namespace Crossing
                 {
                     high=exposed;
                     int Station(int draw,int lo,int hi)=>
-                        (int)((long)map.LandMargin*map.WildRange(key+draw,lo,hi)/10000);
+                        (int)((long)map.WatershedMargin*map.WildRange(key+draw,lo,hi)/10000);
                     // Fit two erodible arms to the local bedding. The back of
                     // one floods landward, the other carries a promontory past
                     // the chart corner. The gap at the tide is independent of
@@ -1005,8 +1026,15 @@ namespace Crossing
                     // Retreat follows the rock inland. Keep the true wet
                     // toe inside the mesh by at least six survey cells and
                     // avoid flattening the back of every bay on one row.
+                    // An inlet can run up to the head of the tide, but
+                    // rises early over tilted ribs. Vary both the reach
+                    // of the wall and its obliquity across the inner bay.
                     int wear=Landform.Ramp(fold/2+cross-ledge+step,-76000,79000);
-                    int backwall=-depth-inland+Landform.Blend(6*Pitch,21*Pitch,wear);
+                    int bed=Landform.Lobe(joint-divide,block,29000)
+                        +Landform.Lobe(back-point,breach,17400);
+                    int jointing=Landform.Blend(9*Pitch,28*Pitch,wear)+bed+
+                        cross/5+ledge/3+step+shard;
+                    int backwall=-depth-inland+Math.Clamp(jointing,6*Pitch,inland-12*Pitch);
                     int Bay(int bank)=>Merge(backwall,-Merge(-bank,-fault));
                     v+=bay+slit-ridge-toe;
                     int inner=Landform.Ramp(u,heel,point);
@@ -1092,7 +1120,7 @@ namespace Crossing
                         const int spine=2*ReliefShoe+Guard;
                         if(r>spine && lateral>0 && belt>0)
                         {
-                            int profile=depth+TidalReach+margin/6+(int)((long)x*strike/6000);
+                            int profile=depth+TidalReach+map.WatershedMargin/6+(int)((long)x*strike/6000);
                             int folds=faults.Sample(x,profile+181000);
                             int cross=shelves.Sample(x,profile);
                             int shelf=ledges.Sample(x,profile);

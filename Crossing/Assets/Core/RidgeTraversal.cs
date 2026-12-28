@@ -396,12 +396,13 @@ namespace Crossing
                 return true;
             if(width>limit && (front && SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _) ||
                 back && SeekTrail(map,sx,sy,tx,ty,clear,route,width,true,out _))) return true;
-            // Two adjacent legal shoulders can have a gap between samples.
-            // Probe the half-cell turns before denying a narrow approach.
-            // One strip per cell in a tile bounds this finer search. Exact
-            // sweeps, obstacle widths and the cliff threshold do not change.
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,Math.Min(width,limit*cells),
-                false,out _,RidgeMap.ReliefPitch/2)) return true;
+            // A gap between coarse samples may be the only way out of a
+            // valley. When both searches filled their strips, give the
+            // denser half-cell search the full survey budget too. Keep a
+            // shorter probe when either frontier emptied near its endpoint.
+            int fine=front && back ? width : Math.Min(width,limit*cells);
+            if(SeekTrail(map,sx,sy,tx,ty,clear,route,fine,false,out _,RidgeMap.ReliefPitch/2))
+                return true;
             // Nearby points across an inlet can be several valleys apart
             // on foot. If the survey search filled its strip, use both
             // full sides of the existing budget. Their straight-line

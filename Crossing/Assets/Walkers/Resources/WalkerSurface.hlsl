@@ -493,6 +493,7 @@ half4 WalkerFragment(WalkerVarying i) : SV_Target
     float3 n = normalize(i.normalWS);
     float4 coord = TransformWorldToShadowCoord(i.world, false);
     Light sun = GetMainLight(coord, true, false);
+    sun.color *= RidgeSunWindow(i.world,sun.direction);
     float keyFade = GetMainLightShadowFade(i.world);
     float shadow = lerp(sun.shadowAttenuation, 1.0, keyFade);
     if (_InspectionMatte > .5)

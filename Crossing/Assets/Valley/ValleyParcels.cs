@@ -166,7 +166,20 @@ namespace Crossing
                 float pool=Mathf.Clamp01(basin+.37f*toe+.42f*flush);
                 float outcrop=Mathf.Clamp01(.15f+.63f*eroded-.27f*toe-.13f*pool
                     -.21f*humus+.09f*Smooth(3,22,rise)-.16f*hollow+.13f*bend-.33f*flush);
-                float water=Mathf.Clamp01(.34f+.56f*pool+.28f*hollow+.19f*humus-.18f*outcrop);
+                // A broad spur drains quickly without losing its entire
+                // root mat. Use the metre-scale slope to expose the cuts,
+                // not the long convex profile that sheds the rain. Fines
+                // collect in irregular ribbons across the dry interfluves.
+                float lee=Smooth(-.32f,.26f,.74f*hollow+.65f*flush+.26f*bend+.18f*toe+.31f*humus);
+                float breakage=Smooth(.13f,.44f,slope+.13f*eroded+.09f*outcrop-.16f*lee);
+                float turf=Smooth(1.25f,5.7f,level-RidgeCoast.Water*.001f)*(1-breakage)*
+                    (1-Smooth(.30f,.66f,pool))*(.39f+.61f*lee);
+                // One public profile feeds the ground, blade fields and
+                // low rosettes. Saturated hollows and cliffs retain their
+                // own response. Disturbance is applied by the actual cut.
+                pool+=turf*Mathf.Max(0,.56f+.11f*lee-pool);
+                outcrop*=1-.79f*turf;
+                float water=Mathf.Clamp01(.34f+.56f*pool+.28f*hollow+.19f*humus-.18f*outcrop+.11f*turf);
                 float growth=Mathf.Clamp01(.25f+.90f*water+.18f*humus-.33f*outcrop+.27f*flush)
                     *(1-.56f*rut);
                 return new Color(water,pool,outcrop,growth);
@@ -538,6 +551,14 @@ namespace Crossing
             void Track((int X,int Y) a,(int X,int Y) b,float radius=1.36f) =>
                 Trace(Texel(a.X,a.Y),Texel(b.X,b.Y),radius,1,true);
 
+            // Before laying down any road, continue the humus bed of
+            // the extraction margins beneath their broken tree line.
+            foreach(var (x,y,_,heart) in SeamBeds(map))
+            {
+                var p=Texel(x,y);
+                Trace(p,p,.83f+1.74f*heart,-(.53f+.42f*heart));
+            }
+
             // CU-Y43/44 and FS-Y39. The prepared bank spans the entire
             // permitted interval, including the lane at either extreme.
             Vector2 Landing((int Min,int Max) band)
@@ -690,7 +711,20 @@ namespace Crossing
                     var left = Texel(first.X,first.Y);
                     var right = Texel(last.X,last.Y);
                     float run = (right-left).magnitude * .69f;
-                    Trace(left+along*run*.39f,right+along*run*.39f,run*pitch*.47f,.48f);
+                    // The outer stands collect loose aggregate where the
+                    // hauliers swing out. Keep this on the public loading
+                    // face. No projected link to a possible headquarters.
+                    var axle=(right-left).normalized;
+                    float depth=run*pitch;
+                    Trace(left+along*run*.39f,right+along*run*.39f,depth*.47f,.48f);
+                    foreach(int side in new[]{-1,1})
+                    {
+                        var toe=side<0 ? left : right;
+                        var bend=(.28f+.31f*(PlantMix((uint)id,side)&255)/255f)*run;
+                        var elbow=toe+along*bend+axle*(side*run*.31f);
+                        Trace(toe,elbow,depth*.23f,.73f);
+                        Trace(elbow,elbow+along*(run-bend),depth*.19f,.86f,rut:true);
+                    }
                     for (int lane=0;lane<RidgeLayout.SlotCount;lane++)
                     {
                         var stand = map.PickupAt(id,lane);

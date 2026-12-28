@@ -21,7 +21,7 @@ namespace Crossing
             using var edit = new Scenario.Edit(this);
             Tick = tick;
             int pad = RidgeLayout.Yard(seat);
-            ExtraWorks(seat);
+            var depot=SiteOf(Find(ExtraWorks(seat))!);
             FieldDepot(seat, true);
             var witness = units.First(c => c.Seat == seat && c.Kind == Hull.Patrol);
             int have = units.Count(c => c.Seat == seat && (c.Kind == Hull.Patrol || c.Kind == Hull.Lead));
@@ -33,19 +33,29 @@ namespace Crossing
                 ++have;
             }
             if (have != armed) throw new Exception("Insufficient guard staging space");
-            var yard = layout.Pad(pad);
-            var raiders = units.Where(u => u.Seat != seat && u.Kind == Hull.Patrol).Take(2).ToArray();
-            for (int i = 0; i < raiders.Length; ++i)
+            var raiders=units.Where(u=>u.Seat!=seat && u.Kind==Hull.Patrol).Take(2).ToArray();
+            if(raiders.Length!=2) throw new Exception("Two raiders required");
+            if(sightings!=0)
             {
-                if ((sightings & (1 << i)) == 0) continue;
-                int dx = seat == 0 ? 9000 : -9000;
-                var p = (X:yard.X + dx, Y:yard.Y + (i == 0 ? -2000 : 2000));
-                if (!RidgeOpen(raiders[i], p.X, p.Y)) throw new Exception("Occupied observation point");
-                SetObserverFixture(raiders[i].Id, p);
+                // Pick both depot approaches before applying the mask so
+                // each intruder holds the same ground alone and in a pair.
+                var posts=new (int X,int Y)[raiders.Length];
+                int count=0, gap=Gap(raiders[0],raiders[1]);
+                for(int i=0;i<RidgeSite.ExitCount && count<posts.Length;i++)
+                {
+                    var p=RidgeConvoy.Door(depot,Hull.Patrol,i);
+                    if(layout.Blocked(p.X,p.Y) || !RidgeOpen(raiders[count],p.X,p.Y) ||
+                        !RidgeVisible(seat,p.X,p.Y)) continue;
+                    if(count>0 && Battlefield.Length(p.X-posts[0].X,p.Y-posts[0].Y)<gap) continue;
+                    posts[count++]=p;
+                }
+                if(count!=posts.Length) throw new Exception($"No clear pair at yard {pad} on {layout.Code}");
+                for(int i=0;i<posts.Length;i++)
+                    if((sightings&(1<<i))!=0) SetObserverFixture(raiders[i].Id,posts[i]);
             }
-            int observed = View(seat).Units.Count(c => c.Seat != seat);
-            if (observed != (sightings & 1) + ((sightings >> 1) & 1))
-                throw new Exception($"Unexpected contact count {observed} for {sightings}");
+            var observed=View(seat).Units.Where(c=>c.Seat!=seat).Select(c=>c.Id).OrderBy(id=>id);
+            var expected=raiders.Where((u,i)=>(sightings&(1<<i))!=0).Select(u=>u.Id).OrderBy(id=>id);
+            if(!observed.SequenceEqual(expected)) throw new Exception($"Unexpected contacts for seat {seat} mask {sightings}");
         }
     }
 

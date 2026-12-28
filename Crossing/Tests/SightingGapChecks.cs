@@ -765,6 +765,10 @@ namespace Crossing
             int rank=EyeRank(id);
             var before=index.Origins[rank];
             long full=KnowledgeWork.Full;
+            var turned=new EyeState(actor,before.X,before.Y,before.SensorKey,index.Generation,before,
+                before.Heading+1,before.FX,before.FY,actor.Health,actor.FieldDeployed);
+            if(!before.Changed(turned))
+                throw new InvalidOperationException("A rotated foundation was treated as a point.");
             if(before.SensorKey>=0 || !KnowsActor(actor.Seat,id) || !KnowsActor(viewer,id))
                 throw new InvalidOperationException("Missing granted foundation.");
             using var edit=new Scenario.Edit(this);
@@ -964,6 +968,18 @@ namespace Crossing
             PrepareKnowledge();
             CheckKnowledgeRows();
             Console.WriteLine($"PASS packed eyes refreshed {mobile.Length} actors, rechecked unchanged poses in {opened} position borrows and rejected a retired observer.");
+        }
+
+        // Independently bound the static opponents a one-millimetre
+        // movement in the staged Worker/Patrol column can possibly affect.
+        // Include every structure. Points need only the larger of the two
+        // upper limits, expanded by one millimetre for the old position.
+        internal int PossibleSightTargets(int rank)
+        {
+            var source=units[rank];
+            long reach=RidgeTactics.MaximumSight(Config,FieldSight(source))+1L;
+            return units.Count(u=>u.Seat!=source.Seat && (!RidgeStats.Mobile(u.Kind) ||
+                RidgeSpan(u.MapX,u.MapY,source.MapX,source.MapY)<=reach*reach));
         }
 
         internal void NudgeEye(int rank)
@@ -1706,13 +1722,13 @@ namespace Crossing
                 skipped=game.SkippedSightGrants-skipped;
                 int rows=game.ActorMembership.Field;
                 var end=game.Detection;
-                long unchanged=end.Unchanged-cost.Unchanged;
+                long unchanged=end.Unchanged-cost.Unchanged,outside=end.Outside-cost.Outside;
                 Require(end.Full-cost.Full==(game==direct ? 1 : 0) &&
                     end.Remap-cost.Remap==(game==remap ? 1 : 0) && end.Dirty-cost.Dirty==(game==dirty ? 1 : 0) &&
                     end.Changes-cost.Changes==(game==direct ? 0 : 1) && end.Points==cost.Points &&
                     end.Private-cost.Private==tests && (game==direct ? unchanged==0 : unchanged>0),
                     $"Unattributed private work on {path}, unchanged={unchanged}");
-                Console.WriteLine($"Sight {path} visits={visits} tests={tests} origins={origins} rows={rows} skippedGrants={skipped} unchanged={unchanged}");
+                Console.WriteLine($"Sight {path} visits={visits} tests={tests} origins={origins} rows={rows} skippedGrants={skipped} unchanged={unchanged} outside={outside}");
                 Require(origins==(game==dirty ? 1 : game.ActorMembership.Field) &&
                     after.Full-before.Full==(game==direct ? seats : 0) &&
                     after.Local-before.Local==(game==direct ? 0 : seats),"Wrong sight path "+path);
@@ -1720,7 +1736,7 @@ namespace Crossing
                 // when it skips disclosure. Rebuilds also gather the full
                 // roster, and an identity remap probes its surviving tail.
                 long preparation=origins+(game==dirty ? 0 : rows)+(game==remap ? 1 : 0);
-                Require(visits==preparation+tests+skipped,
+                Require(visits==preparation+tests+skipped+outside,
                     $"Unaccounted sight candidates on {path}, visits {visits}, preparation {preparation}, tests {tests}, skipped {skipped}.");
                 // StageDensity supplies one site per seat and equal mobile
                 // columns. Only donors' viewers can see a changed footprint.
@@ -1728,12 +1744,14 @@ namespace Crossing
                 // every seat. Rechecking the whole column fails this bound.
                 int column=(rows-seats)/RidgeCapacity.PairedSeats;
                 int recipients=Enumerable.Range(0,seats).Count(s=>game.CanSeeThrough(s,owner));
+                long possible=recipients*game.PossibleSightTargets(rank);
+                Require(unchanged<=possible,$"Sight {path} rechecked {unchanged} static targets, at most {possible} in reach.");
                 // This one optical change selects its own rank through each
                 // authorized footprint. All other seats still need its bit.
                 Require(game.DirectSightMarks-marks==(game==direct ? 0 : seats-recipients),
                     $"Wrong direct target marks on {path}.");
-                Require(game==direct ? tests==(long)rows*seats && skipped==0 :
-                    skipped>0 && tests>=seats && tests<=seats+recipients*(rows-column),
+                Require(game==direct ? tests==(long)rows*seats && skipped==0 && outside==0 :
+                    skipped>0 && outside>0 && tests>=seats && tests+outside<=seats+recipients*(rows-column),
                     $"Repeated or missing grant work on {path}, tests {tests}, skipped {skipped}.");
                 game.CheckKnowledgeRows();
                 Require(game.KnownSighting(viewer,eye)==mark,"Unchanged donor cue restarted.");
@@ -2054,7 +2072,33 @@ namespace Crossing
             SurveyBoundaries(start);
         }
 
-        // A staged patrol uses the checked dry approach from OpenGrove.
+        // A patrol needs an exposed face and a screened survey sample.
+        // Worker races and depot foundation clearance are separate controls.
+        private static (int Id,int X,int Y,int TX,int TY) SurveyStand(Duel game,RidgeMap map)
+        {
+            const int pitch=RidgeExploration.Cell;
+            int west=RidgeLayout.OriginX-map.Margin;
+            for(int i=0;i<map.GroveCount;i++)
+            {
+                int id=RidgeFeature.Grove(0,i);
+                var open=map.WithClearings(1UL<<id);
+                foreach(var g in RidgeFeature.WoodlotBodies(map,id))
+                {
+                    int tx=west+(g.X-west)/pitch*pitch+pitch/2;
+                    int ty=map.Bottom-(map.Bottom-g.Y)/pitch*pitch-pitch/2;
+                    if(!RidgeFeature.WoodlotContains(map,id,tx,ty)) continue;
+                    int dx=g.Width+RidgeSite.Access,dy=g.Depth+RidgeSite.Access;
+                    foreach(var (x,y) in new[]{(g.X,g.Y+dy),(g.X,g.Y-dy),(g.X+dx,g.Y),(g.X-dx,g.Y)})
+                    {
+                        var lip=RidgeFeature.Point(map,id,x,y);
+                        if(game.OpenProjectStand(Hull.Patrol,x,y) && map.FireLine(x,y,lip.X,lip.Y) &&
+                            !map.Clear(x,y,tx,ty) && open.Clear(x,y,tx,ty)) return (id,x,y,tx,ty);
+                    }
+                }
+            }
+            throw new InvalidOperationException($"No screened patrol survey sample on {map.Code}");
+        }
+
         // The real clearing command must retire both endpoint and strip
         // proofs for its observer, while the other seat retains its woods.
         private static void SurveyClearing()
@@ -2063,22 +2107,21 @@ namespace Crossing
             var game=FreeStart(map);
             var scan=FreeStart(map);
             scan.ScanExploration();
-            const int index=3;
-            int id=RidgeFeature.Grove(0,index);
-            var tree=map.Grove(0,index);
-            int Stage(Duel d) => d.SpanFixture(0,Hull.Patrol,0,tree.X-RidgeLayout.OriginX,
-                tree.Y-tree.Depth-2600-map.MainY);
+            var (id,x,y,tx,ty)=SurveyStand(game,map);
+            int Stage(Duel d) => TerrainStand(d,map,0,Hull.Patrol,x,y);
             var initial=game.ExplorationCost(0);
             var prior=scan.ExplorationCost(0);
             int patrol=Stage(game);
             Require(Stage(scan)==patrol,"Mismatched clearing witness");
             var held=game.View(0);
             game.CheckTerrainSamples(0);
-            Require(SameSurveyCut(held,scan.View(0)) && !held.Exploration!.Explored(tree.X,tree.Y),
+            Require(SameSurveyCut(held,scan.View(0)) && !held.Exploration!.Explored(tx,ty),
                 "A terrain endpoint was disclosed before clearing");
             long rays=game.ExplorationCost(0).Rays-initial.Rays;
             long all=scan.ExplorationCost(0).Rays-prior.Rays;
             Require(rays<all,$"Clearing control exercised no blocked samples {rays}/{all}");
+            Require(!game.Apply(1,new Directive(Maneuver.ClearSite,patrol,id)),
+                "Rival commanded the survey patrol");
             Order(game,0,Maneuver.ClearSite,patrol,id);
             Order(scan,0,Maneuver.ClearSite,patrol,id);
             int budget=Duel.Rate*60;
@@ -2088,15 +2131,18 @@ namespace Crossing
                 scan.Step();
             }
             var cleared=game.View(0);
-            Require(cleared.Layout.Cleared(id) && cleared.Exploration!.Explored(tree.X,tree.Y) &&
-                !held.Exploration!.Explored(tree.X,tree.Y) && !game.View(1).Layout.Cleared(id),
-                "Clearing left a stale terrain proof or changed an earlier or private report");
+            var rival=game.View(1);
+            Require(cleared.Layout.Cleared(id) && cleared.Exploration!.Explored(tx,ty) &&
+                !held.Exploration!.Explored(tx,ty) && !rival.Layout.Cleared(id) && !rival.Exploration!.Explored(tx,ty),
+                $"Stand {id} clearing={cleared.Layout.Cleared(id)} explored={cleared.Exploration!.Explored(tx,ty)} " +
+                $"held={held.Exploration!.Explored(tx,ty)} rival={rival.Layout.Cleared(id)}/{rival.Exploration!.Explored(tx,ty)}");
             for(int seat=0;seat<game.SeatCount;seat++)
             {
                 Require(SameSurveyCut(game.View(seat),scan.View(seat)),"Clearing differs from the full survey");
                 game.CheckTerrainSamples(seat);
             }
-            Console.WriteLine($"Survey clearing rays={rays}/{all} retired private terrain proof");
+            Console.WriteLine($"Survey clearing rays={rays}/{all} retired private terrain proof, " +
+                $"{map.Code} grove={id} stand=({x},{y}) sample=({tx},{ty})");
         }
 
         private static bool SameSurveyCut(DuelView a,DuelView b) =>
@@ -2236,8 +2282,12 @@ namespace Crossing
             var game=ScaleBattle(CapacityRules(("fog",1)));
             int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
             var lot=ScaleLot(game,Hull.Depot,gap);
-            var away=new RidgeSite(0,1,Hull.Depot,2*RidgeLayout.OriginX-lot.X,lot.Y);
-            Require(game.View(1).Layout.Fits(away),"Occupied survey staging lot");
+            // The other bank has its own relief, water and woodland.
+            // Use the public survey for the second clear depot location.
+            var map=game.View(1).Layout;
+            var p=OpenStrip(map,0,lot.LocalHalfY,lot.LocalHalfX,
+                accept:(x,y)=>map.Fits(new RidgeSite(0,1,Hull.Depot,x,y)));
+            var away=new RidgeSite(0,1,Hull.Depot,p.X,p.Y);
             int wall=game.StageScaleActor(1,Hull.Depot,(away.X,away.Y));
             var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
             var b=lot.ToWorld(lot.LocalHalfX+gap,0);
@@ -2608,8 +2658,69 @@ namespace Crossing
             Require(clear>0 && blocked>0 && vertical>0 && diagonals>0,"Unexercised relief obstruction.");
         }
 
+        // A turn changes published pose and armour facing on both streams.
+        // For a point hull it cannot change an origin, footprint or ray.
+        private static void FacingSight()
+        {
+            var game=ScaleBattle(CapacityRules(("fog",1)));
+            int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
+            var lot=ScaleLot(game,Hull.Depot,gap);
+            var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
+            int id=game.StageScaleActor(0,Hull.Heavy,a,hold:true);
+            int scout=game.StageScaleActor(1,Hull.Scout,(lot.X,lot.Y));
+            var prior=Actor(game,1,id);
+            var direct=game.CaptureCheckpoint().Restore();
+            direct.RestoreKnowledge(game.CaptureKnowledge());
+            direct.PrepareKnowledge();
+            var start=game.Detection;
+            var work=game.KnowledgeWork;
+            var target=lot.ToWorld(0,lot.LocalHalfY/2);
+            foreach(var d in new[]{game,direct}) Order(d,0,Maneuver.Face,id,target.X,target.Y);
+            game.PrepareKnowledge();
+            direct.CheckUnpublished(scan:true);
+            game.CheckKnowledgeRows();
+            var pose=game.SnapshotFields(id);
+            Require(pose.Y!=prior.FaceY && game.SaveState().SequenceEqual(direct.SaveState()),
+                "Turn control did not change facing or match the full scan");
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                var actor=Actor(game,seat,id);
+                Require(actor.FaceX==pose.X && actor.FaceY==pose.Y &&
+                    (seat==0 || actor.SameSighting(prior)) && SameSurveyCut(game.View(seat),direct.View(seat)),
+                    $"Turn changed survey, pose or sighting on seat {seat}");
+            }
+            var end=game.Detection;
+            long tests=game.KnowledgeWork.Tests-work.Tests;
+            Console.WriteLine($"Sight turn dirty={end.Dirty-start.Dirty} changes={end.Changes-start.Changes} tests={tests}");
+            Require(end.Dirty>start.Dirty && end.Changes==start.Changes && tests==0,
+                "A pure turn of a point hull reran detection");
+
+            // Withdraw the only observer and then return. Using just the
+            // new range for loss or just the old range for gain fails here.
+            var map=game.View(1).Layout;
+            var away=OpenStrip(map,0,gap,gap,accept:(x,y)=>RidgeConvoy.Fits(map,Hull.Scout,x,y));
+            void Move((int X,int Y) p,bool visible)
+            {
+                var cost=game.Detection;
+                game.StageReach(scout,p);
+                direct.StageReach(scout,p);
+                game.PrepareKnowledge();
+                direct.CheckUnpublished(scan:true);
+                game.CheckKnowledgeRows();
+                Require(game.Detection.Dirty==cost.Dirty+1 && game.KnowsActor(1,id)==visible &&
+                    game.SaveState().SequenceEqual(direct.SaveState()),"Missing single-eye transition");
+                for(int seat=0;seat<game.SeatCount;seat++)
+                    Require(SameSurveyCut(game.View(seat),direct.View(seat)),"Withdrawal changed private survey");
+            }
+            Move(away,false);
+            Move((lot.X,lot.Y),true);
+            Require(!Actor(game,1,id).SameSighting(prior),"A stationary target retained a broken sighting");
+        }
+
         internal static void SightingGapChecks()
         {
+            FacingSight();
+            StationarySightings();
             ReliefRays();
             Scenario.Isolated(() =>
             {
@@ -2627,6 +2738,7 @@ namespace Crossing
                 var lot=ScaleLot(game,Hull.Depot,game.Scale.Gap(Hull.Heavy,Hull.Worker));
                 game.CheckFoundationLoss(game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y)),0);
             });
+            IndependentKnowledge();
             SurveySaturation();
             SurveyClearing();
             Require(SurveyWall(false)==SurveyWall(true),"A distant reserve amplified local wall repair");
@@ -2634,8 +2746,6 @@ namespace Crossing
             SurveyDiscovery();
             SurveyContributors();
             Scenario.Isolated(SurveyRetry);
-            StationarySightings();
-            IndependentKnowledge();
             DenseKnowledge();
             MatchedSightDensity();
             var high=RidgeConfig.Setting(GridField("highSight"));

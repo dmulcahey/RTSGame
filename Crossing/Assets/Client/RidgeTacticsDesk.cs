@@ -40,7 +40,7 @@ namespace Crossing
                 !RidgeStats.Mobile(u.Kind) || u.State!=Work.Idle || u.Damage<=0 ||
                 u.Kind==Hull.Heavy && u.Rounds==0 || id==RidgeFeature.Service(v.BankOf(v.Seat))) return false;
             var p=RidgeFeature.Point(v.Layout,id,u.X,u.Y);
-            return RidgeTargeting.Within(v.Layout,u,p.X,p.Y,u.Reach);
+            return RidgeTargeting.Within(v,u,p.X,p.Y);
         }
         private static bool TacticalValid(DuelView v,Contact u,Directive d)
         {

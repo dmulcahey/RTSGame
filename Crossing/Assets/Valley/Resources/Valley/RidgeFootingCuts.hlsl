@@ -18,7 +18,7 @@ int RidgeFootingPage(int2 page, int side, uint width)
 {
     uint h = (uint)page.x*0x9e3779b1u ^ (uint)page.y*0x85ebca77u;
     int bucket = (int)((h ^ (h >> 16)) & (uint)_FootingGrid.x);
-    int4 range = int4(RidgeFootingLoad(2*(int)_FootingGrid.w+bucket,width));
+    int4 range = int4(RidgeFootingLoad(3*(int)_FootingGrid.w+bucket,width));
     if (range.z == 0 || all(range.xy == page)) return range.z;
 
     // Only colliding pages in this bucket, sorted by X then Z.
@@ -45,7 +45,99 @@ struct RidgeFoundation
     float4 landing;
     float4 service;
     float toLip;
+    float4 court;
 };
+
+// Packed stone opens out from a reported loading face, returning to the
+// original grade in broken gravel. No projected road or remembered traffic.
+// Local coordinates are metres in the plate's own frame. Opposite bays
+// drain in opposite directions. No search outside the reported footprint.
+float2 RidgeForecourt(float2 local, float2 halfSize, float reach)
+{
+    float run = abs(local.y)-halfSize.y;
+    float t = saturate(run/reach);
+    float radius = min(halfSize.x,.61*reach);
+    float turn = t*t*(3-2*t);
+    float bend = sign(local.y)*radius*(.21*turn-.055);
+    float across = abs(local.x-bend);
+    float width = radius*lerp(.72,1.27,turn);
+    float skirt = max(.18,.21*width);
+    float inside = 1-smoothstep(width-skirt,width+skirt,across);
+    float sweep = smoothstep(-.18,.08,run)*(1-smoothstep(.44,1,t));
+    float drain = 1-smoothstep(.0,skirt,abs(across-width));
+    return sweep*float2(inside,drain);
+}
+
+// A small, smoothly interpolated grain in world metres. The four taps
+// are arithmetic only: the same contact runs in the blade pass. The
+// ground shader resolves the individual stones from its registered scan.
+float RidgeYardGrain(float2 p)
+{
+    float2 cell=floor(p);
+    float2 t=p-cell;
+    t=t*t*(3-2*t);
+    float4 k=frac((cell.x+float4(0,1,0,1))*.1031+(cell.y+float4(0,0,1,1))*.1577);
+    k=frac((k+17.17)*k*13.41);
+    return lerp(lerp(k.x,k.y,t.x),lerp(k.z,k.w,t.x),t.y);
+}
+
+// The loader first spreads from the door to the five actual stands. A
+// return from either end sweeps round the nearest corner to the side
+// muster. Short unconnected fronts never grow a lane towards a deposit.
+// Channels: compressed bed, broken stone, worn runs, disturbed ground.
+float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float drift,float grit)
+{
+    float span=bay.x, pitch=bay.y, stop=bay.z;
+    float2 q=abs(local);
+    float2 beyond=q-halfSize;
+    bool linked=local.y<0 && bay.w>0;
+    float end=linked ? bay.w : stop*1.58;
+    float turn=smoothstep(-.18,stop,beyond.y);
+    float front=smoothstep(-.12,.20,beyond.y)*(1-smoothstep(end-.43*stop,end+stop,beyond.y));
+    float spread=lerp(.44*span,span,turn);
+    float gate=q.x-spread;
+    float rim=gate-stop*(.64+.51*drift+.24*grit);
+    float slab=1-smoothstep(-.27*stop,.54*stop,rim);
+    float drive=front*slab;
+    float side=smoothstep(-.12,.34,beyond.x)*(1-smoothstep(.59*stop,2.89*stop,beyond.x));
+    float face=q.y-pitch*(.89+.38*drift);
+    float wing=side*(1-smoothstep(-.3*stop,stop,face));
+    float chip=max(front*(1-smoothstep(.09,.75,abs(rim))),
+                   side*(1-smoothstep(.12,.72,abs(face-.22))));
+
+    // Two gently converging contacts on each stand. Leave high aggregate
+    // between them and drag fines into the wheel ruts only where worked.
+    float centre=min(spread,pitch*floor(.5+q.x/pitch));
+    float lane=abs(q.x-centre+(.12*drift+.05*grit)*front);
+    float tyre=1-smoothstep(.049,.19,abs(lane-lerp(.13,.27,turn)));
+    float mark=1-smoothstep(.17,.56,lane);
+    float tread=drive*(linked ? .33*mark+.53*tyre : .24*mark);
+    float stone=drive*(1-mark)*(.37+.34*grit);
+    float bed=max(drive*(.43+.12*drift+.16*mark),.47*wing);
+    float fringe=max(drive,.75*wing);
+
+    UNITY_BRANCH if (linked)
+    {
+        // Outside an actual corner the distance to a rectangle is a
+        // quarter turn, tangent to both work faces. Fan the outer end
+        // into the delivery slots. Keep mismatched sites unconnected.
+        float reach=length(max(0,beyond));
+        float flare=saturate(-beyond.x/max(.01,halfSize.x-span));
+        float bend=stop*(1.50+.41*drift+.16*grit)+flare*min(1.45,.26*end);
+        float offset=reach-bend;
+        float branch=smoothstep(span-.44,span+1.24,q.x)*smoothstep(.20,pitch,q.y);
+        float border=abs(offset)-(.76+.33*drift-.24*grit);
+        float way=branch*(1-smoothstep(-.44,.64,border));
+        float rut=1-smoothstep(.11,.34,abs(abs(offset)-.33));
+        float shoal=branch*(1-smoothstep(.14,.84,abs(border-.18)));
+        fringe=max(fringe,way*(.87+.18*grit));
+        bed=max(bed,way*(.34+.14*grit+.23*rut));
+        tread=max(tread,way*(.12+.68*rut));
+        chip=max(chip,shoal);
+    }
+    float shoulder=chip*saturate(.73+.83*grit+.35*drift);
+    return saturate(float4(bed,max(shoulder,stone),tread,max(fringe,.73*shoulder)));
+}
 
 void RidgeCutOne(float3 world, int slot, uint width, inout RidgeFoundation hit)
 {
@@ -91,7 +183,32 @@ void RidgeCutOne(float3 world, int slot, uint width, inout RidgeFoundation hit)
     float apron = saturate(1-edge/max(.001,abs(size.w)));
     float work = smoothstep(-.16,.13,margin.y)*(1-smoothstep(.34,.94,abs(local.x)/size.x));
     float bed = exp2(-6.5*edge)*saturate(8*apron);
-    hit.pad = max(hit.pad,float3(apron,bed,work*apron));
+    float4 bay=RidgeFootingLoad(2*(int)_FootingGrid.w+slot,width);
+    UNITY_BRANCH if (bay.x>0)
+    {
+        UNITY_BRANCH if (edge>=abs(size.w)) return;
+        float drift=RidgeYardGrain(world.xz*.31)-.5;
+        float grit=RidgeYardGrain(world.zx*1.32)-.5;
+        float4 transfer=RidgeLoadingBed(local,size.xy,bay,drift,grit);
+        // Only the wall joint stays continuous. Ballast breaks through
+        // along the filled side, with tufts returning between low stones.
+        float fill=saturate((size.z-world.y)*2.8);
+        float toe=bay.z*(.63+.36*fill+.57*drift+.29*grit);
+        float sill=1-smoothstep(.08,max(.33,toe),edge);
+        float marginStone=(1-smoothstep(.06,.62,abs(edge-toe)))*saturate(.42+.89*grit+.49*drift);
+        transfer.y=max(transfer.y,marginStone);
+        transfer.w=max(transfer.w,.58*marginStone);
+        transfer*=smoothstep(0,.13,apron);
+        float body=saturate(max(sill,max(transfer.w,.8*transfer.y)));
+        float occlusion=max(bed,(.22+.43*fill)*(1-smoothstep(.01,.58,edge)));
+        hit.pad=max(hit.pad,float3(body,occlusion,transfer.x));
+        hit.court=max(hit.court,transfer);
+    }
+    else
+    {
+        hit.pad = max(hit.pad,float3(apron,bed,work*apron));
+        hit.court = max(hit.court,float4(RidgeForecourt(local,size.xy,abs(size.w)),0,0));
+    }
 }
 
 RidgeFoundation RidgeCutGround(float3 world)

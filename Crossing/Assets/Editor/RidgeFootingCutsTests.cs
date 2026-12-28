@@ -139,7 +139,7 @@ namespace Crossing.Editor
                         "A loading face slipped off the sill.");
                     int width=(int)index.Grid.y,stride=1+width*width/4;
                     int cx=Mathf.FloorToInt(p.x*index.Grid.z),cz=Mathf.FloorToInt(p.z*index.Grid.z);
-                    int start=2+(int)index.Grid.x+1;
+                    int start=3+(int)index.Grid.x+1;
                     for(int page=start;page<index.Texels;page+=stride)
                     {
                         int u=cx-width*(int)pixels[page].r,v=cz-width*(int)pixels[page].g;
@@ -297,6 +297,104 @@ namespace Crossing.Editor
                 .5f*Mathf.Abs(bend)>RidgeSettlements.DriveHalfWidth+2*RidgePlanting.WindMargin &&
                 map.Fits(RidgeSiting.Site(map,21,0,Hull.Dock,p.X,p.Y,p.Heading)));
 
+        // The public load alone must not mark an unseen receiver. Reuse
+        // the opening's own five lanes on each bank. A lateral move or
+        // reversed building may not leave a false trail to that stockpile.
+        private static void CheckLoadingRun(int bank,Material paint,Transform root)
+        {
+            var survey=RidgeMap.Reference;
+            int pad=RidgeLayout.Candidate(bank,0);
+            var p=survey.Pad(pad);
+            var contact=new Contact{Id=1,Seat=bank,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y};
+            var site=new RidgeSite(contact);
+            var map=survey.WithSites(new[]{site});
+            var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=1-bank}.PairedView();
+            var receiver=new RidgeFootingCuts.Index();
+            var plants=new RidgePlanting(paint,0,false);
+            var tile=new ValleyMesh();
+            int node=RidgeLayout.HomeNode(pad);
+            var load=survey.PickupAt(node,RidgeLayout.SlotCount/2);
+            var worker=RidgeField.World(load.X,load.Y,survey.Station);
+            worker.y=.001f*survey.Grade(load.X,load.Y);
+            var front=RidgeField.World(p.X,p.Y,survey.Station);
+            var edge=worker+Vector3.right*site.LocalHalfX*.002f;
+            // Deliberate decorations at a real loading position and well
+            // outside it. The solid inventory is the separate control in
+            // RidgePlantingTests.CheckRootOccupancy.
+            Check(!survey.HighlandRoot(load.X,load.Y),"Control overlaps a solid tree.");
+            foreach(var at in new[]{worker,edge})
+            {
+                tile.AddStand("QuayTierWood",Matrix4x4.Translate(at));
+                tile.AddStand("QuayTierLeaf",Matrix4x4.Translate(at));
+            }
+            plants.Add(tile,root);
+            var planes=GeometryUtility.CalculateFrustumPlanes(Matrix4x4.Ortho(-100,100,-100,100,-100,100)
+                *Matrix4x4.Translate(-front));
+            void Observe(bool present,bool joined)
+            {
+                view.Units=present ? new[]{contact} : Array.Empty<Contact>();
+                receiver.Observe(view);
+                Check(receiver.Grid.w==(joined ? 4 : present ? 1 : 0),"Lost or invented loading bay.");
+                var lining=new ValleyMesh();
+                receiver.Line(map,lining);
+                if(!present || joined)
+                    Check(lining.HasFaces==present,"Stale or missing observed grading.");
+                if (present)
+                {
+                    var rows=new Color[receiver.Texels];
+                    receiver.Write(rows);
+                    int table=2*receiver.PadCount;
+                    var row=rows[table];
+                    Check((row.a>0)==joined && row.b>0,"Loading run ignored orientation or moved HQ.");
+                    if(joined)
+                    {
+                        var source=survey.Site(node);
+                        var tray=RidgeField.World(source.X,source.Y,survey.Station);
+                        var size=site.Scale.DryOre(source.Type);
+                        Check(row.a>=row.b && row.a<=1.4f*row.b && rows[table+1].a==0,
+                            "Door wear ran through the work yard.");
+                        Check(rows[2].r==tray.x && rows[2].g==tray.z && rows[3].r==size.HalfX*.001f &&
+                            rows[3].g==size.HalfY*.001f && rows[4].a*rows[6].a<0 &&
+                            rows[4].r<tray.x && rows[6].r>tray.x,"Missing pickup or parallel transfer shoulders.");
+                        Check(rows[5].r+rows[7].r>rows[6].r-rows[4].r && rows[5].r<row.r && rows[7].r<row.r,
+                            "Missing compaction at the centre or excessive clearance at the verge.");
+                        for(int k=1;k<receiver.PadCount;k++)
+                            Check(!receiver.Opening(k,out _),"Transfer cut the ground.");
+                    }
+                    for(int j=0;joined && j<RidgeLayout.SlotCount;j++)
+                    {
+                        var take=survey.PickupAt(node,j);
+                        var give=site.Delivery(j,false);
+                        Check(Math.Abs(1000*Mathf.Abs(row.r-row.g*j)-Math.Abs(give.X-p.X))<1 &&
+                            Math.Abs(1000*row.b-(give.Y-p.Y-site.LocalHalfY))<1 &&
+                            Math.Abs(1000*(rows[2].g+rows[3].g+row.b)-(survey.MainY-take.Y))<1 && give.X==take.X,
+                            "Baked work bay missed a real pickup or drop.");
+                    }
+                }
+                plants.Occupied(view,Span<float>.Empty);
+                int opening=0,verge=0;
+                plants.Inspect(worker+10*Vector3.up,100,planes,(_,_,poses,start,count)=>{
+                    for(int j=start;j<start+count;j++)
+                    {
+                        var foot=poses[j].MultiplyPoint3x4(Vector3.zero);
+                        if(foot==worker) opening++;
+                        else if(foot==edge) verge++;
+                    }
+                });
+                Check((opening==0)==joined && verge>0,"Wrong nurse trees removed at a work bay.");
+            }
+            Observe(false,false);
+            Observe(true,true);
+            contact.Heading=1800;
+            Observe(true,false);
+            contact.Heading=0;
+            contact.X+=RidgeLayout.Clearance;
+            Observe(true,false);
+            contact.X=p.X;
+            Observe(true,true);
+            Observe(false,false);
+        }
+
         // Staged low vegetation and stone together on a real rotated plate's
         // working side. Neither the layout alone nor a stale observer may thin
         // it. Keep the outer corner and stone even under current sight.
@@ -308,11 +406,31 @@ namespace Crossing.Editor
             {
                 foreach(int bank in new[]{0,1})
                 {
+                    CheckLoadingRun(bank,paint,root.transform);
                     var p=RidgeMap.Reference.Home(bank);
                     var unit=new Contact{Id=1,Seat=bank,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y,Heading=bank==0 ? 417 : 2572};
                     var site=new RidgeSite(unit);
                     var map=RidgeMap.Reference.WithSites(new[]{site});
                     var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=1-bank}.PairedView();
+                    // On a rotated plate, expose any stone crossing a service
+                    // stand or a floating strip left by a reversed face.
+                    var fill=new ValleyMesh();
+                    var pos=RidgeField.World(site.X,site.Y,map.Station);
+                    pos.y=site.Foundation(map).Floor*.001f+RidgeIndustry.PadHeight;
+                    RidgeFootingCuts.Shoulder(map.Survey,fill,site,pos,Quaternion.Euler(0,.1f*site.Heading,0));
+                    Check(fill.HasFaces,"No graded contact at a headquarters.");
+                    var mesh=fill.Bake("HQ fill",true);
+                    try
+                    {
+                        foreach(var v in mesh.vertices)
+                        {
+                            var q=site.ToLocal(RidgeLayout.OriginX+v.x*1000d,map.MainY-v.z*1000d);
+                            var edge=Math.Max(Math.Abs(q.X)-site.LocalHalfX,Math.Abs(q.Y)-site.LocalHalfY);
+                            Check(edge>=-47 && edge<site.Scale.Service(Hull.Worker),"Shoulder reached a worker stand.");
+                        }
+                        foreach(var n in mesh.normals) Check(n.y>0,"Reversed or empty fill face.");
+                    }
+                    finally { UnityEngine.Object.DestroyImmediate(mesh); }
                     var plants=new RidgePlanting(paint,0,false);
                     var tile=new ValleyMesh();
                     Vector3 At(int x,int y)
@@ -320,6 +438,8 @@ namespace Crossing.Editor
                         var point=site.ToWorld(x,y);
                         return RidgeField.World(point.X,point.Y,map.Station);
                     }
+                    var edgePoint=At(site.LocalHalfX-1300,-site.LocalHalfY-1100);
+                    tile.AddStand("NurseryGreen",Matrix4x4.TRS(edgePoint,Quaternion.identity,Vector3.one*.25f));
                     var near=At(0,site.LocalHalfY+2000);
                     var outer=At(site.LocalHalfX+5800,site.LocalHalfY+5800);
                     tile.AddStand("NurseryGreen",Matrix4x4.Translate(near));
@@ -332,16 +452,17 @@ namespace Crossing.Editor
                     {
                         view.Units=visible ? new[]{unit} : Array.Empty<Contact>();
                         plants.Occupied(view,Span<float>.Empty);
-                        int front=0,edge=0;
+                        int front=0,edge=0,flank=0;
                         plants.Inspect(near+Vector3.up*10,100,box,(_,_,poses,start,count)=>{
                             for(int i=start;i<start+count;i++)
                             {
                                 var foot=poses[i].MultiplyPoint3x4(Vector3.zero);
                                 if(foot==near) front++;
                                 else if(foot==outer) edge++;
+                                else if(foot==edgePoint) flank++;
                             }
                         });
-                        Check(front==(visible ? 1 : 2) && edge==1,"Wrong rotated foreground or hidden HQ disturbance.");
+                        Check(front==(visible ? 1 : 2) && edge==1 && flank==1,"Wrong rotated foreground or hidden HQ disturbance.");
                     }
                     Expect(false);
                     Expect(true);
@@ -352,6 +473,56 @@ namespace Crossing.Editor
             {
                 UnityEngine.Object.DestroyImmediate(paint);
                 UnityEngine.Object.DestroyImmediate(root);
+            }
+        }
+
+        // A folding plant, a pending destination and an unseen rival must
+        // not leave grading in the next report. Exercise both seat orders.
+        private static void CheckCampusGrading()
+        {
+            var map=RidgeMap.Reference;
+            foreach(int cu in new[]{0,1})
+            {
+                int fs=1-cu;
+                var pos=map.Campus(cu,2);
+                var hall=new CampusReport{Phase=SitePhase.Cold,X=pos.X,Y=pos.Y};
+                var depot=map.Campus(cu,3);
+                var folded=map.Campus(fs,0);
+                var shop=new CampusReport{Phase=SitePhase.Cold,X=folded.X,Y=folded.Y};
+                var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=fs,HomeWorks=shop}.PairedView(
+                    cu==0 ? Side.Custodians : Side.FarShore, cu==1 ? Side.Custodians : Side.FarShore);
+                var index=new RidgeFootingCuts.Index();
+                void Expect(int count)
+                {
+                    Check(index.Observe(view) && index.PadCount==count,"Wrong published apron membership.");
+                    for(int i=0;i<count;i++) Check(!index.Opening(i,out _),"A campus excavated ground.");
+                    Check(!index.Observe(view),"Steady campus rebuilt.");
+                    var contact=new ValleyMesh();
+                    index.Line(map,contact);
+                    if(count!=1) Check(contact.HasFaces==(count!=0),"Lost or stale campus contact.");
+                }
+                Expect(0);
+                view.Campuses[cu]=hall;
+                Expect(8);
+                var pixels=new Color[index.Texels];
+                index.Write(pixels);
+                var hub=RidgeField.World(depot.X,depot.Y,map.Station);
+                Check(pixels[8].r==hub.x && pixels[8].g==hub.z &&
+                    Mathf.Abs(pixels[9].b-map.Grade(depot.X,depot.Y)*.001f-.18f)<.001f &&
+                    Mathf.Abs(pixels[14].r-hub.x+.42f)<.001f,"Depot apron missed the installed arch.");
+                hall.Pending=true; hall.TargetX=depot.X; hall.TargetY=depot.Y;
+                view.Campuses[cu]=hall;
+                Check(!index.Observe(view),"A requested site changed occupied ground.");
+                hall.Pending=false; hall.Independent=true; hall.Heading=470;
+                view.Campuses[cu]=hall;
+                Expect(2);
+                view.Campuses[cu]=default;
+                Expect(0);
+                shop.Committed=true;
+                view.HomeWorks=view.Campuses[fs]=shop;
+                Expect(1);
+                view.HomeWorks=view.Campuses[fs]=default;
+                Expect(0);
             }
         }
 
@@ -408,7 +579,7 @@ namespace Crossing.Editor
                 }
             }
             int peak=0,empty=0,shared=0;
-            int table=2*expected.Length;
+            int table=3*expected.Length;
             int next=table+(int)grid.x+1;
             for (int b=0;b<=grid.x;b++)
             {
@@ -475,6 +646,7 @@ namespace Crossing.Editor
         public void CutsFollowReportedSitesAndSurvey()
         {
             CheckHeadquartersBed();
+            CheckCampusGrading();
             var index=new RidgeFootingCuts.Index();
             var rival=Plate(1,85000,130000,Hull.Base,137);
             var hidden=Plate(2,-64000,4000);

@@ -107,9 +107,8 @@ namespace Crossing
         {
             internal const float TransitionSeconds = .5f;
             private const float DryingSeconds = 38f;
-            // One stop more direct sun in clear air. Non-day levels below
-            // are relative to the previous clear key. Keep night and dawn
-            // at their original absolute intensities, including on a seek.
+            // Clear and clouded daylight share the same incident scale.
+            // Night and dawn retain absolute intensities, including on a seek.
             internal const float ClearGain = 2f;
             // Degrees above the horizon and clockwise from survey north.
             // The ground-to-sun ray points opposite the directional light.
@@ -125,12 +124,14 @@ namespace Crossing
             internal readonly Vector4 Conditions;
             internal readonly int SettledPhase;
 
-            // The same public phase redistributes the beam on all land
-            // receivers. Retain the lens grade and neutral rain opening.
+            // Under cloud, 73% of clear incident light reaches the renderer.
+            // RidgeBeam and RidgeDome split that light between the directional
+            // shaft and the broad sky. The key and panorama already cool the
+            // light. Preserve the rain EV without tinting every surface again.
             private static (float strength,Color key,float bank,float exposure,float saturation,Color filter)
                 Look(int phase,Color day) => phase switch
             {
-                1 => (.73f/ClearGain,new Color(.95f,.98f,1f),NightReturn*.5f,-.25f,-18f,new Color(.83f,.92f,1)),
+                1 => (.73f,new Color(.95f,.98f,1f),NightReturn*.5f,-.25f,-18f,Color.white),
                 2 => (.38f/ClearGain,new Color(.58f,.72f,1f),NightReturn,-.50f,-12f,new Color(.74f,.84f,1)),
                 3 => (.75f/ClearGain,new Color(1,.75f,.6f),NightReturn*.5f,-.33f,0f,new Color(1,.89f,.84f)),
                 _ => (1f,day,ClearReturn,0f,0f,Color.white)

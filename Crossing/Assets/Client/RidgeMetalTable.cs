@@ -29,7 +29,7 @@ namespace Crossing
         private ulong serial,session,sequence;
         private bool disposed,tailQueued,hasSequence;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-        internal long TailMarkers,LateInvalidations;
+        internal long TailMarkers,LateInvalidations,ResolvedReadbacks;
         internal long NativeMirrors,ReleasedMirrors,NativeRows,NativeDirtyRows;
         internal long DensePublishes,DenseExtraRows,DenseExtraBytes,DenseTrimmedBytes,SparsePublishes,StablePublishes;
         internal long DenseSplits,DenseInteriorBytes;
@@ -405,6 +405,9 @@ namespace Crossing
                 Observe();
 #endif
                 ReleaseColumns(Storage);
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(!Released) owner.ResolvedReadbacks+=Readers.Resolved;
+#endif
                 Materials=null;
                 Source=null;
                 Released=true;

@@ -191,6 +191,7 @@ Shader "Crossing/RidgeGlass"
                 BRDFData finish = InitializeBRDFData(0, 0, 0, 1-rough, 1, false, false);
                 float4 coord = TransformWorldToShadowCoord(i.world, true);
                 Light sun = GetMainLight(coord, true, true);
+                sun.color *= RidgeSunWindow(i.world,sun.direction);
                 sun.shadowAttenuation = lerp(sun.shadowAttenuation, 1, GetMainLightShadowFade(i.world));
                 float3 glint = LightingPhysicallyBased(finish, sun, n, v, true, false);
                 #if defined(_ADDITIONAL_LIGHTS)

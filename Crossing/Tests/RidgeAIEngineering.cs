@@ -83,9 +83,74 @@ namespace Crossing
             }
         }
 
+        // Staged dawn positions from the coastal expedition. A nearer
+        // waypoint fits across each ridge, yet its approach fails. Keep
+        // actual controllers and travel in this check. An accepted loop
+        // or an idle crew would otherwise make refusals disappear too.
+        private static void DetourLegs()
+        {
+            int attack=GridField("attackStrength"),weather=GridField("weatherTicks");
+            var rules=Preset((attack,RidgeConfig.Setting(attack).Min),
+                (weather,RidgeConfig.Setting(weather).Step));
+            var map=RidgeMap.Generate(615,false);
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,false,map);
+            game.Think(0);
+            game.Think(1);
+            game.Step();
+            game.Think(0);
+            game.Think(1);
+            Advance(game,3*rules.WeatherTicks);
+            var poses=new[]{
+                (Seat:0,Id:TerrainStand(game,map,0,Hull.Scout,-661290,-352610)),
+                (Seat:1,Id:TerrainStand(game,map,1,Hull.Patrol,903750,-415250)),
+                (Seat:1,Id:TerrainStand(game,map,1,Hull.Patrol,896625,-422375))
+            };
+            // The next patrol's legal local leg ends on the settled
+            // patrol in this pass. Both must break out, not queue forever.
+            var stopped=Actor(game,1,poses[2].Id);
+            int incoming=TerrainStand(game,map,1,Hull.Patrol,898750,-422375);
+            Require(game.Apply(1,new Directive(Maneuver.March,incoming,stopped.X,stopped.Y)),
+                "Missing incoming patrol leg");
+            int start=game.Tick;
+            var before=new[]{game.View(0),game.View(1)};
+            foreach(var (seat,id) in poses)
+            {
+                var view=before[seat];
+                var actor=view.Units.Single(u=>u.Id==id);
+                int x=seat==0 ? -638670 : 890355,y=seat==0 ? -352610 : -423515;
+                Require(RidgeConvoy.Fits(view.Layout,actor.Kind,x,y) &&
+                    !game.Apply(seat,new Directive(Maneuver.March,id,x,y),out var result) &&
+                    result.Reason==RidgeReason.Position,$"Missing obstructed survey leg for {id}");
+            }
+            // Eight normal plans give the slowest crew time to clear one
+            // dawn sight radius, including its initial turn away from goal.
+            for(int i=0;i<8;i++)
+            {
+                game.Think(0);
+                game.Think(1);
+                Advance(game,rules.ThinkTicks);
+            }
+            var history=game.Recording!.Capture();
+            Require(history.Inputs.Any(r=>r.Tick==start && r.Seat==1 &&
+                r.Origin==InputOrigin.Controller && r.Order.Action==Maneuver.March &&
+                r.Order.Unit==incoming && r.Accepted && (r.Order.X,r.Order.Y)!=(stopped.X,stopped.Y)),
+                $"Patrol {incoming} stayed on a settled ally's survey stop");
+            foreach(var (seat,id) in poses)
+            {
+                var actor=Actor(game,seat,id);
+                var origin=before[seat].Units.Single(u=>u.Id==id);
+                long dx=actor.X-origin.X,dy=actor.Y-origin.Y,sight=RidgeAdvance.Sight(before[seat],actor.Kind);
+                var legs=history.Inputs.Where(r=>r.Tick>=start && r.Seat==seat && r.Order.Unit==id &&
+                    r.Origin==InputOrigin.Controller && r.Order.Action==Maneuver.March).ToArray();
+                Require(legs.Length>0 && legs.All(r=>r.Accepted) && dx*dx+dy*dy>sight*sight,
+                    $"Survey {map.Code} seat {seat} actor {id} refused or stalled after {legs.Length} orders");
+            }
+        }
+
         private static void AIEngineeringChecks()
         {
             InletApproaches();
+            DetourLegs();
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int sign=seat==0 ? -1 : 1;

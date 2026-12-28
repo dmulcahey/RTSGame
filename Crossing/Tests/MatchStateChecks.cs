@@ -34,24 +34,29 @@ namespace Crossing
                 roads.SequenceEqual(restored.CrossingApproaches.ToArray()) &&
                 original.Coast.Cuts.ToArray().SequenceEqual(restored.Coast.Cuts.ToArray()) &&
                 original.SiteTotal==restored.SiteTotal &&
+                original.HighlandForest().SequenceEqual(restored.HighlandForest()) &&
                 Enumerable.Range(0,original.SiteTotal).All(i=>original.Site(i)==restored.Site(i)),
-                $"Restored crossing, shore or resource geometry changed on {original.Code}");
+                $"Restored crossing, shore, forest or resource geometry changed on {original.Code}");
         }
 
-        // The ordinary coastal Watch draw exercises both kinds of leg.
-        // Check an independently reconstructed opening, then reuse only
-        // that cursor's public geography on a rewind and forward seek.
+        // The coastal Watch opening has engineered links only. Keep its
+        // signed draw and also replay a bank with natural and built legs.
         private static void ApproachReplay()
         {
-            const int seed=-1241888511;
+            ReplayApproaches(-1241888511,false,"0659D2C0DAE4E5C30F09B2EF4D56264D64A0961043DF8FA39A8A3A91F9326D81");
+            ReplayApproaches(RidgeMap.ShelfVariants-1,true,WideSurveyWitness);
+        }
+
+        private static void ReplayApproaches(int seed,bool mixed,string expected)
+        {
             var config=RidgeConfig.Standard;
             Require(RidgeMap.TryRollBoard(seed,false,config.CoverCount,null,out var survey) &&
-                survey.SourceSeed==(seed&int.MaxValue) &&
-                survey.TravelApproaches.Length>survey.CrossingApproaches.Length &&
-                !survey.CrossingApproaches.IsEmpty,"Missing mixed natural and built approaches");
+                survey.SourceSeed==(seed&int.MaxValue) && !survey.CrossingApproaches.IsEmpty &&
+                survey.TravelApproaches.ToArray().Any(leg=>leg.Natural)==mixed,
+                $"Changed natural and built approaches for draw {seed}");
             string witness=SurveyWitness(survey);
-            Require(witness=="A72C7A2FD92074E8F569C4FC8BA1278922D97E52434C714E45383E0E94B852A2",
-                $"Mixed crossing survey changed for v{RidgeMap.Version} {survey.Code}: {witness}");
+            Require(witness==expected,
+                $"Crossing survey changed for v{RidgeMap.Version} {survey.Code}: {witness}");
             var live=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:survey);
             using var journal=Scenario.Record(live,1,1,watch:true);
             live.WatchTick();

@@ -44,6 +44,25 @@ namespace Crossing.Editor
 #endif
         public void ResidentSuffixKeepsTheInlandRectangle()
         {
+            // A third RGBA target used to live through every cold bake.
+            // The needed D32S8 plane must cover both full-resolution outputs
+            // even when only their mip suffix remains after the upload.
+            var plan=new ValleyComposite.Plan(7168,2262,Vector4.one,1,Mode.Mip1);
+            const GraphicsFormat format=GraphicsFormat.D32_SFloat_S8_UInt;
+            Check(plan.DepthBytes(format)==7168L*2262*8,"Depth scratch accounting changed.");
+            plan.CheckDepth(format,format,GraphicsFormat.None,plan.Width,plan.Height,1,1);
+            void Refuse(GraphicsFormat actual,GraphicsFormat color,int width,int samples=1,int mips=1)
+            {
+                try { plan.CheckDepth(format,actual,color,width,plan.Height,samples,mips); }
+                catch(InvalidOperationException) { return; }
+                throw new InvalidOperationException("Redundant or mismatched ground attachment accepted.");
+            }
+            Refuse(format,GraphicsFormat.R8G8B8A8_UNorm,plan.Width);
+            Refuse(GraphicsFormat.None,GraphicsFormat.None,plan.Width);
+            Refuse(GraphicsFormat.D24_UNorm_S8_UInt,GraphicsFormat.None,plan.Width);
+            Refuse(format,GraphicsFormat.None,plan.Columns);
+            Refuse(format,GraphicsFormat.None,plan.Width,samples:2);
+            Refuse(format,GraphicsFormat.None,plan.Width,mips:2);
             var candidate=new[]{"-valley-parcel-mip1"};
             Check(ValleyComposite.Select(Array.Empty<string>(),CopyTextureSupport.Basic)==Mode.Reference &&
                 ValleyComposite.Select(candidate,CopyTextureSupport.None)==Mode.Reference &&

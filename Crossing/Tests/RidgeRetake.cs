@@ -182,7 +182,10 @@ namespace Crossing
                 Until(d, 20 * Rate, () => d.View(seat).Residents.Length == 1, "No sheltered worker");
                 int idle = Own(d, seat, Hull.Worker).Id;
                 var (id, engineer, rival) = RetakeSite(d, seat, Hull.Patrol);
-                Order(d, seat, Maneuver.Engineer, engineer, 2);
+                // Escrow a new crossing. Repair is unavailable until the deck has been built.
+                const int span = 2;
+                CheckPermit(d, seat, new Directive(Maneuver.Engineer, engineer, span), false);
+                CheckPermit(d, seat, new Directive(Maneuver.SiteBridge, engineer, span, d.View(seat).Layout.SpanY(span)), true);
                 var selected = new HashSet<int> { idle, engineer, rival };
                 RidgeWreckRecovery Panel(DuelView v) => RidgeWreckRecovery.Preview(v, v.Wrecks.Single(), selected);
                 var v = ShelterPacket(d, seat);

@@ -79,6 +79,7 @@ Shader "Crossing/ValleySpray"
                 o.color = p.color;
                 o.offset = p.offset;
                 Light sun = GetMainLight();
+                sun.color *= RidgeSunWindow(center,sun.direction);
                 float3 view = GetWorldSpaceNormalizeViewDir(center);
                 float silver = pow(saturate(dot(-view, sun.direction)), 5);
                 float3 light = sun.color * (.47 + silver * .98) + float3(.45, .57, .68);
@@ -188,6 +189,7 @@ Shader "Crossing/ValleySpray"
                 float3 normal = SafeNormalize(face + float3(slope.x, slope.y, slope.y * .71 - slope.x * .42));
                 float3 ray = reflect(-view, normal);
                 Light sun = GetMainLight(TransformWorldToShadowCoord(i.world, true), true, true);
+                sun.color *= RidgeSunWindow(i.world,sun.direction);
                 half shade = lerp(sun.shadowAttenuation, 1, GetMainLightShadowFade(i.world));
                 half edge = 1 - saturate(abs(dot(normal, view)));
                 half scatter = pow(saturate(dot(-view, sun.direction)), 4);

@@ -340,6 +340,60 @@ namespace Crossing
             return Mathf.Lerp(Profile(start),Profile(start+SoundPitch),(z-start)/SoundPitch);
         }
 
+        // Beyond the surveyed edge, carry the last cross-section of
+        // each headland into the sound along the local strike. The inner
+        // tie stays on the surveyed terrace. Outward, channels retreat
+        // into the rock and exposed ribs survive as separate low fingers.
+        private static float ReturnShelf(RidgeMap map,float x,float z,float terrace,float d,float flank)
+        {
+            float r=Mathf.Abs(x),edge=map.LandMargin*.001f;
+            if(r<=edge)return terrace;
+            var strike=map.Geology;
+            float reach=r-edge;
+            float dip=strike.East*x+strike.North*z+strike.Along;
+            float cross=strike.North*x-strike.East*z+strike.Across;
+            float fold=Mathf.PerlinNoise(42+.009f*dip,33+.005f*cross);
+            float joint=Mathf.PerlinNoise(15+.029f*dip,57+.012f*cross);
+            float rib=Smooth(.22f,.79f,fold+.55f*(joint-.5f));
+            float lag=Smooth(0,26,d);
+            float sweep=d*lag*(.18f+.22f*Mathf.Sign(x)*strike.North+.31f*(fold-.5f));
+            int station=RidgeLayout.OriginX+Mathf.RoundToInt(Mathf.Sign(x)*
+                Mathf.Clamp(r+sweep,edge,flank)*1000);
+            float grade=map.Coast.Bed(station,map.Bottom)*.001f;
+            float exposed=Mathf.Max(0,grade-ValleyFall.Water);
+            float reachEnd=37+71*rib+Mathf.Min(27,.75f*exposed)+16*(joint-.5f);
+            float cut=Smooth(5,reachEnd,d);
+            float ruin=lag*Smooth(0,9,exposed)*(5*(joint-.5f)+3*(fold-.5f));
+            float shelf=BlendHeight(grade+ruin,ValleyFall.Water-11,cut);
+            shelf=BlendHeight(shelf,TidalReturn(map,x,z),Smooth(flank-15,flank,r));
+            return BlendHeight(terrace,shelf,Smooth(0,lag*(28+32*rib)+.5f,reach));
+        }
+
+        // Keep the lower river toe flush. A constant extension of the
+        // survey's last row would extrude two parallel causeways down the
+        // valley, even after clipping its middle to the moving current.
+        private static float AlluvialBank(RidgeMap map,float x,float z,float terrace,float d)
+        {
+            float r=Mathf.Abs(x);
+            if(r>=144)return terrace;
+            float meander=RiverX(0,z);
+            float distance=Mathf.Abs(x-meander);
+            var stone=map.Geology;
+            float along=stone.East*x+stone.North*z+stone.Along;
+            float across=stone.North*x-stone.East*z+stone.Across;
+            float bar=Mathf.PerlinNoise(36+.011f*along,54+.018f*across);
+            float fold=Mathf.PerlinNoise(77+.041f*along,18+.022f*across);
+            float fan=Smooth(22,58,distance);
+            float outer=1-Smooth(SoundSpine+8,144,r);
+            float shoal=fan*(3+12*bar+3*(fold-.5f));
+            // Narrow scours can enter the surveyed tide sheet, never
+            // pierce the dry shoulder that joins it to the wake mesh.
+            float scour=Smooth(SoundSpine+GridPitch,83,r)*
+                (1-Smooth(.21f,.59f,bar+.21f*(fold-.5f)));
+            float h=BlendHeight(shoal,ValleyFall.Water-3,scour);
+            return BlendHeight(terrace,h,outer*Smooth(0,58,d));
+        }
+
         // Follow a fault between two displaced ends. Beyond the ends,
         // round off the bedding instead of extending an infinite contour.
         private static float TidalBar(float x,float y,float ax,float ay,float bx,float by,
@@ -410,19 +464,15 @@ namespace Crossing
             if(d<=0 || z<=-SoundEnd || r>=flank+460)return natural;
             float overhang=48+54*Smooth(62,160,-z)+358*Smooth(246,434,-z);
             if(r>=flank+overhang)return natural;
-            float edge=map.LandMargin*.001f;
+            float inland=map.LandMargin*.001f;
             // Preserve the actual surveyed shore and its first alluvial
             // terraces. Only far outside the chart does the sound take over.
             const float skirt=RidgeMap.TidalSkirt*.001f;
             if(d<skirt && r<flank)
             {
                 float ground=map.Terrace(x,z);
-                if(r>edge)
-                {
-                    float crest=Mathf.PerlinNoise(34+.021f*x,25+.016f*z);
-                    float reach=7+(13+29*crest)*Smooth(2,46,d);
-                    ground=BlendHeight(ground,TidalReturn(map,x,z),Smooth(edge,edge+reach,r));
-                }
+                ground=r>inland ? ReturnShelf(map,x,z,ground,d,flank) :
+                    AlluvialBank(map,x,z,ground,d);
                 // Let the terrain beneath the meander resume gradually
                 // where the off-chart survey ends, even at the inner toe
                 // where the intertidal bank has no weight.
@@ -430,6 +480,9 @@ namespace Crossing
             }
             if(d<=48)return natural;
 
+            // The outlying bars continue the public watershed. A change
+            // to the inner mesh split must not drag them towards the mouth.
+            float edge=map.WatershedMargin*.001f;
             // Tidal bars follow one oblique fold. A long narrow arm runs
             // out from the mainland on one side. A staggered, eroded return
             // reaches back from the range on the other. Neither geometry nor
@@ -554,7 +607,8 @@ namespace Crossing
             // from the river. Let its two sides break at different rates
             // as the continuous bed descends into the open channel.
             float spread=retreat*(139+61*warp+39*fold+Mathf.Clamp(along,-45,45));
-            relief=Mathf.Max(relief,(SoundSpine+12+13*fold-r-spread)*.16f);
+            float toe=SoundSpine+GridPitch+Smooth(.31f,.76f,joint)*(12+27*fold);
+            relief=Mathf.Max(relief,(toe-r-spread)*.16f);
             // The fixed-width strip is a mesh join at the final wake,
             // not a fault cutting the whole offshore range. Follow the
             // downdip side of the ridge, then lose the channel in the gulf.
@@ -783,6 +837,16 @@ namespace Crossing
             internal DividePoint(int index,Vector3 position,float cover)
                 => (Index,Position,Cover)=(index,position,cover);
         }
+        // The last radial column shares the coarser divide's actual
+        // chords. Include the first off-chart row stitched in Estuary.
+        private static float DivideSeam(RidgeMap map,float x,float z)
+        {
+            int pitch=z>=-96 ? SoundPitch : DividePitch;
+            float lo=pitch*Mathf.Floor(z/pitch);
+            float Height(float at)=>SouthernSound(map,x,at,TidalReturn(map,x,at));
+            return Mathf.Lerp(Height(lo),Height(lo+pitch),(z-lo)/pitch);
+        }
+
         internal const float DivideReach = 4*TileDepth*GridPitch;
         private static ValleyMesh Divide(float north, RidgeMap? survey, bool reflected,
             ValleyMesh? forest, SkylineFootprints? skylineSites)
@@ -2237,8 +2301,8 @@ namespace Crossing
                             heights[i+1,j+1]=shelfMap.Coast.Grade(RidgeLayout.OriginX+Mathf.RoundToInt(x*1000),
                                 shelfMap.MainY-Mathf.RoundToInt(z*1000))*.001f;
                         else if(r>limit && Mathf.Abs(z-rear)<.001f)
-                            heights[i+1,j+1]=BlendHeight(shelfMap.Terrace(x,z),TidalReturn(shelfMap,x,z),
-                                Smooth(limit,limit+7,r));
+                            heights[i+1,j+1]=shelfMap.Coast.Bed(RidgeLayout.OriginX+
+                                Mathf.RoundToInt(x*1000),shelfMap.Bottom)*.001f;
                         occupied[i+1,j+1]=true;
                     }
                 }
@@ -2262,10 +2326,7 @@ namespace Crossing
                         }
                         else if(r==flank && z<rear)
                         {
-                            int pitch=z>=-96 ? SoundPitch : DividePitch;
-                            float lo=pitch*Mathf.Floor(z/pitch);
-                            float Height(float at)=>SouthernSound(shelfMap,x,at,TidalReturn(shelfMap,x,at));
-                            heights[i+1,j+1]=Mathf.Lerp(Height(lo),Height(lo+pitch),(z-lo)/pitch);
+                            heights[i+1,j+1]=DivideSeam(shelfMap,x,z);
                         }
                         else heights[i+1,j+1]=SouthernSound(shelfMap,x,z,ground);
                     }
@@ -2363,7 +2424,10 @@ namespace Crossing
                             shelfMap.MainY-Mathf.RoundToInt(point.z*1000))*.001f;
                     int p = Rock.Add(point, n, pigment,
                         new Vector4(lanes.x, lanes.y, farm, surveyed ? -2 : -1));
+                    // Estuary stitches its irregular chart edge to the
+                    // next full row. A second cell here would overlap it.
                     if (i == 0 || j == 0 || !Hillside(point.x,z) ||
+                        Mathf.Abs(point.x)>limit+.001f && Mathf.Abs(z-rear)<.001f ||
                         i<=inset && Z(j-1,i)<RiverBanks.SurveyJoin) continue;
                     int a = p - Depth - 2;
                     if (wedges!=null && z==mouth && i<=RidgeCoast.MouthHalf/RidgeMap.ReliefPitch)

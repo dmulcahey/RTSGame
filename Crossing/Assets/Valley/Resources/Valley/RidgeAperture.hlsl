@@ -39,6 +39,31 @@ float RidgeForegroundStand(float3 root)
     return offFoot && z > -1.5 && z < sight.y && gap < halfWidth ? 1 : 0;
 }
 
+// A compact screen-space group, published only for the direct camera.
+// Keep the inspected actor on its original independent path. The extra
+// openings never affect the procedural ground cover, water or shadows.
+#if !defined(_Surface)
+float4 _RidgePlantCrew[8];
+float4 _RidgePlantBounds;
+int _RidgePlantCount;
+#endif
+
+float RidgePlantCoverage(float4 area, float2 eye, float depth)
+{
+    if (area.w <= 0 || depth >= area.z) return 0;
+    float2 delta = eye.xy - area.xy * depth;
+    float radius = area.w * depth;
+    // Let near-camera branches recede farther than those touching the
+    // vehicle. Use the same stationary screen-door fringe in colour,
+    // depth and normals, including when temporal filtering is disabled.
+    float nearLens = 1 - depth / area.z;
+    radius *= 1 + .40 * nearLens * nearLens;
+    float r2 = radius * radius;
+    float amount = 1 - smoothstep(r2, 2.25 * r2, dot(delta, delta));
+    amount *= smoothstep(0, .25 * area.w * area.z, area.z - depth);
+    return amount;
+}
+
 void RidgePlantAperture(float3 world, float2 pixel, float limb, float stand = 0)
 {
     float4 area = _RidgePlantAperture;
@@ -62,20 +87,25 @@ void RidgePlantAperture(float3 world, float2 pixel, float limb, float stand = 0)
                 }
             }
         #endif
-        if (area.w <= 0) return;
+        #if !defined(_Surface)
+            if (area.w <= 0 && _RidgePlantCount <= 0) return;
+        #else
+            if (area.w <= 0) return;
+        #endif
         float3 eye = TransformWorldToView(world);
         float depth = -eye.z;
-        if (depth <= 0 || depth >= area.z) return;
-        float2 delta = eye.xy - area.xy * depth;
-        float radius = area.w * depth;
-        // Let near-camera branches recede farther than those touching the
-        // vehicle. Use the same stationary screen-door fringe in colour,
-        // depth and normals, including when temporal filtering is disabled.
-        float nearLens = 1 - depth / area.z;
-        radius *= 1 + .40 * nearLens * nearLens;
-        float r2 = radius * radius;
-        float amount = 1 - smoothstep(r2, 2.25 * r2, dot(delta, delta));
-        amount *= smoothstep(0, .25 * area.w * area.z, area.z - depth);
+        if (depth <= 0) return;
+        float amount = RidgePlantCoverage(area,eye.xy,depth);
+        #if !defined(_Surface)
+            // Reject branches outside the whole group before the per-body
+            // depth test. Rear foliage still occludes more distant subjects.
+            UNITY_BRANCH if (_RidgePlantCount > 0 && all(eye.xy >= _RidgePlantBounds.xy * depth) &&
+                             all(eye.xy <= _RidgePlantBounds.zw * depth))
+            {
+                UNITY_LOOP for (int j = 0; j < _RidgePlantCount; ++j)
+                    amount = max(amount,RidgePlantCoverage(_RidgePlantCrew[j],eye.xy,depth));
+            }
+        #endif
         if (amount > InterleavedGradientNoise(floor(pixel), 0)) discard;
     }
 }

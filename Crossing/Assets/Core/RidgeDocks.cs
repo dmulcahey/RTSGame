@@ -45,6 +45,22 @@ namespace Crossing
             for(int rank=1;rank<=3;rank++)
                 for(int sign=-1;sign<=1;sign+=2)
                     yield return shore.At(-shore.Pier.ServiceDistance,sign*rank*half/4);
+
+            // A cliff can block the quarter-width stations but leave a
+            // shelf between them or beside the apron. Sample the survey
+            // half-cells at the same stand-off, stopping short of water.
+            var pier=shore.Pier;
+            int side=half+(pier.ServiceDistance-pier.DryLength);
+            const int pitch=RidgeMap.ReliefPitch/2;
+            for(int across=pitch/2;across<half;across+=pitch)
+            {
+                if(across==half/4 || across==half/2 || across==3*half/4) continue;
+                for(int sign=-1;sign<=1;sign+=2)
+                    yield return shore.At(-pier.ServiceDistance,sign*across);
+            }
+            for(int back=pitch/2;back<=pier.DryLength;back+=pitch)
+                for(int sign=-1;sign<=1;sign+=2)
+                    yield return shore.At(-back,sign*side);
         }
 
         // Dispatch and preview must agree on the same reachable work face.

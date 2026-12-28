@@ -260,14 +260,29 @@ def check_plant_environment(environment):
             "Remove retired plant draw and upload controls")
 
 
-def direct_plants(text):
+def packed_plants(line, main, mirror):
+    """Check the submitted upper bound. Only Metal readback can prove emitted counts."""
+    packed = re.fullmatch(r"PILOT PLANTS PACKED rows=(\d+) batches=(\d+) indices=(\d+) casters=(\d+) "
+                          r"allocatedPoseBytes=(\d+) catalogueRows=0 indexedMain=(\d+) indexedMirror=(\d+) "
+                          r"plan=(lobby|pressure|size|unavailable|direct|busy|indexed)",line)
+    require(packed, "Missing plant draw coverage")
+    rows,batches,indices,casters,storage,primary,reflected = map(int,packed.groups()[:7])
+    require(primary<=main and reflected<=mirror and primary+reflected<=rows and
+            (primary+reflected>0)==(packed[8]=="indexed") and
+            3*(primary+reflected)<=indices-casters and storage>=64*rows,
+            "Unbound indexed plant rows or caster substitution")
+    return packed
+
+
+def routed_plants(text):
     """Prove the one production path against actual completed viewer and probe submissions."""
     tags = ("Ridge plant ", "Plant BRG ", "Plant draws ", "Plant resident ", "Plant completion ",
             "PILOT PLANTS ", "PILOT PLANT ROUTING ", "PUBLIC BOUNDS ")
     rows = iter(line for line in text.splitlines() if line.startswith(tags))
     path = next(rows,"")
-    require(path=="Ridge plant path direct", "Missing direct plant path")
-    total = probes = passes = empty = 0
+    require(path=="Ridge plant path routed", "Missing routed plant path")
+    total = probes = passes = empty = indexed_main = indexed_mirror = 0
+    plans = {}
     for line in rows:
         if line.startswith("PUBLIC BOUNDS "):
             probe = re.fullmatch(r"PUBLIC BOUNDS frame=\d+ rows=(\d+) batches=(\d+) indices=(\d+) "
@@ -281,8 +296,9 @@ def direct_plants(text):
             probes+=count
             continue
         if line.startswith("Ridge plant submissions "):
-            require(passes and line==f"Ridge plant submissions indexed=0 direct={total} probes={probes}",
-                    "Missing or mixed direct plant submissions")
+            indexed=indexed_main+indexed_mirror
+            require(passes and line==f"Ridge plant submissions indexed={indexed} direct={total-indexed} probes={probes}",
+                    "Missing or mixed plant submissions")
             break
         selection = re.fullmatch(r"PILOT PLANTS sites=(\d+) rows=(\d+) batches=(\d+) indices=(\d+) casters=(\d+) faces=\d+",line)
         route = re.fullmatch(r"PILOT PLANT ROUTING mirror=(True|False) casterRejects=\d* components=(\d+) "
@@ -292,17 +308,20 @@ def direct_plants(text):
                              r"savedIndices=(\d+) shadowOnlyIndices=(\d+) directColorIndices=(\d+) "
                              r"reflectedColorIndices=(\d+) directCasterIndices=(\d+) reflectedCasterIndices=(\d+)"
                              r"(?: treeScope=.+)?", next(rows,""))
-        packed = re.fullmatch(r"PILOT PLANTS DIRECT rows=(\d+) batches=(\d+) indices=(\d+) casters=(\d+) "
-                              r"allocatedPoseBytes=(\d+) catalogueRows=0",next(rows,""))
-        require(selection and route and packed and route.groups()[8:12]==packed.groups()[:4],
-                "Incomplete or mismatched direct plant dispatch")
+        require(selection and route, "Incomplete plant route")
+        packed = packed_plants(next(rows,""),int(route[3]),int(route[4]))
+        require(route.groups()[8:12]==packed.groups()[:4], "Mismatched plant dispatch")
+        plans[packed[8]]=plans.get(packed[8],0)+1
+        indexed_main+=int(packed[6])
+        indexed_mirror+=int(packed[7])
         sites, selected, groups, geometry, shadows = map(int,selection.groups())
         components, main, mirror, shared, dark, cross, rejected = map(int,route.groups()[1:8])
-        submitted, batches, indices, casters, storage = map(int,packed.groups())
+        submitted, batches, indices, casters, storage = map(int,packed.groups()[:5])
         shade, full, reduced, saved, depth, direct, reflected, primary, secondary = map(int,route.groups()[12:])
         # An empty plan can be legitimate. Reconcile both cameras and all
         # shadow duplicates even when the test does not require plant colour.
-        require(components==main+mirror+shared+dark and cross<=main+mirror and
+        require(components==main+mirror+shared+dark and
+                cross+int(packed[6])+int(packed[7])<=main+mirror and
                 (route[1]=="True" or not (mirror or shared or cross or reflected or secondary)) and
                 (direct>0)==(main+shared>0) and (reflected>0)==(mirror+shared>0) and
                 direct>=3*(main+shared) and reflected>=3*(mirror+shared) and
@@ -311,21 +330,24 @@ def direct_plants(text):
                 shade==dark+cross and depth>=3*shade and (depth>0)==(shade>0) and
                 full==depth+saved and reduced<=shade and saved>=3*reduced and (reduced>0)==(saved>0) and
                 depth<=casters and not any(v%3 for v in (direct,reflected,depth,primary,secondary,saved)),
-                "Inconsistent direct plant routing")
+                "Inconsistent plant routing")
         require(sites>=selected==components+rejected and groups<=selected<=511*groups and
                 shadows<=geometry and (geometry==0)==(selected==0) and geometry>=3*selected and
                 geometry%3==shadows%3==0 and submitted==components+cross and cross<=components and
                 batches<=submitted<=511*batches and storage>=64*submitted and
                 (indices==0)==(submitted==0) and indices>=3*submitted and
-                casters<=indices and indices%3==casters%3==0, "Invalid direct plant inventory")
+                casters<=indices and indices%3==casters%3==0, "Invalid plant inventory")
         total+=submitted
         empty+=int(submitted==0)
         passes+=1
     else:
-        raise ValueError("Missing direct plant totals")
-    require(re.fullmatch(r"Plant completion fences=\d+ readbacks=\d+ pending=0 errors=0 deferredFenceFrames=\d+",
-                         next(rows,"")) and next(rows,None) is None, "Invalid or conflicting plant completion")
-    return dict(path=path.split()[-1],viewerRows=total,probeRows=probes,passes=passes,emptyPasses=empty)
+        raise ValueError("Missing plant totals")
+    completion=re.fullmatch(r"Plant completion fences=(\d+) readbacks=(\d+) pending=0 errors=0 deferredFenceFrames=\d+",
+                            next(rows,""))
+    require(completion and next(rows,None) is None and
+            int(completion[1])+int(completion[2])>=plans.get("indexed",0), "Invalid or conflicting plant completion")
+    return dict(path=path.split()[-1],plans=plans,viewerRows=total,indexedMain=indexed_main,indexedMirror=indexed_mirror,
+                probeRows=probes,passes=passes,emptyPasses=empty)
 
 
 def execution(text, factors):

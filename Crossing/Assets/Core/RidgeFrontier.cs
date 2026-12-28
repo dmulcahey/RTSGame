@@ -88,6 +88,8 @@ namespace Crossing
         // a full worker sweep. Islands remain land, but may not silently
         // become the starting district or receive its public loading bays.
         internal const int AccessPitch=ReliefPitch;
+        partial void CampusGradeProbe(in RidgeSite plate,int slot);
+
         private sealed class SurveyAccess
         {
             private readonly RidgeMap map;
@@ -97,6 +99,7 @@ namespace Crossing
             private System.Collections.BitArray? primary;
             private System.Collections.BitArray? larger;
             internal int BanksWithChoices {get;private set;}
+            internal int DistantBanks {get;private set;}
 
             internal void Choose(int switchBanks,int inland,System.Collections.BitArray?[] interior)
             {
@@ -224,17 +227,18 @@ namespace Crossing
                             Math.Abs(prior.X-x)<prior.HalfX+hx+2*CampusReport.StandOff &&
                             Math.Abs(prior.Y-y)<prior.HalfY+hy+2*CampusReport.StandOff)) continue;
                         int radius=map.Scale.Wall(Hull.Worker);
-                        // Reject unstable relief before scanning every pad
-                        // and its service yard for a nonexistent foundation.
-                        if(!map.Contains(x,p.Y,radius) || !body.Foundation(map).Supported ||
-                            !map.DryBearing(body) || map.BridgeOverlap(body) ||
-                            map.OccupiedSite(x,y,hx,hy) || map.OccupiedSite(x,p.Y,radius,radius)) continue;
+                        // Check water and roots before tracing the plate
+                        // across the survey triangles for cut and fill.
+                        if(!map.Contains(x,p.Y,radius) || !map.DryBearing(body)) continue;
                         // The second plate is only an expansion option.
                         // Once both locations are secured, favour the
                         // nearest legal folded site to the current HQ.
                         // Only actual expansion may remove a stem.
                         if(!map.TimberClear(body) && (slot!=1 || !anchor && !refine ||
                             !map.TimberClear(CampusReport.Proposed(bank,Side.FarShore,x,y,false,0,map.Scale)))) continue;
+                        map.CampusGradeProbe(body,slot);
+                        if(!body.Foundation(map).Supported || map.BridgeOverlap(body) ||
+                            map.OccupiedSite(x,y,hx,hy) || map.OccupiedSite(x,p.Y,radius,radius)) continue;
                         if(slot<2)
                         {
                             var point=CampusReport.OreAt(map,x,y);
@@ -343,11 +347,15 @@ namespace Crossing
                     for(int bank=0;bank<Banks;bank++)
                     {
                         var (members,best,regions)=banks[bank];
+                        bool Room(int id)
+                        {
+                            for(int i=0;i<count;i++) connected[bank*count+i]=members[i]==id;
+                            return CanSeat(bank);
+                        }
                         int joined=0;
                         foreach(var region in regions)
                         {
-                            for(int i=0;i<count;i++) connected[bank*count+i]=members[i]==region.Id;
-                            if(!CanSeat(bank)) continue;
+                            if(!Room(region.Id)) continue;
                             joined=region.Id;
                             break;
                         }
@@ -364,23 +372,74 @@ namespace Crossing
                                 foreach(var region in regions)
                                 {
                                     if(region.Id==joined || !Harbor(region.Id)) continue;
-                                    for(int i=0;i<count;i++) connected[bank*count+i]=members[i]==region.Id;
-                                    if(!CanSeat(bank)) continue;
+                                    if(!Room(region.Id)) continue;
                                     best=joined;
                                     joined=region.Id;
                                     break;
                                 }
                             }
                         }
-                        // A harbour can displace the largest inland district
-                        // while the nearer bridge district takes second place.
-                        // Keep that distinct third choice only during the draw.
-                        int largest=banks[bank].Best;
-                        bool choice=joined!=0 && joined!=best;
-                        if(choice && largest!=0 && largest!=best && largest!=joined)
+                        // The nearest workshop and the broadest district
+                        // may be the same short approach. Keep one distinct
+                        // district for a longer trip to the far bank. Rank
+                        // by area times squared distance to the nearer span.
+                        // These estimates never replace live route checks.
+                        bool distant=false;
+                        if(joined!=0 && joined==best && regions.Count>1)
                         {
+                            regions.Sort((a,b)=>
+                            {
+                                int order=(a.Near*a.NegArea).CompareTo(b.Near*b.NegArea);
+                                return order!=0 ? order : a.CompareTo(b);
+                            });
+                            foreach(var region in regions)
+                            {
+                                if(region.Id==joined || !Room(region.Id)) continue;
+                                best=region.Id;
+                                distant=true;
+                                DistantBanks|=1<<bank;
+                                break;
+                            }
+                        }
+                        // Retain a distinct inland choice for the draw. A
+                        // harbour can itself be the largest district, and
+                        // the nearest remaining bank can be cut off from
+                        // the crossing. In that case use the largest other
+                        // broad district. Equal areas keep surveyed order.
+                        bool choice=joined!=0 && joined!=best;
+                        int spare=banks[bank].Best;
+                        if(distant)
+                        {
+                            // The far pairing can overshoot the other bank.
+                            // Retain the broadest remaining basin that can
+                            // actually seat workshops, with survey tie order.
+                            spare=0;
+                            regions.Sort((a,b)=>a.NegArea!=b.NegArea ?
+                                a.NegArea.CompareTo(b.NegArea) : a.CompareTo(b));
+                            foreach(var region in regions)
+                            {
+                                if(region.Id==joined || region.Id==best || !Room(region.Id)) continue;
+                                spare=region.Id;
+                                break;
+                            }
+                        }
+                        else if(choice && spare!=0 && (spare==best || spare==joined))
+                        {
+                            int area=0;
+                            spare=0;
+                            foreach(var region in regions)
+                            {
+                                if(region.Id==joined || region.Id==best || -region.NegArea<=area) continue;
+                                area=-region.NegArea;
+                                spare=region.Id;
+                            }
+                        }
+                        if(choice && spare!=0)
+                        {
+                            // DistrictPairs still tests the worksites, six
+                            // starts and real routes after prior pairs fail.
                             var cells=interior[bank]=new System.Collections.BitArray(count);
-                            for(int i=0;i<count;i++) cells[i]=members[i]==largest;
+                            for(int i=0;i<count;i++) cells[i]=members[i]==spare;
                         }
                         if(choice)
                         {

@@ -85,15 +85,20 @@ namespace Crossing
 905595137 129a93059ff41a7acc79accfc83ebe2c6caa567ab2b2e09ab07996a915c5d413
 905595137 fad1fb6a96adead856cc7db57eb5f91c0286b873d1ce01998a2f125b302a88f7
 905595137 809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16
+905595137 f586eb179a58507b605dc6b5f3ae2c688db2576a0e7aaf5bbac2d688aa027ee9
+905595137 111e3bf7ecf27c2a8cff053ff8183ad6e7fb5904224b788fa9c4d85f0d960529
+905595137 d5a56cca1c1480e803252f7e87fe993d15116bea79952d4a71a0dcd0c8228cf9
 ";
 
         private static float landscapeReceiverProof;
 
-        // The player still loads one approved camera recipe. Study data can change
-        // material response and a bounded crown habit, never geometry or camera budgets.
+        // Each structural treatment has one lifetime. The regional cut sequence
+        // reuses that treatment only, with the same detail grant on each view.
         [Serializable] private sealed class LandscapeStudy
         {
             public int schema = 2, receiver = 0;
+            public int[] turns = Array.Empty<int>();
+            public string[] cuts = Array.Empty<string>();
             public string sky = "Day";
             public float[] heath = new float[4], grove = new float[4];
             public float succession = 0;
@@ -167,6 +172,63 @@ namespace Crossing
             public string name = "", arc = "";
             public float[] pose = Array.Empty<float>();
             public float lift = 0;
+
+            public (Vector3 focus, float range, float pitch, float yaw) Pose(RidgeMap board)
+            {
+                var centre = new Vector3(pose[0], pose[1], pose[2]);
+                if (name == "command")
+                {
+                    // Carry X/Z and optics over. Re-anchor each shot on the SAME generated survey.
+                    int x = RidgeLayout.OriginX + Mathf.RoundToInt(centre.x * 1000f);
+                    int y = board.MainY - Mathf.RoundToInt(centre.z * 1000f);
+                    if (Math.Abs(x - RidgeLayout.OriginX) > board.Margin || y < board.Top || y > board.Bottom ||
+                        !(lift > 0 && lift < pose[3]))
+                        throw new InvalidDataException("Command subject outside survey.");
+                    centre.y = board.Grade(x, y) * .001f + lift;
+                }
+                return (centre, pose[3], pose[4], pose[5]);
+            }
+        }
+
+        // Only this ordered pair of complete, previously surveyed UTF-8 camera
+        // files is permitted between the command control and its exact return.
+        internal sealed class LandscapeCuts
+        {
+            internal const int Count = 4;
+            internal const string Origin = "a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf";
+            private const string Heath = "9d92337e5092aacc4f36983b9ca86c1118c8bfa0208daf5e2208927fbb680348";
+            private const string Bank = "f586eb179a58507b605dc6b5f3ae2c688db2576a0e7aaf5bbac2d688aa027ee9";
+            private readonly (Vector3 focus, float range, float pitch, float yaw)[] poses;
+            internal static string Digest(int index) => index switch
+            {
+                0 or 3 => Origin, 1 => Heath, 2 => Bank, _ => throw new ArgumentOutOfRangeException(nameof(index))
+            };
+            internal static string Label(int index) => index switch
+            {
+                0 => "command", 1 => "tideland-heath", 2 => "live-weak-bank-command",
+                3 => "command-return", _ => throw new ArgumentOutOfRangeException(nameof(index))
+            };
+            internal (Vector3 focus, float range, float pitch, float yaw) Pose(int index) => poses[index];
+
+            internal LandscapeCuts(RidgeMap board, string input, string[] files,
+                (Vector3 focus, float range, float pitch, float yaw) first)
+            {
+                if (input != Origin || files.Length != 2 || !DuelView.AdmittedLandscape(board.Survey,905595137))
+                    throw new InvalidDataException("Unmeasured regional camera sequence.");
+                poses = new[] { first, Read(1), Read(2), first };
+
+                (Vector3, float, float, float) Read(int index)
+                {
+                    string file = files[index-1];
+                    if (file == null || WatchDigest(System.Text.Encoding.UTF8.GetBytes(file)) != Digest(index) ||
+                        !StillSurvey.Contains("\n905595137 " + Digest(index) + "\n", StringComparison.Ordinal))
+                        throw new InvalidDataException("Changed or unmeasured regional camera.");
+                    var lens = JsonUtility.FromJson<LandscapeCamera>(file);
+                    if (lens == null || lens.seed != 905595137 || lens.name != "command" || lens.pose.Length != 6)
+                        throw new InvalidDataException("Unexpected regional lens.");
+                    return lens.Pose(board);
+                }
+            }
         }
 
         [Serializable] private sealed class LandscapeArc
@@ -185,6 +247,7 @@ namespace Crossing
             public Quaternion key;
             public string study = "", treatment = "";
             public int receiver, rainVertices;
+            public Vector4 turns, region;
             public float cloud, bank, weatherEV;
             public float succession;
             public Vector4 heath, grove, climate;
@@ -229,6 +292,20 @@ namespace Crossing
             int heathID = Shader.PropertyToID("_RidgeHeathLook");
             int groveID = Shader.PropertyToID("_RidgeGroveStudy");
             var grove = new Vector4(look.grove[0],look.grove[1],look.grove[2],look.grove[3]);
+            // One shared field. The four rotations assign forest, floor, bedrock
+            // and water respectively. The empty input is the unstaged control.
+            Vector4 turns = Vector4.zero;
+            if (look.turns is { Length: > 0 } dial)
+            {
+                if (dial.Length != 4 || Array.Exists(dial, n => n < 1 || n > 3) ||
+                    look.receiver != 0 || look.succession != 0 || look.groveAlternatives is { Length: > 0 } ||
+                    !heath.Equals(Vector4.zero) || !grove.Equals(Vector4.zero))
+                    throw new InvalidDataException("Regional studies need four unmixed rotations.");
+                turns = new Vector4(dial[0], dial[1], dial[2], dial[3]);
+            }
+            int regionID = Shader.PropertyToID("_RidgeStudyField");
+            int foldID = Shader.PropertyToID("_RidgeStudyFold");
+            int turnsID = Shader.PropertyToID("_RidgeStudyTurns");
             Vector4[]? materials = null;
             if (look.groveAlternatives is { Length: > 0 } variants)
             {
@@ -242,26 +319,31 @@ namespace Crossing
                 if (a == grove || b == grove || a == b) throw new InvalidDataException("Repeated grove treatment.");
                 materials = new[] { grove, a, b, grove };
             }
-            if (landscapeReceiverProof != 0 || Shader.GetGlobalFloat("_RidgeReceiverProof") != 0 ||
+            if (!RidgeGrove.StudyRotation.Equals(Vector4.zero) ||
+                !Shader.GetGlobalVector(regionID).Equals(Vector4.zero) ||
+                !Shader.GetGlobalVector(turnsID).Equals(Vector4.zero) ||
+                !Shader.GetGlobalVector(foldID).Equals(Vector4.zero) ||
+                landscapeReceiverProof != 0 || Shader.GetGlobalFloat("_RidgeReceiverProof") != 0 ||
                 !Shader.GetGlobalVector(heathID).Equals(Vector4.zero) ||
                 !Shader.GetGlobalVector(groveID).Equals(Vector4.zero) || RidgeGrove.CrownSuccession != 0)
                 throw new InvalidOperationException("Tracked study inputs already active.");
+            board = RidgeGrove.StudyMap(board, turns);
             var survey = DuelView.LandscapeOnly(board, seed, look.sky);
-            field.ArmSkyCommand(input, board.Survey, materials != null);
+            var first = shot.Pose(board);
+            LandscapeCuts? cuts = null;
+            if (look.cuts is { Length: > 0 } files)
+            {
+                if (moving || materials != null || look.sky != "Day" || turns.Equals(Vector4.zero) ||
+                    !SystemInfo.supportsAsyncGPUReadback ||
+                    (Environment.GetEnvironmentVariable("CROSSING_READBACK") ?? "async") != "async")
+                    throw new InvalidDataException("Cuts require a single daylight rotation and async readback.");
+                cuts = new LandscapeCuts(board, input, files, first);
+            }
+            field.ArmSkyCommand(input, board.Survey, materials != null, cuts);
             var sky = RidgeTactics.Sky(RidgeTactics.Phase(survey.Config, survey.Tick));
             if (sky != (look.sky == "Rain" ? "Rain" : "Day") || !survey.IsPublished || !survey.PublicAudience || survey.Units.Length != 0)
                 throw new InvalidDataException("Unexpected terrain audience.");
-            var centre = new Vector3(p[0], p[1], p[2]);
-            if (shot.name == "command")
-            {
-                // Only the recorded X/Z and optical settings carry over. Re-anchor height on today's survey.
-                int x = RidgeLayout.OriginX + Mathf.RoundToInt(centre.x * 1000f);
-                int y = board.MainY - Mathf.RoundToInt(centre.z * 1000f);
-                if (Math.Abs(x - RidgeLayout.OriginX) > board.Margin || y < board.Top || y > board.Bottom ||
-                    !(shot.lift > 0 && shot.lift < p[3]))
-                    throw new InvalidDataException("Command subject outside survey.");
-                centre.y = board.Grade(x, y) * .001f + shot.lift;
-            }
+            var centre = first.focus;
             var rotation = Quaternion.Euler(p[4], p[5], 0);
             var position = centre - rotation * Vector3.forward * p[3];
             var camera = field.CameraPath;
@@ -286,6 +368,12 @@ namespace Crossing
             DescribeDevice("start", texture);
             try
             {
+                // Configure before building the landscape. Never replace a live
+                // forest or re-use shadow and reflection data from another look.
+                RidgeGrove.SetStudy(turns);
+                Shader.SetGlobalVector(regionID, RidgeGrove.StudyField);
+                Shader.SetGlobalVector(foldID, RidgeGrove.StudyFold);
+                Shader.SetGlobalVector(turnsID, RidgeGrove.StudyRotation);
                 RidgeGrove.CrownSuccession = look.succession;
                 Shader.SetGlobalVector(heathID, heath);
                 Shader.SetGlobalVector(groveID, grove);
@@ -310,7 +398,7 @@ namespace Crossing
                     watchViewer==null || watchViewer.Pending || !ReferenceEquals(view,survey) || lens.targetTexture!=texture)
                     throw new InvalidOperationException("Camera submitted during landscape preparation.");
                 var window = watchViewer ?? throw new InvalidOperationException("Missing Watch owner.");
-                int count = moving ? RidgeField.ConfluenceCount : (materials?.Length ?? 1);
+                int count = moving ? RidgeField.ConfluenceCount : cuts != null ? LandscapeCuts.Count : (materials?.Length ?? 1);
                 var arc = count > 1 ? new LandscapeArc(count) : null;
                 using var captures = new WatchReadbacks(folder);
                 for (int i = 0; i < count; i++)
@@ -321,9 +409,15 @@ namespace Crossing
                         grove = materials[i];
                         Shader.SetGlobalVector(groveID, grove);
                     }
-                    var pose = moving ? RidgeField.MotionPose(input, board.Survey, i) :
-                        (focus: centre, range: p[3], pitch: p[4], yaw: p[5]);
-                    if (moving)
+                    var pose = moving ? RidgeField.MotionPose(input, board.Survey, i) : cuts?.Pose(i) ?? first;
+                    if (cuts != null && i > 0)
+                    {
+                        // The same audience and forest persist. Reset the two
+                        // discontinuous lenses only after their last readback.
+                        RidgeMetalHistory.Cut(lens);
+                        RidgeMetalHistory.Cut(field.EffectMirror);
+                    }
+                    if (moving || cuts != null)
                     {
                         camera.DiagnosticPose = pose;
                         rotation = Quaternion.Euler(pose.pitch, pose.yaw, 0);
@@ -364,8 +458,9 @@ namespace Crossing
                     if (i == 0) ReportSceneAllocations();
                     var result = new LandscapeStill {
                         name = moving ? "arc-" + i.ToString("D3", CultureInfo.InvariantCulture) :
-                            materials != null ? "material-" + i.ToString(CultureInfo.InvariantCulture) : shot.name,
-                        build = Application.buildGUID, input = input, board = board.Code,
+                            materials != null ? "material-" + i.ToString(CultureInfo.InvariantCulture) :
+                            cuts != null ? LandscapeCuts.Label(i) : shot.name,
+                        build = Application.buildGUID, input = cuts != null ? LandscapeCuts.Digest(i) : input, board = board.Code,
                         seed = seed, version = RidgeMap.Version, tick = survey.Tick, frame = Time.frameCount,
                         mapWidth = board.Width, mapHeight = board.Height, width = texture.width, height = texture.height,
                         centre = camera.SurveyCentre, eye = lens.transform.position, distance = camera.Distance,
@@ -374,14 +469,21 @@ namespace Crossing
                         study = studyDigest, treatment = look.sky, receiver = (int)landscapeReceiverProof,
                         climate = light.Validate(), rainVertices = light.RainVertices,
                         cloud = light.Cloud, bank = light.Bank, weatherEV = light.Exposure,
+                        turns = Shader.GetGlobalVector(turnsID),
+                        region = new Vector4(RidgeGrove.StudyAt(camera.SurveyCentre, 0),
+                            RidgeGrove.StudyAt(camera.SurveyCentre, 1), RidgeGrove.StudyAt(camera.SurveyCentre, 2),
+                            RidgeGrove.StudyAt(camera.SurveyCentre, 3)),
                         succession = RidgeGrove.CrownSuccession, heath = Shader.GetGlobalVector(heathID),
                         grove = Shader.GetGlobalVector(groveID),
                         skyOnly = field.SkyCommandActive, planar = field.EffectMirror.isActiveAndEnabled
                     };
-                    if (!result.heath.Equals(heath) || !result.grove.Equals(grove) || result.succession != look.succession ||
+                    if (!result.turns.Equals(turns) || !RidgeGrove.StudyRotation.Equals(turns) ||
+                        !Shader.GetGlobalVector(regionID).Equals(RidgeGrove.StudyField) ||
+                        !Shader.GetGlobalVector(foldID).Equals(RidgeGrove.StudyFold) ||
+                        !result.heath.Equals(heath) || !result.grove.Equals(grove) || result.succession != look.succession ||
                         result.receiver != look.receiver || Shader.GetGlobalFloat("_RidgeReceiverProof") != 0)
                         throw new InvalidOperationException("Study did not apply or receiver proof escaped.");
-                    captures.Capture(texture, 1, result.name, result.frame, result, (bytes, rgb) =>
+                    captures.Capture(texture, cuts != null ? i + 1 : 1, result.name, result.frame, result, (bytes, rgb) =>
                     {
                         result.frameSha256 = WatchDigest(bytes);
                         result.pixelsSha256 = rgb;
@@ -410,6 +512,10 @@ namespace Crossing
                 landscapeReceiverProof = 0;
                 Shader.SetGlobalVector(heathID, Vector4.zero);
                 Shader.SetGlobalVector(groveID, Vector4.zero);
+                RidgeGrove.SetStudy(default);
+                Shader.SetGlobalVector(regionID, Vector4.zero);
+                Shader.SetGlobalVector(foldID, Vector4.zero);
+                Shader.SetGlobalVector(turnsID, Vector4.zero);
                 RidgeGrove.CrownSuccession = 0;
                 camera.DiagnosticPose = null;
                 view = null;

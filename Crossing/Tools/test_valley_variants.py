@@ -138,25 +138,63 @@ class PublicReflectionInputs(unittest.TestCase):
 
             code = compact(owner)
             channel = compact(strips)
+            # The mirror borrows the picker's readable ground. A successful
+            # cut and a failed bind must release that loan before detaching
+            # the picker. Watershed tiles share the visible mesh with the
+            # picker. Release both references before the next survey cooks.
+            picker = code.partition('internalstaticvoidDetachPicker(')[2].partition('internalstaticMeshDetachTile(')[0]
+            tile = code.partition('internalstaticMeshDetachTile(')[2].partition('privatevoidRetireShelf(')[0]
+            retire = code.partition('privatevoidRetireShelf(){')[2].partition('privatevoidBindShelf(')[0]
+            dispose, _, release = code.partition('privatevoidReleaseOwned(){')
+            dispose = dispose.partition('publicvoidDispose(){')[2]
+            def ordered(body, *steps):
+                for step in steps:
+                    _, found, body = body.partition(step)
+                    if not found:
+                        return False
+                return True
+
             if (code.count('BindShelf(') != 2 or code.count('DrawWatershed(') != 2 or
                     code.count('DrawWatershed(next);') != 1 or
                     code.count('ValleyTerrain.Cliffs(') != 1 or
-                    'BindShelf(publicMap);BindDistrict(publicMap);shelfMap=publicMap;' not in code or
+                    'try{BindShelf(publicMap);BindDistrict(publicMap);shelfMap=publicMap;}'
+                    'catch{shelfMap=null;if(!ValleyComposite.Outstanding)RetireShelf();throw;}' not in code or
                     code.count('RiverBanks.UpperSurface(next,SurveyWater)') != 1 or
                     code.count('RiverBanks.FixedSurfaces(flushDeck,FixedWater)') != 1 or
                     code.count('ValleySea.Build(basin,next,riverMaterial,chart,SurveyWater)') != 1 or
                     code.count('SurveyWater.Clear();') != 2 or
                     code.count('SurveyWater.BindBank(filter,visual,collider,fieldStone);') != 1 or
                     code.count('RetireShelf();') != 2 or
-                    'privatevoidBindShelf(RidgeMapnext){RetireShelf();' not in code or
-                    'catch{shelfMap=null;if(!ValleyComposite.Outstanding)RetireShelf();throw;}' not in code or
-                    'northTiles.Clear();SurveyWater.Clear();' not in code or
-                    'FixedWater.Clear();SurveyWater.Clear();' not in code or
-                    not (code.index('privatevoidRetireShelf(') < code.index('SurveyWater.Clear();') <
-                         code.index('privatevoidBindShelf(') <
-                         code.index('RiverBanks.UpperSurface(') < code.index('ValleySea.Build(') <
-                         code.index('SurveyWater.BindBank(') < code.index('publicvoidDispose()') <
-                         code.rindex('SurveyWater.Clear();') < code.rindex('owned.Clear();')) or
+                    not ordered(picker, 'picker.gameObject.activeSelf||!ground||picker.sharedMesh!=ground',
+                        'picks.RemoveAll(r=>r.surface==picker);', 'picker.sharedMesh=null;',
+                        'if(ground.isReadable)ground.UploadMeshData(true);') or
+                    not ordered(tile, 'if(filter.gameObject.activeSelf)throw',
+                        'Meshmesh=filter.sharedMesh;',
+                        'if(filter.TryGetComponent<MeshCollider>(outvarpicker)&&picker.sharedMesh!=null)'
+                        'DetachPicker(picker,mesh,picks);', 'filter.sharedMesh=null;returnmesh;') or
+                    'return;' in retire or not ordered(retire,
+                        'northTrees=null;SurveyWater.Clear();if(dockBankis{}previous){',
+                        'previous.filter.gameObject.SetActive(false);',
+                        'DetachPicker(picker,previous.ground,ridges);', 'RetireNative(previous.ground);',
+                        'tile.gameObject.SetActive(false);', 'Meshmesh=DetachTile(tile.GetComponent<MeshFilter>(),ridges);',
+                        'RetireNative(mesh);', 'northTiles.Clear();') or
+                    not ordered(code, 'privatevoidRetireShelf(',
+                        'privatevoidBindShelf(RidgeMapnext){varretiredBank=dockBank?.surface;RetireShelf();',
+                        'RiverBanks.UpperSurface(', 'ValleySea.Build(',
+                        'ValleyTerrain.Estuary(next,coast,InstallPage,canopy,chart,retiredBank);',
+                        'SurveyWater.BindBank(', 'publicvoidDispose()') or
+                    # Immediate and idle release share one cleanup. A failed
+                    # reader must not enter either path or clear its owners.
+                    code.count('ReleaseOwned();') != 2 or code.count('FixedWater.Clear();') != 1 or
+                    not ordered(dispose, 'boolheld=initialized&&ValleyComposite.Owns(parcelTint,parcelRelief);',
+                        'held|=initialized&&WideRiver&&!lifetime.CanRelease(window,supervised);',
+                        'if(held){interrupted=(owned,shelter,waves);',
+                        'window.WhenIdle(()=>{if(!lifetime.CanRelease(window,false))return;'
+                        'ReleaseOwned();interrupted=null;});return;}',
+                        'return;}ReleaseOwned();}') or
+                    'return;' in release or not ordered(release,
+                        'FixedWater.Clear();SurveyWater.Clear();', 'northTiles.Clear();',
+                        'foreach(Objectassetinowned)RetireNative(asset);owned.Clear();') or
                     channel.count('UpperSurface(') != 1):
                 raise ValueError('Review public survey ownership')
 
@@ -168,7 +206,22 @@ class PublicReflectionInputs(unittest.TestCase):
                          ('SurveyWater.Clear();', 'SurveyWater.Clear();SurveyWater.Clear();'),
                          ('SurveyWater.BindBank(filter,visual,collider,fieldStone);', ''),
                          ('FixedWater.Clear();\n            SurveyWater.Clear();', 'FixedWater.Clear();'),
-                         ('northTiles.Clear();\n            SurveyWater.Clear();', 'northTiles.Clear();'),
+                         ('northTrees=null;\n            SurveyWater.Clear();', 'northTrees=null;'),
+                         ('SurveyWater.Clear();', 'if(dockBank!=null) SurveyWater.Clear();'),
+                         ('var retiredBank=dockBank?.surface;\n            RetireShelf();',
+                          'RetireShelf(); var retiredBank=dockBank?.surface;'),
+                         ('canopy,chart,retiredBank);', 'canopy,chart,null);'),
+                         ('DetachPicker(picker,previous.ground,ridges);', ''),
+                         ('picks.RemoveAll(r=>r.surface==picker);', ''),
+                         ('picker.sharedMesh=null;', ''),
+                         ('ground.UploadMeshData(true);', ''),
+                         ('DetachPicker(picker,mesh,picks);', ''),
+                         ('filter.sharedMesh=null;', ''),
+                         ('DetachTile(tile.GetComponent<MeshFilter>(),ridges)', 'tile.GetComponent<MeshFilter>().sharedMesh'),
+                         ('if(held)', 'if(false)'),
+                         ('if(!lifetime.CanRelease(window,false)) return;', ''),
+                         ('ReleaseOwned();\n                        interrupted=null;', 'interrupted=null;'),
+                         ('return;\n            }\n            ReleaseOwned();', '}\n            ReleaseOwned();'),
                          ('RetireShelf();', ''),
                          ('if(!ValleyComposite.Outstanding) RetireShelf();', 'RetireShelf();'),
                          ('RetireShelf();\n            // The new divide',
@@ -178,8 +231,18 @@ class PublicReflectionInputs(unittest.TestCase):
                          ('flushDeck,FixedWater)', 'flushDeck,null)'),
                          ('yield return Surface(OutletRow',
                           'yield return UpperSurface(RidgeMap.Reference);yield return Surface(OutletRow')):
+            self.assertTrue(old in scene or old in river, old)
             with self.subTest(extra=old), self.assertRaisesRegex(ValueError, 'survey ownership'):
                 check(scene.replace(old, new), river.replace(old, new))
+
+        # Counts alone still pass when an exit clears its directory too late.
+        for clear, destroy in (('SurveyWater.Clear();', 'DetachPicker(picker,previous.ground,ridges);'),
+                               ('FixedWater.Clear();\n            SurveyWater.Clear();',
+                                'foreach (Object asset in owned) RetireNative(asset);')):
+            late = scene.replace(clear, '', 1).replace(destroy, destroy + clear, 1)
+            self.assertEqual(late.count('SurveyWater.Clear();'), 2)
+            with self.subTest(late=destroy), self.assertRaisesRegex(ValueError, 'survey ownership'):
+                check(late, river)
 
     # Parcel paving reads the current public roof bounds even in dry weather.
     # The Editor's CaptureSurvey controls start inside the capture. This cheap
@@ -802,7 +865,7 @@ class PublicReflectionInputs(unittest.TestCase):
             normals = field.partition('voidNormalsFragment(')[2].partition('ENDHLSL')[0]
             leaf = ('if(HasSpray(i.edges)){float3opposite=RidgeDome(ValleyAmbient(-n),-n,'
                     'sun.color,sun.direction,shadow,1);ambient+=RidgeLeafDiffuse(opposite,i.edges.z,i.edges.w);}')
-            stop = 'ambient*=openSky;ambient*=RidgeDiffuseAccess(skyVisibility,albedo,metal);'
+            stop = 'ambient*=openSky;ambient*=RidgeDiffuseAccess(diffuseVisibility,albedo,metal);'
             if not (0 <= forward.find(leaf) < forward.find(stop) and
                     'float3SprayNormal(Varyingi){' in field and
                     'n=SprayNormal(i);' in forward and
@@ -822,7 +885,7 @@ class PublicReflectionInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'leaf transport'):
             check(world.replace('SprayNormal(i);', changed, 1), sky, walker)
         for index, token in ((0, 'ValleyAmbient(-n)'), (0, 'RidgeLeafFresnel(nv)'),
-                             (0, 'skyVisibility,albedo,metal'), (1, 'abs(nv)'),
+                             (0, 'diffuseVisibility,albedo,metal'), (1, 'abs(nv)'),
                              (1, 'GTAOMultiBounce('), (2, 'skyVisibility,f.paint,f.metal')):
             changed = [world, sky, walker]
             changed[index] = changed[index].replace(token, '', 1)
@@ -867,18 +930,64 @@ class PublicReflectionInputs(unittest.TestCase):
 
         def check(text):
             returned = text.find('if(canopySpray||wooded){')
-            bounce = text.find('RidgeWoodReturn(ambient,sun.color,sun.direction,n,')
+            bounce = text.find('RidgeWoodReturn(sun.color,sun.direction,n,skyVisibility,')
             mask = text.find('ambient*=openSky;ambient*=RidgeDiffuseAccess(')
-            gap = text.find('if(_ValleySun.w<=.5||!(canopySpray||wooded)){')
-            if not (0 <= returned < bounce < text.find('ambient+=bounce', bounce) < mask < gap
+            bank = text.find('if(_FlushDeck>.5&&bankSurface){')
+            rim = text.find('ambient+=RidgeBankReturn(sun.color,sun.direction,n,bankHorizon)')
+            gap = text.find('if(_ValleySun.w<=.5||(_Surface==2&&!(canopySpray||wooded))){')
+            if not (0 <= returned < bounce < text.find('ambient+=bounce', bounce) < bank < rim < mask < gap
                     and gap < text.find('ambient+=facingGround', gap)
-                    and 'if(_FlushDeck>.5&&bankSurface){ambient+=RidgeBankReturn(' in text):
+                    and 'westShade' not in text):
                 raise ValueError('Unmasked forest light')
 
         check(code)
-        for token in ('ambient+=bounce', 'ambient*=openSky;', '!(canopySpray||wooded)', '&&bankSurface'):
+        for token in ('ambient+=bounce', 'ambient*=openSky;', '!(canopySpray||wooded)', '&&bankSurface',
+                      'ambient+=RidgeBankReturn', '_Surface==2&&!(canopySpray||wooded)'):
             with self.subTest(removed=token), self.assertRaisesRegex(ValueError, 'forest light'):
                 check(code.replace(token, ''))
+
+    # Fast source check before importing the three light consumers. A
+    # short-only grass aperture leaves a bright carpet beneath dark crowns.
+    # Revisit with the public floor channels or the caster sweep envelope.
+    # Frame coverage, motion and cost still need the matched viewer.
+    def test_ground_sky(self):
+        def compact(source):
+            return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+        sources = [compact(SHADER.with_name(name).read_text()) for name in
+                   ('Atmosphere.hlsl', 'ValleyBlades.shader', 'ValleySurface.shader')]
+
+        def check(air, blade, field):
+            upper = air.partition('floatRidgeUpperCover(')[2].partition('}')[0]
+            if (upper.count('RidgeSkyBlocker(') != 3 or
+                    'RidgeUpperCover(world,axis,lateral,lightDir,high*3,1)' not in air or
+                    'RidgeUpperCover(p,axis,lateral,lightDir,reach,chord)' not in air or
+                    'floatweight=RidgeSkyWeight(shadowFade);' not in air or
+                    'RidgeSkyOpening(contact,upper*canopyWeight)' not in air or
+                    'saturate(horizon)*upper' not in air or 'RidgeBeam()*(1-saturate(aperture))' not in air):
+                raise ValueError('Missing live ground sky')
+            if ('bank.b*RidgeHorizonSpan(p,_BankArea)' not in blade or
+                    'floathorizon=i.normal.w;' not in blade or
+                    'min(1-horizon,RidgeBladeAccess(i.world,sun.direction,shadowFade))' not in blade or
+                    blade.count('sky*=RidgeDiffuseAccess(opening,pigment,0);') != 1 or
+                    'float3direct=beam*shade;' not in blade or
+                    'bankHorizon=refuge*stand.b;' not in field or
+                    'uvBank,landDx.xz*scale,landDy.xz*scale).b;' not in field or
+                    'diffuseVisibility=min(skyVisibility,1-bankHorizon);' not in field or
+                    'RidgeSkySpecular(skyVisibility*openSky,' not in field):
+                raise ValueError('Invalid terrain ground sky or receiver')
+
+        check(*sources)
+        for i, old, new in ((0, 'high*3,1)', 'high,1)'), (0, 'RidgeSkyBlocker(fork-lateral', 'fake('),
+                            (0, 'RidgeSkyWeight(shadowFade)', '1'), (0, 'saturate(horizon)*upper', 'upper'),
+                            (0, '1-saturate(aperture)', '1'), (1, 'bank.b*RidgeHorizonSpan', 'bank.g*RidgeHorizonSpan'),
+                            (1, 'min(1-horizon,', 'lerp(1-horizon,'), (1, 'beam*shade', 'beam*opening'),
+                            (2, 'refuge*stand.b', 'refuge*stand.g'), (2, 'min(skyVisibility,1-bankHorizon)',
+                             'skyVisibility*(1-bankHorizon)'), (2, 'RidgeSkySpecular(skyVisibility',
+                             'RidgeSkySpecular(diffuseVisibility')):
+            changed = sources.copy()
+            changed[i] = changed[i].replace(old, new)
+            with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'ground sky'):
+                check(*changed)
 
     def test_shared_sky(self):
         assets = PROJECT / 'Assets'
@@ -908,7 +1017,131 @@ class PublicReflectionInputs(unittest.TestCase):
                 self.shared_sky(walker, changed)
 
 
+class LandscapeContinuity(unittest.TestCase):
+    # One beam for objects, vegetation, sea and their reflections. The map is
+    # public. Check binding on import and retain the real motion comparison.
+    def test_public_beam(self):
+        receivers = [SHADER, *(SHADER.with_name(f) for f in
+            ('ValleyRiver.shader', 'ValleyBlades.shader', 'ValleySpray.shader', 'RidgeGlass.shader')),
+            PROJECT / 'Assets/Walkers/Resources/WalkerSurface.hlsl']
+        sky = SHADER.with_name('Atmosphere.hlsl').read_text()
+        def wired(source, falloff):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+            window = falloff.partition('float RidgeSunWindow(')[2].partition('}')[0]
+            if (not window or any(x in window for x in ('Camera', 'Viewer', '_Time.', 'Study', 'screen')) or
+                    not all(x in window for x in ('world.xz', 'world.y', '_ValleySeconds', '_RidgeClouds'))):
+                return False
+            terms = re.findall(r'Lightsun=GetMainLight\(([^;]*)\);([^;]+);', code)
+            return bool(terms) and len(terms) == code.count('RidgeSunWindow(') and all(
+                value == f'sun.color*=RidgeSunWindow({("i.world" if args else "center")},sun.direction)'
+                for args, value in terms)
+        for shader in receivers:
+            src = shader.read_text()
+            with self.subTest(shader=shader.name):
+                self.assertTrue(wired(src, sky))
+                self.assertFalse(wired(src.replace('RidgeSunWindow(', 'Other(', 1), sky))
+                self.assertFalse(wired(src, sky.replace('_ValleySeconds', '_Time.y')))
+
+    # A changed river fringe used to stay filled by a separate blade layer.
+    # Keep geometry, cover and sediment coupled, including in regional trials.
+    def test_bank_recruitment(self):
+        def code(filename):
+            return re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', SHADER.with_name(filename).read_text(), flags=re.S)
+        def connected(blades, river, bed):
+            return (all('#include"RidgeMarsh.hlsl"' in x for x in (blades,river)) and
+                    all(f'RidgeStudyAt(p,{i})' in bed for i in (2,3)) and 'silt=SiltTongue(p);' in bed and
+                    'o.silt=SiltTongue(p);' in river and 'i.silt' in river and
+                    'shoal=MarshGrowth(p,above,ground.y,hollow,pocket);' in blades and
+                    'marsh=shoal.x;' in blades and 'reed=marsh*channel*seep' in blades and
+                    re.search(r'cover\*=lerp\([^;]*marsh[^;]*shoal\.y\);', blades) is not None)
+        sources = [code(f) for f in ('ValleyBlades.shader','ValleyRiver.shader','RidgeMarsh.hlsl')]
+        self.assertTrue(connected(*sources))
+        for i, name in [(0, 'shoal.y'), (0, 'reed=marsh'), (1, 'SiltTongue(p)'), (2, 'RidgeStudyAt(p,3)')]:
+            bad = sources.copy()
+            bad[i] = bad[i].replace(name, '0')
+            self.assertFalse(connected(*bad))
+
+
+
 class ValleyVariants(unittest.TestCase):
+    # These scans were bound and passed import checks while a zero study
+    # offset erased them in ordinary play. Guard the production routing in
+    # both readers before a player build. Revisit with the habitat encoding.
+    # Coverage and visible quality still require a fresh game.
+    def test_ordinary_meadow(self):
+        def check(field, grass, bed):
+            field, grass, bed = [re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+                                 for text in (field, grass, bed)]
+            if ('float2MeadowBreaks(' not in bed or 'float3MeadowRuns(' not in bed or
+                    'float4MeadowStand(' not in bed or
+                    any('MeadowStand(runs,pocket,breaks,' not in reader or
+                        'MeadowBreaks(runs,pocket,' not in reader or
+                        'MeadowRuns(p,' not in reader for reader in (field, grass))):
+                raise ValueError('Detached meadow gaps')
+            if ('floatfloorChoice=RidgeStudyAt(i.world.xz,1);' not in field or
+                    'floatduff=weight*catchment*(1-' not in field or
+                    'lean=-patchSlope.yz*rsqrt(' not in field or
+                    'n=normalize(n+rise*(hill-grade*dot(grade,hill)));' not in field or
+                    'if(duff>.001&&_LoamMetres>0){float4peat,fibreBed;GroundBed(_Loam,_LoamResponse,' not in field or
+                    'if(_TrackBedMetres>0&&max(workedSoil,screeSoil)>.001){float4stones,compacted;GroundBed(_TrackBed,_TrackBedResponse,' not in field or
+                    'screeSoil=weight*stand.w;' not in field or
+                    not re.search(r'inset=saturate\(max\(channels\*workedSoil,screeSoil\*\([^;]+\*chip\)\)\)\*resolvedBed;', field) or
+                    'albedo=lerp(albedo,humus,grip);' not in field or 'albedo=lerp(albedo,dirt,inset);' not in field):
+                raise ValueError('Disabled ordinary soil')
+            if ('floatregion=RidgeStudyAt(p,1);' not in grass or
+                    'floatmeadowMix=1-seep;floattuftMix=grass?meadowMix:0;' not in grass or
+                    'cover*=lerp(colonyCover,1,seep);' not in grass or
+                    'float2spread=-patchSlope.yz;' not in grass or
+                    'float4tuftArc=GrassTuft(rideMix,' not in grass or
+                    'lerp(lateral*lengthM,sweepAt,tuftMix)' not in grass or
+                    'float3measured=GrassTint(t,dryMix);color=lerp(color,measured*' not in grass or
+                    'clip(phase-pressure);' not in grass):
+                raise ValueError('Detached grass profile or residual spikes')
+
+        sources = [SHADER.read_text(), SHADER.with_name('ValleyBlades.shader').read_text(),
+                   SHADER.with_name('SurfaceWear.hlsl').read_text()]
+        check(*sources)
+        for reader, old, bad in ((0, 'duff = weight', 'duff = abs(floorChoice)*weight'),
+                                 (0, '&& max(workedSoil,screeSoil)', '&& abs(floorChoice)*workedSoil'),
+                                 (0, 'weight*stand.w', 'weight'),
+                                 (0, '.83*chip)', '.83)'),
+                                 (0, 'rise*(hill', '0*(hill'),
+                                 (1, 'MeadowStand(runs,pocket', 'MeadowStand(runs,0'),
+                                 (1, 'lerp(colonyCover,1,seep)', '1'),
+                                 (0, 'dirt,inset', 'dirt,0'),
+                                 (1, 'meadowMix=1-seep', 'meadowMix=tussocks+rides'),
+                                 (1, 'GrassTint(t,dryMix)', '0'),
+                                 (1, 'phase-pressure', 'phase-.96*pressure'),
+                                 (1, 'MeadowBreaks(runs,pocket', 'MeadowBreaks(runs,1')):
+            changed = sources.copy()
+            changed[reader] = changed[reader].replace(old, bad, 1)
+            with self.subTest(lost=old), self.assertRaises(ValueError):
+                check(*changed)
+
+    # A smoothly changing normal must not move a fixed rock sample. Retire
+    # this source check if the dipping basis or registered maps change.
+    def test_rock_projection(self):
+        def check(shader, wear):
+            surface, bed = [re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+                            for text in (shader, wear)]
+            patch = bed.partition('voidRidgeStonePatch(')[2].partition('RidgeRockProfileRidgeWeatheredFace(')[0]
+            if (any(f'{source},sampler_Stone,station,gx,gy' not in patch
+                    for source in ('_StoneHeight', '_Stone', '_StoneBump')) or
+                    'mul(basis,dx),gy=mul(basis,dy)' not in patch or 'tilt+=w*mul(relief,basis);' not in patch or
+                    'RidgeStonePatch(u*bed+origin,x*bed,y*bed,layer,ledge,relief);' not in bed or
+                    'RidgeStonePatch(float2(dot(i.world,a),dot(i.world,b))' not in surface or
+                    'tilt+=share*(a*slope.x+b*slope.y);' not in surface):
+                raise ValueError('Lost fixed mineral projection')
+
+        shader, wear = SHADER.read_text(), SHADER.with_name('SurfaceWear.hlsl').read_text()
+        check(shader, wear)
+        for old, bad in (('dot(i.world,b))*.166', 'dot(i.world,n))*.166'),
+                         ('mul(relief,basis)', 'mul(basis,relief)'),
+                         ('_StoneHeight,sampler_Stone,station,gx,gy', '_StoneHeight,sampler_Stone,uv,gx,gy'),
+                         ('x*bed,y*bed,layer,ledge,relief', 'x,y,layer,ledge,relief')):
+            with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'mineral projection'):
+                check(shader.replace(old, bad), wear.replace(old, bad))
+
     # A plate at -1 and its interpolated neighbours must traverse exactly
     # one native scan path. Check both producers of projection normals before
     # import. Revisit if the cut payload or flake triangulation changes.
@@ -923,7 +1156,15 @@ class ValleyVariants(unittest.TestCase):
                     'if(i.edges.y<.5&&RidgeInletWall(i.edges.x))' not in surface or
                     'bearing+=area;' not in fan or
                     'varnormal=bearing/bearing.magnitude;' not in fan or
-                    'destination.Add(q,normal,Weather(q,normal,stone,shade)' not in fan):
+                    # All copies of a shared corner start from the fan normal.
+                    # Measured stone introduces a per-corner tilt and colour,
+                    # indexed by the same corner as the position. The repeated
+                    # diagonal cannot select a different sample or triangle.
+                    'intcorner=t==0?0:j-2+t;varq=points[corner];' not in fan or
+                    'vartint=stone;varface=normal;if(!scan.IsEmpty){ulongcell=scan[corner];' not in fan or
+                    'tint=Color.Lerp(stone,sample,' not in fan or
+                    'face=(normal+tilt).normalized;' not in fan or
+                    'destination.Add(q,face,Weather(q,face,tint,shade)' not in fan):
                 raise ValueError('Discontinuous rock contact')
         sources = [SHADER.read_text(),SHADER.with_name('SurfaceWear.hlsl').read_text(),
                    (PROJECT/'Assets/Valley/ValleyCoast.cs').read_text()]
@@ -931,7 +1172,11 @@ class ValleyVariants(unittest.TestCase):
         for index,before,after in ((0,'!RidgeInletWall(i.edges.x)','i.edges.x>=-1'),
                                    (1,'setback < -1.5','setback < -1'),
                                    (2,'bearing+=area;', 'bearing=area;'),
-                                   (2,'q,normal,Weather','q,area.normalized,Weather')):
+                                   (2,'q,face,Weather','q,area.normalized,Weather'),
+                                   (2,'var face=normal;', 'var face=area.normalized;'),
+                                   (2,'scan[corner]', 'scan[t]'),
+                                   (2,'face=(normal+tilt)', 'face=(area.normalized+tilt)'),
+                                   (2,'Weather(q,face,tint,shade)', 'Weather(q,normal,stone,shade)')):
             changed = sources.copy()
             changed[index] = changed[index].replace(before,after,1)
             with self.subTest(old=before), self.assertRaisesRegex(ValueError, 'rock contact'):

@@ -112,10 +112,17 @@ namespace Crossing
                 "dependencies" or "idleObstacles" or "repairCells" or "ammunitionCells" or "serviceCandidates" or
                 "ReportConstructions" or "RuleRowsVisited" or "pendingThreat" or "threatRules" or "threatRadius" or "threatCandidates") return true;
             // Only the checks assembly implements these observation hooks.
-            // They count live target lookups and rounded collision tests.
-            if (owner == typeof(Duel) && field is "reusedRanks" or "resolvedRanks" or "RoundedExecuted" or "RoundedSkipped")
+            // They observe target lookups and collisions. The passing audit
+            // rechecks existing sweeps and cannot change their outcome.
+            if (owner == typeof(Duel) && field is "reusedRanks" or "resolvedRanks" or "RoundedExecuted" or "RoundedSkipped" or
+                "AuditPassingGround" or "PassingProofs" or "PassingEscapes")
             {
-                var kind = field is "reusedRanks" or "resolvedRanks" ? typeof(int) : typeof(long);
+                var kind = field switch
+                {
+                    "AuditPassingGround" => typeof(bool),
+                    "RoundedExecuted" or "RoundedSkipped" => typeof(long),
+                    _ => typeof(int)
+                };
                 return owner.GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)?.FieldType == kind;
             }
             // Cold attack counts only select when to build the observer index.
@@ -311,9 +318,11 @@ namespace Crossing
                    _ => true
                })))
                 throw new InvalidOperationException("Review public crossing geometry and match persistence.");
+            // Both district choice masks are recomputed from the public
+            // terrain during generation. Neither carries live ownership.
             var access=map.GetField("access",fields)?.FieldType;
             if(access==null || !access.IsSealed || access.DeclaringType!=map ||
-                access.GetFields(fields).Length!=10 || access.GetFields(fields).Any(f=>f.Name switch {
+                access.GetFields(fields).Length!=11 || access.GetFields(fields).Any(f=>f.Name switch {
                     "works" => !f.IsInitOnly || f.FieldType!=typeof(RidgeSite[]),
                     "complete" => f.FieldType!=typeof(bool),
                     "map" => !f.IsInitOnly || f.FieldType!=map,
@@ -321,7 +330,7 @@ namespace Crossing
                     "columns" or "rows" => !f.IsInitOnly || f.FieldType!=typeof(int),
                     "connected" => !f.IsInitOnly || f.FieldType!=typeof(System.Collections.BitArray),
                     "primary" or "larger" => f.FieldType!=typeof(System.Collections.BitArray),
-                    "<BanksWithChoices>k__BackingField" => f.FieldType!=typeof(int),
+                    "<BanksWithChoices>k__BackingField" or "<DistantBanks>k__BackingField" => f.FieldType!=typeof(int),
                     _ => true
                 }))
                 throw new InvalidOperationException("Review derived mainland access and match persistence.");

@@ -10,7 +10,7 @@ The scene uses [Poly Haven](https://polyhaven.com/license) scans (CC0) in [Resou
 | [Metal Plate 02](https://polyhaven.com/a/metal_plate_02) | metal_plate_02 | Bridge panels, structures and trim |
 | [Rocky Ridge](https://polyhaven.com/a/rocky_ridge) | sky.hdr → HighRidge.hdr | HDR environment and sky |
 
-The mesh construction, structures, lighting, materials and collapse motion are original to this project. The water uses a procedurally generated texture in `Editor/WaterDetail.cs` and a bank map derived from the actual shoreline. Spray, wave contact impulses and audio timing use the same Unity physics samples.
+The scene assembly, lighting and collapse motion are original to this project. The native environment geometry and materials incorporate the sources listed here. The water uses a procedurally generated texture in `Editor/WaterDetail.cs` and a bank map derived from the actual shoreline. Spray, wave contact impulses and audio timing use the same Unity physics samples.
 
 ### Bank height maps
 
@@ -23,6 +23,20 @@ The bank also uses the 2K grayscale `_Displacement.jpg` from each of these [Poly
 | [Worn Asphalt](https://polyhaven.com/a/worn_asphalt) | Amal Kumar | 2 × 2 m | `6051d3ca6a2ed587074651536b0b50fac9974c16aa89b273f2656a19426a38e1` |
 
 Unity imports these three maps as linear single-channel red (R8) with trilinear, repeating mips. Diffuse input is sRGB. GL normals and roughness are linear. Keep all channels registered at the same scale and orientation. Check the decoded mip samples in `ValleyResidencyTests` and compare the same camera through a material override and reset.
+
+### Native woodland and water margins
+
+The editable `QuayTier` and `QuayParasol` trees adapt [Island Tree 01](https://polyhaven.com/a/island_tree_01) and [Island Tree 03](https://polyhaven.com/a/island_tree_03), respectively. Rob Tuytel scanned and processed the trees and Rico Cilliers handled cleanup and processing under [Poly Haven CC0](https://polyhaven.com/license). Each reduced trunk follows its own scan. Branch and leaf clusters use the measured crown, with vertex pigments derived from diffuse, occlusion and roughness maps. Both share the native Grove atlas and retain separate wood and foliage levels. The source buffers and files matched the provider's sizes and MD5 values.
+
+The editable `RootCluster` and `FallenTrunk` kits derive from Jenelle van Heerden and Rico Cilliers’ [Root Cluster 01](https://polyhaven.com/a/root_cluster_01) and [Dead Tree Trunk 02](https://polyhaven.com/a/dead_tree_trunk_02) under [Poly Haven CC0](https://polyhaven.com/license). Both projected levels use reduced scan geometry with the photographed colour, cavity and roughness baked into linear vertex paint. The rigid bark channel adds shared grain, relief and wet ground response. The original meshes and individual source maps are unnecessary at runtime.
+
+Rico Cilliers’ [Grass Medium 02](https://polyhaven.com/a/grass_medium_02) from Poly Haven ([CC0](https://polyhaven.com/license)) provides five clump profiles, blade lengths, bends, widths and the green and dry pigments for the procedural sward.
+
+The editable `CommonReed` kit derives its three projected levels from [Common Reed Clump v1 by tevy.dev](https://tevy.dev/models/common-reed) under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Its stems, folded blades and flowering heads follow measured source arcs. Native vertex paint incorporates the source colour atlas, normal variation and vertex shading. The packed wind weight keeps buried roots still. The game uses the shared Valley vegetation material and needs no external mesh or texture decoder.
+
+The fractured ledges use measurements from Dario Barresi’s [Rock Face 01](https://polyhaven.com/a/rock_face_01) and Dario Barresi and Rico Cilliers’ [Rock Face 02](https://polyhaven.com/a/rock_face_02) under [Poly Haven CC0](https://polyhaven.com/license). The bank generator fits sections of the 7.108 m and 4.870 m scans to the local grade and waterline. Each section carries the source relief, pigment, occlusion, roughness and normal response. Projected rock grain supplies fine detail.
+
+The woodland and its clearings use [Ground 024](https://ambientcg.com/view?id=Ground024) from ambientCG ([CC0](https://docs.ambientcg.com/license/)). The 2K BankLoam pair uses a 2.4 m repeat inferred from the sticks and leaf fragments. The provider lists no physical dimensions. Worked ground uses eye-candy.xyz’s [Stony Dirt Path](https://polyhaven.com/a/stony_dirt_path) from Poly Haven ([CC0](https://polyhaven.com/license)). Its 2K BankTrackBed pair repeats at 2.170 m. Both pairs follow BankLitter’s colour, height and response packing. The OpenGL normal centring shifts in X, Y order are +4, 0 for Ground 024 and 0, +1 for Stony Dirt Path. Neither relief map alters surveyed geometry.
 
 ### Ridge Quays trees
 

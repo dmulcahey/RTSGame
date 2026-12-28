@@ -47,7 +47,19 @@ namespace Crossing
         }
         private static Vector3 Ground(RidgeMap map,(int X,int Y) p) =>
             RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*(.001f*map.Grade(p.X,p.Y));
-        private static int Part(CampusReport k,bool shop)=>shop?(k.Committed?1:0):k.Independent?4:2;
+        internal static bool Reported(DuelView view) =>
+            view.SeatCount==RidgeCapacity.PairedSeats && view.HomeWorks.Phase!=SitePhase.None;
+
+        // The detached main slab sits at its lowest corner on free ground.
+        // The service wing has its own datum. Both the kits and their toes
+        // consume the same installed pose, never a pending destination.
+        internal static Vector3 Foot(RidgeMap map, RidgeSite site, int part)
+        {
+            if(part==3 || !map.FreePlacement) return Ground(map,(site.X,site.Y));
+            return RidgeField.World(site.X,site.Y,map.Station)+Vector3.up*(site.Grade(map).Low*.001f);
+        }
+
+        internal static int Part(CampusReport k,bool shop)=>shop?(k.Committed?1:0):k.Independent?4:2;
         internal static Vector3 Fit(int part,RidgeScaleSnapshot? scale=null) =>
             RidgeKit.Factor(part switch
             {
@@ -96,7 +108,7 @@ namespace Crossing
 
         internal void Present(DuelView? view)
         {
-            if(view==null || view.SeatCount!=RidgeCapacity.PairedSeats || view.HomeWorks.Phase==SitePhase.None)
+            if(view==null || !Reported(view))
             {
                 foreach(var train in gear)train.Reset();
                 Array.Clear(poses,0,poses.Length);
@@ -151,18 +163,14 @@ namespace Crossing
                 var pose=(survey:map.Fingerprint,revision:map.Scale.PhysicalRevision,part,x:point.X,y:point.Y,heading:k.Heading,mine);
                 if(poses[s]!=pose)
                 {
-                    var floor=Ground(map,point);
-                    // The unscaled 180 mm kerb embeds at the uphill edge.
-                    // Ground the free-standing slab at the lowest corner.
-                    if(map.FreePlacement && part!=0)
-                        floor.y=k.Footprint(s,shop?Side.FarShore:Side.Custodians).Grade(map).Low*.001f;
+                    var floor=part==0 ? Ground(map,point) : Foot(map,k.Footprint(s,view.FactionOf(s)),part);
                     RidgeSpecialistFit.Resize(host,Fit(part,map.Scale));
                     host.SetLocalPositionAndRotation(floor,Quaternion.Euler(0,k.Heading*.1f,0));
                     if(linked)
                     {
                         var service=Shape(s,3);
                         RidgeSpecialistFit.Resize(service,Fit(3,map.Scale));
-                        service.localPosition=Ground(map,map.Campus(bank,3));
+                        service.localPosition=Foot(map,CampusReport.Service(bank,map),3);
                     }
                     if(mine)PlaceOre(map,s,bank,k);
                     poses[s]=pose;
@@ -184,7 +192,7 @@ namespace Crossing
         // the same transformed meshes at both LODs, with no simulation collider.
         internal bool Pick(DuelView view,Ray ray,RidgeSelection.History? save=null)
         {
-            if(view.SeatCount!=RidgeCapacity.PairedSeats || view.HomeWorks.Phase==SitePhase.None || !root.gameObject.activeInHierarchy) return false;
+            if(!Reported(view) || !root.gameObject.activeInHierarchy) return false;
             for(int seat=0;seat<view.SeatCount;seat++)
             {
                 var report=view.WorksFor(seat);

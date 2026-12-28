@@ -328,7 +328,7 @@ namespace Crossing
         // and private exploration. A discarded survey still consumed rays.
         internal struct DetectionWork
         {
-            internal long Full,Remap,Dirty,Changes,Shared,Points,Private,Unchanged,BlockerCuts;
+            internal long Full,Remap,Dirty,Changes,Shared,Points,Private,Unchanged,BlockerCuts,Outside;
         }
         internal struct ExplorationWork
         {
@@ -391,8 +391,11 @@ namespace Crossing
 
             internal bool Optics(in EyeState other) => Life!=other.Life || X!=other.X || Y!=other.Y || SensorKey!=other.SensorKey ||
                 Scanner!=other.Scanner || Emitter!=other.Emitter;
+            // Detect uses the rounded centre for a point hull. Its heading
+            // still publishes and affects armour, but cannot change a ray.
+            // A body can rotate a nearer surface into or out of sight.
             internal bool Changed(in EyeState other) => Alive!=other.Alive || Optics(other) ||
-                Heading!=other.Heading || FX!=other.FX || FY!=other.FY;
+                (Heading!=other.Heading || FX!=other.FX || FY!=other.FY) && !RidgeBody.IsPoint(Kind);
         }
 
         // Use the same integer rectangles as RidgeMap.Footprints(0).
@@ -451,6 +454,13 @@ namespace Crossing
                 X=eye.X; Y=eye.Y;
                 // The default eye is absent. Zero is a real sensor key.
                 SensorKey=eye.Life!=0 ? eye.SensorKey : -1;
+            }
+
+            internal long LimitSquared(RidgeConfig rules)
+            {
+                if(SensorKey<0) return -1;
+                long reach=rules.SensorAt(SensorKey).Range.Limit;
+                return reach*reach;
             }
         }
 
@@ -2641,6 +2651,10 @@ namespace Crossing
                         // concealment and jamming. A grant or survey reset
                         // already took the full path above.
                         int direct=grants&index.StampedOwners;
+                        bool single=!opening && !index.Blockers.Any && changes.Length==1 &&
+                            changes[0].OpticsChanged && (grants&(1<<changes[0].Seat))!=0;
+                        long prior=single ? changes[0].Before.LimitSquared(game.Config) : 0;
+                        long nextLimit=single ? changes[0].After.LimitSquared(game.Config) : 0;
                         for(int i=selection.Next();i>=0;i=selection.Next())
                         {
                             ref readonly var eye=ref inputs[i];
@@ -2653,6 +2667,24 @@ namespace Crossing
                                 index.SkippedGrants++;
 #endif
                                 continue;
+                            }
+                            // Only the changed eye can add or remove coverage of a
+                            // stationary point. A loss requires the OLD eye to reach
+                            // it, a gain requires the NEW one. Include ties and
+                            // downhill reach. Scouts can also depend on jammers.
+                            if(single && i!=changes[0].Rank && eye.Alive &&
+                                eye.Kind!=Hull.Scout && RidgeBody.IsPoint(eye.Kind))
+                            {
+                                bool seen=(selected[i/PublicationWidth]&(1UL<<(i%PublicationWidth)))!=0;
+                                ref readonly var end=ref (seen ? ref changes[0].Before : ref changes[0].After);
+                                if(RidgeSpan(end.X,end.Y,eye.X,eye.Y)>(seen ? prior : nextLimit))
+                                {
+                                    index.Work.Visits++;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                                    index.Cost.Outside++;
+#endif
+                                    continue;
+                                }
                             }
                             Include(game,index,eyes,i,false,revisions,selected,eye);
                         }

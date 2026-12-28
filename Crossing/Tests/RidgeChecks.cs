@@ -172,6 +172,14 @@ namespace Crossing
             return d;
         }
 
+        // Use the same occupied building footprints and crew positions as a fresh game.
+        private static Duel DeployedMatch(RidgeConfig? config = null)
+        {
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config);
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Deployment readiness");
+            return d;
+        }
+
         private static Contact Actor(Duel d, int seat, int id) =>
             new Duel.ScenarioPoll(d,seat).Actor(id) ??
             throw new InvalidOperationException($"Ridge tick {d.Tick}, seat {seat} lost actor {id}");
@@ -229,21 +237,25 @@ namespace Crossing
 
         private static void RidgeOpening()
         {
-            // Exercise pad-constrained orders on the current survey, including its real deck alignment.
-            var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, freePlacement: false);
+            var d = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore);
             var v = d.View(0);
             var lead = Own(d, 0, Hull.Lead);
             var hq = Own(d, 0, Hull.Base);
             var enemy = Own(d, 1, Hull.Base);
+            var plan = RidgeHomestead.Survey(v, hq.X, hq.Y);
+            int home = RidgeLayout.HomeNode(v.HomePad);
+            var ore = v.Layout.Site(home);
+            var west = v.Layout.Cover(0, 0);
+            var east = v.Layout.Cover(1, 0);
             Require(v.Own == Side.Custodians && v.FactionOf(1-v.Seat) == Side.FarShore &&
-                At(lead, RidgeLayout.Start(0, 0)) && At(hq, RidgeLayout.Home(0)) &&
+                plan.Allowed && At(lead, plan.Crew[0]) && At(hq, v.Layout.Pad(v.HomePad)) &&
                 v.Units.All(u => u.Seat == 0 && u.Health == u.Maximum && u.Health > 0) &&
                 v.Units.Count(u => u.Kind == Hull.Worker) == v.Config.StartingWorkers &&
-                v.Remaining.Length == v.Layout.SiteTotal && v.Remaining[3] == -1,
+                v.Remaining.Length == v.Layout.SiteTotal && v.Remaining[RidgeLayout.HomeNode(d.View(1).HomePad)] == -1,
                 "Ridge starting contact, health or economy leak");
             v.Units[0].Health = 0;
-            v.Remaining[0] = 0;
-            Require(d.View(0).Units.All(u => u.Health > 0) && d.View(0).Remaining[0] > 0,
+            v.Remaining[home] = 0;
+            Require(d.View(0).Units.All(u => u.Health > 0) && d.View(0).Remaining[home] > 0,
                 "A seat view mutated Ridge");
             Require(!d.Apply(-1, Ready) && !d.Apply(2, Ready) && d.Apply(0, Ready) &&
                 !d.Apply(0, Ready) && !Go(d, 0, lead.Id, RidgeLayout.OriginX, v.Layout.MainY), "Ridge early order");
@@ -251,11 +263,11 @@ namespace Crossing
             Require(d.Tick == 0 && d.Apply(1, Ready), "Ridge started without both players");
             Require(!Go(d, 1, lead.Id, RidgeLayout.OriginX, v.Layout.MainY) && !Go(d, 0, hq.Id, RidgeLayout.OriginX, v.Layout.MainY) &&
                 !Go(d, 0, lead.Id, int.MaxValue, 0) && !Go(d, 0, lead.Id, RidgeLayout.OriginX, v.Layout.MiddleY) &&
-                !Go(d, 0, lead.Id, 33000, 6200 - v.Layout.Station) && !Go(d, 0, lead.Id, -42000, -6000 - v.Layout.Station) &&
-                !Go(d, 0, lead.Id, 57000, -2000 - v.Layout.Station) && !Go(d, 0, lead.Id, hq.X, hq.Y) &&
+                !Go(d, 0, lead.Id, west.X, west.Y) && !Go(d, 0, lead.Id, east.X, east.Y) &&
+                !Go(d, 0, lead.Id, ore.X, ore.Y) && !Go(d, 0, lead.Id, hq.X, hq.Y) &&
                 !d.Apply(0, new Directive(Maneuver.Attack, lead.Id, enemy.Id)) &&
                 !d.Apply(0, new Directive(Maneuver.Attack, lead.Id, hq.Id)) &&
-                !d.Apply(0, new Directive(Maneuver.Gather, lead.Id, 0)) &&
+                !d.Apply(0, new Directive(Maneuver.Gather, lead.Id, home)) &&
                 !d.Apply(0, new Directive(Maneuver.Train, hq.Id, (int)Hull.Worker + 256)),
                 "Ridge accepted an unauthorized, blocked, hidden or malformed order");
 
@@ -267,7 +279,7 @@ namespace Crossing
                 d.View(0).Stock == v.Stock && d.View(0).Rare == v.Rare, "Idle hour changed the match");
             var deck = (RidgeLayout.OriginX, v.Layout.MainY);
             March(d, 0, lead.Id, deck);
-            Until(d, TravelTicks(d, 0, lead.Id, deck) + 4800, () => At(Actor(d, 0, lead.Id), deck),
+            Until(d, OrderedTravelTicks(d, 0, lead.Id, deck) + 4800, () => At(Actor(d, 0, lead.Id), deck),
                 "Lead failed to reach south deck");
             Advance(d, Rate * 65);
             Require(d.Winner < 0 && d.View(0).Stock == v.Stock && d.View(0).Rare == v.Rare,

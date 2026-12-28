@@ -56,42 +56,65 @@ namespace Crossing
             return body;
         }
 
+        // Select a real outer face by geometry alone. A compound wood's
+        // southernmost body can end on a cliff, with other exposed faces
+        // and supported ground within the same wood. Test the two crews,
+        // loaded bystander, guard and cleared lane before issuing any order.
+        private static (int X,int Y,int Depth)? WorkingFace(RidgeMap map,int id)
+        {
+            RidgeMap? open=null;
+            foreach(var body in RidgeFeature.WoodlotBodies(map,id))
+            for(int i=0;;i++)
+            {
+                int dx=((i+1)/2)*RidgeMap.ReliefPitch*(i%2==0?1:-1);
+                if(Math.Abs(dx)+3900>body.Width) break;
+                int x=body.X+dx,y=body.Y+body.Depth,stand=y+RidgeSite.Access;
+                if(!RidgeConvoy.Clear(map,Hull.Worker,x,y+2100,x,stand) ||
+                    !RidgeConvoy.Fits(map,Hull.Worker,x+1900,stand) ||
+                    !RidgeConvoy.Fits(map,Hull.Worker,x-2200,y+1900) ||
+                    !RidgeConvoy.Fits(map,Hull.Patrol,x+3900,y+1900) ||
+                    !RidgeConvoy.Fits(map,Hull.Patrol,x,y+2100) ||
+                    !map.FireLine(x+3900,y+1900,x,stand) || !map.FireLine(x,stand,x,y+1) ||
+                    !map.FireLine(x,y+2100,x,y+1) || RidgeFeature.Point(map,id,x,stand)!=(x,y+1)) continue;
+                open??=map.WithClearings(1UL<<id);
+                var depot=new RidgeSite(0,RidgeFeature.Bank(id),Hull.Depot,x+137,body.Y-219,scale:map.Scale);
+                if(open.Clear(x,y+2100,x,body.Y) && RidgeConvoy.Clear(open,Hull.Patrol,x,y+2100,x,body.Y) &&
+                    RidgeConvoy.Fits(open,Hull.Scout,x+1700,body.Y) &&
+                    !map.SiteObstaclesClear(depot) && open.Fits(depot)) return (x,body.Y,body.Depth);
+            }
+            return null;
+        }
+
         private static int CuttingStand(RidgeMap survey,int seat,int exclude=-1)
         {
             var map=survey.WithSites(Array.Empty<RidgeSite>());
             for(int i=0;i<map.GroveCount;i++)
             {
                 int id=RidgeFeature.Grove(seat,i);
-                if(id==exclude) continue;
-                var g=CuttingBody(map,id);
-                int y=g.Y+g.Depth;
-                if(g.Width<3900 || !RidgeConvoy.Clear(map,Hull.Worker,g.X,y+2100,g.X,y+RidgeSite.Access) ||
-                    !RidgeConvoy.Fits(map,Hull.Worker,g.X+1900,y+RidgeSite.Access) ||
-                    !RidgeConvoy.Fits(map,Hull.Worker,g.X-2200,y+1900) ||
-                    !RidgeConvoy.Fits(map,Hull.Patrol,g.X+3900,y+1900) ||
-                    !map.FireLine(g.X+3900,y+1900,g.X,y+RidgeSite.Access) ||
-                    !map.FireLine(g.X,y+RidgeSite.Access,g.X,y+1)) continue;
-                var open=map.WithClearings(1UL<<id);
-                var site=new RidgeSite(0,seat,Hull.Depot,g.X+137,g.Y-219,scale:map.Scale);
-                if(open.Clear(g.X,y+2100,g.X,g.Y) && open.Fits(site)) return id;
+                if(id!=exclude && WorkingFace(map,id).HasValue) return id;
             }
             throw new InvalidOperationException($"No exposed compound stand for worker controls on {map.Code} bank {seat}");
         }
+
+        private static (int X,int Y,int Depth) CuttingPoint(RidgeMap survey,int id) =>
+            WorkingFace(survey.WithSites(Array.Empty<RidgeSite>()),id) ??
+            throw new InvalidOperationException($"No working face on {survey.Code} wood {id}");
 
         // Stage the approach only. Ownership, contact, work, death and
         // construction after dispatch use normal orders and public reports.
         private static int AtWood(Duel d,RidgeMap survey,int seat,int id,int outside,
             Hull kind=Hull.Worker,int dx=0,bool loaded=false)
         {
-            var g=CuttingBody(survey,id);
+            var g=CuttingPoint(survey,id);
             int x=g.X+dx, y=g.Y+g.Depth+outside;
-            Require(!d.View(seat).Layout.Blocked(x,y),$"Wood {id} needs a dry approach {x} {y}");
+            Require(!d.View(seat).Layout.Blocked(x,y) && d.OpenProjectStand(kind,x,y),
+                $"Wood {id} needs a free {kind} approach {x} {y}");
             return d.SpanFixture(seat,kind,0,x-OriginX,y-survey.MainY,loaded);
         }
 
         private static void FellAndBuild(RidgeMap survey,int seat,int id)
         {
-            var g=CuttingBody(survey,id);
+            var g=CuttingPoint(survey,id);
             int rival=1-seat, edge=g.Y+g.Depth;
             var d=CutBoard(survey);
             var quiet=CutBoard(survey);
@@ -172,10 +195,15 @@ namespace Crossing
             int hand=AtWood(killed,survey,seat,id,RidgeSite.Access);
             int gun=AtWood(killed,survey,1-seat,id,1900,Hull.Patrol,3900);
             Order(killed,seat,Maneuver.ClearSite,hand,id);
-            Advance(killed,5);
-            Require(Actor(killed,seat,hand).WorkTicks==1,"No final tick to interrupt");
+            // Launch one tick before the final cut. Damage must land on
+            // that exact work tick, not on the decision to fire.
+            Advance(killed,4);
             Order(killed,1-seat,Maneuver.Attack,gun,hand);
             killed.Step();
+            Require(Actor(killed,seat,hand).WorkTicks==1,"No final tick to interrupt");
+            int final=killed.Tick+1;
+            var strike=CompleteGuardStrike(killed,1-seat,gun,hand);
+            Require(strike.Tick==final && strike.Lethal,"Guard missed the final cut");
             var lost=ShelterPacket(killed,seat);
             Require(lost.Units.All(u=>u.Id!=hand) && !lost.Layout.Cleared(id) && lost.Features[id].Health==5,
                 "Dead worker completed the cut");

@@ -31,19 +31,21 @@ namespace Crossing
                 internal readonly Contact[] Seen;
                 private readonly DuelView view;
                 private readonly long range,chase;
+                private readonly RidgeFireRange gun;
                 private const int FiringBonus=4;
                 internal long Range => range;
                 private int best,priority;
                 private long nearest;
-                private bool firing;
+                internal bool Fires { get; private set; }
                 internal Contact? Winner => best<0 ? null : Seen[best];
 
                 internal Aim(Contact unit,Contact[] seen,bool defend,DuelView view)
                 {
                     Unit=unit; Seen=seen; this.view=view;
-                    range=Squared(unit.Reach);
+                    gun=RidgeTargeting.GunRange(view,unit);
+                    range=Squared(gun.Limit);
                     chase=defend ? ChaseSquare(view,unit) : long.MaxValue;
-                    best=-1; priority=int.MaxValue; nearest=long.MaxValue; firing=false;
+                    best=-1; priority=int.MaxValue; nearest=long.MaxValue; Fires=false;
                 }
 
                 internal int Potential(int rank,long gap) =>
@@ -67,8 +69,9 @@ namespace Crossing
                     var enemy=Seen[row];
                     if(!view.Hostile(enemy.Seat)) return;
                     bool marine=RidgeStats.Marine(enemy.Kind) || enemy.Kind==Hull.Dock;
-                    if((marine || enemy.Kind==Hull.Scout) && distance>range) return;
-                    bool canFire=shot.Within(view.Layout,Unit.Reach);
+                    bool reaches=gun.Contains(view.Config,view.Layout,Unit.X,Unit.Y,shot);
+                    if((marine || enemy.Kind==Hull.Scout) && !reaches && distance!=0) return;
+                    bool canFire=reaches && view.Layout.FireLine(shot.X,shot.Y,shot.TX,shot.TY);
                     if(marine)
                     {
                         // A zero-reach observer may still identify a contact.
@@ -81,14 +84,14 @@ namespace Crossing
                     {
                         if(ties!=null)
                         {
-                            if(ties.Count==0) ties.Add((best,firing));
+                            if(ties.Count==0) ties.Add((best,Fires));
                             ties.Add((row,canFire));
                             return;
                         }
                         if(!WinsTargetTie(enemy,Seen[best],canFire)) return;
                     }
                     ties?.Clear();
-                    best=row; priority=rank; nearest=distance; firing=canFire;
+                    best=row; priority=rank; nearest=distance; Fires=canFire;
                 }
             }
 

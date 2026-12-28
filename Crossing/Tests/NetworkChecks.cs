@@ -1250,7 +1250,7 @@ internal static partial class NetworkChecks
         Wait(() => active.Latest!.Tick > 0, "stall start");
         // Bypass the convenience client's refusal. The process must enforce
         // its own PvP policy and still apply the legal order that follows.
-        var rally = RidgeLayout.Berth(1, 40);
+        var rally = opening.Layout.Berth(opening.Seat, 40);
         Order(new Directive(Maneuver.Pause, 1));
         Order(new Directive(Maneuver.Tune, 8, 150, 0));
         Order(new Directive(Maneuver.Step));

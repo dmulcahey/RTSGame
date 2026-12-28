@@ -23,28 +23,103 @@ namespace Crossing
         {
             var cfg = Preset((GridField("startAlloy"),500));
             var d = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,freePlacement:true);
-            var map = d.View(seat).Layout;
+            var start=d.View(seat);
+            var map=start.Layout;
             var coast = map.Coast ?? throw new InvalidOperationException("Missing coastal survey");
-            int rival = 1-seat;
-            ShoreSite Beach(int bank,int radius)
+            int rival=1-seat;
+            int builder=Own(d,seat,Hull.Worker).Id;
+            int gun=Own(d,rival,Hull.Patrol).Id;
+
+            // The expanded coastline need not have cardinal landings.
+            // Construct these three witnesses once per seat, off the real
+            // survey. Recheck when vessel, sight or crew geometry changes.
+            // Keep the troop spacing, threat and receiver relationships
+            // in shore coordinates, regardless of the normal at the lip.
+            bool Foot(Hull kind,(int X,int Y) q)=>RidgeConvoy.Fits(map,kind,q.X,q.Y);
+            bool Walk(Hull kind,(int X,int Y) a,(int X,int Y) b)=>
+                RidgeConvoy.Clear(map,kind,a.X,a.Y,b.X,b.Y);
+            bool SailDirect((int X,int Y) a,(int X,int Y) b)=>RidgeFleet.Clear(map,seat,a.X,a.Y,b.X,b.Y);
+            bool Ramp(ShoreSite p)=>RidgeFleet.TryLanding(map,p.X,p.Y,out _) &&
+                (p.Landing.X<map.MainCourse(p.Landing.Y))==(p.Region==0) && Foot(Hull.Worker,p.Landing);
+            // A guessed inland offset can put an observer behind a cliff.
+            // Use the nearest hull surface, as an ordinary sight query does.
+            (int X,int Y)? Observer(ShoreSite p,Hull kind)
             {
-                int x = OriginX+(bank==0 ? -radius : radius);
-                foreach (var edge in coast.Shores)
-                    if (edge.Region==bank && edge.DY==-1 && x>=edge.X && x<=edge.X+edge.Length &&
-                        RidgeFleet.TryLanding(map,x,edge.Y,out var shore)) return shore;
-                throw new InvalidOperationException($"No landing on bank {bank} at {x} on {chart.Code}");
+                var berth=p.LandingBerth;
+                var vessel=RidgeBody.From(Hull.Ferry,berth.X,berth.Y,0,-p.DX,-p.DY,start.Own,map.Scale);
+                int reach=cfg.Sight(kind)*Math.Min(cfg.NightSight,cfg.RainSight)/100;
+                int gap=Math.Max(map.Scale.Gap(kind,Hull.Patrol),map.Scale.Gap(kind,Hull.Worker));
+                int step=RidgeMap.AccessPitch/2;
+                for(int distance=p.Step;distance<=reach-p.Marine.FerryDistance;distance+=step)
+                for(int across=gap+step;across<=cfg.Reach(Hull.Patrol)-step;across+=step)
+                for(int side=-1;side<=1;side+=2)
+                {
+                    var point=p.At(-distance,across*side);
+                    var cargo=p.At(-5300);
+                    var edge=vessel.Nearest(point.X,point.Y);
+                    if(!Foot(kind,point) || Span(point,edge)>reach ||
+                        !map.FireLine(point.X,point.Y,edge.X,edge.Y)) continue;
+                    if(kind==Hull.Patrol && (Span(point,cargo)>cfg.Reach(kind) ||
+                        !map.FireLine(point.X,point.Y,cargo.X,cargo.Y))) continue;
+                    return point;
+                }
+                return null;
             }
-            var away = Beach(rival,23851);
-            var blocked = Beach(seat,18237);
-            var safe = Beach(seat,44849);
+            bool Pickup(ShoreSite p)=>Foot(Hull.Patrol,p.Landing) &&
+                Walk(Hull.Worker,p.At(-5300),p.Landing) && Walk(Hull.Patrol,p.At(-8100),p.Landing) &&
+                SailDirect(p.Exit,p.LandingBerth) && Observer(p,Hull.Patrol).HasValue;
+            bool Block(ShoreSite p)=>Observer(p,Hull.Worker).HasValue;
+            double Span((int X,int Y) a,(int X,int Y) b)=>Battlefield.Length(a.X-b.X,a.Y-b.Y);
+            var across=coast.Beaches(rival,OriginX,map.ShelfTop,false).Where(Ramp).Where(Pickup).ToArray();
+            var local=coast.Beaches(seat,OriginX,map.ShelfTop,false).Where(Ramp).ToArray();
+            var occupied=local.Where(Block).ToArray();
+            var departures=from a in across from b in occupied orderby Span(a.LandingBerth,b.LandingBerth) select (a,b);
+            bool Sails(ShoreSite a,ShoreSite b)=>RidgeFleet.Route(map,a.LandingBerth.X,a.LandingBerth.Y,
+                b.LandingBerth.X,b.LandingBerth.Y,seat)!=null;
+            var (away,blocked)=departures.FirstOrDefault(pair=>Sails(pair.a,pair.b));
+            Require(away.DX!=0 || away.DY!=0,$"No witnessed crossing on {chart.Code} bank {seat}");
+            int separation=cfg.Sight(Hull.Worker)+cfg.Sight(Hull.Patrol);
+            var clear=local.Where(c=>Span(blocked.Landing,c.Landing)>=separation &&
+                Span(away.Landing,c.Landing)>=separation && Foot(Hull.Patrol,c.Landing) &&
+                Walk(Hull.Worker,c.Landing,c.At(-c.Step-RidgeMap.AccessPitch)))
+                .OrderBy(c=>Span(blocked.LandingBerth,c.LandingBerth));
+            (ShoreSite,RidgeSite,(int X,int Y),int) Receive()
+            {
+                int trials=0;
+                foreach(var p in clear)
+                {
+                    if(!Sails(blocked,p)) continue;
+                    // Price the nearest work face per ramp. Later faces
+                    // must have a straight approach to justify another bid.
+                    bool surveyed=false;
+                    for(int r=3*RidgeMap.AccessPitch;r<=cfg.Sight(Hull.Worker)*3;r+=RidgeMap.AccessPitch)
+                    for(int side=-2;side<=2;side++)
+                    {
+                        var site=p.At(-r,side*r/2);
+                        var yard=RidgeSiting.Site(map,0,seat,Hull.Depot,site.X,site.Y,bank:seat);
+                        if(!map.Fits(yard) || RidgeSiting.Probe(start,builder,Hull.Depot,site.X,site.Y).Length!=0) continue;
+                        var faces=RidgeSiting.WorkFaces(map,yard).OrderBy(q=>Span(q,p.Landing)).ToArray();
+                        if(faces.Length<2) continue;
+                        var q=faces[0];
+                        if(surveyed && !Walk(Hull.Worker,p.Landing,q)) continue;
+                        surveyed=true;
+                        trials++;
+                        var route=Duel.FieldRoute(p.Landing.X,p.Landing.Y,q.X,q.Y,map,Hull.Worker);
+                        if(route==null) continue;
+                        double mm=RidgeStanding.RouteLength(p.Landing.X,p.Landing.Y,route);
+                        int allowance=(int)Math.Ceiling(mm*Duel.Rate/cfg.Speed(Hull.Worker,start.Own))+route.Count;
+                        return (p,yard,faces[^1],allowance);
+                    }
+                }
+                throw new InvalidOperationException($"No receiving depot on {chart.Code} bank {seat}, tried {trials}");
+            }
+            var (safe,receiver,stand,allowance)=Receive();
+            var lot=(receiver.X,receiver.Y);
             int Stage(Hull kind,(int X,int Y) p,bool load=false) =>
                 d.SpanFixture(seat,kind,0,p.X-OriginX,p.Y-map.SpanY(0),load);
-            int builder = Own(d,seat,Hull.Worker).Id;
-            int gun = Own(d,rival,Hull.Patrol).Id;
-            var lot = safe.At(-9600);
-            d.StageReach(builder,new RidgeSite(0,seat,Hull.Depot,lot.X,lot.Y).Approach(0));
-            d.StageReach(Own(d,rival,Hull.Worker).Id,blocked.At(-5500));
-            d.StageReach(gun,away.At(-4100,7251));
+            d.StageReach(builder,stand);
+            d.StageReach(Own(d,rival,Hull.Worker).Id,Observer(blocked,Hull.Worker)!.Value);
+            d.StageReach(gun,Observer(away,Hull.Patrol)!.Value);
             int blocker = Stage(Hull.Worker,blocked.Landing);
             int ferry = Stage(Hull.Ferry,away.Exit);
             int worker = Stage(Hull.Worker,away.At(-5300),true);
@@ -68,18 +143,31 @@ namespace Crossing
             Require(exposed.Cargo==0 && exposed.BoardingId==0 && exposed.Crew.Lineage==0,
                 "Visible boarding disclosed the load, destination or roster");
             Order(d,rival,Maneuver.Attack,gun,exposed.Id);
-            d.Step();
+            // A Guard launches a physical round. Observe the actual
+            // impact during loading, with its original visible launch.
+            Until(d,Duel.Rate,()=>Actor(d,seat,worker).Health<initial.Health ||
+                At(Actor(d,seat,worker),away.Landing),"Escorted worker hit during approach");
+            Order(d,rival,Maneuver.Stop,gun);
             Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             var approaching = ShelterPacket(d,seat);
             var carrier = approaching.Units.Single(c=>c.Id==worker);
+            var hit=GuardTrace(approaching,gun,worker);
             Require(carrier.BoardingId==ferry && carrier.Cargo==7 && !At(carrier,away.Landing) &&
-                carrier.Y<initial.Y && carrier.Health<initial.Health && carrier.Crew.Lineage==initial.Crew.Lineage &&
-                approaching.Events.Any(e=>e.Tick==d.Tick && e.Source==gun && e.Target==worker &&
-                    e.Damage==initial.Health-carrier.Health) && approaching.Residents.Length==0 &&
+                away.Along(carrier.X,carrier.Y)>away.Along(initial.X,initial.Y) &&
+                carrier.Health<initial.Health && carrier.Crew.Lineage==initial.Crew.Lineage &&
+                hit.Tick==d.Tick && hit.Damage==initial.Health-carrier.Health && approaching.Residents.Length==0 &&
                 approaching.Units.Single(c=>c.Id==guard).EscortId==worker,"Missing escorted boarding under fire");
-            Until(d,6*Duel.Rate,()=>d.View(seat).Residents.Any(g=>g.Id==worker),"Worker boarding");
+            // First entering the gate and reaching a deck station are
+            // different events. The shared ramp serves one rider at a time.
+            int WalkTicks(Contact c,int slot)=>(int)Math.Ceiling(
+                (double)RidgeGangway.Length(start.Own,slot,map.Scale)*Duel.Rate/c.Speed);
+            Until(d,6*Duel.Rate,()=>d.View(seat).Residents.Any(g=>g.Id==worker && g.Ramp>0),"Worker boarding");
             Order(d,seat,Maneuver.Shelter,guard,ferry);
-            Until(d,8*Duel.Rate,()=>d.View(seat).Residents.Length==2,"Patrol boarding");
+            Until(d,8*Duel.Rate+WalkTicks(carrier,0)+WalkTicks(patrol,1),()=>
+            {
+                var crew=d.View(seat).Residents;
+                return crew.Length==2 && crew.All(c=>c.Ramp==0);
+            },"Patrol and worker stowed");
             Until(d,cfg.Duration(Hull.Depot)+Duel.Rate,()=>d.View(seat).Units.Any(u=>
                 u.Seat==seat && u.Kind==Hull.Depot && At(u,lot) && u.BuildTicks==0),"Receiving depot");
 
@@ -101,7 +189,8 @@ namespace Crossing
             Require(departure.HomeWorks.Online && !d.Apply(seat,new Directive(Maneuver.March,worker,lot.X,lot.Y)),
                 "Inactive receiver or independent movement from the hold");
             var watched = ShelterPacket(d,rival);
-            Require(watched.Units.Any(c=>c.Id==ferry) && watched.Units.All(c=>c.Id!=guard && c.Id!=worker) &&
+            Require(watched.Units.Any(c=>c.Id==ferry),$"Rival lost the ferry at pickup on {chart.Code} seat {seat}");
+            Require(watched.Units.All(c=>c.Id!=guard && c.Id!=worker) &&
                 watched.Residents.Length==0,"Observers still see boarded crew");
 
             // Resolve both legs through Land. Every underway step remains in
@@ -109,7 +198,11 @@ namespace Crossing
             void Sail(ShoreSite beach)
             {
                 var prev = Actor(d,seat,ferry);
-                int limit = d.Tick+45*Duel.Rate;
+                var end=beach.LandingBerth;
+                var route=RidgeFleet.Route(map,prev.X,prev.Y,end.X,end.Y,seat);
+                if(route==null) throw new InvalidOperationException($"No trip to {end}");
+                double distance=RidgeStanding.RouteLength(prev.X,prev.Y,route);
+                int limit=d.Tick+(int)Math.Ceiling(distance*Duel.Rate/prev.Speed)+route.Count+Duel.Rate;
                 Order(d,seat,Maneuver.Land,ferry,beach.X,beach.Y);
                 while (d.Tick<limit && d.Winner<0)
                 {
@@ -136,7 +229,8 @@ namespace Crossing
             Require(At(held.Units.Single(u=>u.Id==blocker),blocked.Landing) &&
                 held.Units.Single(u=>u.Id==ferry).BlockedExit,"Occupied beach lost its warning or blocker");
             var seen = ShelterPacket(d,rival);
-            var ship = seen.Units.Single(c=>c.Id==ferry);
+            Require(seen.Units.Any(c=>c.Id==ferry),$"Rival lost the blocked ferry on {chart.Code} seat {seat}");
+            var ship=seen.Units.Single(c=>c.Id==ferry);
             Require(At(ship,blocked.LandingBerth) && !ship.BlockedExit && !ship.Evacuating &&
                 seen.Residents.Length==0 && seen.Units.All(c=>c.Id!=guard && c.Id!=worker) &&
                 !d.Apply(rival,new Directive(Maneuver.Evacuate,ferry)),"Visible ship leaked or ceded its occupants");
@@ -146,7 +240,8 @@ namespace Crossing
             // before the ordinary walk inland creates room for the next crew.
             foreach (var original in new[] { carrier,patrol })
             {
-                Until(d,4*Duel.Rate,()=>d.View(seat).Units.Any(c=>c.Id==original.Id),"Dry release");
+                int slot=held.Residents.Single(g=>g.Id==original.Id).DeckSlot-1;
+                Until(d,4*Duel.Rate+WalkTicks(original,slot),()=>d.View(seat).Units.Any(c=>c.Id==original.Id),"Dry release");
                 var c = Actor(d,seat,original.Id);
                 Require(At(c,safe.Landing) && coast.Dry(c.X,c.Y,Clearance,Clearance) &&
                     c.Crew.Equals(original.Crew) && c.Health==original.Health && c.Cargo==original.Cargo &&
@@ -162,7 +257,7 @@ namespace Crossing
             int bonus = landed.Own==Side.Custodians ? Math.Min(landed.HomeWorks.Rack,cfg.WorksRelease) : 0;
             int gain = 7+bonus;
             var haul = d.CrewStepSample(worker,guard);
-            int deadline = d.Tick+20*Duel.Rate;
+            int deadline = d.Tick+allowance+20*Duel.Rate;
             while (haul.Cargo!=0 && d.Tick<deadline)
             {
                 Require(haul.Cargo==7 && haul.Stock==balance && haul.Escort==worker && haul.InSight && haul.Free,

@@ -14,10 +14,10 @@ namespace Crossing
         {
             string? code = draw switch
             {
-                905595137 => "46E751A8",
-                615 => "DCB48A8C",
-                68231 => "347CF298",
-                249806689 => "B7E5A630",
+                905595137 => "5B6A9163",
+                615 => "C4D94BD7",
+                68231 => "44F59D67",
+                249806689 => "48CCD3FB",
                 _ => null
             };
             bool compact = draw == 615 || draw == 249806689;

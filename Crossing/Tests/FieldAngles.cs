@@ -23,19 +23,22 @@ namespace Crossing
                 }
                 FaceHit(seat,0,0,1); // default points towards the opposing bank
                 FaceHit(seat,-2000,0,-1);
+                FaceHit(seat,0,0,1,zero:true);
                 FaceOnMove(seat);
                 CrestSight(seat);
             }
-            Console.WriteLine("PASS mirrored front and rear inclusive edges, side armour, turret independence, movement, crest, observed elevation and level fire");
+            Console.WriteLine("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, Guard travel, zero hull damage, movement, crest, observed elevation and level fire");
         }
 
-        private static void FaceHit(int seat,int dx,int dy,int sector)
+        private static void FaceHit(int seat,int dx,int dy,int sector,bool zero=false)
         {
-            var d=Match();
+            var d=zero ? Match(Preset((GridField("Patrol.damage"),1),(GridField("guardVsHeavy"),50),
+                (GridField("frontalGuard"),60))) : Match();
             int dir=seat==0?1:-1, other=1-seat;
             int h=d.SpanFixture(seat,Hull.Heavy,0,0);
             int g=d.SpanFixture(other,Hull.Patrol,0,dir*6000);
             var initial=Actor(d,seat,h);
+            int guardHP=Actor(d,other,g).Health;
             if(dx!=0 || dy!=0) Order(d,seat,Maneuver.Face,h,initial.X+dir*dx,initial.Y+dy);
             // A turret aiming back at the shooter must not spin the hull.
             Order(d,seat,Maneuver.Attack,h,g);
@@ -44,15 +47,29 @@ namespace Crossing
             int raw=d.Config.Shot(Hull.Patrol,Hull.Heavy,d.Config.Damage(Hull.Patrol));
             int pct=100+(sector>0 ? -d.Config[GridField("frontalGuard")] :
                 sector<0 ? d.Config[GridField("flankExposure")] : 0);
-            int expected=Math.Max(1,(raw*pct+50)/100);
-            Require((sector==0 || (sector>0?expected<raw:expected>raw)) && Actor(d,seat,h).Health==initial.Health-expected,
+            int expected=(raw*pct+50)/100;
+            int instant=d.Config.Shot(Hull.Heavy,Hull.Patrol,d.Config.Damage(Hull.Heavy));
+            int launch=d.Tick;
+            foreach(int view in new[]{seat,other})
+            {
+                var v=ShelterPacket(d,view);
+                Require(v.Events.Count(e=>e.Tick==launch && e.Source==h && e.Target==g &&
+                    e.Phase==RidgeEventPhase.Instant && e.Damage==instant)==1 &&
+                    v.Units.Single(c=>c.Id==g).Health==guardHP-instant &&
+                    v.Units.Single(c=>c.Id==h).Health==initial.Health,
+                    "Heavy return or Guard launch damage mismatch");
+            }
+            var hit=CompleteGuardStrike(d,other,g,h);
+            Require((sector==0 || (sector>0?expected<raw:expected>raw)) && (expected==0)==zero &&
+                hit.Tick>launch && hit.Damage==expected && !hit.Lethal &&
+                hit.Outcome==(zero ? RidgeImpactOutcome.ZeroHull : RidgeImpactOutcome.Hull) &&
+                Actor(d,seat,h).Health==initial.Health-expected,
                 $"Armour seat {seat} {dx}/{dy} sector {sector}: expected {expected}, lost {initial.Health-Actor(d,seat,h).Health}");
             foreach(int view in new[]{seat,other})
             {
                 var v=ShelterPacket(d,view);
-                Require(v.Events.Count(e=>e.Source==g && e.Target==h && e.Damage==expected)==1 &&
-                    v.Events.Any(e=>e.Source==h && e.Target==g) &&
-                    v.Units.Single(c=>c.Id==h).Health==initial.Health-expected,"Shot, HP or turret mismatch");
+                Require(GuardTrace(v,g,h).Equals(hit) && v.Units.Single(c=>c.Id==h).Health==initial.Health-expected,
+                    "Guard travel, impact or HP mismatch");
             }
         }
 
@@ -75,7 +92,10 @@ namespace Crossing
             Order(d,1-seat,Maneuver.Attack,g,h);
             d.Step();
             int raw=d.Config.Shot(Hull.Patrol,Hull.Heavy,d.Config.Damage(Hull.Patrol));
-            Require(Actor(d,seat,h).Health==p.Health-(raw*(100-d.Config[GridField("frontalGuard")])+50)/100,
+            int expected=(raw*(100-d.Config[GridField("frontalGuard")])+50)/100;
+            Require(Actor(d,seat,h).Health==p.Health,"Moving armour took damage before contact");
+            var hit=CompleteGuardStrike(d,1-seat,g,h);
+            Require(hit.Damage==expected && Actor(d,seat,h).Health==p.Health-expected,
                 "Motion did not turn the armour towards travel");
         }
 
@@ -84,21 +104,44 @@ namespace Crossing
             var d=Match();
             var map=d.View(seat).Layout;
             int dir=seat==0?-1:1;
-            int X(int metres)=>OriginX+dir*metres*1000;
-            // Find a clear transect on each bank. Keep height predictions
-            // independent of the implementation of the new ray test.
-            int Line(int near,int far) =>
-                Enumerable.Range(0,(MaxY-MinY)/1000+1).Select(i=>MinY+1000*i)
-                    .First(y=>map.Clear(X(near),y,X(far),y) && map.Visible(X(near),y,X(far),y));
-            int row=Line(162,194);
-            Require(map.FireLine(X(164),row,X(184),row) && map.FireLine(X(184),row,X(164),row) &&
-                !map.FireLine(X(164),row,X(194),row) && !map.FireLine(X(194),row,X(164),row) &&
-                !map.FireLine(X(162),row,X(186),row) && !map.FireLine(X(186),row,X(162),row),
-                "600 mm sight ray must clear a short lip and stop at a tangent or a higher crest");
+            // On a survey row the terrain is linear between consecutive
+            // knots. Compare each knot to the chord in integer millimetres
+            // times the number of intervals. No query of FireLine selects
+            // its own positive, tangent or over-crest test.
+            const int pitch=RidgeMap.ReliefPitch, eye=600;
+            var grid=map.ReliefSurface;
+            (int High,int Low,int Y) Line(int span,int? crest=null)
+            {
+                int count=span/pitch;
+                Require(span%pitch==0,"Crest spacing must end at a survey knot");
+                int outer=dir<0 ? grid.Left : grid.Right;
+                for(int y=grid.Bottom-pitch;y>map.ShelfTop;y-=pitch)
+                for(int x=outer-dir*pitch;(x-OriginX)*dir>span;x-=dir*pitch)
+                {
+                    int tx=x-dir*span,a=map.Grade(x,y),b=map.Grade(tx,y);
+                    if(Math.Min(a,b)<=RidgeCoast.Water || (crest==null && a-b<FirstRise)) continue;
+                    int peak=int.MinValue;
+                    for(int i=1;i<count;i++)
+                        peak=Math.Max(peak,(map.Grade(x-i*dir*pitch,y)-a)*count-(b-a)*i);
+                    // A null crest requests a walkable downhill observation lane.
+                    if(crest==null ? peak>=eye*count : peak<=0 || Math.Sign(peak-eye*count)!=crest) continue;
+                    if(!map.Clear(x,y,tx,y) || !map.Visible(x,y,tx,y)) continue;
+                    if(crest==null && (!d.OpenProjectStand(Hull.Patrol,x,y) || !d.OpenProjectStand(Hull.Patrol,tx,y) ||
+                        !map.SupportsTravel(Hull.Patrol,x,y,tx,y))) continue;
+                    return (x,tx,y);
+                }
+                throw new InvalidOperationException($"Missing {(crest==null ? "slope" : "crest "+crest)} control at {span} mm for seat {seat} on {map.Code}");
+            }
+            foreach(var (span,kind) in new[]{(20000,-1),(24000,0),(30000,1)})
+            {
+                var (x,tx,y)=Line(span,kind);
+                Require(map.FireLine(x,y,tx,y)==(kind<0) && map.FireLine(tx,y,x,y)==(kind<0),
+                    $"600 mm ray on {map.Code}, {x} to {tx} at {y}, crest class {kind}");
+            }
             int hi=Own(d,seat,Hull.Patrol).Id, lo=Own(d,1-seat,Hull.Patrol).Id;
-            int y=Line(129,149);
-            d.SetObserverFixture(hi,(X(149),y));
-            d.SetObserverFixture(lo,(X(129),y));
+            var slope=Line(20000);
+            d.SetObserverFixture(hi,(slope.High,slope.Y));
+            d.SetObserverFixture(lo,(slope.Low,slope.Y));
             Order(d,seat,Maneuver.Stance,hi,(int)FirePolicy.Hold);
             Order(d,1-seat,Maneuver.Stance,lo,(int)FirePolicy.Hold);
             d.Step();
@@ -108,7 +151,7 @@ namespace Crossing
                 $"Seat {seat} failed asymmetric observation at a legal 20 m slope transect");
             Order(d,seat,Maneuver.Attack,hi,lo);
             d.Step();
-            Require(d.View(seat).Events.Length==0 && (X(149)-Actor(d,seat,hi).X)*dir>0,
+            Require(d.View(seat).Events.Length==0 && (slope.High-Actor(d,seat,hi).X)*dir>0,
                 "An uphill sight advantage must start an approach without granting weapon range");
         }
     }

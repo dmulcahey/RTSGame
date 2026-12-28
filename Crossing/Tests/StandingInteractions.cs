@@ -33,12 +33,19 @@ namespace Crossing
 
         private static void BlockReplacement(int seat)
         {
-            var d=Match();
+            // Egress depends on the occupied opening, including the patrols
+            // and workers around the base. Use the fresh game's deployment.
+            var d=DeployedMatch();
             int hq=Own(d,seat,Hull.Base).Id, yard=d.ExtraWorks(seat);
+            var home=new RidgeSite(Actor(d,seat,hq));
+            // Clear an outer stand. A centre blocker also covers an adjacent
+            // door, which can open first as the body moves away.
+            var exit=Enumerable.Range(0,RidgeSite.ExitCount).Reverse()
+                .Select(i=>RidgeConvoy.Door(home,Hull.Patrol,i))
+                .First(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y));
+            int blocker=d.StageLandmarkActor(seat,Hull.Patrol,exit.X,exit.Y);
+            d.PlugDoors(hq); // Count the guards only after blocking all remaining doors.
             var v=d.View(seat);
-            var crew=v.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).ToArray();
-            for (int i=0;i<RidgeLayout.SlotCount;i++)
-                d.SetObserverFixture(crew[i].Id,v.Layout.ExitAt(v.HomePad,i));
             var before=v.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol).Select(c=>c.Id).ToArray();
             int goal=before.Length+1, paid=v.Stock-v.Config.Price(Hull.Patrol);
             Order(d,seat,Maneuver.Maintain,hq,(int)Hull.Patrol,goal);
@@ -48,15 +55,18 @@ namespace Crossing
             Advance(d,Duel.Rate);
             Require(d.View(seat).Stock==paid && Actor(d,seat,hq).Queued==1 &&
                     Actor(d,seat,yard).Queued==0,"blocked job double paid or lost");
-            var rally=v.Layout.Muster(v.HomePad,0);
+            var stands=Enumerable.Range(0,RidgeLayout.BerthCount).Select(home.Muster)
+                .Where(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y) &&
+                    RidgeConvoy.Clear(v.Layout,Hull.Patrol,exit.X,exit.Y,p.X,p.Y)).Take(2).ToArray();
+            Require(stands.Length==2,"Expected distinct clear departure and rally positions");
+            var rally=stands[1];
             Order(d,seat,Maneuver.Rally,hq,rally.X,rally.Y);
             Order(d,seat,Maneuver.Maintain,hq,(int)Hull.Patrol,0);
-            int last=RidgeLayout.SlotCount-1;
-            var exit=v.Layout.ExitAt(v.HomePad,last);
-            March(d,seat,crew[last].Id,(exit.X,exit.Y-2400));
+            March(d,seat,blocker,stands[0]);
             Until(d,4*Duel.Rate,()=>Actor(d,seat,hq).Queued==0,"blocked job did not release");
             var recruit=d.View(seat).Units.Single(c=>c.Seat==seat && c.Kind==Hull.Patrol && !before.Contains(c.Id));
-            Require(At(recruit,exit) && (recruit.TargetX,recruit.TargetY)==rally,"missed original exit or new rally");
+            Require(At(recruit,exit) && (recruit.TargetX,recruit.TargetY)==rally,
+                $"Seat {seat} replacement {(recruit.X,recruit.Y)} → {(recruit.TargetX,recruit.TargetY)}, expected {exit} → {rally}");
             Advance(d,Duel.Rate);
             Require(Actor(d,seat,yard).Queued==0 && d.View(seat).Stock==paid,"second debit on release");
         }
@@ -68,7 +78,11 @@ namespace Crossing
             var rival=Own(d,1-seat,Hull.Patrol);
             Order(d,seat,Maneuver.Stance,g.Id,(int)FirePolicy.ArmedOnly);
             Order(d,1-seat,Maneuver.Stance,rival.Id,(int)FirePolicy.Hold);
-            d.SetObserverFixture(rival.Id,(g.X+2300,g.Y));
+            var v=d.View(seat);
+            int gap=v.Layout.Scale.Gap(g.Kind,rival.Kind);
+            var face=new[] {(X:g.X+gap,Y:g.Y),(X:g.X-gap,Y:g.Y),(X:g.X,Y:g.Y+gap),(X:g.X,Y:g.Y-gap)}
+                .First(p=>d.OpenProjectStand(rival.Kind,p.X,p.Y) && v.Layout.FireLine(g.X,g.Y,p.X,p.Y));
+            d.SetObserverFixture(rival.Id,face);
             d.Step();
             Require(Actor(d,seat,g.Id).FiringAt==rival.Id && CompleteGuardStrike(d,seat,g.Id,rival.Id).Damage>0,
                 "Armed-only guard failed to acquire and strike the rival");
@@ -89,11 +103,19 @@ namespace Crossing
             d.PatchSite(w,h);
             Order(d,seat,Maneuver.Stance,h,(int)FirePolicy.Hold);
             Order(d,1-seat,Maneuver.Stance,foe.Id,(int)FirePolicy.Hold);
-            d.SetObserverFixture(foe.Id,v.Layout.ExitAt(v.HomePad,0));
+            var home=new RidgeSite(Actor(d,seat,h));
+            // Service holds when a disclosed threat can reach the post.
+            // An end wall can be outside the guard's warning radius.
+            var threat=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(home,foe.Kind,i))
+                .Where(p=>RidgeBody.Point(p.X,p.Y).To(RidgeBody.Point(home.X,home.Y))
+                    .Within(v.Layout,v.Config.Reach(foe.Kind)))
+                .First(p=>d.OpenProjectStand(foe.Kind,p.X,p.Y) && d.SurveyedNorth(seat,p.X,p.Y));
+            d.SetObserverFixture(foe.Id,threat);
             Order(d,seat,Maneuver.Duty,w,(int)Duty.Service);
             Advance(d,Duel.Rate);
             Require(Actor(d,seat,w).Standby==Standby.Unsafe && Actor(d,seat,w).RepairId<0 &&
-                    d.View(seat).Stock==v.Stock,"dispatched under visible threat");
+                    d.View(seat).Stock==v.Stock,
+                $"Seat {seat} under threat at {threat}, worker {Actor(d,seat,w).Standby}, job {Actor(d,seat,w).RepairId}");
             d.SetObserverFixture(foe.Id,(foe.X,foe.Y));
             Until(d,Duel.Rate+4*v.Config.RepairTicks,()=>Actor(d,seat,h).Health==Actor(d,seat,h).Maximum,"service did not restart");
             Advance(d,Duel.Rate);

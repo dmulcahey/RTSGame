@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "e78863a203e48fec773d459275234d8f054989e301a03dd69dc84ab8dac8078f",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed.prefab": "559376e1139f66dcfd224e94418d2850090baaa73561cf28a38885405a9f8c71",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed.prefab.meta": "72c8c6787041287dbccc4482bdab19e717db53572840d5a77c2402085958cfc3",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed_LOD0.asset": "30142d889b33375d7fea00147f0ec07281edc9fe1695c8fe8c928ee03e542cb0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed_LOD0.asset.meta": "376b37da217b61702a1b4b7c9a30516db888ada02d51dcf1480511b75a176eb9",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed_LOD1.asset": "cae92752e1fccbb3acd785d5c062299594b5e48d4b43e21e4050b8a3511b8359",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed_LOD1.asset.meta": "29a7ef5d7ab803303f3e84a17be443e5c2429fb9149b92d5ee2067070e536ba8",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed_LOD2.asset": "2f343ba3647d67c1423cadd7c68800bf1c625ffb8eb5439c27b2145bc206f6f2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/CommonReed_LOD2.asset.meta": "fd8732b95cdd4c2c85f6498e8372bb0d885a1bae460f94b5eec66c3a7e957ae4"
+  },
+  "levels": [
+    "CommonReed_LOD0",
+    "CommonReed_LOD1",
+    "CommonReed_LOD2"
+  ],
+  "name": "CommonReed",
+  "version": 1
+}

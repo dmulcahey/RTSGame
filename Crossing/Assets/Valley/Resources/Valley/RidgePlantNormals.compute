@@ -1,4 +1,5 @@
 #pragma kernel PrepareNormals
+#pragma kernel SelectPlantView PLANT_VIEW
 #include "RidgePlantPoses.hlsl"
 
 RWStructuredBuffer<PlantNormals> _PlantOutput;
@@ -21,3 +22,106 @@ void PrepareNormals(uint3 tid : SV_DispatchThreadID)
     basis.z = float4(s * cross(a,b), 0);
     _PlantOutput[id] = basis;
 }
+
+#if defined(PLANT_VIEW)
+#include "UnityIndirect.cginc"
+// The lens is an upper bound, already admitted for this viewer, terrain,
+// material, and exposure. No slot can migrate to the other camera.
+struct PlantSite { float4 centre,extent; };
+struct PlantRun { uint first,length,other,command; uint indexCount,startIndex,baseVertex,lens; };
+StructuredBuffer<PlantSite> _PlantSites;
+StructuredBuffer<PlantRun> _PlantRuns;
+RWStructuredBuffer<uint> _PlantVisible;
+RWStructuredBuffer<IndirectDrawIndexedArgs> _PlantCommands;
+float4 _PlantViewPlanes[12];
+uint _PlantSiteCount, _PlantCommandCount, _PlantArmCapacity;
+
+bool InPlantView(PlantSite site,uint lens)
+{
+    if ((uint)site.centre.w != lens) return false;
+    [unroll] for(uint i=0;i<6;i++)
+    {
+        float4 plane=_PlantViewPlanes[(lens-1)*6+i];
+        float distance=dot(plane.xyz,site.centre.xyz)+plane.w;
+        float radius=dot(abs(plane.xyz),site.extent.xyz);
+        // Retain float32 roundoff ties on Unity's admitted side of a plane.
+        float magnitude=dot(abs(plane.xyz),abs(site.centre.xyz))+abs(plane.w)+radius;
+        if (distance+radius < -8.0*1.19209289551e-7*magnitude) return false;
+    }
+    return true;
+}
+
+void PlantArgs(PlantRun run,uint index,uint count)
+{
+    IndirectDrawIndexedArgs command;
+    command.indexCountPerInstance=run.indexCount;
+    command.instanceCount=count;
+    command.startIndex=run.startIndex;
+    command.baseVertexIndex=run.baseVertex;
+    command.startInstance=0;
+    _PlantCommands[index]=command;
+}
+
+#define PLANT_WORD_BITS 32
+groupshared uint2 Prefix[PLANT_WORD_BITS];
+groupshared uint2 Total;
+[numthreads(PLANT_WORD_BITS,1,1)]
+void SelectPlantView(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    PlantRun run=_PlantRuns[group.x];
+    // Uniform rejection precedes every barrier and leaves both commands
+    // empty. Counts refer to this claim, never a prior, larger allocation.
+    if (run.lens<1u || run.lens>2u || run.length==0u || run.indexCount==0u ||
+        run.length>_PlantArmCapacity || run.other>_PlantArmCapacity ||
+        run.first>_PlantSiteCount || run.length+run.other>_PlantSiteCount-run.first ||
+        run.command>=_PlantCommandCount || (run.other!=0u && run.command+1u>=_PlantCommandCount)) return;
+    // One bounded word per lane. Both single-view runs together fit in
+    // 32 words. A group-local prefix preserves the admitted ordering.
+    uint start=lane*PLANT_WORD_BITS;
+    uint2 masks=0;
+    [loop] for(uint i=0;i<PLANT_WORD_BITS && start+i<run.length+run.other;i++)
+    {
+        uint local=start+i;
+        PlantSite site=_PlantSites[run.first+local];
+        bool first=local<run.length;
+        if (!InPlantView(site,first ? run.lens : 3u-run.lens)) continue;
+        if(first) masks.x|=1u<<i;
+        else masks.y|=1u<<i;
+    }
+    Prefix[lane]=countbits(masks);
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0)
+    {
+        uint2 total=0;
+        [unroll] for(uint j=0;j<PLANT_WORD_BITS;j++)
+        {
+            uint2 count=Prefix[j];
+            Prefix[j]=total;
+            total+=count;
+        }
+        Total=total;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint2 next=Prefix[lane]+uint2(run.first,run.first+run.length);
+    while(masks.x!=0)
+    {
+        _PlantVisible[next.x]=run.first+start+firstbitlow(masks.x);
+        next.x++;
+        masks.x&=masks.x-1;
+    }
+    while(masks.y!=0)
+    {
+        _PlantVisible[next.y]=run.first+start+firstbitlow(masks.y);
+        next.y++;
+        masks.y&=masks.y-1;
+    }
+    // No count can expose a row before every writer has finished. A group
+    // that never ran cannot expose a previous audience's command.
+    AllMemoryBarrierWithGroupSync();
+    if(lane==0)
+    {
+        PlantArgs(run,run.command,Total.x);
+        if(run.other) PlantArgs(run,run.command+1,Total.y);
+    }
+}
+#endif

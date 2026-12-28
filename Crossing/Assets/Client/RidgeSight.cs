@@ -7,6 +7,8 @@ namespace Crossing
     internal sealed partial class RidgeCamera
     {
         private RidgeIndustry? industry;
+        private RidgeCompany? company;
+        internal void BindCompany(RidgeCompany value) => company=value;
         private readonly HashSet<int> covered=new();
         private readonly List<Contact> foreground=new();
         private DuelView? coverageReport;
@@ -53,8 +55,8 @@ namespace Crossing
             return false;
         }
 
-        // The direct lens has one foliage window. A player's selection or
-        // explicit follow takes precedence over the ordinary lead marker.
+        // The primary foliage window follows a player's selection or
+        // explicit follow before the ordinary lead marker.
         private Vector4 PlantWindow(DuelView report,HashSet<int>? selection,bool watch)
         {
             if(!ReferenceEquals(motion.Frame.Report,report) || !watch && (report.PublicAudience || selection==null))
@@ -110,6 +112,62 @@ namespace Crossing
             return new Vector4(point.x/point.z,point.y/point.z,point.z,1.25f*size);
         }
 
+        // Ground crews can move behind the same tree while the lead is
+        // elsewhere. Rank actual primary-colour bodies by angular distance
+        // from the current aim. Only the direct lens sees the small additional
+        // windows. They never participate in picking or clear a whole tree.
+        private readonly Vector4[] crew=new Vector4[ViewRig.CrewLimit];
+        private readonly float[] angles=new float[ViewRig.CrewLimit];
+
+        private void CrewWindows(DuelView report,HashSet<int>? selection,bool watch)
+        {
+            if(company==null || !ReferenceEquals(motion.Frame.Report,report) ||
+                !watch && (report.PublicAudience || selection==null) ||
+                company.Close+company.Medium+company.Far==0 || lens.orthographic) return;
+
+            var camera=lens.worldToCameraMatrix;
+            var projection=lens.projectionMatrix;
+            float near=lens.nearClipPlane,far=lens.farClipPlane;
+            float vertical=Mathf.Abs(projection.m11);
+            int count=0;
+            bool single=!watch && selection!.Count==1;
+            foreach(var unit in motion.Groups.Company)
+            {
+                // Reports is own-seat only, except for all-seats Watch.
+                // Never consult the position of a rival in a seat view.
+                if(!report.Reports(unit) || rig.PlantAperture.w>0 &&
+                    (single ? selection!.Contains(unit.Id) : FocusId==unit.Id)) continue;
+                ref readonly var pose=ref motion[unit.Id];
+                var point=camera.MultiplyPoint3x4(pose.Position+Vector3.up*pose.Height);
+                float z=-point.z;
+                if(z<=near || z>=far || Mathf.Abs(point.x*projection.m00-z*projection.m02)>=z ||
+                    Mathf.Abs(point.y*projection.m11-z*projection.m12)>=z) continue;
+                float size=Mathf.Max(pose.Height,pose.Radius)/z;
+                // No holes in a distant canopy for subpixel markers. Fade
+                // from 0.3 to 0.8 percent of screen height in diameter and
+                // limit incidental close passes to a small part of the lens.
+                float diameter=size*vertical;
+                if(diameter<=.003f) continue;
+                float x=point.x/z,y=point.y/z;
+                float score=x*x+y*y;
+                if(count==crew.Length && score>=angles[count-1] ||
+                    !motion.Presented(report,unit,company)) continue;
+                float radius=Mathf.Min(1.20f*size,.12f/vertical)*
+                    Mathf.SmoothStep(0,1,Mathf.InverseLerp(.003f,.008f,diameter));
+                int slot=Mathf.Min(count,crew.Length-1);
+                while(slot>0 && angles[slot-1]>score)
+                {
+                    angles[slot]=angles[slot-1];
+                    crew[slot]=crew[slot-1];
+                    slot--;
+                }
+                angles[slot]=score;
+                crew[slot]=new Vector4(x,y,z,radius);
+                if(count<crew.Length) count++;
+            }
+            if(count>0) rig.PublishCrew(crew,count);
+        }
+
         // The list is rebuilt after presentation, on the seat's real camera.
         // No remembered site, fog texture or simulated opponent is consulted.
         internal void Cutaway(DuelView? report,HashSet<int>? selection,bool watch=false)
@@ -119,8 +177,10 @@ namespace Crossing
             coverageReport=null;
             rig.Apertures=0;
             rig.PlantAperture=default;
+            rig.CrewCount=0;
             if(report==null || !ReferenceEquals(report,view) || report.Seat!=Seat) return;
             rig.PlantAperture=PlantWindow(report,selection,watch);
+            CrewWindows(report,selection,watch);
             if(selection==null || watch || report.PublicAudience) return;
             coverageReport=report;
             foreach(var c in report.Contacts)

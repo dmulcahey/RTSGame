@@ -66,7 +66,7 @@ namespace Crossing
             int reach=own ? source.Reach : view.Config.Reach(source.Kind);
             if(reach<=0 || (own ? source.Damage : view.Config.Damage(source.Kind))<=0) return false;
             if(own ? source.Speed>0 : RidgeStats.Mobile(source.Kind)) return true;
-            return Within(view.Layout,source,target,reach);
+            return own ? Shot(view,source,target).InReach : Within(view.Layout,source,target,reach);
         }
     }
 
@@ -265,8 +265,11 @@ namespace Crossing
         private RidgeShotLine FiringLine(Unit source,Unit other) =>
             AimSurface(source.Kind,CombatBody(source),other,CombatBody(other),out _);
 
-        private bool InFireRange(Unit source,Unit target) =>
-            FiringLine(source,target).Within(CurrentPassages,LiveReach(source));
+        private bool InFireRange(Unit source,Unit target)
+        {
+            var shot=FiringLine(source,target);
+            return LiveFireRange(source).Within(Config,CurrentPassages,source.MapX,source.MapY,shot);
+        }
 
         private sealed partial class CandidateGrid
         {
@@ -374,8 +377,8 @@ namespace Crossing
             return visible;
         }
 
-        // A clear point-to-point shot inside LiveReach is also inside
-        // the shooter's ordinary sight radius. Check the observer and
+        // An exact clear point-to-point shot has already met the
+        // shooter's directional sight radius. Check the observer and
         // hostility now. Never extend this proof to a surface, a scout
         // that could hide, or an observer using proposed terrain.
         private bool PointFocus(Unit gun,Unit target)
@@ -550,8 +553,8 @@ namespace Crossing
         {
             // Only a current pair of points brings a projected line.
             // An obstructed or distant gun may still have a friendly eye.
-            int reach=projected.HasValue ? LiveReach(u) : 0;
-            bool within=projected is RidgeShotLine ray && reach>0 && ray.Square<=SquaredReach(reach) &&
+            var range=projected.HasValue ? LiveFireRange(u) : default;
+            bool within=projected is RidgeShotLine ray && range.Contains(Config,layout,u.MapX,u.MapY,ray) &&
                 (focusLines?.Known(order,slot,Tick,CurrentPassages,ray) ??
                     CurrentPassages.FireLine(ray.X,ray.Y,ray.TX,ray.TY));
             if (target==null || !(within && PointFocus(u,target)) && !FocusVisible(u.Seat,target,ref focus))
@@ -561,10 +564,10 @@ namespace Crossing
             }
             if(!projected.HasValue)
             {
-                reach=LiveReach(u);
+                range=LiveFireRange(u);
                 var line=RidgeBody.IsPoint(u.Kind) && RidgeBody.IsPoint(target.Kind) ?
                     new RidgeShotLine(u.MapX,u.MapY,target.MapX,target.MapY) : FiringLine(u,target);
-                within=line.Within(CurrentPassages,reach);
+                within=range.Within(Config,CurrentPassages,u.MapX,u.MapY,line);
             }
             if (within)
             {
@@ -576,7 +579,8 @@ namespace Crossing
             // A legal shot from a waypoint does not mean its ground is
             // still available. Recheck on the same ordered pursuit cut.
             bookings??=PrepareBookings(focus);
-            ApproachSurface(u,target,reach,bookings);
+            // A bonus at the present station cannot license a different stand.
+            ApproachSurface(u,target,range.Flat,bookings);
         }
 
         // Explicit focus wins. Otherwise defend against nearby armed threats
@@ -628,7 +632,7 @@ namespace Crossing
         private bool ClearFocus(Unit u,Unit target,MapSight eyes)
         {
             var shot=FiringLine(u,target);
-            return shot.Square<=SquaredReach(LiveReach(u)) && ShotPermitted(u,target,shot,eyes);
+            return LiveFireRange(u).Contains(Config,layout,u.MapX,u.MapY,shot) && ShotPermitted(u,target,shot,eyes);
         }
 
         // The roster, health and weapon profile stay fixed until damage lands.
@@ -671,9 +675,9 @@ namespace Crossing
             Unit? best = null;
             long nearest = long.MaxValue;
             bool danger = false;
-            int x = u.MapX, y = u.MapY, reach = potential && Config.WeatherTicks>0 && Config.Fog
-                ? Math.Min(u.Range,FieldSight(u,true)) : LiveReach(u);
-            int search=reach+RidgeBody.Bound(u.Kind,Scale);
+            int x=u.MapX,y=u.MapY;
+            var range=LiveFireRange(u,potential && Config.WeatherTicks>0 && Config.Fog ? FieldSight(u,true) : null);
+            int search=range.Limit+RidgeBody.Bound(u.Kind,Scale);
             if (grid!=null && grid.Deferred(slot,search)) return null;
             var gun=CombatBody(u);
             bool pivot=grid!=null && RidgeBody.IsPoint(u.Kind);
@@ -705,7 +709,7 @@ namespace Crossing
                     shot=AimSurface(u.Kind,gun,body,CombatBody(body),out _);
                 }
                 long d = shot.Square;
-                if (d > (long)reach * reach) continue;
+                if(!range.Contains(Config,layout,x,y,shot)) continue;
                 if (!focus && best!=null && !Outranks(armed,d,units[index].Id,danger,nearest,best.Id)) continue;
                 var other=units[index];
                 if(!rank && !ShotPermitted(u,other,shot,eyes,potential)) continue;
@@ -969,9 +973,10 @@ namespace Crossing
 
             private readonly struct Request
             {
-                internal readonly int Slot,Reach,Search,Focus,Order,Damage;
-                internal Request(int slot,int reach,int search,int focus,int order,int damage)
-                { Slot=slot; Reach=reach; Search=search; Focus=focus; Order=order; Damage=damage; }
+                internal readonly int Slot,Search,Focus,Order,Damage;
+                internal readonly RidgeFireRange Range;
+                internal Request(int slot,RidgeFireRange range,int search,int focus,int order,int damage)
+                { Slot=slot; Range=range; Search=search; Focus=focus; Order=order; Damage=damage; }
             }
 
             private readonly PhaseColumn<Pose> poses=new(ColumnUse.Combat);
@@ -994,16 +999,18 @@ namespace Crossing
             // A prior armed point is only a geometric upper bound. Keep
             // equality for ID ties. A blocked winner reopens the full
             // ordered search, including unarmed contacts and other shapes.
-            private static int Search(Duel game,Unit gun,int slot,int reach,ReadOnlySpan<int> x,
+            private static int Search(Duel game,Unit gun,int slot,RidgeFireRange range,ReadOnlySpan<int> x,
                 ReadOnlySpan<int> y,ReadOnlySpan<AimClass> types)
             {
                 if(gun.FiringAt<=0 || game.Find(gun.FiringAt) is not Unit last ||
-                    !game.Hostile(gun.Seat,last.Seat)) return reach;
+                    !game.Hostile(gun.Seat,last.Seat)) return range.Limit;
                 int prior=game.units.Hot.Rank(last.Row);
                 const AimClass armed=AimClass.Armed|AimClass.Point;
-                if((types[prior]&armed)!=armed) return reach;
+                if((types[prior]&armed)!=armed) return range.Limit;
                 long d=RidgeSpan(x[slot],y[slot],x[prior],y[prior]);
-                return d<SquaredReach(reach) ? (int)Math.Ceiling(Math.Sqrt(d)) : reach;
+                // A previously downhill contact can be level after travel.
+                // It may only narrow this search when still inside the inner radius.
+                return d<SquaredReach(range.Flat) ? (int)Math.Ceiling(Math.Sqrt(d)) : range.Limit;
             }
 
             internal bool Prepare(Duel game,CandidateGrid index,bool serial)
@@ -1069,10 +1076,10 @@ namespace Crossing
                     bool alternate=actor.AttackId>0 && !index.TracksExpiry && !game.FocusRequired(actor);
                     pose[i]=new Pose(actor,alternate);
                     GatheredPose();
-                    // Every prepared point gun is an active observer. Use
-                    // its own ordinary radius, never elevated or allied sight.
+                    // Gather this gun's own ordinary optics. Each candidate
+                    // gets its exact grade test after projecting the contact.
                     int? sight=sensors.IsEmpty ? null : config.BoundSensor(sensors[i])?.Radius;
-                    int reach=game.LiveReach(actor,sight:sight);
+                    var range=game.LiveFireRange(actor,sight);
                     GatheredSight(i,sight);
                     int focus=-1,order=-1;
                     if(actor.AttackId>0)
@@ -1085,12 +1092,12 @@ namespace Crossing
                         focus=reused ? rank : game.units.Hot.Rank(target.Row);
                         if(reused) order=at;
                     }
-                    else if(grid.Deferred(i,reach)) { results[i]=new Pick(-1); continue; }
+                    else if(grid.Deferred(i,range.Limit)) { results[i]=new Pick(-1); continue; }
                     // A rejected focus cannot itself bound its replacement.
                     // A different armed point still bounds the ranked search.
                     int search=focus<0 || alternate && actor.FiringAt!=actor.AttackId ?
-                        Search(game,actor,i,reach,xs,ys,types) : reach;
-                    work.Add(new Request(i,reach,search,focus,order,actor.Cooldown>1 ? 0 :
+                        Search(game,actor,i,range,xs,ys,types) : range.Limit;
+                    work.Add(new Request(i,range,search,focus,order,actor.Cooldown>1 ? 0 :
                         game.VeteranBonus(actor,actor.Damage)));
                 }
 
@@ -1107,7 +1114,7 @@ namespace Crossing
                 if(!Current(game)) throw new InvalidOperationException("The firing roster changed during preparation.");
                 foreach(var job in work.Rows)
                     if(results[job.Slot].Empty)
-                        grid.EmptyAim(job.Slot,xs[job.Slot],ys[job.Slot],job.Reach);
+                        grid.EmptyAim(job.Slot,xs[job.Slot],ys[job.Slot],job.Range.Limit);
             }
 
             partial void GatheredPose();
@@ -1148,7 +1155,7 @@ namespace Crossing
                     {
                         int target=job.Focus;
                         var line=Line(bodies,pose,transit,target,types[target],x,y,xs[target],ys[target]);
-                        var primary=line.Square<=SquaredReach(job.Reach) ?
+                        var primary=job.Range.Contains(config,terrain!,x,y,line) ?
                             Contribution(job,pose,target,line) : new Pick(target,line,false,0);
                         // Only immutable range or terrain can reject a focus
                         // here. A clear line still needs live disclosure.
@@ -1176,9 +1183,10 @@ namespace Crossing
                         long d=shot.Square;
                         if(d>SquaredReach(job.Search) || best>=0 &&
                             !Outranks(armed,d,ids[slot],danger,nearest,ids[best])) continue;
+                        if(!job.Range.Contains(config,terrain!,x,y,shot)) continue;
                         best=slot; danger=armed; nearest=d; hit=shot;
                     }
-                    results[job.Slot]=best<0 ? new Pick(-1,empty && job.Search==job.Reach) :
+                    results[job.Slot]=best<0 ? new Pick(-1,empty && job.Search==job.Range.Limit) :
                         Contribution(job,pose,best,hit);
                 }
                 PreparedBlock(block);

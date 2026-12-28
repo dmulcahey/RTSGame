@@ -481,28 +481,123 @@ namespace Crossing
             Console.WriteLine("PASS Ridge sight, fog, retained events, targeted range, HP and live cooldowns");
         }
 
+        // Keep both headquarters in the same fight, using a legal personal
+        // deployment on each side of the actual northern crossing. The default
+        // starting crews can be kilometres apart on a large survey.
+        private static Duel OpenNearBypass(RidgeConfig cfg, bool solo)
+        {
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo);
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
+            {
+                var view = d.View(seat);
+                var map = view.Layout;
+                var entry = map.Approach(1, seat);
+                int direction = seat == 0 ? -1 : 1;
+                var home = BypassSites(entry, direction, (seat == 0 ? 4 : 8) * RidgeLayout.Bank, RidgeLayout.HomeDepth)
+                    .FirstOrDefault(p => map.Fits(new RidgeSite(0, seat, Hull.Base, p.X, p.Y)) &&
+                        RidgeHomestead.Survey(view, p.X, p.Y).Allowed);
+                Require(home != default, $"No supported bypass headquarters on {map.Code}, seat {seat}");
+                Order(d, seat, Maneuver.FoundHome, 0, home.X, home.Y);
+            }
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Bypass deployment conflict");
+            return d;
+        }
+
+        private static System.Collections.Generic.IEnumerable<(int X, int Y)> BypassSites(
+            (int X, int Y) entry, int direction, int from, int to)
+        {
+            const int step = RidgeMap.ReliefPitch;
+            for (int dx = from; dx <= to; dx += step)
+            for (int dy = 0; dy <= 4 * RidgeLayout.Bank; dy += step)
+            {
+                int x = entry.X + direction * dx;
+                yield return (x, entry.Y - dy);
+                if (dy > 0) yield return (x, entry.Y + dy);
+            }
+        }
+
+        // An unfinished depot on the east bank must admit an actual worker
+        // and have a clear western firing lane outside the HQ perimeter.
+        private static (int X, int Y) BypassDepot(Duel d, int worker)
+        {
+            var view = d.View(1);
+            var map = view.Layout;
+            var landing = map.Approach(1, 1);
+            int offset = view.Config.Sight(Hull.Heavy);
+            int far = Own(d, 1, Hull.Base).X - landing.X - RidgeHomestead.Radius;
+            foreach (var p in BypassSites(landing, 1, RidgeLayout.Bank, far))
+            {
+                if (RidgeSiting.Probe(view, worker, Hull.Depot, p.X, p.Y).Length != 0) continue;
+                var lot = new RidgeSite(0, 1, Hull.Depot, p.X, p.Y);
+                if (!RidgeSiting.InUse(view, lot, worker) && RidgeConvoy.Fits(map, Hull.Heavy, p.X - offset, p.Y) &&
+                    map.FireLine(p.X - offset, p.Y, p.X, p.Y)) return p;
+            }
+            throw new InvalidOperationException($"No supported bypass depot on {map.Code}");
+        }
+
+        // Measure the issued path. A point survey can miss whole bends of
+        // the travelling hull's route. Arrival still needs a separate check.
+        private static int OrderedTravelTicks(Duel d, int seat, int id, (int X, int Y) destination)
+        {
+            var actor = Actor(d, seat, id);
+            var turns = d.OrderedNorth(id);
+            Require(actor.Speed > 0 && (turns.Length == 0 ? At(actor, destination) : turns[^1] == destination),
+                $"Incomplete march for {id} to {destination} at {d.Tick}");
+            var path = new System.Collections.Generic.Stack<(int X, int Y)>(turns.Reverse());
+            double length = RidgeStanding.RouteLength(actor.X, actor.Y, path);
+            return (int)Math.Ceiling(length * Duel.Rate / actor.Speed);
+        }
+
         private static void RidgeHiddenShot()
         {
-            // A stopped foundation cannot spot its attacker. This northern
-            // approach puts the heavy within 9.5 m of it but outside guard sight.
-            var d = Match(Preset((0, 300), (1, 40), (11, 50), (80, 0), (97, 0), (GridField("weatherTicks"), 0)), solo: true);
-            int builder = Own(d, 1, Hull.Worker).Id;
-            Order(d, 1, Maneuver.Build, builder, 4, (int)Hull.Depot);
-            Until(d, 7500, () => d.View(1).Units.Any(u => u.Kind == Hull.Depot), "No exposed foundation");
-            int target = Own(d, 1, Hull.Depot).Id;
-            Order(d, 1, Maneuver.Stop, builder);
-            int heavy = RecruitHeavy(d, 0);
-            Until(d, 7500, () => At(Actor(d, 0, heavy), Shelf(0)), "No heavy on northern approach");
-            March(d, 0, heavy, (23500, -19000));
-            Until(d, 1700, () => d.View(1).Events.Any(e => e.Target == target), "No hit on exposed foundation");
+            // Use a paid free foundation and send its crew home. Hold fire on
+            // approach so a passing shot or a second target cannot satisfy the check.
+            var cfg = CapacityRules(("startAlloy", 300), ("startRare", 40), ("sightPercent", 50),
+                ("heavyYard", 0), ("progression", 0), ("weatherTicks", 0));
+            var d = OpenNearBypass(cfg, solo: true);
+            var builder = Own(d, 1, Hull.Worker);
+            var lot = BypassDepot(d, builder.Id);
+            Order(d, 1, Maneuver.PlaceDepot, builder.Id, lot.X, lot.Y);
+            Until(d, 7500, () => Actor(d, 1, builder.Id).FoundationId > 0, "No exposed foundation");
+            int target = Actor(d, 1, builder.Id).FoundationId;
+            var site = Actor(d, 1, target);
+            int paid = cfg.StartAlloy - cfg.Price(Hull.Depot);
+            Require(site.Kind == Hull.Depot && site.BuildTicks > 0 && At(site, lot) && d.View(1).Stock == paid,
+                "Missing paid depot foundation");
+            Order(d, 1, Maneuver.Stop, builder.Id);
+            March(d, 1, builder.Id, (builder.X, builder.Y));
+
+            int hq = Own(d, 0, Hull.Base).Id;
+            var approach = d.View(0).Layout.Approach(1, 0);
+            Order(d, 0, Maneuver.Rally, hq, approach.X, approach.Y);
+            Order(d, 0, Maneuver.Train, hq, (int)Hull.Heavy);
+            Advance(d, cfg.Duration(Hull.Heavy));
+            int heavy = Own(d, 0, Hull.Heavy).Id;
+            Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Hold);
+            Until(d, OrderedTravelTicks(d, 0, heavy, approach) + 1000, () => At(Actor(d, 0, heavy), approach),
+                "No heavy on northern approach");
+            var gun = (lot.X - cfg.Sight(Hull.Heavy), lot.Y);
+            March(d, 0, heavy, gun);
+            Until(d, OrderedTravelTicks(d, 0, heavy, gun) + 1000, () => At(Actor(d, 0, heavy), gun),
+                "Heavy failed to reach the exposed depot");
+            var defender = d.View(1);
+            Require(cfg.Fog && defender.Units.All(c => c.Id != heavy) && defender.Stock == paid &&
+                Actor(d, 1, target).BuildTicks == site.BuildTicks && Actor(d, 1, target).Health == site.Health &&
+                Actor(d, 0, target).Kind == Hull.Depot && defender.Events.All(e => e.Target != target),
+                "Expected an unspotted heavy and an undamaged, stopped foundation");
+            Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Free);
+            d.Step();
             var hit = d.View(1).Events.Single(e => e.Target == target);
-            Require(hit.Source == -1 && hit.X == hit.TX && hit.Y == hit.TY &&
-                d.View(0).Events.Any(e => e.Source == heavy && e.Target == target), "Hidden shooter disclosed");
+            var origin = d.View(0).Events.Single(e => e.Source == heavy && e.Target == target);
+            Require(hit.Tick == d.Tick && hit.Damage > 0 && hit.Source == -1 && hit.X == hit.TX && hit.Y == hit.TY &&
+                origin.Damage == hit.Damage && (origin.TX, origin.TY) != lot &&
+                (origin.X, origin.Y) == gun && (hit.TX, hit.TY) == lot && origin.Tick == hit.Tick,
+                "Hidden shooter disclosed or strike missing");
             Order(d, 0, Maneuver.Pause, 1);
-            Adjust(d, 10, 0);
+            Adjust(d, GridField("fog"), 0);
             var retained = d.View(1).Events.Single(e => e.Serial == hit.Serial);
             Require(Actor(d, 1, heavy).Seat == 0 && retained.Source == -1 &&
-                retained.X == hit.X && retained.Y == hit.Y, "Fog edit exposed a past hidden origin");
+                retained.Equals(hit), "Fog edit exposed a past hidden origin");
             Console.WriteLine("PASS Ridge hidden shot stays redacted after fog is disabled");
         }
     }

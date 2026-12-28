@@ -59,28 +59,6 @@ namespace Crossing
         public static bool Allowed(int seat, int homePad, int pad) =>
             (uint)pad < PadCount && Owner(pad) == seat && (pad == homePad || pad == HomePost(homePad)
             || pad == seat * 3 + 1 || pad == seat * 3 + 2 || pad == Yard(seat) || pad == Yard(seat) + 1);
-
-        // Compatibility accessors for deterministic fixtures. Live callers always
-        // use the immutable match's survey, including visibility and navigation.
-        public static (int X, int Y) Home(int seat) => RidgeMap.Reference.Home(seat);
-        public static (int X, int Y) Expansion(int seat) => RidgeMap.Reference.Expansion(seat);
-        public static (int X, int Y) Tower(int seat) => RidgeMap.Reference.Tower(seat);
-        public static (int X, int Y) Alloy(int seat) => RidgeMap.Reference.Alloy(seat);
-        public static (int X, int Y) Reserve(int seat) => RidgeMap.Reference.Reserve(seat);
-        public static (int X, int Y) Rare(int seat) => RidgeMap.Reference.Rare(seat);
-        public static (int X, int Y) Pad(int id) => RidgeMap.Reference.Pad(id);
-        public static (int X, int Y) Pickup(int seat, int type, int slot) => RidgeMap.Reference.Pickup(seat, type, slot);
-        public static (int X, int Y) Delivery(int seat, bool expansion, int slot, bool north = false) => RidgeMap.Reference.Delivery(seat, expansion, slot, north);
-        public static (int X, int Y) DeliveryAt(int pad, int slot, bool north) => RidgeMap.Reference.DeliveryAt(pad, slot, north);
-        public static (int X, int Y) Build(int seat, bool expansion) => RidgeMap.Reference.Build(seat, expansion);
-        public static (int X, int Y) BuildAt(int pad) => RidgeMap.Reference.BuildAt(pad);
-        public static (int X, int Y) Exit(int seat, bool expansion, int slot) => RidgeMap.Reference.Exit(seat, expansion, slot);
-        public static (int X, int Y) ExitAt(int pad, int slot) => RidgeMap.Reference.ExitAt(pad, slot);
-        public static (int X, int Y) Start(int seat, int index) => RidgeMap.Reference.Start(seat, index);
-        public static (int X, int Y) Berth(int seat, int index) => RidgeMap.Reference.Berth(seat, index);
-        public static (int X, int Y) Muster(int pad, int index) => RidgeMap.Reference.Muster(pad, index);
-        public static (int Seat, int Type, int X, int Y) Site(int id) => RidgeMap.Reference.Site(id);
-
     }
 
     // The survey is public neutral geometry only. Occupancy is rolled independently
@@ -96,7 +74,7 @@ namespace Crossing
 
         // A change to the physical survey for identical public fields is
         // incompatible with every saved board, checkpoint and peer.
-        public const int Version = 29, LandFields = 64;
+        public const int Version = 32, LandFields = 64;
         // Land parameters are followed by capacity, channel spacing and the resource survey.
         private const int GapIndex=LandFields+1;
         private const int Extension=GapIndex+1;
@@ -159,14 +137,16 @@ namespace Crossing
         public int BypassY => MainY-GapMetres*1000;
         public int MiddleY => (MainY+BypassY)/2;
         public int Span => plan[0];
-        // Give the watershed room for a lowland and a mountain belt on
-        // each bank. Return bays and offshore water add no inland width.
-        // Each regional bank has room for six inland belts and one
-        // low coastal plain. Meet the half-cell return seam on an odd metre.
+        // The drainage divide and the chart edge are independent of the
+        // inland mesh seam. Continue the outer basins into the tidal belt
+        // and fit the shoreline there, wherever land actually survives.
         private const int CatchmentBelts=6;
-        internal const int WidestLand=FieldHalfWidth*CatchmentBelts+RidgeCoast.FlankReach+StationStep/2;
+        private const int OceanSlope=156000;
+        private const int Divide=FieldHalfWidth*CatchmentBelts+StationStep/2+OceanSlope;
+        internal const int WidestLand=Divide+OceanSlope-RidgeCoast.FlankReach;
         private static int LandMarginFor(int span)=>WidestLand-span*CatchmentBelts;
         public int LandMargin=>LandMarginFor(Span);
+        public int WatershedMargin=>Divide-Span*CatchmentBelts;
         public int Margin=>LandMargin+RidgeCoast.ReturnWidth;
         // The shelf's seeded ecology is independent of open-water room.
         private int HabitatTop=>ShelfTop-RidgeCoast.ShelfReach;
@@ -286,8 +266,15 @@ namespace Crossing
 
         public RidgeMap(int[] parameters) : this(parameters,RidgeScale.Default) { }
         private RidgeMap(int[] parameters,RidgeScaleSnapshot scale,
-            RidgeMap? prior=null,bool shareGround=false)
+            RidgeMap? prior=null,bool shareGround=false
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            ,Func<int,int,int>? canopy=null
+#endif
+            )
         {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            landscapeCanopy=canopy;
+#endif
             ValidatePlan(parameters);
             Scale=scale;
             plan = (int[])parameters.Clone();
@@ -501,10 +488,6 @@ namespace Crossing
 
         // The suggested home and its seam share a direct working frontage.
         // A later free placement can move the receiver independently.
-        public (int X, int Y) Pickup(int seat, int type, int slot)
-        {
-            return PickupAt(type < 3 ? seat * 3 + type : Mine(seat) + type - 3,slot);
-        }
         public (int X,int Y) PickupAt(int node, int slot)
         {
             var p=Site(node);
@@ -542,28 +525,17 @@ namespace Crossing
             return (p.X+lateral,p.Y+(type==0 ? -depth : depth));
         }
 
-        public (int X, int Y) Delivery(int seat, bool expansion, int slot, bool north = false)
-            => DeliveryAt(seat * 3 + (expansion ? 1 : 0), slot, north);
-
-        public (int X, int Y) DeliveryAt(int pad, int slot, bool north)
+        private RidgeSite PadSite(int pad)
         {
-            int seat = Owner(pad);
             var p = Pad(pad);
-            bool fromNorth = Structure(pad) == Hull.Depot || north;
-            return (p.X + Lane(seat, slot, fromNorth), p.Y + (fromNorth ? -1 : 1) * (PadHalfZ + RidgeSite.Access));
+            return new RidgeSite(pad, Owner(pad), Structure(pad), p.X, p.Y, scale: Scale);
         }
 
-        public (int X, int Y) Build(int seat, bool expansion)
-        {
-            return BuildAt(seat * 3 + (expansion ? 1 : 2));
-        }
+        // The receiving lanes must clear the same scaled plate that blocks travel.
+        public (int X, int Y) DeliveryAt(int pad, int slot, bool north) =>
+            PadSite(pad).Delivery(slot, north);
 
-        public (int X, int Y) BuildAt(int pad)
-        {
-            if (Structure(pad) == Hull.Base) return DeliveryAt(pad, 2, true);
-            var p = Pad(pad);
-            return (p.X, p.Y + (Structure(pad) == Hull.Depot ? PadHalfZ + RidgeSite.Access : -TowerHalf - 1350));
-        }
+        public (int X, int Y) BuildAt(int pad) => PadSite(pad).Approach(0);
 
         // Central exit first, then the four adjacent openings. Stay on the
         // river side of the producer, off the five ore and cargo positions.
@@ -586,7 +558,6 @@ namespace Crossing
         }
 
         // Deployment index is local to this opening only, never a unit ID.
-        public (int X, int Y) Start(int seat, int index) => StartAt(seat,seat * 3,index);
         public const int GuardStartCount=3;
         public (int X,int Y) GuardStart(int seat,int rank)
         {
@@ -730,13 +701,7 @@ namespace Crossing
             }
             for (int i = 0; i < buildings; i++)
             {
-                RidgeSite site;
-                if (FreePlacement) site=Structures[i];
-                else
-                {
-                    var pad = Pad(i);
-                    site=new RidgeSite(i,Owner(i),Structure(i),pad.X,pad.Y,scale:Scale);
-                }
+                var site = FreePlacement ? Structures[i] : PadSite(i);
                 walls[i]=Box(site.X,site.Y,site.HalfX,site.HalfY);
             }
             for (int i = 0; i < DrySites; i++)

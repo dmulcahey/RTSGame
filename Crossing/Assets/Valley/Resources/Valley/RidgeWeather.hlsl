@@ -3,6 +3,7 @@
 
 // Public weather only. X shower strength, Y film, Z night and W dawn.
 float4 _RidgeClimate;
+float _ValleySeconds; // Public field clock shared by geometry, sky, and the river.
 float _RainDetail;
 float4 _RainRoof[2];    // World XZ and half-widths at the two public markets
 float4 _RainCeiling;

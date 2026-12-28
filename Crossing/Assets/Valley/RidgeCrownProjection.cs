@@ -124,10 +124,10 @@ namespace Crossing
 
             // Keep the width of the UNION. Testing each band separately
             // could turn a tall plant into several tiny, unrelated pieces.
-            private bool Within(CrownProfile profile,in Matrix4x4 m,double sign,double focal)
+            private bool Within(CrownProfile profile,in Matrix4x4 m,double sign,double focal,float span)
             {
                 if(!(focal>0 && double.IsFinite(focal))) return false;
-                double width=SprayPixels/(focal*1.0001);
+                double width=span/(focal*1.0001);
                 double left=double.PositiveInfinity,bottom=left,rightmost=-left,top=-left;
                 foreach(var b in profile.Sections)
                 {
@@ -151,12 +151,22 @@ namespace Crossing
             }
 
             internal bool FitsMiddle(CrownProfile profile,in Matrix4x4 m,
-                float mainPixels,float waterPixels,int cameras)
+                float mainPixels,float waterPixels,int cameras,float span=SprayPixels)
             {
-                if(!(near>0) || (uint)(cameras-1)>2 || profile.Sections.Length==0 ||
+                if(!(span>0 && span<=SprayPixels) || !(near>0) || (uint)(cameras-1)>2 || profile.Sections.Length==0 ||
                    m.m30!=0 || m.m31!=0 || m.m32!=0 || m.m33!=1) return false;
-                return ((cameras&1)==0 || Within(profile,m,1,mainPixels*direct)) &&
-                       ((cameras&2)==0 || Within(profile,m,-1,waterPixels*mirror));
+                return ((cameras&1)==0 || Within(profile,m,1,mainPixels*direct,span)) &&
+                       ((cameras&2)==0 || Within(profile,m,-1,waterPixels*mirror,span));
+            }
+
+            // The member and native pair boxes already include world wind.
+            // Remove that padding once before One adds it in camera space.
+            internal bool FitsStand(Bounds wind,float mainPixels,float waterPixels,int cameras,float span)
+            {
+                if(!(span>0 && span<=SprayPixels)) return false;
+                float scale=MaxSpanPixels/span;
+                return Fits(wind.center,wind.extents-Vector3.one*WindMargin,Matrix4x4.identity,
+                    mainPixels*scale,waterPixels*scale,cameras);
             }
 
             internal bool Fits(Vector3 centre,Vector3 half,in Matrix4x4 m,float pixels) =>

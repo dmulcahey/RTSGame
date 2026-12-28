@@ -159,7 +159,8 @@ namespace Crossing
 
         private static void RecruitmentConversion(int seat)
         {
-            var setup=Preset((GridField("startAlloy"),0),(GridField("capacity"),9),
+            int capacity=GridField("capacity");
+            var setup=Preset((GridField("startAlloy"),0),(capacity,RidgeConfig.Setting(capacity).Min),
                 (GridField("startingWorkers"),1),(GridField("fog"),0));
             var d=Match(setup);
             int home=Own(d,seat,Hull.Base).Id, yard=d.ExtraWorks(seat);
@@ -176,22 +177,26 @@ namespace Crossing
             d.StrikeSite(worker);
             d.Step();
 
-            // Four original combatants plus five guards closing the doors.
-            // Pick a valid donor other than the suggested lowest ID.
-            var exits=d.View(seat).Layout;
-            int pad=d.View(seat).HomePad;
-            var plugs=new int[RidgeLayout.SlotCount];
-            for(int i=0;i<plugs.Length;i++)
+            // Only combatants can block the actual doors here. Adding even
+            // one staged worker would disable the last-worker conversion.
+            var plugs=d.PlugDoors(home, guardsOnly:true);
+            int occupied=1+setup.StartingGuards+plugs.Length;
+            int full=setup.Capacity;
+            var host=new RidgeSite(Actor(d,seat,home));
+            for(int i=0;i<RidgeLayout.BerthCount && occupied<full;i++)
             {
-                plugs[i]=d.SpanFixture(seat,Hull.Patrol,0,0);
-                d.SetObserverFixture(plugs[i],exits.ExitAt(pad,i));
+                var p=host.Muster(i);
+                if(!d.OpenProjectStand(Hull.Patrol,p.X,p.Y)) continue;
+                d.StageLandmarkActor(seat,Hull.Patrol,p.X,p.Y);
+                occupied++;
             }
+            Require(occupied==full,"Insufficient legal reserve berths at the last-worker HQ");
             var v=ShelterPacket(d,seat);
             var roster=RidgeRecruitment.From(v);
             var shop=v.Units.Single(c=>c.Id==home);
             int chosen=v.Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol && c.Id!=guard).Id;
             var same=d.TrackDonor(chosen);
-            Require(roster.Occupied==9 && roster.Full && roster.RetrainId==guard &&
+            Require(roster.LiveWorkers==0 && roster.Occupied==full && roster.Full && roster.RetrainId==guard &&
                 roster.Check(shop,Hull.Worker)==Standby.Capacity &&
                 roster.Check(shop,Hull.Worker,true)==Standby.Ready &&
                 !d.Apply(seat,new Directive(Maneuver.Train,home,(int)Hull.Worker,Own(d,1-seat,Hull.Patrol).Id)),
@@ -199,19 +204,19 @@ namespace Crossing
             Order(d,seat,Maneuver.Train,home,(int)Hull.Worker,chosen);
             var ticket=Actor(d,seat,home).Jobs.Single();
             Require(ticket.DonorId==chosen && !same() && ticket.Alloy==0 && ticket.Rare==0 &&
-                RidgeRecruitment.From(ShelterPacket(d,seat)).Occupied==9,"Donor transfer released a place");
+                RidgeRecruitment.From(ShelterPacket(d,seat)).Occupied==full,"Donor transfer released a place");
             Order(d,seat,Maneuver.CancelJob,home,ticket.Id);
             d.Step();
             var blocked=ShelterPacket(d,seat);
             var pending=RidgeRecruitment.From(blocked);
-            Require(Actor(d,seat,home).State==Work.Blocked && pending.Occupied==9 &&
+            Require(Actor(d,seat,home).State==Work.Blocked && pending.Occupied==full &&
                 pending.RetrainId<0 && !d.Apply(seat,convert) && !same() &&
                 !ShelterPacket(d,1-seat).Units.Single(c=>c.Id==home).Jobs.Any(),
                 "A blocked return released a slot, disclosed a job or allowed a second conversion");
             d.StrikeSite(plugs[0]);
             d.Step();
             Require(same() && Actor(d,seat,home).Queued==0 && d.View(seat).Stock==0 &&
-                RidgeRecruitment.From(ShelterPacket(d,seat)).Occupied==8,"Reopening lost or cloned a crew");
+                RidgeRecruitment.From(ShelterPacket(d,seat)).Occupied==full-1,"Reopening lost or cloned a crew");
         }
 
         private static void RecruitmentStudy(int seat)

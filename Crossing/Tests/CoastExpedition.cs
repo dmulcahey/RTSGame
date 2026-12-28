@@ -6,26 +6,64 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // This scenario needs two mainland ports. Neither a permitted
+        // foundation nor a dry lip alone proves a route for a home crew.
+        // Check one real approach per role before spending a full match.
+        // Revisit these probes when worker or patrol clearance changes.
+        private static bool ExpeditionAccess(DuelView v)
+        {
+            var map=v.Layout;
+            int bank=v.BankOf(v.Seat);
+            Contact OwnCrew(Hull kind)=>v.Units.First(c=>c.Seat==v.Seat && c.Kind==kind);
+            var hand=OwnCrew(Hull.Worker);
+            var guard=OwnCrew(Hull.Patrol);
+            bool Walk(Contact crew,(int X,int Y) q)=>map.MainlandAccess(bank,q.X,q.Y) &&
+                RidgeConvoy.Fits(map,crew.Kind,q.X,q.Y) &&
+                Duel.FieldRoute(crew.X,crew.Y,q.X,q.Y,map,crew.Kind)!=null;
+            bool WorkFace(ShoreSite p)
+            {
+                var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
+                return RidgeSiting.WorkFaces(map,lot).Any(q=>Walk(hand,q));
+            }
+            return DockCandidates(v,hand).Any(WorkFace) &&
+                map.Coast.Beaches(bank,guard.X,guard.Y,false)
+                    .OrderBy(p=>Battlefield.Length(p.Landing.X-guard.X,p.Landing.Y-guard.Y))
+                    .Any(p=>(p.Landing.X<map.MainCourse(p.Landing.Y))==(bank==0) &&
+                        RidgeFleet.TryLanding(map,p.X,p.Y,out _) && Walk(guard,p.Landing));
+        }
+
         // Opt in to the longer opening. No fixture actors, privileged orders,
         // extra resources or idle rival. Sample the same two private reports
         // that the running opponents receive. End on decisions, not a winner.
         public static void CoastExpedition()
         {
-            var board=RidgeMap.Generate(68231,false);
             var cfg=RidgeConfig.Standard;
+            // CoastOpening independently checks the detached east district
+            // and its refusal. It cannot supply a two-sided cutter engagement.
+            var inland=RidgeMap.Generate(68231,false);
+            var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,inland);
+            Scenario.Order(control,0,Ready);
+            Scenario.Order(control,1,Ready);
+            control.Step();
+            Require(ExpeditionAccess(control.View(0)) && !ExpeditionAccess(control.View(1)),
+                $"{inland.Code} detached coast admitted or western route lost");
+
+            var board=RidgeMap.Generate(615,false);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
             d.Think(0);
             d.Think(1);
             Require(d.BothReady && cfg.Fog && cfg.ThinkTicks<=BattleEvent.RetentionTicks,"Coast expedition setup");
             var evidence=new[]{new Expedition(),new Expedition()};
             d.Step();
-            while(d.Winner<0 && d.Tick<=40000)
+            for(int seat=0;seat<2;seat++)
+                Require(ExpeditionAccess(d.View(seat)),$"{board.Code} bank {seat} lost mainland port or ramp");
+            while(d.Winner<0 && evidence.All(e=>e.Ready || d.Tick<=e.Deadline))
             {
                 for(int seat=0;seat<2;seat++)
                 {
                     var before=d.View(seat);
                     d.Think(seat);
-                    evidence[seat].Observe(before,d.View(seat));
+                    evidence[seat].Observe(d,before,d.View(seat));
                 }
                 if(evidence.All(e=>e.Ready))
                 {
@@ -42,12 +80,22 @@ namespace Crossing
         private sealed class Expedition
         {
             private int dock,receipt,volley,guard,lineage,boarded,landed,acting,target,x,y;
+            private int pickup,walking,rider,ship;
+            // Retain the original decision and combat budget. Only the
+            // first committed trip of each kind earns its actual travel
+            // time. Waiting, repeated orders and stalls cannot extend it.
+            internal int Deadline { get; private set; }=40000;
             private bool skimmer,cutter,ferry;
             internal bool Ready=>dock!=0 && skimmer && cutter && ferry && receipt!=0 && volley!=0 && acting!=0;
 
-            internal void Observe(DuelView before,DuelView after)
+            internal void Observe(Duel game,DuelView before,DuelView after)
             {
                 int tick=before.Tick;
+                int bank=after.BankOf(after.Seat);
+                void AllowTrip(Contact actor)
+                {
+                    Deadline+=OrderedTravelTicks(game,after.Seat,actor.Id,(actor.TargetX,actor.TargetY));
+                }
                 foreach(var u in after.Units)
                 {
                     if(u.Seat!=after.Seat) continue;
@@ -78,20 +126,36 @@ namespace Crossing
                                 volley=e.Tick;
                                 break;
                             }
-                    if(u.Kind==Hull.Ferry && u.State==Work.Land && landed==0 &&
-                       RidgeFleet.TryRamp(after.Layout,u.TargetX,u.TargetY,out var p) && p.Region==1-after.Seat)
-                        foreach(var r in after.Residents)
-                            if(r.Host==u.Id && r.Kind==Hull.Patrol && guard!=r.Id)
-                            {
-                                Require(r.Crew.Lineage>0 && after.Units.All(c=>c.Id!=r.Id),"Invalid passenger");
-                                guard=r.Id; lineage=r.Crew.Lineage; boarded=tick;
-                            }
+                    if(u.Kind==Hull.Patrol && u.State==Work.Board && walking==0 &&
+                        after.Units.Any(c=>c.Id==u.BoardingId && c.Seat==u.Seat && c.Kind==Hull.Ferry))
+                    {
+                        walking=tick; rider=u.Id; ship=u.BoardingId;
+                        AllowTrip(u);
+                    }
+                    if(u.Kind==Hull.Ferry && u.State==Work.Land && boarded==0 &&
+                        RidgeFleet.TryRamp(after.Layout,u.TargetX,u.TargetY,out var p))
+                    {
+                        if(p.Region==bank && pickup==0)
+                        {
+                            pickup=tick;
+                            AllowTrip(u);
+                        }
+                        if(p.Region==1-bank)
+                            foreach(var r in after.Residents)
+                                if(r.Host==u.Id && r.Kind==Hull.Patrol)
+                                {
+                                    Require(r.Crew.Lineage>0 && after.Units.All(c=>c.Id!=r.Id),"Invalid passenger");
+                                    guard=r.Id; lineage=r.Crew.Lineage; boarded=tick;
+                                    AllowTrip(u);
+                                    break;
+                                }
+                    }
                     if(u.Id!=guard || acting!=0) continue;
                     Require(u.Crew.Lineage==lineage && after.Residents.All(r=>r.Id!=u.Id),
                         "Lost or duplicated expedition crew");
                     if(landed==0)
                     {
-                        Require((u.X<RidgeLayout.OriginX)!=(u.Seat==0) && tick>boarded &&
+                        Require((u.X<after.Layout.MainCourse(u.Y))!=(bank==0) && tick>boarded &&
                             after.Layout.Coast.Dry(u.X,u.Y,RidgeLayout.Clearance,RidgeLayout.Clearance),
                             "Crew did not disembark on the far bank");
                         landed=tick;
@@ -110,8 +174,8 @@ namespace Crossing
             }
 
             public override string ToString()=>$"dock={dock} paid={skimmer}/{cutter}/{ferry} " +
-                $"receipt={receipt} opposing volley={volley} crew={guard}/{lineage} aboard={boarded} " +
-                $"landed={landed} target={target} acted={acting}";
+                $"receipt={receipt} opposing volley={volley} pickup={pickup} patrol={rider} to ferry={ship} at={walking} " +
+                $"crew={guard}/{lineage} sailed={boarded} landed={landed} target={target} acted={acting} deadline={Deadline}";
         }
     }
 }

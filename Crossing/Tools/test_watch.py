@@ -13,14 +13,14 @@ from PIL import Image
 import watch
 import watch_defaults
 from test_feature_evidence import BATCH
-from test_watch_experiment import DIRECT_PLANTS
+from test_watch_experiment import ROUTED_PLANTS
 
 
 def native_startup():
     count = os.getenv("MERIDIAN_JOB_WORKERS", "1")
     return (f"JobSystem: Creating JobQueue using job-worker-count value {count}\n"
             "GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
-            f"Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers={count}\n" + BATCH + DIRECT_PLANTS)
+            f"Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers={count}\n" + BATCH + ROUTED_PLANTS)
 
 
 QUIET = ("Watch combatAudio requested=disabled started=False status=disabled reason=fixed-control "
@@ -154,6 +154,170 @@ def live_capture(folder, args, metadata):
         return watch.capture(args, folder, config, None, lambda: "arm64")
 
 
+class FreshMenuAdmission(unittest.TestCase):
+    """Watch owns the one untimed menu exception. Run on changes to controls,
+    census binding or scheduler routing. Private queue, fake sensors, no GPU."""
+    def setUp(self):
+        from workspace import SEAL
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = temp / "project"
+        self.root.mkdir()
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch.object(watch, "ROOT", self.root))
+        player = self.root / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
+        player.parents[3].mkdir(parents=True)
+        (player.parents[3]/"paired-draws.txt").write_text(str(TEST_DRAWS))
+        self.enterContext(patch.object(watch, "PLAYER", player))
+        self.seal = self.root / SEAL
+        self.seal.write_bytes(b"fixture")
+        census = self.root / "current1a.unitylog"
+        census.write_bytes(b"synthetic Null log")
+        source = watch.digest(self.seal)
+        inputs = self.root / "census1.json"
+        inputs.write_text(json.dumps(dict(seal=source)))
+        done = self.root / "census1-completed.json"
+        done.write_text(json.dumps(dict(input=watch.digest(inputs), source=source,
+                                        proof={census.name: watch.digest(census)})))
+        for path in (census, inputs, done):
+            path.chmod(0o600)
+        self.enterContext(patch.object(watch, "live_census", return_value=watch.digest(census)))
+        self.folder = temp / "output"
+        self.base = ["--output", str(self.folder), "--lobby", "--configuration", "defaults",
+                     "--cycles", "1", "--ticks", "60", "--resolution", "1920", "1080"]
+        self.desk = ["--live-desk", str(census)]
+        self.fresh = self.base + self.desk + ["--fresh-menu"]
+
+    def test_only_qualified_untimed_click(self):
+        args = watch.parse_case(self.fresh)
+        self.assertEqual(watch.resource_for(args), "player")
+        self.assertEqual(watch.resource_for(watch.parse_case(self.base)), "measure")
+        west = watch.parse_case(self.base + self.desk + ["--view", "west", "--seed", "905595137"])
+        self.assertEqual(watch.resource_for(west), "measure")
+        for flags in ("--timing", "--seed 123", "--view all", "--ticks 61", "--no-record", "--gpu"):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises((ValueError, SystemExit)):
+                watch.parse_case(self.fresh + flags.split())
+        for name in ("CROSSING_GPU_TAGS", "CROSSING_COMBAT_CUES", "CROSSING_WATCH_SEQUENCE",
+                     "CROSSING_EXPERIMENT", "CROSSING_READBACK", "CROSSING_STAGE_DRAWS"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: "1"}), self.assertRaises(ValueError):
+                watch.resource_for(args)
+        self.seal.write_bytes(b"another source")
+        with self.assertRaisesRegex(ValueError, "does not qualify"):
+            watch.resource_for(args)
+
+    def prepare_queue(self):
+        from contextlib import nullcontext
+        iso = watch.isolation
+        args = watch.parse_case(self.fresh)
+        config, plan = watch.prepare_case(args, self.folder, None, None)
+        quiet = dict(ready=True, degraded=False, pressure_level=1, memory_free_pct=70,
+                     used_mib=20000, compressed_growth_mib_s=0, swap_growth_mib_s=0,
+                     cpu_busy_pct=5, gpu_busy_pct=5, disk_busy_pct=5)
+        ps = f"{os.getpid()} {os.getppid()} /bin/watch"
+        for key, value in (("ROOT", self.root), ("LOCK", self.root / "lock")):
+            self.enterContext(patch.object(iso, key, value))
+        for key, value in (("preflight", None), ("_workspace", nullcontext()),
+                           ("load_profile", dict(resources={})), ("sample", quiet),
+                           ("hardware", dict(cpu_count=18, memory_mib=49152)),
+                           ("player_memory", dict(pressure=1, available_pct=70))):
+            self.enterContext(patch.object(iso, key, return_value=value))
+        scan = self.enterContext(patch.object(iso.subprocess, "check_output", return_value=ps))
+        return iso, args, config, plan, scan
+
+    def test_direct_menu_reservation_requires_current_case_through_spawn(self):
+        iso, args, config, _, _ = self.prepare_queue()
+        env = watch.player_environment(self.folder, config)
+        env["CROSSING_METAL_WALKERS"] = "production"
+        fake = {"CROSSING_WATCH_"+k:v for k,v in dict(
+            FRESH_MENU="1", LIVE_DESK="1", CYCLES="0", LOBBY="1", RECORD="1",
+            TICKS="999999", VIEW="invalid", SEED="42").items()}
+        spawn = self.enterContext(patch.object(iso.subprocess, "Popen"))
+        self.enterContext(redirect_stderr(io.StringIO()))
+        with patch.object(iso, "_workspace") as attach:
+            with self.assertRaises(RuntimeError), iso.slot("player", landscape=True, fresh_menu=fake):
+                self.fail("Admitted a fabricated menu request")
+            self.seal.write_bytes(b"stale source")
+            with self.assertRaises(RuntimeError), iso.slot("player", landscape=True, fresh_menu=env):
+                self.fail("Admitted a stale source")
+            self.seal.write_bytes(b"fixture")
+            attach.assert_not_called()
+        with iso.slot("player", landscape=True, fresh_menu=env):
+            iso.check_live_desk("watch-start", env)
+            workers = os.environ["MERIDIAN_JOB_WORKERS"]
+            env["MERIDIAN_JOB_WORKERS"] = workers
+            command = watch_defaults.command(watch.PLAYER, args, self.folder/"unity.log")
+            command.extend(["-job-worker-count", workers])
+            def deny(controls, launch=command):
+                with self.assertRaises(RuntimeError), iso.process(
+                        launch, env=controls, cwd=watch.PLAYER.parents[3],
+                        memory_trace=self.folder/"player-memory.jsonl"):
+                    self.fail("Started after the request changed")
+            deny({k:v for k,v in env.items() if k not in ("CROSSING_WATCH_LIVE_DESK","CROSSING_WATCH_FRESH_MENU")})
+            deny(env, command + ["-nographics"])
+            deny(dict(env, MERIDIAN_JOB_WORKERS="99"))
+            for path in (self.seal, Path(args.live_census), self.folder/"case.json",
+                         watch.PLAYER.parents[3]/"paired-draws.txt"):
+                data = path.read_bytes()
+                path.write_bytes(b"0")
+                deny(env)
+                path.write_bytes(data)
+            iso.check_live_desk("watch-exit", env)
+        spawn.assert_not_called()
+
+    def test_capture_owns_full_gpu_and_checks_both_edges(self):
+        iso, args, config, plan, scan = self.prepare_queue()
+
+        class BeforeChild(Exception):
+            pass
+
+        def check(*argv, env, **options):
+            job = iso._authenticate()
+            self.assertEqual((job["resource"], job["cost"][1:], job["limit"]), ("player", [15259, 1], 1))
+            self.assertEqual(iso._desk_limit(job, iso.PLAYER_STOP_BYTES, env), 16_000_000_000)
+            for changes in (dict(active=False), dict(pid=1), dict(project=[]), dict(fresh_menu=None),
+                            dict(cost=[1.5, 15259, .125]), dict(trial="other")):
+                with self.assertRaises(RuntimeError):
+                    iso._desk_limit(dict(job, **changes), iso.PLAYER_STOP_BYTES, env)
+            for key in ("CROSSING_WATCH_SEED", "CROSSING_WATCH_TIMING", "CROSSING_WATCH_VIEW"):
+                with self.assertRaises(RuntimeError):
+                    iso._desk_limit(job, iso.PLAYER_STOP_BYTES, dict(env, **{key:"changed"}))
+            raise BeforeChild
+
+        with patch.object(iso.subprocess, "Popen", side_effect=check), redirect_stderr(io.StringIO()), \
+                self.assertRaises(BeforeChild):
+            watch.capture(args, self.folder, config, plan, lambda: "arm64")
+        self.assertEqual(scan.call_count, 2)
+        with iso._registry() as state:
+            self.assertEqual(state["jobs"], [])
+
+    def test_cpu_peer_only_on_independent_project(self):
+        iso = watch.isolation
+        menu = dict(resource="player", active=False, landscape=True, limit=1,
+                    project=[[1,2]], cost=[1.5,15259,1])
+        peer = dict(resource="native", active=True, pid=51, ticket="peer", project=[[1,3]], cost=[1,1536,0])
+        quiet = dict(ready=True, degraded=False, pressure_level=1, memory_free_pct=70,
+                     used_mib=20000, compressed_growth_mib_s=0, swap_growth_mib_s=0,
+                     cpu_busy_pct=5, gpu_busy_pct=5, disk_busy_pct=5)
+        with patch.object(iso, "hardware", return_value=dict(cpu_count=18, memory_mib=49152)), \
+                patch.object(iso, "sample", return_value=quiet):
+            for change, reason in (({}, None), (dict(project=menu["project"]), "project in use"),
+                                   (dict(resource="gpu", cost=[2,15259,.25]), "aggregate CPU, memory or GPU budget"),
+                                   (dict(resource="measure"), "exclusive request ahead")):
+                job = dict(menu)
+                with tempfile.TemporaryFile() as lease:
+                    self.assertEqual(iso._admit(dict(jobs=[dict(peer,**change),job]),job,lease,{}), reason)
+                self.assertEqual(job["active"], reason is None)
+        with patch.object(iso, "_registry") as registry, patch.dict(os.environ, MERIDIAN_TICKET="owner"), \
+                patch.object(iso.subprocess, "check_output") as scan:
+            registry.return_value.__enter__.return_value = dict(jobs=[peer])
+            for pid, name, blocked in ((51, "CrossingServer", False), (52, "CrossingServer", True),
+                                       (51, "The Crossing", True), (51, "Unity", True)):
+                scan.return_value = f"{os.getpid()} {os.getppid()} /bin/watch\n99 {pid} /bin/{name}"
+                self.assertEqual(bool(iso._other_blockers(trial=False, live_desk=True)), blocked)
+            scan.return_value = ""
+            with self.assertRaises(RuntimeError):
+                iso._other_blockers(trial=False, live_desk=True)
+
+
 class ReplayTests(unittest.TestCase):
     def test_live_history_control(self):
         line = "Live history verified held=31 rewind=30 live=33 viewer=0\n"
@@ -187,7 +351,7 @@ class ReplayTests(unittest.TestCase):
         image.save(self.frame, compress_level=1)
         self.stop.update(frameSha256=watch.digest(self.frame),
                          pixelsSha256=watch.stops.sha(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()))
-        (self.folder / "unity.log").write_text(DIRECT_PLANTS + scene_log(size) + "Ridge readback sync\n")
+        (self.folder / "unity.log").write_text(ROUTED_PLANTS + scene_log(size) + "Ridge readback sync\n")
 
     def test_input_to_motion_receipt(self):
         host, opening, saved = "a"*64, "b"*32, "c"*32
@@ -700,7 +864,7 @@ class ReplayTests(unittest.TestCase):
         def capture(args, folder, config, plan, available):
             (folder / "stop.json").write_text(json.dumps(self.stop))
             (folder / self.frame.name).write_bytes(self.frame.read_bytes())
-            text = native_startup() + (self.folder / "unity.log").read_text().removeprefix(DIRECT_PLANTS)
+            text = native_startup() + (self.folder / "unity.log").read_text().removeprefix(ROUTED_PLANTS)
             (folder / "unity.log").write_text(text)
             return watch.watch_graphics.confirm(folder, args, text, "IL2CPP", None)["features"]
         output = self.folder / "captured"
@@ -1538,7 +1702,7 @@ class WorkloadTests(unittest.TestCase):
         control = report["fixed"]["configurationComparison"]
         self.assertEqual(control["declaredDifferences"]["graphicsSwitches"], ["-force-gfx-jobs", "native"])
         self.assertEqual(control["observed"]["architecture"], "arm64")
-        self.assertEqual(control["observed"]["paths"]["plants"], "direct")
+        self.assertEqual(control["observed"]["paths"]["plants"], "routed")
         self.assertEqual(control["executions"]["plantProbeRows"], 1)
         self.assertEqual(control["executions"]["plants"], 2)
         self.assertFalse(control["diagnostic"])
@@ -1578,7 +1742,7 @@ class WorkloadTests(unittest.TestCase):
                               ("scale=1 fps", "scale=0.9 fps"), ("target=60", "target=30"),
                               ("NativeGraphicsJobs", "SingleThreaded"), ("workers=1", "workers=2"),
                               ("shared RG16", "separate RGBA32 overlay"), ("trace mesh True", "trace mesh False"),
-                              ("plant path direct", "plant path alternate"), ("indexed=0", "indexed=1")):
+                              ("plant path routed", "plant path alternate"), ("indexed=0", "indexed=1")):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 self.assertIn(before, original)
                 path.write_text(original.replace(before, after))
@@ -2223,6 +2387,41 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(cycle["cpuHitches"]["over33ms"], 2)
         self.assertEqual(cycle["cpuHitches"]["longestRun"], 1)
         self.assertEqual(cycle["cpuHitches"]["peak"]["stamp"], 112)
+
+    def test_pinned_allocation_is_exclusive_and_cannot_be_timing(self):
+        # The ordinary viewer may spend several Unity frames awaiting one
+        # readback. Keep the same player inputs and the same guarded lease.
+        base = ["--lobby", "--configuration", "defaults", "--cycles", "1", "--ticks", "60",
+                "--output", str(self.folder)]
+        pin = ["--seed", "23891", "--starts", "2"]
+        with patch.dict(os.environ, {}, clear=True):
+            normal = watch.parse_case(base + pin)
+            check = watch.parse_case(base + pin + ["--allocation-only"])
+            self.assertEqual(watch.resource_for(check), "measure")
+            self.assertEqual(watch_defaults.controls(vars(normal)), watch_defaults.controls(vars(check)))
+            self.assertFalse(watch_defaults.diagnostic_run(normal, "IL2CPP", {}))
+            self.assertTrue(watch_defaults.diagnostic_run(check, "IL2CPP", {}))
+            for flags in ([], pin[:2], pin[2:], *(pin + option.split() for option in
+                          ("--timing", "--gpu", "--no-record", "--view west", "--speed 2",
+                           "--ticks 61", "--verify-live-issues", "--cycles 2", "--configuration fixed"))):
+                with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises((ValueError, SystemExit)):
+                    watch.parse_case(base + ["--allocation-only"] + flags)
+            with patch.dict(os.environ, CROSSING_GPU_TAGS="1"), self.assertRaises(ValueError):
+                watch.parse_case(base + pin + ["--allocation-only"])
+
+    def test_allocation_waits_require_first_free_frame_and_actual_completion(self):
+        # Derive only blocked intervals from camera markers. Never fabricate
+        # wall-clock samples for them, including when completion is immediate.
+        pairs = [(1, 7), (7, 7), (8, 10)]
+        self.assertEqual(watch.live_viewer_waits("", pairs, True), 6)
+        for frame in (6, 8):
+            with self.subTest(frame=frame), self.assertRaises(ValueError):
+                watch.live_viewer_waits("", [(1, 7), (frame, 9)], True)
+        with self.assertRaises(ValueError):
+            watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000, allocation=("", ""))
+        self.frames.write_text(self.frames.read_text().replace("\n1,11,", "\n1,10,"))
+        with self.assertRaisesRegex(ValueError, "Missing or reordered poll"):
+            watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
 
     def test_dropped_poll_cannot_bridge_hitches(self):
         rows = self.frames.read_text().splitlines()

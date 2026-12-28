@@ -8,7 +8,18 @@ namespace Crossing
     // masters, LOD groups and glass live in Resources/Valley/Kits.
     internal static class RidgeCampusArt
     {
-        private const float Kerb=.18f;
+        internal const float Kerb=.18f;
+        // The physical entrance axes are shared by the authored kits and
+        // the grading cut. All offsets below are unscaled local metres.
+        private const float RingLoading=0, TerraceLift=0, TerraceHall=-15, TerraceLoading=17.4f,
+            ServiceLift=-9.65f, ServiceDesk=-5.15f, ServiceArch=-.42f, PlantLoading=-4.27f;
+        private static readonly float[] ringFront={RingLoading}, terraceFront={TerraceLift,TerraceHall,TerraceLoading},
+            serviceFront={ServiceLift,ServiceDesk,ServiceArch}, plantFront={PlantLoading};
+        internal static System.ReadOnlySpan<float> Front(int part) => part switch
+        {
+            1=>ringFront, 2=>terraceFront, 3=>serviceFront, 4=>plantFront,
+            _=>System.ReadOnlySpan<float>.Empty
+        };
         private const float Turn=2*Mathf.PI;
         private static Vector3 V(float x,float y,float z)=>new Vector3(x,y,z);
         private static Transform Child(Transform root,string name,Vector3 position=default,float yaw=0)
@@ -143,7 +154,7 @@ namespace Crossing
             if(seated)
             {
                 RidgeKit.Place(t,"CampusRing",Vector3.zero,works);
-                RidgeKit.Place(t,"DockCanopyFS",V(0,.18f,-12.08f),works);
+                RidgeKit.Place(t,"DockCanopyFS",V(RingLoading,Kerb,-12.08f),works);
                 RidgeKit.Place(t,"FreightRack",V(-.26f,.165f,-11.58f),works);
                 RidgeKit.Place(t,"AssayTray",V(.6f,.18f,-13.43f),works);
                 RidgeKit.Place(t,"QuayReel",V(3.38f,.69f,-12.24f),works);
@@ -205,11 +216,11 @@ namespace Crossing
         {
             var t=Child(root,"CU-K02 · Occupied terrace");
             RidgeKit.Place(t,"CampusTerrace",Vector3.zero,works);
-            LiftBay(t,works,0,-6.29f);
+            LiftBay(t,works,TerraceLift,-6.29f);
             // The artist-authored threshold has an open street face at +Z.
             // Retain its per-slot materials, including all five glass panes.
-            RidgeKit.PlaceMarketRow(t,V(-15,Kerb,-4.42f),Quaternion.Euler(0,180,0),useLiveLayer:true);
-            Kit(t,"DockCanopyCU",works,17.4f,Kerb,-6.47f);
+            RidgeKit.PlaceMarketRow(t,V(TerraceHall,Kerb,-4.42f),Quaternion.Euler(0,180,0),useLiveLayer:true);
+            Kit(t,"DockCanopyCU",works,TerraceLoading,Kerb,-6.47f);
             Desk(t,works,10.4f,-4.56f);
             Kit(t,"FreightRack",works,17.4f,Kerb-.015f,-5.17f);
             Kit(t,"FreightRack",works,24.4f,Kerb-.015f,-4.11f);
@@ -226,9 +237,9 @@ namespace Crossing
         {
             var t=Child(root,"CU-K01 · Service depot");
             RidgeKit.Place(t,"CampusService",Vector3.zero,works);
-            LiftBay(t,works,-9.65f,-4.04f);
-            Desk(t,works,-5.15f,-4.58f);
-            Kit(t,"CommandArchCU",works,-.42f,Kerb,-5.15f);
+            LiftBay(t,works,ServiceLift,-4.04f);
+            Desk(t,works,ServiceDesk,-4.58f);
+            Kit(t,"CommandArchCU",works,ServiceArch,Kerb,-5.15f);
             Kit(t,"FreightRack",works,10.55f,Kerb-.015f,-4.99f);
             // Keep the receiving shutter and the public entrance clear.
             Kit(t,"QuayDolly",works,3.57f,Kerb,-4.9f,90);
@@ -242,7 +253,7 @@ namespace Crossing
         {
             var t=Child(root,"CU-K03 · Isolated works");
             RidgeKit.Place(t,"CampusPlant",Vector3.zero,works);
-            Kit(t,"DockCanopyCU",works,-4.27f,Kerb,-4.24f);
+            Kit(t,"DockCanopyCU",works,PlantLoading,Kerb,-4.24f);
             Kit(t,"FreightRack",works,5.56f,Kerb-.015f,-3.35f);
             Kit(t,"FreightRack",works,5.56f,Kerb-.015f,-5.6f);
             Kit(t,"QuayReel",works,5.43f,Kerb+.51f,-7.45f,90);

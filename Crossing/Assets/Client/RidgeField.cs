@@ -182,8 +182,10 @@ namespace Crossing
         private int skyLimit=2;
         private int skyFrames;
         private string arcDigest="";
+        private DuelDesk.LandscapeCuts? regionCuts;
         private bool settledMirror;
-        internal void ArmSkyCommand(string approvedDigest, RidgeMap approvedSurvey, bool materialTriad)
+        internal void ArmSkyCommand(string approvedDigest, RidgeMap approvedSurvey, bool materialTriad,
+            DuelDesk.LandscapeCuts? cuts)
         {
             if(pilotSurvey!=null || skyFrames!=0 || ProbeInFlight || surveyReflections.Attempted!=0 ||
                string.IsNullOrEmpty(approvedDigest) || Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_SHA256")!=approvedDigest)
@@ -192,8 +194,12 @@ namespace Crossing
             bool motion=VariableMirror(approvedDigest) || approvedDigest==ConfluenceDigest;
             if(materialTriad ? motion || permit!="1" : permit!=null)
                 throw new InvalidOperationException("Unqualified material study.");
+            if(cuts!=null && (materialTriad || motion || approvedDigest!=DuelDesk.LandscapeCuts.Origin ||
+               !DuelView.AdmittedLandscape(approvedSurvey,905595137)))
+                throw new InvalidOperationException("Unqualified regional camera study.");
+            regionCuts=cuts;
             plants.AdmitCoverage(approvedDigest);
-            if(materialTriad) skyLimit=5; // settle, original, two alternatives, restored original
+            if(materialTriad || cuts!=null) skyLimit=5; // settle, original, two samples, restored original
             if(motion)
             {
                 arcDigest=approvedDigest;
@@ -347,6 +353,7 @@ namespace Crossing
             RenderSettings.ambientEquatorColor = new Color(.52f,.49f,.44f);
             RenderSettings.ambientGroundColor = new Color(.41f,.378f,.328f);
             Company = new RidgeCompany(valley);
+            CameraPath.BindCompany(Company);
             industry = new RidgeIndustry(root,this,valley.CampusFoliage);
             CameraPath.BindIndustry(industry);
             specialists = new RidgeSpecialistView(root,industry,valley,shroud.ExposureQueue);
@@ -1725,11 +1732,12 @@ namespace Crossing
                    !ReferenceEquals(layout.Survey,pilotSurvey) ||
                    layout.Width!=pilotSurvey.Width || layout.Height!=pilotSurvey.Height)
                     throw new InvalidOperationException("Unqualified landscape.");
-                if(arcDigest.Length!=0)
+                if(arcDigest.Length!=0 || regionCuts!=null)
                 {
                     // Include the first, uncaptured settle. Reject drift before staging any work.
                     int index=Math.Max(0,skyFrames-1);
-                    var p=MotionPose(arcDigest,pilotSurvey,index);
+                    var p=regionCuts?.Pose(index) ?? MotionPose(arcDigest,pilotSurvey,index);
+                    if(regionCuts!=null) plants.AdmitCoverage(DuelDesk.LandscapeCuts.Digest(index));
                     var orientation=Quaternion.Euler(p.pitch,p.yaw,0);
                     var eye=p.focus-orientation*Vector3.forward*p.range;
                     if(!((CameraPath.SurveyCentre-p.focus).sqrMagnitude<.000001f &&
@@ -1754,12 +1762,13 @@ namespace Crossing
                 if(arcDigest.Length!=0 && !reflected && MirrorRequired(arcDigest,Math.Max(0,skyFrames-2)))
                     throw new InvalidOperationException("Missing expected motion mirror.");
                 if(skyFrames==1) settledMirror=reflected;
-                else if((skyFrames==2 || arcDigest.Length==0) && reflected!=settledMirror)
+                else if((skyFrames==2 || (arcDigest.Length==0 && (regionCuts==null || skyFrames==skyLimit))) &&
+                    reflected!=settledMirror)
                     throw new InvalidOperationException("Water coverage changed at the identical motion origin.");
             }
 #endif
             valley.PreparePlantViews(Lens,rig.DeckMirror,edge,plants,match);
-            plants.Begin(Lens,!workload.Speculate,acquire,rig.DeckMirror);
+            plants.Begin(Lens,!workload.Speculate,acquire,rig.DeckMirror,motion);
             var ground=shroud.BeginFrame(match,fullMap);
             valley.FrameShops(plants,UnitTime,workload.Foliage,ground);
             foreach(var actor in leads)

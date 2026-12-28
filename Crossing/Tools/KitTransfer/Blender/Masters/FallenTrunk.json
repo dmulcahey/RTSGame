@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "669d3bbe9908bd3fdb4928579697be2e566a0c690cb622e09982e101c70a6d94",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FallenTrunk.prefab": "888024990279039026888dab2f1f7fb41e5415616c81ab02c125a6036710bd47",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FallenTrunk.prefab.meta": "b938f7fb2505709c1a46ec0c995fd680a7ab2e8d03c48dfcfb5012b001542029",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FallenTrunk_LOD0.asset": "88819ceddabe5ca7a6c1dd3a187b50f100b85e8e48a1637f932d32dec7ceb184",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FallenTrunk_LOD0.asset.meta": "b24fb5fd54627603e2e046a6b4f96c1a6ea9a195a39a9071425b8addf26d0248",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FallenTrunk_LOD1.asset": "af7a87b3182dd28411be4a730253a12c3aa23ee6cfa5aa2345d2029b4e532fec",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/FallenTrunk_LOD1.asset.meta": "56265aaad622f3d5fe3e54cea0e3a364bbf268500c050a890838a725906d3a1e"
+  },
+  "levels": [
+    "FallenTrunk_LOD0",
+    "FallenTrunk_LOD1"
+  ],
+  "name": "FallenTrunk",
+  "version": 1
+}

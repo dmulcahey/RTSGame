@@ -9,16 +9,16 @@ from unittest.mock import patch
 import watch_experiment as experiment
 
 
-# A synthetic direct path fixture shared across fresh, retained and stop checks.
-DIRECT_PLANTS = (
-    "Ridge plant path direct\n"
+# A synthetic viewer path fixture shared across fresh, retained and stop checks.
+ROUTED_PLANTS = (
+    "Ridge plant path routed\n"
     "PUBLIC BOUNDS frame=1 rows=1 batches=1 indices=3 casters=0 faces=3,0,0,0,0,0\n"
     "PILOT PLANTS sites=4 rows=3 batches=1 indices=9 casters=3 faces=12\n"
     "PILOT PLANT ROUTING mirror=True casterRejects=0 components=2 directOnly=1 reflectedOnly=1 shared=0 "
     "shadowOnly=0 crossShadows=0 rejectedAfterSelection=1 submittedRows=2 draws=2 indices=6 casterIndices=3 "
     "shadowRows=0 fullShadowOnlyIndices=0 reducedRows=0 savedIndices=0 shadowOnlyIndices=0 "
     "directColorIndices=3 reflectedColorIndices=3 directCasterIndices=3 reflectedCasterIndices=0\n"
-    "PILOT PLANTS DIRECT rows=2 batches=2 indices=6 casters=3 allocatedPoseBytes=128 catalogueRows=0\n"
+    "PILOT PLANTS PACKED rows=2 batches=2 indices=6 casters=3 allocatedPoseBytes=128 catalogueRows=0 indexedMain=0 indexedMirror=0 plan=direct\n"
     "Ridge plant submissions indexed=0 direct=2 probes=1\n"
     "Plant completion fences=0 readbacks=1 pending=0 errors=0 deferredFenceFrames=0\n")
 
@@ -83,7 +83,8 @@ class LandscapeLightTests(unittest.TestCase):
         import watch
         empty = [0]*4
         args = dict(schema=2, heath=empty, grove=empty, succession=0, receiver=0)
-        measured = dict(study="", receiver=0, succession=0,
+        measured = dict(study="", receiver=0, succession=0, centre=dict(x=0, z=0),
+                        turns=dict.fromkeys("xyzw",0), region=dict.fromkeys("xyzw",0),
                         heath=dict.fromkeys("xyzw", 0), grove=dict.fromkeys("xyzw", 0),
                         climate=dict.fromkeys("xyzw", 0), rainVertices=0, cloud=0, bank=.08, weatherEV=0, sun=3.76)
         rays = dict(Low=(-.001329069,.989543021,-.143942207,-.009136798),
@@ -104,6 +105,57 @@ class LandscapeLightTests(unittest.TestCase):
                         watch.observed_study(row, look, "")
         with self.assertRaises(ValueError):
             watch.checked_study(json.dumps(dict(args, sky="Low", receiver=1)).encode())
+        # Cloud redistributes one daylight key before any film or grading.
+        # Guard the loaded light independently of sky labels and post EV.
+        for name in ("Overcast", "Rain"):
+            wet = name == "Rain"
+            look = watch.checked_study(json.dumps(dict(args, sky=name)).encode())
+            row = dict(measured, treatment=name, key=dict(zip("xyzw", rays["Day"])),
+                       climate=dict(zip("xyzw", (1,1,0,0) if wet else empty)),
+                       rainVertices=110592 if wet else 0, cloud=1, bank=.16,
+                       weatherEV=-.25 if wet else 0, sun=measured["sun"]*.73)
+            watch.observed_study(row, look, "")
+            for drift in (dict(sun=row["sun"]/2), dict(sun=measured["sun"]), dict(weatherEV=.25)):
+                with self.subTest(sky=name, drift=drift), self.assertRaisesRegex(ValueError, "reach the renderer"):
+                    watch.observed_study(dict(row, **drift), look, "")
+
+
+    # A relabelled or misplaced visual treatment could win at another site.
+    # Check all families, the edge wrap and refusals before reserving a player.
+    def test_regional_survey_at_fixed_points(self):
+        import watch
+        args = dict(schema=2, sky="Day", heath=[0]*4, grove=[0]*4, succession=0, receiver=0)
+        blank = dict.fromkeys("xyzw",0)
+        row = dict(study="a"*64, treatment="Day", receiver=0, succession=0, heath=blank, grove=blank,
+                   climate=blank, rainVertices=0, cloud=0, bank=.08, weatherEV=0, sun=3.76,
+                   key=dict(zip("xyzw",(-.065769323,.931794727,-.215121763,-.284878237))))
+        def study(turns,**kwargs):
+            return watch.checked_study(json.dumps({**args, "turns":turns, **kwargs}).encode())
+        for x,z,anchor in [(299,1062,[1,-1,0]),(-258,1078,[-1,0,1]),(136,449.5,[-1,0,1])]:
+            for turn in ([1]*4, [2]*4, [3]*4, [1,3,1,2]):
+                look = study(turn)
+                actual = dict(row,centre=dict(x=x,z=z),turns=dict(zip("xyzw",turn)),
+                              region=dict(zip("xyzw",[anchor[t-1] for t in turn])))
+                watch.observed_study(actual,look,row["study"])
+                for name in ("turns","region"):
+                    bad = dict(actual[name])
+                    bad["z"] = (2 if bad["z"]==1 else 1) if name=="turns" else (1 if not bad["z"] else 0)
+                    with self.assertRaisesRegex(ValueError,"region"):
+                        watch.observed_study({**actual,name:bad},look,row["study"])
+        for invalid in (None,0,[],[1,2,3],[1]*5,[0]*4,[-1]*4,[True]*4,[2.5]*4,[4]*4):
+            with self.assertRaises(ValueError):
+                study(invalid)
+        for change in (dict(receiver=2),dict(succession=.5),dict(grove=[1]*4),
+                       dict(heath=[1]*4),dict(groveAlternatives=[])):
+            with self.assertRaises(ValueError):
+                study([1]*4,**change)
+        # Interpolation on both sides of the cyclic seam must be continuous.
+        from math import isfinite
+        for turn in (1,2,3):
+            values = [watch.study_region(turn,k*.25,500) for k in range(-5600,5601)]
+            self.assertTrue(all(isfinite(v) and -1<=v<=1 for v in values))
+            self.assertEqual((min(values),max(values)),(-1,1))
+            self.assertLess(max(abs(a-b) for a,b in zip(values,values[1:])),.025)
 
 
 class ExperimentTests(unittest.TestCase):
@@ -407,12 +459,12 @@ class ExperimentTests(unittest.TestCase):
                     self.env={"CROSSING_EXPERIMENT":str(self.input),key:value}
                     self.prepare(traces="mesh")
 
-    def test_direct_plant_evidence_reconciles_batches_and_completion(self):
-        self.assertEqual(experiment.direct_plants(DIRECT_PLANTS),
-                         dict(path="direct",viewerRows=2,probeRows=1,passes=1,emptyPasses=0))
-        for old,new in (("plant path direct","plant path other"),("indexed=0","indexed=1"),
+    def test_routed_plant_evidence_reconciles_batches_and_completion(self):
+        self.assertEqual(experiment.routed_plants(ROUTED_PLANTS),
+                         dict(path="routed",plans={"direct":1},indexedMain=0,indexedMirror=0,viewerRows=2,probeRows=1,passes=1,emptyPasses=0))
+        for old,new in (("plant path routed","plant path other"),("indexed=0","indexed=1"),
                         ("direct=2","direct=0"),("probes=1","probes=2"),("PUBLIC BOUNDS","OMITTED"),
-                        ("PLANTS DIRECT","OMITTED"),("submittedRows=2","submittedRows=1"),
+                        ("PLANTS PACKED","OMITTED"),("submittedRows=2","submittedRows=1"),
                         ("catalogueRows=0","catalogueRows=3"),("allocatedPoseBytes=128","allocatedPoseBytes=64"),
                         ("directOnly=1","directOnly=9"),("mirror=True","mirror=False"),
                         ("rows=1 batches=1","rows=1 batches=0"),("indices=3 casters=0","indices=0 casters=0"),
@@ -422,19 +474,46 @@ class ExperimentTests(unittest.TestCase):
                         ("Plant completion","Plant BRG groups=1\nPlant completion"),
                         ("Plant completion","Plant draws Unknown\nPlant completion")):
             with self.subTest(old=old),self.assertRaises(ValueError):
-                self.assertIn(old,DIRECT_PLANTS)
-                experiment.direct_plants(DIRECT_PLANTS.replace(old,new))
+                self.assertIn(old,ROUTED_PLANTS)
+                experiment.routed_plants(ROUTED_PLANTS.replace(old,new))
         with self.assertRaises(ValueError):
-            experiment.direct_plants(DIRECT_PLANTS*2)
+            experiment.routed_plants(ROUTED_PLANTS*2)
         # A stop can face bare water. A public probe cannot earn viewer credit.
-        zero = DIRECT_PLANTS.replace("direct=2","direct=0").replace("rows=3 batches=1 indices=9 casters=3 faces=12",
+        zero = ROUTED_PLANTS.replace("direct=2","direct=0").replace("rows=3 batches=1 indices=9 casters=3 faces=12",
                 "rows=0 batches=0 indices=0 casters=0 faces=0").replace("components=2 directOnly=1 reflectedOnly=1",
                 "components=0 directOnly=0 reflectedOnly=0").replace("rejectedAfterSelection=1","rejectedAfterSelection=0")
         zero = zero.replace("submittedRows=2 draws=2","submittedRows=0 draws=0").replace("rows=2 batches=2","rows=0 batches=0")
         zero = zero.replace("indices=6 caster","indices=0 caster").replace("casterIndices=3","casterIndices=0").replace("casters=3","casters=0")
         zero = zero.replace("ColorIndices=3","ColorIndices=0").replace("CasterIndices=3","CasterIndices=0")
-        self.assertEqual(experiment.direct_plants(zero),
-                         dict(path="direct",viewerRows=0,probeRows=1,passes=1,emptyPasses=1))
+        self.assertEqual(experiment.routed_plants(zero),
+                         dict(path="routed",plans={"direct":1},indexedMain=0,indexedMirror=0,viewerRows=0,probeRows=1,passes=1,emptyPasses=1))
+
+    def test_single_lens_plant_traffic_is_exclusive_and_retired(self):
+        mixed=ROUTED_PLANTS.replace("indexedMirror=0 plan=direct","indexedMirror=1 plan=indexed").replace(
+            "indexed=0 direct=2","indexed=1 direct=1")
+        observed=experiment.routed_plants(mixed)
+        self.assertEqual((observed["indexedMain"],observed["indexedMirror"],observed["viewerRows"]),(0,1,2))
+        self.assertEqual(observed["plans"],{"indexed":1})
+        # Every accepted viewer claim owns a separate completion tail.
+        first=mixed.index("PILOT PLANTS sites=")
+        end=mixed.index("Ridge plant submissions")
+        twice=(mixed[:end]+mixed[first:]).replace("indexed=1 direct=1","indexed=2 direct=2")
+        with self.assertRaises(ValueError):
+            experiment.routed_plants(twice)
+        self.assertEqual(experiment.routed_plants(twice.replace("fences=0","fences=1"))["plans"],{"indexed":2})
+        with self.assertRaises(ValueError):
+            experiment.routed_plants(ROUTED_PLANTS.replace("plan=direct","plan=retiring"))
+        for reason in ("lobby","pressure","size","unavailable","busy"):
+            status=experiment.routed_plants(ROUTED_PLANTS.replace("plan=direct","plan="+reason))
+            self.assertEqual(status["plans"],{reason:1})
+            self.assertEqual(status["indexedMain"]+status["indexedMirror"],0)
+        for old,new in (("indexedMirror=1","indexedMirror=2"),("plan=indexed","plan=direct"),
+                        ("direct=1","direct=2"),("indexed=1","indexed=0"),("readbacks=1","readbacks=0"),
+                        ("indexedMain=0","indexedMain=1"),("pending=0","pending=1"),
+                        ("reflectedOnly=1","reflectedOnly=0"),("casters=3 allocated","casters=6 allocated")):
+            self.assertIn(old,mixed)
+            with self.subTest(rejected=new),self.assertRaises(ValueError):
+                experiment.routed_plants(mixed.replace(old,new))
 
     def test_exact_launch_and_refuse_fallback(self):
         raw = self.prepare(traces="graph", visibility="shared", wear="full")

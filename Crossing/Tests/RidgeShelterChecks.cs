@@ -45,7 +45,7 @@ namespace Crossing
             }
         }
 
-        internal int[] PlugDoors(int siteId)
+        internal int[] PlugDoors(int siteId, bool guardsOnly = false)
         {
             using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
@@ -57,12 +57,13 @@ namespace Crossing
                 // A returning Patrol needs a wider opening than one Worker.
                 // Put a Patrol at the first exit, so removing that single
                 // body leaves room for either crew without moving neighbours.
-                var kind=ids.Count==0 ? Hull.Patrol : Hull.Worker;
+                // A conversion test must keep every worker absent.
+                var kind=guardsOnly || ids.Count==0 ? Hull.Patrol : Hull.Worker;
                 var exit=SiteExit(host,i,kind);
                 if(GroundDoorOpen(host,host,kind,exit,false))
                     ids.Add(RidgeAdd(host.Seat,kind,exit).Id);
             }
-            if(ids.Count==0 || ReleaseDoor(host,host,Hull.Worker,false,out _) ||
+            if(ids.Count==0 || (!guardsOnly && ReleaseDoor(host,host,Hull.Worker,false,out _)) ||
                 ReleaseDoor(host,host,Hull.Patrol,false,out _))
                 throw new InvalidOperationException($"Fixture could not block the exits of #{siteId}");
             return ids.ToArray();

@@ -13,8 +13,11 @@ namespace Crossing
         {
             var hq=Find(home)!;
             var map=CurrentPassages;
-            int side=BankOf(seat)==0 ? 1 : -1;
+            int inward=BankOf(seat)==0 ? 1 : -1;
             const int pitch=RidgeMap.ReliefPitch;
+            // The valley can run between the base and the main channel.
+            // Survey both flanks, retaining the required lateral separation.
+            foreach(int side in new[]{inward,-inward})
             for(int dx=SupplySector+pitch;dx<=2*SupplySector;dx+=pitch)
             for(int i=0;i<=2*(SupplySector/pitch);i++)
             {

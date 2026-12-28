@@ -33,7 +33,12 @@ namespace Crossing
             // Count every active LOD and each repeated material, with no occlusion
             // or backface discount. Screen-space effects aren't mesh submissions.
             internal const int InlandPages=128;
-            internal const long BankIndices=(1L<<24)-1,InlandIndices=InlandPages*ushort.MaxValue;
+            // The dry picker is uploaded separately AND appended to the bank.
+            // A 24-bit split is not a device limit. Keep both original totals,
+            // the inland pages and the independent parcel bake ceiling.
+            private const long BakeIndices=(1L<<24)-1,InlandIndices=InlandPages*ushort.MaxValue;
+            private const long UploadIndices=DryIndices+BakeIndices,DrawIndices=BakeIndices+InlandIndices;
+            private const int VertexBytes=44; // ValleyMesh.SurfaceVertex, verified again on the actual mesh.
             private const string Bank="Tidal approaches and waterline strata";
             private const string Stone="Inland stone ";
             // ValleyScene.Lamp: transfer, two sets of inspection/tower/pier,
@@ -78,41 +83,117 @@ namespace Crossing
                     throw new InvalidOperationException("Wrong survey or mismatched public ground textures.");
             }
             private static readonly EntityId[] uploaded=new EntityId[InlandPages];
-            private static long producedDry,producedBank,producedInland;
+            private static long producedInland;
+            private static TerrainBuffer producedDry,producedBank,viewerBank;
+            private static EntityId viewerShore;
             private static int producedPages;
             private static void BoundIdentity(long expected,long measured,int parts)
             {
                 if(expected<=0 || measured!=expected || parts!=1)
                     throw new InvalidOperationException($"Incomplete survey upload {measured}/{expected} in {parts} parts.");
             }
-            internal static void Page(int ordinal,int count,Mesh mesh)
+            internal readonly struct TerrainBuffer
+            {
+                internal readonly int Vertices,Elements;
+                internal int Width => Vertices>ushort.MaxValue ? sizeof(int) : sizeof(ushort);
+                internal long Bytes => (long)Vertices*VertexBytes+(long)Elements*Width;
+
+                internal TerrainBuffer(ValleyMesh source)
+                    : this(source.VertexCount,source.IndexCount,ValleyMesh.SurveyBufferLimit) { }
+                internal TerrainBuffer(int vertices,int elements,long limit)
+                {
+                    if(!ValleyMesh.FitsTerrainBuffers(vertices,elements,limit))
+                        throw new InvalidOperationException($"Terrain buffer refused {vertices} vertices, {elements} indices, limit={limit}.");
+                    Vertices=vertices; Elements=elements;
+                }
+                internal void Check(Mesh mesh)
+                {
+                    if(!mesh || mesh.vertexCount!=Vertices || mesh.vertexBufferCount!=1 ||
+                       mesh.GetVertexBufferStride(0)!=VertexBytes ||
+                       mesh.indexFormat!=(Width==sizeof(int) ? IndexFormat.UInt32 : IndexFormat.UInt16) ||
+                       mesh.subMeshCount!=1 || mesh.GetTopology(0)!=MeshTopology.Triangles ||
+                       mesh.GetIndexStart(0)!=0 || mesh.GetBaseVertex(0)!=0)
+                        throw new InvalidOperationException("Unexpected uploaded terrain layout.");
+                    BoundIdentity(Elements,mesh.GetIndexCount(0),mesh.subMeshCount);
+                }
+            }
+
+            internal static TerrainBuffer BeforePage(int ordinal,ValleyMesh page)
             {
                 if(ordinal==1) { producedInland=0; producedPages=0; }
-                if(ordinal!=producedPages+1 || ordinal>InlandPages || count<=0 || count>ushort.MaxValue ||
+                int count=page.IndexCount;
+                if(ordinal!=producedPages+1 || ordinal>InlandPages || count!=page.VertexCount || count>ushort.MaxValue ||
                    count%3!=0 || producedInland!=(long)(ordinal-1)*ushort.MaxValue)
                     throw new InvalidOperationException($"Unexpected stone page {ordinal} of {count} indices.");
-                BoundIdentity(count,mesh.GetIndexCount(0),mesh.subMeshCount);
-                uploaded[producedPages++]=mesh.GetEntityId();
-                producedInland=checked(producedInland+count);
+                return new TerrainBuffer(page);
             }
-            internal static void Built(RidgeMap map,int dry,int bank,Mesh ground,Mesh visual,Material stone)
+            internal static void Page(TerrainBuffer page,Mesh mesh)
             {
-                BoundIdentity(dry,ground.GetIndexCount(0),ground.subMeshCount);
-                BoundIdentity(bank,visual.GetIndexCount(0),visual.subMeshCount);
-                if(!Admitted(dry,DryIndices) || !Admitted(bank-dry,BankIndices-dry))
-                    throw new InvalidOperationException($"Unexpected terrain allocation pages dry={dry} bank={bank}.");
-                CheckSource(bank,producedInland,producedPages);
+                page.Check(mesh);
+                uploaded[producedPages++]=mesh.GetEntityId();
+                producedInland=checked(producedInland+page.Elements);
+            }
+            private static void CheckAllocation(TerrainBuffer dry,TerrainBuffer bank,long inland,int pages)
+            {
+                CheckSource(bank.Elements,inland,pages);
+                // Upper bound before pooling was one unique vertex per index.
+                // Inland pages always have an equal number of 16-bit elements.
+                const int large=VertexBytes+sizeof(int),small=VertexBytes+sizeof(ushort);
+                if(!Admitted(dry.Elements,DryIndices) || bank.Elements<=dry.Elements ||
+                   (long)dry.Elements+bank.Elements>UploadIndices ||
+                   dry.Bytes+bank.Bytes>UploadIndices*large ||
+                   bank.Bytes+inland*small>BakeIndices*large+InlandIndices*small)
+                    throw new InvalidOperationException($"Unexpected terrain allocation dry={dry.Elements} bank={bank.Elements} inland={inland}.");
+            }
+            internal static (TerrainBuffer Dry,TerrainBuffer Bank) BeforeBake(ValleyMesh.TidalBank source,int pages)
+            {
+                var dry=new TerrainBuffer(source.Ground);
+                var bank=new TerrainBuffer(source.Surface);
+                if(pages!=producedPages) throw new InvalidOperationException("Missing current inland pages.");
+                CheckAllocation(dry,bank,producedInland,pages);
+                return (dry,bank);
+            }
+            internal static void Built(RidgeMap map,(TerrainBuffer Dry,TerrainBuffer Bank) source,
+                Mesh ground,Mesh visual,Material stone)
+            {
+                source.Dry.Check(ground);
+                source.Bank.Check(visual);
                 producedColumns=Columns((map.Width,map.Height));
                 picker=ground.GetEntityId();shore=visual.GetEntityId();
                 groundMaterial=stone.GetEntityId();
                 boundPair=false;
-                producedDry=dry;producedBank=bank;
-                Debug.Log($"LANDSCAPE SOURCE dry={dry} bank={bank} inland={producedInland} pages={producedPages}");
+                producedDry=source.Dry;producedBank=source.Bank;
+                viewerBank=producedBank;viewerShore=shore;
+                Receipt("SOURCE",producedBank);
+            }
+            private static void Receipt(string stage,TerrainBuffer bank) =>
+                Debug.Log($"LANDSCAPE {stage} dry={producedDry.Elements} bank={bank.Elements} inland={producedInland} pages={producedPages} "+
+                    $"dryVertices={producedDry.Vertices} bankVertices={bank.Vertices} stride={VertexBytes} dryWidth={producedDry.Width} bankWidth={bank.Width} "+
+                    $"uploadBytes={producedDry.Bytes+bank.Bytes} limit={ValleyMesh.SurveyBufferLimit}");
+
+            internal static TerrainBuffer BeforeApron(Mesh ground,Mesh original,Mesh current,ValleyMesh? clipped)
+            {
+                if(!ground.GetEntityId().Equals(picker) || !original.GetEntityId().Equals(shore) ||
+                   !current.GetEntityId().Equals(viewerShore))
+                    throw new InvalidOperationException("Stale survey before apron change.");
+                producedDry.Check(ground);
+                producedBank.Check(original);
+                viewerBank.Check(current);
+                var next=clipped==null ? producedBank : new TerrainBuffer(clipped);
+                CheckAllocation(producedDry,next,producedInland,producedPages);
+                return next;
+            }
+            internal static void BindApron(MeshFilter owner,Mesh mesh,TerrainBuffer next)
+            {
+                next.Check(mesh);
+                owner.sharedMesh=mesh;
+                viewerBank=next; viewerShore=mesh.GetEntityId();
+                Receipt("APRON",next);
             }
             private static void GroundBounds(ValleyComposite.Plan plan,long dry,long total,int columns)
             {
                 if(plan.FirstMip!=0 || !Shape(plan.Width,plan.Height,columns) ||
-                   !Admitted(dry,DryIndices) || total<=dry || total>BankIndices || total%3!=0)
+                   !Admitted(dry,DryIndices) || total<=dry || total>BakeIndices || total%3!=0)
                     throw new InvalidOperationException($"Unexpected landscape ground {plan.Width}x{plan.Height} mip={plan.FirstMip} dry={dry} total={total}.");
             }
 
@@ -132,14 +213,15 @@ namespace Crossing
                     if(mesh.name=="Tidal approaches")
                     {
                         if(!mesh.GetEntityId().Equals(picker) || dry!=0) throw new InvalidOperationException("Duplicate or stale terrain picker.");
-                        BoundIdentity(producedDry,indices,mesh.subMeshCount);
+                        producedDry.Check(mesh);
                         dry=indices;
                     }
                     draws++;
                 }
                 GroundBounds(plan,dry,total,producedColumns);
                 long pair=plan.PairBytes(0);
-                long temporary=(long)plan.Width*plan.Height*12; // observed ARGB32 + D32S8, excluding pool and padding
+                // Logical Metal bytes only, excluding alignment and padding.
+                long temporary=plan.DepthBytes(UnityEngine.Experimental.Rendering.GraphicsFormat.D32_SFloat_S8_UInt);
                 Debug.Log($"LANDSCAPE GROUND draws={draws} triangles={total/3} pairBytes={pair} expectedTempBytes={temporary} size={plan.Width}x{plan.Height}");
             }
 
@@ -256,15 +338,10 @@ namespace Crossing
                     renderer.GetType().Name+" "+renderer.name);
             }
 
-            // A live bank can have an authorized apron cut and a different mesh
-            // identity. Check the currently bound collision and display geometry.
-            private static void LiveBank(Renderer renderer,Mesh mesh,Material stone,long indices)
+            // Public probes restore the uncut survey. The viewer can only use the
+            // exact mesh bound by the last successful authorized apron change.
+            private static void LiveGround(Material stone)
             {
-                if(!stone || mesh.name!=Bank || mesh.subMeshCount!=1 ||
-                   !renderer.TryGetComponent<MeshCollider>(out var collider) ||
-                   !collider.sharedMesh || collider.sharedMesh==mesh ||
-                   !Admitted(Indices(collider.sharedMesh,1),DryIndices) || !Admitted(indices,BankIndices))
-                    throw new InvalidOperationException("Invalid live survey bank or picker.");
                 var (columns,tint,relief)=AttachedGround(stone);
                 float pitch=stone.GetFloat("_ParcelLod");
                 // ValleyComposite.Detach publishes the detail-only route with
@@ -381,20 +458,17 @@ namespace Crossing
                     PlantPass.Valid(bounds);
                     if(r.name==Bank)
                     {
-                        if(mesh is null || bank!=0) throw new InvalidOperationException("Duplicate or missing terrain renderer.");
-                        if(live) LiveBank(r,mesh,materials[0],indices);
-                        else
-                        {
-                            if(!mesh.GetEntityId().Equals(shore) || !materials[0] ||
-                               !materials[0].GetEntityId().Equals(groundMaterial) ||
-                               !r.TryGetComponent<MeshCollider>(out var pickerOwner) || !pickerOwner.sharedMesh ||
-                               !pickerOwner.sharedMesh.GetEntityId().Equals(picker))
-                                throw new InvalidOperationException("Stale public terrain, picker or material.");
-                            BoundIdentity(producedBank,indices,mesh.subMeshCount);
-                            BoundIdentity(producedDry,pickerOwner.sharedMesh.GetIndexCount(0),pickerOwner.sharedMesh.subMeshCount);
-                            if(cube) LiveBank(r,mesh,materials[0],indices);
-                            else BoundGround(materials[0]);
-                        }
+                        if(mesh is null || mesh.name!=Bank || bank!=0 || !mesh.GetEntityId().Equals(live ? viewerShore : shore) ||
+                           !materials[0] || !materials[0].GetEntityId().Equals(groundMaterial) ||
+                           !r.TryGetComponent<MeshCollider>(out var pickerOwner) || !pickerOwner.sharedMesh ||
+                           !pickerOwner.sharedMesh.GetEntityId().Equals(picker))
+                            throw new InvalidOperationException("Stale or duplicate terrain, picker or material.");
+                        var expected=live ? viewerBank : producedBank;
+                        expected.Check(mesh);
+                        BoundIdentity(expected.Elements,indices,mesh.subMeshCount);
+                        producedDry.Check(pickerOwner.sharedMesh);
+                        if(cube || live) LiveGround(materials[0]);
+                        else BoundGround(materials[0]);
                         bank=checked(bank+indices);
                     }
                     else if(r.name.StartsWith(Stone,StringComparison.Ordinal))
@@ -403,9 +477,9 @@ namespace Crossing
                            !int.TryParse(r.name.AsSpan(Stone.Length),out int page) ||
                            page<1 || page>InlandPages || boundPages[page-1]!=0)
                             throw new InvalidOperationException("Duplicate or invalid inland page.");
-                        if(!live && (page>producedPages || !mesh.GetEntityId().Equals(uploaded[page-1]) ||
-                           !materials[0] || !materials[0].GetEntityId().Equals(groundMaterial)))
-                            throw new InvalidOperationException("Stale public inland stone.");
+                        if(page>producedPages || !mesh.GetEntityId().Equals(uploaded[page-1]) ||
+                           !materials[0] || !materials[0].GetEntityId().Equals(groundMaterial))
+                            throw new InvalidOperationException("Stale inland stone.");
                         boundPages[page-1]=(int)indices;
                         pages++;
                         inland=checked(inland+indices);
@@ -447,7 +521,7 @@ namespace Crossing
                 for(int i=0;i<pages;i++)
                     if(boundPages[i]!=(i+1==pages ? inland-(long)i*ushort.MaxValue : ushort.MaxValue))
                         throw new InvalidOperationException("Missing or truncated inland page.");
-                if(!live && (bank!=producedBank || inland!=producedInland || pages!=producedPages))
+                if(bank!=(live ? viewerBank : producedBank).Elements || inland!=producedInland || pages!=producedPages)
                     throw new InvalidOperationException("Bound landscape did not match its own generated geometry.");
                 // Color, depth, normals and motion are separate possible mesh
                 // passes. No implication that all run. No post-process or
@@ -463,12 +537,57 @@ namespace Crossing
 
             internal static void CheckSource(long bank,long inland,int pages)
             {
-                if(!Admitted(bank,BankIndices) || !Admitted(inland,InlandIndices) ||
+                if(!Admitted(inland,InlandIndices) || !Admitted(bank,DrawIndices-inland) ||
                    pages!=(inland-1)/ushort.MaxValue+1)
                     throw new InvalidOperationException($"Unbounded or incomplete landscape geometry: bank={bank} inland={inland} pages={pages}.");
             }
 
 #if UNITY_EDITOR
+            // CPU-only arithmetic controls for the actual collision and display
+            // uploads. Revisit with a layout change or a measured capacity change.
+            internal static void BufferControls()
+            {
+                static void Reject(Action attempt)
+                {
+                    try { attempt(); }
+                    catch(InvalidOperationException) { return; }
+                    throw new InvalidOperationException("Invalid terrain allocation accepted.");
+                }
+                static TerrainBuffer Buffer(int elements) => new(elements,elements,int.MaxValue);
+                var dry=Buffer(DryIndices);
+                var full=Buffer((int)BakeIndices);
+                CheckAllocation(dry,full,InlandIndices,InlandPages);
+                // Fresh menu 8AA64E86. Only the element counts survived the
+                // original refusal. Stage an inland limit and shared vertices.
+                const int pickerCount=7320609,bankCount=17143380;
+                var pickerBuffer=Buffer(pickerCount);
+                var displayed=new TerrainBuffer((int)BakeIndices,bankCount,int.MaxValue);
+                const long inland=DrawIndices-bankCount;
+                const int pages=(int)((inland-1)/ushort.MaxValue+1);
+                CheckAllocation(pickerBuffer,displayed,inland,pages);
+                Reject(()=>CheckAllocation(pickerBuffer,Buffer(bankCount),inland,pages));
+                Reject(()=>CheckAllocation(pickerBuffer,displayed,inland+3,pages));
+                int last=(int)UploadIndices-pickerCount;
+                CheckAllocation(pickerBuffer,Buffer(last),ushort.MaxValue,1);
+                Reject(()=>CheckAllocation(pickerBuffer,Buffer(last+3),ushort.MaxValue,1));
+                Reject(()=>CheckAllocation(Buffer(DryIndices+3),Buffer((int)BakeIndices-3),ushort.MaxValue,1));
+                Reject(()=>CheckAllocation(dry,dry,ushort.MaxValue,1));
+                Reject(()=>CheckAllocation(dry,new TerrainBuffer(full.Vertices+1,full.Elements,int.MaxValue),ushort.MaxValue,1));
+                foreach(int count in new[]{ushort.MaxValue,ushort.MaxValue+1})
+                {
+                    int width=count==ushort.MaxValue ? 2 : 4;
+                    var vertices=new TerrainBuffer(count,3,44L*count);
+                    if(vertices.Width!=width || vertices.Bytes!=44L*count+3*width)
+                        throw new InvalidOperationException("Terrain vertex or index width drift.");
+                    Reject(()=>new TerrainBuffer(count,3,44L*count-1));
+                    const int faces=1500000;
+                    _=new TerrainBuffer(count,faces,(long)faces*width);
+                    Reject(()=>new TerrainBuffer(count,faces,(long)faces*width-1));
+                }
+                Reject(()=>new TerrainBuffer(int.MaxValue,3,long.MaxValue));
+                Reject(()=>new TerrainBuffer(3,2,long.MaxValue));
+            }
+
             internal static void Controls()
             {
                 static void Reject(Action attempt)
@@ -477,7 +596,8 @@ namespace Crossing
                     catch(InvalidOperationException) { return; }
                     throw new InvalidOperationException("Invalid landscape admission accepted.");
                 }
-                CheckSource(BankIndices,InlandIndices,InlandPages);
+                BufferControls();
+                CheckSource(BakeIndices,InlandIndices,InlandPages);
                 int wide=Columns(RidgeMap.SurveyDimensions(false));
                 int narrow=Columns(RidgeMap.SurveyDimensions(true));
                 // The material's physical reach includes the sea. Its parcel pair stops at land.
@@ -501,35 +621,35 @@ namespace Crossing
                 var small=new ValleyComposite.Plan(Narrow,GroundHeight,Vector4.one,1,ValleyComposite.Mode.Reference);
                 // Real second survey previously refused the smaller pair.
                 GroundBounds(small,4902471,9589230,narrow);
-                GroundBounds(ground,DryIndices,BankIndices,wide);
+                GroundBounds(ground,DryIndices,BakeIndices,wide);
                 Reject(()=>Columns((0,0)));
                 Reject(()=>GroundBounds(small,4902471,9589230,wide));
-                Reject(()=>GroundBounds(ground,DryIndices,BankIndices,narrow));
-                Reject(()=>GroundBounds(ground,DryIndices,BankIndices,0));
+                Reject(()=>GroundBounds(ground,DryIndices,BakeIndices,narrow));
+                Reject(()=>GroundBounds(ground,DryIndices,BakeIndices,0));
                 Reject(()=>GroundBounds(new ValleyComposite.Plan(Narrow,GroundHeight-1,Vector4.one,1,
-                    ValleyComposite.Mode.Reference),DryIndices,BankIndices,narrow));
+                    ValleyComposite.Mode.Reference),DryIndices,BakeIndices,narrow));
                 Reject(()=>GroundBounds(new ValleyComposite.Plan(Wide,GroundHeight,Vector4.one,1,
-                    ValleyComposite.Mode.Mip1),DryIndices,BankIndices,wide));
-                Reject(()=>GroundBounds(ground,DryIndices,BankIndices+3,wide));
+                    ValleyComposite.Mode.Mip1),DryIndices,BakeIndices,wide));
+                Reject(()=>GroundBounds(ground,DryIndices,BakeIndices+3,wide));
                 GroundBounds(ground,DryIndices-18,11340054,wide);
-                CheckSource(BankIndices-18,InlandIndices,InlandPages);
+                CheckSource(BakeIndices-18,InlandIndices,InlandPages);
                 BoundIdentity(DryIndices-18,DryIndices-18,1);
                 Reject(()=>BoundIdentity(DryIndices,DryIndices-18,1));
                 Reject(()=>BoundIdentity(DryIndices,DryIndices,2));
-                Reject(()=>GroundBounds(ground,0,BankIndices,wide));
-                Reject(()=>GroundBounds(ground,DryIndices+3,BankIndices,wide));
+                Reject(()=>GroundBounds(ground,0,BakeIndices,wide));
+                Reject(()=>GroundBounds(ground,DryIndices+3,BakeIndices,wide));
                 GroundBounds(ground,5818272,11340054,wide);
                 CheckSource(14535981,4150992,64);
-                CheckSource(BankIndices,ushort.MaxValue+3,2);
-                Reject(()=>CheckSource(BankIndices,ushort.MaxValue+3,1));
-                Reject(()=>CheckSource(BankIndices,ushort.MaxValue+2,2));
+                CheckSource(BakeIndices,ushort.MaxValue+3,2);
+                Reject(()=>CheckSource(BakeIndices,ushort.MaxValue+3,1));
+                Reject(()=>CheckSource(BakeIndices,ushort.MaxValue+2,2));
                 Reject(()=>GroundBounds(ground,DryIndices,DryIndices,wide));
                 Reject(()=>GroundBounds(new ValleyComposite.Plan(Wide+1,GroundHeight,Vector4.one,1,
-                    ValleyComposite.Mode.Reference),DryIndices,BankIndices,wide));
-                Reject(()=>CheckSource(BankIndices+3,InlandIndices,InlandPages));
+                    ValleyComposite.Mode.Reference),DryIndices,BakeIndices,wide));
+                Reject(()=>CheckSource(BakeIndices+3,InlandIndices,InlandPages));
                 Reject(()=>CheckSource(0,InlandIndices,InlandPages));
-                Reject(()=>CheckSource(BankIndices,InlandIndices+ushort.MaxValue,InlandPages));
-                Reject(()=>CheckSource(BankIndices,InlandIndices,InlandPages+1));
+                Reject(()=>CheckSource(BakeIndices,InlandIndices+ushort.MaxValue,InlandPages));
+                Reject(()=>CheckSource(BakeIndices,InlandIndices,InlandPages+1));
                 if(Slices(1,Spots,Points)!=LocalSlices) throw new InvalidOperationException("Missing punctual faces.");
                 Reject(()=>Slices(1,Spots+1,Points));
                 Reject(()=>Slices(1,Spots,Points+1));

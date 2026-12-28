@@ -1,0 +1,17 @@
+{
+  "blend_sha256": "67e98529a8873beb16e3ac284b00409a0021d6eba36bf5a514b60cb80103feb9",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RootCluster.prefab": "9d7d37f8870efb5910036f9d4f1dee7f84bc129e0ea20c9c6f7f61b1159541b2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RootCluster.prefab.meta": "bf1a0441a3bbe38248590284c7efd4a30b193b92b126dfe0297ce2545f34b97a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RootCluster_LOD0.asset": "eec896ebbcdaa9c08ba070f20e03e68fef5d0c6d18e9a4340b46913f113171c2",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RootCluster_LOD0.asset.meta": "1097a59c3028bc1a47d0c385ab4dc50e10d5f8b73bf33ab380379debb3a5c647",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RootCluster_LOD1.asset": "db10d2b3a44f517d6cbcd31d24437e2755445aa6b5491d403c8a229c9877dd68",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RootCluster_LOD1.asset.meta": "35a8483f7538cf7528af20aee4d33668f6f953e4ccb5922f11b1a065aadec29c"
+  },
+  "levels": [
+    "RootCluster_LOD0",
+    "RootCluster_LOD1"
+  ],
+  "name": "RootCluster",
+  "version": 1
+}

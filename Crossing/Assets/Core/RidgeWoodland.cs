@@ -287,6 +287,35 @@ namespace Crossing
         public int MeadowLight(int x,int y)=>Succession.At(x,y).Grass;
         public int WoodlandDensity(int x,int y)=>Succession.At(x,y).Canopy;
 
+        // Signed thousandths. The sheltered interior carries successive
+        // cohorts. Along an exposed shoulder, wind opens long grass rides.
+        // Sample the same field for the seed, crown, root plate and fallen
+        // timber. Neither the camera nor the frame participates in growth.
+        public int WoodlandExposure(int x,int y)
+        {
+            var climate=Succession.At(x,y);
+            return Survey.ExposureAt(x,y,climate.Grass,climate.Canopy);
+        }
+
+        private int ExposureAt(int x,int y,int light,int cover)
+        {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            if(landscapeCanopy!=null)
+            {
+                int value=landscapeCanopy(x,y);
+                if(value < -1000 || value>1000)
+                    throw new InvalidOperationException("Invalid forest weight.");
+                return value;
+            }
+#endif
+            int wind=ForestField(5960000,x+(y-HabitatTop)/3,y,57000,870);
+            int opening=ForestField(6060000,x,y+wind*6,23000,320);
+            // A run follows a slope through several adjacent crowns. The
+            // mature edge can spread over light ground without fencing in
+            // the open meadow between stands.
+            return Math.Clamp(wind+opening+light*3/4-cover*3/5-175,-1000,1000);
+        }
+
         // Compile climate once per public survey. A material texel and
         // every shoot at the same point read the same four lattice nodes,
         // without repeating relief, coast or seeded landform queries.
@@ -384,6 +413,24 @@ namespace Crossing
             return Landform.Blend(Edge(row),Edge(row+1),Landform.Ramp(v%span,0,span));
         }
 
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+        // One fresh, privately owned public survey. Never edit a published or
+        // occupied match. This population drives the real timber index, seating,
+        // shade, rendering and surface maps through the usual lazy construction.
+        private readonly Func<int,int,int>? landscapeCanopy;
+        public RidgeMap LandscapeCanopy(Func<int,int,int> milliweight)
+        {
+            if(milliweight==null || Survey.landscapeCanopy!=null)
+                throw new InvalidOperationException("Expected a fresh forest survey.");
+            var fresh=new RidgeMap(Survey.plan,Survey.Scale,Survey,shareGround:true,canopy:milliweight)
+                { sourceSeed=SourceSeed };
+            if(fresh.forestStems!=null || fresh.trimmed!=null || !fresh.SameSurvey(Survey) ||
+                !ReferenceEquals(fresh.ground,Survey.ground))
+                throw new InvalidOperationException("Study must precede highland occupancy.");
+            return fresh;
+        }
+#endif
+
         // Competition between individual trees continues beyond the
         // harvestable stands. Sample physical contact at the stem.
         private IEnumerable<(int X,int Y,int Radius,int Seed)> GrowForest()
@@ -408,7 +455,35 @@ namespace Crossing
                     int seed=WildRange(key,0,2000000000)/100;
                     int x=OriginX-HabitatMargin+col*pitch+seed%pitch;
                     int y=HabitatTop+row*pitch+WildRange(key+1,0,2000000000)/100%pitch;
-                    int cover=ecology.At(x,y).Canopy;
+                    var climate=ecology.At(x,y);
+                    int cover=climate.Canopy;
+                    // At or below this threshold even full shelter cannot
+                    // recruit a stem into the existing glade.
+                    if(cover*4<=MinimumCanopy+120) continue;
+                    int strength=ExposureAt(x,y,climate.Grass,cover);
+                    if(strength!=0)
+                    {
+                        // Swales join in damp soil. Wind cuts through the same
+                        // catchment in long irregular lanes between higher ribs.
+                        int twist=ForestField(5205000,x,y,18600,5300);
+                        int pocket=ForestField(5305000,x+twist,y,23500,620)
+                            +ForestField(5405000,x,y-twist,8300,240);
+                        int ridge=ForestField(5555000,x+(y-HabitatTop)/3+twist,y/3,16800,740);
+                        int target=strength<0
+                            ? Math.Clamp(cover+Math.Min(450,cover*2)+pocket/2-80,0,1000)
+                            : Math.Clamp(cover/2+ridge+Math.Min(0,pocket)/3-30,0,1000);
+                        // Keep existing glades clear of new detached specimens.
+                        target=Math.Min(target,Math.Max(0,cover*4-120));
+                        cover+=(target-cover)*Math.Abs(strength)/1000;
+                        // Relax each candidate inside its own cell. Re-test the
+                        // shifted socket against the wet edge, slope and neighbours.
+                        int localX=seed%pitch;
+                        int localY=y-HabitatTop-row*pitch;
+                        int slideX=Math.Clamp(localX+twist/2,0,pitch-1);
+                        int slideY=Math.Clamp(localY+(strength>0 ? -twist/3 : pocket*3),0,pitch-1);
+                        x+=(slideX-localX)*Math.Abs(strength)/1000;
+                        y+=(slideY-localY)*Math.Abs(strength)/1000;
+                    }
                     if(cover<=MinimumCanopy || cover<WildRange(key+2,MinimumCanopy*100,82000)/100) continue;
                     int r=Math.Abs(x-OriginX);
                     bool drainage=SurveyedDrainage(y);
@@ -442,6 +517,12 @@ namespace Crossing
                     int tilt=Math.Abs(dx)+Math.Abs(dy);
                     int radius=Math.Clamp(1550+2*cover+age+WildRange(key+3,-800,1100)-tilt/3,1300,5000);
 
+                    // Mature parent stands with small companion trees, versus
+                    // slender windbreaks with a wide lee. Keep the 5 m maximum
+                    // so the same competition stencil covers every neighbour.
+                    if(strength!=0)
+                        radius=Math.Clamp(radius+(strength<0 ? (seed%5<2 ? 1160 : -440) : -230)
+                            *Math.Abs(strength)/1000,1300,5000);
                     bool room=true;
                     for(int j=Math.Max(0,row-2);j<=row && room;j++)
                     for(int i=Math.Max(0,col-2);i<=Math.Min(columns-1,j==row ? col-1 : col+2);i++)
@@ -450,6 +531,7 @@ namespace Crossing
                         if(p.Radius==0) continue;
                         int a=x-p.X,b=y-p.Y;
                         int gap=(p.Radius+radius)*(790-(p.Cover+cover)/10)/1000;
+                        if(strength<0) gap+=gap*strength/5000;
                         if(a*a+b*b<gap*gap) { room=false; break; }
                     }
                     if(!room) continue;

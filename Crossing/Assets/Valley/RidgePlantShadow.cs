@@ -182,24 +182,40 @@ namespace Crossing
             }
 
             // URP 17.7 GetMainLightShadowFade is radial about the viewing eye.
-            // All direct paths fade there, including ColumnSun's displaced entries.
+            // Each lens uses its own eye, including the planar river camera.
+            // ColumnSun fades at its displaced entries.
             // RidgeLocalSky instead fades at its parent pixel, so include the
             // entire crown offset, both forks and the full bias/PCF allowance.
             private void BindFade(Camera lens,float distance)
             {
                 receiverEye=lens.transform.position;
                 if(Finite(receiverEye) && distance>0 && float.IsFinite(distance))
-                    receiverRadius=distance+.1+1.02*(Crown+filter);
+                    receiverRadius=FadeRadius(distance);
             }
+            private double FadeRadius(float distance)=>distance+.1+1.02*(Crown+filter);
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            internal float BoundDistance(Camera lens)
+            {
+                if(!Active || !(receiverRadius>0) || !receiverEye.Equals(lens.transform.position) ||
+                   GraphicsSettings.currentRenderPipeline is not UniversalRenderPipelineAsset pipeline ||
+                   receiverRadius!=FadeRadius(pipeline.shadowDistance))
+                    throw new InvalidOperationException("Unbound landscape shadow distance.");
+                return pipeline.shadowDistance;
+            }
+#endif
 
             // Test the swept box, never the caster origin. Even a very distant
             // up-light tree may reach a nearby receiver. Use the nearest centre
             // on the feasible ray interval and enclose the wind-expanded box.
-            private bool WithinFade(Vector3 c,Vector3 e,double lo,double hi)
+            private bool WithinFade(Vector3 c,Vector3 e,double lo,double hi,bool reflected)
             {
                 if(!(receiverRadius>0)) return true;
                 double x=(double)c.x-receiverEye.x,y=(double)c.y-receiverEye.y,z=(double)c.z-receiverEye.z;
-                double dx=travel.x,dy=travel.y,dz=travel.z;
+                // Reflected(area) already put the caster in source-camera
+                // space. Reflect its travel too. This preserves distance to
+                // the mirror eye independently of its oblique depth planes.
+                double dx=travel.x,dy=reflected ? -travel.y : travel.y,dz=travel.z;
                 double t=-(x*dx+y*dy+z*dz)/(dx*dx+dy*dy+dz*dz);
                 t=Math.Max(lo,Math.Min(t,hi));
                 x+=dx*t; y+=dy*t; z+=dz*t;
@@ -239,21 +255,26 @@ namespace Crossing
                 float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
             private static bool Unit(Vector3 v) => v.sqrMagnitude>=.99f && v.sqrMagnitude<=1.01f;
 
-            // Only a soft sun may use the next authored crown on a shadow-only
-            // draw. Each receiving lens must pass its own projected size or
-            // offscreen contact test. A nearby local lamp keeps full detail.
+            // Only soft directional shadows may borrow another authored tier.
+            // Keep the normal one-tier projection or contact test. A compact
+            // canopy also needs the complete crown outside both the receiver
+            // contact band and the sky sampling reach, for each receiving eye.
             internal bool CanFilter(Plane[] direct,Plane[] mirror,Bounds area,int cameras,
-                float diameter,float threshold)
+                float diameter,float threshold,bool canopy=false)
             {
                 if (!Active || !(lightSpan>0) || !float.IsFinite(lightSpan) || (uint)(cameras-1)>2 ||
                     !(diameter>0 && threshold>0 && filter>0) || !float.IsFinite(diameter) ||
                     !float.IsFinite(threshold) || !float.IsFinite(filter)) return false;
                 for(int i=0;i<local.Count;i++)
                     if(area.SqrDistance(local[i].centre)<=local[i].radiusSquared) return false;
-                if ((cameras&1)!=0 && (!Reaches(direct,area,false,out var main,out var outsideMain) ||
-                    !(outsideMain || FitsLight(diameter,threshold,main,lightSpan)))) return false;
-                if ((cameras&2)!=0 && (!Reaches(mirror,Reflected(area),true,out var water,out var outsideWater) ||
-                    !(outsideWater || FitsLight(diameter,threshold,water,lightSpan)))) return false;
+                double gap=canopy ? Math.Max(Crown,diameter) : 0;
+                bool Eligible(double nearest,bool outside) => canopy ?
+                    outside && FitsLight(diameter,threshold,nearest,lightSpan) :
+                    outside || FitsLight(diameter,threshold,nearest,lightSpan);
+                if ((cameras&1)!=0 && (!Reaches(direct,area,false,out var main,out var outsideMain,true,gap) ||
+                    !Eligible(main,outsideMain))) return false;
+                if ((cameras&2)!=0 && (!Reaches(mirror,Reflected(area),true,out var water,out var outsideWater,true,gap) ||
+                    !Eligible(water,outsideWater))) return false;
                 return true;
             }
 
@@ -268,7 +289,7 @@ namespace Crossing
                 Reaches(planes,area,reflected,out _,out _,false);
 
             private bool Reaches(Plane[] planes,Bounds area,bool reflected,out double nearest,
-                out bool outsideContact,bool measure=true)
+                out bool outsideContact,bool measure=true,double gap=0)
             {
                 nearest=0;
                 outsideContact=false;
@@ -300,7 +321,7 @@ namespace Crossing
                     // or behind the direct eye, even including PCF and bias.
                     // Keep the shadow ray and overhead samples at full reach.
                     // Never infer separation from a far or oblique depth cut.
-                    if(measure && i<5 && bound < -guard) separated=true;
+                    if(measure && i<5 && bound < -guard-gap) separated=true;
                     double reach=bound+sky+guard;
                     double speed=(double)n.x*travel.x+ny*travel.y+(double)n.z*travel.z;
                     if (speed>0) lo=Math.Max(lo,-reach/speed);
@@ -308,9 +329,7 @@ namespace Crossing
                     else if (reach<0) return false;
                     if (lo>hi) return false;
                 }
-                // The oblique mirror, local emitters and authored LOD test
-                // keep their independent proofs and original contact policy.
-                if (!measure) return reflected || WithinFade(c,e,lo,hi);
+                if (!measure) return WithinFade(c,e,lo,hi,reflected);
                 // Plane four belongs to the symmetric source projection in
                 // both cases. Its signed distance understates view depth by
                 // nearClipPlane. Bias toward detail by allowing the complete

@@ -189,6 +189,23 @@ namespace Crossing
             internal int Rows => Math.Max(1,Height>>FirstMip);
             internal float Pitch => Area.width/Columns;
 
+            // Both modes bake at full resolution. The temporary attachment
+            // supplies depth/stencil only. The two MRT outputs own colour.
+            internal long DepthBytes(GraphicsFormat format) => checked((long)Width*Height*(format switch
+            {
+                GraphicsFormat.D32_SFloat_S8_UInt=>8,
+                GraphicsFormat.D24_UNorm_S8_UInt=>4,
+                _=>throw new InvalidOperationException("Missing full ground depth and stencil.")
+            }));
+
+            internal void CheckDepth(GraphicsFormat required,GraphicsFormat actual,GraphicsFormat color,
+                int width,int height,int samples,int mips)
+            {
+                if(required!=actual || color!=GraphicsFormat.None || width!=Width || height!=Height ||
+                   samples!=1 || mips!=1 || DepthBytes(actual)<=0)
+                    throw new InvalidOperationException("Unexpected public ground depth attachment.");
+            }
+
             internal Plan(int width,int height,Vector4 survey,float parcelDepth,Mode mode)
             {
                 Width=width;
@@ -318,22 +335,19 @@ namespace Crossing
                 // On Metal an MRT with no depth binding left only a 64x64
                 // clear and no surveyed pixels. Match the source rectangle,
                 // even when the resident pair starts at the second mip.
-                // Use the same colour/depth allocation as the working
-                // immediate draw, but bind only its depth plane. Neither
-                // permanent colour target carries depth across frames.
-                // Preserve the exact MRT dimensions and backing formats.
-                // A pooled attachment may otherwise outlive its last reader.
+                // Keep its depth format, dimensions and clear, without a
+                // third unused RGBA target. Retire after BOTH mip proofs.
                 if(!SystemInfo.IsFormatSupported(a.graphicsFormat,GraphicsFormatUsage.ReadPixels) ||
                    a.graphicsFormat!=b.graphicsFormat || a.mipmapCount!=b.mipmapCount ||
                    (Math.Max(a.width,a.height)>>(a.mipmapCount-1))!=1)
                     throw new InvalidOperationException("No readable ground mip pair.");
-                depth=new RenderTexture(a.width,a.height,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
-                if (!Ready(depth) || depth.depthStencilFormat==GraphicsFormat.None)
-                {
-                    throw new InvalidOperationException($"Ground survey depth unavailable: created={depth.IsCreated()} " +
-                        $"format={depth.depthStencilFormat}.");
-                }
-                Debug.Log($"Ground pass {a.width}x{a.height} depth={depth.depthStencilFormat} levels={a.mipmapCount}/{b.mipmapCount}");
+                var format=GraphicsFormatUtility.GetDepthStencilFormat(24,8);
+                long scratch=plan.DepthBytes(format);
+                depth=new RenderTexture(new RenderTextureDescriptor(a.width,a.height,GraphicsFormat.None,format,1));
+                if(!Ready(depth)) throw new InvalidOperationException($"Ground survey depth unavailable for {format}.");
+                plan.CheckDepth(format,depth.depthStencilFormat,depth.graphicsFormat,
+                    depth.width,depth.height,depth.antiAliasing,depth.mipmapCount);
+                Debug.Log($"Ground pass {a.width}x{a.height} depth={depth.depthStencilFormat} levels={a.mipmapCount}/{b.mipmapCount} scratchColor={depth.graphicsFormat} scratchBytes={scratch}");
                 using var bake=new CommandBuffer { name="Compose public ground" };
                 bake.SetRenderTarget(new RenderTargetIdentifier[] { a,b },depth);
                 bake.SetViewport(new Rect(0,0,a.width,a.height));

@@ -447,12 +447,16 @@ namespace Crossing
             int frame=Time.frameCount,tick=live.Tick,applied=live.Applied,calls=0,repaints=0;
             ulong stamp=0;
             bool paintedDesk=false;
+            bool audience=freshMenu && pov==RidgeWatch.All;
+            int shot=freshMenu ? pov+1 : cycle;
             bool Authorized() => !enabled && Application.isBatchMode && Time.frameCount==frame &&
                 watch==live && !live.Playback && !live.Reviewing && live.Tick==tick && tick==live.LiveStop &&
                 live.Applied==applied && !live.Finished && session==null && !CanCommand &&
-                view==shown && watchPov==pov && pov==0 && shown.Seat==pov && !shown.PublicAudience &&
-                shown.SightMask==(1<<pov) && shown.ControlMask==(1<<pov) && shown.Tick==tick &&
-                activeLedger.Seat==pov && secondLedger==null && selected.Count==0 && submitted==0 && decided==0 &&
+                view==shown && watchPov==pov && shown.PublicAudience==audience && shown.Tick==tick &&
+                (audience ? activeLedger.Seat==0 && secondLedger?.Seat==1 :
+                    (pov==0 || freshMenu && pov==1) && shown.Seat==pov && shown.SightMask==(1<<pov) &&
+                    shown.ControlMask==(1<<pov) && activeLedger.Seat==pov && secondLedger==null) &&
+                selected.Count==0 && submitted==0 && decided==0 &&
                 CurrentSheet()==Sheet.Watch && hudSettings.Profile==HudProfile.Balanced &&
                 !ui.LayoutOnly && ui.PaintTarget==null && ridge==fieldView && lens==fieldView.Lens &&
                 target.IsCreated() && lens.targetTexture==target && lens.pixelRect==new Rect(0,0,target.width,target.height);
@@ -460,7 +464,8 @@ namespace Crossing
                 target.width!=1920 || target.height!=1080 || target.graphicsFormat!=ViewRig.SceneFormat ||
                 target.antiAliasing!=1 || target.dimension!=TextureDimension.Tex2D || target.volumeDepth!=1)
                 throw new InvalidDataException("Unbound private live Watch HUD.");
-            var packet=PacketHash(shown);
+            string Identity()=>audience ? live.DisplayFingerprint : PacketHash(shown);
+            var packet=Identity();
             var desc=target.descriptor;
             desc.depthStencilFormat=UnityEngine.Experimental.Rendering.GraphicsFormat.None;
             var scene=new RenderTexture(desc);
@@ -509,7 +514,7 @@ namespace Crossing
                 try { submit(); }
                 finally { RenderPipelineManager.endCameraRendering-=Native; }
                 if (!paintedDesk || calls!=1 || repaints!=1 || !Authorized() || fieldView.InputReport(shown)!=shown ||
-                    fieldView.SubmittedSequence!=stamp || PacketHash(shown)!=packet)
+                    fieldView.SubmittedSequence!=stamp || Identity()!=packet)
                     throw new InvalidDataException($"Live desk mismatch cycle={cycle} frame={frame} tick={tick} calls={calls} repaints={repaints} painted={paintedDesk} stamp={stamp}.");
                 var controls=new List<FieldHud.HitKey>();
                 ui.SaveHits(controls);
@@ -537,9 +542,9 @@ namespace Crossing
                     throw new InvalidDataException("Missing or stale live Watch repaint.");
                 row.sceneSha256=WatchDigest(unpainted);
                 row.frameSha256=WatchDigest(desk);
-                Save($"scene-{cycle}.png",unpainted);
-                Save($"desk-{cycle}.png",desk);
-                Save($"desk-{cycle}.json",System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(row)));
+                Save($"scene-{shot}.png",unpainted);
+                Save($"desk-{shot}.png",desk);
+                Save($"desk-{shot}.json",System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(row)));
                 Debug.Log($"LIVE DESK cycle={cycle} frame={frame} tick={tick} pov={pov} stamp={stamp} packet={packet} scene={row.sceneSha256} desk={row.frameSha256}");
             }
             finally { PlantPass.RetireSurface(scene); }

@@ -119,7 +119,7 @@ namespace Crossing.Editor
             {
                 var pending = new List<(ValleyMesh source, string label, bool keepReadable)>(4);
                 int count = 0, vertices = 0, indices = 0, batches = 0, hits = 0, discarded = 0;
-                int drowned=0,bays=0,contacts=0;
+                int drowned=0,bays=0,contacts=0,returns=0;
                 long bytes = 0, staging = 0, peakStaging = 0, peakBatch = 0;
                 void Flush()
                 {
@@ -149,6 +149,16 @@ namespace Crossing.Editor
                                     {
                                         float r=Mathf.Abs(p.x);
                                         int side=p.x<0 ? 1 : 2;
+                                        // Check the actual first terrain row outside both
+                                        // public returns. The former detached apron dropped
+                                        // to open seabed here, even on a high, dry headland.
+                                        if(Mathf.Abs(p.z-rear+3)<.001f && r>edge+24 &&
+                                            r<ValleyTerrain.FlankLimit(map)*.001f-16)
+                                        {
+                                            int x=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000);
+                                            float h=map.Coast.Grade(x,map.Bottom)*.001f;
+                                            if(h>0 && Mathf.Abs(p.y-h)<.5f)returns|=side;
+                                        }
                                         if(p.z==-ValleyTerrain.DivideReach && r>.4f*edge &&
                                             r<.8f*edge && p.y<ValleyFall.Water)drowned|=side;
                                         if(r<.2f*edge || r>.8f*edge || p.z<rear-48 ||
@@ -186,8 +196,8 @@ namespace Crossing.Editor
                 }
                 Flush();
                 Check(batches > 1 && hits > 0, "Missing terrain coverage");
-                if(!jobs)Check(drowned==3 && contacts==3 && bays!=0,
-                    $"Missing tidal terrain. Seaward {drowned}, contacts {contacts}, bays {bays}.");
+                if(!jobs)Check(drowned==3 && contacts==3 && bays!=0 && returns==3,
+                    $"Missing tidal terrain. Seaward {drowned}, contacts {contacts}, bays {bays}, returns {returns}.");
                 Debug.Log($"M13 watershed jobs={jobs} tiles={count} batches={batches} vertices={vertices} indices={indices} bytes={bytes} peakBatch={peakBatch} staging={staging} peakStaging={peakStaging} hits={hits} discarded={discarded}");
             }
         }
@@ -621,9 +631,9 @@ namespace Crossing.Editor
             Check(!ValleyMesh.FitsTerrainBuffers(int.MaxValue,3,long.MaxValue) &&
                 !ValleyMesh.FitsTerrainBuffers(3,2,long.MaxValue),"Rejected terrain sizes became valid.");
 
-            static ValleyMesh Quad(float height,byte color,string plant)
+            static ValleyMesh Quad(float height,byte color,string plant,ValleyMesh? moved=null)
             {
-                var m=ValleyMesh.SurveySurface();
+                var m=moved ?? ValleyMesh.SurveySurface();
                 foreach(var p in new[] { new Vector3(-3,height,-2),new Vector3(-3,height,2),
                     new Vector3(3,height,2),new Vector3(3,height,-2) })
                     m.Add(p,Vector3.up,new Color32(color,18,86,0),new Vector4(p.x,height,p.z,21));
@@ -709,9 +719,10 @@ namespace Crossing.Editor
                 Ordered(cut,cutStrata,cutDry);
                 Compare(surface,Bake(bank.Surface));
                 Compare(cut,Bake(bank.Surface.WithoutAprons(sites)));
-                var picker=Bake(bank.Ground);
-                Compare(original,picker);
-                int hits=Ground(original,picker);
+                var cooked=Bake(bank.Ground);
+                Compare(original,cooked);
+                int hits=Ground(original,cooked);
+                Check(!cooked.isReadable,"Ground did not exercise a released CPU copy.");
                 Check(bank.Ground.Plants?.Single().Item1=="NurseryGreen" &&
                     bank.Surface.Plants?.Single().Item1=="StrandSedge","Tidal plant source was merged or lost.");
 
@@ -789,6 +800,30 @@ namespace Crossing.Editor
                 Reject(new ValleyMesh(),unchanged);
                 Compare(before,Bake(unchanged));
 
+                // A large match can return to a different lobby on one
+                // presentation. Exercise both transfer and fresh ownership
+                // here in the existing Null census, without a second world.
+                var retired=new ValleyMesh.TidalBank(paged,Quad(1,22,"Old stand"));
+                var (newDry,newStrand)=ValleyMesh.BeginTidalBank(retired.Surface);
+                Check(paged.LargestVertexPage==0 && retired.Surface.LargestIndexPage==0 &&
+                    newDry.LargestVertexPage>0 && newStrand.LargestIndexPage>0 &&
+                    newDry.VertexCount==0 && newStrand.IndexCount==0 &&
+                    newDry.Plants==null && newStrand.Plants==null,"Old bank pages or planting leaked across the cut.");
+                bool repeated=false;
+                try { ValleyMesh.BeginTidalBank(retired.Surface); }
+                catch(InvalidOperationException) { repeated=true; }
+                Check(repeated,"Transferred the same retired bank twice.");
+                var replacement=new ValleyMesh.TidalBank(Quad(0,45,"NurseryGreen",newDry),
+                    Quad(.03125f,12,"StrandSedge",newStrand));
+                Compare(original,Bake(replacement.Ground));
+                Compare(surface,Bake(replacement.Surface));
+                Compare(cut,Bake(replacement.Surface.WithoutAprons(sites)));
+                var reference=RidgeMap.Reference;
+                Check(!ValleyScene.NeedsShelf(reference,reference,false,false) &&
+                    ValleyScene.NeedsShelf(reference,reference,true,true) &&
+                    !ValleyScene.NeedsShelf(reference,reference,false,true),
+                    "The lobby lost its picker or a match reused a bank without an apron source.");
+
                 // The Editor may allow access to an uploaded mesh. Check the
                 // component order too, since the player cannot cook that mesh.
                 var owner=new GameObject("Tidal bank attachment");
@@ -805,6 +840,42 @@ namespace Crossing.Editor
                     Check(collider.sharedMesh==original &&
                         collider.Raycast(new Ray(Vector3.up,Vector3.down),out var hit,2) && hit.point.y==0,
                         "A visual cut changed tidal picking.");
+                    var directory=new List<(MeshCollider surface,Rect area)> { (collider,default) };
+                    void Refuse(Mesh mesh)
+                    {
+                        try { ValleyScene.DetachPicker(collider,mesh,directory); }
+                        catch(InvalidOperationException) { return; }
+                        throw new InvalidOperationException("Detached an active or unrelated picker.");
+                    }
+                    Refuse(original);
+                    owner.SetActive(false);
+                    Refuse(cut);
+                    Check(directory.Count==1 && original.isReadable && collider.sharedMesh==original,"A refused detach lost ground.");
+                    ValleyScene.DetachPicker(collider,original,directory);
+                    Check(!original.isReadable && collider.sharedMesh==null && filter.sharedMesh==cut &&
+                        cut.isReadable && directory.Count==0,"Retiring the ground left CPU storage or changed a visible bank.");
+                    Check(ValleyScene.DetachTile(filter,directory)==cut && cut.isReadable && filter.sharedMesh==null,
+                        "A retired tidal tile treated the clipped visual mesh as another picker.");
+                    // A watershed tile shares its renderer mesh with PhysX.
+                    // Both references and the readable copy must go before
+                    // Destroy runs, while other survey pickers stay live.
+                    // Ground deliberately discarded its CPU copy after cooking.
+                    // A live watershed owns a distinct, still readable mesh.
+                    var picker=Bake(bank.Ground);
+                    Check(picker!=cooked && picker.isReadable,"Invalid live watershed fixture.");
+                    filter.sharedMesh=picker;
+                    collider.sharedMesh=picker;
+                    directory.Add((collider,default));
+                    owner.SetActive(true);
+                    bool refused=false;
+                    try { ValleyScene.DetachTile(filter,directory); }
+                    catch(InvalidOperationException) { refused=true; }
+                    Check(refused && directory.Count==1 && picker.isReadable &&
+                        collider.sharedMesh==picker && filter.sharedMesh==picker,"Detached a live watershed tile.");
+                    owner.SetActive(false);
+                    Check(ValleyScene.DetachTile(filter,directory)==picker && !picker.isReadable &&
+                        directory.Count==0 && collider.sharedMesh==null && filter.sharedMesh==null && cut.isReadable,
+                        "A retired watershed tile retained its reader or consumed another mesh.");
                 }
                 finally { Object.DestroyImmediate(owner); }
                 Debug.Log($"Tidal bank order passed dryHits={hits} cutTriangles={cut.GetIndexCount(0)/3} reversed={reversed} aliasRejected={rejected} localRanges=True dryFirst=True");

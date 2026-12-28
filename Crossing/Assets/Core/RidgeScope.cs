@@ -49,8 +49,13 @@ namespace Crossing
             }
         }
         private Quotes? quotes;
+        // Reports and ground orders carry the ordinary, direction-independent radius.
+        // An actor shot also has a surveyed endpoint and the gun's physical limit.
         private int LiveReach(Unit u,SurveyCost? cost=null,int? sight=null) =>
             Config.Fog ? Math.Min(u.Range,sight??FieldSight(u,cost:cost)) : u.Range;
+
+        private RidgeFireRange LiveFireRange(Unit u,int? sight=null) =>
+            new(Config,u.Range,LiveReach(u,sight:sight));
 
         private RidgeConfig? QuoteStats(int seat,Hull role)
         {

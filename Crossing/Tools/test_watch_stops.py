@@ -19,11 +19,11 @@ import watch_stops as stops
 import compare_measurements as pairs
 from test_feature_evidence import BATCH
 from test_watch import NATIVE, scene_log
-from test_watch_experiment import DIRECT_PLANTS
+from test_watch_experiment import ROUTED_PLANTS
 
 
 RUNTIME = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
-           "Watch runtime backend=Mono device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH + DIRECT_PLANTS)
+           "Watch runtime backend=Mono device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH + ROUTED_PLANTS)
 
 
 class StopTests(unittest.TestCase):

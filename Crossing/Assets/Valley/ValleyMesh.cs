@@ -68,6 +68,23 @@ namespace Crossing
                 Count=checked(at+1);
             }
             internal void Clear()=>Count=0;
+
+            // Transfer only backing arrays. An earlier builder can no longer
+            // read them and the replacement cannot read past its own writes.
+            internal void TakePages(Blocks<T> retired)
+            {
+                if(blocks.Count!=0 || retired.Count==0)
+                    throw new System.InvalidOperationException("Expected one complete survey page transfer.");
+                blocks.AddRange(retired.blocks);
+                retired.blocks.Clear();
+                retired.Clear();
+            }
+
+            internal void TrimPages()
+            {
+                int used=Count==0 ? 0 : (Count-1)/Width+1;
+                if(blocks.Count>used)blocks.RemoveRange(used,blocks.Count-used);
+            }
         }
 
         // A dock clip reads the immutable source vertices and stores just
@@ -90,6 +107,31 @@ namespace Crossing
         internal ValleyMesh() { }
         private ValleyMesh(ValleyMesh? source) => survey=new Survey(source);
         internal static ValleyMesh SurveySurface()=>new ValleyMesh(null);
+
+        // The only retained CPU shore is the original, unclipped tidal bank.
+        // Its native meshes and picker have independent storage. Move pages
+        // once, between successive surveys, without reusing plants or cuts.
+        internal static (ValleyMesh Dry,ValleyMesh Strand) BeginTidalBank(ValleyMesh? retired)
+        {
+            var dry=SurveySurface();
+            var strand=SurveySurface();
+            if(retired!=null)
+            {
+                static bool Full(Survey? part) => part is { Source:null } &&
+                    part.Points.Count>0 && part.Faces.Count>0;
+                if(retired.dryTail is not { } tail || !Full(tail.survey) || !Full(retired.survey))
+                    throw new System.InvalidOperationException("Missing or previously retired shore pages.");
+                static void Move(Survey from,Survey to)
+                {
+                    to.Points.TakePages(from.Points);
+                    to.Faces.TakePages(from.Faces);
+                }
+                Move(tail.survey!,dry.survey!);
+                Move(retired.survey!,strand.survey!);
+                retired.dryTail=null;
+            }
+            return (dry,strand);
+        }
         private int BaseCount => survey==null ? positions.Count : checked(survey.Prefix+survey.Points.Count);
         private int ElementCount => survey?.Faces.Count ?? indices.Count;
         internal int VertexCount => checked(BaseCount+(dryTail?.VertexCount ?? 0));
@@ -524,6 +566,14 @@ namespace Crossing
                 }
                 Validate(ground);
                 Validate(strata);
+                // A compact replacement must not hold unused wide pages.
+                static void Trim(ValleyMesh part)
+                {
+                    part.survey?.Points.TrimPages();
+                    part.survey?.Faces.TrimPages();
+                }
+                Trim(ground);
+                Trim(strata);
                 Ground=ground;
                 Surface=strata;
                 strata.dryTail=ground;

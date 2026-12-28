@@ -9,18 +9,19 @@ namespace Crossing
         private static void RidgeRetraining()
         {
             // An unfunded player loses the mining crew on the hostile side
-            // of the northern route. The HQ and its guards stay behind.
-            var d = Match(Preset((0, 0), (7, 200), (9, 200)));
+            // of the river. The HQ and its guards stay behind.
+            var d = DeployedMatch(CapacityRules(("startAlloy", 0), ("damagePercent", 200),
+                ("speedPercent", 200), ("worksEnabled", 0)));
             int hq = Own(d, 0, Hull.Base).Id, lead = Own(d, 0, Hull.Lead).Id;
             int guard = Own(d, 0, Hull.Patrol).Id;
             var open = d.View(0);
             Require(!RidgeEconomy.CanRetrain(open) &&
                 !d.Apply(0, new Directive(Maneuver.Train, hq, (int)Hull.Worker, guard)),
                 "Early conversion retired a guard");
-            var ambush = RidgeLayout.Exit(1, false, 3);
+            var ambush = new RidgeSite(Own(d, 1, Hull.Base)).Exit(0);
             foreach (var worker in open.Units.Where(u => u.Kind == Hull.Worker))
                 March(d, 0, worker.Id, ambush);
-            int journey = open.Units.Where(u => u.Kind == Hull.Worker).Max(u => TravelTicks(d, 0, u.Id, ambush));
+            int journey = open.Units.Where(u => u.Kind == Hull.Worker).Max(u => OrderedTravelTicks(d, 0, u.Id, ambush));
             Until(d, journey + 5000, () => d.View(0).Units.All(u => u.Seat != 0 || u.Kind != Hull.Worker),
                 "Mining crew never reached the hostile garrison");
             var stranded = d.View(0);
@@ -38,7 +39,7 @@ namespace Crossing
             var replacement = Own(d, 0, Hull.Worker);
             Require(open.Units.All(u => u.Id != replacement.Id) &&
                 !d.View(0).Units.Any(u => u.Id == donor), "Retrained crew retained an old identity");
-            Order(d, 0, Maneuver.Gather, replacement.Id, 0);
+            Order(d, 0, Maneuver.Gather, replacement.Id, RidgeLayout.HomeNode(open.HomePad));
             Until(d, 5400, () => d.View(0).Stock > 0, "Retrained worker did not restart the economy");
             Require(d.View(0).Stock == d.Config.Load(false), "Recovery minted stock");
             Console.WriteLine("PASS Ridge emergency retraining, explicit donor, fresh worker and resumed income");
@@ -85,11 +86,18 @@ namespace Crossing
         {
             // Keep both hulls visible to both seats. Seeing the patient's HP
             // must not grant the observer access to the crew's private work.
-            var d = Match(Preset((9, 200), (10, 0), (24, 3), (33, 1200), (34, 1200),
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians,
+                Preset((9, 200), (10, 0), (24, 3), (33, 1200), (34, 1200),
                 (69, 1), (70, 0)), solo: true);
             int lead = Own(d, 0, Hull.Lead).Id, rival = Own(d, 1, Hull.Lead).Id;
             int worker = Own(d, 0, Hull.Worker).Id;
             int row = d.View(0).Layout.MainY;
+            // Deploy the service party through the desk. Their HQs may be
+            // kilometres away from the exchange on the open span.
+            PlaceBridgeCrew(d, 0, lead, -8000, row);
+            PlaceBridgeCrew(d, 1, rival, 20000, row);
+            PlaceBridgeCrew(d, 0, worker, -12000, row);
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Lead repair deployment");
             March(d, 0, lead, (-1000, row));
             March(d, 1, rival, (13000, row));
             Until(d, 5400, () => At(Actor(d, 0, lead), (-1000, row)) &&
@@ -166,24 +174,54 @@ namespace Crossing
                 "Completed repair emitted a third pulse");
         }
 
+        // Independent upper bound for the mobile repair stand. Both actors
+        // must clear each other's current hull plus at most 150 mm of reach.
+        private static bool InRepairReach(long dx, long dy, int gap)
+        {
+            long reach = gap + 150L;
+            return dx * dx + dy * dy <= reach * reach;
+        }
+
         private static void RidgeRepairs()
         {
-            var d = Match();
-            int row = d.View(0).Layout.MainY;
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
+            // Place both patrols near the pickup so the loaded worker can
+            // take over service without an unrelated cross-map march.
+            var view = d.View(0);
+            var rival = d.View(1);
+            var field = view.Layout;
+            var ore = field.Alloy(0);
             int left = Own(d, 0, Hull.Patrol).Id, right = Own(d, 1, Hull.Patrol).Id;
+            int departure = d.Config.Speed(Hull.Patrol, view.Own);
+            int stretch = d.Config.Range(Hull.Patrol) + field.Scale.Gap(Hull.Patrol, Hull.Patrol);
+            int steps = RidgeLayout.LaneHalfWidth * 2 / RidgeMap.ReliefPitch + 1;
+            var lane = (from side in new[] { 1, -1 }
+                        from k in Enumerable.Range(-steps, 2 * steps + 1).OrderBy(Math.Abs)
+                        let p = (X: ore.X + side * RidgeLayout.Bank, Y: ore.Y + k * RidgeMap.ReliefPitch)
+                        let q = (X: p.X + side * 2 * stretch, Y: p.Y)
+                        where RidgeHomestead.CanPlaceCrew(view, left, p.X, p.Y) &&
+                              RidgeHomestead.CanPlaceCrew(rival, right, q.X, q.Y) &&
+                              RidgeConvoy.Clear(field, Hull.Patrol, p.X, p.Y, q.X, q.Y) &&
+                              RidgeConvoy.Fits(field, Hull.Patrol, p.X, p.Y - departure)
+                        select (p, q, side)).FirstOrDefault();
+            Require(lane.side != 0, $"No patrol exchange beside the pickup on {field.Code}");
+            PlaceBridgeCrew(d, 0, left, lane.p.X, lane.p.Y);
+            PlaceBridgeCrew(d, 1, right, lane.q.X, lane.q.Y);
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Patrol deployment");
             int worker = Own(d, 0, Hull.Worker).Id;
             int other = d.View(0).Units.First(c => c.Kind == Hull.Worker && c.Id != worker).Id;
             Require(!d.Apply(0, new Directive(Maneuver.Repair, worker, worker)) &&
                 !d.Apply(0, new Directive(Maneuver.Repair, worker, left)), "Self or healthy repair");
-            March(d, 0, left, (2000, row));
-            March(d, 1, right, (10000, row));
+            March(d, 0, left, (lane.p.X + lane.side * stretch, lane.p.Y));
+            March(d, 1, right, (lane.q.X - lane.side * stretch, lane.q.Y));
             Until(d, 5400, () => Actor(d, 0, left).Health < d.Config.Hits(Hull.Patrol) &&
                 Actor(d, 1, right).Health < d.Config.Hits(Hull.Patrol), "Patrols did not exchange hits");
             Require(!d.Apply(0, new Directive(Maneuver.Repair, worker, right)), "Foreign target repaired");
-            March(d, 0, left, (-8000, row));
-            March(d, 1, right, (20000, row));
+            var retreat = lane.p;
+            March(d, 0, left, retreat);
+            March(d, 1, right, lane.q);
             Require(!d.Apply(0, new Directive(Maneuver.Repair, worker, left)), "Moving target accepted repair");
-            Advance(d, 400);
+            Until(d, OrderedTravelTicks(d, 0, left, retreat) + 1000, () => At(Actor(d, 0, left), retreat), "Patrol withdrawal");
             Order(d, 0, Maneuver.Gather, worker, 0);
             Until(d, 450, () => Actor(d, 0, worker).Cargo > 0, "No load before reassignment");
             int load = Actor(d, 0, worker).Cargo;
@@ -192,7 +230,7 @@ namespace Crossing
             long prior = d.View(0).EventSerial;
             Order(d, 0, Maneuver.Repair, worker, left);
             Require(!d.Apply(0, new Directive(Maneuver.Repair, other, left)), "Stacked mobile repairs");
-            March(d, 0, left, (-8000, row + 1500));
+            March(d, 0, left, (retreat.X, retreat.Y - departure));
             Advance(d, 60);
             Require(Actor(d, 0, worker).RepairId < 0 && Actor(d, 0, left).Health == injured.Health &&
                 d.View(0).Stock == stock && d.View(0).EventSerial == prior,
@@ -200,28 +238,27 @@ namespace Crossing
             RepairPulse(d, 0, worker, left);
             long x = Actor(d, 0, worker).X - Actor(d, 0, left).X;
             long y = Actor(d, 0, worker).Y - Actor(d, 0, left).Y;
-            Require(x * x + y * y <= 1852L * 1852 && Actor(d, 0, worker).Cargo == load,
+            int gap = d.View(0).Layout.Scale.Gap(Hull.Worker, Hull.Patrol);
+            Require(InRepairReach(x, y, gap) && Actor(d, 0, worker).Cargo == load,
                 "Worker repaired from a distance or lost cargo");
             Order(d, 0, Maneuver.Stop, worker);
             stock = d.View(0).Stock;
             Advance(d, 2 * d.Config.RepairTicks);
             Require(d.View(0).Stock == stock, "Stop did not end repair spending");
 
-            var strike = Match(Preset((1, 40), (9, 200), (70, 0), (80, 0), (97, 0)), solo: true);
+            var strike = OpenNearBypass(Preset((1, 40), (9, 200), (70, 0), (80, 0), (97, 0)), solo: true);
+            var west = strike.View(0).Layout.Approach(1, 0);
+            var east = strike.View(0).Layout.Approach(1, 1);
             int heavy = RecruitHeavy(strike, 0), hq = Own(strike, 1, Hull.Base).Id;
-            Until(strike, 3800, () => At(Actor(strike, 0, heavy), Shelf(0)), "Repair attacker rally");
-            March(strike, 0, heavy, Shelf(1));
-            Until(strike, 1700, () => At(Actor(strike, 0, heavy), Shelf(1)), "Repair attacker approach");
-            var post = RidgeLayout.Home(1);
-            // Approach the northern flank without crossing the main gun lane.
-            var flank = (post.X - 4400, post.Y - 12200);
-            March(strike, 0, heavy, flank);
-            Until(strike, 3600, () => At(Actor(strike,0,heavy),flank) && strike.View(0).Units.Any(c => c.Id == hq), "Scout the inland headquarters");
+            Until(strike, OrderedTravelTicks(strike, 0, heavy, west) + 1000, () => At(Actor(strike, 0, heavy), west), "Repair attacker rally");
+            March(strike, 0, heavy, east);
+            Until(strike, 1700, () => At(Actor(strike, 0, heavy), east), "Repair attacker approach");
+            ApproachHQ(strike, 0, heavy);
             Order(strike, 0, Maneuver.Attack, heavy, hq);
             Until(strike, 600, () => Actor(strike, 1, hq).Health < strike.Config.Hits(Hull.Base),
                 "Structure took no damage");
-            March(strike, 0, heavy, Shelf(1));
-            Until(strike, 3800, () => At(Actor(strike, 0, heavy), Shelf(1)), "Attacker did not withdraw");
+            March(strike, 0, heavy, east);
+            Until(strike, OrderedTravelTicks(strike, 0, heavy, east) + 1000, () => At(Actor(strike, 0, heavy), east), "Attacker did not withdraw");
             RepairPulse(strike, 1, Own(strike, 1, Hull.Worker).Id, hq, tune: true);
             RidgeLeadService();
             Console.WriteLine("PASS Ridge worker repair, cancellation, cargo retention, charged structures and private three-tick lead pulses");

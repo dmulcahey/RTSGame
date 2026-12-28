@@ -60,6 +60,7 @@ namespace Crossing
                 "QuayParasolWood" => (2,Wood), "QuayParasolLeaf" => (2,Leaf),
                 "QuayUprightWood" => (3,Wood), "QuayUprightLeaf" => (3,Leaf),
                 "Fir" or "FirSlim" or "FirWide" or "Larch" or "LarchSlim" or "LarchWide" => (0,Whole),
+                "FallenTrunk" or "RootCluster" => (-1,Fallen),
                 _ => default
             };
 
@@ -75,10 +76,8 @@ namespace Crossing
 
             private void Include(int species,int index,in Matrix4x4 pose,byte part,int colour,int shadow)
             {
-                // FallenFork and Windthrow reuse standing kits. Their stem rises
-                // at most .34 per horizontal metre. Use the planting test's
-                // windfall distinction on each original stem, even for a pair.
-                if (Mathf.Abs(pose.m11)<.4f*pose.GetColumn(1).magnitude) part=Fallen;
+                // Keep separate deadwood at the same socket independent of
+                // the living trunk. Terrain pitch never changes identity.
                 int id=part is Whole or Fallen ? ~index : species;
                 Merge((id,pose.GetColumn(3)),part,colour,shadow);
             }
@@ -142,25 +141,25 @@ namespace Crossing
                 if (totals.Selected!=6 || totals.DirectEligible!=6 || totals.ReflectedEligible!=5)
                     throw new InvalidOperationException("Tree identity crossed owners or camera layers.");
 
-                // A laid fork shares an origin with a standing bare trunk.
-                // Two windfalls share a draw. A short, leaning fir still counts.
+                // A bare standing bole, an exposed plate and a storm snag
+                // can share an origin. A leaning living fir is still a tree.
                 sample.Begin();
                 totals=new PlantTreeCounts { Rows=4,Pairs=1 };
                 var fork=Role("QuayUprightWood");
                 var fir=Role("Fir");
+                var timber=Role("FallenTrunk");
+                var plate=Role("RootCluster");
                 var pose=Matrix4x4.identity;
                 sample.Include(fork.species,0,pose,fork.part,1,0);
-                pose.SetColumn(1,new Vector4(1,-.31f,0,0));
-                sample.Include(fork.species,1,pose,fork.part,2,1);
+                sample.Include(plate.species,1,pose,plate.part,2,1);
                 pose.SetColumn(1,new Vector4(0,.34f,1,0));
-                sample.Include(fir.species,2,pose,fir.part,3,0);
+                sample.Include(timber.species,2,pose,timber.part,3,0);
                 pose.m03=1;
-                sample.Include(fir.species,3,pose,fir.part,0,3);
-                pose.SetColumn(1,new Vector4(.03f,.1f,0,0));
+                sample.Include(timber.species,3,pose,timber.part,0,3);
                 sample.Include(fir.species,4,pose,fir.part,0,2);
                 sample.Finish(ref totals,3);
                 totals.Check();
-                if (totals.Deadwood!=3 || totals.Selected!=2 || totals.DirectEligible!=2 ||
+                if (timber.part!=Fallen || plate.part!=Fallen || totals.Deadwood!=3 || totals.Selected!=2 || totals.DirectEligible!=2 ||
                     totals.ReflectedEligible!=2 || totals.Direct!=1 || totals.Reflected!=0 ||
                     totals.ShadowOnly!=1 || totals.ReflectedShadowOnly!=1 || totals.DirectShadowOnly!=0)
                     throw new InvalidOperationException("Deadwood and standing stems were conflated.");

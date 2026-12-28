@@ -104,7 +104,27 @@ namespace Crossing
                     return face.At(ScreenDistance(kind,dx),dy);
                 }
                 var p=layout.ServicePoint(bank);
-                return (p.X-direction*dx,p.Y+dy);
+                // The relay sits just outside the cut. A second tree, wet
+                // ground or a rise can block its axial approach. Rotate on
+                // the open side at exactly the requested range. Select by
+                // geometry before testing either seat's observations.
+                long squared=(long)dx*dx+(long)dy*dy;
+                for(int along=0;(long)along*along<squared;along++)
+                {
+                    long across=squared-(long)along*along;
+                    int outward=(int)Math.Sqrt(across);
+                    if((long)outward*outward!=across) continue;
+                    int tx=p.X-direction*outward;
+                    for(int side=1;side>=-1;side-=2)
+                    {
+                        if(along==0 && side<0) break;
+                        int ty=p.Y+side*along;
+                        if(RidgeOpen(new Unit(0,owner,kind,tx,ty,sides[owner]),tx,ty) &&
+                           CurrentPassages.FireLine(p.X,p.Y,tx,ty) &&
+                           CurrentPassages.FireLine(tx,ty,p.X,p.Y)) return (tx,ty);
+                    }
+                }
+                throw new InvalidOperationException($"No clear {kind} approach to relay on {layout.Code} bank {bank} offset={dx},{dy}.");
             }
             var (x,y)=Site();
             var probe=new Unit(0,owner,kind,x,y,sides[owner]);
@@ -155,7 +175,13 @@ namespace Crossing
                     map.Blocked(p.X,p.Y) && !edge.Apply(rival,clear),"Tree loss removed rock, contact or legal order guard");
                 var relay=Match(settings);
                 int node=RidgeFeature.Service(bank);
-                int attacker=relay.AtScreen(bank,rival,Hull.Patrol,7000,0,true);
+                const int range=7000;
+                int attacker=relay.AtScreen(bank,rival,Hull.Patrol,range,0,true);
+                var post=relay.View(bank).Layout.ServicePoint(bank);
+                var patrol=Actor(relay,rival,attacker);
+                long dx=patrol.X-post.X,dy=patrol.Y-post.Y;
+                Require((bank==0 ? dx>0 : dx<0) && dx*dx+dy*dy==(long)range*range,
+                    "Patrol left the cut-side relay ring");
                 Require(ShelterPacket(relay,bank).Units.Any(u=>u.Id==attacker),"No cut-side civil watch");
                 Order(relay,rival,Maneuver.ClearSite,attacker,node);
                 relay.Step();

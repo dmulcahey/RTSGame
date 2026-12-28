@@ -136,12 +136,15 @@ class PlayerMemory(unittest.TestCase):
 
         def check(samples, *, launch=False, desk=False, owner=job):
             env = {'CROSSING_WATCH_LANDSCAPE':'1'}
+            # The inherited landscape guard checks for a fresh menu lease
+            # before authenticating the job and any headroom retry.
             first = job
             if desk:
                 first = dict(resource='measure', active=True, pid=os.getpid())
                 env = {'CROSSING_WATCH_LIVE_DESK':'1'}
             with patch.object(isolation, 'player_memory', return_value=self.healthy), \
-                    patch.object(isolation, '_authenticate', side_effect=[first, owner]), \
+                    patch.object(isolation, '_inherited', return_value=True), \
+                    patch.object(isolation, '_authenticate', side_effect=([first] if not desk else []) + [first, owner]), \
                     patch.object(isolation, 'sample', side_effect=samples) as read, \
                     patch.object(isolation.subprocess, 'Popen', side_effect=Spawn) as start:
                 with self.assertRaises(Spawn if launch else (RuntimeError, OSError)):

@@ -184,7 +184,7 @@ namespace Crossing
             if(!aimed) return "";
             var other=v.Contact(target);
             if(other==null || other.Health<=0) return "Choose a visible target.";
-            if(op==FieldOp.Sweep) return SweepNeed(v.Layout,actor,other);
+            if(op==FieldOp.Sweep) return SweepNeed(v,actor,other);
             if(other.Seat!=actor.Seat || other.BuildTicks!=0 || other.Detail.Offline)
                 return "Choose an available friendly target.";
             if(op==FieldOp.Service)
@@ -203,10 +203,12 @@ namespace Crossing
 
         // Fire at the near face, but keep the orbit around the target's
         // centre. The opponent uses the same test before halting an approach.
-        internal static string SweepNeed(RidgeMap map,Contact actor,Contact other)
+        internal static string SweepNeed(RuleQuery view,Contact actor,Contact other)
         {
+            var map=view.Layout;
             if(actor.Detail.Charge>0) return "Wait for the cooling vanes.";
-            if(other.Seat==actor.Seat || !RidgeTargeting.Within(map,actor,other,actor.Reach))
+            if(other.Seat==actor.Seat || !RidgeTargeting.GunRange(view.Config,view.Seat,actor)
+                .Within(view.Config,map,actor.X,actor.Y,RidgeTargeting.Line(actor,other)))
                 return "Choose a visible enemy in reach.";
             return SweepPoint(map,actor.X,actor.Y,other.X,other.Y,actor.Speed,actor.Period,1,out _) ||
                 SweepPoint(map,actor.X,actor.Y,other.X,other.Y,actor.Speed,actor.Period,-1,out _) ?
@@ -383,10 +385,10 @@ namespace Crossing
             long distance=long.MaxValue;
             // The rim fires from its surface. The combat grid already
             // covers each target's body, even without a fog query.
-            int reach=LiveReach(u);
+            var gun=LiveFireRange(u);
             var grid=candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
             Span<uint> rows=grid==null ? default : grid.Selection();
-            grid?.Targets(rows,u.MapX,u.MapY,reach+RidgeBody.Bound(u.Kind,Scale));
+            grid?.Targets(rows,u.MapX,u.MapY,gun.Limit+RidgeBody.Bound(u.Kind,Scale));
             var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.ExcludeNonHostile(u.Seat));
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
@@ -396,7 +398,7 @@ namespace Crossing
                 if(!focus && (u.Fire==FirePolicy.Hold ||
                     u.Fire==FirePolicy.ArmedOnly && (other.Damage==0 || other.BuildTicks!=0))) continue;
                 var shot=FiringLine(u,other);
-                if(!shot.Within(CurrentPassages,reach) || !Disclosed(u.Seat,other,eyes)) continue;
+                if(!gun.Within(Config,CurrentPassages,u.MapX,u.MapY,shot) || !Disclosed(u.Seat,other,eyes)) continue;
                 long range=shot.Square;
                 if(focus && u.Detail.Partner==0) { best=other; break; }
                 if(range>distance || range==distance && best!=null && best.Id<other.Id) continue;

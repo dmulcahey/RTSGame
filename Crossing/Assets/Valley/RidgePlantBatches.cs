@@ -492,6 +492,14 @@ namespace Crossing
                 Submissions.Partition(2,1,3,false)!=(0,0) ||
                 Submissions.Partition(0,3,0,true)!=(0,0))
                 throw new InvalidOperationException("Camera or receiver partition changed.");
+            // The two smaller shadow shapes use distinct existing slots. Both
+            // must retain the original receiving lenses and never draw colour.
+            for(int lens=1;lens<=3;lens++)
+                if(Submissions.RoutedKind(lens)!=lens || Submissions.RoutedKind(4|lens)!=(4|lens) ||
+                    Submissions.RoutedKind(8|lens)!=(4|lens) || Submissions.RoutedKind(12|lens)!=(4|lens))
+                    throw new InvalidOperationException("Shadow silhouette changed its camera or colour pass.");
+            Reject(()=>Submissions.RoutedKind(8));
+            Reject(()=>Submissions.RoutedKind(16));
             TreeInventory.Check();
             var work=new PlantRoutes();
             work.Add(1,2);
@@ -669,7 +677,7 @@ namespace Crossing
 #if UNITY_EDITOR
             PlantGroup.Budget.Blocked || SiteTable.Budget.Blocked ||
 #endif
-            RidgePlantSubmission.Cleanup.Blocked;
+            RidgePlantSubmission.Viewer.Blocked || RidgePlantSubmission.Cleanup.Blocked;
 
 #if UNITY_EDITOR
         // Only selected, authorized sites acquire a row. The table belongs to
@@ -996,8 +1004,8 @@ namespace Crossing
                 throw new InvalidOperationException("Near-plane reflection was reduced.");
         }
 #endif
-        // Public Foothills geometry only. Keep a conservative min/max grid
-        // per immutable survey, independent of vegetation, structures, fog and
+        // Public Foothills geometry only. Keep one lattice per immutable
+        // survey, independent of vegetation, structures, fog and
         // seats. The inner rectangle is the regular 2 m lattice produced by
         // ValleyTerrain.Foothills. Exclude the moving tidal seams and mouth,
         // the southern wake and every cell lacking complete terrain triangles.
@@ -1005,14 +1013,24 @@ namespace Crossing
         {
             private const int Pitch=RidgeMap.ReliefPitch/1000, Step=4*Pitch;
             private const int Start=RidgeMap.DrainageStart/1000;
-            private readonly int side,rows,stride;
-            private readonly Vector2[] bounds;
+            private readonly int side,rows;
             private readonly float[] knots;
             private readonly int pitchStride;
             internal readonly RidgeMap Map;
             private Vector3 eye,mirror;
             private bool surface,wet;
             internal bool Applicable=>horizon || wet;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            // A study may claim the paired survey only for this exact binding.
+            // Unknown optics or survey keep the normal conservative envelope.
+            internal bool BoundWet(RidgeMap? map,Vector3 viewer)
+            {
+                if(!ReferenceEquals(map,Map) || !surface || !horizon ||
+                    !viewer.Equals(eye) || !openings.Matches(viewer))
+                    throw new InvalidOperationException("Stale landscape terrain receiver binding.");
+                return wet;
+            }
+#endif
             private MirrorDetail lens;
             private float halfWidth,halfHeight;
             private readonly ulong[] water=new ulong[64];
@@ -1023,7 +1041,17 @@ namespace Crossing
             // logarithmic depth layers are conservative visibility evidence,
             // never draw cutoffs. Unknown cells retain the source selection.
             private const int Bins=128, Layers=56, Directions=4*Bins;
-            private readonly Vector4[] ranges=new Vector4[Directions*Layers];
+            private readonly struct HorizonCell
+            {
+                internal readonly Vector2 Direct,Mirror,Other;
+                internal HorizonCell(Vector2 direct,Vector2 mirror,Vector2 other)
+                {
+                    Direct=direct;
+                    Mirror=mirror;
+                    Other=other;
+                }
+            }
+            private readonly HorizonCell[] ranges=new HorizonCell[Directions*Layers];
             private static int Distance(int slot)=>slot<16 ? 2*(slot+1) :
                 ((9+(slot%8))*2)<<(slot/8-1);
             private static readonly int[] depths=DepthMap();
@@ -1043,8 +1071,7 @@ namespace Crossing
                 Map=map;
                 side=Math.Max(0,(map.LandMargin/1000-2*Pitch)/Step);
                 rows=Math.Max(0,((map.MainY-map.ShelfTop)/1000-Start-2*Pitch)/Step);
-                stride=checked(2*side);
-                bounds=new Vector2[checked(stride*rows)];
+                int stride=checked(2*side);
                 pitchStride=checked(stride*(Step/Pitch)+1);
                 knots=new float[checked((rows*(Step/Pitch)+1)*pitchStride)];
                 int firstX=RidgeLayout.OriginX-side*Step*1000;
@@ -1063,7 +1090,6 @@ namespace Crossing
                         low=Mathf.Min(low,h);
                         high=Mathf.Max(high,h);
                     }
-                    bounds[z*stride+x+side]=new Vector2(low-.02f,high+.02f);
                     bottom=Mathf.Min(bottom,low-.25f);
                     top=Mathf.Max(top,high+.25f);
                     if(z==0 || low<=ValleyFall.Water+.02f)
@@ -1071,49 +1097,33 @@ namespace Crossing
                 }
             }
 
-            // Every vertex of the supporting triangles is within two lattice
-            // pitches in each axis, including merged DistantWatershed faces.
-            // Use the extrema of complete covering cells, never a centre
-            // sample or an interpolated average. Unknown footprints fail open.
+            // Bound the complete angular slice from its supporting lattice
+            // vertices, including both sides of an exact tile edge. Even the
+            // furthest slice spans only 2*Distance(Layers-1)/Bins metres.
+            // Grouping neighbouring 8 m cells here used the high bank as
+            // the waterline and the channel bed as the crest, losing both
+            // halves of the reflected occlusion proof at grazing angles.
             private bool Heights(float x,float z,float dx,float dz,out float lo,out float hi)
             {
                 lo=float.PositiveInfinity;
                 hi=float.NegativeInfinity;
-                // The original lattice bounds every interpolated height. A
-                // reduced patch pins its boundary and is within 0.10 m of
-                // that lattice (two 5 cm midpoint errors). Keep a separate
-                // rounding allowance. This matters at a low, hillside eye.
-                if(dx<=Pitch && dz<=Pitch)
+                int x0=Mathf.FloorToInt((x-dx-.02f)/Pitch)+side*(Step/Pitch);
+                int x1=Mathf.CeilToInt((x+dx+.02f)/Pitch)+side*(Step/Pitch);
+                int z0=Mathf.FloorToInt((z-dz-.02f-Start)/Pitch);
+                int z1=Mathf.CeilToInt((z+dz+.02f-Start)/Pitch);
+                if(x0<0 || z0<0 || x1>=pitchStride || z1>rows*(Step/Pitch))return false;
+                for(int j=z0;j<=z1;j++)
+                for(int i=x0;i<=x1;i++)
                 {
-                    int x0=Mathf.FloorToInt((x-dx-.02f)/Pitch)+side*(Step/Pitch);
-                    int x1=Mathf.CeilToInt((x+dx+.02f)/Pitch)+side*(Step/Pitch);
-                    int z0=Mathf.FloorToInt((z-dz-.02f-Start)/Pitch);
-                    int z1=Mathf.CeilToInt((z+dz+.02f-Start)/Pitch);
-                    if(x0<0 || z0<0 || x1>=pitchStride || z1>rows*(Step/Pitch))return false;
-                    for(int j=z0;j<=z1;j++)
-                    for(int i=x0;i<=x1;i++)
-                    {
-                        float h=knots[j*pitchStride+i];
-                        lo=Mathf.Min(lo,h);
-                        hi=Mathf.Max(hi,h);
-                    }
-                    lo-=.125f;
-                    hi+=.125f;
-                    return lo<=hi;
+                    float h=knots[j*pitchStride+i];
+                    lo=Mathf.Min(lo,h);
+                    hi=Mathf.Max(hi,h);
                 }
-                const float pad=2*Pitch+.02f;
-                int l=Mathf.FloorToInt((x-dx-pad)/Step)+side;
-                int r=Mathf.FloorToInt((x+dx+pad)/Step)+side;
-                int b=Mathf.FloorToInt((z-dz-pad-Start)/Step);
-                int t=Mathf.FloorToInt((z+dz+pad-Start)/Step);
-                if(l<0 || b<0 || r>=stride || t>=rows || r-l>5 || t-b>5) return false;
-                for(int j=b;j<=t;j++)
-                for(int i=l;i<=r;i++)
-                {
-                    var h=bounds[j*stride+i];
-                    lo=Mathf.Min(lo,h.x);
-                    hi=Mathf.Max(hi,h.y);
-                }
+                // A reduced DistantWatershed patch pins its boundary and
+                // stays within two 5 cm midpoint errors of the source
+                // triangles. Include that bound and a rounding allowance.
+                lo-=.125f;
+                hi+=.125f;
                 return lo<=hi;
             }
 
@@ -1190,28 +1200,42 @@ namespace Crossing
             // beyond the direct near plane or the physical mirror water cut.
             private struct Horizon
             {
-                private float low,high,first;
+                private float first;
                 private bool seen;
+                private Vector2 primary,other;
+                internal Vector2 Primary=>primary;
+                internal Vector2 Other=>other;
                 // Retain completed proofs, never a pending first sample.
                 internal void Interrupt()=>seen=false;
+                private static bool Merge(ref Vector2 a,Vector2 b)
+                {
+                    if(!(a.x<a.y && b.x<b.y && b.y>a.x && b.x<a.y))return false;
+                    a.x=Mathf.Min(a.x,b.x);
+                    a.y=Mathf.Max(a.y,b.y);
+                    return true;
+                }
                 internal void Sample(float floor,float ceiling)
                 {
                     if(seen && first<floor)
                     {
-                        // Merge only overlapping intervals. A narrower,
-                        // disconnected interval can safely be left unculled.
-                        if(high>low && floor>=low && first<=high)
+                        // The reflected eye starts under water. A near bank
+                        // can block a steep interval while a second ridge
+                        // blocks a shallow one beyond it. Never bridge the
+                        // exposed gap, even when the intervals just touch.
+                        var band=new Vector2(first,floor);
+                        if(Merge(ref primary,band))
                         {
-                            high=Mathf.Max(high,floor);
-                            low=Mathf.Min(low,first);
+                            if(Merge(ref primary,other))other=default;
                         }
-                        else if(floor-first>high-low) { low=first; high=floor; }
+                        else
+                        {
+                            if(!Merge(ref other,band) && floor-first>other.y-other.x)other=band;
+                            if(other.y-other.x>primary.y-primary.x)(primary,other)=(other,primary);
+                        }
                     }
                     if(!seen || ceiling<first) first=ceiling;
                     seen=true;
                 }
-                internal float Low=>low;
-                internal float High=>high;
             }
 
             private void BuildHorizon(float entry)
@@ -1240,7 +1264,7 @@ namespace Crossing
                             reflected.Sample((lo-mirror.y)*inv,
                                 (Mathf.Max(hi,ValleyFall.Water+.02f)-mirror.y)*inv);
                         }
-                        ranges[k*Directions+i]=new Vector4(main.Low,main.High,reflected.Low,reflected.High);
+                        ranges[k*Directions+i]=new HorizonCell(main.Primary,reflected.Primary,reflected.Other);
                     }
                 }
             }
@@ -1251,7 +1275,7 @@ namespace Crossing
                 return Occluded(ranges,box.center-(reflected ? mirror : eye),box.extents,reflected,waterTile);
             }
 
-            private static bool Occluded(Vector4[] ranges,Vector3 d,Vector3 e,bool reflected,bool waterTile)
+            private static bool Occluded(HorizonCell[] ranges,Vector3 d,Vector3 e,bool reflected,bool waterTile)
             {
                 bool east=Mathf.Abs(d.x)>=Mathf.Abs(d.z);
                 // A near receiver can cross the diagonal between two
@@ -1262,7 +1286,7 @@ namespace Crossing
                 return ScreenedFace(ranges,d,e,reflected,east,waterTile);
             }
 
-            private static bool ScreenedFace(Vector4[] ranges,Vector3 d,Vector3 e,bool reflected,bool east,bool waterTile)
+            private static bool ScreenedFace(HorizonCell[] ranges,Vector3 d,Vector3 e,bool reflected,bool east,bool waterTile)
             {
                 float axis=east ? d.x : d.z, extent=east ? e.x : e.z;
                 float cross=east ? d.z : d.x, span=east ? e.z : e.x;
@@ -1291,8 +1315,9 @@ namespace Crossing
                 for(int j=l;j<=r;j++)
                 {
                     var cell=ranges[first+j];
-                    if(reflected ? !(low>cell.z && high<cell.w) :
-                                   !(low>cell.x && high<cell.y)) return false;
+                    var band=reflected ? cell.Mirror : cell.Direct;
+                    if(low>band.x && high<band.y)continue;
+                    if(!(reflected && low>cell.Other.x && high<cell.Other.y))return false;
                 }
                 return true;
             }
@@ -1319,22 +1344,22 @@ namespace Crossing
                 gap.Sample(1,2);
                 gap.Interrupt();
                 gap.Sample(5,6);
-                if(gap.High>gap.Low)
+                if(gap.Primary.y>gap.Primary.x)
                     throw new InvalidOperationException("Terrain proved across a footing aperture.");
                 gap.Sample(8,9);
                 gap.Interrupt();
                 gap.Sample(10,11);
                 gap.Sample(12,13);
-                if(gap.Low!=6 || gap.High!=8)
+                if(gap.Primary.x!=6 || gap.Primary.y!=8)
                     throw new InvalidOperationException("Disconnected screens became a continuous occluder.");
                 Horizon test=default;
                 test.Sample(4,8);
                 test.Sample(1,3);
-                if(test.High>test.Low)
+                if(test.Primary.y>test.Primary.x)
                     throw new InvalidOperationException("Underside of a single ridge is not a screen.");
                 test.Sample(5,6);
                 test.Sample(1,2);
-                if(test.Low!=3 || test.High!=5)
+                if(test.Primary.x!=3 || test.Primary.y!=5)
                     throw new InvalidOperationException("Terrain horizon lost its full-coverage interval.");
                 for(int i=0;i<Layers;i++)
                     if(depths[Distance(i)]!=i*Directions || depths[Distance(i)-1]!=(i-1)*Directions)
@@ -1349,8 +1374,8 @@ namespace Crossing
                     throw new InvalidOperationException("Lost a flooded or unresolved channel corner.");
                 // The positive X/Z diagonal at 3 m is in depth layer
                 // zero. A gap on either side must retain the receiver.
-                var faces=new Vector4[Directions];
-                var cover=new Vector4(-1,1,0,0);
+                var faces=new HorizonCell[Directions];
+                var cover=new HorizonCell(new Vector2(-1,1),default,default);
                 Array.Fill(faces,cover);
                 var delta=new Vector3(3,0,3);
                 var size=new Vector3(.25f,.1f,.25f);
@@ -1363,6 +1388,18 @@ namespace Crossing
                         throw new InvalidOperationException("Incomplete horizon hid a diagonal receiver.");
                     faces[j]=cover;
                 }
+                // From beneath a river the near and far banks can each
+                // screen a distinct part of the reflected view. Keep the
+                // bright slit between them and anything protruding into it.
+                Array.Fill(faces,new HorizonCell(default,gap.Primary,gap.Other));
+                bool Hidden(float slope,float radius=.01f)=>Occluded(faces,new Vector3(3,3*slope,0),
+                    new Vector3(.01f,radius,.01f),true,false);
+                if(!Hidden(7) || !Hidden(11.5f) || Hidden(9) || Hidden(13) ||
+                    Hidden(11.5f,2) || Occluded(faces,new Vector3(3,21,0),size,false,false))
+                    throw new InvalidOperationException("Reflected bank coverage crossed an exposed gap.");
+                faces[mid]=new HorizonCell(default,gap.Primary,default);
+                if(Hidden(11.5f))
+                    throw new InvalidOperationException("One incomplete angular bin hid reflected foliage.");
             }
 
             internal void Frame(Camera source,Views planes,MirrorDetail detail,int width,int height)
@@ -1741,6 +1778,9 @@ namespace Crossing
             // One viewer admission, consumed before any upload or draw. Probe
             // restoration shares this admission. Only a fresh Begin can retry.
             private bool viewerOpen;
+            private RidgePresentationFrame grant;
+            private RidgeMotion? motion;
+            private RidgePlantSubmission.Viewer? device;
             internal bool Deferred { get; private set; }
             private bool reported;
             internal bool Combining=>combineViewer && !capture;
@@ -1752,7 +1792,7 @@ namespace Crossing
             {
                 internal Mesh Mesh;
                 internal RenderParams Settings;
-                internal int Start,Count,ViewKind,Written;
+                internal int Start,Count,ViewKind,Written,Device;
 #if UNITY_EDITOR
                 internal bool Resident,Batched;
 #endif
@@ -1849,6 +1889,7 @@ namespace Crossing
             {
                 int cameras=(Included(field,directLayers) ? 1 : 0) | (Included(field,mirrorLayers) ? 2 : 0);
                 field.SetViewerOptics(cameras,mainScale,mirrorScale,detail,sprays);
+                field.crownClip=clippedMirror ? mirrorClip : null;
             }
 
             private static float ProjectionPixels(Camera lens,int width,int height)
@@ -1889,7 +1930,8 @@ namespace Crossing
                 }
             }
 
-            internal void Begin(Camera lens,bool reclaim,bool staticProbes,Camera? mirror=null)
+            internal void Begin(Camera lens,bool reclaim,bool staticProbes,Camera? mirror=null,
+                RidgeMotion? reportMotion=null)
             {
                 viewerOpen=false;
                 RequireDevice();
@@ -1905,19 +1947,31 @@ namespace Crossing
                 capture=staticProbes;
                 combineViewer=supported && !reclaim;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                RidgePlantSubmission.RequireDirect();
+                RidgePlantSubmission.RequireRouted();
 #endif
 #if UNITY_EDITOR
                 table.Uploaded=0;
                 changed=false;
 #endif
                 if(!Combining) Clear();
+                motion=reportMotion;
+                grant=motion?.Frame ?? default;
                 BindViewer(lens,mirror);
                 seen=0;
                 (eye,scale)=ReadLens(lens,QualitySettings.lodBias,planes);
                 FrameTerrain(lens);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 planes.Shadows!.EnsureReady();
+                if(LandscapeEnvelope.Active)
+                {
+                    // Report the projection used by selection, including the
+                    // uncaptured settle. Neither this receipt nor an Editor
+                    // census replaces the per-frame limits in Submit.
+                    var proof=planes.Terrain;
+                    bool wet=proof?.BoundWet(terrain?.Map,lens.transform.position)==true;
+                    float distance=planes.Shadows!.BoundDistance(lens);
+                    Debug.Log($"PILOT RECEIVER terrain={proof!=null} wet={wet} fade={distance:R} direct={lens.pixelWidth}x{lens.pixelHeight} mirror={targetWidth}x{targetHeight}");
+                }
 #endif
                 Deferred=false;
                 try { CheckStorage(!Combining); viewerOpen=true; }
@@ -1947,6 +2001,7 @@ namespace Crossing
             {
                 if(RidgePlantSubmission.Cleanup.Blocked)
                     throw new RidgePlantSubmission.StorageUnavailable("Plant storage retained after disposal failed.");
+                RidgePlantSubmission.Viewer.CheckStorage(direct);
 #if UNITY_EDITOR
                 PlantGroup.Budget.Check(direct);
                 SiteTable.Budget.Check(direct);
@@ -2193,6 +2248,7 @@ namespace Crossing
                     }
                     finally { field.CountRegion(null); }
                 }
+                if(!region.HasValue) FitSurvey(result,mask,origins);
                 result.Total.TriangleFaces(1);
 #if UNITY_EDITOR
                 if(!region.HasValue && facePixels>0)
@@ -2217,15 +2273,7 @@ namespace Crossing
             // Only the authored single public mount, target and mask were
             // measured. A known budget alone never authorizes capture.
             private static bool MeasuredProjection(int mask,ReadOnlySpan<Vector3> origins,int edge)
-            {
-                if(mask!=RidgeField.SurveyMask || origins.Length!=1 || edge<=0) return false;
-                for(int slot=0;slot<RidgeField.PublicProbeCount;slot++)
-                {
-                    var p=RidgeField.PublicProbe(slot);
-                    if(edge==p.Edge && p.Origin.Equals(origins[0])) return true;
-                }
-                return false;
-            }
+                => mask==RidgeField.SurveyMask && edge>0 && edge==SurveyEdge(origins);
 
             // One actual cube
             // must fit one complete profile, including all face overlaps.
@@ -2239,7 +2287,7 @@ namespace Crossing
                    t.Owners<=0 || t.Rows<=0 || t.Batches<=0 || t.Batches>t.Rows ||
                    t.Indices<=0 || t.Indices%3!=0 || t.CasterIndices%3!=0 ||
                    t.CasterIndices<0 || t.CasterIndices>t.Indices ||
-                   t.CasterIndices>2*MapLimit.CasterIndices/6 || pass.FaceIndices<t.Indices) return false;
+                   t.CasterIndices>CubeCasterIndices || pass.FaceIndices<t.Indices) return false;
                 long rows=0,batches=0,casters=0;
                 for(int i=0;i<6;i++)
                 {
@@ -2388,11 +2436,32 @@ namespace Crossing
                    MeasuredProjection(mask,new[]{camera.Origin+Vector3.up*.001f},camera.Edge) ||
                    MeasuredProjection(mask,new[]{Vector3.positiveInfinity},camera.Edge))
                     throw new InvalidOperationException("Public reflection mount mismatch admitted.");
+                // At equal angular size a half-resolution reflection can use
+                // the authored middle casting tier. The same object beside the
+                // lens or on a closer corner keeps both fine components.
+                var small=RidgeField.PublicProbe(1);
+                int edgePixels=SurveyEdge(new[]{small.Origin});
+                var axis=new Vector3(0,0,19);
+                const float quarter=.25f*.25f;
+                if(edgePixels!=small.Edge || !SurveyMiddle(axis,10,5,quarter,edgePixels) ||
+                   SurveyMiddle(axis,10,5,quarter,camera.Edge) ||
+                   SurveyMiddle(axis,10,5,quarter,0) ||
+                   SurveyMiddle(new Vector3(11,11,11),10,5,quarter,edgePixels) ||
+                   SurveyMiddle(Vector3.forward*5,10,5,quarter,edgePixels) ||
+                   SurveyMiddle(Vector3.positiveInfinity,10,5,quarter,edgePixels))
+                    throw new InvalidOperationException("Public tree detail lost its projection or near guard.");
                 // A dry direct view cannot be recycled as cube evidence.
                 // A covered cube may legitimately have empty faces.
                 if(BoundedProbe(pass)) throw new InvalidOperationException("Viewer counted as public faces.");
                 pass.Reset(true);
-                long edge=2*MapLimit.CasterIndices/6;
+                long edge=CubeCasterIndices;
+                var tiers=new long[]{0,0,3,0,12};
+                if(MiddleThrough(tiers,0)!=0 || MiddleThrough(tiers,3)!=2 ||
+                   MiddleThrough(tiers,4)!=4 || MiddleThrough(tiers,15)!=4 || MiddleThrough(tiers,16)!=0 ||
+                   SurveySpan(axis,10,10,edgePixels)>=SurveySpan(Vector3.forward*8,10,10,edgePixels) ||
+                   SurveySpan(Vector3.forward*8,10,10,edgePixels)>edgePixels ||
+                   SurveySpan(Vector3.forward*5,10,10,edgePixels)!=int.MaxValue)
+                    throw new InvalidOperationException("Invalid projected public tree cutoff.");
                 pass.Total.Owners=pass.Total.Sites=pass.Total.Rows=pass.Total.Batches=1;
                 pass.Total.Indices=pass.Total.CasterIndices=edge;
                 pass.Faces[0]=pass.Total;
@@ -2432,6 +2501,49 @@ namespace Crossing
             }
 
 #endif
+            // Keep every physical caster. Only a cube that would otherwise
+            // be refused may spend its smallest projected crowns on their
+            // next authored casting tier. Decide before any pose upload.
+            private static long CubeCasterIndices=>2*MapLimit.CasterIndices/6;
+            private static int MiddleThrough(ReadOnlySpan<long> savings,long excess)
+            {
+                if(excess<=0) return 0;
+                for(int pixels=1;pixels<savings.Length;pixels++)
+                    if((excess-=savings[pixels])<=0) return pixels;
+                return 0;
+            }
+
+            private void FitSurvey(PlantPass pass,int mask,ReadOnlySpan<Vector3> origins)
+            {
+                long excess=pass.Total.CasterIndices-CubeCasterIndices;
+                if(excess<=0 || mask!=RidgeField.SurveyMask) return;
+                // Derive pixel size from the registered mount in both passes.
+                // Null control disables ground substitution, never the tree tier.
+                int edge=SurveyEdge(origins);
+                if(edge<=0) return;
+                Span<long> savings=stackalloc long[edge+1];
+                savings.Clear();
+                foreach(var (field,_) in pendingSurvey)
+                {
+                    if(!Included(field,mask)) continue;
+                    foreach(var (level,_,first,count) in field.batches)
+                        level.Source.SurveySavings(level,field.selected,first,count,origins[0],edge,savings);
+                }
+                int through=MiddleThrough(savings,excess);
+                if(through==0) return; // Leave the original refusal intact.
+                long before=pass.Total.CasterIndices;
+                pass.Reset(true);
+                foreach(var (field,_) in pendingSurvey)
+                {
+                    if(!Included(field,mask)) continue;
+                    field.Prepare(origins[0],.5f,planes,1,origins,through);
+                    Inventory(pass,field,origins[0],null);
+                }
+                for(int i=1;i<=through;i++) before-=savings[i];
+                if(before!=pass.Total.CasterIndices)
+                    throw new InvalidOperationException("Public tree tier changed the caster set.");
+            }
+
             private SurveyPlantCount PreflightSurvey(int mask,ReadOnlySpan<Vector3> origins)
             {
                 RequireDevice();
@@ -2449,6 +2561,7 @@ namespace Crossing
                     field.Prepare(origins[0],.5f,planes,1,origins);
                     Inventory(inventory,field,origins[0],null);
                 }
+                FitSurvey(inventory,mask,origins);
                 return inventory.Total;
             }
 
@@ -2493,7 +2606,9 @@ namespace Crossing
                     // A spatial split may reduce potential face references,
                     // but can never waive the independent total or caster cap.
                     if(!BoundedProbe(inventory))
-                        throw new InvalidOperationException("Combined public reflection envelope exceeded.");
+                        throw new InvalidOperationException($"Combined public reflection envelope exceeded. edge={facePixels} "+
+                            $"sites={total.Sites} rows={total.Rows} batches={total.Batches} indices={total.Indices} "+
+                            $"casters={total.CasterIndices} faceIndices={inventory.FaceIndices}.");
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                     // Include all six preflighted eyes. The eventual pass callbacks
                     // and the completed final mip are independent witnesses.
@@ -2789,6 +2904,16 @@ namespace Crossing
             private readonly int[] routed=new int[Partitions*Capacity];
             private readonly TreeInventory treeInventory=new();
 
+            // The low two bits select lenses. In the upper half of the same
+            // scratch, 9–11 hold detached single crowns and 13–15 the next
+            // authored tier. Neither set may enter a colour draw.
+            internal static int RoutedKind(int slot)
+            {
+                if((uint)slot>=Partitions || (slot&3)==0)
+                    throw new InvalidOperationException("Invalid plant route slot.");
+                return (slot&ShadowProxy)==0 ? slot : (slot&3)|4;
+            }
+
             internal static (int colour,int extra) Partition(int visible,int available,int receivers,bool casts)
             {
                 int colour=visible&available;
@@ -2919,6 +3044,8 @@ namespace Crossing
                     counts.Clear();
                     var (species,part)=TreeInventory.Source(field,level.Source);
                     var filtered=level.Source.ShadowTier(level);
+                    bool crown=level.Source.CrownCaster(level,field);
+                    Level? detached=null;
                     // Count all reductions against the authored colour tier,
                     // including silhouettes admitted before route partition.
                     uint original=(level.ShadowSource??level).Mesh.GetIndexCount(0);
@@ -2961,7 +3088,23 @@ namespace Crossing
                         if(extra==0) continue;
                         tally.ReferenceShadow(original);
                         int slot=extra|4;
-                        if(filtered!=null && proof!=null)
+                        // An original can still supply full direct colour and
+                        // shade the mirror (or vice versa). Test only the extra
+                        // shadow's lenses. Never lower a preselected silhouette
+                        // twice or alias its pose with an aggregate crown.
+                        if(crown && proof!=null)
+                        {
+                            var union=level.Source.CrownBox(level,local);
+                            PlantPass.Valid(union);
+                            var shape=level.Source.DetachedCrown(level,field,local,planes,union,extra);
+                            if(shape!=null)
+                            {
+                                detached=shape;
+                                box=union;
+                                slot=ShadowProxy|extra;
+                            }
+                        }
+                        if((slot&ShadowProxy)==0 && filtered!=null && proof!=null)
                         {
                             var union=box;
                             union.Encapsulate(filtered.Box(local));
@@ -2979,13 +3122,14 @@ namespace Crossing
                     {
                         int length=counts[slot];
                         if(length==0) continue;
-                        int kind=slot&(ShadowProxy-1);
+                        int kind=RoutedKind(slot);
                         var mesh=level.Mesh;
                         if((slot&ShadowProxy)!=0)
                         {
-                            if(filtered==null || (kind&4)==0 || !casts)
+                            var shape=(slot&4)==0 ? detached : filtered;
+                            if(shape==null || (kind&4)==0 || !casts || level.ShadowGeometry)
                                 throw new InvalidOperationException("Reduced crown escaped the shadow pass.");
-                            mesh=filtered.Mesh;
+                            mesh=shape.Mesh;
                         }
                         if(level.ShadowGeometry || (slot&ShadowProxy)!=0)
                             tally.Filtered(length,original,mesh.GetIndexCount(0));
@@ -3024,10 +3168,6 @@ namespace Crossing
                     (clippedMirror && reflectionCamera!.cullingMask!=mirrorLayers))
                     throw new InvalidOperationException("Plant viewer changed before dispatch.");
                 PackViewer(expected);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                var packed=expected.Work;
-                Debug.Log($"PILOT PLANTS DIRECT rows={packed.Rows} batches={packed.Batches} indices={packed.Indices} casters={packed.CasterIndices} allocatedPoseBytes={(long)direct.Length*RidgePlantSubmission.MatrixBytes} catalogueRows=0");
-#endif
             }
 
             private void PackViewer(in PlantRoutes expected)
@@ -3113,29 +3253,179 @@ namespace Crossing
                 finally { slices.Begin(default); }
             }
 
+            // The CPU grant remains the hard bound for each camera and case.
+            // The GPU owns only single-lens, noncasting, opaque viewer rows.
+            internal static (int Rows,int Batches) ViewCapacity =>
+                (checked((int)DetailLimit.Rows),checked((int)DetailLimit.Batches));
+
+            private enum Plan { lobby,pressure,size,unavailable,direct,busy,indexed }
+            private Plan PrepareIndexed(out int main,out int reflected)
+            {
+                main=reflected=0;
+                if(grant.Report==null) return Plan.lobby;
+                if(motion==null || !RidgePlantSubmission.Viewer.Current(grant,motion.Frame))
+                    throw new InvalidOperationException("Viewer grant changed before plant dispatch.");
+                if(!supported) return Plan.unavailable;
+                if(!Combining) return Plan.pressure;
+#if UNITY_EDITOR
+                if(InspectSubmission!=null || !Application.isPlaying) return Plan.direct;
+#endif
+                var (rows,batches)=ViewCapacity;
+                if(directCount>rows || draws.Count>batches) return Plan.size;
+                if(device==null && RidgePlantSubmission.Viewer.Budget.Count>0)
+                    throw new RidgePlantSubmission.StorageUnavailable("Plant viewer still owns its GPU grant.");
+                if(device==null && !RidgePlantSubmission.Viewer.CanOpen(rows,batches)) return Plan.unavailable;
+                bool started=false;
+                for(int i=0;i<draws.Count;i++)
+                {
+                    var d=draws[i];
+                    if(!RidgePlantSubmission.Viewer.Eligible(d.Settings,d.Mesh,d.ViewKind,wood,leaves)) continue;
+                    if(!started)
+                    {
+                        device??=new RidgePlantSubmission.Viewer(rows,batches);
+                        device.Begin(grant,directCamera!,clippedMirror ? reflectionCamera : null,wood,leaves);
+                        started=true;
+                    }
+                    d.Device=1+device!.Add(d.Settings,d.Mesh,d.ViewKind,d.Count);
+                    draws[i]=d;
+                    if(d.ViewKind==1) main+=d.Count;
+                    else reflected+=d.Count;
+                }
+                if(!started) return Plan.direct;
+                int offset=0;
+                foreach(var (level,index,count) in slices.Parts)
+                {
+                    int command=draws[index].Device;
+                    if(command!=0)
+                        for(int i=0;i<count;i++)
+                        {
+                            int local=slices.Rows[offset+i];
+                            device!.AddSite(command-1,level.ExpectedPose(local),level.Box(local));
+                        }
+                    offset+=count;
+                }
+                return device!.Prepare(grant,planes.Direct,mirrorClip) ? Plan.indexed : Plan.busy;
+            }
+
+            // Functional menu samples only. Use the post-occupation,
+            // post-shroud selection, then verify one actual surveyed crown
+            // against the colour draw issued for this exact camera. Neither
+            // conservative bounds nor indirect submission proves pixels.
+            internal sealed class HighlandView
+            {
+                internal readonly int Frame=Time.frameCount;
+                internal readonly Camera Lens;
+                internal readonly DuelView Report;
+                internal RidgePlanting? Field;
+                private bool? submitted;
+                internal void Commit(int expected,bool issued)
+                {
+                    if((expected>=0)!=issued) throw new InvalidOperationException("Highland colour draw was not submitted.");
+                    submitted=issued;
+                }
+                internal HighlandView(Camera lens,DuelView report) { Lens=lens;Report=report; }
+                internal bool Read() => Frame==Time.frameCount && submitted.HasValue ? submitted.Value :
+                    throw new InvalidOperationException("Missing highland viewer submission.");
+            }
+
+            internal HighlandView? Highland;
+
+            private int HighlandDraw(HighlandView sample)
+            {
+                var field=sample.Field;
+                if(field==null || owners.IndexOf(field,0,seen)<0 || sample.Frame!=Time.frameCount ||
+                   sample.Lens!=directCamera || !ReferenceEquals(grant.Report,sample.Report) ||
+                   !Included(field,directLayers))
+                    throw new InvalidOperationException("Wrong highland viewer.");
+                var map=sample.Report.Layout;
+                foreach(var (level,_,start,count) in field.batches)
+                {
+                    // Never substitute wood-only LODs, fallen timber, the
+                    // exterior forest or a decorative nurse at another root.
+                    if(level.ShadowGeometry || level.Source.Trunk || !level.Source.Timber ||
+                       TreeInventory.Source(field,level.Source).species<0) continue;
+                    bool Surveyed(int index)
+                    {
+                        var root=Socket(level.Source.Matrices[index],map.MainY);
+                        return map.HighlandRoot(root.X,root.Y) && CameraMask(1,level.RootEnvelope(index))!=0;
+                    }
+                    for(int i=start;i<start+count;i++)
+                    {
+                        int local=field.selected[i];
+                        if(CameraMask(1,level.Box(local))==0) continue;
+                        int other=level.Partner(local);
+                        if(!Surveyed(local) && (other<0 || !Surveyed(other))) continue;
+                        int offset=0;
+                        foreach(var (source,index,rows) in slices.Parts)
+                        {
+                            var draw=draws[index];
+                            // Only reflection-only rows may merge across
+                            // slices. Main and shared draws keep exact order.
+                            if(source==level && draw.ViewKind is 1 or 3 &&
+                               draw.Mesh==level.Mesh && draw.Settings.material==leaves &&
+                               draw.Settings.shadowCastingMode!=ShadowCastingMode.ShadowsOnly &&
+                               draw.Settings.camera==(draw.ViewKind==1 ? directCamera : null) &&
+                               draw.Written==rows && leaves.enableInstancing && leaves.shader.isSupported)
+                                for(int j=0;j<rows;j++)
+                                    if(slices.Rows[offset+j]==local &&
+                                       direct[draw.Start+j].Equals(level.ExpectedPose(local))) return draw.Start;
+                            offset+=rows;
+                        }
+                        throw new InvalidOperationException("Selected highland crown lost its main colour draw.");
+                    }
+                }
+                return -1;
+            }
+
             private void SubmitViewer()
             {
-                // Both normal and pressure submissions use the admitted direct
-                // camera plan. Do not dispatch an unsplit DrawPrepared fallback.
                 BuildViewer();
-                for(int i=0;i<seen;i++) owners[i].cover?.Publish(false,eye);
-                foreach(var draw in draws)
+                try
                 {
+                    var plan=PrepareIndexed(out int main,out int reflected);
+                    bool indexed=plan==Plan.indexed;
+                    var sample=Highland;
+                    Highland=null;
+                    int expected=sample==null ? -1 : HighlandDraw(sample);
+                    bool issued=false;
+                    for(int i=0;i<seen;i++) owners[i].cover?.Publish(false,eye);
+                    foreach(var draw in draws)
+                    {
+                        if(indexed && draw.Device>0)
+                        {
+                            device!.Draw(grant,draw.Device-1,draw.Settings,draw.Mesh);
+                            if(expected==draw.Start) issued=true;
+                            continue;
+                        }
 #if UNITY_EDITOR
-                    if(InspectSubmission!=null)
-                        InspectSubmission(draw.Settings,draw.Mesh,direct,draw.Start,draw.Count);
-                    else
+                        if(InspectSubmission!=null)
+                            InspectSubmission(draw.Settings,draw.Mesh,direct,draw.Start,draw.Count);
+                        else
 #endif
-                        Graphics.RenderMeshInstanced(draw.Settings,draw.Mesh,0,direct,draw.Count,draw.Start);
-                }
+                        {
+                            Graphics.RenderMeshInstanced(draw.Settings,draw.Mesh,0,direct,draw.Count,draw.Start);
+                            if(expected==draw.Start) issued=true;
+                        }
+                    }
+                    if(indexed) device!.Verify();
+                    sample?.Commit(expected,issued);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                RidgePlantSubmission.Submitted(directCount,0);
+                    var packed=inventory.Routes.Work;
+                    int gpu=indexed ? main+reflected : 0;
+                    Debug.Log($"PILOT PLANTS PACKED rows={packed.Rows} batches={packed.Batches} indices={packed.Indices} casters={packed.CasterIndices} allocatedPoseBytes={(long)direct.Length*RidgePlantSubmission.MatrixBytes} catalogueRows=0 indexedMain={(indexed?main:0)} indexedMirror={(indexed?reflected:0)} plan={plan}");
+                    RidgePlantSubmission.Submitted(directCount-gpu,0,gpu);
 #endif
+                }
+                finally { device?.End(); }
             }
 
             internal void Clear()
             {
                 viewerOpen=false;
+                grant=default;
+                motion=null;
+                device?.Dispose();
+                device=null;
 #if UNITY_EDITOR
                 ReleaseGroup();
                 parts.Clear();

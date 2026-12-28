@@ -21,7 +21,7 @@ namespace Crossing
                 // Finish the current approach. Reacquire and check the arc
                 // again on the next report before ordering an actual pass.
                 return actor.State is Work.Move or Work.Attack &&
-                    RidgeActions.SweepNeed(view.Layout,actor,enemy).Length==0 &&
+                    RidgeActions.SweepNeed(new RuleQuery(view),actor,enemy).Length==0 &&
                     apply(view.Seat,new Directive(Maneuver.Stop,actor.Id));
             }
 
@@ -61,8 +61,8 @@ namespace Crossing
                 for (int i=0;i<view.Passages.Length;i++)
                 {
                     if (!RidgeBridgePermit.IsField(i) || !map.Open(i) ||
-                        Distance(gun,OriginX,map.SpanY(i))>Squared(gun.Reach) ||
-                        !map.FireLine(gun.X,gun.Y,OriginX,map.SpanY(i)) ||
+                        !RidgeTargeting.GunRange(view,gun).Within(view.Config,map,gun.X,gun.Y,
+                            new RidgeShotLine(gun.X,gun.Y,OriginX,map.SpanY(i))) ||
                         !RidgeBridgePermit.Target(view,i) || view.Units.Any(c=>!view.Hostile(c.Seat) && OnDeck(c,map,i)) ||
                         seen.Count(c=>OnDeck(c,map,i))<2) continue;
                     return gun.State==Work.Breach && gun.Span==i ||

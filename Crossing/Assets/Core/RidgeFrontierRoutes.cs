@@ -234,6 +234,15 @@ namespace Crossing
             // Traffic and every live threat retry are outside the static cut.
             var path=traffic==null ? board.PickupApproach(game,Hull.Worker,x,y,tx,ty) :
                 RidgeConvoy.Plan(game,board,Hull.Worker,x,y,tx,ty,traffic);
+            return AvoidThreats(view,speed,x,y,tx,ty,path,traffic,game);
+        }
+
+        // A receiving stand can reuse a failed terrain search. No disclosed
+        // weapon, including one that blocks the origin, is a terrain miss.
+        internal static Stack<(int X,int Y)>? AvoidThreats(Survey view,int speed,double x,double y,int tx,int ty,
+            Stack<(int X,int Y)>? path,List<(int L,int T,int R,int B)>? traffic=null,Duel? game=null)
+        {
+            var board=view.Layout;
             List<(int L,int T,int R,int B)>? blocked=null;
             while(path!=null && Threat(board,view.Config,view.Hostiles,view.Units,speed,x,y,path,null) is { } gun)
             {

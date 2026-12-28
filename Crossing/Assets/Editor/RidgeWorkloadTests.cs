@@ -45,6 +45,12 @@ namespace Crossing.Editor
                 At(period+duration).BankReturn>day.BankReturn &&
                 At(period+duration).BankReturn<At(2*period+duration).BankReturn,
                 "Clear, overcast and night lost the bank return.");
+            // A second clear-gain division starved the clouded key and the
+            // sky it feeds. Keep the direction's colour out of the grade.
+            var rain=At(period+duration);
+            Check(Near(rain.Strength/day.Strength,.73f) && rain.Key.r<rain.Key.g && rain.Key.g<rain.Key.b &&
+                rain.Filter.Equals(Color.white) && rain.GradeWeight==1 && Near(rain.Exposure,-.25f),
+                "Clouded incident light or neutral rain grade changed.");
             // Jump between phases and back. A held or revisited position must
             // not depend on the last sampled weather or a preceding seat.
             foreach (int cycle in new[]{1,3,2,4,1})

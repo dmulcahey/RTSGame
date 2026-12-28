@@ -81,6 +81,12 @@ namespace Crossing
             if(reused) staticHits++;
             else staticReads++;
         }
+        [ThreadStatic] private static int deliveryWalks,deliverySurveys;
+        partial void DeliverySearch(bool survey)
+        {
+            if(survey) deliverySurveys++;
+            else deliveryWalks++;
+        }
         partial void HarvestVisit() => collectorVisits++;
         [ThreadStatic] private static int landingVisits;
         partial void LandingVisit() => landingVisits++;
@@ -140,6 +146,50 @@ namespace Crossing
         }
 
         internal (int Collectors,int Hits,int Reads) SupplySelection => (collectorVisits,staticHits,staticReads);
+
+        // Staged refusal. An actual return retry used to search every
+        // producer again. Start inside a closed foundation so a change of
+        // worker clearance cannot accidentally validate the test origin.
+        // Count graph requests, never wall time. Revisit on route changes.
+        internal void CheckDeliveryMisses(int seat)
+        {
+            var team=units.ForSeat(seat);
+            var worker=team.Actors.First(u=>u.Kind==Hull.Worker);
+            var host=SiteOf(team.Producers.First(u=>u.Kind==Hull.Base));
+            int node=HomeNode(homePads[seat]);
+            var map=PassagePlan(worker,host.X,host.Y);
+            void Closed(bool scan,bool warm)
+            {
+                UseCandidateScans(scan,false);
+                deliveryWalks=deliverySurveys=0;
+                if(TryReceiver(worker,node,SlotCount/2,host.X,host.Y,out var id,out _,out var path,out var length) ||
+                    id!=0 || path!=null || !double.IsPositiveInfinity(length) || (deliveryWalks==0)!=warm ||
+                    (deliverySurveys==0)!=warm)
+                    throw new InvalidOperationException($"Seat {seat} closed delivery scan={scan} warm={warm} " +
+                        $"receiver={id} worker={deliveryWalks} survey={deliverySurveys}");
+            }
+            Closed(true,false);
+            Closed(false,false);
+            Closed(false,true);
+            Closed(true,false);
+            UseCandidateScans(false,false);
+
+            var stand=Enumerable.Range(0,RidgeSite.Faces).Select(host.Approach).First(p=>
+                !map.Blocked(p.X,p.Y) && map.Visible(p.X,p.Y,host.X,host.Y) &&
+                !Assigned(worker,p.X,p.Y) && RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y));
+            bool Trip(RidgeMap board,int x,int y,bool survey) =>
+                DeliveryRoute(AccessFor(board,host),board,x,y,stand.X,stand.Y,survey)!=null;
+            // A real stand on the same site becomes usable at a new origin.
+            // Closing and reopening that stand replaces only terrain data.
+            var wall=new RidgeSite(-1,seat,Hull.Tower,stand.X,stand.Y,scale:Scale);
+            var sealedMap=map.WithSites(map.Structures.Append(wall).ToArray(),map.Supports);
+            foreach(bool survey in new[]{false,true})
+            {
+                if(Trip(map,host.X,host.Y,survey) || !Trip(map,stand.X,stand.Y,survey) ||
+                    Trip(sealedMap,stand.X,stand.Y,survey) || !Trip(map,stand.X,stand.Y,survey))
+                    throw new InvalidOperationException("Stale delivery origin or travel map");
+            }
+        }
 
         // Deliberately staged clearance and stale-read controls. Actual door
         // release, foundation commitment and reservations retain their own
@@ -969,7 +1019,7 @@ namespace Crossing
         // Exercise the surveyed pickups above in a live controller turn.
         // The raid on each unloading face is staged. Normal orders assign
         // the crews, and both controllers must choose legal towers.
-        private static void HarvestSiting(RidgeMap survey)
+        private static void HarvestSiting(RidgeMap survey,bool requirePickupWall)
         {
             const int seats=RidgeCapacity.PairedSeats;
             var roster=new RidgeRoster(MatchFixtures.People(seats,computers:true));
@@ -1005,22 +1055,36 @@ namespace Crossing
                 Require(crew.Length==SlotCount && crew.Any(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)) &&
                     crew.All(u=>RidgeConvoy.Fits(built,u.Kind,u.TargetX,u.TargetY)),
                     $"Tower would close a reserved pickup for seat {seat}");
-                // Test the actual placement too. Moving its front edge a
-                // millimetre back toward the pickup must close a working lane.
-                var home=view.Units.Single(u=>u.Seat==seat && u.Kind==Hull.Base);
-                Require(crew.Any(u=>Math.Sign(u.TargetY-home.Y)==Math.Sign(tower.Y-home.Y)),
-                    $"Abandoned the clear pickup front for seat {seat}");
-                var closer=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,
-                    order.Y-Math.Sign(order.Y-home.Y),order.Heading,view.BankOf(seat));
-                Require(crew.Any(u=>RidgeConvoy.Blocks(closer,u.Kind,u.TargetX,u.TargetY)),
-                    $"Seat {seat} did not exercise the pickup wall");
+                if(requirePickupWall)
+                {
+                    // Moving the actual tower a millimetre back toward the
+                    // pickup must close a working lane.
+                    var home=view.Units.Single(u=>u.Seat==seat && u.Kind==Hull.Base);
+                    Require(crew.Any(u=>Math.Sign(u.TargetY-home.Y)==Math.Sign(tower.Y-home.Y)),
+                        $"Abandoned the clear pickup front for seat {seat}");
+                    var closer=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,
+                        order.Y-Math.Sign(order.Y-home.Y),order.Heading,view.BankOf(seat));
+                    Require(crew.Any(u=>RidgeConvoy.Blocks(closer,u.Kind,u.TargetX,u.TargetY)),
+                        $"Seat {seat} did not exercise the pickup wall");
+                }
                 Duel.CheckHarvestDoors(view,crew.First(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)));
             }
         }
 
         internal static void HarvestLaneChecks()
         {
-            HarvestSiting(ResourceGeometry());
+            Scenario.Isolated(()=>
+            {
+                var game=CapacityGame(solo:false,survey:RidgeMap.Generate(615,false));
+                CapacityStart(game);
+                for(int seat=0;seat<game.SeatCount;seat++) game.CheckDeliveryMisses(seat);
+            });
+            // The wide district places a tower on a different face. Keep
+            // both live orders and all pickup claims there. The compact
+            // survey of the same seed exercises both one-mm adjustments.
+            var survey=ResourceGeometry();
+            HarvestSiting(survey,requirePickupWall:false);
+            HarvestSiting(RidgeMap.Generate(survey.SourceSeed!.Value,compact:true),requirePickupWall:true);
             PaidBridgeRetry();
             PaidSite();
             Scenario.Isolated(()=>

@@ -4,6 +4,23 @@ using System.Linq;
 using static Crossing.RidgeLayout;
 namespace Crossing
 {
+    public sealed partial class RidgeMap
+    {
+        // Check one of the existing opening draws. Cost scales with the
+        // surviving plates only. Revisit when anchor clearance changes.
+        [ThreadStatic] internal static int? CampusGrades;
+        partial void CampusGradeProbe(in RidgeSite plate,int slot)
+        {
+            if(!CampusGrades.HasValue) return;
+            // Even the alternate expansion must fit its folded footprint.
+            var required=slot==1 ? CampusReport.Proposed(plate.Bank,Side.FarShore,
+                plate.X,plate.Y,false,scale:Scale) : plate;
+            if(!DryBearing(plate) || !TimberClear(required))
+                throw new InvalidOperationException($"Graded obstructed workshop {Code} {slot} at {(plate.X,plate.Y)}");
+            CampusGrades++;
+        }
+    }
+
     public sealed partial class Duel
     {
         internal void StageReach(int actorId,(int X,int Y) p)
@@ -281,10 +298,17 @@ namespace Crossing
             bool expansion=false;
             for(int seed=0;seed<16;seed++)
             {
-                var m=RidgeMap.Generate(671+seed,seed%2==1,2+seed%3).WithCapacity(2+seed%5);
+                RidgeMap m;
+                if(seed==0) RidgeMap.CampusGrades=0;
+                try
+                {
+                    m=RidgeMap.Generate(671+seed,seed%2==1,2+seed%3).WithCapacity(2+seed%5);
+                    if(seed==0) Require(RidgeMap.CampusGrades>0,"Workshop grading probe did not run");
+                }
+                finally { RidgeMap.CampusGrades=null; }
                 Require(m.Height*1000==RidgeMap.BasinDepth+RidgeCoast.Reach && m.Top==RidgeMap.LowestY &&
                     m.Bottom==MaxY && m.ShelfTop==MaxY-RidgeMap.BasinDepth,"survey depth");
-                Require(m.Playable() && RidgeMap.TryBlueprint(m.Blueprint(),out var r) && r.Code==m.Code,"public board");
+                Require(m.Playable() && RidgeMap.TryBlueprint(m.Blueprint(),out var r) && SameOpeningSurvey(m,r),"public board");
                 var field=m.ForDeployment();
                 ApproachSweeps(field);
                 expansion|=FrontierAnchorage(field);
@@ -390,10 +414,16 @@ namespace Crossing
         // packaged helper suite, including both banks of the escorted trip.
         internal static void TrailChecks()
         {
-            BridgePermits(); RecruitmentChecks();
-            WildChecks(); PlayerSpan(); FreeTerrain(); NorthConvoy();
-            CrewThrough();
-            ConvoyDecision();
+            // Each subcase verifies and releases its recordings before the next.
+            // A later failure must never bundle unrelated completed histories.
+            Scenario.Probe(BridgePermits);
+            Scenario.Probe(RecruitmentChecks);
+            Scenario.Probe(WildChecks);
+            Scenario.Probe(PlayerSpan);
+            Scenario.Probe(FreeTerrain);
+            Scenario.Probe(NorthConvoy);
+            Scenario.Probe(CrewThrough);
+            Scenario.Probe(ConvoyDecision);
         }
     }
 }

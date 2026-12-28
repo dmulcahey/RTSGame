@@ -7,6 +7,7 @@ namespace Crossing
     public sealed partial class Duel
     {
         partial void ApproachRead(bool reused);
+        partial void DeliverySearch(bool survey);
 
         // One seat's current immutable travel map. A changed wall, bridge
         // mask or owner report replaces it. A site move or rotation changes
@@ -30,10 +31,14 @@ namespace Crossing
             internal readonly RidgeSite Site;
             internal Frontage(RidgeSite site) => Site=site;
             // Evaluate only requested faces and receiving lanes. Each entry
-            // is terrain only. Occupation, reachability from the mover,
-            // paid stock and safety still belong to the live order.
+            // is terrain only. Occupation, paid stock and safety still
+            // belong to the live order.
             internal bool?[]? Clear;
             internal List<(int X,int Y)>? Construction;
+            // At most one failed origin per physical stand and footprint.
+            // Duplicate lane/face coordinates share a search. No path,
+            // reservation, weapon or actor survives in this table.
+            internal Dictionary<(int X,int Y,bool Survey),(int X,int Y)>? Misses;
         }
 
         private Frontage? AccessFor(RidgeMap map,RidgeSite site)
@@ -64,6 +69,22 @@ namespace Crossing
             ApproachRead(access?.Construction!=null);
             if(access==null) return RidgeSiting.WorkFaces(map,site);
             return access.Construction??=new List<(int X,int Y)>(RidgeSiting.WorkFaces(map,site));
+        }
+
+        // A stranded crew retries every receiving lane and work face.
+        // The warning uses the public survey clearance, which can give a
+        // different answer from the worker's swept footprint. Keep both
+        // failures separate and retry every successful leg from scratch.
+        private Stack<(int X,int Y)>? DeliveryRoute(Frontage? access,RidgeMap map,int x,int y,
+            int tx,int ty,bool survey)
+        {
+            var key=(tx,ty,survey);
+            if(access?.Misses is { } rows && rows.TryGetValue(key,out var origin) && origin==(x,y))
+                return null;
+            DeliverySearch(survey);
+            var leg=survey ? map.Route(x,y,tx,ty,game:this) : FieldRoute(x,y,tx,ty,map,game:this);
+            if(leg==null && access!=null) (access.Misses??=new())[key]=(x,y);
+            return leg;
         }
 
         // The pickup slot stays reserved. At each producer prefer that
@@ -138,21 +159,20 @@ namespace Crossing
                     foreach(var p in choices)
                     {
                         if(usable && p.Bound>length*length) break;
-                        Stack<(int X,int Y)>? route;
+                        var route=DeliveryRoute(access,map,x,y,p.X,p.Y,survey:false);
                         if(!direct && !automatic && FrontierCampus.Applies(BankOf(worker.Seat),x,y,p.X,p.Y))
                         {
-                            report??=NorthReport(worker,map);
-                            route=FrontierCampus.Plan(report.Value,worker.Speed,x,y,p.X,p.Y,game:this);
+                            if(route!=null)
+                            {
+                                report??=NorthReport(worker,map);
+                                route=FrontierCampus.AvoidThreats(report.Value,worker.Speed,x,y,p.X,p.Y,route,game:this);
+                            }
                             // Keep a destination for the visible warning and
                             // later retry only when no active leg is available.
-                            if(route==null && id<=0 && map.Route(x,y,p.X,p.Y,game:this)!=null)
+                            if(route==null && id<=0 && DeliveryRoute(access,map,x,y,p.X,p.Y,survey:true)!=null)
                             { id=site.Id; dest=(p.X,p.Y); }
                         }
-                        else
-                        {
-                            route=FieldRoute(x,y,p.X,p.Y,map,game:this);
-                            if(automatic && !SafeTrip(worker,route,x,y)) continue;
-                        }
+                        else if(automatic && !SafeTrip(worker,route,x,y)) continue;
                         if(route==null) continue;
                         usable=true;
                         double cost=RidgeStanding.RouteLength(x,y,route);

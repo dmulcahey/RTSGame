@@ -146,13 +146,19 @@ namespace Crossing
             var company = ridge?.Company;
             if (company == null) yield break;
             double deadline = Time.realtimeSinceStartupAsDouble + int.Parse(Setting("TIMEOUT"));
-            while (company.Metal.Pending != 0)
+            var report = company.Metal;
+            while (true)
             {
+                // Viewer markers can retire before the last instance reader.
+                // Witness every remaining wait and the handoff to the lobby.
+                if (liveDesk)
+                    Debug.Log(FormattableString.Invariant($"LIVE WALKERS cycle={label} frame={Time.frameCount} pending={report.Pending}"));
+                if (report.Pending == 0) break;
                 if (Time.realtimeSinceStartupAsDouble >= deadline)
                     throw new TimeoutException("Outstanding Metal instance readers.");
                 yield return null;
+                report = company.Metal;
             }
-            var report = company.Metal;
             File.WriteAllText(Path.Combine(folder, $"walkers-{label}.json"), JsonUtility.ToJson(report, true));
             if (report.Errors != 0 || report.Pending != 0)
                 throw new InvalidDataException("Walker GPU reader failure.");
@@ -180,7 +186,7 @@ namespace Crossing
                     if (PacketHash(replay.View(seat)) != packets[seat])
                         throw new InvalidDataException($"Watch packet disagrees with the replay at seat {seat}.");
                 receipts.WriteLine(FormattableString.Invariant(
-                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{Setting("SEED")},{saved.Seed},{starts},{side},{board.Code},{RidgeMap.Version},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)}"));
+                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{OrdinarySeed},{saved.Seed},{starts},{side},{board.Code},{RidgeMap.Version},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)}"));
                 receipts.Flush();
             });
         }
@@ -240,7 +246,71 @@ namespace Crossing
         }
 
         private WatchPlantWindow? watchViewer;
-        private bool liveDesk;
+        private bool liveDesk, freshMenu;
+        private readonly int[] observedDraws=new int[2];
+        private int observedDraw=-1;
+
+        // Observe, never override, the menu's real entropy. The signed Stage
+        // implementation of this partial is excluded from Diagnostics.
+        partial void StageDraw(ref int value)
+        {
+            if(observedDraw<0) return;
+            if(observedDraw>=observedDraws.Length)
+                throw new InvalidDataException("Unexpected extra menu draw.");
+            observedDraws[observedDraw++]=value;
+        }
+
+        private int OrdinarySeed => freshMenu ? observedDraws[0]&int.MaxValue : int.Parse(Setting("SEED"));
+
+        private RidgeMap OpenFreshMenu(RenderTexture target,out int starts)
+        {
+            if(!liveDesk || !freshMenu || board!=null || view!=null || session!=null || watch!=null ||
+               CurrentSheet()!=Sheet.Lobby || side!=Side.FarShore || !localSettings.OrdinarySession ||
+               adminNext.Digest!=RidgeConfig.Standard.Digest || library==null || library.List().Length!=0 ||
+               observedDraw!=-1 || audienceCapture!=null || hudSettings.Profile!=HudProfile.Balanced ||
+               !RidgeLocalSettings.Fields.All(f=>localSettings[f]==f.Default && !localSettings.IsLocked(f.Key)))
+                throw new InvalidDataException("Expected a fresh ordinary menu.");
+            ui.LayoutOnly=true;
+            try
+            {
+                ui.Begin(-Vector2.one);
+                ui.BeginLayout(target.width,target.height,-Vector2.one);
+                DrawRidge();
+                var centre=ui.Actual(new Rect(ui.W-248,ui.H*.5f+225,1,1)).center;
+                observedDraw=0;
+                if(!SheetReady || FieldPointer || !ui.Hit(centre,false) || !ui.Hit(centre,true))
+                    throw new InvalidDataException("Watch AI vs AI menu control was unavailable.");
+            }
+            finally { ui.LayoutOnly=false; }
+            if(observedDraw!=2 || watch==null || watch.Playback || watch.SpeedTenths!=RidgeWatch.Minimum ||
+               watch.Tick!=1 || watchPov!=RidgeWatch.All || view==null || !view.PublicAudience ||
+               session!=null || board!=null || audienceCapture==null || !watch.Paired ||
+               view.Config.Digest!=RidgeConfig.Standard.Digest || !view.Config.Fog ||
+               view.GuardSpeedMmPerSecond!=Duel.GuardProjectileSpeed.Initial)
+                throw new InvalidDataException("Missing ordinary live audience or changed defaults: "+message);
+            observedDraw=-1;
+            watch.VerifyDisplay=true;
+            var map=view.Layout.Survey;
+            // Compare the actual roll with an independent construction before
+            // the first submission. This never supplies the displayed map.
+            var fresh=RidgeMap.Generate(OrdinarySeed,false,RidgeConfig.Standard.CoverCount);
+            if(!map.SameSurvey(fresh) || map.Code!=fresh.Code || map.Span!=0 ||
+               (map.Width,map.Height)!=RidgeMap.SurveyDimensions(false) || !map.Expanded || !map.Rich ||
+               map.Capacity!=RidgeMap.MaxStarts || !view.Layout.FreePlacement || map.GroveCount<=0 ||
+               map.Tributaries.Length==0 || map.CliffWalls.Length==0 ||
+               map.SiteTotal!=fresh.SiteTotal ||
+               !Enumerable.Range(0,RidgeLayout.PadCount).All(i=>map.Pad(i)==fresh.Pad(i)) ||
+               !Enumerable.Range(0,map.SiteTotal).All(i=>map.Site(i)==fresh.Site(i)) ||
+               !map.HighlandForest().SequenceEqual(fresh.HighlandForest()) ||
+               map.Tributaries.Length!=fresh.Tributaries.Length || map.CliffWalls.Length!=fresh.CliffWalls.Length)
+                throw new InvalidDataException("Unexpected menu survey or geometry.");
+            var deployment=new System.Random(observedDraws[1]);
+            int Basin(int bank)=>map.StartBasin(bank,deployment.Next(map.Slots(bank)),
+                deployment.Next(RidgeMap.StartsPerBank*2));
+            starts=Basin(0)+RidgeMap.StartsPerBank*Basin(1);
+            Debug.Log(FormattableString.Invariant($"LIVE MENU draws={observedDraws[0]},{observedDraws[1]} starts={starts} board={map.Code} expected={fresh.Code} width={map.Width} height={map.Height} version={RidgeMap.Version} rules={RidgeConfig.Standard.Digest} guard={view.GuardSpeedMmPerSecond} cliffs={map.CliffWalls.Length} reaches={map.Tributaries.Length}"));
+            return map;
+        }
 
         // Preparation advances the replay desk without queuing a scene pass.
         // A real update holds both viewer slots before entering the field.
@@ -616,6 +686,15 @@ namespace Crossing
             var source = Environment.GetEnvironmentVariable("CROSSING_WATCH_WORKLOAD");
             bool lobby = replay == null && Setting("LOBBY") == "1";
             var board = RidgeMap.Reference;
+            var freshRequest=Environment.GetEnvironmentVariable("CROSSING_WATCH_FRESH_MENU");
+            freshMenu=freshRequest=="1";
+            if(freshRequest!=null && (!freshMenu || !lobby || source!=null ||
+                Environment.GetEnvironmentVariable("CROSSING_WATCH_LIVE_DESK")!="1" ||
+                Environment.GetEnvironmentVariable("CROSSING_WATCH_SEED")!=null ||
+                Environment.GetEnvironmentVariable("CROSSING_WATCH_STARTS")!=null ||
+                Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS")!=null ||
+                Setting("VIEW")!="all" || cycles!=0))
+                throw new InvalidDataException("Fresh menu requires one unconfigured live game.");
             int starts = 0;
             RidgeWatchWorkload? workload = null;
             long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -638,7 +717,7 @@ namespace Crossing
             }
             else
             {
-                if (replay == null)
+                if (replay == null && !freshMenu)
                 {
                     if (int.Parse(Setting("PAIRED_DRAWS")) != RidgeMap.PairedDrawCount)
                         throw new InvalidDataException("The paired deployment catalogue changed.");
@@ -646,8 +725,11 @@ namespace Crossing
                     bool compact = Setting("COMPACT") == "1";
                     board = RidgeWatch.LiveBoard(seed, compact, lobby);
                 }
-                starts = int.Parse(Setting("STARTS"));
-                side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
+                if(!freshMenu)
+                {
+                    starts = int.Parse(Setting("STARTS"));
+                    side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
+                }
             }
             var lens = ridge!.Lens;
             // URP inherits an offscreen target's format for the intermediate scene.
@@ -666,11 +748,13 @@ namespace Crossing
             var preview=Environment.GetEnvironmentVariable("CROSSING_WATCH_LIVE_DESK");
             liveDesk=preview=="1";
             if(preview!=null && (!liveDesk || !lobby || landscape!=null || workload!=null || starts!=0 ||
-                Setting("SEED")!="905595137" || Setting("WEST")!="FarShore" || Setting("VIEW")!="west" ||
+                Setting("WEST")!="FarShore" || int.Parse(Setting("PAIRED_DRAWS"))!=RidgeMap.PairedDrawCount ||
+                !freshMenu && (Setting("SEED")!="905595137" || Setting("VIEW")!="west" ||
+                    !DuelView.AdmittedLandscape(board,905595137) || cycles!=1) ||
                 Setting("SPEED")!="10" || Setting("COMPACT")!="0" || Setting("RECORD")!="1" ||
                 Setting("DEFAULTS")!="1" || Setting("VERIFY_LIVE_ISSUES")!="0" ||
-                ticks!=60 || Setting("WARMUP_TICKS")!="60" || cycles!=1 || width!=1920 || height!=1080 ||
-                Setting("LIVE_CENSUS_SHA256").Length!=64 || !DuelView.AdmittedLandscape(board,905595137) ||
+                ticks!=60 || Setting("WARMUP_TICKS")!="60" || width!=1920 || height!=1080 ||
+                Setting("LIVE_CENSUS_SHA256").Length!=64 ||
                 Environment.GetEnvironmentVariable("CROSSING_WATCH_SEQUENCE")!=null ||
                 Environment.GetEnvironmentVariable("CROSSING_GPU_TAGS")=="1"))
                 throw new InvalidDataException("Live desk requires a qualified ordinary west lobby, camera and controls.");
@@ -803,7 +887,9 @@ namespace Crossing
                         int nextProgress = Duel.Rate * 60;
                         lastFrame = 0;
                         long restoreStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                        if (workload == null)
+                        if(freshMenu)
+                            board=OpenFreshMenu(texture,out starts);
+                        else if (workload == null)
                             watch = RidgeWatch.LiveControl(side, board, starts);
                         else
                         {
@@ -815,12 +901,12 @@ namespace Crossing
                                 watch.DisplayFingerprint != workload.OpeningFingerprint)
                                 throw new InvalidDataException("Incorrect staged opening.");
                         }
-                        if(!watch.CanObserve(pov)) throw new InvalidDataException("Viewer is outside the live roster.");
+                        if(watch==null || !watch.CanObserve(pov)) throw new InvalidDataException("Viewer is outside the live roster.");
                         watch.LiveStop = target;
                         if (cycle == 0)
                         {
                             string origin = workload == null
-                                ? $"west={side} starts={starts} seed={Setting("SEED")} compact={Setting("COMPACT")}"
+                                ? $"west={side} starts={starts} seed={OrdinarySeed} compact={Setting("COMPACT")}"
                                 : $"seed={workload.Seed} active={workload.Active} startTick={watch.Tick} firstApplied={watch.Applied} openingFingerprint={workload.OpeningFingerprint} sourceSha256={workload.SourceSha256}";
                             File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
                                 Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
@@ -833,7 +919,7 @@ namespace Crossing
                                 $"cpuTimerFrequency={frequency}"
                             });
                         }
-                        if (workload == null)
+                        if (workload == null && !freshMenu)
                         {
                             if (Environment.GetEnvironmentVariable("CROSSING_WATCH_RECORD") == "1")
                                 audienceCapture = watch.StartRecording();
@@ -844,12 +930,26 @@ namespace Crossing
                         if (pov >= 0) WatchBase(pov);
                         MemoryPoint(memory, cycle, "open", watch.Tick);
                         long runStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                        while (watch.Tick < target && watch.Winner < 0)
+                        // No extra match or alternate world. Keep the normal opening,
+                        // then use the same authorized perspective and home controls
+                        // at the final live tick while the ordinary worker is stopped.
+                        int observedViews=0;
+                        bool startEastPan=false;
+                        while ((watch.Tick < target || freshMenu && observedViews<3) && watch.Winner < 0)
                         {
+                            if(freshMenu && observedViews>0 && pov!=observedViews-1)
+                            {
+                                viewerWindow.ConfirmActive(cycle,pov,board);
+                                pov=observedViews-1;
+                                SwitchReport(pov);
+                                startEastPan=pov==1;
+                            }
                             clock?.Begin(cycle, used);
                             double begin = Time.realtimeSinceStartupAsDouble;
                             WatchUpdate();
                             double updated = Time.realtimeSinceStartupAsDouble;
+                            var highland=freshMenu && watch.Tick==target ?
+                                ridge!.Valley.InspectHighland(lens,view!) : null;
                             WatchPresent(true);
                             double prepared = Time.realtimeSinceStartupAsDouble;
                             if(liveDesk)
@@ -857,15 +957,33 @@ namespace Crossing
                                 // A decorated recording or a pending sky fallback cannot qualify
                                 // the live desk. Keep the actual seat, lens, report and plant owner.
                                 if(clock!=null || watch.Playback || watchPov!=pov || view==null ||
-                                   view.PublicAudience || view.Seat!=pov || view.Tick!=watch.Tick ||
+                                   view.PublicAudience!=(freshMenu && pov==RidgeWatch.All) ||
+                                   !view.PublicAudience && view.Seat!=pov || view.Tick!=watch.Tick ||
                                    view.Contacts.Length==0 || !RidgeField.ProbeAllowed || ValleyComposite.Outstanding ||
                                    !ridge!.AppliedQuality || ridge.CameraPath.DiagnosticPose.HasValue)
                                     throw new InvalidOperationException("Live desk lost its active camera, viewer or ground.");
-                                if(watch.Tick==target)
+                                bool framed=true;
+                                if(freshMenu && watch.Tick==target)
+                                {
+                                    if(!activeLedger.HasHome || activeLedger.Seat!=Math.Max(pov,0))
+                                        throw new InvalidDataException("Missing live home.");
+                                    // SwitchObserver keeps the old lens and cancels any
+                                    // incomplete flight. Issue Home only after that cut.
+                                    if(startEastPan) { WatchBase(pov); startEastPan=false; }
+                                    var focus=ridge.CameraPath.SurveyCentre;
+                                    var home=RidgeField.World(activeLedger.HomeX,activeLedger.HomeY,board.Station);
+                                    framed=Mathf.Abs(home.x-focus.x)<1 && Mathf.Abs(home.z-focus.z)<1;
+                                    if(!framed && (pov!=1 || used>=Duel.Rate*10))
+                                        throw new InvalidDataException("The ordinary command lens missed the active home.");
+                                }
+                                if(watch.Tick==target && framed)
                                 {
                                     if(ridge.SurveyPending)
                                         throw new InvalidOperationException("Live desk reflection survey not yet published.");
                                     RenderLiveDesk(cycle,used,pov,texture,folder,Submit);
+                                    if(freshMenu)
+                                        Debug.Log($"LIVE HIGHLAND pov={pov} tick={watch.Tick} mainCrown={highland!.Read()} pixels=unknown");
+                                    observedViews++;
                                 }
                                 else Submit();
                             }
@@ -896,6 +1014,8 @@ namespace Crossing
                             yield return null;
                             clock?.CheckFrame();
                         }
+                        if(freshMenu && (observedViews!=3 || watch.Tick!=target || pov!=1))
+                            throw new InvalidDataException("Incomplete menu audience or seat witnesses.");
                         long proofStart = System.Diagnostics.Stopwatch.GetTimestamp();
                         // A later lobby draw cannot certify the active match.
                         viewerWindow.ConfirmActive(cycle,pov,board);

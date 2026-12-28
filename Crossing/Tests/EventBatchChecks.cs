@@ -29,9 +29,14 @@ namespace Crossing
             Reject(()=>batch.Begin(size+1,size),"Accepted an undersized event batch");
             batch.Begin(size,size);
             Impact Hit(int amount) => new Impact(new BattleEvent {
-                Damage=amount,Source=source.Id,Target=host.Id,
+                Damage=amount,Outcome=RidgeImpactOutcome.Hull,Source=source.Id,Target=host.Id,
                 X=source.MapX,Y=source.MapY,TX=host.MapX+1,TY=host.MapY
             },(1<<owner)|(1<<masked),1<<owner,host.MapX,host.MapY);
+
+            // Positive damage without a hull outcome cannot survive a saved match.
+            var invalid=Hit(1).Fact;
+            invalid.Outcome=RidgeImpactOutcome.None;
+            Expect(Hit(1).Fact.ValidPayload() && !invalid.ValidPayload(),"Unclassified damage in the event batch");
 
             // Complete disjoint logical partitions in reverse order. The
             // primary slot and final admitted slot are both real outputs.

@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Linq;
-using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
@@ -20,13 +19,17 @@ namespace Crossing
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             foreach(int work in new[]{0,build-1,build})
             {
-                var d=Match(cfg);
-                int other=1-seat, builder=Own(d,seat,Hull.Worker).Id;
-                var map=d.View(seat).Layout;
+                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg);
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Terminal volley readiness");
+                int other=1-seat;
                 if(work!=0)
                 {
-                    d.SetObserverFixture(builder,map.BuildAt(Yard(seat)));
-                    Order(d,seat,Maneuver.Build,builder,Yard(seat),(int)Hull.Depot);
+                    int builder=Own(d,seat,Hull.Worker).Id;
+                    var lot=LotPoint(d,seat,builder,Hull.Depot,seat==0?1:-1);
+                    var view=d.View(seat);
+                    var depot=RidgeSiting.Site(view.Layout,0,seat,Hull.Depot,lot.X,lot.Y,bank:view.BankOf(seat));
+                    d.StageReach(builder,depot.WorkFrontage(view.Layout).First(p=>d.OpenForStage(builder,p.X,p.Y)));
+                    Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
                     int lead=work-travel[seat];
                     Require(lead>=0 && travel[seat]>0,"No lead time for the terminal round");
                     Advance(d,lead);
@@ -37,13 +40,19 @@ namespace Crossing
                 {
                     var h=home[1-who];
                     int a=Own(d,who,Hull.Patrol).Id;
-                    // A pad's exit can lie inside the actual base.
-                    // Give both weapons one full stride outside the face.
+                    // Find a clear face on each bank at the same projectile stride.
                     var site=new RidgeSite(h);
-                    var stand=site.ExitAt(0,d.GuardSpeedMmPerSecond/Duel.Rate);
+                    var map=d.View(who).Layout;
+                    var stand=Enumerable.Range(0,RidgeSite.ExitCount)
+                        .Select(i=>site.ExitAt(i,d.GuardSpeedMmPerSecond/Duel.Rate))
+                        .First(p=>
+                        {
+                            var face=site.Nearest(p.X,p.Y);
+                            return d.OpenForStage(a,p.X,p.Y) && map.FireLine(p.X,p.Y,face.X,face.Y);
+                        });
                     Require(!site.Contains(stand.X,stand.Y) && !map.Blocked(stand.X,stand.Y),
                         "Last-site firing stand obstructed");
-                    d.SetObserverFixture(a,stand);
+                    d.StageReach(a,stand);
                     Order(d,who,Maneuver.Attack,a,h.Id);
                 }
                 Strike(other);

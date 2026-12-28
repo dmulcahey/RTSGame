@@ -33,6 +33,47 @@ namespace Crossing
             return .001f*(float)(site.Distance(muster.X,muster.Y)+width);
         }
 
+        // One observed HQ, one receiver. The five working stations can
+        // share a loading run only where the actual public pickup face
+        // meets them. A rotated, remote or displaced building keeps its
+        // own short forecourt. Never infer a road to a proposed start.
+        internal readonly struct Receiver
+        {
+            internal readonly float Half, Pitch, Offset, Run;
+            internal readonly int Source;
+            // The full transfer controls occupied ground. Only the short
+            // braking contact lies in line with the five receiving shoes.
+            internal Color Channels => new Color(Half,Pitch,Offset,Mathf.Min(Run,Offset*1.12f));
+
+            internal Receiver(RidgeMap survey,in RidgeSite site)
+            {
+                this=default;
+                if (site.Kind!=Hull.Base) return;
+                var first=site.Delivery(0,false);
+                var last=site.Delivery(RidgeLayout.SlotCount-1,false);
+                Half=.001f*(float)Math.Abs(site.ToLocal(first.X,first.Y).X);
+                Pitch=2*Half/(RidgeLayout.SlotCount-1);
+                Offset=.001f*site.Scale.Service(Hull.Worker);
+                // Dry starter loads always face north. Verify both outer
+                // lanes against this site's actual span before joining.
+                if (site.Heading!=0) return;
+                for(int id=0;id<survey.SiteTotal;id++)
+                {
+                    if (survey.CoastNode(id)) continue;
+                    var node=survey.Site(id);
+                    if (node.Type!=0 || node.X!=site.X) continue;
+                    var a=survey.PickupAt(id,0);
+                    var b=survey.PickupAt(id,RidgeLayout.SlotCount-1);
+                    if (a.Y!=b.Y || a.Y<=first.Y ||
+                        Math.Min(a.X,b.X)!=Math.Min(first.X,last.X) ||
+                        Math.Max(a.X,b.X)!=Math.Max(first.X,last.X)) continue;
+                    float reach=(a.Y-site.Y-site.LocalHalfY)*.001f;
+                    if (reach<=ApronReach(site)-Offset) Run=reach;
+                    if (Run>0) { Source=id; break; }
+                }
+            }
+        }
+
         // Receiver, strand and fractured stone share the installed dry footprint. Use the
         // real service stand and keep the shoulder in world millimetres.
         internal static (int Rear,int Half) FirmExtent(RidgePier pier)=>
@@ -132,6 +173,8 @@ namespace Crossing
         {
             private const int Shift = 2, Side = 1 << Shift, Cells = Side * Side, Stride = 1 + Cells / 4;
             private readonly List<(RidgeSite site,long sighting,int from,long after,(float reach,float bend) service)> known = new();
+            private readonly List<(RidgeSite site,int part)> fixedWorks = new();
+            private readonly List<(int row,Color channels)> presses = new();
             private readonly List<(Vector3 position,Quaternion turn,Color surface,int x0,int z0,int x1,int z1)> pads = new();
             private readonly Dictionary<(int x,int z),int> pages = new();
             private readonly List<(int bucket,int x,int z)> ordered = new();
@@ -196,6 +239,34 @@ namespace Crossing
                     n++;
                 }
                 if (n < known.Count) { known.RemoveRange(n,known.Count-n); changed = true; }
+                // A campus is a separate report, never an implicit start lot.
+                // Follow only the same installed poses as RidgeCampusScene.
+                int seen=0;
+                void Installed(RidgeSite site,int part)
+                {
+                    if(seen==fixedWorks.Count) fixedWorks.Add((site,part));
+                    else if(fixedWorks[seen].part!=part || !fixedWorks[seen].site.SameOccupancy(site))
+                        fixedWorks[seen]=(site,part);
+                    else { seen++; return; }
+                    changed=true;
+                    seen++;
+                }
+                if(RidgeCampusScene.Reported(view))
+                    for(int seat=0;seat<view.SeatCount;seat++)
+                    {
+                        var report=view.WorksFor(seat);
+                        if(report.Phase==SitePhase.None) continue;
+                        var side=view.FactionOf(seat);
+                        int part=RidgeCampusScene.Part(report,side==Crossing.Side.FarShore);
+                        if(part==0) continue; // Travelling plant, no permanent apron.
+                        Installed(report.Footprint(seat,side),part);
+                        if(part==2) Installed(CampusReport.Service(view.BankOf(seat),view.Layout),3);
+                    }
+                if(seen<fixedWorks.Count)
+                {
+                    fixedWorks.RemoveRange(seen,fixedWorks.Count-seen);
+                    changed=true;
+                }
                 if (!changed) return false;
                 survey = view.Layout.Survey;
                 Prepare(view.Layout);
@@ -205,6 +276,7 @@ namespace Crossing
             internal void Clear()
             {
                 known.Clear();
+                fixedWorks.Clear();
                 survey = null;
                 perspective = default;
                 ResetPages();
@@ -215,6 +287,7 @@ namespace Crossing
                 pages.Clear();
                 ordered.Clear();
                 pads.Clear();
+                presses.Clear();
                 Grid = Vector4.zero;
                 Texels = 0;
             }
@@ -254,10 +327,44 @@ namespace Crossing
                     Mathf.Abs(right.z)*width+Mathf.Abs(sea.z)*depth);
             }
 
+            // Overlapping, oblique patches of crushed fines fan out into
+            // the surveyed pickup. The fall of the surface sets the stagger
+            // and angle. Nothing here depends on changing cargo or traffic.
+            private void Transfer(RidgeMap map,RidgeSite site,Receiver bay)
+            {
+                var node=map.Site(bay.Source);
+                var size=site.Scale.DryOre(node.Type);
+                var stock=RidgeField.World(node.X,node.Y,map.Station);
+                float hx=size.HalfX*.001f,hz=size.HalfY*.001f;
+                float lip=2.18f*bay.Offset;
+                // Unlinked stationary end. Keep actual stand clearance at
+                // the receiving row and never continue tracks past the ore.
+                presses.Add((pads.Count,new Color(bay.Half,bay.Pitch,bay.Offset,0)));
+                Add(stock,Quaternion.identity,new Color(hx,hz,0,-lip),stock,hx+lip,hz+lip);
+                int centre=site.Y+site.LocalHalfY+Mathf.RoundToInt(500*(bay.Offset+bay.Run));
+                int span=Mathf.RoundToInt(1000*bay.Half);
+                float fall=Mathf.Clamp((map.Grade(site.X+span,centre)-map.Grade(site.X-span,centre))
+                                       /(.16f*span),-1,1);
+                float lane=bay.Run-bay.Offset;
+                for(int side=-1;side<=1;side+=2)
+                {
+                    var u=RidgeField.World(site.X,centre,map.Station);
+                    u.x+=side*bay.Half*.51f;
+                    u.z+=side*lane*(.083f+.108f*fall);
+                    var turn=Quaternion.Euler(0,side*(25+11*fall)+9*fall,0);
+                    // Overlap the wings in the working throat so grass
+                    // breaks up the outer verge and leaves the stops open.
+                    float width=bay.Pitch*(1.08f+.12f*side),depth=.12f*bay.Offset;
+                    float reach=Mathf.Min(.78f*lane,2.46f*bay.Offset);
+                    float radius=reach+width+depth;
+                    Add(u,turn,new Color(width,depth,0,-reach),u,radius,radius);
+                }
+            }
+
             private void Prepare(RidgeMap layout)
             {
                 ResetPages();
-                if (known.Count == 0) return;
+                if (known.Count==0 && fixedWorks.Count==0) return;
                 foreach (var (site,_,_,_,_) in known)
                 {
                     var turn=Quaternion.Euler(0,site.Heading*.1f,0);
@@ -269,6 +376,41 @@ namespace Crossing
                     float reach=ApronReach(site);
                     float dx = site.HalfX*.001f+reach, dz = site.HalfY*.001f+reach;
                     Add(p,turn,new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,cut ? reach : -reach),p,dx,dz);
+                }
+
+                // Fixed campus floors are not excavations. The ring only
+                // has a receiving face. Never emboss a square under it.
+                foreach(var (site,part) in fixedWorks)
+                {
+                    var turn=Quaternion.Euler(0,site.Heading*.1f,0);
+                    var fit=RidgeCampusScene.Fit(part,site.Scale);
+                    var p=RidgeCampusScene.Foot(layout,site,part)+Vector3.up*(RidgeCampusArt.Kerb*fit.y);
+                    float stop=site.Scale.Service(Hull.Worker)*.001f;
+                    if(part!=1)
+                    {
+                        float reach=.92f*stop;
+                        Add(p,turn,new Color(site.LocalHalfX*.001f,site.LocalHalfY*.001f,p.y,-reach),p,
+                            site.HalfX*.001f+reach,site.HalfY*.001f+reach);
+                    }
+                    // Feather compacted stone from the lift, desk or
+                    // entrance axis. Its ends stay local to that doorway.
+                    foreach(float offset in RidgeCampusArt.Front(part))
+                    {
+                        var sill=p+turn*new Vector3(offset*fit.x,0,-site.LocalHalfY*.001f);
+                        float reach=2.42f*stop;
+                        float radius=reach+stop*1.19f;
+                        Add(sill,turn,new Color(stop*1.14f,stop*.26f,p.y,-reach),sill,radius,radius);
+                    }
+                }
+                // Structural and campus rows are complete. The shared
+                // loading area has no wall or terrain cut of its own.
+                for(int i=0;i<known.Count;i++)
+                {
+                    var site=known[i].site;
+                    if(site.Kind!=Hull.Base) continue;
+                    var bay=new Receiver(layout.Survey,site);
+                    presses.Add((i,bay.Channels));
+                    if(bay.Run>0) Transfer(layout.Survey,site,bay);
                 }
 
                 // A verified woodland run has its own narrow page range.
@@ -305,7 +447,9 @@ namespace Crossing
                 if (counts.Length < length) counts = new int[Mathf.NextPowerOfTwo(length)];
                 else Array.Clear(counts,0,length);
                 VisitCells(default);
-                int texels = checked(2*pads.Count + buckets + ordered.Count*Stride);
+                // Axis and section pairs are followed by one work-face
+                // record per slot. Only activated loading ends use it.
+                int texels = checked(3*pads.Count + buckets + ordered.Count*Stride);
                 for (int i=0;i<length;i++)
                     if (counts[i] > 1) texels = checked(texels + (counts[i]+4)/4);
                 // Numeric offsets in RGBAFloat must be exactly representable.
@@ -352,7 +496,9 @@ namespace Crossing
                     data[2*i] = new Color(p.x,p.z,right.x,right.z);
                     data[2*i+1] = surface;
                 }
-                int table = 2*pads.Count;
+                foreach(var entry in presses)
+                    data[2*pads.Count+entry.row]=entry.channels;
+                int table = 3*pads.Count;
                 int first = table+(int)Grid.x+1;
                 int tail = first+ordered.Count*Stride;
                 for (int i=0;i<ordered.Count;i++)
@@ -376,10 +522,33 @@ namespace Crossing
 
             internal void Line(RidgeMap layout, ValleyMesh walls)
             {
-                for (int i=0;i<pads.Count;i++)
+                // Additional service rows are not structures. All visible
+                // grading shares the existing observer mesh and lifetime.
+                for (int i=0;i<known.Count;i++)
                 {
                     var pad=pads[i];
-                    if (pad.surface.a>0) Retain(layout,walls,known[i].site,pad.position,pad.turn);
+                    var site=known[i].site;
+                    if (pad.surface.a>0) Retain(layout,walls,site,pad.position,pad.turn);
+                    if (site.Kind is Hull.Base or Hull.Depot)
+                        Shoulder(layout.Survey,walls,site,pad.position,pad.turn);
+                }
+                int row=known.Count;
+                foreach(var (site,part) in fixedWorks)
+                {
+                    var pad=pads[row];
+                    // Ring row starts at the central door. Other types
+                    // start with the non-cutting perimeter then their doors.
+                    if(part!=1)
+                    {
+                        Shoulder(layout.Survey,walls,site,pad.position,pad.turn,part);
+                        row++;
+                    }
+                    for(int j=0;j<RidgeCampusArt.Front(part).Length;j++)
+                    {
+                        var sill=pads[row++];
+                        Threshold(layout.Survey,walls,site,sill.position,sill.turn*Vector3.right,
+                            sill.turn*Vector3.back,.001f*site.Scale.Service(Hull.Worker));
+                    }
                 }
             }
         }
@@ -388,7 +557,7 @@ namespace Crossing
         {
             if(valley.Footings!=null) throw new InvalidOperationException("Duplicate observer footing owner.");
             this.valley = valley;
-            var edges = new GameObject("Visible uphill retaining panels") { layer = 8 };
+            var edges = new GameObject("Observed cuts and graded foundations") { layer = 8 };
             edges.transform.SetParent(parent,false);
             lining = edges.AddComponent<MeshFilter>();
             edges.AddComponent<MeshRenderer>().sharedMaterial = works;
@@ -446,6 +615,254 @@ namespace Crossing
             var walls = new ValleyMesh();
             index.Line(view!.Layout,walls);
             if (walls.HasFaces) lining.sharedMesh = walls.Bake("Ridge | local cut and fill");
+        }
+
+        // One battered loading edge across a whole bank of sockets.
+        // Only the inner sill is straight. Each outer sample follows
+        // actual grade, burying the tapered apron before the worker stop.
+        private static void Threshold(RidgeMap survey,ValleyMesh mesh,RidgeSite site,Vector3 sill,
+                                      Vector3 along,Vector3 outward,float half)
+        {
+            float stop=site.Scale.Service(Hull.Worker)*.001f;
+            int count=Mathf.Max(3,Mathf.CeilToInt(2*half/1.18f));
+            float pitch=2*half/count;
+            Vector3 At(float across,float distance)=>sill+along*across+outward*distance;
+            bool Bed(ref Vector3 q)
+            {
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(q.x*1000);
+                int y=survey.MainY-Mathf.RoundToInt(q.z*1000);
+                if(!survey.Contains(x,y)) return false;
+                int grade=survey.Grade(x,y);
+                q.y=grade*.001f;
+                return grade>RidgeCoast.Water;
+            }
+            var west=At(-half,.62f*stop);
+            var east=At(half,.62f*stop);
+            if(!Bed(ref west) || !Bed(ref east)) return;
+            int drain=west.y<east.y ? 0 : count-1;
+            const uint coping=0x01929083, lip=0x01797161, joint=0x01494a42,
+                dry=0x01a79a82, worn=0x01877b65, loose=0x01786c54, stone=0x01958972;
+            Vector3 back=default,rim=default,seat=default,breakage=default,foot=default;
+            bool attached=false;
+            uint state=unchecked((uint)Mathf.RoundToInt(sill.x*1000)*0xa24baed5u^
+                                 (uint)Mathf.RoundToInt(sill.z*1000)*0x9fb21c65u);
+            float Grain()
+            {
+                state=unchecked(state*1664525u+1013904223u);
+                return (state>>8)*(1f/16777216);
+            }
+            for(int i=0;i<=count;i++)
+            {
+                bool corner=i==0 || i==count;
+                float x=corner ? (i==0?-half:half) : pitch*(i+.48f*(Grain()-.5f))-half;
+                float run=stop*(corner ? .64f : .79f+.19f*Grain());
+                var a=At(x,-.025f);
+                var b=At(x,.095f*run);
+                var c=At(x,.276f*run);
+                var d=At(x,(.45f+.32f*Grain())*run);
+                var e=At(x,run);
+                bool valid=Bed(ref d) && Bed(ref e) && Mathf.Abs(sill.y-e.y)<.66f*run &&
+                    Mathf.Abs(d.y-e.y)<.22f*run && d.y<sill.y+.06f;
+                if(valid)
+                {
+                    // Erode the apron into gravel in cross-section. Keep
+                    // the bearing narrower at both ends; no shelf lips.
+                    a.y=sill.y-.009f;
+                    b.y=a.y-.012f;
+                    c.y=Mathf.Lerp(b.y,e.y,.20f)-.009f;
+                    d.y+=corner ? -.035f : .028f+.046f*Grain();
+                    e.y-=.057f;
+                    if(attached)
+                    {
+                        bool outlet=i-1==drain;
+                        mesh.Quad(back,a,b,rim,coping);
+                        mesh.Quad(rim,b,c,seat,outlet?joint:lip);
+                        // A single low drain protects the door. Bright
+                        // bridges sit on the recess, clear of the path.
+                        if(outlet)
+                        {
+                            var up=Vector3.up*.011f;
+                            for(int n=0;n<4;n++)
+                            {
+                                float u=.075f+n*.25f;
+                                mesh.Quad(Vector3.Lerp(rim,b,u)+up,Vector3.Lerp(rim,b,u+.096f)+up,
+                                    Vector3.Lerp(seat,c,u+.096f)+up,Vector3.Lerp(seat,c,u)+up,coping);
+                            }
+                        }
+                        uint binder=Grain()<.42f ? worn : dry;
+                        mesh.Triangle(seat,c,d,binder);
+                        mesh.Triangle(seat,d,breakage,Grain()<.27f ? stone : binder);
+                        mesh.Triangle(breakage,d,e,Grain()<.47f ? loose : stone);
+                        mesh.Triangle(breakage,e,foot,loose);
+                    }
+                    else
+                    {
+                        var toe=a-Vector3.up*(stop*.65f)-along*.026f;
+                        mesh.Triangle(a,c,toe,joint);
+                        mesh.Triangle(c,d,toe,worn);
+                    }
+                }
+                if((attached && !valid) || (valid && i==count))
+                {
+                    var first=valid?a:back;
+                    var second=valid?c:seat;
+                    var third=valid?d:breakage;
+                    var toe=first-Vector3.up*(stop*.65f)+along*.026f;
+                    mesh.Triangle(first,toe,second,joint);
+                    mesh.Triangle(second,toe,third,worn);
+                }
+                back=a; rim=b; seat=c; breakage=d; foot=e; attached=valid;
+            }
+        }
+
+        // The slab stays on the surveyed floor. Against its exposed side,
+        // taper irregular packed fill into real grade and break a few of
+        // the higher banks with angular stones. Confine the relief to the
+        // plate's trim: no collision, path reservation or new world state.
+        // The material's 01 channel is the non-metallic aggregate finish.
+        internal static void Shoulder(RidgeMap survey,ValleyMesh mesh,RidgeSite site,Vector3 p,Quaternion turn,int part=0)
+        {
+            float hx=.001f*site.LocalHalfX,hz=.001f*site.LocalHalfY;
+            float stop=site.Scale.Service(Hull.Worker)*.001f;
+            bool campus=part!=0;
+            float AtStand((int X,int Y) pt,bool lateral=false)
+            {
+                var q=site.ToLocal(pt.X,pt.Y);
+                return .001f*(float)Math.Abs(lateral ? q.Y : q.X);
+            }
+            float entry=campus ? 0 : AtStand(site.Delivery(0,false));
+            float other=campus ? 0 : AtStand(site.Delivery(0,true));
+            const uint earth=0x01655b48, packed=0x018c7964, pale=0x01948572,
+                       slate=0x01676057, dark=0x014e4a41, flake=0x01847c6f;
+            var doorScale=campus ? RidgeCampusScene.Fit(part,site.Scale).x : 0;
+            uint state=unchecked((uint)site.X*0x8da6b343u^(uint)site.Y*0xd8163841u);
+            float Pick()
+            {
+                state=unchecked(state*1664525u+1013904223u);
+                return (state>>8)*(1f/16777216);
+            }
+            bool Grade(ref Vector3 q)
+            {
+                int x=site.X+Mathf.RoundToInt((q.x-p.x)*1000);
+                int y=site.Y-Mathf.RoundToInt((q.z-p.z)*1000);
+                if(!survey.Contains(x,y)) return false;
+                int h=survey.Grade(x,y);
+                q.y=h*.001f;
+                return h>RidgeCoast.Water;
+            }
+            // Moving in order around the plate makes along x out point up.
+            // Tuck under the actual chamfer, not the enclosing rectangle.
+            void Face(Vector3 along,Vector3 outward,float width,float depth,float trim,float door)
+            {
+                float half=width-trim;
+                if(half<=0) return;
+                Vector3 origin=p+outward*depth;
+                int pieces=Mathf.Max(1,Mathf.CeilToInt(2*half/1.12f));
+                float step=2*half/pieces,previous=0;
+                Vector3 inner=default,mid=default,toe=default;
+                bool join=false;
+                for(int n=0;n<=pieces;n++)
+                {
+                    float d=n==0 ? -half : n==pieces ? half : -half+step*(n+.52f*(Pick()-.5f));
+                    var a=origin+along*d;
+                    bool dry=Grade(ref a);
+                    float lift=p.y-a.y;
+                    // Stay below the sill, including where the ground rises
+                    // into an existing retaining panel. The working throat
+                    // is levelled, never dressed with proud rocks.
+                    float work=door>0 ? 1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(door,door+stop,Mathf.Abs(d))) : 0;
+                    if(campus && outward==-(turn*Vector3.forward))
+                        foreach(float lane in RidgeCampusArt.Front(part))
+                            if(Mathf.Abs(d-lane*doorScale)<stop) work=1;
+                    float fill=Mathf.Clamp01(lift/.32f);
+                    float extent=Mathf.Min(.89f*stop,(.45f+.42f*fill+.31f*Pick())*(1-.32f*work));
+                    var b=a+outward*(extent*(.23f+.31f*Pick()));
+                    var c=a+outward*extent;
+                    dry&=Grade(ref b);
+                    dry&=Grade(ref c);
+                    bool seat=dry && lift>-.05f && Mathf.Abs(c.y-a.y)<.53f*extent;
+                    if (seat)
+                    {
+                        a-=outward*.045f;
+                        if(n==0 || n==pieces)
+                        {
+                            a.y-=.036f;
+                            b.y-=.052f;
+                        }
+                        else if(work>.64f)
+                        {
+                            // The buried underside also backs a lip on an
+                            // uneven grade where no hard ramp can sit.
+                            a.y=Mathf.Min(p.y-.058f,a.y+.52f*lift);
+                            b.y+=Mathf.Min(.025f,.18f*lift);
+                        }
+                        else
+                        {
+                            a.y=Mathf.Min(p.y-.034f,a.y+.105f+.23f*fill);
+                            b.y+=Mathf.Min(.18f,Mathf.Max(.012f,(a.y-b.y)*(.57f+.24f*Pick())));
+                        }
+                        c.y-=.064f;
+                        if(join)
+                        {
+                            bool throat=work>.64f || door>0 && Mathf.Min(Mathf.Abs(d),Mathf.Abs(previous))<=door+stop*.56f;
+                            mesh.Quad(inner,a,b,mid,throat ? packed : Pick()<.54f ? earth : packed);
+                            mesh.Quad(mid,b,c,toe,throat ? packed : Pick()<.62f ? earth : slate);
+                            if(!throat && Pick()<.71f)
+                            {
+                                float length=d-previous;
+                                float u=previous+length*(.38f+.24f*Pick());
+                                var stone=origin+along*u+outward*extent*(.52f+.29f*Pick());
+                                float span=length*(.17f+.18f*Pick());
+                                float front=extent*(.14f+.15f*Pick());
+                                float rise=.051f+.104f*Pick();
+                                // Independent feet follow the survey. Sink
+                                // each toe to keep all tilted faces planted.
+                                var t=stone-along*span-outward*front;
+                                var r=stone+along*span*.44f-outward*front;
+                                var f=stone+along*span+outward*front*.43f;
+                                var l=stone-along*span*.72f+outward*front;
+                                if(Grade(ref t) && Grade(ref r) && Grade(ref f) && Grade(ref l))
+                                {
+                                    float bottom=Mathf.Min(Mathf.Min(t.y,r.y),Mathf.Min(f.y,l.y));
+                                    float top=Mathf.Max(Mathf.Max(t.y,r.y),Mathf.Max(f.y,l.y));
+                                    if(top-bottom<.13f)
+                                    {
+                                        var crest=stone+along*span*.21f-outward*front*.17f;
+                                        var knuckle=stone-along*span*.57f;
+                                        crest.y=top+rise;
+                                        knuckle.y=top+rise*.61f;
+                                        t.y-=.054f; r.y-=.054f; f.y-=.054f; l.y-=.054f;
+                                        mesh.Triangle(t,r,crest,slate);
+                                        mesh.Triangle(t,crest,knuckle,pale);
+                                        mesh.Triangle(r,f,crest,dark);
+                                        mesh.Triangle(f,l,knuckle,slate);
+                                        mesh.Triangle(f,knuckle,crest,flake);
+                                        mesh.Triangle(l,t,knuckle,dark);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    previous=d;
+                    inner=a; mid=b; toe=c; join=seat;
+                }
+            }
+            var east=turn*Vector3.right;
+            var north=turn*Vector3.forward;
+            float side=campus ? 0 : AtStand(site.Approach(6),true);
+            float flank=campus ? .30f : hx*Corner/HalfX, end=campus ? .30f : hz*Corner/HalfZ;
+            Face(east,-north,hx,hz,flank,entry);
+            Face(north,east,hz,hx,end,side);
+            Face(-east,north,hx,hz,flank,other);
+            Face(-north,-east,hz,hx,end,side);
+            if(campus) return;
+            // Fit the contiguous landing to each bank's actual extreme
+            // mouths. Keep the plate bevel exposed at both corners.
+            float Band(float extent,float clearance)=>Mathf.Min(clearance,extent+.51f*stop);
+            Threshold(survey,mesh,site,p-north*hz,east,-north,Band(entry,hx-flank));
+            Threshold(survey,mesh,site,p+north*hz,-east,north,Band(other,hx-flank));
+            Threshold(survey,mesh,site,p+east*hx,north,east,Band(side,hz-end));
+            Threshold(survey,mesh,site,p-east*hx,-north,-east,Band(side,hz-end));
         }
 
         // Follow the graded cut in short sections. Both this octagon and the

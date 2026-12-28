@@ -127,9 +127,10 @@ def live_roster(fields):
     return dict(seats=int(fields['seats']), paired=fields['paired'] == 'True', draw=int(fields['draw']))
 
 
-def seat_rows(path, roster, cycles, ticks, warmup):
+def seat_rows(path, roster, cycles, ticks, warmup, *, fresh_menu=False):
     count, draw = case_roster(roster)
-    require(all(type(n) is int and n > 0 for n in (cycles, ticks, warmup)) and warmup <= ticks,
+    require(type(cycles) is int and (cycles==0 and count==2 and ticks==warmup if fresh_menu else cycles>0)
+            and all(type(n) is int and n > 0 for n in (ticks, warmup)) and warmup <= ticks,
             'Invalid live cycle schedule')
     with path.open(newline='') as stream:
         table = csv.DictReader(stream, strict=True)
@@ -770,7 +771,7 @@ def verify(folder, source, plan=None):
     readback = readback_evidence(folder, log, expected['shots'], records, size)
     request = folder/'experiment.json'
     import watch_experiment
-    watch_experiment.direct_plants(log)
+    watch_experiment.routed_plants(log)
     config = watch_experiment.decode(read(request)) if request.exists() else {}
     import watch_defaults
     scenes = watch_defaults.replay_scenes(log, size, folder=folder, config=config)

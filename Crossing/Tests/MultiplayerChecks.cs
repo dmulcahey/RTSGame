@@ -175,20 +175,34 @@ namespace Crossing
                 return direct;
             }
 
-            // The lead alone can see the west reserve. A legal rival HQ
-            // straddles its only clear ray and should block it at commit.
-            const int reserve=1;
+            // Find a dry seam whose only observer is the lead. Its full
+            // sight ray must cross an independently legal rival HQ.
             var pair=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard);
             pair.OpenAudience();
             var start=pair.View(viewer);
             var lead=start.Units.Single(c=>c.Kind==Hull.Lead);
-            var seam=start.Layout.Site(reserve);
             int range=RidgeAdvance.Sight(start,lead);
-            int x=seam.X, y=seam.Y+range;
-            var proposal=RidgeHomestead.Survey(pair.View(other),x,seam.Y+range/2);
-            Require(!start.Observed(reserve) && proposal.Allowed && start.Layout.FireLine(x,y,seam.X,seam.Y) &&
-                !start.Layout.WithSites(new[]{start.Layout.Structures.Single(),proposal.Site}).FireLine(x,y,seam.X,seam.Y) &&
-                pair.Apply(viewer,new Directive(Maneuver.FoundHome,lead.Id,x,y,flags:OrderFlags.Exact)) &&
+            (int Node,int X,int Y,RidgeHomestead HQ) Obstruction()
+            {
+                var rival=pair.View(other);
+                for(int node=0;node<RidgeLayout.SiteCount;node++)
+                {
+                    if(start.Observed(node)) continue;
+                    var s=start.Layout.Site(node);
+                    foreach(var (dx,dy) in new[]{(0,-range),(0,range),(-range,0),(range,0)})
+                    {
+                        int px=s.X+dx,py=s.Y+dy;
+                        if(!RidgeHomestead.CanPlaceCrew(start,lead.Id,px,py) || !start.Layout.FireLine(px,py,s.X,s.Y))
+                            continue;
+                        var h=RidgeHomestead.Survey(rival,s.X+dx/2,s.Y+dy/2);
+                        if(h.Allowed && !start.Layout.WithSites(new[]{start.Layout.Structures.Single(),h.Site})
+                            .FireLine(px,py,s.X,s.Y)) return (node,px,py,h);
+                    }
+                }
+                throw new Exception("No supported rival HQ obstructed a legal lead's ray");
+            }
+            var (reserve,x,y,proposal)=Obstruction();
+            Require(pair.Apply(viewer,new Directive(Maneuver.FoundHome,lead.Id,x,y,flags:OrderFlags.Exact)) &&
                 pair.Apply(viewer,Ready),"Missing sole sight line across the proposed HQ");
             var clear=Preview(pair);
             Require(clear.Observed(reserve) &&
@@ -207,9 +221,10 @@ namespace Crossing
             distant.OpenAudience();
             var starts=Enumerable.Range(0,count).Select(i=>deployment[i]).ToArray();
             var prior=starts[other];
-            int cover=prior.Bank*RidgeFeature.PerBank;
+            // The third stand has supported ground 14 m from its centre.
+            int cover=prior.Bank*RidgeFeature.PerBank+2;
             var grove=RidgeFeature.Bounds(deployment.Map,cover);
-            var near=RidgeHomestead.Survey(distant.View(other),grove.X,grove.Y+offsetMm);
+            var near=RidgeHomestead.Survey(distant.View(other),grove.X-3*offsetMm/5,grove.Y+4*offsetMm/5);
             Require(near.Allowed,"Missing legal allied observation post");
             starts[other]=new RidgeStart(prior.Bank,prior.Basin,near.Site.X,near.Site.Y,near.Site.Heading);
             var adjacent=new Duel(RidgeDeployment.Restore(roster,deployment.Map,deployment.Config,starts));

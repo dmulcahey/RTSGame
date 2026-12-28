@@ -30,7 +30,7 @@ namespace Crossing
 
         private static void PlayStaffing()
         {
-            var d = Match();
+            var d = DeployedMatch();
             d.Step();
             const int seat = 0;
             var start = d.View(seat);
@@ -73,15 +73,30 @@ namespace Crossing
             var end = d.View(seat);
             Require(end.Units.Count(c => c.Seat == seat && c.Kind == Hull.Patrol) == guards + 1 &&
                 end.Stock == floor + end.Delivered, "unexpected guard count or debit");
-            Until(d, 15 * Duel.Rate, () => d.View(seat).Delivered > 0, "rallied worker never delivered");
+            // Far Shore can gather before commissioning, but the cold shop cannot credit a return.
+            Contact Carrier() => Actor(d, seat, recruit.Id);
+            bool Arrived()
+            {
+                var c = Carrier();
+                return c.State == Work.Return && c.X == c.TargetX && c.Y == c.TargetY;
+            }
+            int deadline = d.Tick + 15 * Duel.Rate;
+            Until(d, deadline - d.Tick - start.Config.WorksSeat, Arrived, "rallied worker never reached the receiver");
+            var held = d.View(seat);
+            Require(held.HomeWorks.Phase == SitePhase.Cold && held.Stock == floor && held.Delivered == 0 &&
+                Carrier().Cargo == start.Config.Load(false), "cold shop credited or lost the rallied worker's load");
+            Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
+            Until(d, deadline - d.Tick, () => d.View(seat).Delivered > 0, "rallied worker never delivered");
             var final = d.View(seat);
             Console.WriteLine($"staff tick={final.Tick} floor={floor} stock={final.Stock} delivered={final.Delivered}");
-            Require(final.Stock == floor + final.Delivered && final.Research == 0 && final.Doctrine == 0,
+            Require(final.HomeWorks.Online && Carrier().Cargo == 0 && final.Delivered == start.Config.Load(false) &&
+                final.Stock == floor + final.Delivered && final.Research == 0 && final.Doctrine == 0,
                 "worker income or player control changed");
         }
 
         private static void PlayHaul()
         {
+            // Fixed forward observers reveal the remote seam without revealing a safe route.
             var d = Match();
             d.Step();
             const int seat = 1;
@@ -114,7 +129,7 @@ namespace Crossing
 
         private static void PlayMarchPolicies()
         {
-            var d = Match();
+            var d = DeployedMatch();
             d.Step();
             const int seat = 0;
             var v = d.View(seat);

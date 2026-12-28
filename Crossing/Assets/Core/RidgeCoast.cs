@@ -169,7 +169,7 @@ namespace Crossing
         // The physical shelf and return banks keep their authored extent.
         // Expose enough open water beyond them for a complete turning
         // disc to clear both a cape and the playable limit simultaneously.
-        internal const int ShelfReach=Apron+Basin, FlankReach=156000;
+        internal const int ShelfReach=Apron+Basin, FlankReach=600000;
         private const int SoundingMargin=SoundingRange+2*RidgeMap.StationStep;
         // A hull needs clearance on both sides. Choose the first whole
         // survey step beyond tangency, which is still a blocked sweep.
@@ -265,7 +265,7 @@ namespace Crossing
                 // and its drowned continuations. Strictly increasing.
                 int warp=Roll(4211+bank,-3100,3100);
                 int slip=(int)((long)warp*u*(10000-u)/100000000);
-                return (int)((long)SideStart*(u+slip)/10000);
+                return (int)((long)map.WatershedMargin*(u+slip)/10000);
             }
 
             // The tide flares asymmetrically below the inland river.
@@ -665,12 +665,13 @@ namespace Crossing
                 int fall=innerScarp ? shoulder : wall;
                 int span=innerScarp ? first : 10000-last;
                 int point=Blend(0,span,shear);
-                int steps=Math.Max(14,(SideStart-turn)/40600);
+                int steps=Math.Max(14,(map.WatershedMargin-turn)/40600);
                 for(int i=1;i<steps;i++)
                 {
                     int sample=key+200+4*i;
                     int f=(10000*i+Roll(sample,-1750,1750))/steps;
-                    int station=Blend(turn,SideStart,f);
+                    int station=Blend(turn,map.WatershedMargin,f);
+                    if(station>SideStart-19000)break;
                     int east=X(station)-OriginX;
                     int near=BedStrength(east,SouthY-ShelfTop+43000);
                     int far=BedStrength(east,SouthY-ShelfTop+227000);
@@ -691,8 +692,8 @@ namespace Crossing
                     int bed=Blend(-3200,99800,rock);
                     int split=Blend(0,depth,Rib(f,fault,1560,600));
                     int bias=bed-split+Roll(sample+2,-18500,18500);
-                    int end=Math.Min(RollOver(f,0,920),10000-RollOver(f,9070,10000));
-                    int crest=Blend(datum,coast+bias,end);
+                    int end=Math.Min(RollOver(f,0,920),RollOver(SideStart-station,0,147000));
+                    int crest=Blend(Blend(outside,datum,RollOver(SideStart-station,0,147000)),coast+bias,end);
                     if(crest<beach)crest=beach+(beach-crest)/3;
                     // When the fold meets the deep sounding, the exposed
                     // end turns back along strike. Preserve the varying
@@ -716,51 +717,164 @@ namespace Crossing
                 // ValleyCoast locates the shared bedding tie at this offset.
                 int lip=SideStart+(bank==wind ? DryLength : DockHalf);
                 line.Add((start+Roll(key,2600,5200),lip));
-                int cape=Roll(key+5,1200,8600);
-                int necking=cape<5000 ? Roll(key+6,5600,7400) : Roll(key+6,1800,4400);
-                int thrust=Roll(key+7,4600,8800);
-                int split=Roll(key+8,740,1600);
-                int shoulder=Roll(key+9,1350,3470);
-                int rise=Roll(key+10,85000,132000);
-                int heel=Roll(key+11,13400,67200);
+                // Exposed beds fan out beyond the northern turn. Flood the
+                // lowlands between them. One bank enters the basin obliquely,
+                // while the far one can lose an entire shoulder to the tide.
+                int heel=bank==shelter ? Roll(key+11,138000,259000) : Roll(key+11,445000,569000);
                 void Ridge(int a,int b,int depth)
                 {
-                    int steps=Math.Max(8,(b-a)/57000);
+                    int startWidth=line[line.Count-1].Rise-SideStart;
+                    // Find the surviving ridge and its drowned saddle from
+                    // sections across the whole return. A broad valley
+                    // should turn the shoreline even at strategic distance.
+                    int Strength(int station)
+                    {
+                        int y=Blend(a,b,station);
+                        int Bed(int width)=>BedStrength(X(width)-OriginX,SouthY-y);
+                        return (Bed(openFlank/6)+2*Bed(openFlank/2)+Bed(openFlank*5/6))/4;
+                    }
+                    int Axis(int start,int end,bool crest)
+                    {
+                        int target=Roll(key+(crest ? 6 : 7),start,end);
+                        int axis=target,best=int.MinValue;
+                        for(int at=start;at<=end;at+=340)
+                        {
+                            int support=(Strength(at-510)+2*Strength(at)+Strength(at+510))/4;
+                            int score=(crest ? support : -support)-Math.Abs(at-target);
+                            if(score>best){best=score;axis=at;}
+                        }
+                        return axis;
+                    }
+                    // Only one shore receives the deep sound. The other
+                    // follows a displaced massif out to sea, intersected
+                    // by an oblique inlet on one of its sloping ends.
+                    bool sound=bank==returnBank;
+                    bool leading=bank==shelter;
+                    // Locate opposing saddles in chart space. A calved
+                    // headland can shorten one bank by half. Using that
+                    // shortened length on both sides aligned the cuts.
+                    bool near=sound==(map.Geology.East>0);
+                    int saddleY=Blend(ShelfTop,Bottom,near ? Roll(key+20,1140,3760) : Roll(key+20,6440,8490));
+                    int target=Math.Clamp((int)((long)(saddleY-a)*10000/(b-a)),2010,7990);
+                    int bay=Axis(target-650,target+650,false);
+                    int cape=!sound ? Axis(2740,7170,true) :
+                        bay<5000 ? Axis(6060,7810,true) : Axis(2260,3980,true);
+                    int fold=Roll(key+8,3320,5180);
+                    int tail=Roll(key+9,1710,3630);
+                    int cut=Roll(key+10,1360,2440);
+                    int low=Roll(key+13,62000,151000);
+                    int high=Roll(key+14,499000,567000);
+                    int dip=Roll(key+15,86000,203000);
+                    int basin=Roll(key+16,325000,476000);
+                    int shoulder=Roll(key+17,35000,121000);
+                    int bankEnd=leading ? 10000 : 0;
+                    int slip=Roll(key+18,1100,3300);
+                    int crown=Roll(key+19,490,1090),sill=Roll(key+21,870,1480);
+                    int steps=Math.Max(15,(b-a)/18200);
+                    int Core(int u)
+                    {
+                        int rock=Strength(u);
+                        if(!sound)
+                        {
+                            // No partner notch. The exposed ridge sweeps
+                            // out in two elliptical arcs, each pitched
+                            // from its actual tie to the common summit.
+                            int extent=u<cape ? cape : 10000-cape;
+                            int centre=10000*Math.Abs(u-cape)/extent;
+                            int arc=(int)Math.Sqrt(100000000-centre*centre);
+                            int shore=u<cape ? startWidth : depth;
+                            int summit=high+Blend(-57000,36000,rock);
+                            int face=Blend(shore,summit,arc);
+                            int bite=Blend(0,shoulder,Rib(u,bay,slip,tail));
+                            int slope=Blend(0,dip/3,Rib(u,10000-bay,tail,slip));
+                            return face-bite+slope;
+                        }
+                        int tilted=leading ? u : 10000-u;
+                        int eroded=Blend(basin+dip/2,basin-dip/2,tilted)+Blend(-28000,109000,rock);
+                        int spine=Rib(u,cape,cape<bay ? fold : tail,cape<bay ? tail : fold);
+                        // The end of a spur exposes a shoulder rather than
+                        // one sharp tip. The valley has its own tilted floor.
+                        spine=Math.Max(spine,Rib(u,cape+(leading ? -crown : crown),tail*2/3,tail));
+                        int crest=Blend(eroded,high+Blend(-27000,42000,rock),spine);
+                        int flank=leading ? tail : fold,run=leading ? fold : tail;
+                        int channel=RollOver(u,bay-sill-flank,bay-sill)*
+                            (10000-RollOver(u,bay+sill,bay+sill+run))/10000;
+                        int saddle=low+Blend(-48000,64000,rock)+Blend(-19000,57000,RollOver(u,bay-cut,bay+cut));
+                        int reach=Blend(crest,saddle,channel);
+                        // A subordinate bed returns at the open end of the
+                        // valley. Keep it tilted towards the fault, away
+                        // from the primary cape. Its side spur may survive
+                        // even where the lower face has been inundated.
+                        int point=Blend(bay,bankEnd,6300);
+                        reach+=Blend(0,shoulder,Rib(u,point,slip,slip/2));
+                        if(reach>openFlank)reach=openFlank-(reach-openFlank)/2;
+                        if(reach<19000)reach=19000+(19000-reach)/2;
+                        int entry=Math.Clamp(Math.Min(cape-crown,bay-sill),1250,3010);
+                        int end=Math.Clamp(10000-Math.Max(cape+crown,bay+sill),1380,2900);
+                        int onset=RollOver(u,0,entry);
+                        int off=RollOver(u,10000-end,10000);
+                        return Blend(Blend(startWidth,reach,onset),depth,off);
+                    }
+                    // The projecting ends of alternating beds break the
+                    // long arc. Measure each at physical scale along the
+                    // shore. A high exposed bed projects further, a low
+                    // saddle wears back into a smaller connecting cove.
+                    int TraceBeds(int y)
+                    {
+                        int offset=0;
+                        int span=b-a;
+                        int count=Math.Max(2,span/119000);
+                        for(int i=0;i<count;i++)
+                        {
+                            int id=key+4200+i*5;
+                            int u=(10000*i+Roll(id,1700,8700))/count;
+                            int x=Blend(a,b,u);
+                            int rise=Roll(id+1,35800,126000),fall=Roll(id+2,32600,145000);
+                            if(y<=x-rise || y>=x+fall)continue;
+                            int tilt=Strength(u)+Roll(id+3,-2100,2400);
+                            int amplitude=Blend(-96400,86200,RollOver(tilt,400,7700));
+                            offset+=Blend(0,amplitude,Rib(y,x,rise,fall));
+                        }
+                        return Blend(0,offset,RollOver(Math.Min(y-a,b-y),0,103000));
+                    }
+                    // Follow the long geological arc first. Smooth abrupt
+                    // changes in the sampled resistance before the short
+                    // tidal facets are cut, keeping the two ends pinned.
+                    int left=startWidth,mid=Core(10000/steps);
                     for(int i=1;i<steps;i++)
                     {
                         int lane=key+130+4*i;
-                        int u=(10000*i+Roll(lane,-1300,1300))/steps;
-                        int spur=Rib(u,cape,thrust,thrust*2/3);
-                        int ledge=Rib(u,10000-cape,shoulder,2700);
-                        int gully=Rib(u,necking,split,split*2);
+                        int u=(10000*i+Roll(lane,-1540,1540))/steps;
+                        int right=i==steps-1 ? depth : Core((i+1)*10000/steps);
                         int y=Blend(a,b,u);
-                        int reach=Math.Max(Blend(12000,openFlank,spur),Blend(8300,rise,ledge));
-                        int rock=BedStrength(X(reach)-OriginX,SouthY-y);
-                        int width=Blend(reach,9800,gully)+Roll(lane+1,-11700,11700);
-                        width+=Blend(-15400,39700,rock);
-                        if(width>openFlank)width=openFlank-(width-openFlank)/3;
-                        if(width<8200)width=8200+(8200-width)/2;
-                        line.Add((y,SideStart+width));
+                        int reach=(left+2*mid+right)/4+TraceBeds(y)+Roll(lane+1,-10900,14500);
+                        if(reach>openFlank)reach=openFlank-(reach-openFlank)/2;
+                        if(reach<12500)reach=12500+(12500-reach)/2;
+                        line.Add((y,SideStart+Math.Clamp(reach,12500,openFlank)));
+                        left=mid;
+                        mid=right;
                     }
                     line.Add((b,SideStart+depth));
-                    Strand(key+500,line,strip);
+                    // Erosion consumes 80 draws per bed. Keep it separate
+                    // from the generating folds and the opposing shore.
+                    Strand(230000+bank*10000,line,strip);
                 }
                 // A high cross-strike face breaks straight into the
                 // ocean. A fold running along the return can survive as a
                 // hooked ridge with a recessed, sheltered channel.
                 int length=RollOver((int)(10000*Math.Abs(map.Geology.North)),2100,9300);
-                if(bank!=returnBank || length<2000) Ridge(start,Bottom,heel);
+                if(bank!=returnBank || length<1000) Ridge(start,Bottom,heel);
                 else
                 {
                     // Flood a side valley behind the high outer rib.
                     // Let either end of that rib descend into the sound.
                     bool north=Roll(key+12,0,100)==0;
-                    int at=north ? Roll(key+1,2800,5900) : Roll(key+1,4200,7300);
+                    int at=north ? Roll(key+1,1870,3970) : Roll(key+1,6060,7800);
                     int foot=Blend(start,Bottom,at);
                     int far=north ? start : Bottom;
-                    int tip=Blend(foot,far,Blend(2100,Roll(key+2,3100,5900),length));
-                    int lagoon=Roll(key+3,25600,49300),root=lagoon+5800;
-                    int bluff=Roll(key+4,95000,133000);
+                    int tip=Blend(foot,far,Blend(3870,Roll(key+2,6400,9250),length));
+                    int lagoon=Roll(key+3,212000,334000),root=lagoon+9800;
+                    int bluff=Roll(key+4,507000,575000);
                     if(!north)
                     {
                         Ridge(start,foot,bluff);
@@ -768,14 +882,14 @@ namespace Crossing
                         line.Add((foot,SideStart+root));
                     }
                     int from=north ? start+6100 : foot,to=north ? foot : Bottom;
-                    foreach(var (u,h) in Divides(key+20,0,9100,3))
+                    foreach(var (u,h) in Divides(260000+bank*100,0,9100,3))
                     {
-                        int low=Blend(8200,lagoon,h);
+                        int low=Blend(26800,lagoon,h);
                         int toe=RollOver(north ? u : 10000-u,6500,10000);
                         line.Add((Blend(from,to,u),SideStart+Blend(low,root,toe)));
                     }
                     line.Add((to,SideStart+(north ? root : Math.Min(heel,lagoon))));
-                    Strand(key+3000,line,strip,maxSide:root);
+                    Strand(263000+bank*2000,line,strip,maxSide:root);
                     Barrier(key+2200,tip,foot,lagoon,root,bluff,openFlank,(a,inner,outer,b,low,high)=>
                     {
                         int l=X(Math.Max(inner,low)),r=X(Math.Min(outer,high));
@@ -1353,15 +1467,24 @@ namespace Crossing
                     // Across the drowned northern beds, buried rock breaks
                     // through the alluvium on an irregular front. Fade the
                     // offset at the river and the flanking returns.
-                    int run=48000,buried=0;
+                    // Side beds emerge according to lithology, not at a
+                    // fixed distance from the inland grid boundary.
+                    int run=Mix(21700,76500,10000-strength);
+                    int buried=Mix(0,39400,Ease(10000-broad+twist/2,9500));
                     if(n>0 && r<0)
                     {
                         int reach=Ease(Math.Min(-r,Math.Abs(px)-MouthHalf-62000),110000);
                         int wash=Ease(broad+twist/2+(10000-district)/2-4900,6600);
-                        buried=Mix(0,Mix(0,71000,wash),reach);
+                        buried=Mix(buried,Mix(0,71000,wash),reach);
                         run=Mix(run,Mix(57000,18900,strength),reach);
                     }
                     int exposed=Mix(0,remnant,Ease(outward-buried,run))+chart.RockRise(x,y);
+                    // Away from the breaking water, the same weathered
+                    // basin floor continues between the crests. Raising a
+                    // rocky lip across the full return erases lowland.
+                    int lowland=Ease(20800-upland,16500);
+                    int hinterland=Ease(Math.Min(r,distance-6400),33000);
+                    exposed=Mix(exposed,0,Mix(0,hinterland,lowland));
                     samples[k]=shore+toe+Mix(0,exposed,exposure);
                 }
                 int peak=BankHeight;

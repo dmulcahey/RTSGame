@@ -200,6 +200,12 @@ namespace Crossing
             var standard=RidgeMap.SurveyDimensions(false);
             bool same=map.SameSurvey(fresh) && map.Tributaries.Length==fresh.Tributaries.Length &&
                 map.CliffWalls.Length==fresh.CliffWalls.Length;
+            // Public plans can agree while a changed forest moves a
+            // founding pad or seam. Compare the unoccupied survey only.
+            bool sameLots=map.SiteTotal==fresh.SiteTotal &&
+                Enumerable.Range(0,RidgeLayout.PadCount).All(i=>map.Pad(i)==fresh.Pad(i)) &&
+                Enumerable.Range(0,map.SiteTotal).All(i=>map.Site(i)==fresh.Site(i));
+            bool sameRoots=map.HighlandForest().SequenceEqual(fresh.HighlandForest());
             int main=0,left=0,right=0;
             foreach(var reach in map.Tributaries)
                 if(reach.Group==RidgeMap.MainReach && reach.High>reach.Low) main++;
@@ -214,9 +220,9 @@ namespace Crossing
             int drift=Math.Max(-left,right);
             Debug.Log($"Stage geometry marginMm={map.Margin} topMm={map.Top} bottomMm={map.Bottom} "+
                 $"expectedWidth={standard.Width} expectedHeight={standard.Height} expectedBoard={fresh.Code} "+
-                $"sameSurvey={same} expanded={map.Expanded} rich={map.Rich} freePlacement={map.FreePlacement} "+
+                $"sameSurvey={same} sameLots={sameLots} sameRoots={sameRoots} expanded={map.Expanded} rich={map.Rich} freePlacement={map.FreePlacement} "+
                 $"mainReaches={main} channelDriftMm={drift} cliffWalls={map.CliffWalls.Length}");
-            RequireStage(same && map.Blueprint().StartsWith(
+            RequireStage(same && sameLots && sameRoots && map.Blueprint().StartsWith(
                 RidgeMap.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)+",",StringComparison.Ordinal) &&
                 map.Width==standard.Width && map.Height==standard.Height &&
                 map.Coast.Right-map.Coast.Left==2*map.Margin && map.Coast.Bottom-map.Coast.Top==map.Bottom-map.Top &&
@@ -357,7 +363,11 @@ namespace Crossing
                 Bound(ground,"_LitterResponse","BankLitterResponse");
             bool ballast=ground.GetFloat("_BallastMetres")>0 && Bound(ground,"_Ballast","BankBallast") &&
                 Bound(ground,"_BallastResponse","BankBallastResponse");
-            Debug.Log($"Stage ground floor={floor} litter={litter} ballast={ballast} shader={ground.shader.name}");
+            bool loam=ground.GetFloat("_LoamMetres")>0 && Bound(ground,"_Loam","BankLoam") &&
+                Bound(ground,"_LoamResponse","BankLoamResponse");
+            bool track=ground.GetFloat("_TrackBedMetres")>0 && Bound(ground,"_TrackBed","BankTrackBed") &&
+                Bound(ground,"_TrackBedResponse","BankTrackBedResponse");
+            Debug.Log($"Stage ground floor={floor} litter={litter} ballast={ballast} loam={loam} track={track} shader={ground.shader.name}");
             bool habitat=ground.GetFloat("_Cultivated")>.5f && ground.GetFloat("_ParcelDepth")>0 &&
                 ground.GetTexture("_Parcels") is Texture2D parcels && parcels.width>1 && parcels.height>1 &&
                 ground.GetTexture("_Habitat") is Texture2D roots && roots.width>1 && roots.height>1 &&
@@ -394,7 +404,7 @@ namespace Crossing
                 $"bankWidthMm={bankWidth} channelVertices={channel.vertexCount} channelIndices={channelIndices} "+
                 $"channelTriangles={channelIndices/3} channelEndMm={channelEnd} channelSpanMm={channelSpan} "+
                 $"habitat={habitat} heights={heights} foliage={foliage}");
-            RequireStage(floor && litter && ballast && habitat && heights && foliage &&
+            RequireStage(floor && litter && ballast && loam && track && habitat && heights && foliage &&
                 channelEnd==map.MainY-map.ShelfTop &&
                 Mathf.RoundToInt(channel.bounds.min.x*1000)<=reach.Left &&
                 Mathf.RoundToInt(channel.bounds.max.x*1000)>=reach.Right,"rendered catchment and terrain treatments");
@@ -426,7 +436,7 @@ namespace Crossing
             lens.aspect=(float)width/height;
             var cameras=GetComponentsInChildren<Camera>(true).OrderBy(c=>c.depth).ToArray();
             var request=new RenderPipeline.StandardRequest();
-            int rendered=0;
+            int rendered=0,highlandViews=0,highlandHits=0,highlandOverviews=0;
             void Rendered(ScriptableRenderContext context,Camera camera)
             {
                 if (camera==lens && camera.targetTexture==surface) rendered++;
@@ -532,6 +542,10 @@ namespace Crossing
                         camera.Tilt(13);
                         ridge.SetMode(0);
                     }
+                    // Opening, grove, coast, approach, patrol and both
+                    // full maps. Empty local views confer no evidence.
+                    var highland=i is 0 or 144 or 204 or 330 or 390 or 462 or 540 ?
+                        ridge.Valley.InspectHighland(lens,view!) : null;
                     LateUpdate();
                     foreach (var c in cameras)
                     {
@@ -542,6 +556,15 @@ namespace Crossing
                     RequireStage(rendered==i+1 && lens.targetTexture==surface && ridge.AppliedQuality &&
                         RidgeOutput.Observed && RidgeOutput.Width>0 && RidgeOutput.Height>0,"main camera submission");
                     if (i==330 || i==540) StageOverview(lens,map);
+                    if(highland!=null)
+                    {
+                        highlandViews++;
+                        if(highland.Read())
+                        {
+                            highlandHits++;
+                            if(i==330 || i==540) highlandOverviews++;
+                        }
+                    }
                     if (i==462)
                     {
                         var actor=view.ReportedContact(guardId)!;
@@ -568,6 +591,8 @@ namespace Crossing
                     }
                     yield return null;
                 }
+                Debug.Log($"Stage highland sampled={highlandViews} mainCrownViews={highlandHits} overviewCrownViews={highlandOverviews} pixels=unknown");
+                RequireStage(highlandOverviews>0,"missing surveyed crown submission on the full map");
                 var recording=match.CaptureAfterBatch(audienceCapture!);
                 recording.Verify();
                 RequireStage(!recording.Staged && recording.Seed==rolledSeed &&

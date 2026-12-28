@@ -207,6 +207,9 @@ namespace Crossing
             RidgeBridgePermit.SurveyPair(layout,span,bank,west,east,(Game:this,Seat:seat),
                 (source,x,y)=>source.Game.Surveyed(source.Seat,x,y));
 
+        private bool BreachInRange(Unit u,int y,RidgeFireRange gun) =>
+            gun.Within(Config,CurrentPassages,u.MapX,u.MapY,new RidgeShotLine(u.MapX,u.MapY,OriginX,y));
+
         private bool EngineeringOrder(Unit u, Directive o)
         {
             int i = o.X;
@@ -223,10 +226,11 @@ namespace Crossing
                 if (!RidgeBridgePermit.Gun(u.Kind, u.Speed, u.Damage) ||
                     !BreachPresent(u.Seat,i,site)) return false;
                 if (u.State == Work.Breach && u.Span == i) return true;
-                int reach = LiveReach(u);
-                if (RidgeSees(u, OriginX, site, reach)) RidgeStop(u);
+                var gun=LiveFireRange(u);
+                if (BreachInRange(u,site,gun)) RidgeStop(u);
                 else
                 {
+                    int reach=gun.Flat;
                     var known=TravelFor(u.Seat);
                     int stand=Math.Min(reach-1,Math.Abs(layout.Approach(i,bank).X-OriginX));
                     int y=site;
@@ -280,7 +284,7 @@ namespace Crossing
                 AbortEngineering(u);
                 return true;
             }
-            if (!RidgeSees(u, OriginX, y, LiveReach(u)))
+            if (!BreachInRange(u,y,LiveFireRange(u)))
             {
                 if (!(u.Path?.Count > 0)) AbortEngineering(u);
                 return true;

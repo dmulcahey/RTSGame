@@ -10,15 +10,20 @@ namespace Crossing
         {
             // Both banks use all five home lanes. Choose a legal yield which
             // does not divide the finite deposit, so the last load is partial.
-            var config = Preset((0, 0), (2, 50), (3, 150), (9, 200), (12, 2200), (15, 2200), (97, 0));
-            var d = Match(config);
-            int amount = config.Deposit(0), load = config.Load(false);
+            // Isolate raw delivery and spending from the separate industrial commissioning cases.
+            var config = CapacityRules(("startAlloy", 0), ("gatherPercent", 50), ("yieldPercent", 150),
+                ("speedPercent", 200), ("west.home", 2200), ("east.home", 2200),
+                ("progression", 0), ("worksEnabled", 0));
+            var d = DeployedMatch(config);
+            var homes = new[] { new RidgeSite(Own(d, 0, Hull.Base)), new RidgeSite(Own(d, 1, Hull.Base)) };
+            var nodes = new[] { RidgeLayout.HomeNode(d.View(0).HomePad), RidgeLayout.HomeNode(d.View(1).HomePad) };
+            int amount = config.Deposit(nodes[0]), load = config.Load(false);
             int last = amount % load;
             Require(last > 0, "Partial cargo fixture needs a remainder");
             bool[] sawPartial = new bool[2], sawReturn = new bool[2];
             for (int seat = 0; seat < 2; seat++)
             {
-                int node = seat * 3;
+                int node = nodes[seat];
                 var crew = d.View(seat).Units.Where(c => c.Kind == Hull.Worker).ToArray();
                 Require(!d.Apply(seat, new Directive(Maneuver.Train, Own(d, seat, Hull.Base).Id,
                     (int)Hull.Worker)), "Spent future ore");
@@ -32,17 +37,17 @@ namespace Crossing
                 for (int seat = 0; seat < 2; seat++)
                 {
                     var v = d.View(seat);
-                    int left = v.Remaining[seat * 3], cargo = 0;
+                    int left = v.Remaining[nodes[seat]], cargo = 0;
                     foreach (var worker in v.Units.Where(c => c.Kind == Hull.Worker))
                     {
                         Require(worker.Cargo >= 0 && worker.Cargo <= load &&
-                            !RidgeMap.Reference.Blocked(worker.X, worker.Y), "Invalid ore carrier");
+                            !v.Layout.Blocked(worker.X, worker.Y), "Invalid ore carrier");
                         if (worker.Cargo == 0) continue;
                         Require(worker.CargoKind == 0 && worker.State == Work.Return, "Invalid return load");
                         cargo += worker.Cargo;
                         if (worker.Cargo == last) sawPartial[seat] = true;
-                        if (v.Stock == 0 && worker.Y < RidgeLayout.Pickup(seat, 0, 0).Y &&
-                            worker.Y > RidgeLayout.Delivery(seat, false, 0).Y) sawReturn[seat] = true;
+                        if (v.Stock == 0 && worker.Y < v.Layout.PickupAt(nodes[seat], 0).Y &&
+                            worker.Y > homes[seat].Delivery(0, false).Y) sawReturn[seat] = true;
                     }
                     Require(left >= 0 && left + cargo + v.Stock == amount && v.Rare == 0,
                         $"Ore balance failed for seat {seat} at tick {d.Tick}");
@@ -55,8 +60,9 @@ namespace Crossing
             {
                 var v = d.View(seat);
                 Require(sawPartial[seat] && sawReturn[seat] && v.Stock == amount &&
-                    v.Remaining[seat * 3] == 0 && v.Remaining[(1 - seat) * 3] == -1 &&
-                    v.Units.All(u => u.Cargo == 0), $"Incomplete or leaked delivery on bank {seat}");
+                    v.Remaining[nodes[seat]] == 0 && v.Remaining[nodes[1 - seat]] == -1 &&
+                    v.Units.All(u => u.Cargo == 0), $"Incomplete or leaked delivery on bank {seat}, " +
+                    $"stock {v.Stock}, left {v.Remaining[nodes[seat]]}, partial {sawPartial[seat]}, return {sawReturn[seat]}");
                 var home = Own(d, seat, Hull.Base);
                 Require(!d.Apply(seat, new Directive(Maneuver.Train, home.Id, (int)Hull.Heavy)),
                     "Alloy alone funded heavy");
@@ -65,21 +71,23 @@ namespace Crossing
                     "Purchase did not spend the delivery");
             }
 
-            var rare = Match(Preset((0, 400), (97, 0)));
-            int mine = RidgeLayout.Mine(0) + 1;
+            var rare = DeployedMatch(CapacityRules(("startAlloy", 400), ("progression", 0), ("worksEnabled", 0)));
             var carrier = Own(rare, 0, Hull.Worker);
-            Order(rare, 0, Maneuver.Build, carrier.Id, RidgeLayout.Yard(0), (int)Hull.Depot);
-            Until(rare, 3500, () => rare.View(0).Units.Any(c => c.Kind == Hull.Depot && c.BuildTicks == 0),
+            // Stage only the approach to a surveyed seam. The crew must still build and haul.
+            var (_, mine) = StudyDepot(rare, 0, carrier.Id, RidgeLayout.Mine(0) + 1);
+            int journey = RidgeHomestead.Radius * Duel.Rate / rare.MarchSpeed(carrier.Id);
+            Until(rare, 4 * journey + rare.Config.Duration(Hull.Depot), () => rare.View(0).Units.Any(c => c.Kind == Hull.Depot && c.BuildTicks == 0),
                 "Worker failed to commission inland yard");
             var producer = Own(rare, 0, Hull.Depot);
             Order(rare, 0, Maneuver.Gather, carrier.Id, mine);
-            Until(rare, 600, () => Actor(rare, 0, carrier.Id).Cargo > 0, "Rare mine unreachable");
+            Until(rare, 4 * journey + rare.Config.GatherTicks, () => Actor(rare, 0, carrier.Id).Cargo > 0, "Rare mine unreachable");
             var laden = Actor(rare, 0, carrier.Id);
             Require(laden.CargoKind == 1 && laden.Cargo == rare.Config.Load(true) &&
-                rare.View(0).Rare == 0 && rare.View(0).Remaining[mine] == rare.Config.Deposit(mine) - laden.Cargo,
+                rare.View(0).Rare == 0 && rare.View(0).Remaining[mine] == rare.View(0).Layout.Deposit(rare.Config, mine) - laden.Cargo,
                 "Rare load was spent at pickup");
             int price = rare.Config.RareCost(Hull.Heavy);
-            Until(rare, 6000, () => rare.View(0).Rare >= price, "Rare cargo not delivered");
+            int trips = (price + laden.Cargo - 1) / laden.Cargo;
+            Until(rare, trips * (8 * journey + rare.Config.GatherTicks), () => rare.View(0).Rare >= price, "Rare cargo not delivered");
             Require(!rare.Apply(0, new Directive(Maneuver.Train, Own(rare,0,Hull.Base).Id, (int)Hull.Heavy)),
                 "HQ bypassed depot requirement with sufficient funds");
             var funded = rare.View(0);
@@ -93,14 +101,16 @@ namespace Crossing
         {
             // Rally successive recruits to each real exit. Only after every
             // exit is occupied should the next paid worker be held back.
-            var d = Match(Preset((0, 800), (4, 50), (6, 150)));
+            var d = DeployedMatch(CapacityRules(("startAlloy", 800), ("trainPercent", 50),
+                ("costPercent", 150), ("queueLimit", 2)));
             var hq = Own(d, 0, Hull.Base);
+            var site = new RidgeSite(hq);
             int opening = d.View(0).Units.Length;
             int duration = d.Config.Duration(Hull.Worker);
             int highest = 0;
-            for (int i = 0; i < RidgeLayout.SlotCount; i++)
+            for (int i = 0; i < RidgeSite.ExitCount; i++)
             {
-                var exit = RidgeLayout.Exit(0, false, i);
+                var exit = site.Exit(i);
                 Order(d, 0, Maneuver.Rally, hq.Id, exit.X, exit.Y);
                 Order(d, 0, Maneuver.Train, hq.Id, (int)Hull.Worker);
                 var job = Actor(d, 0, hq.Id);
@@ -122,40 +132,44 @@ namespace Crossing
             var held = Actor(d, 0, hq.Id);
             int paid = before - d.Config.Price(Hull.Worker);
             Require(held.Queued == 1 && held.State == Work.Blocked && held.QueueTicks == 0 &&
-                d.View(0).Stock == paid && d.View(0).Units.Length == opening + RidgeLayout.SlotCount,
+                d.View(0).Stock == paid && d.View(0).Units.Length == opening + RidgeSite.ExitCount,
                 "Blocked exit discarded a paid order or spawned through a unit");
-            var free = RidgeLayout.Exit(0, false, RidgeLayout.SlotCount - 1);
+            var free = site.Exit(2);
             int occupant = d.View(0).Units.Single(u => At(u, free)).Id;
             March(d, 0, occupant, (free.X, free.Y - 2200));
             Until(d, 90, () => Actor(d, 0, hq.Id).Queued == 0, "Paid order failed to resume");
             var released = d.View(0).Units.Single(u => At(u, free));
             Require(released.Id == highest + 2 && d.View(0).Stock == paid &&
-                Actor(d, 0, occupant).Y <= free.Y - 1700, "Blocked spawn reused or skipped an ID, overlapped or charged twice");
+                Actor(d, 0, occupant).Y <= free.Y - site.Scale.Gap(Hull.Worker, Hull.Worker), "Blocked spawn reused or skipped an ID, overlapped or charged twice");
             Advance(d, 120);
-            Require(d.View(0).Units.Length == opening + RidgeLayout.SlotCount + 1, "Duplicate spawn");
+            Require(d.View(0).Units.Length == opening + RidgeSite.ExitCount + 1, "Duplicate spawn");
             for (int i = 0; i < d.Config.QueueLimit; i++)
                 Order(d, 0, Maneuver.Train, hq.Id, (int)Hull.Worker);
             before = d.View(0).Stock;
-            Require(!d.Apply(0, new Directive(Maneuver.Train, hq.Id, (int)Hull.Worker)) &&
+            Require(before >= d.Config.Price(Hull.Worker) && Actor(d, 0, hq.Id).Queued == d.Config.QueueLimit &&
+                !d.Apply(0, new Directive(Maneuver.Train, hq.Id, (int)Hull.Worker)) &&
                 d.View(0).Stock == before, "Queue overflow changed stock");
             Console.WriteLine("PASS Ridge real exits, paid blocked order, release, rally and queue limit");
         }
 
         private static void CheckRidgeCapacity()
         {
-            var d = Match(Preset((0, 2000)));
+            // Keep this a 100-mobile casualty control even as the general capacity grows.
+            const int paired = 100;
+            var d = DeployedMatch(CapacityRules(("startAlloy", 2000), ("capacity", paired / RidgeCapacity.PairedSeats)));
             // Lose a middle ID before replacing it. New recruits must retain
             // their identity after the casualty compacts the server roster.
             int lost = Own(d, 0, Hull.Worker).Id;
-            var hostile = RidgeLayout.Start(1, 7);
-            March(d, 0, lost, (hostile.X, hostile.Y - 8500));
-            Until(d, TravelTicks(d, 0, lost, (hostile.X, hostile.Y - 8500)) + 3000,
+            var hostile = new RidgeSite(Own(d, 1, Hull.Base)).Exit(0);
+            March(d, 0, lost, hostile);
+            Until(d, OrderedTravelTicks(d, 0, lost, hostile) + 3000,
                 () => !d.View(0).Units.Any(c => c.Id == lost), "Worker raid did not take a loss");
             Require(!Go(d, 0, lost, RidgeLayout.OriginX, d.View(0).Layout.MainY) && d.View(0).Events.Count(e =>
                 e.Target == lost && e.Lethal) == 1, "Casualty accepted orders or lost terminal hit");
 
             int[] producers = { Own(d, 0, Hull.Base).Id, Own(d, 1, Hull.Base).Id };
-            int[] recruits = { 42, 41 };
+            int remaining = d.Config.Capacity - d.Config.StartingWorkers - d.Config.StartingGuards - 1;
+            int[] recruits = { remaining + 1, remaining };
             for (int i = 0; i < recruits[0]; i++)
             {
                 for (int seat = 0; seat < 2; seat++)
@@ -175,25 +189,32 @@ namespace Crossing
                 for (int seat = 0; seat < 2; seat++)
                 {
                     if (i >= recruits[seat]) continue;
-                    var unit = d.View(seat).Units.Where(c => c.Seat == seat).MaxBy(c => c.Id)!;
-                    if (unit.Id <= 100) continue;
-                    var home = RidgeLayout.Home(seat);
-                    int offset = i == 40 ? 4500 : 1500;
-                    var destination = (home.X + (seat == 0 ? offset : -offset), home.Y - 8500);
-                    March(d, seat, unit.Id, destination);
+                    var view = d.View(seat);
+                    var unit = view.Units.Where(c => c.Seat == seat).MaxBy(c => c.Id)!;
+                    if (unit.Id <= paired) continue;
+                    // A short step from the occupied door isolates individual command
+                    // authority from routing across the packed muster ranks.
+                    int step = view.Layout.Scale.Service(unit.Kind);
+                    var destination = new[] { (X:unit.X + step, Y:unit.Y), (X:unit.X - step, Y:unit.Y),
+                        (X:unit.X, Y:unit.Y + step), (X:unit.X, Y:unit.Y - step) }
+                        .First(p => d.OpenForStage(unit.Id, p.X, p.Y) &&
+                            RidgeConvoy.Clear(view.Layout, unit.Kind, unit.X, unit.Y, p.X, p.Y));
+                    Scenario.Order(d, seat, new Directive(Maneuver.March, unit.Id, destination.X, destination.Y,
+                        flags: OrderFlags.Direct | OrderFlags.Exact));
                     Until(d, 600, () => At(Actor(d, seat, unit.Id), destination),
-                        $"Replacement {unit.Id} ignored its march");
+                        $"Replacement {unit.Id} ignored its march from {(unit.X, unit.Y)} to {destination}");
                 }
             }
             var roster = new[] { 0, 1 }.SelectMany(seat =>
                 d.View(seat).Units.Where(u => u.Seat == seat && RidgeStats.Mobile(u.Kind))).ToArray();
-            Require(roster.Length == 100 && roster.Count(u => u.Seat == 0) == 50 &&
+            Require(roster.Length == paired && roster.Count(u => u.Seat == 0) == d.Config.Capacity &&
                 roster.Select(u => u.Id).Distinct().Count() == roster.Length &&
-                roster.All(u => u.Id != lost) && roster.Count(u => u.Id > 100) >= 2,
+                roster.All(u => u.Id != lost) && roster.Count(u => u.Id > paired) >= 2,
                 "Missing, duplicate or recycled IDs at full muster");
+            var layouts = new[] { d.View(0).Layout, d.View(1).Layout };
             foreach (var u in roster)
             {
-                Require(!RidgeMap.Reference.Blocked(u.X, u.Y), $"Spawned inside terrain {u.Id}");
+                Require(!layouts[u.Seat].Blocked(u.X, u.Y), $"Spawned inside terrain {u.Id}");
                 foreach (var other in roster.Where(o => o.Id < u.Id)) CheckGap(u, other);
                 Order(d, u.Seat, Maneuver.Stop, u.Id);
             }

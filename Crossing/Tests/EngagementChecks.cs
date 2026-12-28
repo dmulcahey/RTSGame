@@ -395,6 +395,15 @@ namespace Crossing
         }
         [ThreadStatic] private static VolleySample? observingVolley;
 
+        internal static bool PredictVolley(DuelView view,Contact gun,Contact target)
+        {
+            var aim=new RidgeOpponent.Aim(gun,new[]{target},false,view);
+            aim.Consider(0,0,RidgeTargeting.FireLine(view,gun,target),null);
+            return aim.Winner==target && aim.Fires;
+        }
+
+        internal bool StepMeasuredVolley() => ObserveVolley().Prepared;
+
         private VolleySample ObserveVolley()
         {
             var previous=observingVolley;
@@ -417,15 +426,20 @@ namespace Crossing
             if(observingVolley is { } sample && sample.Owner==this) sample.Damage.Add(slot);
         }
 
+        // These controls require a death in the same volley as the shot.
+        // Guard launches and later impacts are covered in SparseCombat.
+        private int StageInstantGun(int seat,int offset,bool automatic=false) =>
+            StageScaleActor(seat,Hull.Heavy,(RidgeLayout.OriginX+offset,layout.MainY),hold:!automatic);
+
         // Deliberately stage a mutual kill and overkill separated by a full
         // partition. Keep legal attack commands, the actual step, observers
         // and casualty resolution. A stale cue is also a mandatory visit.
         internal int CheckVolleyRanks(bool reference,bool indexed,bool prepared,int priorHit=0)
         {
-            int gap=Config.Reach(Hull.Patrol)/3;
-            int a=StageRosterGun(0,0),b=StageRosterGun(2,gap);
+            int gap=Math.Min(Config.Reach(Hull.Heavy),Config.Sight(Hull.Heavy))/3;
+            int a=StageInstantGun(0,0),b=StageInstantGun(2,gap);
             StageSensorReserve();
-            int c=StageRosterGun(0,-gap);
+            int c=StageInstantGun(0,-gap);
             var first=Find(a)!;
             var victim=Find(b)!;
             var stale=units.First(u=>u.Kind==Hull.Base);
@@ -441,7 +455,13 @@ namespace Crossing
                 {
                     if(u.Id==a || u.Id==b || u.Id==c) continue;
                     if(u.Kind!=Hull.Patrol || !indexed || !prepared && reserve++>=RidgeCandidateKernel.Width)
+                    {
+                        // Founding guns can fire on the deployment tick.
+                        // Stage exactly one retired cue below, independent
+                        // of which headquarters opened in sight of a rival.
                         u.Damage=0;
+                        u.FiringAt=-1;
+                    }
                     else
                     {
                         // These weapons contribute to eligibility, but their
@@ -466,7 +486,8 @@ namespace Crossing
                 throw new Exception($"Volley expected {expected.Length}/{hurt.Length}, got " +
                     $"{sample.Shooters.Count}/{sample.Damage.Count}, slots={sample.Slots}, prepared={sample.Prepared}.");
             var hits=View(0).Events.Where(e=>e.Tick==Tick).ToArray();
-            if(!hits.Select(e=>(e.Source,e.Target,e.Lethal)).SequenceEqual(
+            if(hits.Any(e=>e.Phase!=RidgeEventPhase.Instant || e.Outcome!=RidgeImpactOutcome.Hull) ||
+                !hits.Select(e=>(e.Source,e.Target,e.Lethal)).SequenceEqual(
                 new[]{(a,b,true),(b,a,true),(c,b,false)}) || Find(a)!=null || Find(b)!=null ||
                 hits[0].Damage<=0 || priorHit>0 && hits[0].Damage!=priorHit)
                 throw new Exception($"Reciprocal fire {a}/{b}/{c} changed. " +
@@ -1387,8 +1408,20 @@ namespace Crossing
             using var edit=new Scenario.Edit(this);
             StageSensorReserve();
             int edge=Config.EdgeDepth,gap=(Config.CloseDetect+Config.Reach(Hull.Patrol))/2;
-            var target=Find(AtScreen(0,1,scout ? Hull.Scout : Hull.Patrol,edge,0))!;
-            var gun=Find(AtScreen(0,0,Hull.Patrol,edge+gap,0))!;
+            // The generic woodland lane does not test this weapon offset.
+            // Keep both actors on the same real flank with a clear shot.
+            var kind=scout ? Hull.Scout : Hull.Patrol;
+            bool Clear(WoodlandFace face)
+            {
+                var tip=face.At(ScreenDistance(kind,edge));
+                var eye=face.At(edge+gap);
+                return RidgeOpen(new Unit(0,1,kind,tip.X,tip.Y,sides[1]),tip.X,tip.Y) &&
+                    RidgeOpen(new Unit(0,0,Hull.Patrol,eye.X,eye.Y,sides[0]),eye.X,eye.Y) &&
+                    CurrentPassages.FireLine(eye.X,eye.Y,tip.X,tip.Y);
+            }
+            var lane=ScreenFace(0,Clear);
+            var target=Find(AtScreen(0,1,kind,edge,0,lane:lane))!;
+            var gun=Find(AtScreen(0,0,Hull.Patrol,edge+gap,0,lane:lane))!;
             if(scout) target.State=Work.Move;
             if(!Config.Fog || gap<=Config.CloseDetect || !RidgeVisible(gun.Seat,target) ||
                 !FiringLine(gun,target).Within(CurrentPassages,LiveReach(gun)) ||
@@ -1666,9 +1699,31 @@ namespace Crossing
             using var edit=new Scenario.Edit(this);
             StageSensorReserve();
             int edge=Config.EdgeDepth, gap=(Config.CloseDetect+Config.ScanRadius)/2;
-            var target=Find(AtScreen(0,1,Hull.Scout,edge,0))!;
-            var signal=Find(AtScreen(0,1,Hull.Scout,edge,Config.CloseDetect))!;
-            var eye=Find(AtScreen(0,0,Hull.Scout,edge+gap,0))!;
+            // Check the lateral jammer, scanner and its outward move on
+            // the same wooded face before inserting any of the three.
+            int lip=ScreenDistance(Hull.Scout,edge), scan=ScreenDistance(Hull.Scout,edge+gap);
+            bool Open(int seat,(int X,int Y) p) =>
+                RidgeOpen(new Unit(0,seat,Hull.Scout,p.X,p.Y,sides[seat]),p.X,p.Y);
+            bool Clear(WoodlandFace face)
+            {
+                var tip=face.At(lip);
+                var near=face.At(scan);
+                var far=face.At(scan+Config.ScanRadius);
+                return Open(1,tip) && Open(1,face.At(lip,Config.CloseDetect)) &&
+                    Open(0,near) && Open(0,far) &&
+                    CurrentPassages.FireLine(near.X,near.Y,tip.X,tip.Y) &&
+                    RidgeConvoy.Clear(CurrentPassages,Hull.Scout,near.X,near.Y,far.X,far.Y);
+            }
+            var lane=ScreenFace(0,Clear);
+            var target=Find(AtScreen(0,1,Hull.Scout,edge,0,lane:lane))!;
+            var signal=Find(AtScreen(0,1,Hull.Scout,edge,Config.CloseDetect,lane:lane))!;
+            var eye=Find(AtScreen(0,0,Hull.Scout,edge+gap,0,lane:lane))!;
+            void MoveEye(bool away)
+            {
+                var p=lane.At(away ? scan+Config.ScanRadius : scan);
+                eye.X=p.X;
+                eye.Y=p.Y;
+            }
             var counters=candidates??=new CandidateGrid();
             CandidateGrid? focus=null;
             void Check(bool expected,string change)
@@ -1713,11 +1768,11 @@ namespace Crossing
                 // damage and even a same-position change of ownership.
                 EnterPhase(RidgePhase.Combat);
                 counters.Build(this,Phase);
-                eye.X-=Config.ScanRadius;
+                MoveEye(true);
                 focus=counters.ReviewOrigins(this,false);
                 if(focus!=null) throw new Exception("Review accepted a moved observer.");
                 Check(false,"travel");
-                eye.X+=Config.ScanRadius;
+                MoveEye(false);
                 if(counters.ReviewOrigins(this,false)!=null)
                     throw new Exception("A reversed move restored a stale review cut.");
                 counters.Build(this,Phase);
@@ -1743,10 +1798,10 @@ namespace Crossing
                     throw new InvalidOperationException("Allowed friendly scout focus");
             }
             finally { counters.Probes=-1; EnterPhase(RidgePhase.Idle); }
-            CheckAttackSight(target,eye,signal);
+            CheckAttackSight(target,eye,signal,MoveEye);
         }
 
-        private void CheckAttackSight(Unit target,Unit eye,Unit signal)
+        private void CheckAttackSight(Unit target,Unit eye,Unit signal,Action<bool> moveEye)
         {
             // Settle fixture edits before counting the first cold attack.
             PrepareKnowledge();
@@ -1775,9 +1830,9 @@ namespace Crossing
                 // Change an observer without advancing the clock.
                 // A stale slot cannot disclose an actor or suppress a new eye.
                 grid.BuildSensors(this,null);
-                eye.X-=Config.ScanRadius;
+                moveEye(true);
                 if(Attack()) throw new InvalidOperationException("Moved eye retained command sight");
-                eye.X+=Config.ScanRadius;
+                moveEye(false);
                 grid.BuildSensors(this,null);
                 var rival=new Unit(eye.Id,target.Seat,eye.Kind,eye.MapX,eye.MapY,sides[target.Seat]);
                 units.Remove(eye);
@@ -2069,8 +2124,8 @@ namespace Crossing
         {
             using var edit=new Scenario.Edit(this);
             StageSensorReserve();
-            int reach=Config.Reach(Hull.Patrol),gap=Scale.Gap(Hull.Patrol,Hull.Patrol);
-            int gun=StageRosterGun(0,0,automatic:true);
+            int reach=Config.Reach(Hull.Patrol),gap=Scale.Gap(Hull.Heavy,Hull.Patrol);
+            int gun=StageInstantGun(0,0,automatic:true);
             int target=StageRosterGun(2,reach/2);
             int distant=StageRosterGun(3,reach+gap);
             int first=StageRosterGun(0,-gap);
@@ -2215,12 +2270,148 @@ namespace Crossing
             }
         }
 
+        // Staged positions, real attack, pursuit and volley. One visible wall
+        // beyond ordinary sight used to leave automatic fire idle. An explicit
+        // attack moved the gun before firing, hiding the same range error.
+        private static void CheckElevatedVolley()
+        {
+            var rules=Preset((GridField("sightPercent"),50));
+            int radius=rules.Sight(Hull.Heavy),gap=radius+1;
+            Require(rules.TrySet(GridField("Heavy.rangeMm"),radius,out var shortGun),
+                "Missing one-millimetre weapon control");
+            var survey=ScaleBattle(rules);
+            var lot=ScaleLot(survey,Hull.Base,gap);
+            var wall=lot.ToWorld(-lot.LocalHalfX,0);
+            var stand=lot.ToWorld(-lot.LocalHalfX-gap,0);
+            var map=survey.View(0).Layout;
+            var slope=Cliff();
+            ((int X,int Y) High,(int X,int Y) Low) Cliff()
+            {
+                // Find real stations on opposite sides of a traversal wall.
+                // The shot must clear terrain, independent of the movement test.
+                const int pitch=RidgeMap.ReliefPitch;
+                foreach(var bank in map.CliffWalls)
+                for(int x=bank.L+pitch/2;x<bank.R;x+=pitch)
+                for(int axis=0;axis<2;axis++)
+                {
+                    bool vertical=axis!=0;
+                    int y=bank.T+pitch/2;
+                    (int X,int Y) high=vertical ? (x,y-gap/2) : (x-gap/2,y);
+                    (int X,int Y) low=vertical ? (x,high.Y+gap) : (high.X+gap,y);
+                    if(Math.Max(Math.Abs(high.X-RidgeLayout.OriginX),Math.Abs(low.X-RidgeLayout.OriginX))>=map.LandMargin ||
+                        high.Y<=map.ShelfTop || low.Y>=map.Bottom) continue;
+                    if(map.Grade(high.X,high.Y)<map.Grade(low.X,low.Y)) (high,low)=(low,high);
+                    if(map.Grade(high.X,high.Y)-map.Grade(low.X,low.Y)<RidgeLayout.FirstRise ||
+                        !RidgeConvoy.Fits(map,Hull.Heavy,high.X,high.Y) || !RidgeConvoy.Fits(map,Hull.Patrol,low.X,low.Y) ||
+                        map.SupportsTravel(Hull.Heavy,high.X,high.Y,low.X,low.Y) ||
+                        !map.FireLine(high.X,high.Y,low.X,low.Y)) continue;
+                    return (high,low);
+                }
+                throw new Exception("No clear downhill shot across a traversal wall.");
+            }
+
+            void Fire(Duel game,bool cliff,bool directed,bool indexed,bool allowed)
+            {
+                var from=cliff ? slope.High : stand;
+                var to=cliff ? slope.Low : wall;
+                int target=game.StageScaleActor(1,cliff ? Hull.Patrol : Hull.Base,cliff ? to : (lot.X,lot.Y),hold:true);
+                int gun=game.StageScaleActor(0,Hull.Heavy,from,hold:directed);
+                game.StageSensorReserve();
+                game.UseCandidateScans(!indexed,!indexed);
+                if(directed)
+                {
+                    game.Step();
+                    Require(game.Apply(0,new Directive(Maneuver.Attack,gun,target)),"Visible downhill order rejected");
+                }
+                bool prepared=game.StepMeasuredVolley();
+                var view=game.View(0);
+                var source=Actor(game,0,gun);
+                var enemy=view.Units.Single(c=>c.Id==target);
+                var line=RidgeTargeting.Shot(view,source,enemy);
+                var hits=view.Events.Where(e=>e.Source==gun && e.Target==target && e.Tick==view.Tick).ToArray();
+                int height=RidgeTactics.Elevated(view.Config,view.Layout,from.X,from.Y,to.X,to.Y,radius);
+                Require(prepared==indexed && (source.X,source.Y)==from && (line.TX,line.TY)==to &&
+                    source.Reach==radius && height>=gap && line.InReach==allowed &&
+                    Duel.PredictVolley(view,source,enemy)==allowed &&
+                    (view.Config.Range(Hull.Heavy)>=gap)==allowed && hits.Length==(allowed ? 1 : 0) &&
+                    (!allowed || hits[0].Damage>0 && hits[0].Phase==RidgeEventPhase.Instant &&
+                        source.FiringAt==target),"Wrong downhill position, prediction, reach or volley");
+                Console.WriteLine($"PASS Perch cliff={cliff} ordered={directed} prepared={prepared} " +
+                    $"range={view.Config.Range(Hull.Heavy)} sight={radius}/{height} gap={gap} hits={hits.Length}");
+            }
+            // A tower can see a scout's report beyond its own pivot. A
+            // weapon on the rim still needs its personal downhill radius.
+            void Tower(bool bonus)
+            {
+                Require(rules.TrySet(GridField("highSight"),0,out var flat),"Missing flat tower control");
+                var game=ScaleBattle(bonus ? rules : flat);
+                var site=TowerLot();
+                var victim=site.ToWorld(-site.LocalHalfX-gap,0);
+                var spotter=site.ToWorld(-site.LocalHalfX-gap/2,0);
+                int unit=game.StageScaleActor(0,Hull.Tower,(site.X,site.Y),hold:true);
+                game.StageScaleActor(0,Hull.Scout,spotter);
+                int target=game.StageScaleActor(1,Hull.Patrol,victim,hold:true);
+                var view=game.View(0);
+                var source=view.Units.Single(c=>c.Id==unit);
+                var enemy=view.Units.Single(c=>c.Id==target);
+                Duel.CheckAlertReport(view);
+                Require(RidgeTargeting.Shot(view,source,enemy).InReach==bonus &&
+                    RidgeTargeting.CanAttack(view,source,enemy)==bonus &&
+                    game.Apply(0,new Directive(Maneuver.Attack,unit,target))==bonus,
+                    "Tower pursuit, prediction or acceptance borrowed the scout's sight");
+                game.Step();
+                Require(game.View(0).Events.Any(e=>e.Source==unit && e.Target==target && e.Damage>0)==bonus,
+                    "Tower damage disagreed with its accepted shot");
+                Console.WriteLine($"PASS Perch tower bonus={bonus} reach={source.Reach} gap={gap}");
+            }
+            RidgeSite TowerLot()
+            {
+                int step=RidgeMap.ReliefPitch;
+                for(int x=RidgeLayout.OriginX+RidgeLayout.Bank;x<RidgeLayout.OriginX+map.LandMargin;x+=step)
+                for(int y=map.ShelfTop+step;y<map.Bottom;y+=step)
+                {
+                    var site=new RidgeSite(0,0,Hull.Tower,x,y,scale:map.Scale);
+                    int edge=x-site.LocalHalfX,tx=edge-gap;
+                    if(map.Grade(x,y)<=map.Grade(tx,y) || !map.Fits(site) ||
+                        !RidgeConvoy.Fits(map,Hull.Patrol,tx,y) || !map.FireLine(edge,y,tx,y) ||
+                        !RidgeConvoy.Fits(map,Hull.Scout,edge-gap/2,y)) continue;
+                    return site;
+                }
+                throw new Exception("No downhill tower with a disclosed patrol.");
+            }
+            Tower(true);
+            Tower(false);
+            Fire(survey,false,false,false,true);
+            Fire(ScaleBattle(rules),false,true,true,true);
+            Fire(ScaleBattle(rules),true,false,true,true);
+            Fire(ScaleBattle(rules),true,true,false,true);
+            Fire(ScaleBattle(shortGun),false,false,true,false);
+        }
+
         internal static void EngagementComparison()
         {
+            // Nearby starts can exchange Guard rounds on the opening tick.
+            // The staged cuts below isolate individual phases, so a live
+            // round would need travel that these checks deliberately omit.
+            // Hold founding Guards for that tick, then restore their orders.
+            static void Open(Duel game)
+            {
+                ReadyHumans(game);
+                Require(game.BothReady,"Simultaneous deployment conflict");
+                var guards=Enumerable.Range(0,game.SeatCount)
+                    .SelectMany(seat=>game.View(seat).Units.Where(u=>u.Seat==seat && u.Kind==Hull.Patrol))
+                    .ToArray();
+                foreach(var guard in guards) Order(game,guard.Seat,Maneuver.Stance,guard.Id,(int)FirePolicy.Hold);
+                game.Step();
+                Require(game.Tick==1 && game.Winner==RidgeOutcome.Playing && game.GuardRoundsForCheck()==0,
+                    "Staged engagement requires a live opening without rounds in transit.");
+                foreach(var guard in guards) Order(game,guard.Seat,Maneuver.Stance,guard.Id,(int)guard.Fire);
+            }
+
             static Duel Start()
             {
                 var game=MatchFixtures.Create(4);
-                CommitRoster(game);
+                Open(game);
                 return game;
             }
 
@@ -2230,15 +2421,16 @@ namespace Crossing
                 "Rejected point sight preset");
             var profiles=new Duel(new RidgeDeployment(
                 new RidgeRoster(MatchFixtures.People(seats,teamSize:2,sight:true)),RidgeMap.Reference,tuned));
-            CommitRoster(profiles);
+            Open(profiles);
             profiles.CheckFiringSensors();
             foreach(var (early,lethal) in new[]{(true,true),(false,true),(false,false)})
             {
                 var roster=new RidgeRoster(MatchFixtures.People(seats,teamSize:2,sight:true));
                 var point=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,tuned));
-                CommitRoster(point);
+                Open(point);
                 point.CheckPointCap(early,lethal);
             }
+            CheckElevatedVolley();
             OrderBatches();
             SparseCombat();
             PendingVolley(true);
@@ -2262,7 +2454,7 @@ namespace Crossing
             foreach(bool dense in new[]{false,true})
             {
                 var allied=MatchFixtures.Create(4,teamSize:2,sight:true);
-                CommitRoster(allied);
+                Open(allied);
                 allied.CheckHostileWords(dense);
             }
             Start().CheckCombatCells(false);

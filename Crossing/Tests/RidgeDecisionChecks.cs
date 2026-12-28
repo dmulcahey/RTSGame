@@ -682,10 +682,17 @@ namespace Crossing
                 bool free=view.Layout.FreePlacement;
                 bool raid=plan.Guns.Any(c=>home(c) && !RidgeStats.Marine(c.Kind) ||
                     free && plan.Producers.Any(p=>near(c,p)));
+                bool Hit(Contact t,Contact c)
+                {
+                    var ray=free ? RidgeTargeting.Line(t,c) : new RidgeShotLine(t.X,t.Y,c.X,c.Y);
+                    // Check the exact contacted face without using the AI's
+                    // conservative search envelope or its firing predicate.
+                    int reach=view.Config.Fog ? Math.Min((t.ActorStats??view.Config).Range(t.Kind),
+                        RidgeTactics.Elevated(view.Config,view.Layout,t.X,t.Y,ray.TX,ray.TY,t.Reach)) : t.Reach;
+                    return ray.Within(view.Layout,reach);
+                }
                 bool towers=plan.Team.Any(t=>t.Kind==Hull.Tower && t.BuildTicks==0 &&
-                    plan.Seen.Any(c=>free
-                        ? RidgeTargeting.Within(view.Layout,t,c,t.Reach)
-                        : Distance(t,c.X,c.Y)<=Squared(t.Reach) && view.Layout.FireLine(t.X,t.Y,c.X,c.Y)));
+                    plan.Seen.Any(c=>Hit(t,c)));
                 var expected=plan.Seen.Select(c=>home(c) || free && plan.Producers.Any(p=>near(p,c)));
                 var mask=plan.Defended().ToArray();
                 if(raid!=plan.Raid() || towers!=plan.TowerContact() ||

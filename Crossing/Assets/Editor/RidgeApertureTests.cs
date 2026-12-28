@@ -16,6 +16,7 @@ namespace Crossing.Editor
     {
         private const int Size=257; // One row of pixel centres on the optical axis.
         private const string Count="_RidgeApertureCount", Data="_RidgeApertures";
+        private const string Crew="_RidgePlantCrew", CrewCount="_RidgePlantCount", CrewBounds="_RidgePlantBounds";
         private const string Plants="_RidgePlantAperture", Clearance="_RidgePlantClearance";
 
         private static void Check(bool valid,string message)
@@ -45,6 +46,19 @@ namespace Crossing.Editor
             try { ViewRig.ApertureIndex.Pack(areas,data.AsSpan(0,storage-1)); }
             catch (ArgumentException) { rejected=true; }
             Check(rejected,"An undersized texture passed.");
+
+            var rig=Empty<ViewRig>();
+            var slots=new Vector4[ViewRig.CrewLimit];
+            rig.PublishCrew(slots,slots.Length);
+            bool BadCrew(int length,int count)
+            {
+                try { rig.PublishCrew(new Vector4[length],count); }
+                catch (ArgumentOutOfRangeException) { return true; }
+                return false;
+            }
+            Check(rig.CrewCount==slots.Length && BadCrew(slots.Length,slots.Length+1) &&
+                BadCrew(slots.Length-1,slots.Length-1) && BadCrew(slots.Length,0),
+                "The crew aperture bank accepted overflow or an incomplete upload.");
 
             // Decode the actual GPU layout independently. Compare broad
             // rejection with the original linear picking predicate.
@@ -188,15 +202,18 @@ namespace Crossing.Editor
                     Check(Shader.GetGlobalVector(Plants)==plant,"Wrong vegetation window for "+source.name);
                     var table=Shader.GetGlobalTexture(Data);
                     Check((table!=null)==(count>0),"Unexpected aperture binding for "+source.name);
-                    if (count>0 || plant.w>0)
+                    int crew=source==lens ? rig.CrewCount : 0;
+                    Check(Shader.GetGlobalInteger(CrewCount)==crew,"Wrong crew count for "+source.name);
+                    if (count>0 || plant.w>0 || crew>0)
                     {
                         begin(default,mirror);
                         Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null &&
-                            Shader.GetGlobalVector(Plants)==Vector4.zero,
+                            Shader.GetGlobalVector(Plants)==Vector4.zero && Shader.GetGlobalInteger(CrewCount)==0 &&
+                            Shader.GetGlobalVector(CrewBounds)==Vector4.zero,
                             "A nested mirror inherited command cuts.");
                         end(default,mirror);
                         Check(Shader.GetGlobalInteger(Count)==count && Shader.GetGlobalTexture(Data)==table &&
-                            Shader.GetGlobalVector(Plants)==plant,
+                            Shader.GetGlobalVector(Plants)==plant && Shader.GetGlobalInteger(CrewCount)==crew,
                             "Nested camera lost the command table.");
                     }
                     surface.SetFloat("_RidgeEquipment",equipment?1:0);
@@ -227,7 +244,8 @@ namespace Crossing.Editor
                 }
                 finally { end(default,source); }
                 Check(Shader.GetGlobalInteger(Count)==0 && Shader.GetGlobalTexture(Data)==null &&
-                    Shader.GetGlobalVector(Plants)==Vector4.zero,
+                    Shader.GetGlobalVector(Plants)==Vector4.zero && Shader.GetGlobalInteger(CrewCount)==0 &&
+                    Shader.GetGlobalVector(CrewBounds)==Vector4.zero,
                     "Cutaway leaked past "+source.name);
             }
 
@@ -417,6 +435,53 @@ namespace Crossing.Editor
                 "All-seats Watch used a fixed seat after panning.");
             camera.Cutaway(all,selection);
             Check(rig.PlantAperture==Vector4.zero,"An audience report granted a player aperture.");
+
+            // Holdout away from any HQ, with no lead or follow. A worker
+            // needs a current direct submission even on an empty command
+            // selection. The plant behind it and the mirror stay intact.
+            using var company=new RidgeCompany((_,_,_)=>{},false);
+            camera.BindCompany(company);
+            void ProjectCrew(DuelView report)
+            {
+                Observe(report);
+                company.InspectionFrame++;
+                company.Begin(lens,mirror,motion.Frame);
+                foreach(var member in motion.Groups.Company)
+                {
+                    var body=motion[member.Id];
+                    company.Add(new RidgeActorKey(report,member),body.Position,body.Rotation,
+                        body.Travel,body.Weight,default,snapshot:map.Scale);
+                }
+                company.Draw();
+                camera.Cutaway(report,null,watch:true);
+            }
+            Observe(lone);
+            centre=motion[actor.Id].Position+Vector3.up*motion[actor.Id].Height;
+            var angle=Quaternion.Euler(26,57,0);
+            lens.transform.SetPositionAndRotation(centre-angle*Vector3.forward*reach,angle);
+            mirror.transform.SetPositionAndRotation(lens.transform.position,angle);
+            ProjectCrew(lone);
+            Check(rig.CrewCount==1 && rig.PlantAperture==Vector4.zero && !camera.Cuts(lone),
+                "An unselected worker needs a direct foliage cut without granting a pick.");
+            Draw(lens,lone,.5f*reach,true,0,false);
+            Draw(lens,lone,reach+extent,false,0,false);
+            Draw(mirror,lone,.5f*reach,false,0,false);
+            Check(Array.TrueForAll(Shader.GetGlobalVectorArray(Crew),v=>v==Vector4.zero),
+                "Unbound lens retained crew positions.");
+            camera.Cutaway(lone,new HashSet<int>());
+            Check(rig.CrewCount==1,"Idle seat lost its worker.");
+            camera.Cutaway(lone,new HashSet<int>{actor.Id});
+            Check(rig.CrewCount==0 && rig.PlantAperture.w>0,"Selected subject used two slots.");
+            ProjectCrew(rival);
+            Check(rig.CrewCount==0,"Rival seat inherited another crew.");
+            ProjectCrew(full);
+            Check(rig.CrewCount==ViewRig.CrewLimit,"A crowded view exceeded or undershot its crew budget.");
+            company.Clear();
+            camera.Cutaway(full,null,watch:true);
+            Check(rig.CrewCount==0,"Missing colour submission kept crew windows.");
+            ProjectCrew(lone);
+            camera.Cutaway(null,null,watch:true);
+            Check(rig.CrewCount==0,"An absent match inherited the prior frame.");
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -432,6 +497,9 @@ namespace Crossing.Editor
             var data=Shader.GetGlobalTexture(Data);
             var plants=Shader.GetGlobalVector(Plants);
             var clearance=Shader.GetGlobalVector(Clearance);
+            var crew=Shader.GetGlobalVectorArray(Crew);
+            int crewCount=Shader.GetGlobalInteger(CrewCount);
+            var crewBounds=Shader.GetGlobalVector(CrewBounds);
             var root=new GameObject("Command aperture test");
             var target=RenderTexture.GetTemporary(Size,Size,24,RenderTextureFormat.ARGBFloat,RenderTextureReadWrite.Linear);
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
@@ -450,6 +518,8 @@ namespace Crossing.Editor
                 Shader.SetGlobalInteger(Count,0);
                 Shader.SetGlobalTexture(Data,null);
                 Shader.SetGlobalVector(Plants,Vector4.zero);
+                Shader.SetGlobalInteger(CrewCount,0);
+                Shader.SetGlobalVector(CrewBounds,Vector4.zero);
                 VerifyIndex();
                 surface.SetFloat("_Surface",2);
                 Exercise(Lens("Command"),Lens("River mirror"),target,surface,Resources.GetBuiltinResource<Mesh>("Quad.fbx"));
@@ -461,6 +531,9 @@ namespace Crossing.Editor
                 Shader.SetGlobalInteger(Count,saved);
                 Shader.SetGlobalVector(Plants,plants);
                 Shader.SetGlobalVector(Clearance,clearance);
+                if(crew!=null && crew.Length>0) Shader.SetGlobalVectorArray(Crew,crew);
+                Shader.SetGlobalVector(CrewBounds,crewBounds);
+                Shader.SetGlobalInteger(CrewCount,crewCount);
                 ShaderUtil.allowAsyncCompilation=asynchronous;
                 RenderTexture.active=prior;
                 Object.DestroyImmediate(root);

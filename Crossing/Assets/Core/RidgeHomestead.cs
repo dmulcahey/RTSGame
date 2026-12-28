@@ -86,15 +86,16 @@ namespace Crossing
 
         // The normal opening lines up pickup and unload faces with room for
         // two traffic lanes. It is a recommendation, never a snap target.
-        internal static RidgeHomestead Suggest(RidgeMap map,int seat,int basin,RidgeConfig config,
-            Func<RidgeHomestead,bool>? available=null,Func<RidgeSite,bool>? occupied=null)
+        internal static RidgeHomestead Suggest(RidgeMap map,int seat,int basin,RidgeConfig config)
         {
-            if(available==null)
-            {
-                var home=Opening(map,seat,basin,config);
-                if(!home.Allowed) throw new InvalidOperationException($"Starting basin {basin}. {home.Reason}");
-                return home;
-            }
+            var home=Opening(map,seat,basin,config);
+            if(!home.Allowed) throw new InvalidOperationException($"Starting basin {basin}. {home.Reason}");
+            return home;
+        }
+
+        internal static RidgeHomestead? TryAssign(RidgeMap map,int seat,int basin,RidgeConfig config,
+            Func<RidgeHomestead,bool> available,Func<RidgeSite,bool>? occupied)
+        {
             int bank=Owner(basin), id=InitialHQ(seat,false);
             var (x,y)=map.Pad(basin);
             // Share only the empty rehearsal ground for this search. Each
@@ -129,7 +130,7 @@ namespace Crossing
                 plan=Try(x+dx,y-dy);
                 if(plan!=null) return plan;
             }
-            throw new InvalidOperationException($"No accessible headquarters site for participant {seat} in basin {basin}.");
+            return null;
         }
 
         internal static RidgeHomestead Survey(RidgeMap map,int seat,int basin,RidgeConfig config,int x,int y,int heading=0,int? hq=null,int? bank=null)
@@ -291,7 +292,7 @@ namespace Crossing
                     {
                         var hq=west.Kind==Hull.Base ? west : east;
                         var other=hq==west ? east : west;
-                        if(IndustryOverlap(SiteOf(hq),sides[other.Seat],other.Kind,other.MapX,other.MapY,other.Heading)) return true;
+                        if(RidgeDeployment.BlocksStart(SiteOf(hq),sides[other.Seat],other.Kind,other.MapX,other.MapY,other.Heading)) return true;
                         continue;
                     }
                     long gap=Scale.Gap(west.Kind,east.Kind);

@@ -42,6 +42,7 @@ STAGE = "Crossing/Assets/Client/StageSmoke.cs"
 SCENARIO = "Crossing/Tools/scenario.sh"
 MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Core/RidgeShelf.cs", "Crossing/Assets/Core/RidgeConfig.cs",
+               "Crossing/Assets/Valley/RidgePlantBatches.cs", "Crossing/Assets/Valley/ValleyScene.cs",
                LOCAL, *DEFAULTS.values(),
                "Crossing/Assets/Client/RidgeBoardMenu.cs", "Crossing/Assets/Client/RidgeSpectator.cs",
                "Crossing/Tests/ScenarioFiles.cs", "Crossing/Tests/ScenarioCommand.cs",
@@ -255,7 +256,7 @@ def menu_result(text, draws=None, *, project=None):
     margin, top, bottom, full_width, full_height, fresh, reaches, drift, cliffs = one(
         r"Stage geometry marginMm=(\d+) topMm=(-?\d+) bottomMm=(-?\d+) "
         r"expectedWidth=(\d+) expectedHeight=(\d+) expectedBoard=([A-F0-9]{8}) "
-        r"sameSurvey=True expanded=True rich=True freePlacement=True "
+        r"sameSurvey=True sameLots=True sameRoots=True expanded=True rich=True freePlacement=True "
         r"mainReaches=([1-9]\d*) channelDriftMm=([1-9]\d*) cliffWalls=([1-9]\d*)")
     require((int(margin), int(top), int(bottom)) == (expected["marginMm"], expected["topMm"], expected["bottomMm"])
             and (full_width, full_height, fresh) == (width, height, board) and int(drift) < int(margin),
@@ -283,18 +284,27 @@ def menu_result(text, draws=None, *, project=None):
     require(min(int(across), int(along), int(rise)) > 0 and dry == "True",
             "Missing playable relief or dry shore approach")
     patrol, seat, gx, gy = one(r"Stage inspection patrol=([1-9]\d*) seat=([01]) at=(-?\d+),(-?\d+)")
-    floor, litter, ballast, shader = one(
-        r"Stage ground floor=(True|False) litter=(True|False) ballast=(True|False) shader=(.+)")
+    floor, litter, ballast, loam, track, shader = one(
+        r"Stage ground floor=(True|False) litter=(True|False) ballast=(True|False) "
+        r"loam=(True|False) track=(True|False) shader=(.+)")
     require(shader == "Crossing/ValleySurface" and quality == "PC", "Unexpected ground shader or quality")
+    # A visible woodlot can survive complete loss of the separate highland
+    # pass. Local views may have no candidate. Require a main-lens crown on
+    # at least one of the two existing full-survey views.
+    sampled, crowns, overviews = map(int, one(
+        r"Stage highland sampled=(\d+) mainCrownViews=(\d+) overviewCrownViews=(\d+) pixels=unknown"))
+    require(sampled == 7 and 0 < overviews <= 2 and 0 <= crowns - overviews <= sampled - 2,
+            "Missing or inconsistent highland submissions")
     frames, tick, applied, digest = one(
         r"Stage menu complete frames=(\d+) tick=(\d+) applied=(\d+) replay=([A-F0-9]{64})")
     require("Input System module state changed to: Shutdown." in text.split("Stage menu complete", 1)[1]
             and int(frames) == int(tick) == 541 and int(applied)>0, "Incomplete live menu sequence")
-    require(floor == litter == ballast == "True",
-            f"Ordinary presentation fallback: floor={floor} litter={litter} ballast={ballast}")
+    require(floor == litter == ballast == loam == track == "True",
+            f"Ordinary presentation fallback: floor={floor} litter={litter} ballast={ballast} loam={loam} track={track}")
     return dict(draws=list(map(int, entropy.split(","))), repeated=draws is not None, board=board,
                 survey=int(survey), width=int(width), height=int(height), rules=rules, sky=sky, quality=quality,
                 shader=shader, localDefaults=defaults,
+                highland=dict(sampled=sampled, mainCrownViews=crowns, overviewCrownViews=overviews, pixels=None),
                 terrain=dict(mainReaches=int(reaches), channelDriftMm=int(drift), cliffWalls=int(cliffs),
                              bankVertices=bank, bankIndices=bank_indices, bankTriangles=bank_triangles, bankWidthMm=bank_width,
                              channelVertices=channel, channelIndices=channel_indices, channelTriangles=channel_triangles,

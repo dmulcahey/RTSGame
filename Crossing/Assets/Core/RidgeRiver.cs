@@ -112,7 +112,7 @@ namespace Crossing
                 // drainage handoff. A pool crossing it would be recorded
                 // as water even where a later headland replaces it.
                 return y-dy>=ShelfTop+ReliefCollar && y+dy<=MainY-DrainageStart-ReliefCollar &&
-                    Math.Abs(x-OriginX)+dx<=LandMargin-ReliefCollar;
+                    Math.Abs(x-OriginX)+dx<=WatershedMargin-ReliefCollar;
             }
             static int Mid(InletReach p)=>(p.Low+p.High)/2;
             static int Width(InletReach p)=>(p.High-p.Low)/2;
@@ -168,7 +168,7 @@ namespace Crossing
             int top=NorthEnd-6*pitch;
             int delta=WildRange(649951,0,100)/100;
             int width=top-bottom;
-            int room=LandMargin-7*pitch;
+            int room=WatershedMargin-7*pitch;
 
             // A minimum-cut route is a drainage corridor. The active bed
             // swings around alternating point bars *inside* that corridor.
@@ -348,8 +348,8 @@ namespace Crossing
                 const long inf=long.MaxValue/4;
                 // Transpose the grid to trace the trunk from south to north.
                 int origin=Mid(channel[0]);
-                int low=axial ? OriginX-LandMargin/3 : SouthY-top;
-                int high=axial ? OriginX+LandMargin/3 : SouthY-bottom;
+                int low=axial ? OriginX-WatershedMargin/3 : SouthY-top;
+                int high=axial ? OriginX+WatershedMargin/3 : SouthY-bottom;
                 var land=ReliefSurface;
                 int Altitude(int station,int axis) => axial ?
                     land.Sample(axis,station) : land.Sample(station,axis);
@@ -744,8 +744,8 @@ namespace Crossing
                 for(int i=first+1;i<=last;i++)
                 {
                     int s=i*pitch,edge=Math.Min(i-first,last-i)*pitch;
-                    int east=original[i]-OriginX+LandMargin;
-                    int u=east+s*3/5,v=2*LandMargin-east+s*4/5;
+                    int east=original[i]-OriginX+WatershedMargin;
+                    int u=east+s*3/5,v=2*WatershedMargin-east+s*4/5;
                     int lateral=Drift(u,127000,23800,32300000)+Drift(v,68700,11700,32301000);
                     int axial=Drift(v,109000,21000,32302000)+Drift(u,47200,7600,32303000);
                     int startShift=i-first<last-i ? headShift : tailShift;
@@ -858,11 +858,11 @@ namespace Crossing
             int Rough(int x,int row,int gap)
             {
                 int s=row*pitch,join=Math.Min(s,distance-s);
-                int u=x-OriginX+LandMargin;
+                int u=x-OriginX+WatershedMargin;
                 if(gap<=-wearMargin && join>42000)return gap;
                 if(gap>=wearMargin && join>=mouthLength)return gap;
                 int a=Drift(u+s/2,58200,7600,32500000);
-                int b=Drift(s+(2*LandMargin-u)*2/3,31700,4700,32501000);
+                int b=Drift(s+(2*WatershedMargin-u)*2/3,31700,4700,32501000);
                 int c=Drift(u/3+s,13200,1800,32502000);
                 int rim=ReliefSurface.Sample(x,entry-s)-RidgeCoast.Water;
                 int bite=a+b+c+Math.Clamp((8800-rim)/6,-3100,1700);
@@ -919,12 +919,15 @@ namespace Crossing
             // Record the channel cores in two-metre columns. A new arm
             // starts in one parent and its course cannot double back across
             // a neighbour. RoundJunctions later washes out thin gravel bars.
-            int Column(int x)=>LandMargin/pitch+(x-OriginX)/pitch;
-            var occupied=new List<InletReach>?[2*(LandMargin/pitch)+1];
+            int Column(int x)=>WatershedMargin/pitch+(x-OriginX)/pitch;
+            var occupied=new List<InletReach>?[2*(WatershedMargin/pitch)+1];
             void Register(InletReach p)=>(occupied[Column(p.X)]??=new List<InletReach>()).Add(p);
             foreach(var p in water) Register(p);
             int trunkEnd=water.Count;
             var mouths=new List<InletReach>();
+            // A spring can double back inland from a drowned source.
+            // Track the receiving arm so clipping cannot strand a fork.
+            var parents=new List<int>();
             int group=0;
             bool Attach(List<InletReach> arm,int parent)
             {
@@ -984,6 +987,7 @@ namespace Crossing
                 foreach(var p in arm) Register(p);
                 water.AddRange(arm);
                 mouths.Add(arm[0]);
+                parents.Add(parent);
                 group++;
                 return true;
             }
@@ -1542,6 +1546,44 @@ namespace Crossing
                 else water[merged++]=aft;
             }
             water.RemoveRange(merged,trunkEnd-merged);
+            // Use the full topographic divide when choosing courses.
+            // Otherwise a distant return can send the entire inland
+            // network down a different valley. End only the exposed
+            // headwaters and omit a pool if it meets an outer bank.
+            int limit=LandMargin-ReliefCollar-shoulder-pitch/2;
+            int output=merged;
+            var kept=new (int First,int End)[parents.Count];
+            bool Connected(int parent,InletReach mouth)
+            {
+                if(parent==MainReach)return true;
+                var (first,end)=kept[parent];
+                for(int i=first;i<end;i++)
+                {
+                    var q=water[i];
+                    if(q.X==mouth.X && q.Low<=mouth.High && mouth.Low<=q.High)return true;
+                }
+                return false;
+            }
+            for(int i=merged;i<water.Count;)
+            {
+                int start=i,tag=water[i].Group;
+                while(i<water.Count && water[i].Group==tag)i++;
+                int stop=start;
+                while(stop<i && Math.Abs(water[stop].X-OriginX)<=limit)stop++;
+                bool pond=tag>=PondGroup;
+                if(pond ? stop<i : stop-start<2 || !Connected(parents[tag],water[start]))continue;
+                int first=output;
+                if(stop<i)
+                {
+                    var arm=water.GetRange(start,stop-start);
+                    Head(arm);
+                    foreach(var piece in arm)water[output++]=piece;
+                }
+                else for(int j=start;j<i;j++)water[output++]=water[j];
+                if(!pond)kept[tag]=(first,output);
+            }
+            water.RemoveRange(output,water.Count-output);
+            reliefSurface=new ReliefGrid(ReliefSurface,LandMargin);
             BankSections(0);
 
             tributaries=water.ToArray();

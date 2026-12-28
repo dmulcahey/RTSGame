@@ -373,7 +373,7 @@ namespace Crossing
             int id=order.X;
             if(u.Kind==Hull.Worker) return FellOrder(u,id);
             if(!MayFireOnFeature(u.Seat,id)||!RidgeStats.Mobile(u.Kind)||u.Damage<=0||!Stationary(u)||!HasRound(u)||
-                FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u))) return false;
+                FeatureHealth(id)==0||!CanFireAtSite(u,id)) return false;
             ReleaseTask(u);
             RidgeStop(u);
             u.AimSite=id;
@@ -487,17 +487,20 @@ namespace Crossing
             int pct=Config.ProtectionPercent(sector,covered);
             return RidgeImpactResult.Resolve(raw,pct,ShelterReduction(target));
         }
-        private bool SiteReach(Unit u,int id,int range)
+        private RidgeShotLine SiteLine(Unit u,int id)
         {
             var p=RidgeFeature.Point(layout,id,u.MapX,u.MapY);
-            return CombatBody(u).To(RidgeBody.Point(p.X,p.Y)).Within(CurrentPassages,range);
+            return CombatBody(u).To(RidgeBody.Point(p.X,p.Y));
         }
+        private bool SiteReach(Unit u,int id,int range) => SiteLine(u,id).Within(CurrentPassages,range);
+        private bool CanFireAtSite(Unit u,int id) =>
+            LiveFireRange(u).Within(Config,CurrentPassages,u.MapX,u.MapY,SiteLine(u,id));
         private bool FireOnFeature(Unit u)
         {
             if(u.State==Work.Fell) return false;
             int id=u.AimSite;
             if(id<0) return false;
-            if(!MayFireOnFeature(u.Seat,id)||FeatureHealth(id)==0||!SiteReach(u,id,LiveReach(u)))
+            if(!MayFireOnFeature(u.Seat,id)||FeatureHealth(id)==0||!CanFireAtSite(u,id))
             { u.AimSite=-1; return true; }
             if(u.Cooldown==0)
             {

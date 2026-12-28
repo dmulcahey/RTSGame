@@ -12,6 +12,7 @@ namespace Crossing
     internal static class ValleySea
     {
         private static readonly int Estuary = Shader.PropertyToID("_Estuary");
+        private static readonly int BedrockFrame = Shader.PropertyToID("_BedrockFrame");
         private const int Offshore = (int)ValleyTerrain.Extent*1000;
         private const int Step = 3000;
         private const float WindX = .32f;
@@ -23,6 +24,9 @@ namespace Crossing
         {
             Shader.SetGlobalVector("_ValleyOutlet",new Vector4(RiverBanks.Outlet,
                 1f/ValleyTerrain.OutletReach,RidgeCoast.MouthHalf*.001f,0));
+            // Bind on every survey change, including equal-mouth replacements.
+            var rock=map.Geology;
+            river.SetVector(BedrockFrame,new Vector4(rock.East,rock.North,rock.Along,rock.Across));
             river.SetVector(Estuary,new Vector4((map.MainY-map.Coast.ShelfTop)*.001f,
                 1000f/RidgeCoast.Slope,Bearing.x,Bearing.y));
         }
@@ -551,7 +555,14 @@ namespace Crossing
                             : EstuaryFlow(xs[col],zs[row],inlet,depth,drift);
                         // Negative w identifies the sea. The river uses >=0
                         // standing turbulence. xyz keep its depth/velocity units.
-                        points[index]=new WaterPoint(position,new Vector4(flow.x, flow.y, flow.z, -1 - exposure));
+                        // The returning headlands can continue outside
+                        // the chart. Carry their actual shoals and wet
+                        // contact around the turn, as on the inner wings.
+                        bool apron=y>coast.Bottom && y<coast.Bottom+RidgeMap.TidalSkirt &&
+                            Math.Abs(xs[col])<=ValleyTerrain.FlankLimit(map);
+                        var current=apron ? Tide(ValleyTerrain.SouthernSound(map,worldX,position.z,0)) :
+                            new Vector4(flow.x, flow.y, flow.z, -1 - exposure);
+                        points[index]=new WaterPoint(position,current);
                         if (row == 0 || col == 0) continue;
                         // The chart is ordered north to south, this mesh in
                         // reverse. Keep only the wet side of each shared cut.

@@ -28,6 +28,9 @@ from watch_stops import require
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 HOST = ROOT / "Crossing/Builds/Host/CrossingServer"
 MIN_TIMING_TICKS = 60
+# Queue admission is independent of the running player's --timeout. A
+# previous view and the headroom recheck can outlast a short capture.
+WATCH_QUEUE_SECONDS = 5400
 TRANSITION_POLLS = 8
 ACTIVITY_COLUMNS = ("movement", "combat", "economy", "directed", "sensing",
                     "actors", "minimum", "maximum", "steps", "actorTicks")
@@ -184,7 +187,8 @@ def live_windows(group, rate, speed):
     return windows
 
 
-def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency, functional=False, desk=None):
+def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency, functional=False, desk=None,
+            allocation=None):
     memory = values(folder / "memory.csv")
     frames = values(folder / "frames.csv")
     if [(int(r["cycle"]), r["stage"]) for r in memory] != [
@@ -194,6 +198,8 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
                                   idle=0)[r["stage"]] for r in memory):
         raise ValueError("Match stopped at a different tick")
     require(rate > 0 and speed > 0, "Invalid live Watch rate")
+    require(allocation is None or functional and desk is None and cycles == 1,
+            "Allocation evidence requires a separate functional lobby control")
     allocation_coverage(row for row in frames if int(row["cycle"]) == 0)
     if functional:
         require([int(row["cycle"]) for row in frames] == sorted(int(row["cycle"]) for row in frames)
@@ -205,14 +211,18 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
                 allocation_coverage(group)
             positions = [int(row["tick"]) for row in group]
             require(positions and positions[0] == 1 and positions[-1] == ticks and positions == sorted(positions)
-                    and all((int(row["rendered"])==int(group[0]["rendered"])+i if desk is not None else
+                    and all((int(row["rendered"])==int(group[0]["rendered"])+i if desk is not None or allocation is not None else
                              int(row["pollFrame"])==int(group[0]["pollFrame"])+i)
                             for i,row in enumerate(group)), f"Missing functional frame in cycle {cycle}")
             for row in group:
                 require(int(row["rendered"]) > prior, f"Missing functional camera in cycle {cycle}")
                 prior = int(row["rendered"])
+        if allocation is not None:
+            return dict(functional=True, liveCoverage=live_desk_receipt(*allocation,frames,allocation_only=True),
+                        notes=["Pinned lobby terrain allocation and camera completion only. "
+                               "No menu, HUD, timing, presentation or performance claim."])
         if desk is not None:
-            return dict(functional=True, liveCoverage=live_desk_receipt(*desk,frames),
+            return dict(functional=True, liveCoverage=live_desk_receipt(*desk,frames,fresh=cycles==0),
                         notes=["Live seat, real HUD and fresh AI. Preview only, no timing or performance claim."])
         return dict(functional=True, notes=["Short staged control. No timing or performance claim."])
     idle = memory[5::3]  # exclude cycle zero
@@ -229,11 +239,12 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
     latest = max((int(row["stamp"]) for row in frames if int(row["cycle"]) == 0), default=0)
     for c in range(1, cycles + 1):
         group = [r for r in frames if int(r["cycle"]) == c]
+        first = int(group[0]["pollFrame"]) if group else 0
+        if any(int(row["pollFrame"]) != first + i for i, row in enumerate(group)):
+            raise ValueError(f"Missing or reordered poll in cycle {c}. Timing requires consecutive Unity frames. "
+                             "Use --allocation-only for a separate pinned lobby control.")
         if len(group) < 12 or int(group[0]["tick"]) != 1 or int(group[-1]["tick"]) != ticks:
             raise ValueError(f"Cycle {c} lacks a full observation window")
-        first = int(group[0]["pollFrame"])
-        if any(int(row["pollFrame"]) != first + i for i, row in enumerate(group)):
-            raise ValueError(f"Missing or reordered poll in cycle {c}")
         rendered = int(group[-1]["rendered"]) - int(group[0]["rendered"])
         if rendered < .9 * (len(group) - 1):
             raise ValueError(f"Offscreen camera missing in cycle {c}")
@@ -684,6 +695,8 @@ def check_ordinary(folder, args, fields, seats, recordings):
                         staged=False, controller="Watch", seed=args.seed, starts=args.starts, west=args.west,
                         board=fields["board"], survey=fields["survey"], rules=fields["rules"],
                         seatHashes="|".join(packet["hash"] for packet in packets), recordingSha256=recordings[cycle])
+        if getattr(args,"fresh_menu",False):
+            expected.update(pov=1,seed=fields["seed"],rolledSeed=fields["seed"],starts=fields["starts"])
         require(None not in row and all(row[k] == str(v) for k, v in expected.items())
                 and all(re.fullmatch("[0-9A-F]{64}", row[k] or "") for k in ("finalFingerprint", "fullHash"))
                 and all(re.fullmatch("0|[1-9][0-9]{0,9}", row[k] or "") and int(row[k]) < 2**31
@@ -708,11 +721,15 @@ MOTION = {CONFLUENCE: "confluence-37", REVEAL: "reveal-east-37", CLIFF: "cliff-r
 VARIABLE_MIRRORS = (REVEAL, CLIFF)
 ARC_FRAMES = 37
 MATERIAL_FRAMES = 4  # original, two alternatives, restoration
+CUT_NAMES = ("command", "tideland-heath", "live-weak-bank-command", "command-return")
+CUT_INPUTS = ("a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf",
+              "9d92337e5092aacc4f36983b9ca86c1118c8bfa0208daf5e2208927fbb680348",
+              "f586eb179a58507b605dc6b5f3ae2c688db2576a0e7aaf5bbac2d688aa027ee9")
 
 
 def landscape_board(seed, compact):
-    surveys = {(905595137, False): ("46E751A8", 3506, 1442), (615, True): ("DCB48A8C", 3026, 1442),
-               (68231, False): ("347CF298", 3506, 1442), (249806689, True): ("B7E5A630", 3026, 1442)}
+    surveys = {(905595137, False): ("5B6A9163", 3506, 1442), (615, True): ("C4D94BD7", 3026, 1442),
+               (68231, False): ("44F59D67", 3506, 1442), (249806689, True): ("48CCD3FB", 3026, 1442)}
     require(type(seed) is int and type(compact) is bool and
             (seed, compact) in surveys, "Unexpected landscape seed or width")
     return surveys[seed, compact]
@@ -838,23 +855,84 @@ def live_desk_request(args):
             path.stat().st_uid==os.getuid() and path.stat().st_mode==stat.S_IFREG|0o600,
             "Use the private owner-only Null census")
     live_desk_settings(args)
-    args.live_census_sha256 = live_census(stops.read(path),args.seed)
+    # The Null control qualifies this sealed source's standard-width probe
+    # envelope. It is never substituted for a fresh menu roll.
+    args.live_census_sha256 = live_census(stops.read(path),905595137)
     args.live_receipt_sha256 = live_source(path, args.live_census_sha256)
     args.live_census, args.live_desk = str(path), True
 
 
+def allocation_settings(args):
+    # Keep ordinary exclusive admission and the full guard. This opt-in
+    # changes only what the receipts can prove after the scheduled run.
+    require(args.allocation_only is True and args.lobby and args.record and
+            args.seed is not None and args.starts is not None and args.view == "all" and
+            (args.cycles, args.warmup_ticks, args.ticks, args.speed) == (1, 60, 60, 10) and
+            args.configuration == "defaults" and args.graphics == "native" and
+            args.metal_walkers == "production" and not (args.workload or args.replay or
+            args.verify_live_issues or args.verify_field_orders or getattr(args, "gpu", False) or
+            getattr(args, "timing", False) or hasattr(args, "landscape") or hasattr(args, "live_desk") or
+            hasattr(args, "fresh_menu")), "Expected a pinned, recorded 60 tick lobby allocation control")
+
+
 def live_desk_settings(args):
+    fresh = getattr(args, "fresh_menu", False)
+    require((args.seed,args.west,args.starts,args.view,args.cycles) ==
+            ((None,"FarShore",None,"all",0) if fresh else (905595137,"FarShore",0,"west",1)),
+            "Unexpected live desk deployment or perspective")
     require(args.lobby and not (args.workload or args.replay or args.compact or args.gpu or args.timing
             or args.verify_live_issues or hasattr(args,"landscape")) and args.configuration=="defaults"
             and args.graphics=="native" and args.metal_walkers=="production" and args.record
-            and (args.seed,args.west,args.starts,args.view)==(905595137,"FarShore",0,"west")
-            and (args.width,args.height,args.speed,args.cycles,args.warmup_ticks,args.ticks)==(1920,1080,10,1,60,60)
+            and (args.width,args.height,args.speed,args.warmup_ticks,args.ticks)==(1920,1080,10,60,60)
+            and not any(name in os.environ for name in ("CROSSING_STAGE_DRAWS","CROSSING_EXPERIMENT","ATLAS_INSPECTION"))
             and os.getenv("CROSSING_GPU_TAGS","0")=="0" and "CROSSING_GPU_CONTROL" not in os.environ
-            and isolation._player_budget_valid() and getattr(isolation,"PLAYER_SAMPLE_SEC",1)<=.1,
-            "Expected a supervised two-cycle ordinary 60 tick west live desk with defaults")
+            and isolation._player_budget_valid() and 0<isolation.PLAYER_SAMPLE_SEC<=.1,
+            "Expected a supervised ordinary 60 tick live desk with defaults")
     require(not any(k.startswith("CROSSING_WATCH_") and k != "CROSSING_WATCH_WRAPPER"
                     for k in os.environ) and "CROSSING_EXPERIMENT" not in os.environ,
             "Clear ambient Watch controls before the live desk preview")
+
+
+def verify_live_source(args):
+    census = Path(args.live_census)
+    require(digest(census) == args.live_census_sha256 and
+            live_source(census, args.live_census_sha256) == args.live_receipt_sha256,
+            "Live desk census or source changed")
+
+
+def verify_menu_reservation(project, environment, *, launch=None):
+    # The scheduler also has direct callers. Reconstruct the supported
+    # request through Watch itself, including a fresh check of the entire
+    # Null census, completion receipt, source seal and deployment catalogue.
+    require(project == ROOT, "Wrong Watch source project")
+    fields = {k.removeprefix("CROSSING_WATCH_"): v for k, v in environment.items()
+              if k.startswith("CROSSING_WATCH_")}
+    folder = Path(fields["OUTPUT"])
+    require(folder == folder.resolve(strict=True) and not folder.is_relative_to(ROOT)
+            and folder.stat().st_uid == os.getuid() and not folder.stat().st_mode & 0o077,
+            "Expected a private prepared Watch case")
+    args = parse_case(["--fresh-menu", "--live-desk", fields["LIVE_CENSUS"], "--lobby",
+                       "--configuration", fields["CONFIGURATION"], "--cycles", "1",
+                       "--ticks", fields["TICKS"], "--resolution", fields["WIDTH"], fields["HEIGHT"],
+                       "--timeout", fields["TIMEOUT"], "--output", str(folder)])
+    args.paired_draws = paired_draws(None)
+    config = {key: value for key, value in vars(args).items() if key not in ("gpu", "timing")}
+    require(stops.canonical(watch_defaults.load(folder/"case.json")) == stops.canonical(config) and
+            watch_defaults.controls(config) == {"CROSSING_WATCH_"+k:v for k,v in fields.items()} and
+            all(environment.get(k) == str(folder/"home") for k in ("HOME", "CFFIXED_USER_HOME", "DOTNET_CLI_HOME")) and
+            environment.get("TMPDIR") == str(folder/"tmp") + "/" and
+            environment.get("CROSSING_METAL_WALKERS") == args.metal_walkers and
+            "CROSSING_STAGE_DRAWS" not in environment and "ATLAS_INSPECTION" not in environment and
+            not is_measurement(args, environment), "Changed fresh menu request")
+    watch_defaults.preflight(environment, args)
+    if launch is not None:
+        argv, cwd, trace, workers = launch
+        expected = watch_defaults.command(PLAYER, args, folder/"unity.log")
+        require(type(workers) is int and workers > 0 and
+                environment.get("MERIDIAN_JOB_WORKERS") == str(workers) and
+                list(map(str, argv)) == list(map(str, expected)) + ["-job-worker-count", str(workers)] and
+                Path(cwd) == PLAYER.parents[3] and Path(trace) == folder/"player-memory.jsonl",
+                "Changed supervised fresh menu launch")
 
 
 def check_capture_session(label, args, environment):
@@ -862,7 +940,8 @@ def check_capture_session(label, args, environment):
         return isolation.check(label)
     live_desk_settings(args)
     expected = watch_defaults.controls({k:v for k,v in vars(args).items() if k not in ("gpu","timing")})
-    require(args.live_desk is True and resource_for(args) == "measure" and
+    fresh = getattr(args, "fresh_menu", False)
+    require(args.live_desk is True and resource_for(args) == ("player" if fresh else "measure") and
             getattr(args, "live_census_sha256", None) and not hasattr(args, "river_queue") and
             expected == {k:v for k,v in environment.items() if k.startswith("CROSSING_WATCH_")},
             "Mismatched live desk session")
@@ -874,14 +953,14 @@ def live_plant_work(route, packed, selection, reflected, idle):
     # reflected colour draw must still exist. Neither shadows nor a camera
     # callback demonstrate this. Never credit this work to the active seat.
     work = arc_routing(route, reflected, idle=idle)
-    actual = re.fullmatch(r"PILOT PLANTS DIRECT rows=(\d+) batches=(\d+) indices=(\d+) casters=(\d+) "
-                          r"allocatedPoseBytes=(\d+) catalogueRows=0", packed)
+    v = {key:int(value) for key,value in re.findall(r"(\w+)=(\d+)(?: |$)",route)}
+    actual = watch_experiment.packed_plants(packed,v["directOnly"],v["reflectedOnly"])
+    require(idle==(actual[8]=="lobby"),"Gameplay and lobby plant grants disagree")
     selected = re.fullmatch(r"PILOT PLANTS sites=(\d+) rows=(\d+) batches=(\d+) indices=(\d+) "
                             r"casters=(\d+) faces=(\d+)", selection)
     require(actual and selected and actual.groups()[:4]==work[:4], "Live packed plant work disagrees with routing")
-    rows, batches, indices, casters, storage = map(int, actual.groups())
+    rows, batches, indices, casters, storage, indexed_main, indexed_mirror = map(int,actual.groups()[:7])
     sites, count, draws, geometry, shadows, faces = map(int,selected.groups())
-    v = {key:int(value) for key,value in re.findall(r"(\w+)=(\d+)(?: |$)",route)}
     direct, mirror = v["directColorIndices"], v["reflectedColorIndices"]
     main, other = v["directCasterIndices"], v["reflectedCasterIndices"]
     depth = v["shadowOnlyIndices"]
@@ -893,21 +972,67 @@ def live_plant_work(route, packed, selection, reflected, idle):
             max(main,other)<=casters<=main+other and max(direct,mirror)<=indices-depth<=direct+mirror and
             not any(x%3 for x in (geometry,shadows,faces,indices,casters,depth,direct,mirror,main,other)),
             "Contradictory live plant inventory, colour or shadow work")
-    return rows, direct==0
+    return rows, direct==0, indexed_main+indexed_mirror
 
 
-def live_desk_receipt(log, board, frames):
+def terrain_uploads(log, *, live):
+    """Independently reconcile the submitted bank with its authorized upload."""
+    # The 16-bit inland pages are separate. Only the bank shares both
+    # budgets. Count logical MeshData bytes, not total resident memory.
+    dry_max, bake_max, page = (1 << 23)-2, (1 << 24)-1, 65535
+    inland_max = 128*page
+    original = current = None
+    seen = False
+    for line in log.splitlines():
+        if line.startswith(("LANDSCAPE SOURCE", "LANDSCAPE APRON")):
+            match = re.fullmatch(r"LANDSCAPE (SOURCE|APRON) dry=(\d+) bank=(\d+) inland=(\d+) pages=(\d+) "
+                                 r"dryVertices=(\d+) bankVertices=(\d+) stride=(\d+) dryWidth=(\d+) bankWidth=(\d+) "
+                                 r"uploadBytes=(\d+) limit=(\d+)", line)
+            require(match, "Missing terrain buffer layout")
+            dry, bank, inland, pages, dv, bv, stride, dw, bw, total, limit = map(int, match.groups()[1:])
+            require(0 < dry <= dry_max and dry < bank and 0 < inland <= inland_max and
+                    not (dry % 3 or bank % 3 or inland % 3) and pages == (inland+page-1)//page and
+                    dry+bank <= dry_max+bake_max and bank+inland <= bake_max+inland_max,
+                    "Unexpected terrain index or page allocation")
+            buffers = (stride*dv, dry*dw, stride*bv, bank*bw)
+            require(stride == 44 and dw == (4 if dv > page else 2) and bw == (4 if bv > page else 2) and
+                    0 < min(buffers) and max(buffers) <= min(limit, (1 << 31)-1) and
+                    sum(buffers) == total <= (dry_max+bake_max)*48 and
+                    stride*bv+bank*bw+inland*46 <= bake_max*48+inland_max*46,
+                    "Invalid terrain buffer bytes or widths")
+            picker = dry, dv, inland, limit
+            if match[1] == "SOURCE":
+                require(original is None or live and seen, "Duplicate or unused survey upload")
+                original = picker, bank
+                seen = False
+            else:
+                require(live and original and picker == original[0], "Apron replaced its survey")
+            current = bank
+        elif line.startswith("LANDSCAPE STATIC "):
+            row = re.match(r"LANDSCAPE STATIC cube=(True|False) .*? bank=(\d+) inland=(\d+) ", line)
+            require(row and original and int(row[2])*3 == (original[1] if row[1] == "True" else current) and
+                    int(row[3])*3 == original[0][2], "Submitted terrain differs from upload")
+            seen |= row[1] == "False"
+    require(seen, "Missing terrain upload or viewer")
+
+
+def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False):
     # WatchDiagnostics records every active poll then renders 30 camera
     # pairs on the lobby after Leave(), including after the second cycle.
+    terrain_uploads(log, live=True)
     schedule = []
-    for cycle in (0,1):
+    for cycle in ((0,) if fresh else (0,1)):
         group = [row for row in frames if int(row["cycle"])==cycle]
         require(group and all(int(row["rendered"])==len(schedule)+i+1 for i,row in enumerate(group)),
                 "Unbound live poll or missing lobby interval")
         schedule.extend(group)
         schedule.extend([None]*30)
     markers = ("Public ground proved=", "PILOT PLANTS ", "PILOT PLANT ROUTING ", "LANDSCAPE STATIC cube=False ",
-               "PILOT CAMERA slot=3 mirror=", "PILOT CAMERA slot=0 mirror=", "PUBLIC BIND ", "LIVE DESK ")
+               "PILOT CAMERA slot=3 mirror=", "PILOT CAMERA slot=0 mirror=", "PUBLIC BIND ", "LIVE DESK ", "LIVE WALKERS")
+    sources = {}
+    if allocation_only:
+        require(not fresh, "An allocation control cannot certify a fresh menu")
+        markers += ("LANDSCAPE SOURCE", "LIVE DRAIN")
     events = iter(s for s in log.splitlines() if s.startswith(markers))
     def take(prefix):
         line = next(events,"")
@@ -915,20 +1040,27 @@ def live_desk_receipt(log, board, frames):
         return line
 
     mirrors = []
-    submitted = reflected_only = 0
+    submitted = reflected_only = indexed = 0
+    witnesses = []
+    retirements = []
+    expected = [-1, -1] if allocation_only else [-1,0,1] if fresh else [0,0]
     for i,row in enumerate(schedule):
         idle = row is None
         if not i or idle!=(schedule[i-1] is None):
+            if allocation_only:
+                source = take("LANDSCAPE SOURCE ")
+                require(sources.setdefault(idle, source) == source, "Terrain upload changed between pinned cycles")
             require(take("Public ground proved=")=="Public ground proved=2 scratch=released",
                     "Missing live or lobby ground proof")
         selection = take("PILOT PLANTS sites=")
         route = take("PILOT PLANT ROUTING ")
-        packed = take("PILOT PLANTS DIRECT ")
+        packed = take("PILOT PLANTS PACKED ")
         views = take("LANDSCAPE STATIC cube=False views=")
         reflected = views.startswith("LANDSCAPE STATIC cube=False views=2 ")
         require((reflected or views.startswith("LANDSCAPE STATIC cube=False views=1 ")) and
                 route.startswith(f"PILOT PLANT ROUTING mirror={reflected} "), "Incomplete live viewer coverage")
-        rows, reflected_alone = live_plant_work(route,packed,selection,reflected,idle)
+        rows, reflected_alone, gpu = live_plant_work(route,packed,selection,reflected,idle)
+        indexed += gpu
         submitted += rows
         reflected_only += int(reflected_alone)
         mirrors.append(reflected)
@@ -938,22 +1070,43 @@ def live_desk_receipt(log, board, frames):
         if not idle:
             cycle, frame = int(row["cycle"]),int(row["pollFrame"])
             require(begin==f"PILOT CAMERA slot=0 mirror=False begin frame={frame}", "Wrong camera poll")
-            if schedule[i+1] is None:
-                take(f"LIVE DESK cycle={cycle} frame={frame} tick={row['tick']} pov=0 ")
+            final = schedule[i+1] is None
+            if final or fresh and row["tick"]==frames[-1]["tick"] and len(witnesses)<2:
+                require(len(witnesses)<len(expected),"Duplicate live endpoint")
+                pov=expected[len(witnesses)]
+                if not allocation_only:
+                    take(f"LIVE DESK cycle={cycle} frame={frame} tick={row['tick']} pov={pov} ")
                 require(take("PUBLIC BIND ")==
-                        f"PUBLIC BIND status=bound cubes=7/7 cycle={cycle} pov=0 survey={board} lobby=False",
+                        f"PUBLIC BIND status=bound cubes=7/7 cycle={cycle} pov={pov} survey={board} lobby=False",
                         "Missing active scene publication")
+                witnesses.append(pov)
+                if final and not allocation_only:
+                    waits = []
+                    while True:
+                        item = re.fullmatch(r"LIVE WALKERS cycle=(\d+) frame=(\d+) pending=(\d+)",
+                                            take("LIVE WALKERS "))
+                        require(item and int(item[1])==cycle, "Wrong live walker retirement")
+                        if int(item[3])==0:
+                            retirements.append((i, waits, int(item[2])))
+                            break
+                        waits.append(int(item[2]))
+    require(witnesses==expected, "Incomplete audience or seat sequence")
     end = re.fullmatch(r"PUBLIC BIND status=bound cubes=7/7 cycle=-1 pov=-1 survey=([A-F0-9]{8}) lobby=True",
                        take("PUBLIC BIND "))
     require(end and end[1]!=board and next(events,None) is None, "Missing distinct final lobby or extra presentation")
     pairs = viewer_markers(log, mirrors)
-    # A live cycle may skip Unity frames only while the previous pair or
-    # its public cube is retiring. Account for every submitted camera.
-    drains = [int(n) for n in re.findall(r"^LIVE DRAIN frame=(\d+)$",log,re.M)]
+    # A published endpoint may await instance readers after both viewer
+    # markers complete. Require each positive wait and zero on the first
+    # lobby submission itself. Ordinary gaps still need viewer evidence.
+    walker_drains = 0
+    for i, waits, ready in retirements:
+        begin, done = pairs[i]
+        first = max(begin+1, done)
+        require(ready==pairs[i+1][0] and ready==first+len(waits) and
+                all(n==first+j for j,n in enumerate(waits)), "Unproven live walker handoff")
+        walker_drains += len(waits)
     starts = {first for first,_ in pairs}
-    require(len(starts)+len(drains)==pairs[-1][1]-pairs[0][0] and drains==sorted(set(drains)) and
-            all(pairs[0][0]<n<pairs[-1][1] and n not in starts for n in drains),
-            "Unexplained or duplicated live camera gap")
+    drains = live_viewer_waits(log, pairs, allocation_only)
     for row in frames:
         i=int(row["rendered"])-1
         require(0<=i<len(pairs) and int(row["pollFrame"])==pairs[i][0],
@@ -1002,13 +1155,42 @@ def live_desk_receipt(log, board, frames):
         state=(state+1)%4
     require(state==slot==0 and surveys==[board,end[1]], "Missing or unbound public reflection work")
     require(re.findall(r"^Ridge plant submissions indexed=(\d+) direct=(\d+) probes=(\d+)$",log,re.M)==
-            [("0",str(submitted),str(probe_rows))],"Live direct or probe rows did not reach the renderer")
-    return dict(pairs=len(pairs),planar=sum(mirrors),drainFrames=len(drains),publicSets=surveys,
+            [(str(indexed),str(submitted-indexed),str(probe_rows))],"Live viewer or probe rows did not reach the renderer")
+    return dict(pairs=len(pairs),planar=sum(mirrors),drainFrames=drains,walkerDrainFrames=walker_drains,publicSets=surveys,
                 livePairs=len(frames),lobbyPairs=len(pairs)-len(frames),lobbyReflectedOnly=reflected_only,
-                directRows=submitted,probeRows=probe_rows)
+                directRows=submitted-indexed,indexedRows=indexed,probeRows=probe_rows)
 
 
-def landscape_receipt(log, planar, digest, *, materials=False):
+def live_viewer_waits(log, pairs, allocation_only):
+    if allocation_only:
+        # CheckedWatch advances the iterator only when the previous viewer completes.
+        # Without desk wait events, a later unexplained start cannot be credited.
+        for (begin, done), (following, _) in zip(pairs, pairs[1:]):
+            require(following == max(begin + 1, done), "Missing submission after viewer completion")
+        return sum(max(0, done - begin - 1) for begin, done in pairs)
+    drains = 0
+    frame = pairs[0][0]
+    for line in log.splitlines():
+        if line.startswith("LIVE DRAIN"):
+            item = re.fullmatch(r"LIVE DRAIN frame=(\d+)",line)
+            require(item, "Malformed live viewer drain")
+            current = int(item[1])
+            drains += 1
+        elif line.startswith("LIVE WALKERS "):
+            if line.endswith(" pending=0"):
+                continue
+            current = int(line.split()[3].split("=")[1])
+        elif line.startswith("PILOT CAMERA slot=0 mirror="):
+            current = int(line.rsplit("=",1)[1])
+        else:
+            continue
+        require(current==frame, "Unexplained or duplicated live camera gap")
+        frame += 1
+    require(frame==pairs[-1][1], "Missing final live viewer interval")
+    return drains
+
+
+def landscape_receipt(log, planar, digest, *, materials=False, cuts=False):
     require(not materials or digest not in MOTION, "Cannot mix motion and material treatments")
     wet = (
         CONFLUENCE,
@@ -1028,7 +1210,13 @@ def landscape_receipt(log, planar, digest, *, materials=False):
         "f15962f514a5f45100b9001ac8fad21f1e8a9899d5f63cfaa7701ea4775731cd",
         "8883f02e4438418e0ced81c74c57a4e914d9cb559657d99e185dad80b685b2bc",
     )
-    if digest in VARIABLE_MIRRORS:
+    if cuts:
+        require(not materials and digest == CUT_INPUTS[0] and isinstance(planar, list) and
+                len(planar) == len(CUT_NAMES) and all(type(v) is bool for v in planar) and
+                planar[0] == planar[-1] and all(key not in wet or flag for key, flag in zip(CUT_INPUTS, planar)),
+                "Missing regional mirror history or return")
+        mirrors = (planar[0], *planar)
+    elif digest in VARIABLE_MIRRORS:
         # The receiver mask remains a separate pixel test. Credit a cliff
         # transition only with a dry origin and return around a wet turn.
         require(isinstance(planar, (list, tuple)) and len(planar) == ARC_FRAMES and
@@ -1043,8 +1231,8 @@ def landscape_receipt(log, planar, digest, *, materials=False):
         require(type(planar) is bool and (digest not in wet or planar), "Missing expected water reflection")
         mirrors = (planar,) * (ARC_FRAMES + 1 if digest == CONFLUENCE else MATERIAL_FRAMES + 1 if materials else 2)
     pairs = viewer_markers(log, mirrors)
-    if digest in MOTION or materials:
-        arc_work(log, pairs, mirrors, fixed=materials)
+    if digest in MOTION or materials or cuts:
+        arc_work(log, pairs, mirrors, fixed=materials, cuts=cuts)
     return pairs
 
 
@@ -1107,7 +1295,7 @@ def arc_routing(route, reflected, *, idle=False):
     return (*work.groups(), mirrored)
 
 
-def arc_work(log, pairs, mirrors, *, fixed=False):
+def arc_work(log, pairs, mirrors, *, fixed=False, cuts=False):
     # A count alone can credit a neighbouring pair. Bind the measured work to
     # each submission in producer order. Only the two completions can swap.
     prefixes = ("PILOT GROUND ", "LANDSCAPE STATIC ", "PILOT PLANTS ",
@@ -1131,14 +1319,14 @@ def arc_work(log, pairs, mirrors, *, fixed=False):
         route = take(f"PILOT PLANT ROUTING mirror={reflected} ")
         work = arc_routing(route, reflected)
         saw_reflected_colour |= work[4]
-        direct = take("PILOT PLANTS DIRECT ")
+        direct = take("PILOT PLANTS PACKED ")
         if fixed:
             state = scene, selection, route, direct
             require(original in (None, state), "Geometry, routing or allocation changed in material study")
             original = state
-        packed = re.fullmatch(r"PILOT PLANTS DIRECT rows=(\d+) batches=(\d+) indices=(\d+) casters=(\d+) "
-                              r"allocatedPoseBytes=[1-9]\d* catalogueRows=0", direct)
-        require(packed and packed.groups() == work[:4], "Packed work does not match arc route")
+        v = {key:int(value) for key,value in re.findall(r"(\w+)=(\d+)(?: |$)",route)}
+        packed = watch_experiment.packed_plants(direct,v["directOnly"],v["reflectedOnly"])
+        require(packed.groups()[:4] == work[:4], "Packed work does not match arc route")
         for slot in slots:
             take(f"PILOT CAMERA slot={slot} mirror={slot == 3} begin frame={begin}")
             take(f"PILOT CAMERA slot={slot} marker=sent frame={begin}")
@@ -1146,12 +1334,30 @@ def arc_work(log, pairs, mirrors, *, fixed=False):
         for _ in slots:
             take("PILOT CAMERA ")
     require(next(events, None) is None, "Extra arc work")
-    require(fixed or saw_reflected_colour, "No reflected plant colour along the wet arc")
+    require(fixed or cuts or saw_reflected_colour, "No reflected plant colour along the wet arc")
+    if cuts:
+        cut_work(log, batch=True)
+
+
+def cut_work(log, *, batch):
+    # Direct matrices grow to the largest dispatch in this process. Verify
+    # that exact high-water allocation, then compare the work per view.
+    lines = re.findall(r"^(?:LANDSCAPE STATIC |PILOT PLANTS |PILOT PLANT ROUTING ).*$", log, re.M)
+    require(len(lines) == 4 * (len(CUT_NAMES)+1 if batch else 2), "Incomplete regional submissions")
+    charges, high = [], 0
+    for offset in range(0, len(lines), 4):
+        scene, selection, route, packed = lines[offset:offset+4]
+        measured = re.match(r"PILOT PLANTS PACKED rows=(\d+) .*? allocatedPoseBytes=(\d+) ", packed)
+        require(measured, "Missing regional storage receipt")
+        high = max(high, int(measured[1]) * 64)
+        require(int(measured[2]) == high, "Unexpected retained regional pose storage")
+        charges.append((scene, selection, route, re.sub(r" allocatedPoseBytes=\d+", "", packed)))
+    require(charges[0] == charges[1] == charges[-1], "Regional submission drift on settle or restoration")
+    return charges[1:]
 
 
 def arc_camera(i, digest):
     # Reconstruct the world-space lens independently of the player and its row.
-    from math import radians, cos, sin
     require(digest in MOTION and type(i) is int and 0 <= i < ARC_FRAMES, "Unexpected motion sample")
     def ease(t):
         return t*t*(3-2*t)
@@ -1172,9 +1378,14 @@ def arc_camera(i, digest):
         turn = ease(min(i, last-i)/(last/2))
         x, y, z, distance = 42+24*turn, 0, 450+5*turn, 315-42*push
         pitch, yaw = 58-3*push, -9+5*turn
+    pose = (x, y, z, distance, pitch, yaw)
+    return pose, landscape_eye(*pose)
+
+
+def landscape_eye(x, y, z, distance, pitch, yaw):
+    from math import radians, cos, sin
     horizontal = distance*cos(radians(pitch))
-    return ((x, y, z, distance, pitch, yaw),
-            (x-horizontal*sin(radians(yaw)), y+distance*sin(radians(pitch)), z-horizontal*cos(radians(yaw))))
+    return x-horizontal*sin(radians(yaw)), y+distance*sin(radians(pitch)), z-horizontal*cos(radians(yaw))
 
 
 def motion_source(entry, digest, seed, compact):
@@ -1201,13 +1412,25 @@ def checked_study(raw):
     require(len(raw) <= 1024, "Oversized landscape inputs")
     look = json.loads(raw, object_pairs_hook=unique)
     fields = {"schema","sky","heath","grove","succession","receiver"}
-    require(isinstance(look, dict) and set(look) in (fields, fields | {"groveAlternatives"}) and
+    require(isinstance(look, dict) and set(look) in (fields, fields | {"groveAlternatives"}, fields | {"turns"},
+                                                   fields | {"turns","cuts"}) and
             type(look["schema"]) is int and look["schema"] == 2 and look["sky"] in ("Day","Low","Angled","High","Rain","Overcast") and
             type(look["receiver"]) is int and look["receiver"] in (0,1,2) and
             all(isinstance(look[k],list) and len(look[k]) == 4 for k in ("heath","grove")) and
             all(type(f) in (int,float) and -1 <= f <= 1 for f in look["heath"]+look["grove"]+[look["succession"]]) and
             (look["receiver"] == 0 or look["sky"] == "Day" and not look["succession"] and not any(look["heath"]+look["grove"])),
             "Invalid terrain study")
+    if "turns" in look:
+        order = look["turns"]
+        require(isinstance(order,list) and len(order)==4 and
+                all(type(v) is int and 1 <= v <= 3 for v in order) and not look["receiver"] and
+                not look["succession"] and not any(look["heath"]+look["grove"]),
+                "Unknown or mixed landscape rotation")
+    if "cuts" in look:
+        cuts = look["cuts"]
+        require(look["sky"] == "Day" and isinstance(cuts, list) and len(cuts) == 2 and
+                all(isinstance(text, str) and stops.sha(text.encode("utf-8")) == key
+                    for text, key in zip(cuts, CUT_INPUTS[1:])), "Changed or unmeasured regional cuts")
     if "groveAlternatives" in look:
         choices = look["groveAlternatives"]
         require(look["sky"] == "Day" and not look["receiver"] and not look["succession"] and
@@ -1223,12 +1446,33 @@ def checked_study(raw):
     return look
 
 
+def check_cut_origin(seed, compact, digest):
+    require(seed == 905595137 and compact is False and digest == CUT_INPUTS[0] and
+            all(surveyed_camera(ROOT, seed, key) for key in CUT_INPUTS), "Unapproved regional camera sequence")
+
+
 def locked_study(args):
     if not hasattr(args, "landscape_study"):
         return dict(schema=2,sky="Day",heath=[0]*4,grove=[0]*4,succession=0,receiver=0)
     raw = stops.read(Path(args.landscape_study))
     require(stops.sha(raw) == args.study_sha256,"Study changed")
-    return checked_study(raw)
+    study = checked_study(raw)
+    if "cuts" in study:
+        check_cut_origin(args.seed, args.compact, args.landscape_sha256)
+    return study
+
+
+def study_region(turn, x, z):
+    # Independent double precision check of the world-space field. The pivot
+    # samples each family in the same order as the private study payload.
+    import math
+    if not turn:
+        return 0
+    k = turn - (x+.4*z)/260 - .52*math.sin(x/238+z/106) - .25*math.cos(x/133-z/211)
+    i = math.floor(k)
+    u = min(1, max(0, (k-i-.34)/.32))
+    f = u*u*(3-2*u)
+    return (i%3-1)*(1-f) + ((i+1)%3-1)*f
 
 
 def observed_study(row, look, digest):
@@ -1241,6 +1485,13 @@ def observed_study(row, look, digest):
              else (-.065769323,.931794727,-.215121763,-.284878237))
     def same(got, expected):
         return all(abs(got[a]-value)<1e-5 for a,value in zip("xyzw",expected))
+    turns = look.get("turns",[0]*4)
+    for name, turn in zip("xyzw",turns):
+        require(all(isinstance(row.get(k),dict) and type(row[k].get(name)) in (int,float)
+                    for k in ("turns","region")) and
+                row["turns"][name] == turn and -1 <= row["region"][name] <= 1 and
+                abs(row["region"][name] - study_region(turn,row["centre"]["x"],row["centre"]["z"])) < .00005,
+                "Landscape rotation or region did not reach the renderer")
     require(row["study"] == digest and row["treatment"] == mode and row["receiver"] == look["receiver"] and
             abs(row["succession"]-look["succession"]) < 1e-5 and same(row["heath"],look["heath"]) and
             same(row["grove"],look["grove"]) and
@@ -1249,37 +1500,51 @@ def observed_study(row, look, digest):
             type(row["cloud"]) in (int,float) and row["cloud"] == int(cloud) and
             abs(row["bank"]-(.16 if cloud else .08)) < .0001 and
             abs(row["weatherEV"]-(-.25 if wet else 0)) < .0001 and
-            abs(row["sun"]-(1.3724 if cloud else 3.76)) < .001 and
+            abs(row["sun"]-(2.7448 if cloud else 3.76)) < .001 and
             min(sum((row["key"][a] - s*q)**2 for a,q in zip("xyzw",light)) for s in (-1,1)) < 1e-8,
             "Study did not reach the renderer")
 
 
 def material_match(rows, fresh=None):
-    # Only colour response may change. Exact RGB and PNG restoration are required
-    # even when separate launches have not yet established parity.
+    _restored(rows, fresh, cuts=False)
+
+
+def _restored(rows, fresh, *, cuts):
+    # Only the admitted factor may change. Require exact RGB, PNG and state
+    # restoration even before separate launches have established parity.
+    fields = {"frameSha256","pixelsSha256"}
+    fields.update(("input","centre","eye","distance","pitch","yaw","planar","region") if cuts else ("grove",))
+    label = "Regional cuts" if cuts else "Material study"
     def fixed(row):
         return {k:v for k,v in row.items() if k not in ("name","frame","submissions","study")}
     def scene(row):
-        return {k:v for k,v in fixed(row).items() if k not in ("grove","frameSha256","pixelsSha256")}
-    require(len(rows) == MATERIAL_FRAMES and all(scene(row) == scene(rows[0]) for row in rows) and
+        return {k:v for k,v in fixed(row).items() if k not in fields}
+    require(len(rows) == (len(CUT_NAMES) if cuts else MATERIAL_FRAMES) and all(scene(row) == scene(rows[0]) for row in rows) and
             len({row["pixelsSha256"] for row in rows}) == 3 and fixed(rows[0]) == fixed(rows[-1]),
-            "Material study drifted, repeated pixels or did not restore")
+            label + " drifted, repeated pixels or did not restore")
     if fresh is not None:
         require(len(fresh) == 3 and list(map(fixed, fresh)) == list(map(fixed, rows[:3])),
-                "Material study differs from independent fresh controls")
+                label + " differs from independent fresh controls")
 
 
 def landscape_frames(folder, entry, record, args, intended, size, log):
     from workspace import unique
+    terrain_uploads(log, live=False)
     digest = args.landscape_sha256
     moving = digest in MOTION
     look = locked_study(args)
     wet = look["sky"] == "Rain"
     materials = "groveAlternatives" in look
+    cuts = "cuts" in look
     require(getattr(args,"material_triad",False) is materials and not (materials and moving),
             "Unapproved material sequence")
-    rows = record["frames"] if moving or materials else [record]
-    require(isinstance(rows, list) and len(rows) == (ARC_FRAMES if moving else MATERIAL_FRAMES if materials else 1), "Incomplete landscape capture")
+    rows = record.get("frames") if moving or materials or cuts else [record]
+    count = ARC_FRAMES if moving else MATERIAL_FRAMES if materials else len(CUT_NAMES) if cuts else 1
+    require(isinstance(rows, list) and len(rows) == count, "Incomplete landscape capture")
+    if cuts:
+        require(set(record) == {"frames"}, "Unexpected regional sequence")
+        cameras = [entry, *(json.loads(text, object_pairs_hook=unique) for text in look["cuts"]), entry]
+        _restored(rows, None, cuts=True)
     if materials:
         require(set(record) == {"frames"}, "Unexpected material sequence")
         treatments = (look, *[dict(look, **v) for v in look["groveAlternatives"]], look)
@@ -1290,9 +1555,10 @@ def landscape_frames(folder, entry, record, args, intended, size, log):
         motion_pixels(rows, digest)
     shots = []
     for index, row in enumerate(rows):
-        name = f"arc-{index:03}" if moving else f"material-{index}" if materials else entry["name"]
+        name = CUT_NAMES[index] if cuts else f"arc-{index:03}" if moving else f"material-{index}" if materials else entry["name"]
+        source = CUT_INPUTS[index] if cuts and index < len(CUT_INPUTS) else digest
         require((row["name"], row["seed"], row["input"], row["sky"], row["tick"]) ==
-                (name, args.seed, args.landscape_sha256, "Rain" if wet else "Day", 7230 if wet else 0) and row["submissions"] == index+2 and
+                (name, args.seed, source, "Rain" if wet else "Day", 7230 if wet else 0) and row["submissions"] == index+2 and
                 row["skyOnly"] is True and type(row["planar"]) is bool and (digest != CONFLUENCE or row["planar"]) and
                 (row["width"], row["height"]) == size and row["sun"] > 0 and
                 row["build"] and row["build"] == rows[0]["build"] and row["board"] and abs(row["fov"] - 39) < .001,
@@ -1304,18 +1570,21 @@ def landscape_frames(folder, entry, record, args, intended, size, log):
         observed_study(row, treatments[index] if materials else look, getattr(args,"study_sha256",""))
         if moving:
             p, eye = arc_camera(index, digest)
-            require(all(abs(row["eye"][a]-e) < .002 for a,e in zip("xyz",eye)), "Motion eye drift " + name)
         else:
-            p = entry["pose"]
+            p = (cameras[index] if cuts else entry)["pose"]
+            if cuts:
+                eye = landscape_eye(p[0], row["centre"]["y"], *p[2:])
+        if moving or cuts:
+            require(all(abs(row["eye"][a]-e) < .002 for a,e in zip("xyz",eye)), "Landscape eye drift " + name)
         require(all(abs(row["centre"][a]-p[i]) < .002 for i,a in enumerate("xyz")
                     if moving or a != "y" or entry["name"] == "overview") and
                 abs(row["distance"]-p[3]) < .002 and abs(row["pitch"]-p[4]) < .002 and
                 abs((row["yaw"]-p[5]+180) % 360-180) < .002, "Landscape pose drift " + name)
-        shots.append(dict(name=name, action="seek" if index == 0 else "continue"))
-    mirrors = [row["planar"] for row in rows] if digest in VARIABLE_MIRRORS else rows[0]["planar"]
-    pairs = landscape_receipt(log, mirrors, digest, materials=materials)
+        shots.append(dict(name=name, action="seek" if cuts or index == 0 else "continue"))
+    mirrors = [row["planar"] for row in rows] if cuts or digest in VARIABLE_MIRRORS else rows[0]["planar"]
+    pairs = landscape_receipt(log, mirrors, digest, materials=materials, cuts=cuts)
     evidence = stops.readback_evidence(folder, log, shots, rows, size)
-    if moving or materials:
+    if moving or materials or cuts:
         require(evidence["mode"] == "async", "Unproven sequence readback")
         audit = stops.read(folder/"readback.jsonl")
         require(stops.sha(audit) == evidence["audit"] and len(audit.splitlines()) == len(rows),
@@ -1330,10 +1599,18 @@ def landscape_frames(folder, entry, record, args, intended, size, log):
 
 
 def verify_material_parity(batch, baseline, first, second):
+    return _verify_landscape_parity((batch, baseline, first, second), cuts=False)
+
+
+def verify_cut_parity(batch, command, heath, bank):
+    return _verify_landscape_parity((batch, command, heath, bank), cuts=True)
+
+
+def _verify_landscape_parity(paths, *, cuts):
     """Only matching, separately launched current controls qualify this static comparison."""
     from workspace import unique
     from stage_smoke import fresh_survey
-    folders = [Path(p).resolve(strict=True) for p in (batch, baseline, first, second)]
+    folders = [Path(p).resolve(strict=True) for p in paths]
     require(len(set(folders)) == 4, "Need independent launch folders")
     rows, shared = [], None
     for index, folder in enumerate(folders):
@@ -1345,10 +1622,10 @@ def verify_material_parity(batch, baseline, first, second):
         require(args.output == str(folder) and args.landscape == str(folder/"landscape-input.json") and
                 digest(Path(args.landscape)) == args.landscape_sha256 and args.landscape_sha256 not in MOTION and
                 surveyed_camera(ROOT, args.seed, args.landscape_sha256) and
-                getattr(args,"material_triad",False) is (index == 0) and
-                getattr(args,"landscape_study",None) == (None if index == 1 else str(folder/"landscape-study.json")) and
+                getattr(args,"material_triad",False) is (not cuts and index == 0) and
+                getattr(args,"landscape_study",None) == (None if not cuts and index == 1 else str(folder/"landscape-study.json")) and
                 digest(folder/"case.json") == summary["case"] and record == summary["landscape"],
-                "Missing material control or changed case")
+                "Missing landscape control or changed case")
         log = stops.read(folder/"unity.log").decode(errors="replace")
         size = args.width, args.height
         audit = landscape_frames(folder, load("landscape-input.json"), record, args, fresh_survey(ROOT), size, log)
@@ -1358,17 +1635,35 @@ def verify_material_parity(batch, baseline, first, second):
                 "Changed scene or readback")
         settings = {k:v for k,v in config.items() if k not in
                     ("output","landscape","landscape_study","study_sha256","material_triad","timeout")}
-        geometry = re.findall(r"^(?:LANDSCAPE STATIC |PILOT PLANTS |PILOT PLANT ROUTING ).*$", log, re.M)
         trace = stops.read(folder/"player-memory.jsonl").splitlines()
-        require(trace and all(max(json.loads(line)[1:]) < isolation.PLAYER_STOP_BYTES for line in trace) and
-                geometry and geometry == geometry[:4] * (MATERIAL_FRAMES+1 if index == 0 else 2),
-                "Memory or geometry changed outside the verified bounds")
+        require(trace and all(max(json.loads(line)[1:]) < isolation.PLAYER_STOP_BYTES for line in trace),
+                "Memory changed outside the verified bounds")
+        if cuts:
+            study = locked_study(args)
+            require(("cuts" in study) is (index == 0) and args.landscape_sha256 == CUT_INPUTS[max(0,index-1)] and
+                    size == (1920,1080) and args.configuration == "defaults" and args.graphics == "native" and
+                    args.lobby and not args.record and args.view == "all" and not args.replay and not args.workload,
+                    "Unexpected fresh regional control")
+            settings.pop("landscape_sha256")
+            settings["rotation"] = {k:v for k,v in study.items() if k != "cuts"}
+            plants = watch_experiment.routed_plants(log)
+            require(plants["viewerRows"] > 0 and not plants["emptyPasses"] and not plants["probeRows"],
+                    "Missing regional viewer work")
+            geometry = cut_work(log, batch=index == 0)
+            if index == 0:
+                expected = geometry
+            else:
+                require(geometry == [expected[index-1]], "Regional work differs from fresh launch")
+        else:
+            geometry = re.findall(r"^(?:LANDSCAPE STATIC |PILOT PLANTS |PILOT PLANT ROUTING ).*$", log, re.M)
+            require(geometry and geometry == geometry[:4] * (MATERIAL_FRAMES+1 if index == 0 else 2),
+                    "Material geometry changed outside the verified bounds")
         identity = (settings, summary["player"], run["architecture"], run["backend"], extras, scenes,
-                    run["environment"].get("MERIDIAN_JOB_WORKERS"), geometry[:4])
-        require(shared in (None,identity), "Non-equivalent material launches")
+                    run["environment"].get("MERIDIAN_JOB_WORKERS"), None if cuts else geometry[:4])
+        require(shared in (None,identity), "Non-equivalent landscape launches")
         shared = identity
         rows.append(record)
-    material_match(rows[0]["frames"], rows[1:])
+    _restored(rows[0]["frames"], rows[1:], cuts=cuts)
     return [row["pixelsSha256"] for row in rows[1:]]
 
 
@@ -1460,6 +1755,28 @@ def walker_periods(folder, result, snapshots):
                                 delta=period["delta"])
 
 
+def menu_roll(log, fields, contract, deployments):
+    # A current label or matching camera alone cannot establish a new board.
+    rows=[s for s in log.splitlines() if s.startswith("LIVE MENU ")]
+    require(len(rows)==1,"Missing or ambiguous fresh menu action")
+    entry=re.fullmatch(r"LIVE MENU draws=(-?\d+),(-?\d+) starts=(\d+) board=([0-9A-F]{8}) expected=([0-9A-F]{8}) "
+                       r"width=(\d+) height=(\d+) version=(\d+) rules=([0-9A-F]{8}) guard=(\d+) "
+                       r"cliffs=([1-9]\d*) reaches=([1-9]\d*)",rows[0])
+    require(entry, "Malformed ordinary menu receipt")
+    draws = [int(entry[1]),int(entry[2])]
+    require(all(-(1<<31)<=d<(1<<31) for d in draws) and
+            fields["seed"]==str(draws[0]&0x7fffffff) and
+            fields["starts"]==entry[3] and int(entry[3])<deployments and
+            fields["board"]==entry[4]==entry[5] and fields["rules"]==entry[9] and
+            fields["survey"]==entry[8] and
+            tuple(int(entry[i]) for i in (6,7,8,10))==
+            tuple(contract[k] for k in ("width","height","version","guardSpeedMmPerSecond")),
+            "Menu draw, deployment, actual dimensions, current survey or rules mismatch")
+    return dict(draws=draws, starts=int(entry[3]), width=int(entry[6]), height=int(entry[7]),
+                survey=int(entry[8]), board=entry[4], rules=entry[9],
+                cliffs=int(entry[11]), reaches=int(entry[12]))
+
+
 def live_result(folder, args, player):
     lines = (folder / "player.txt").read_text().splitlines()
     pairs = re.findall(r"\b(\w+)=(\S+)", "\n".join(lines))
@@ -1476,20 +1793,39 @@ def live_result(folder, args, player):
         ticks = warmup = reference["endTick"]
     else:
         expected.update(west=args.west, starts=args.starts, seed=args.seed, compact=int(args.compact))
+    fresh = getattr(args,"fresh_menu",False)
+    if fresh:
+        del expected["starts"], expected["seed"]
     require(all(fields.get(k) == str(v) for k, v in expected.items()), "Live player disagrees with the request")
     require(fields.get("cpuTimerFrequency", "").isdigit(), "Missing CPU timer frequency")
-    desk = None
+    desk = allocation = None
+    if hasattr(args, "allocation_only"):
+        allocation_settings(args)
+        allocation = ((folder/"unity.log").read_text(errors="replace"), fields["board"])
     if getattr(args,"live_desk",False):
-        require(fields["board"] == landscape_board(args.seed,args.compact)[0], "Unexpected live desk survey")
-        desk = ((folder/"unity.log").read_text(errors="replace"), fields["board"])
+        log=(folder/"unity.log").read_text(errors="replace")
+        if fresh:
+            from stage_smoke import fresh_survey, verify_menu_recording
+            contract=fresh_survey(ROOT)
+            menu=menu_roll(log,fields,contract,args.paired_draws)
+            require(watch_defaults.profile(log,True)[0]==contract["localDefaults"],
+                    "Live menu settings differ from sealed production defaults")
+        else:
+            require(fields["board"] == landscape_board(args.seed,args.compact)[0], "Unexpected live desk survey")
+        desk = (log,fields["board"])
     result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
                      frequency=int(fields["cpuTimerFrequency"]),
-                     functional=short_workload(args) or desk is not None, desk=desk)
-    seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup)
+                     functional=short_workload(args) or desk is not None or allocation is not None,
+                     desk=desk, allocation=allocation)
+    seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup, fresh_menu=fresh)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
     result["device"], result["configurationComparison"], result["features"] = watch_defaults.observe(folder, args, fields)
     raw.extend(f"walkers-{cycle}.json" for cycle in range(args.cycles + 1))
     trace = result["device"]["overrides"].get("CROSSING_GPU_TAGS")
+    if allocation is not None:
+        require(not result["device"]["overrides"], "Unexpected allocation control override")
+        result["liveMemory"] = live_memory(stops.read(folder/"player-memory.jsonl"))
+        raw.append("player-memory.jsonl")
     require(trace in (None, "0", "1"), "Invalid Metal trace request")
     files = ("gpu-info.json", "metal.csv")
     if trace == "1" and "CROSSING_GPU_CONTROL" not in result["device"]["overrides"]:
@@ -1531,10 +1867,18 @@ def live_result(folder, args, player):
     if desk is not None:
         import watch_desk
         result["liveMemory"] = live_memory(stops.read(folder/"player-memory.jsonl"))
-        result["liveDesk"] = watch_desk.verify_live_desk(folder,args.cycles,warmup,ticks)
+        result["liveDesk"] = watch_desk.verify_live_desk(folder,args.cycles,warmup,ticks,fresh=fresh)
+        if fresh:
+            row=result["ordinary"][0]
+            report=dict(result=dict(**menu,localDefaults=contract["localDefaults"],tick=ticks,
+                                    replay=row["finalFingerprint"],applied=int(row["applied"])),
+                        evidence={"menu.rcm":row["recordingSha256"]})
+            menu["replayCheck"]=verify_menu_recording(ROOT,folder/"cycle-0.rcm",report)
+            result["freshMenu"]=menu
+            result["notes"].append("One fresh click. Audience and both private desks share a terminal tick. Not a signed or installed check.")
         result["harness"]["inputs"]["watch_desk.py"] = digest(Path(watch_desk.__file__))
         raw.append("player-memory.jsonl")
-        for i in range(args.cycles+1):
+        for i in range(3 if fresh else args.cycles+1):
             raw.extend([f"desk-{i}.png",f"scene-{i}.png",f"desk-{i}.json"])
     inputs = dict(board=fields["board"], rules=fields["rules"], rate=int(fields["rate"]),
                   speedTenths=args.speed, cpuTimerFrequency=int(fields["cpuTimerFrequency"]))
@@ -1544,6 +1888,8 @@ def live_result(folder, args, player):
     else:
         inputs.update(source="lobby" if args.lobby else "generated", seed=args.seed, starts=args.starts,
                       pairedDraws=args.paired_draws, rolledSeed=int(result["ordinary"][0]["rolledSeed"]) if args.record else None)
+    if fresh:
+        inputs.update(source="fresh-menu",seed=int(fields["seed"]),starts=int(fields["starts"]))
     result["configurationComparison"]["inputs"] = inputs
     if args.verify_live_issues:
         log = (folder / "unity.log").read_text(errors="replace")
@@ -1624,7 +1970,7 @@ def check_stop(folder, args):
     size = (args.width, args.height)
     require(stops.requested_size(folder) == size, "Changed Watch stop resolution")
     log = stops.read(folder / "unity.log").decode(errors="replace")
-    watch_experiment.direct_plants(log)
+    watch_experiment.routed_plants(log)
     scenes = watch_defaults.replay_scenes(log, size)
     readback = stops.readback_evidence(folder, log, [dict(name=args.stop, action="seek")], [stop], size)
     stops.decode(folder, stop, size)
@@ -1692,10 +2038,12 @@ def parse_case(argv=None):
     parser.add_argument("--verify-live-issues", action="store_true", help="Check live issue controls before recorded cycles")
     parser.add_argument("--speed", metavar="X", help="Live Watch speed in tenths, e.g. 1.1 or 8")
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--fresh-menu",action="store_true",default=argparse.SUPPRESS,
+                        help="Click Watch AI vs AI in a fresh profile. Requires --live-desk and no deployment controls.")
     parser.add_argument("--live-desk",default=argparse.SUPPRESS,metavar="current<N>a.unitylog",
                         help="Supervised ordinary HUD. Requires matching census<N>.json and census<N>-completed.json")
     parser.add_argument("--landscape-study", default=argparse.SUPPRESS, metavar="INPUT.json",
-                        help="Private bounded materials and lighting study")
+                        help="Private bounded materials, lighting or regional study")
     parser.add_argument("--river-queue", action="store_const", const="queue-v1", default=argparse.SUPPRESS,
                         help="Isolated diagnostic for mirror queue stamps")
     parser.add_argument("--landscape", default=argparse.SUPPRESS, metavar="PRIVATE.json",
@@ -1709,6 +2057,9 @@ def parse_case(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gpu", action="store_true", help="Reserve extra GPU capacity for a functional replay capture")
     mode.add_argument("--timing", action="store_true", help="Reserve an exclusive slot. Short staged controls remain functional.")
+    mode.add_argument("--allocation-only", action="store_true", default=argparse.SUPPRESS,
+                      help="Check guarded terrain uploads and lobby return. Use --lobby --configuration defaults "
+                           "--cycles 1 --ticks 60 --seed N --starts N. Exclusive, no timing or HUD claim.")
     parser.add_argument("--no-record", dest="record", action="store_false",
                         help="disable live cycle recording for historical timing comparisons")
     parser.add_argument("--stop", nargs=2, metavar=("NAME", "TICK"))
@@ -1725,6 +2076,13 @@ def parse_case(argv=None):
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    if hasattr(args, "allocation_only") and (args.seed is None or args.starts is None):
+        parser.error("Pin --seed and --starts for --allocation-only")
+    if getattr(args,"fresh_menu",False):
+        if (not hasattr(args,"live_desk") or not args.lobby or
+            any(v is not None for v in (args.seed,args.starts,args.west,args.view,args.camera,args.pose,
+                                         args.inputs,args.stop,args.sequence)) or args.cycles!=1):
+            parser.error("--fresh-menu requires --lobby --live-desk and --cycles 1 without deployment or study controls")
     args.verify_live_issues |= args.verify_field_orders
     if hasattr(args, "field_pressure"):
         if not args.verify_field_orders or args.timing:
@@ -1818,6 +2176,14 @@ def parse_case(argv=None):
     except ValueError as exc:
         parser.error(f"Choose all or a staged seat ID from 0 to {args.seats-1}" if args.workload else str(exc))
     watch_experiment.check_plant_environment(os.environ)
+    if hasattr(args, "allocation_only"):
+        allocation_settings(args)
+        require(not watch_defaults.EXTRA.intersection(os.environ), "Clear Watch controls before an allocation check")
+    if getattr(args,"fresh_menu",False):
+        # Cycle zero is the one fresh match. No second warm replay or
+        # user-supplied seed/deployment can reach the executable.
+        args.seed=args.starts=None
+        args.cycles=0
     if hasattr(args,"live_desk"):
         live_desk_request(args)
     if hasattr(args, "landscape_study") or hasattr(args,"river_queue"):
@@ -1827,7 +2193,8 @@ def parse_case(argv=None):
         study = Path(args.landscape_study)
         private_file(study)
         raw = stops.read(study)
-        if "groveAlternatives" in checked_study(raw):
+        study_data = checked_study(raw)
+        if "groveAlternatives" in study_data:
             args.material_triad = True
         args.landscape_study = str(study.resolve(strict=True))
         args.study_sha256 = stops.sha(raw)
@@ -1850,6 +2217,8 @@ def parse_case(argv=None):
         lock = json.loads(raw, object_pairs_hook=unique)
         camera_digest = stops.sha(raw)
         moving = camera_digest in MOTION
+        if hasattr(args,"landscape_study") and "cuts" in study_data:
+            check_cut_origin(args.seed, args.compact, camera_digest)
         require(not (getattr(args,"material_triad",False) and moving), "Use a static camera for material comparisons")
         require(surveyed_camera(ROOT, args.seed, camera_digest) and
                 set(lock) == ({"name", "seed", "pose", "lift", "arc"} if moving else {"name", "seed", "pose", "lift"}) and
@@ -1913,6 +2282,20 @@ def short_workload(args):
 
 
 def is_measurement(args, environment):
+    if getattr(args, "fresh_menu", False):
+        # The sole fresh click has no timed cycle. Keep ordinary live Watch
+        # and the pinned west desk on their existing exclusive reservations.
+        live_desk_settings(args)
+        overrides = (watch_defaults.EXTRA - {"CROSSING_GPU_TAGS"}) | set(watch_experiment.ENV.values())
+        require(args.fresh_menu is True and getattr(args, "live_desk", None) is True and
+                not hasattr(args, "river_queue") and
+                environment.get("CROSSING_GPU_TAGS", "0") == "0" and
+                not (overrides | {"CROSSING_CAPTURE", "CROSSING_HUD_CONTROLS"}).intersection(environment) and
+                getattr(args, "live_census", None) and
+                getattr(args, "live_census_sha256", None) and getattr(args, "live_receipt_sha256", None),
+                "Expected a qualified fresh menu capture")
+        verify_live_source(args)
+        return False
     if hasattr(args, "landscape"):
         require(not args.timing and environment.get("CROSSING_GPU_TAGS","0") == "0",
                 "Ordinary timing flags cannot measure terrain")
@@ -1936,7 +2319,7 @@ def paired_draws(starts):
     raw = stops.read(PLAYER.parents[3] / "paired-draws.txt")
     require(re.fullmatch(rb"[1-9][0-9]{0,9}", raw) and int(raw) < 2**31, "Invalid paired deployment catalogue")
     count = int(raw)
-    require(0 <= starts < count, f"Choose --starts from 0 to {count-1} for this player")
+    require(starts is None or 0 <= starts < count, f"Choose --starts from 0 to {count-1} for this player")
     return count
 
 
@@ -2005,6 +2388,7 @@ def prepare_case(args, folder, recording, player_hash, issue_endings=None):
 
 def capture(args, folder, config, plan, available, leases=None):
     resource = resource_for(args)
+    fresh = getattr(args, "fresh_menu", False)
     timed_replay = resource == "measure" and bool(args.replay)
     project = folder if leases is not None else None
     environment = player_environment(folder, config)
@@ -2014,9 +2398,10 @@ def capture(args, folder, config, plan, available, leases=None):
     if args.sequence and (folder / "inspection.json").exists():
         environment["ATLAS_INSPECTION"] = str(folder / "inspection.json")
     log = folder / "unity.log"
-    with isolation.slot(resource, 90 if hasattr(args, "landscape") else 5400,
-                        project=project, landscape=hasattr(args, "landscape") and resource != "measure",
-                        live_desk=getattr(args, "live_desk", False) is True) as lease:
+    with isolation.slot(resource, WATCH_QUEUE_SECONDS,
+                        project=project, landscape=(fresh or hasattr(args, "landscape")) and resource != "measure",
+                        live_desk=getattr(args, "live_desk", False) is True and not fresh,
+                        fresh_menu=environment if fresh else None) as lease:
         architecture = available()
         check_capture_session("watch-start", args, environment)
         try:
@@ -2060,10 +2445,10 @@ def capture(args, folder, config, plan, available, leases=None):
             "Failed to load plugin", "Plugin loading is only allowed on main thread")):
         raise RuntimeError(f"Unity reported a failure. Inspect {log}")
     if args.replay or hasattr(args,"landscape"):
-        plants = watch_experiment.direct_plants(text)
+        plants = watch_experiment.routed_plants(text)
         if hasattr(args,"landscape"):
             require(plants["viewerRows"] > 0 and plants["emptyPasses"] == 0 and plants["probeRows"] == 0,
-                    "Missing direct plant coverage or unexpected public cube in landscape study")
+                    "Missing viewer plant coverage or unexpected public cube in landscape study")
     if settings is not None:
         watch_experiment.confirm(folder, settings, timing=timed_replay)
     elif timed_replay:
@@ -2295,7 +2680,7 @@ def run_sequence(job):
         if job.config:
             plan = job.ready()
             capture(args, folder, job.config, plan, job.ready, leases)
-        with isolation.slot("light", 5400, project=job.output) as lease:
+        with isolation.slot("light", WATCH_QUEUE_SECONDS, project=job.output) as lease:
             leases.append(lease)
             require(isolation.owned("light", job.output) == "light", "Missing analysis reservation")
             job.ready()
@@ -2506,19 +2891,18 @@ def _single(args):
         elif not args.replay:
             require(paired_draws(args.starts) == args.paired_draws, "Paired deployment catalogue changed")
         if getattr(args,"live_desk",False):
-            census = Path(args.live_census)
-            require(digest(census)==args.live_census_sha256 and
-                    live_source(census,args.live_census_sha256)==args.live_receipt_sha256,
-                    "Live desk census or source changed")
+            verify_live_source(args)
         required = Path(args.replay).stat().st_size if args.replay else 1
         if getattr(args,"live_desk",False):
-            required += (args.cycles+1)*args.width*args.height*4*2
+            required += (3 if getattr(args,"fresh_menu",False) else args.cycles+1)*args.width*args.height*4*2
         if hasattr(args, "landscape"):
             require(stops.sha(stops.read(Path(args.landscape))) == args.landscape_sha256,
                     "Landscape camera changed during admission")
-            materials = "groveAlternatives" in locked_study(args)
+            study = locked_study(args)
+            materials = "groveAlternatives" in study
             require(getattr(args,"material_triad",False) is materials, "Changed material sequence")
-            required += args.width * args.height * 4 * (ARC_FRAMES if args.landscape_sha256 in MOTION else MATERIAL_FRAMES if materials else 1)
+            count = ARC_FRAMES if args.landscape_sha256 in MOTION else MATERIAL_FRAMES if materials else len(CUT_NAMES) if "cuts" in study else 1
+            required += args.width * args.height * 4 * count
         if args.replay:
             required += frames * args.width * args.height * 3
         if args.workload and not (folder / "workload.csv").exists():
@@ -2567,7 +2951,8 @@ def _single(args):
                     "Missing or out-of-bounds player memory samples")
             _, scenes = watch_defaults.scene_targets(log, size)
             scope = "Private Phase A static preview, sky lighting, conditional river mirror, no local cubemaps"
-            if args.landscape_sha256 in MOTION or getattr(args,"material_triad",False):
+            cuts = "cuts" in locked_study(args)
+            if cuts or args.landscape_sha256 in MOTION or getattr(args,"material_triad",False):
                 require(scenes and all((s["width"],s["height"]) == size and s["scale"] == 1 for s in scenes),
                         "Camera motion requires native scene targets")
                 scope = "Private Phase A sampled camera motion, fixed tick, sky lighting and clipped mirror. No match or timing result."
@@ -2575,6 +2960,8 @@ def _single(args):
                 scope = "Private isolated mirror request queue interval. Frame delivery and GPU busy time unknown."
             elif getattr(args,"material_triad",False):
                 scope = "Private Phase A material comparison with restoration. Fresh controls checked separately."
+            elif cuts:
+                scope = "Private Phase A fixed regional cuts with restoration. Fresh controls checked separately."
             elif hasattr(args,"landscape_study"):
                 scope = "Private Phase A landscape study. No timing or gameplay claim."
             result = dict(scope=scope, landscape=row, features=features,

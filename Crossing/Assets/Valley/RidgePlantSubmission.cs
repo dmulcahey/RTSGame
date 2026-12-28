@@ -7,6 +7,7 @@ using Unity.Collections;
 using Unity.Jobs;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Args=UnityEngine.GraphicsBuffer.IndirectDrawIndexedArgs;
 
 namespace Crossing
 {
@@ -300,6 +301,9 @@ namespace Crossing
             private GraphicsBuffer? last;
             internal bool Retired=>detached || failedSignal || markers.Failed;
             internal int Pending=>markers.Pending;
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+            internal long Resolved { get; private set; }
+#endif
             internal bool Complete
             {
                 get
@@ -416,8 +420,11 @@ namespace Crossing
 
             private bool ReadFailed(AsyncGPUReadbackRequest result)
             {
+#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
+                if(result.done) Resolved++;
+#endif
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                if(issued==null) completed++;
+                if(issued==null && result.done) completed++;
 #endif
                 return !result.done || result.hasError;
             }
@@ -518,18 +525,20 @@ namespace Crossing
             // Only the explicit Editor probe and application shutdown may
             // wait. On fence-only devices flush the buffer and check a new
             // fence after the last draw, never the older camera's fence.
-            private static void Confirm(GraphicsBuffer source)
+            private void Confirm(GraphicsBuffer source)
             {
                 if(SystemInfo.supportsAsyncGPUReadback)
                 {
                     var request=AsyncGPUReadback.Request(source,sizeof(uint),0);
+                    Issued(Completion.Readback);
                     request.WaitForCompletion();
-                    if(request.done && !request.hasError) return;
+                    if(!ReadFailed(request)) return;
                 }
                 else
                 {
                     var final=Graphics.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
                         SynchronisationStageFlags.AllGPUOperations);
+                    Issued(Completion.Fence);
                     source.GetData(new uint[1],0,0,1);
                     if(final.passed) return;
                 }
@@ -541,7 +550,14 @@ namespace Crossing
             {
                 if(last==null) return;
                 if(RidgePlanting.StorageBlocked && (quitting || Application.exitCancellationToken.IsCancellationRequested)) return;
-                try { Confirm(last); }
+                try
+                {
+                    // A shutdown flush cannot stand in for a previously queued
+                    // terminal callback. Consume it before the synchronous proof.
+                    terminal?.Finish();
+                    if(last==null) return;
+                    Confirm(last);
+                }
                 catch(Exception error) when(SignalError(error))
                 {
                     Fault();
@@ -571,6 +587,410 @@ namespace Crossing
         }
     }
 
+    internal sealed partial class RidgePlantSubmission
+    {
+        // One activated generation includes all live and detached input pages.
+        // Share the tested plant ceiling. Never allocate a world-size site table.
+        internal const long BufferBudget=104L*1024*1024;
+
+        // One group scans two single-lens runs of the same mesh. Controls exercise
+        // partial runs, different lens masks and zero survivors. The CPU supplies
+        // only viewer-authorized, already costed candidates, never public probes,
+        // shared colour draws, shadow casters or private material overrides.
+        internal sealed class Viewer : IDisposable
+        {
+            internal static readonly StorageBudget Budget=new("view");
+            internal const int Lanes=8*sizeof(uint);
+            internal const string Resource="Valley/RidgePlantNormals";
+            internal const string Entry="SelectPlantView";
+
+            [StructLayout(LayoutKind.Sequential)]
+            internal readonly struct Site
+            {
+                internal readonly Vector4 Centre,Extent;
+                internal Site(Bounds box,int lens)
+                {
+                    if(lens!=1 && lens!=2) throw new ArgumentOutOfRangeException(nameof(lens));
+                    var centre=box.center;
+                    var extent=box.extents;
+                    Centre=new Vector4(centre.x,centre.y,centre.z,lens);
+                    Extent=new Vector4(extent.x,extent.y,extent.z,0);
+                }
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            internal struct Run
+            {
+                internal int First,Length,Other,Command;
+                internal uint IndexCount,StartIndex,BaseVertex,Lens;
+            }
+
+            private struct Slot
+            {
+                internal int First,Length,Written,Lens;
+                internal Mesh Mesh;
+                internal Material Material;
+                internal Camera Camera;
+            }
+
+            // Charge both sides of every mirrored input plus the dirty bits
+            // and worst alternating ranges in RidgeMetalTable. Include one
+            // temporary replacement while a smaller, completed page is grown.
+            internal static long Bytes(int rows,int batches,int depth)
+            {
+                if(rows<=0 || batches<=0 || depth<1 || depth>Depth)
+                    throw new ArgumentOutOfRangeException(nameof(rows));
+                long input=(long)rows*(MatrixBytes+NormalBytes+Marshal.SizeOf<Site>())+
+                    (long)batches*Marshal.SizeOf<Run>();
+                long changes=(3L*rows+batches)*(sizeof(int)+sizeof(byte))+4L*16;
+                long output=(long)rows*sizeof(uint)+(long)batches*Args.size;
+                return input+(long)batches*Args.size+(depth+1L)*(2*input+changes+output);
+            }
+
+            internal static bool Supported(bool device,int queued,long bytes,int rows,int batches) =>
+                device && queued>=1 && queued<=Depth && rows>0 && batches>0 &&
+                2*RidgePlanting.Capacity<=Lanes*Lanes && batches<=ushort.MaxValue &&
+                (long)rows*MatrixBytes<=bytes && (long)batches*Marshal.SizeOf<Run>()<=bytes &&
+                Bytes(rows,batches,queued)<=BufferBudget;
+
+            internal static bool CanOpen(int rows,int batches) =>
+                Budget.Count==0 && Supported(RidgeWalkerCompute.Supported &&
+                    DeviceCompletion!=Completion.Unsupported,Math.Max(1,QualitySettings.maxQueuedFrames)+1,
+                    SystemInfo.maxGraphicsBufferSize,rows,batches);
+
+            internal static bool Eligible(in RenderParams draw,Mesh mesh,int kind,Material wood,Material leaves)
+            {
+                var material=draw.material;
+                return (kind==1 || kind==2) && draw.shadowCastingMode==ShadowCastingMode.Off &&
+                    draw.matProps==null && draw.lightProbeUsage==LightProbeUsage.Off &&
+                    draw.receiveShadows && (material==wood || material==leaves) &&
+                    (uint)draw.layer<32 && material.renderQueue==(int)RenderQueue.Geometry &&
+                    material.enableInstancing && material.shader.name=="Crossing/ValleySurface" &&
+                    material.shader.keywordSpace.FindKeyword(Keyword).isValid &&
+                    !material.IsKeywordEnabled(Keyword) &&
+                    Compatible(material.GetFloat("_Surface"),material.GetFloat("_BronzeFinish")) &&
+                    mesh.subMeshCount==1 && mesh.GetTopology(0)==MeshTopology.Triangles;
+            }
+
+            internal static int Kernel(ComputeShader shader)
+            {
+                if(!shader || !shader.HasKernel(Entry)) throw new InvalidOperationException("Missing plant view kernel.");
+                int index=shader.FindKernel(Entry);
+                shader.GetKernelThreadGroupSizes(index,out var x,out var y,out var z);
+                if(x!=Lanes || y!=1 || z!=1 || !shader.IsSupported(index))
+                    throw new InvalidOperationException("Unqualified plant view kernel.");
+                return index;
+            }
+
+            private readonly RidgeMetalFrame frame;
+            private readonly StorageBudget.Reservation charge;
+            private readonly RidgeMetalTable<Matrix4x4> matrices;
+            private readonly RidgeMetalTable<Normals> axes;
+            private readonly RidgeMetalTable<Site> sites;
+            private readonly RidgeMetalTable<Run> groups;
+            private readonly RidgeMetalTable<uint> visible;
+            private readonly RidgeMetalTable<Args> commands;
+            private readonly ComputeShader shader;
+            private readonly int kernel;
+            private readonly Slot[] slots;
+            private readonly Vector4[] planes=new Vector4[12];
+            private readonly MaterialPropertyBlock props=new();
+            private NativeArray<Matrix4x4> poses;
+            private NativeArray<Normals> normals;
+            private NativeArray<Site> bounds;
+            private NativeArray<Run> runs;
+            // Read-only after allocation. Never seed a draw or a visible row.
+            private NativeArray<Args> empty;
+            private Material? bark,leaves;
+            private Material? sourceWood,sourceFoliage;
+            private GraphicsBuffer? arguments;
+            private int rowCount,groupCount,slotCount,emitted;
+            private RidgePresentationFrame sample;
+            private Camera? camera,mirror;
+            private bool open,disposed,retiring;
+            private static Viewer? tracked;
+            private Admission admission;
+
+            // A single ordinary queue turn may run direct. Never turn a stalled
+            // page, stale grant, or failed GPU proof into unbounded direct work.
+            internal struct Admission
+            {
+                private int missed,waiting;
+                internal bool Stalled { get; private set; }
+
+                // A healthy camera cut can still have a pending last reader.
+                // Hold new submissions until it releases without suppressing
+                // ordinary shutdown proof. A full queue turn without progress
+                // quarantines the owner, just like a failed signal.
+                internal void RequireReady(bool retiring,int depth)
+                {
+                    if(!retiring) return;
+                    if(++waiting>depth) Stalled=true;
+                    throw new StorageUnavailable("Plant viewer awaiting GPU retirement.");
+                }
+
+                internal bool Accept(bool opened,long before,long after,int depth,long errors)
+                {
+                    if(errors!=0 || Stalled) throw new StorageUnavailable("Plant GPU proof failed.");
+                    if(opened) { missed=0; return true; }
+                    if(before==after) throw new StorageUnavailable("Rejected plant GPU grant.");
+                    if(++missed<=depth) return false;
+                    Stalled=true;
+                    throw new StorageUnavailable("Plant GPU queue stopped advancing.");
+                }
+            }
+
+            internal static bool Blocked=>Budget.Blocked || (tracked!=null &&
+                (tracked.frame.Errors!=0 || tracked.admission.Stalled));
+
+            internal static void CheckStorage(bool direct)
+            {
+                Budget.Check(direct);
+                if(Blocked) throw new StorageUnavailable("Plant viewer storage is quarantined.");
+                if(tracked!=null) tracked.admission.RequireReady(tracked.retiring,tracked.frame.Depth);
+            }
+
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+            // No additional reads. Count observed callbacks, including the
+            // terminal proof at exit, rather than assuming issuance completed.
+            private bool reported;
+            private void Collect()
+            {
+                if(reported) return;
+                reported=true;
+                fences+=frame.Fences;
+                requested+=frame.Readbacks;
+                completed+=frame.ResolvedReadbacks;
+                failed+=frame.Errors;
+            }
+            internal static void FinishReport()
+            {
+                tracked?.Dispose();
+                tracked?.Collect();
+                if(Budget.Count!=0 || Blocked || Cleanup.Blocked) failed++;
+            }
+#endif
+
+            internal Viewer(int rows,int batches)
+            {
+                if(!CanOpen(rows,batches)) throw new InvalidOperationException("Unadmitted plant view storage.");
+                shader=Resources.Load<ComputeShader>(Resource);
+                kernel=Kernel(shader);
+                slots=new Slot[batches];
+                frame=new RidgeMetalFrame();
+                try
+                {
+                    charge=Budget.Reserve(Bytes(rows,batches,frame.Depth),BufferBudget);
+                    matrices=new(frame);
+                    axes=new(frame);
+                    sites=new(frame);
+                    groups=new(frame);
+                    visible=new(frame);
+                    commands=new(frame,GraphicsBuffer.Target.Structured|GraphicsBuffer.Target.IndirectArguments);
+                    poses=new NativeArray<Matrix4x4>(rows,Allocator.Persistent);
+                    normals=new NativeArray<Normals>(rows,Allocator.Persistent);
+                    bounds=new NativeArray<Site>(rows,Allocator.Persistent);
+                    runs=new NativeArray<Run>(batches,Allocator.Persistent);
+                    empty=new NativeArray<Args>(batches,Allocator.Persistent,NativeArrayOptions.ClearMemory);
+                    tracked=this;
+                }
+                catch { Dispose(); throw; }
+            }
+
+            internal static bool Current(in RidgePresentationFrame expected,in RidgePresentationFrame next) =>
+                expected.Report!=null && expected.Report.IsPublished && ReferenceEquals(expected.Report,next.Report) &&
+                expected.Sequence==next.Sequence && expected.Session==next.Session &&
+                expected.Seconds==next.Seconds && expected.Delta==next.Delta;
+
+            internal void Begin(in RidgePresentationFrame grant,Camera main,Camera? water,
+                Material wood,Material foliage)
+            {
+                if(disposed || open || !main || !Current(grant,grant))
+                    throw new InvalidOperationException("Invalid plant camera grant.");
+                Array.Clear(slots,0,slotCount);
+                sample=grant;
+                camera=main;
+                mirror=water;
+                sourceWood=wood;
+                sourceFoliage=foliage;
+                rowCount=slotCount=groupCount=emitted=0;
+                arguments=null;
+            }
+
+            internal int Add(in RenderParams draw,Mesh mesh,int kind,int count)
+            {
+                if(open || disposed || !draw.camera || draw.camera!=(kind==1 ? camera : mirror) ||
+                    !Eligible(draw,mesh,kind,sourceWood!,sourceFoliage!) ||
+                    count<1 || count>RidgePlanting.Capacity || count>poses.Length-rowCount || slotCount>=slots.Length)
+                    throw new InvalidOperationException("Invalid plant view run.");
+                slots[slotCount]=new Slot { First=rowCount,Length=count,Lens=kind,
+                    Mesh=mesh,Camera=draw.camera,Material=draw.material };
+                var previous=groupCount==0 ? default : runs[groupCount-1];
+                if(groupCount>0 && previous.Other==0 && previous.Lens!=kind &&
+                    slots[previous.Command].Mesh==mesh)
+                {
+                    previous.Other=count;
+                    runs[groupCount-1]=previous;
+                }
+                else runs[groupCount++]=new Run { First=rowCount,Length=count,Command=slotCount,
+                    IndexCount=mesh.GetIndexCount(0),StartIndex=mesh.GetIndexStart(0),
+                    BaseVertex=mesh.GetBaseVertex(0),Lens=(uint)kind };
+                rowCount+=count;
+                return slotCount++;
+            }
+
+            internal void AddSite(int command,Matrix4x4 pose,Bounds box)
+            {
+                if((uint)command>=(uint)slotCount || open || disposed)
+                    throw new InvalidOperationException("Invalid plant site owner.");
+                ref var slot=ref slots[command];
+                if(slot.Written>=slot.Length) throw new InvalidOperationException("Overfull plant view run.");
+                int i=slot.First+slot.Written++;
+                bounds[i]=new Site(box,slot.Lens);
+                if(!pose.Equals(poses[i]) || pose.m33!=1)
+                {
+                    if(!Normals.TryAffine(pose,out var normal))
+                        throw new InvalidOperationException("Singular plant pose.");
+                    poses[i]=pose;
+                    normals[i]=normal;
+                }
+            }
+
+            // The same kernel and bindings serve independent Metal readback tests.
+            internal static void Dispatch(ComputeShader shader,int kernel,GraphicsBuffer sites,
+                GraphicsBuffer ranges,GraphicsBuffer visible,GraphicsBuffer args,NativeArray<Args> empty,
+                int count,int batches,int size,Vector4[] planes)
+            {
+                if(!empty.IsCreated || empty.Length<batches || size<=0 || size>sites.count || size>visible.count || count<1 || count>ranges.count ||
+                    batches<count || batches>2*count || batches>args.count || planes.Length!=12 ||
+                    sites.stride!=Marshal.SizeOf<Site>() || ranges.stride!=Marshal.SizeOf<Run>() ||
+                    visible.stride!=sizeof(uint) || args.stride!=Args.size || sites==ranges ||
+                    visible==args || (args.target&GraphicsBuffer.Target.IndirectArguments)==0)
+                    throw new ArgumentException("Invalid plant GPU view bindings.");
+                // Claim an exclusive page only after the previous readers finish.
+                // Reset every addressable command independently of the kernel.
+                // In particular, a dead dispatch cannot reveal stale visible IDs.
+                args.SetData(empty,0,0,batches);
+                if(!shader || kernel<0) throw new ArgumentException("Missing plant GPU view kernel.");
+                shader.SetInt("_PlantSiteCount",size);
+                shader.SetInt("_PlantCommandCount",batches);
+                shader.SetInt("_PlantArmCapacity",RidgePlanting.Capacity);
+                shader.SetVectorArray("_PlantViewPlanes",planes);
+                shader.SetBuffer(kernel,"_PlantSites",sites);
+                shader.SetBuffer(kernel,"_PlantRuns",ranges);
+                shader.SetBuffer(kernel,"_PlantVisible",visible);
+                shader.SetBuffer(kernel,"_PlantCommands",args);
+                shader.Dispatch(kernel,count,1,1);
+            }
+
+            internal bool Prepare(in RidgePresentationFrame grant,Plane[] primary,Plane[] reflected)
+            {
+                if(!Current(sample,grant) || open || disposed || slotCount==0 ||
+                    primary.Length!=6 || reflected.Length!=6)
+                    throw new InvalidOperationException("Stale plant viewer.");
+                for(int i=0;i<slotCount;i++)
+                    if(slots[i].Written!=slots[i].Length || !slots[i].Camera)
+                        throw new InvalidOperationException("Incomplete plant GPU run.");
+                for(int i=0;i<planes.Length;i++)
+                {
+                    var plane=i<6 ? primary[i] : reflected[i-6];
+                    planes[i]=new Vector4(plane.normal.x,plane.normal.y,plane.normal.z,plane.distance);
+                }
+                long before=frame.Busy;
+                open=frame.TryBegin(grant);
+                if(!admission.Accept(open,before,frame.Busy,frame.Depth,frame.Errors)) return false;
+                if(!visible.TryOutput(rowCount,grant,out var rows) ||
+                    !matrices.TryUpload(poses,rowCount,grant,out var transforms) ||
+                    !axes.TryUpload(normals,rowCount,grant,out var normalsBuffer) ||
+                    !sites.TryUpload(bounds,rowCount,grant,out var coverage) ||
+                    !groups.TryUpload(runs,groupCount,grant,out var work))
+                    throw new StorageUnavailable("Incomplete plant GPU input claim.");
+                Refresh(ref bark,sourceWood!);
+                Refresh(ref leaves,sourceFoliage!);
+                props.SetBuffer("_PlantPoses",transforms);
+                props.SetBuffer("_PlantNormals",normalsBuffer);
+                props.SetBuffer("_PlantRows",rows);
+                // Bind the issued commands last so the owner reads the output
+                // page itself when proving completion after the last camera.
+                if(!commands.TryOutput(slotCount,grant,out var args))
+                    throw new StorageUnavailable("Incomplete plant GPU command claim.");
+                Dispatch(shader,kernel,coverage,work,rows,args,empty,groupCount,slotCount,rowCount,planes);
+                arguments=args;
+                return true;
+            }
+
+            private static void Refresh(ref Material? paint,Material source)
+            {
+                if(!paint) paint=new Material(source) { hideFlags=HideFlags.HideAndDontSave };
+                else paint!.CopyPropertiesFromMaterial(source);
+                paint!.EnableKeyword(Keyword);
+            }
+
+            internal void Draw(in RidgePresentationFrame grant,int command,RenderParams draw,Mesh mesh)
+            {
+                if(!open || arguments==null || !Current(sample,grant) || command!=emitted ||
+                    (uint)command>=(uint)slotCount) throw new InvalidOperationException("Stale plant command.");
+                ref readonly var slot=ref slots[command];
+                if(!draw.camera || draw.camera!=slot.Camera || draw.material!=slot.Material ||
+                    mesh!=slot.Mesh || draw.shadowCastingMode!=ShadowCastingMode.Off)
+                    throw new InvalidOperationException("Changed plant command binding.");
+                props.SetInteger("_PlantFirst",slot.First);
+                draw.matProps=props;
+                draw.material=slot.Material==sourceWood ? bark! : leaves!;
+                Graphics.RenderMeshIndirect(draw,mesh,arguments,1,command);
+                emitted++;
+            }
+
+            internal void Verify()
+            {
+                if(!open || emitted!=slotCount || arguments==null)
+                    throw new InvalidOperationException("Omitted plant command.");
+            }
+
+            internal void End()
+            {
+                if(open) frame.End();
+                open=false;
+                arguments=null;
+                sample=default;
+                camera=mirror=null;
+            }
+
+            private static void Release(Material? paint)
+            {
+                if(!paint) return;
+                if(Application.isPlaying) UnityEngine.Object.Destroy(paint);
+                else UnityEngine.Object.DestroyImmediate(paint);
+            }
+
+            public void Dispose()
+            {
+                if(disposed) return;
+                disposed=true;
+                End();
+                // The tables own their copies. CPU staging can go immediately,
+                // while the materials and byte reservation follow the last GPU reader.
+                if(poses.IsCreated) poses.Dispose();
+                if(normals.IsCreated) normals.Dispose();
+                if(bounds.IsCreated) bounds.Dispose();
+                if(runs.IsCreated) runs.Dispose();
+                if(empty.IsCreated) empty.Dispose();
+                frame.Dispose(()=>new Cleanup(Released,()=>Release(bark),()=>Release(leaves)).Run());
+                retiring=true;
+            }
+
+            private void Released()
+            {
+                charge?.Dispose();
+                if(tracked!=this) return;
+                tracked=null;
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                Collect();
+#endif
+            }
+        }
+    }
+
 #if UNITY_EDITOR
     // Bounded upload, pose and completion probes for the Editor test suite.
     // Player cameras use the single admitted plan in RidgePlantBatches.
@@ -584,7 +1004,6 @@ namespace Crossing
         // paired survey bound (2,954 indexed draws) with room for a switch.
 
         internal const int BlockRows=2*1024*1024/MatrixBytes;
-        internal const long BufferBudget=104L*1024*1024;
         internal const long RowBytes=MatrixBytes+NormalBytes+MatrixBytes;
         // Include the shared Metal identity map in the maximum reservation.
         internal const long ScratchBytes=BlockRows*(MatrixBytes+NormalBytes+sizeof(byte)+sizeof(int));
@@ -1248,10 +1667,10 @@ namespace Crossing
     internal sealed partial class RidgePlantSubmission
     {
         private static bool configured;
-        private static long directRows,probeRows;
+        private static long directRows,probeRows,indexedRows;
         private static long fences,requested,completed,failed,deferredFrames;
 
-        internal static void RequireDirect()
+        internal static void RequireRouted()
         {
             if(configured) return;
             if(Environment.GetEnvironmentVariable("CROSSING_PLANT_DRAWS")!=null ||
@@ -1259,18 +1678,20 @@ namespace Crossing
                 throw new InvalidOperationException("Plant draw and upload overrides have been retired.");
             Application.quitting+=ReportPath;
             configured=true;
-            Debug.Log("Ridge plant path direct");
+            Debug.Log("Ridge plant path routed");
         }
 
-        internal static void Submitted(int direct,int probes)
+        internal static void Submitted(int direct,int probes,int indexed=0)
         {
+            indexedRows+=indexed;
             directRows+=direct;
             probeRows+=probes;
         }
 
         private static void ReportPath()
         {
-            Debug.Log($"Ridge plant submissions indexed=0 direct={directRows} probes={probeRows}");
+            Viewer.FinishReport();
+            Debug.Log($"Ridge plant submissions indexed={indexedRows} direct={directRows} probes={probeRows}");
             Debug.Log($"Plant completion fences={fences} " +
                 $"readbacks={requested} pending={requested-completed} errors={failed} deferredFenceFrames={deferredFrames}");
             Application.quitting-=ReportPath;

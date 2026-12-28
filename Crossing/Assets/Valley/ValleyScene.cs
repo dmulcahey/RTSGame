@@ -53,6 +53,13 @@ namespace Crossing
         private RidgeIdentity[] chartParticipants = Array.Empty<RidgeIdentity>();
         public Material CampusMaterial => fieldWorks;
         internal Material CampusFoliage => fieldTrees;
+        private RidgePlanting.Submissions.HighlandView? highlandSample;
+        internal RidgePlanting.Submissions.HighlandView InspectHighland(Camera lens,DuelView report)
+        {
+            if(!Application.isBatchMode || highlandSample!=null)
+                throw new InvalidOperationException("Expected one offscreen highland sample.");
+            return highlandSample=new RidgePlanting.Submissions.HighlandView(lens,report);
+        }
         private readonly RidgeWaterfront? waterfront;
         private Transform? publicWorks;
         internal Transform? PublicCourts => publicWorks;
@@ -87,6 +94,15 @@ namespace Crossing
                 (dockBank is not { } bank || bank.filter.transform.localToWorldMatrix.isIdentity);
             plants.SetTerrain(exact ? shelfMap : null,lens.transform.position,cuts,occupied);
             plants.SetFootprint(RidgePlanting.ViewerFootprint(lens,mirror),maxProbeFacePixels);
+            if(highlandSample is { } sample)
+            {
+                if(!basin.localToWorldMatrix.isIdentity || !ReferenceEquals(sample.Report,view) ||
+                   !SameSurvey(shelfMap,sample.Report.Layout) || northTrees==null)
+                    throw new InvalidOperationException("Unbound highland survey.");
+                sample.Field=northTrees;
+                plants.Highland=sample;
+                highlandSample=null;
+            }
         }
         private RidgeMap? shelfMap;
         private readonly Transform[] spans = new Transform[ValleyCollapse.Sections];
@@ -506,15 +522,22 @@ namespace Crossing
             Mesh? candidate=null;
             try
             {
-                if(observed.Count!=0)
+                if(bank.surface==null) throw new InvalidOperationException("Cannot modify a frozen public survey.");
+                var clipped=observed.Count==0 ? null : bank.surface.WithoutAprons(observed);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                var admitted=RidgePlanting.LandscapeEnvelope.BeforeApron(bank.ground,bank.original,old,clipped);
+#endif
+                if(clipped!=null)
                 {
-                    if(bank.surface==null) throw new InvalidOperationException("Cannot modify a frozen public survey.");
-                    var clipped=bank.surface.WithoutAprons(observed);
                     candidate=new Mesh { name=bank.original.name };
                     clipped.Upload(candidate,false);
                     owned.Add(candidate);
                 }
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                RidgePlanting.LandscapeEnvelope.BindApron(bank.filter,candidate ?? bank.original,admitted);
+#else
                 bank.filter.sharedMesh=candidate ?? bank.original;
+#endif
             }
             catch
             {
@@ -855,15 +878,43 @@ namespace Crossing
         internal static bool RiverChanged(RidgeMap? before,RidgeMap? after) =>
             before==null ? after!=null : !before.SameSurvey(after);
 
+        // The mirror borrows the dry bank. Watershed tiles use their visible
+        // mesh for picking too. Unregister and unbind either kind before the
+        // next cook, while Unity defers native destruction to frame end.
+        internal static void DetachPicker(MeshCollider picker,Mesh ground,
+            List<(MeshCollider surface,Rect area)> picks)
+        {
+            if(picker.gameObject.activeSelf || !ground || picker.sharedMesh!=ground)
+                throw new InvalidOperationException("Cannot retire an active or unrelated ground mesh.");
+            picks.RemoveAll(r=>r.surface==picker);
+            picker.sharedMesh=null;
+            if(ground.isReadable)ground.UploadMeshData(true);
+        }
+
+        internal static Mesh DetachTile(MeshFilter filter,List<(MeshCollider surface,Rect area)> picks)
+        {
+            if(filter.gameObject.activeSelf) throw new InvalidOperationException("Cannot retire an active terrain tile.");
+            Mesh mesh=filter.sharedMesh;
+            // The tidal picker has already released its separate dry mesh.
+            if(filter.TryGetComponent<MeshCollider>(out var picker) && picker.sharedMesh!=null)
+                DetachPicker(picker,mesh,picks);
+            filter.sharedMesh=null;
+            return mesh;
+        }
+
         private void RetireShelf()
         {
             groundCover?.Retire();
             groundCover=null;
             northTrees=null;
+            SurveyWater.Clear();
             // Destroy is deferred until frame end. Retire the previous picking
             // surfaces synchronously, including shared edges on both banks.
             if(dockBank is { } previous)
             {
+                previous.filter.gameObject.SetActive(false);
+                var picker=previous.filter.GetComponent<MeshCollider>();
+                DetachPicker(picker,previous.ground,ridges);
                 // The active surface retires with northTiles below.
                 if(previous.filter.sharedMesh!=previous.original)
                 {
@@ -875,27 +926,26 @@ namespace Crossing
                 dockBank=null;
             }
             occupied.Clear();
+            observed.Clear();
             // Distant LODs can be children of an earlier entry. Detach
             // children first, including in EditMode with immediate destruction.
             for(int i=northTiles.Count-1;i>=0;i--)
             {
                 var tile=northTiles[i];
                 tile.gameObject.SetActive(false);
-                if (tile.TryGetComponent<MeshCollider>(out var oldCollider))
-                    ridges.RemoveAll(r => r.surface == oldCollider);
-                Mesh mesh = tile.GetComponent<MeshFilter>().sharedMesh;
+                Mesh mesh=DetachTile(tile.GetComponent<MeshFilter>(),ridges);
                 owned.Remove(mesh);
                 RetireNative(mesh);
                 RetireNative(tile.gameObject);
             }
             northTiles.Clear();
-            SurveyWater.Clear();
             landscape = new Bounds();
             foreach (var ridge in ridges) landscape.Encapsulate(ridge.surface.sharedMesh.bounds);
         }
 
         private void BindShelf(RidgeMap next)
         {
+            var retiredBank=dockBank?.surface;
             RetireShelf();
             // The new divide follows the same seeded regional folds as the
             // fine tiles. Equal dimensions alone do not identify a coastline.
@@ -907,7 +957,7 @@ namespace Crossing
             BindSurface(ref upperCurrent,"Current",RiverBanks.UpperSurface(next,SurveyWater),riverMaterial,4);
             BindSurface(ref channelBed,"Channel bed",RiverBanks.Bottom(next).Bake("Channel bed"),
                 fieldStone,basin.gameObject.layer);
-            if (changeEnd && !RiverMirror.Lit) ValleySea.Cut(riverMaterial,next);
+            if ((changeEnd || shoreChanged) && !RiverMirror.Lit) ValleySea.Cut(riverMaterial,next);
             riverEnd=mouth;
             if (changeEnd || shoreChanged)
             {
@@ -950,22 +1000,22 @@ namespace Crossing
             void InstallPage(ValleyMesh page)
             {
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                int pageElements=page.IndexCount;
+                var pageBudget=RidgePlanting.LandscapeEnvelope.BeforePage(pages+1,page);
 #endif
                 var tile=Draw($"Inland stone {pages+1}",page,fieldStone,true);
                 try { northTiles.Add(tile); }
                 catch { DiscardPage(tile); throw; }
                 pages++;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                RidgePlanting.LandscapeEnvelope.Page(pages,pageElements,tile.GetComponent<MeshFilter>().sharedMesh);
+                RidgePlanting.LandscapeEnvelope.Page(pageBudget,tile.GetComponent<MeshFilter>().sharedMesh);
 #endif
             }
             try
             {
-                var (bank,scenery)=ValleyTerrain.Estuary(next,coast,InstallPage,canopy,chart);
+                var (bank,scenery)=ValleyTerrain.Estuary(next,coast,InstallPage,canopy,chart,retiredBank);
                 ValleyMesh.WeatherTidalStone(bank);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                int dryElements=bank.Ground.IndexCount,bankElements=bank.Surface.IndexCount;
+                var allocation=RidgePlanting.LandscapeEnvelope.BeforeBake(bank,pages);
 #endif
                 var ground=bank.Ground.Bake("Tidal approaches",true);
                 Mesh? visual=null;
@@ -977,10 +1027,17 @@ namespace Crossing
                     visual=bank.Surface.Bake("Tidal approaches and waterline strata");
                     shore=Child(visual.name,basin);
                     (filter,collider)=AttachTidalBank(shore.gameObject,ground,visual);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                    // The bank is built before Watch attaches to the ordinary game.
+                    // Prove the actual uploads while failures still retire both meshes.
+                    RidgePlanting.LandscapeEnvelope.Built(next,allocation,collider.sharedMesh,filter.sharedMesh,fieldStone);
+#endif
                     owned.Add(ground);
                     owned.Add(visual);
                     northTiles.Add(shore);
-                    dockBank=(filter,visual,ground,bank.Surface);
+                    // The lobby has no report and can never place a dock.
+                    // Keep its native bank, picker and mirror, not the cutter.
+                    dockBank=(filter,visual,ground,this.chart==null ? null : bank.Surface);
                 }
                 catch
                 {
@@ -991,12 +1048,6 @@ namespace Crossing
                     RetireNative(ground);
                     throw;
                 }
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                // The bank is built before Watch attaches to the ordinary game.
-                // Preserve proof for the restored public faces as well as stills.
-                RidgePlanting.LandscapeEnvelope.Built(next,dryElements,bankElements,
-                    collider.sharedMesh,filter.sharedMesh,fieldStone);
-#endif
                 ConfigureRenderer(shore.gameObject,fieldStone,true);
                 SurveyWater.BindBank(filter,visual,collider,fieldStone);
                 var bounds=ground.bounds;
@@ -1447,6 +1498,11 @@ namespace Crossing
                 throw new InvalidOperationException("Another landscape cut awaits deferred destruction.");
         }
 
+        // The reference map can itself be played. Its lobby upload has no
+        // editable shore, so even that transition must acquire a fresh one.
+        internal static bool NeedsShelf(RidgeMap? current,RidgeMap next,bool fromLobby,bool toMatch) =>
+            !SameSurvey(current,next) || fromLobby && toMatch;
+
         internal void BindSurvey(DuelView? state)
         {
             if(retired || ValleyComposite.Outstanding)
@@ -1463,7 +1519,7 @@ namespace Crossing
                     return;
                 }
                 var layout=state?.Layout ?? RidgeMap.Reference;
-                bool rebuild=!SameSurvey(shelfMap,layout);
+                bool rebuild=NeedsShelf(shelfMap,layout,chart==null,state!=null);
                 if(rebuild)
                 {
                     // Deferred Destroy must run between heavyweight shelf cuts.
@@ -1516,7 +1572,11 @@ namespace Crossing
                         throw;
                     }
                 }
-                else if (state==null) northTrees?.ClearOccupied();
+                else if (state==null)
+                {
+                    northTrees?.ClearOccupied();
+                    if(dockBank is { } bank)dockBank=(bank.filter,bank.original,bank.ground,null);
+                }
                 if (chart==null || state==null) return;
                 chartSeat=state.Seat;
                 chartPaired=state.Paired;
@@ -1714,6 +1774,14 @@ namespace Crossing
             ground.SetFloat("_BallastMetres",ballast);
             ground.SetTexture("_Ballast",Load<Texture2D>("BankBallast"));
             ground.SetTexture("_BallastResponse",Load<Texture2D>("BankBallastResponse"));
+            // Ground 024 has no published span. Scale its sticks and leaf
+            // fragments at 2.4 m. Stony Dirt Path uses its surveyed width.
+            ground.SetFloat("_LoamMetres",2.400f);
+            ground.SetTexture("_Loam",Load<Texture2D>("BankLoam"));
+            ground.SetTexture("_LoamResponse",Load<Texture2D>("BankLoamResponse"));
+            ground.SetFloat("_TrackBedMetres",2.170f);
+            ground.SetTexture("_TrackBed",Load<Texture2D>("BankTrackBed"));
+            ground.SetTexture("_TrackBedResponse",Load<Texture2D>("BankTrackBedResponse"));
             Register(ground);
             Register(wood);
             Register(trees);

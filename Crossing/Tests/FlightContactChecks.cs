@@ -97,7 +97,7 @@ namespace Crossing
 
         // Search the surveyed shoreline used by player placement, including
         // oblique faces. The cant is relative to each face's own normal.
-        internal static (ShoreSite Dock,(int X,int Y) Gun) FlightPier(
+        internal static (ShoreSite Dock,(int X,int Y) Gun,(int X,int Y) Crew) FlightPier(
             RidgeMap map,int owner,int cant,bool approach)
         {
             var sea=map.Coast;
@@ -127,17 +127,22 @@ namespace Crossing
                     return map.Grade(support.X,support.Y)<RidgeCoast.Water+821;
                 }
                 if(!Exposed(row) || rear!=row && !Exposed(rear)) continue;
-                if(approach)
-                {
-                    if(!RidgeConvoy.Clear(map,Hull.Patrol,start.X,start.Y,stand.X,stand.Y)) continue;
-                }
-                else if(!RidgeConvoy.Fits(map,Hull.Worker,s.Service.X,s.Service.Y)) continue;
+                if(approach && !RidgeConvoy.Clear(map,Hull.Patrol,start.X,start.Y,stand.X,stand.Y)) continue;
                 if(owner==0 && cant==0)
                 {
                     var lip=s.At(0,-16500);
                     if(!sea.Wet(lip.X,lip.Y)) continue;
                 }
-                return (s,start);
+                if(approach) return (s,start,default);
+                // Construction can finish beside an apron with a blocked
+                // central station. Use a real face clear of the staged gun.
+                var lot=RidgeSiting.Site(map,0,owner,Hull.Dock,s.X,s.Y,s.Heading);
+                int gap=map.Scale.Gap(Hull.Worker,Hull.Patrol);
+                var faction=owner==0 ? Side.FarShore : Side.Custodians;
+                foreach(var q in RidgeSiting.WorkFaces(map,lot))
+                    if(RidgeConvoy.Fits(map,Hull.Worker,q.X,q.Y) &&
+                        !Duel.BlocksFoundation(lot,faction,Hull.Worker,q.X,q.Y,0) &&
+                        Battlefield.Length(start.X-q.X,start.Y-q.Y)>=gap) return (s,start,q);
             }
             throw new InvalidOperationException($"No legal Dock contact on bank {owner}/{cant}, approach {approach}");
         }
@@ -152,7 +157,7 @@ namespace Crossing
             var game=DockTrial(rules);
             int seat=1-owner;
             var layout=game.View(seat).Layout;
-            var (shore,start)=FlightPier(layout,owner,heading,true);
+            var (shore,start,_)=FlightPier(layout,owner,heading,true);
             int dock=game.StageScaleActor(owner,Hull.Dock,(shore.X,shore.Y),shore.Heading);
             int gun=game.StageScaleActor(seat,Hull.Patrol,start);
             var view=game.View(seat);
@@ -347,9 +352,12 @@ namespace Crossing
         internal void CheckDockSections(int seat,RidgeConfig rules)
         {
             using var staged=new Scenario.Edit(this);
-            var (shore,position)=DuelChecks.FlightPier(layout,seat,DuelChecks.DockCant(seat),false);
+            var (shore,position,face)=DuelChecks.FlightPier(layout,seat,DuelChecks.DockCant(seat),false);
+            var centre=shore.Service;
+            if(seat==1 && (face==centre || RidgeConvoy.Fits(layout,Hull.Worker,centre.X,centre.Y)))
+                throw new InvalidOperationException("Lost obstructed Custodian service point");
             var dock=RidgeAdd(seat,Hull.Dock,(shore.X,shore.Y),heading:shore.Heading);
-            var worker=RidgeAdd(seat,Hull.Worker,shore.Service);
+            var worker=RidgeAdd(seat,Hull.Worker,face);
             var gun=RidgeAdd(1-seat,Hull.Patrol,position);
             dock.State=worker.State=Work.Build;
             dock.BuildTicks=dock.ConstructionTicks=1;

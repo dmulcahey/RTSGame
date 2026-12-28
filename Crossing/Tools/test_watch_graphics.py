@@ -10,12 +10,83 @@ from test_feature_evidence import BATCH
 
 
 class GraphicsReceipt(unittest.TestCase):
+    def test_terrain_budget_and_apron_binding(self):
+        # Watch cross-checks logical allocations without creating native
+        # meshes. Update with MeshData layout or admission changes.
+        import watch
+        def receipt(bank=17143380, dry=7320609, inland=6612096, dv=4000000,
+                    bv=9000000, apron=False, cube=False):
+            # Stage vertex and page loads around the actual 8AA64E86 counts.
+            dw, bw = (2 if dv <= 65535 else 4), (2 if bv <= 65535 else 4)
+            stage = "APRON" if apron else "SOURCE"
+            size = (dv+bv)*44 + dry*dw + bank*bw
+            return (f"LANDSCAPE {stage} dry={dry} bank={bank} inland={inland} pages={(inland+65534)//65535} "
+                    f"dryVertices={dv} bankVertices={bv} stride=44 dryWidth={dw} bankWidth={bw} "
+                    f"uploadBytes={size} limit=2147483647\n"
+                    f"LANDSCAPE STATIC cube={cube} views=1 bank={bank//3} inland={inland//3} color=1\n")
+        good = receipt()
+        last = 25165821-7320609
+        for row in (good, receipt(last), receipt(inland=25165695-17143380),
+                    receipt(6, 3, 3, 65535, 65536)):
+            watch.terrain_uploads(row, live=False)
+        cut = receipt(17143383, apron=True)
+        restored = good.splitlines(True)[1].replace("cube=False","cube=True")
+        watch.terrain_uploads(good+cut+restored+good, live=True)
+        for row in ("", receipt(last+3), receipt(inland=25165698-17143380),
+                    receipt(dry=8388609, bank=14000001), receipt(bv=26000000), receipt(bank=17143381),
+                    good.replace("limit=2147483647","limit=395999999"), good.replace("stride=44","stride=40"),
+                    good.replace("bankWidth=4","bankWidth=2"), good.replace("uploadBytes=","uploadBytes=1"),
+                    good.replace("pages=101","pages=100"), good.replace("bank=5714460","bank=5714461"),
+                    good+cut, good+good, good.splitlines()[0]):
+            with self.subTest(row=row[:110]), self.assertRaises(ValueError):
+                watch.terrain_uploads(row, live=False)
+        for row in (cut, good+cut.replace("dry=7320609","dry=7320606"),
+                    good+receipt(17143383, apron=True, dv=3999999),
+                    good+cut+restored.replace("bank=5714460","bank=5714461")):
+            with self.assertRaises(ValueError):
+                watch.terrain_uploads(row, live=True)
+
+    def test_landscape_queue_preserves_admission_and_running_timeout(self):
+        # A previous view plus the memory recheck exhausted 90s before the
+        # second player even started. Mock the queue, never a real GPU job.
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch, Mock
+        import watch
+        args = SimpleNamespace(landscape="paired", gpu=False, timing=False, replay=None,
+                               sequence=None, metal_walkers="production", timeout=180)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch.object(watch, "player_environment", side_effect=lambda *_: {}))
+        self.enterContext(patch.object(watch, "watch_defaults"))
+        self.enterContext(patch.object(watch.isolation, "check"))
+        slot = self.enterContext(patch.object(watch.isolation, "slot"))
+        child = self.enterContext(patch.object(watch.isolation, "command", side_effect=TimeoutError))
+        ready = Mock(return_value="arm64")
+        def run():
+            watch.capture(args, folder, {}, None, ready)
+        with self.assertRaises(TimeoutError):
+            run()
+        self.assertEqual(slot.call_args.args, ("player", 5400))
+        self.assertTrue(slot.call_args.kwargs["landscape"])
+        ready.assert_called_once()
+        self.assertEqual(child.call_args.kwargs["timeout"], 180)
+        self.assertEqual(child.call_args.kwargs["memory_trace"], folder/"player-memory.jsonl")
+        child.reset_mock()
+        ready.side_effect = ValueError("changed during admission")
+        with self.assertRaisesRegex(ValueError, "changed during admission"):
+            run()
+        slot.side_effect = SystemExit("landscape headroom")
+        with self.assertRaisesRegex(SystemExit, "landscape headroom"):
+            run()
+        child.assert_not_called()
+
     def test_receiver_camera_uses_admitted_fresh_map(self):
         import watch
         # Keep all camera samples bound to the measured widths.
         # A swapped size would use the wrong plant and receiver budget.
-        for seed, compact, code in ((905595137, False, "46E751A8"), (615, True, "DCB48A8C"),
-                                    (68231, False, "347CF298"), (249806689, True, "B7E5A630")):
+        for seed, compact, code in ((905595137, False, "5B6A9163"), (615, True, "C4D94BD7"),
+                                    (68231, False, "44F59D67"), (249806689, True, "48CCD3FB")):
             with self.subTest(seed=seed):
                 self.assertEqual(watch.landscape_board(seed, compact), (code, 3026 if compact else 3506, 1442))
                 for bad in ((seed, not compact), (seed, int(compact)), (str(seed), compact)):
@@ -106,6 +177,18 @@ class GraphicsReceipt(unittest.TestCase):
 
     # Deliberately staged receipts. A plausible camera list or a mirror flag
     # alone does not prove the submitted work on either side of the turn.
+    def test_plant_grant_expires_on_leaving_play(self):
+        import watch
+        from test_watch_experiment import ROUTED_PLANTS
+        _,_,selection,route,packed,*_ = ROUTED_PLANTS.splitlines()
+        mixed=packed.replace("indexedMirror=0 plan=direct","indexedMirror=1 plan=indexed")
+        lobby=packed.replace("plan=direct","plan=lobby")
+        self.assertEqual(watch.live_plant_work(route,mixed,selection,True,False),(2,False,1))
+        self.assertEqual(watch.live_plant_work(route,lobby,selection,True,True),(2,False,0))
+        for evidence,idle in ((mixed,True),(lobby,False)):
+            with self.assertRaises(ValueError):
+                watch.live_plant_work(route,evidence,selection,True,idle)
+
     def test_cliff_mirror_witnesses(self):
         import watch
 
@@ -123,8 +206,8 @@ class GraphicsReceipt(unittest.TestCase):
                           "rejectedAfterSelection=0 submittedRows=5 draws=2 indices=15 casterIndices=9 "
                           f"directColorIndices=6 reflectedColorIndices={colour} directCasterIndices=6 "
                           f"reflectedCasterIndices={colour}",
-                          "PILOT PLANTS DIRECT rows=5 batches=2 indices=15 casters=9 "
-                          "allocatedPoseBytes=1 catalogueRows=0"])
+                          "PILOT PLANTS PACKED rows=5 batches=2 indices=15 casters=9 "
+                          "allocatedPoseBytes=320 catalogueRows=0 indexedMain=0 indexedMirror=0 plan=direct"])
             for slot in slots:
                 lines.extend([f"PILOT CAMERA slot={slot} mirror={slot == 3} begin frame={frame}",
                               f"PILOT CAMERA slot={slot} marker=sent frame={frame}"])

@@ -15,10 +15,37 @@ namespace Crossing.Editor
             if (!valid) throw new InvalidOperationException(message);
         }
 
+        private static void LandscapeReplantsOnlyItsOwnSurvey()
+        {
+            // A production opening precomputes timber for approach selection.
+            // Comparing only crowns misses a copied stem index on the new ground.
+            var source=RidgeMap.Generate(615,true);
+            var roots=source.HighlandForest().ToArray();
+            var fresh=source.LandscapeCanopy(static (_,_)=>-1000);
+            var changed=fresh.HighlandForest().ToArray();
+            Check(fresh.SameSurvey(source) && roots.Length>0 && changed.Length>0 &&
+                !changed.SequenceEqual(roots),"Forest retained its original sockets.");
+            var occupied=fresh.WithSites(Array.Empty<RidgeSite>());
+            var point=changed.First(t=>!source.HighlandRoot(t.X,t.Y));
+            Check(occupied.HighlandRoot(point.X,point.Y) &&
+                roots.SequenceEqual(source.HighlandForest()),"Shared timber escaped its layout.");
+            bool refused=false;
+            try { _=fresh.LandscapeCanopy(static (_,_)=>1000); }
+            catch(InvalidOperationException) { refused=true; }
+            Check(refused,"Accepted nested population study.");
+        }
+
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
-        public void PlantWorkBoundsAndDelayedCompletion() => RidgePlanting.CheckSubmissionBudget();
+        public void PlantWorkBoundsAndDelayedCompletion()
+        {
+            RidgePlanting.CheckSubmissionBudget();
+            // A clipped or withdrawn member must never survive in a far stand.
+            // Exercise the same projected limits and resident grants without a GPU.
+            RidgePlanting.CheckHorizonScale();
+            RidgePlanting.CheckCanopyMass();
+        }
 
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
@@ -727,28 +754,32 @@ namespace Crossing.Editor
             Check(rear>0,"Tidal clipping erased the dry rear planting on "+chart.Code);
         }
 
+        // Inspect the entire centre line against actual grade on every
+        // native level. The measured contact is below grade by the socket
+        // inset and at most two bed deviations. Never infer a kit from tilt.
+        private static bool DeadwoodSeated(RidgeMap chart,Matrix4x4 m,
+            (Bounds[] boxes,Vector3 factor) timber)
+        {
+            var pose=RidgePlanting.PlantPose(m,timber.factor);
+            foreach (var box in timber.boxes)
+            for (int j=0;j<=8;j++)
+            {
+                var p=pose.MultiplyPoint3x4(Vector3.up*(box.size.y*j*.125f));
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*p.x);
+                int y=chart.MainY-Mathf.RoundToInt(1000*p.z);
+                int depth=chart.Grade(x,y)-Mathf.RoundToInt(1000*p.y);
+                // Millimetre sampling of the support tangent admits rounding
+                // on either side of a survey edge, never a raised sleeper.
+                if (depth<60 || depth>235 || chart.RiverWet(x,y)) return false;
+            }
+            return true;
+        }
+
         // A branch may overhang the neighbouring soil. Its root must
         // belong to the actual surveyed stand, outside any open inlet.
         private static void CheckEstuaryWoods(RidgeMap chart,Material foliage,Transform root,
             Func<string,(Bounds[] boxes,Vector3 factor)> native)
         {
-            // A tilted standing sapling is not a fallen bole. Read the
-            // native top from every level and check the centre line from
-            // root to tip against the same surveyed triangles as travel.
-            bool Seated(Matrix4x4 m)
-            {
-                var (boxes,factor)=native("Fir");
-                var pose=RidgePlanting.PlantPose(m,factor);
-                foreach (var box in boxes)
-                for (int j=0;j<=8;j++)
-                {
-                    var p=pose.MultiplyPoint3x4(Vector3.up*(box.max.y*j*.125f));
-                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(1000*p.x);
-                    int y=chart.MainY-Mathf.RoundToInt(1000*p.z);
-                    if (Mathf.Abs(1000*p.y-chart.Grade(x,y))>115) return false;
-                }
-                return true;
-            }
             float stock=Math.Min(RidgeScale.For(Side.Custodians,Hull.Patrol).HeightM,
                 RidgeScale.For(Side.FarShore,Hull.Patrol).HeightM);
             Check(!EmbeddedChips(Matrix4x4.identity,.065f,stock,native("BeachcombOre")),
@@ -801,6 +832,7 @@ namespace Crossing.Editor
                     var outer=chart.Grove(bank,id);
                     if (chart.GroveBodies(bank,id).Length>1) clusters++;
                     Vector3? windfall=null;
+                    int deadwood=0;
                     for (int i=0;i<trunks.Count;i++)
                     {
                         var (key,m)=trunks[i];
@@ -815,7 +847,8 @@ namespace Crossing.Editor
                         int y=chart.MainY-Mathf.RoundToInt(m.m23*1000);
                         int sink=chart.Grade(x,y)-Mathf.RoundToInt(m.m13*1000);
                         bool canopy=key.EndsWith("Leaf",StringComparison.Ordinal) || key is "FirWide" or "LarchWide" or "Fir";
-                        Check(m.determinant>0 && (canopy ? sink is >=65 and <=549 : sink==65) &&
+                        bool sleeper=key is "FallenTrunk" or "RootCluster";
+                        Check(m.determinant>0 && (canopy ? sink is >=65 and <=549 : sleeper ? sink is >=65 and <=148 : sink==65) &&
                             Fits(m,bank,id),$"Estuary {chart.Code} unsupported {key} at {x},{y}.");
                         Check(key is not ("Larch" or "LarchSlim" or "FirSlim"),
                             "Coarse conifer returned to a playable Estuary clearing.");
@@ -824,19 +857,25 @@ namespace Crossing.Editor
                             Check(EmbeddedChips(m,.065f,stock,native(key)),"Loose or buried woodland scree.");
                             gravel++;
                         }
-                        else if (key=="Fir" && Mathf.Abs(m.m11)<.4f*m.GetColumn(1).magnitude)
+                        else if (sleeper)
                         {
-                            Check(Seated(m),"A windfall missed its grade.");
+                            Check(DeadwoodSeated(chart,m,native(key)),$"A {key} missed its grade at {x},{y}.");
+                            deadwood++;
                             windfall=(Vector3)m.GetColumn(3);
                             if (fallen++==0)
                             {
                                 var raised=m;
                                 raised.m13+=.3f;
-                                Check(!Seated(raised),"An airborne windfall passed as seated.");
+                                Check(!DeadwoodSeated(chart,raised,native(key)),"An airborne windfall passed as seated.");
+                                var buried=m;
+                                buried.m13-=.3f;
+                                Check(!DeadwoodSeated(chart,buried,native(key)),"A buried windfall passed as seated.");
                             }
                         }
                         else if (key is "LarchWide" or "FirWide" or "Fir")
                         {
+                            Check(Mathf.Abs(m.m11)>.4f*m.GetColumn(1).magnitude,
+                                "A living conifer returned as a windfall.");
                             forms.Add(key);
                             saplings++;
                         }
@@ -853,8 +892,8 @@ namespace Crossing.Editor
                     else Check(!field.TryTrunk(Vector3.zero,true,out _,out _),
                         "A canopy gap supplied an imaginary cutting socket.");
                     // At the terminal tier the broadleaf proxy carries both
-                    // trunk and leaves. Verify every actual planted pose still
-                    // submits. This is not a claim about pixel coverage.
+                    // trunk and leaves. Only dedicated deadwood has a
+                    // positive cutoff among the remaining single draws.
                     field.Add(leaves,root);
                     if (trunks.Count>0 && windfall is Vector3 near)
                         Check(field.TryTrunk(near,true,out var standing,out _) &&
@@ -875,14 +914,19 @@ namespace Crossing.Editor
                         if (paired) casting+=count;
                         submitted+=count;
                     });
-                    Check(submitted==plants.Count && casting==trunks.Count,
+                    Check(submitted==plants.Count-deadwood && casting==trunks.Count,
                         "Terminal tier lost or duplicated a woodlot crown or caster.");
-                    // Moving the complete stand outside both frusta must
-                    // still avoid every distant submission, including shade.
+                    // Camera bounds alone cannot prove that a shadow misses
+                    // all receivers. Keep only the paired distant casters.
                     var away=(Plane[])box.Clone();
                     away[0]=new Plane(Vector3.right,-span*3);
-                    field.Inspect(Vector3.up*span,.0001f,away,(_,_,_,_,count)=>
-                        Check(count==0,"A remote grove stayed resident as a distant caster."));
+                    int remote=0;
+                    field.Inspect(Vector3.up*span,.0001f,away,(settings,mesh,_,_,count)=>{
+                        Check(proxies.Contains(mesh) && settings.shadowCastingMode==ShadowCastingMode.On,
+                            $"A remote non-caster escaped clipping ({mesh.name}, {settings.shadowCastingMode}).");
+                        remote+=count;
+                    });
+                    Check(remote==casting,$"Distant shadows lost without receiver proof ({remote}/{casting}).");
                     terminal+=submitted;
                     // Deliberately put a stem inside the enclosing rectangle
                     // at a corner that misses the union of the true bodies.
@@ -968,7 +1012,7 @@ namespace Crossing.Editor
             var counts=new int[RidgeMap.Banks];
             var sedges=new int[RidgeMap.Banks];
             var ferns=new int[RidgeMap.Banks];
-            int flowers=0,gravel=0;
+            int flowers=0,gravel=0,plates=0,sleepers=0;
             var highland=new HashSet<(int x,int y)>();
             var slopes=new int[RidgeMap.Banks];
             foreach (var (x,y,_,_) in chart.HighlandForest())
@@ -986,6 +1030,13 @@ namespace Crossing.Editor
                 int sink=chart.Grade(x,y)-Mathf.RoundToInt(m.m13*1000);
                 Check(m.determinant>0,$"Degenerate planting {key} on {chart.Code}.");
                 pending.Remove((key,m));
+                if (key is "RootCluster" or "FallenTrunk")
+                {
+                    Check(DeadwoodSeated(chart,m,native(key)),$"A {key} missed its highland bed at {x},{y}.");
+                    if (key=="RootCluster") plates++;
+                    else sleepers++;
+                    continue;
+                }
                 if(key.EndsWith("Wood",StringComparison.Ordinal) || key is "Fir" or "FirWide" or "LarchWide")
                 {
                     Check(sink is >=65 and <=549 && !chart.RiverWet(x,y),
@@ -1030,8 +1081,9 @@ namespace Crossing.Editor
             for(int bank=0;bank<RidgeMap.Banks;bank++)
                 Check(slopes[bank]>0 && sedges[bank]>0 && ferns[bank]>0,"Missing highland or mixed sward on bank "+bank);
             Check(highland.Count==0 && pending.Count==0,$"Missing {highland.Count} highland roots or {pending.Count} seeded plants.");
+            Check(plates>0 && sleepers>0,"Missing exposed roots or highland deadwood on "+chart.Code);
             Check(flowers>0 && gravel>0,"No flowering margin or settled meadow chips on "+chart.Code);
-            Debug.Log($"Field mantle {chart.Code} west={counts[0]} east={counts[1]} gravel={gravel} wetChecks={rejectedWet} "+
+            Debug.Log($"Field mantle {chart.Code} plates={plates} sleepers={sleepers} west={counts[0]} east={counts[1]} gravel={gravel} wetChecks={rejectedWet} "+
                 $"sedges={sedges[0]}/{sedges[1]} ferns={ferns[0]}/{ferns[1]} blooms={flowers}.");
         }
 
@@ -1040,6 +1092,7 @@ namespace Crossing.Editor
 #endif
         public static void SurveyWoodlotsKeepTheirGroundAndCover()
         {
+            LandscapeReplantsOnlyItsOwnSurvey();
             var map=RidgeMap.Generate(68231).WithSites(Array.Empty<RidgeSite>());
             var root=new GameObject("Woodlot inspection");
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));

@@ -201,6 +201,36 @@ namespace Crossing
         }
     }
 
+    // Candidate searches need the largest legal radius. A target inside that
+    // envelope still needs the actual drop from the eye to the contacted face.
+    // A remote observer can disclose a target but cannot extend this gun.
+    internal readonly struct RidgeFireRange
+    {
+        internal readonly int Flat,Limit;
+        internal RidgeFireRange(RidgeConfig config,int weapon,int ordinary)
+        {
+            Flat=ordinary;
+            Limit=ordinary<weapon && ordinary>0 && config.Fog
+                ? Math.Min(weapon,RidgeTactics.MaximumSight(config,ordinary)) : ordinary;
+        }
+
+        internal int Radius(RidgeConfig config,RidgeMap map,int x,int y,in RidgeShotLine shot) =>
+            Limit==Flat || shot.Square<=(long)Flat*Flat ? Flat :
+                Math.Min(Limit,RidgeTactics.Elevated(config,map,x,y,shot.TX,shot.TY,Flat));
+
+        internal bool Contains(RidgeConfig config,RidgeMap map,int x,int y,in RidgeShotLine shot)
+        {
+            long d=shot.Square;
+            if(Limit<=0 || d>(long)Limit*Limit) return false;
+            if(d<=(long)Flat*Flat) return true;
+            int radius=Radius(config,map,x,y,shot);
+            return d<=(long)radius*radius;
+        }
+
+        internal bool Within(RidgeConfig config,RidgeMap map,int x,int y,in RidgeShotLine shot) =>
+            Contains(config,map,x,y,shot) && map.FireLine(shot.X,shot.Y,shot.TX,shot.TY);
+    }
+
     public static partial class RidgeTargeting
     {
         internal static RidgeShotLine Line(Contact source,Contact target)
@@ -250,8 +280,22 @@ namespace Crossing
         public static (int X,int Y,int TX,int TY,bool InReach) Shot(DuelView view,Contact source,Contact target)
         {
             var p=FireLine(view,source,target);
-            return (p.X,p.Y,p.TX,p.TY,p.Within(view.Layout,source.Reach));
+            return (p.X,p.Y,p.TX,p.TY,GunRange(view,source).Within(view.Config,view.Layout,source.X,source.Y,p));
         }
+
+        // Never infer another seat's optics or scoped weapon attributes.
+        internal static RidgeFireRange GunRange(DuelView view,Contact source) =>
+            GunRange(view.Config,view.Seat,source);
+
+        internal static RidgeFireRange GunRange(RidgeConfig config,int viewer,Contact source)
+        {
+            int weapon=source.Seat==viewer && source.Reach>0
+                ? (source.ActorStats??config).Range(source.Kind) : source.Reach;
+            return new RidgeFireRange(config,weapon,source.Reach);
+        }
+
+        public static bool Within(DuelView view,Contact source,int x,int y) =>
+            GunRange(view,source).Within(view.Config,view.Layout,source.X,source.Y,PointLine(source,x,y));
 
         public static bool Within(RidgeMap map,Contact source,Contact target,int reach) =>
             Line(source,target).Within(map,reach);
@@ -279,8 +323,8 @@ namespace Crossing
                 var campus=view.WorksFor(owner);
                 if(campus.Health<=0) continue;
                 var side=view.FactionOf(owner);
-                if(WorksLine(view.Layout,RidgeBody.From(gun),campus,owner,side)
-                    .Within(view.Layout,gun.Reach)) return true;
+                var shot=WorksLine(view.Layout,RidgeBody.From(gun),campus,owner,side);
+                if(GunRange(view,gun).Within(view.Config,view.Layout,gun.X,gun.Y,shot)) return true;
             }
             return false;
         }
@@ -377,8 +421,8 @@ namespace Crossing
                 other.BuildTicks!=0,target,out up);
 
         private bool InWorksRange(Unit u,int seat) =>
-            Hostile(u.Seat,seat) && RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat])
-                .Within(CurrentPassages,LiveReach(u));
+            Hostile(u.Seat,seat) && LiveFireRange(u).Within(Config,CurrentPassages,u.MapX,u.MapY,
+                RidgeTargeting.WorksLine(layout,CombatBody(u),works[seat],seat,sides[seat]));
 
         private bool CoversFrom(Unit u,Unit other,in RidgeBody target,int x,int y,int reach,RidgeMap known)
         {
