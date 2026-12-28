@@ -847,7 +847,7 @@ namespace Crossing
                 internal readonly Hull Kind;
                 // The roster version binds the immutable seat and identity.
                 // Keep mobility, terrain and reuse in the existing flag byte.
-                private const byte Moving=1,TerrainBits=3<<1,NewList=1<<3,Wait=1<<4;
+                private const byte Moving=1,TerrainBits=3<<1,NewList=1<<3,Wait=1<<4,Passing=1<<5;
                 private byte flags;
                 internal readonly bool Mobile => (flags&Moving)!=0;
                 internal Clearance Terrain
@@ -870,6 +870,16 @@ namespace Crossing
                 // A short cached horizon limits both rebuilds and the
                 // number of speculative neighbors in a dense crossing.
                 internal const int PassingStrides=4;
+                internal readonly bool Turning => (flags&Passing)!=0;
+
+                // Reserve the next possible tangent before workers gather
+                // neighbors. This is only a renewal hint. The ordered pass
+                // still checks the actual endpoints and publishes escapes.
+                internal readonly bool CoversTurn(double x,double y,int speed)
+                {
+                    double stride=(double)speed/Rate;
+                    return x-L>=stride && R-x>=stride && y-T>=stride && B-y>=stride;
+                }
 
                 internal TravelBox(Unit u,int distance,bool moves,double sx,double sy)
                 {
@@ -888,6 +898,7 @@ namespace Crossing
                     // still goes through Moved before the next reader.
                     if(routed && u.Turn!=0 && !RidgeStats.Marine(Kind))
                     {
+                        flags|=Passing;
                         long goal=Math.Max(Math.Abs((long)tx-x),Math.Abs((long)ty-y));
                         int steps=(int)Math.Ceiling((double)PassingStrides*u.Speed/Rate+.5);
                         int reach=(int)Math.Min(Math.Min(distance,steps),Math.Max(1,goal));
@@ -1423,6 +1434,12 @@ namespace Crossing
                     }
                     ref var box=ref boxes[i];
                     bool keep=reuse && box.CoversPose(mobile,sx,sy);
+                    // When an escape already invalidates the neighborhood,
+                    // recenter a passing member near its limit on the same
+                    // cut. A quiet neighborhood keeps its full cached life.
+                    if(keep && (touchedCount!=0 || allChanged) && box.Turning &&
+                        !box.CoversTurn(sx,sy,hot.Speed[cut==null ? row : hot.RosterRow(i)]) && EscapedNear(box))
+                        keep=false;
                     if(!keep)
                     {
                         if(reuse) MarkChangedRoute(box);

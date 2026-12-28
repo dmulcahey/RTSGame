@@ -1401,6 +1401,30 @@ namespace Crossing
                     ConflictRows(a,stride,0,true,cut,null)!=null ||
                     TravelNeighborhoods.Visits!=0 || !grid.Alone(0))
                     throw new InvalidOperationException("Passing stride kept a remote blocker");
+
+                // A last covered turn stays valid while the area is quiet.
+                // When the nearby blocker leaves its own bounds, renew the
+                // turn on that same cut before preparing the next lists.
+                a.Y=sign*reach;
+                grid.Moved(this,0,a,0,0);
+                if(TravelNeighborhoods.Escaped!=0)
+                    throw new InvalidOperationException("Spent passing margin reported an early escape");
+                cut[0]=(a.X,a.Y);
+                Build();
+                if(TravelNeighborhoods.Changed!=0)
+                    throw new InvalidOperationException("Quiet turn lost its cached envelope");
+                b.X=a.X; b.Y=a.Y+sign*(gap+stride-1);
+                grid.Moved(this,1,b,cut[1].X,cut[1].Y);
+                cut[1]=(b.X,b.Y);
+                Build();
+                double edge=a.Y+sign*stride;
+                if(TravelNeighborhoods.Changed!=2 || !grid.OnRoute(0,a.Kind,cut[0],a.X,edge) ||
+                    ConflictRows(a,a.X,edge,true,cut,grid,0)!=b || ConflictRows(a,a.X,edge,true,cut,null)!=b)
+                    throw new InvalidOperationException("Passing preview outlived its next full tangent");
+                a.Y+=sign*(reach+2);
+                grid.Moved(this,0,a,cut[0].X,cut[0].Y);
+                if(TravelNeighborhoods.Escaped!=1)
+                    throw new InvalidOperationException("Renewed passing margin suppressed an overrun");
             }
         }
 
@@ -3807,14 +3831,28 @@ namespace Crossing
             var direct=start.Fork(game.Tick);
             direct.UseCandidateScans(blockers:true,shooters:true);
             long hits=0,changed=0,queries=0,clipped=0,visits=0,sweeps=0,passed=0,second=0,blocked=0,attempts=0;
+            // Independent seat streams on each side of the comparison.
+            // Cold-decode the first full packet per feed. Subsequent reads
+            // still check every survey field and all live private state.
+            var feeds=Enumerable.Range(0,game.SeatCount)
+                .Select(_=>(Indexed:new SeatReceiver(),Direct:new SeatReceiver())).ToArray();
             for(int i=0;i<Duel.Rate;++i)
             {
                 game.Step(); direct.Step();
                 var w=game.TravelNeighborhoods;
                 Require(game.SaveState().SequenceEqual(direct.SaveState()),$"Opposing files diverged at {i}");
                 for(int seat=0;seat<game.SeatCount;++seat)
-                    Require(SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(direct.View(seat))),
+                {
+                    var feed=feeds[seat];
+                    var packet=feed.Indexed.Read(game.View(seat),out var received);
+                    var expected=feed.Direct.Read(direct.View(seat),out var reference);
+                    Require(received.Seat==seat && reference.Seat==seat && packet.SequenceEqual(expected),
                         $"Crossing changed seat {seat} at {i}");
+                    if(i!=0) continue;
+                    int wrong=(seat+1)%game.SeatCount;
+                    RejectRecording(()=>feed.Indexed.Read(game.View(wrong)),"wrong indexed crossing seat");
+                    RejectRecording(()=>feed.Direct.Read(direct.View(wrong)),"wrong direct crossing seat");
+                }
                 hits+=w.MaskHits; changed+=w.MaskChanges; queries+=w.DirectQueries+w.Fallback;
                 clipped+=w.Clipped; visits+=w.Visits; sweeps+=w.Sweeps;
                 blocked+=w.Blocked; attempts+=w.Passing; passed+=w.Passed; second+=w.SecondPassed;
