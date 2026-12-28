@@ -254,6 +254,17 @@ namespace Crossing
         }
 #endif
 
+        // A later failed disposer must never retry a successful shared
+        // lease. The page and its charge survive until every column releases.
+        internal static void ReleaseColumns(IDisposable?[] storage)
+        {
+            for(int i=0;i<storage.Length;i++)
+            {
+                storage[i]?.Dispose();
+                storage[i]=null;
+            }
+        }
+
         private sealed class Page
         {
             private readonly RidgeMetalFrame owner;
@@ -393,8 +404,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 Observe();
 #endif
-                foreach (var item in Storage) item?.Dispose();
-                Array.Clear(Storage,0,Storage.Length);
+                ReleaseColumns(Storage);
                 Materials=null;
                 Source=null;
                 Released=true;
@@ -455,7 +465,8 @@ namespace Crossing
             public void Dispose()
             {
                 if (Readers==0) throw new InvalidOperationException("Duplicate walker input release.");
-                if (--Readers==0 && Retired) Data.Dispose();
+                if (Readers==1 && Retired) Data.Dispose();
+                Readers--;
             }
         }
 
@@ -516,7 +527,9 @@ namespace Crossing
                 if (Dirty.IsCreated) Dirty.Dispose();
                 if (Prior.IsCreated) Prior.Dispose();
                 Patches?.Dispose();
+                Patches=null;
                 Slots?.Dispose();
+                Slots=null;
                 Buffer.Dispose();
             }
         }

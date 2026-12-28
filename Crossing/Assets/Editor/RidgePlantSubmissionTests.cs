@@ -11,6 +11,32 @@ namespace Crossing.Editor
 {
     public sealed class RidgePlantSubmissionTests
     {
+        private sealed class Column : IDisposable
+        {
+            private readonly bool fail;
+            internal int Calls;
+            internal Column(bool fail=false) { this.fail=fail; }
+            public void Dispose()
+            {
+                Calls++;
+                if(fail && Calls==1) throw new InvalidOperationException("Injected plant column failure.");
+            }
+        }
+
+        private static void CheckColumnCleanup()
+        {
+            var left=new Column();
+            var middle=new Column(true);
+            var right=new Column();
+            IDisposable?[] columns={left,middle,right};
+            Stream.Cleanup.Finish(()=>RidgeMetalFrame.ReleaseColumns(columns));
+            Check(RidgePlanting.StorageBlocked && left.Calls==1 && middle.Calls==1 && right.Calls==0,
+                "Partial column failure did not hold storage.");
+            Stream.Cleanup.Retry();
+            Check(!RidgePlanting.StorageBlocked && left.Calls==1 && middle.Calls==2 && right.Calls==1,
+                "A successful lease was released twice or an owned column was skipped.");
+        }
+
         private static void Check(bool pass,string issue)
         {
             if (!pass) throw new InvalidOperationException(issue);
@@ -98,6 +124,7 @@ namespace Crossing.Editor
 #endif
         public void CompletionRequiresTheDeviceCapabilities()
         {
+            CheckColumnCleanup();
             // Detached resident buffers must stay charged until proven idle.
             // Exercise the aggregate byte boundary independently of generation
             // count, including overflow and a duplicate late completion.
