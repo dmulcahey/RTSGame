@@ -28,10 +28,33 @@ namespace Crossing
         // The conifer masters are unit-height. PlantFactor applies the
         // catalogue override, so convert the requested metres to authoring
         // space against the default mesh once, before that final scale.
-        private static Vector3 ConiferSize(string key,float width,float height,float taper)
+        private static Vector3 ConiferSize(string key,ref float width,float height,float taper,
+            float shade,float edge)
         {
             var tree=ValleyTerrain.PlantEnvelope(key);
-            return new Vector3(width/tree.Shape.size.x,height/tree.Rise,width*taper/tree.Shape.size.z);
+            var size=ConiferHabit(key,new Vector3(width/tree.Shape.size.x,height/tree.Rise,
+                width*taper/tree.Shape.size.z),shade,edge);
+            width=size.x*tree.Shape.size.x;
+            return size;
+        }
+
+        // Reallocate a squat recruit's side span to height. Keep the
+        // native taper on a tall leader without squeezing the whorls
+        // into a string. Neither trade exceeds the longest input axis.
+        private static Vector3 ConiferHabit(string key,Vector3 size,float shade,float edge)
+        {
+            float spread=key=="LarchWide" ? 1.62f : key=="FirWide" ? 1.33f : 1.19f;
+            float ceiling=Mathf.Max(1,spread+.18f*edge-.26f*shade);
+            float minimum=(key=="Fir" ? .84f : .94f)+.05f*edge;
+            float stretch=Mathf.Max(size.x,size.z)/size.y;
+            if (stretch<minimum)
+            {
+                float gain=minimum/stretch;
+                return new Vector3(size.x*gain,size.y,size.z*gain);
+            }
+            if (stretch<=ceiling) return size;
+            float fit=Mathf.Sqrt(ceiling/stretch);
+            return new Vector3(size.x*fit,size.y/fit,size.z*fit);
         }
 
         // A common species transition across the highlands and the
@@ -128,16 +151,6 @@ namespace Crossing
             return new Vector3(width,Mathf.Min(support.y,height/shape.size.y),depth);
         }
 
-        // Sweep the long axis across the light without inflating the
-        // plant envelope. Trade depth and height for width. The width
-        // times depth and width times height products stay unchanged.
-        private static void Sweep(ref float width,ref float height,ref float taper,float factor)
-        {
-            width*=factor;
-            height/=factor;
-            taper/=factor*factor;
-        }
-
         private static bool PublicSeedbed(RidgeMap map,int x,int y,out int grade,out Vector3 up)
         {
             up=default;
@@ -220,16 +233,16 @@ namespace Crossing
             // never bolster a low tree with another translucent layer.
             float swept=Ramp(.24f,.73f,.55f*wood+.42f*core+.36f*(1-dry))*(1-overstory);
             height*=1-.31f*swept;
-            Sweep(ref spread,ref height,ref taper,1+.16f*swept);
+            string key=shelter+.34f*(taper-.78f)+.26f*swept>.61f && up.y>.91f ? "LarchWide" : "FirWide";
+            var size=ConiferSize(key,ref spread,height,taper,wood,1-drift);
             leader=Mathf.Max(leader,overstory);
             foot=SeatTree(map,x,y,foot,spread);
             if (foot.y<=RidgeCoast.Water*.001f) return false;
             // Patch repaints own only the low plants, not the standing trees.
             if (plants==null) return true;
-            string key=shelter+.34f*(taper-.78f)+.26f*swept>.61f && up.y>.91f ? "LarchWide" : "FirWide";
             var turn=Quaternion.FromToRotation(Vector3.up,Vector3.Lerp(Vector3.up,up,.34f-.25f*leader))*
                 Quaternion.Euler(0,yaw,0);
-            plants.AddStand(key,Matrix4x4.TRS(foot,turn,ConiferSize(key,spread,height,taper)));
+            plants.AddStand(key,Matrix4x4.TRS(foot,turn,size));
             return true;
         }
 
@@ -287,16 +300,16 @@ namespace Crossing
             return bed.sqrMagnitude>0;
         }
 
-        // A seed tree influences several younger neighbours across the
-        // glade. Index only the largest parent in each search cell for
-        // this planting pass. Distance, elevation and relative age decide
-        // the reach, never which side of a cell edge a root happens to sit.
-        // All surveyed stems still grow and retain their own clearable root.
+        // Build once for this planting pass. Each survey root occupies one
+        // row, including the small neighbours of old trees. A 12 m bin is
+        // only a lookup accelerator. A tree may face a gap on one side and
+        // be overtopped on the other, even within a single bin.
         private sealed class SeedTrees
         {
             private const int Reach=12000; // mm, across two mature drip lines
             private readonly int west,north,columns,rows;
-            private readonly (int X,int Y,int Radius)[] parent;
+            private readonly int[] first;
+            internal readonly (int X,int Y,int Radius,int Seed,int Grade,int Next)[] Roots;
 
             internal SeedTrees(RidgeMap map)
             {
@@ -304,54 +317,56 @@ namespace Crossing
                 north=map.Top;
                 columns=2*map.Margin/Reach+3;
                 rows=(map.Bottom-north)/Reach+3;
-                parent=new (int,int,int)[columns*rows];
-                foreach (var (x,y,r,_) in map.HighlandForest())
+                first=new int[columns*rows];
+                // HighlandForest enumerates the same immutable survey array.
+                // Size the transient table exactly, with no per-bin capacity.
+                int count=0;
+                foreach (var _ in map.HighlandForest()) count++;
+                Roots=new (int,int,int,int,int,int)[count];
+                int at=0;
+                foreach (var (x,y,r,seed) in map.HighlandForest())
                 {
                     int index=Index(x,y);
-                    if (parent[index].Radius<r) parent[index]=(x,y,r);
+                    Roots[at]=(x,y,r,seed,map.Grade(x,y),first[index]);
+                    first[index]=++at;
                 }
             }
 
             private int Index(int x,int y)=>Mathf.Clamp((y-north)/Reach+1,1,rows-2)*columns+
                 Mathf.Clamp((x-west)/Reach+1,1,columns-2);
 
-            // Horizontal pull into shelter. Ignore a parent across a wall
-            // or a cut, and leave the dominant tree free of its own shade.
-            internal Vector2 Shelter(RidgeMap map,int x,int y,int radius,int height,out Vector2 link)
+            // The strongest parent and nearest interlocking bough set the
+            // direction of a sheltered bed. All competing crowns contribute
+            // to the light gap. Opposing crowns close the sky even when
+            // their horizontal pulls cancel. Reject cliffs and wet cuts.
+            internal (Vector2 Under,Vector2 Link,Vector2 Gap,float Pressure) Shelter(
+                RidgeMap map,int x,int y,int radius,int height)
             {
                 int index=Index(x,y);
-                float best=0,bond=0;
-                link=default;
-                Vector2 pull=default;
+                float best=0,bond=0,weight=0;
+                Vector2 pull=default,link=default,gap=default;
                 for (int j=-1;j<=1;j++)
                 for (int i=-1;i<=1;i++)
+                for (int row=first[index+j*columns+i];row!=0;row=Roots[row-1].Next)
                 {
-                    var p=parent[index+j*columns+i];
-                    if (p.Radius==0) continue;
+                    var p=Roots[row-1];
                     int dx=p.X-x,dz=y-p.Y;
                     int d2=dx*dx+dz*dz;
                     if (d2>=Reach*Reach || d2==0) continue;
                     float d=Mathf.Sqrt(d2);
-                    // Peers can share a drip line even when neither one
-                    // shades the other. Measure the actual gap between
-                    // crowns. Do not join groups across water or a cliff.
-                    float joint=1-Ramp(.82f,1.65f,d/(p.Radius+radius));
-                    float shade=Ramp(1,1.63f,p.Radius/(float)radius)*(1-Ramp(p.Radius,Reach,d));
-                    if ((shade<=best && joint<=bond) || map.RiverWet(x+dx/2,y-dz/2)) continue;
-                    float relief=Mathf.Abs(height-map.Grade(p.X,p.Y))/d;
-                    float slope=1-Ramp(.22f,.67f,relief);
-                    joint*=slope;
-                    if (joint>bond)
-                    {
-                        bond=joint;
-                        link=new Vector2(dx,dz)*(joint/d);
-                    }
-                    shade*=slope;
-                    if (shade<=best) continue;
-                    best=shade;
-                    pull=new Vector2(dx,dz)*(shade/d);
+                    float ratio=p.Radius/(float)radius;
+                    float slope=1-Ramp(.22f,.67f,Mathf.Abs(height-p.Grade)/d);
+                    float joint=(1-Ramp(.82f,1.65f,d/(p.Radius+radius)))*slope;
+                    float shade=Ramp(1,1.63f,ratio)*(1-Ramp(p.Radius,Reach,d))*slope;
+                    if ((joint<=0 && shade<=0) || map.RiverWet(x+dx/2,y-dz/2)) continue;
+                    var toward=new Vector2(dx,dz)/d;
+                    float influence=Mathf.Max(shade,joint*Ramp(.42f,1.23f,ratio));
+                    gap-=toward*influence;
+                    weight+=influence;
+                    if (joint>bond) { bond=joint; link=toward*joint; }
+                    if (shade>best) { best=shade; pull=toward*shade; }
                 }
-                return pull;
+                return (pull,link,Vector2.ClampMagnitude(gap,1),Ramp(.23f,2.3f,weight));
             }
         }
 
@@ -360,9 +375,8 @@ namespace Crossing
         internal static void HighlandStand(RidgeMap map,ValleyMesh plants)
         {
             var parents=new SeedTrees(map);
-            foreach (var (x,y,radius,seed) in map.HighlandForest())
+            foreach (var (x,y,radius,seed,stem,_) in parents.Roots)
             {
-                int stem=map.Grade(x,y);
                 var foot=new Vector3(x-RidgeLayout.OriginX,stem-65,map.MainY-y)*.001f;
                 int bank=x<RidgeLayout.OriginX ? 0 : 1;
                 int season=map.Dress(bank);
@@ -374,14 +388,14 @@ namespace Crossing
                 var (wet,exposure,down)=ValleyTerrain.WoodClimate(map,bank,x,y);
                 float density=map.WoodlandDensity(x,y)*.001f;
                 float flush=ForestFlush(season,foot);
-                var under=parents.Shelter(map,x,y,radius,stem,out var link);
+                var (under,link,well,pressure)=parents.Shelter(map,x,y,radius,stem);
                 float cover=under.magnitude;
                 float sun=map.MeadowLight(x,y)*.001f;
                 float joint=link.magnitude;
                 float groveMass=Ramp(.30f,.81f,.43f*density+.23f*(1-sun)+.52f*joint+
                     .21f*wet-.17f*exposure);
                 var (age,margin,opening)=Crown(map,plants,foot,up,radius,season,wet,exposure,down,
-                    density,flush,seed,x,y,false,under,link,groveMass);
+                    density,flush,seed,x,y,false,under,groveMass,well,pressure,sun);
                 // Clones spread across several drip lines in a damp hollow.
                 // The same cohort thins to short, sprawling growth on a spur.
                 float shelter=Mathf.Clamp01(.27f+.41f*age+.39f*wet-.20f*exposure);
@@ -409,22 +423,20 @@ namespace Crossing
                 float pocket=Mathf.Clamp01(.55f*wet+.27f*density+.32f*flush-.17f*exposure+.31f*cover);
                 bool grove=pocket>.36f;
                 bool upland=foot.y>12 && exposure>.38f;
-                bool flowering=Pick(0,1)<floor.Blossom*(.29f+.52f*margin)*(1-cover);
-                bool scrub=Pick(0,1)<(.06f+.31f*vigor+.11f*margin-.19f*density)*
-                    Ramp(.16f,.65f,joint+.37f*cover+.31f*groveMass);
-                // Move growth from closed shade to exposed roots while
-                // staying within the same number of shoots per root.
-                float mantle=Mathf.Lerp(3.92f*vigor,1.53f+2.44f*vigor,margin);
-                // Trade scattered single sprays for deep banks along
-                // shared roots. Dense windbreaks have an open duff floor
-                // behind the ferns. Preserve the per-stem shoot bound.
+                // Follow connected drip lines with bracken. In a meadow
+                // opening the same bed spreads out into a low flowering
+                // margin. Leave the darkest ground between boles as duff.
+                float lip=Ramp(.21f,.74f,.58f*margin+.49f*sun+.34f*flush-.37f*cover);
                 float bankGrowth=Ramp(.29f,.77f,.48f*joint+.38f*pocket+.37f*margin+.26f*vigor-
                     .27f*groveMass*(1-margin));
-                // Only the leader on a shared drip line carries the full
-                // fan of shoots. The subordinate bole has a short arc of
-                // runners and a patch of exposed duff towards the glade.
+                float bedMass=bankGrowth*(.54f*floor.Bracken+.46f*pocket);
+                bool flowering=Pick(0,1)<floor.Blossom*(.29f+.52f*margin+.32f*lip)*(1-cover);
+                bool scrub=Pick(0,1)<(.06f+.31f*vigor+.11f*margin-.19f*density+.18f*bedMass)*
+                    Ramp(.16f,.65f,joint+.37f*cover+.31f*groveMass)*(1-lip);
+                float mantle=Mathf.Lerp(3.92f*vigor,1.53f+2.44f*vigor,margin);
                 float shared=Ramp(.18f,.75f,cover+.56f*joint+.28f*groveMass-.44f*age);
-                mantle=Mathf.Min(4,mantle*(.61f+.62f*bankGrowth)*(1-.37f*shared));
+                mantle=Mathf.Min(4,Mathf.Max(.36f+3.32f*Mathf.Max(lip,bedMass),
+                    mantle*(.61f+.62f*bankGrowth)*(1-.37f*shared)));
                 int shoots=1+Mathf.FloorToInt(mantle+Pick(0,1));
                 float orientation=Pick(0,360);
 
@@ -436,7 +448,8 @@ namespace Crossing
                 float span=Mathf.Lerp(.32f,.53f,extension)*shoots*(1+.28f*margin);
                 float toe=0;
                 bool trail=false;
-                bool crossing=shoots>=2 && (cover>.27f || joint>.48f && margin<.77f);
+                bool crossing=shoots>=2 && lip<.65f &&
+                    (cover>.27f || joint>.48f-.22f*bedMass && margin<.77f);
                 if (crossing)
                 {
                     // A slanting bed links the young stem to its seed tree.
@@ -444,8 +457,8 @@ namespace Crossing
                     var inner=cover>.27f ? under/cover : link/joint;
                     along=new Vector2(-inner.y,inner.x);
                     outwards=inner;
-                    centre=inner*(.63f+reach*(.36f+.48f*extension))+along*bend;
-                    span*=.81f;
+                    centre=inner*(.63f+reach*(.36f+.48f*extension+.22f*bedMass))+along*bend;
+                    span*=.81f+.31f*bedMass;
                 }
                 else if (shoots>=2 && (margin>.36f || exposure>.57f) &&
                     Skirt(map,x,y,opening,down,bend,extension,density,out var bed,out var run,out toe))
@@ -456,6 +469,11 @@ namespace Crossing
                     outwards=new Vector2(run.y,-run.x);
                     pocket=Mathf.Clamp01(pocket+.34f*toe);
                     span*=.87f;
+                }
+                if (!crossing)
+                {
+                    span*=1+.43f*lip;
+                    if (!trail) centre+=outwards*(.52f*lip*reach);
                 }
                 bool nurse=false,rootArm=false,rock=false;
                 bool relic=margin>.42f && age>.28f && flush+.23f*toe>.42f;
@@ -544,8 +562,7 @@ namespace Crossing
                         float bent=Mathf.Clamp01(.72f*cover+.33f*exposure+.22f*(1-flush));
                         rise*=1-.38f*bent;
                         float taper=Pick(.58f,.95f);
-                        Sweep(ref spread,ref rise,ref taper,1+.17f*bent);
-                        var size=ConiferSize(tree,spread,rise,taper);
+                        var size=ConiferSize(tree,ref spread,rise,taper,cover,freedom);
                         root=SeatTree(map,u,v,root,spread);
                         var turn=Quaternion.FromToRotation(Vector3.up,Vector3.Lerp(Vector3.up,normal,.19f))*
                             Quaternion.Euler(0,orientation+Pick(-35,35),0);
@@ -573,6 +590,7 @@ namespace Crossing
                     // Spread the runners sideways without doubling their
                     // height when WildFan thickens the hummock.
                     habit*=1-(fern && !blossom ? .09f : .30f)*cushion;
+                    if (!blossom) habit*=1+(fern ? .19f*core*bedMass : 0)-.26f*lip;
                     float fan=trail || crossing ? Mathf.Atan2(along.x,along.y)*Mathf.Rad2Deg : orientation;
                     ValleyTerrain.WildFan(map,plants,key,u,v,grade,strength,shade,habit,
                         Pick(.53f,.94f),fan+Pick(-62,62)+(fringe ? 180 : 0),lee,meadow:false,cushion:cushion);
@@ -706,73 +724,67 @@ namespace Crossing
             return (habit,Vector2.ClampMagnitude(aim,lean));
         }
 
-        // Age is relative to the nearest mature stem. Release the upper
-        // branches of peers into a connected roof over the lower storey.
-        // Shrink the unsupported fringe in bright gaps. A lone tree can
-        // still be tall, but never acquires the mass of a whole grove.
-        private static (float Upper,float Span,float Skirt) Layers(float age,float cover,
-            float mass,float patch,float gap,float flush,float exposure)
-        {
-            float shelter=mass*(1-.4f*exposure);
-            float release=Ramp(.14f,.53f,age+.19f*mass+.38f*(patch-.5f)+.27f*(flush-.5f)-.68f*cover);
-            float upper=shelter*release;
-            float skirt=Ramp(.21f,.68f,cover+.33f*gap+.29f*mass)*(1-release);
-            // Under a taller neighbour the juvenile skirt stays below
-            // the shared roof. Leave the mature spreading arms intact.
-            float overtopped=Ramp(.18f,.68f,cover+.36f*gap+.31f*skirt-.41f*age)*(1-upper);
-            float span=.56f*upper+(.25f*mass+.23f*skirt)*(1-.89f*overtopped)-.26f*gap*(1-mass);
-            return (upper,span,skirt);
-        }
-
         // Dominant crowns reach over smaller neighbours in fertile pockets.
         // A light well leaves a bank of short successors and occasional old
         // trees with lateral arms. Preserve every surveyed root, including
         // the small ones. No extra stems or disconnected filler crowns.
         private static (float Age,float Margin,Vector2 Light) Crown(RidgeMap map,ValleyMesh plants,Vector3 foot,Vector3 up,
             int radius,int season,float wet,float exposure,Vector2 down,float density,float flush,
-            int seed,int x,int y,bool exterior,Vector2 under,Vector2 link=default,float groveMass=0)
+            int seed,int x,int y,bool exterior,Vector2 under,float groveMass=0,
+            Vector2 well=default,float pressure=0,float sun=0)
         {
             int tap=0;
             float Pick(float a,float b)=>Mathf.Lerp(a,b,RootDraw(seed,tap++));
             float family=FirLine(foot,season,wet,exposure)+Pick(-.10f,.10f);
             float diameter=radius*.002f;
             float age=Mathf.InverseLerp(2.6f,10,diameter);
+            // Compete for light at two scales. Openings in the habitat
+            // field give a grove its large outline. Neighbour crowns pull
+            // the other way when a real stem occupies that opening.
             var light=exterior ? Vector2.zero : Opening(map,x,y);
             float edge=Mathf.Clamp01(light.magnitude);
             float gap=Glade(season,foot,density,edge,out float patch);
-            float leader=Mathf.SmoothStep(0,1,Mathf.InverseLerp(.23f,.67f,
-                age+.44f*(flush-.5f)+Pick(-.14f,.14f)));
-            float thicket=gap*(1-leader);
-            // Wind prunes young crowns. Below the fir line let old forks
-            // reach over the same light wells as their fern beds. Wet
-            // hollows carry these groups higher up the sheltered flanks.
-            float margin=Ramp(.21f,.81f,.76f*edge+.52f*gap+.15f*wet);
-            float lee=Ramp(.35f,.81f,.59f*wet+.39f*(1-exposure)+.28f*flush+.14f*edge);
-            float belt=margin*Mathf.Max(1-Ramp(12,29,foot.y),lee)*(1-.74f*Ramp(.56f,.96f,density));
-            float survivor=Ramp(.31f,.72f,.61f*age+.49f*patch+.24f*edge+.15f*wet+.08f*flush);
-            float spur=Ramp(.47f,.81f,patch+.31f*exposure-.23f*wet);
-            family=Mathf.Lerp(family+.25f*spur+.38f*thicket,.16f,belt*survivor);
-            // A young tree tucked against an older one fans out below
-            // its neighbour. Isolated stems throw their longer arms into
-            // the sun. Preserve the species budget and sampled root.
             float cover=under.magnitude;
-            float low=Ramp(.19f,.75f,cover+.27f*thicket+.22f*wet*gap);
-            float shoulder=Ramp(.08f,.68f,.53f*margin+.47f*gap+.31f*wet)*(1-cover);
-            light=Vector2.ClampMagnitude(light-under*.72f,1);
-            leader*=1-.72f*low;
-            var layers=exterior ? default : Layers(age,cover,groveMass,patch,gap,flush,exposure);
-            // Follow the same species belt across neighbours. Suppress
-            // scattered juvenile firs in sheltered deciduous stands.
-            float gallery=layers.Upper*(1-spur)*Ramp(.26f,.74f,wet+.29f*patch+.18f*(1-exposure));
-            family=Mathf.Lerp(family,.24f,.52f*gallery);
-            leader=Mathf.Max(leader,layers.Upper);
-            light=Vector2.ClampMagnitude(light+link*(.36f*layers.Upper),1);
+            // A belt gets depth from the neighbouring shelter, yet a
+            // bright seam between two occupied ridges must stay open.
+            // The return slopes have no surveyed light field.
+            if (exterior) sun=1-density;
+            float fold=Ramp(.27f,.69f,.56f*patch+.44f*flush+.14f*wet-.16f*exposure);
+            float heart=Ramp(.32f,.84f,.43f*density+.29f*groveMass+.33f*fold+.17f*wet);
+            float lane=Ramp(.24f,.81f,.54f*gap+.28f*(1-fold)+.37f*sun+.24f*edge-.15f*heart);
+            light=Vector2.ClampMagnitude(light+well*(.72f-.33f*heart)-under*.12f,1);
+            gap=Mathf.Lerp(gap,lane,.57f);
+            float margin=Ramp(.18f,.80f,.58f*edge+.51f*gap+.34f*light.magnitude+.13f*wet);
+            // Only the dominant cohort reaches across a hollow. Retain
+            // the intermediate layer where its older neighbours touch.
+            float backing=heart*(1-lane);
+            float release=Ramp(.15f,.73f,age+.41f*(flush-.5f)+.30f*(patch-.5f)+
+                Pick(-.15f,.15f)+.26f*backing-.57f*cover-.18f*pressure-.13f*lane);
+            float upper=release*groveMass*(1-.49f*exposure);
+            float low=Ramp(.18f,.73f,cover+.41f*pressure+.21f*gap-.26f*age)*(1-.74f*release);
+            float shoulder=margin*(1-cover);
+            float leader=Mathf.Max(release,age*(1-.74f*low));
+            float thicket=gap*(1-leader);
+            // Rooted deciduous groups follow the wetter finger of a
+            // hollow through the fir line. Dry ribs and exposed spurs keep
+            // their spires. A damp edge favours the open tiered branches,
+            // the deep shade below them a juvenile of the same habit.
+            float lee=Ramp(.29f,.78f,.60f*wet+.34f*(1-exposure)+.29f*flush+.18f*edge);
+            float spur=Ramp(.47f,.81f,patch+.31f*exposure-.23f*wet);
+            float belt=margin*Mathf.Max(lee,1-Ramp(12,29,foot.y))*(1-.72f*Ramp(.56f,.96f,density));
+            float gallery=lee*(1-spur)*Mathf.Clamp01(.56f*groveMass+.56f*margin+.38f*wet);
+            family=Mathf.Lerp(family+.25f*spur+.23f*thicket,.23f,
+                Mathf.Max(belt*(.48f+.52f*release),.72f*gallery));
+            // Wet shoulders break the conifer ridge with an irregular
+            // gallery. Local seed variation leaves occasional non-dominant
+            // species inside each cohort, even in a continuous canopy.
+            family+=.13f*spur+.08f*upper-.16f*lee*backing-.12f*wet*margin+
+                .34f*(RootDraw(seed,10)-.5f);
             float yaw=Pick(0,360);
-            float taper=Mathf.Lerp(Pick(.65f,1.04f),.98f,.56f*layers.Upper);
-            // The oldest stems already carry a full crown. Give the same
-            // middle generation a longer arm on the shared side of a stand.
-            float growth=layers.Span*(1-.74f*Ramp(.45f,.98f,age));
-            float width=diameter*Pick(.93f,1.13f)*(1+growth);
+            float taper=Mathf.Lerp(Pick(.67f,1.01f),.96f,.46f*backing);
+            float room=1-.10f*pressure-.12f*low-.18f*lane*(1-age);
+            float width=diameter*Pick(.88f,1.08f)*room*
+                (1+.15f*upper+.07f*shoulder+.13f*backing*leader);
             Vector3 Root(float span,float flare=RidgeMap.FlareMmPerMetre) => exterior ?
                 foot-Vector3.up*(.065f+.035f*span*(1-up.y)) : SeatTree(map,x,y,foot,span,flare);
             if (family<.42f)
@@ -781,27 +793,19 @@ namespace Crossing
                 // Reserve the upright habit for high interior gallery
                 // stems with actual competition for the sky.
                 float fork=RootDraw(seed,9);
-                float release=Ramp(.14f,.73f,.62f*age+.34f*edge+.25f*wet+.41f*(fork-.5f));
-                bool spreading=up.y>.93f && .57f*wet+.35f*low+.37f*gap+.28f*fork>.76f+.31f*gallery;
-                bool layered=up.y>.84f && (leader>.56f && patch<.64f ||
-                    .43f*margin+.27f*release+.49f*shoulder+.42f*low>.41f+.27f*fork);
+                bool spreading=up.y>.94f && wet>.54f && margin>.52f && pressure<.49f &&
+                    fork<.27f+.31f*wet;
+                bool layered=up.y>.84f && (leader>.57f && patch<.69f && fork<.59f+.28f*backing ||
+                    .45f*margin+.31f*release+.39f*shoulder+.23f*low>.43f+.23f*fork);
                 int form=spreading ? 1 : layered ? 2 : 0;
                 var (name,_,_)=RidgeEast.TreeDesign(form);
                 var frame=RidgeScale.Default.Get(name);
-                float lift=Mathf.Max(leader,release);
-                width*=Mathf.Lerp(.74f,1.04f,lift)+.15f*margin+.10f*gap;
-                float habit=form==1 ? 1.08f : form==2 ? 1.36f : 1.57f;
-                float height=diameter*habit*Mathf.Lerp(.66f,1.17f,lift)*
-                    Mathf.Lerp(1.08f,.94f,gap)*Pick(.86f,1.17f)*(1-.29f*low);
-                height*=1+.53f*layers.Upper*(1-age);
-                taper*=Mathf.Lerp(.77f,1,release);
-                // In a closed stand a spreading arm branches around its
-                // neighbour instead of growing through it. Pack the same
-                // plan area across the shorter axis without growing taller.
-                float sweep=.13f*low+.12f*shoulder;
-                float forkRoom=1+sweep*(1-.92f*groveMass);
-                Sweep(ref width,ref height,ref taper,forkRoom);
-                height*=forkRoom/(1+sweep);
+                width*=Mathf.Lerp(.79f,1.02f,leader);
+                float habit=form==1 ? 1.04f : form==2 ? 1.24f : 1.49f;
+                float height=diameter*habit*Mathf.Lerp(.72f,1.15f,leader)*
+                    Mathf.Lerp(1.02f,.92f,gap)*Pick(.9f,1.11f)*(1-.40f*low);
+                height*=1+.12f*upper*(1-age)+.08f*backing-.16f*lane*(1-age);
+                taper*=1-.13f*pressure;
                 // A low fork on a tilted bed must still clear the uphill
                 // shoulder. Do not press the lowest bough into the grade.
                 height=Mathf.Max(height,width*(.50f+1.42f*(1-up.y)));
@@ -809,7 +813,7 @@ namespace Crossing
                 // one leaning tree. Vary the crosswind span, never a
                 // separately transformed fan of free-floating foliage.
                 var original=new Vector3(width/frame.WidthM,height/frame.HeightM,width*taper/frame.DepthM);
-                var (size,armReach)=BroadleafHabit(form,original,seed,lift*layers.Upper+age*(1-layers.Upper),
+                var (size,armReach)=BroadleafHabit(form,original,seed,Mathf.Lerp(age,leader,upper),
                     patch,gap,wet,exposure,light,down);
                 string leaf=name+"Leaf";
                 float strength=Mathf.Clamp01(armReach.magnitude*4);
@@ -829,59 +833,49 @@ namespace Crossing
             }
             else
             {
-                // Irregular emergent leaders above a continuous skirt of
-                // shorter, fuller trees. Upright stems even on a steep face.
-                var fall=Vector2.ClampMagnitude(down,.48f);
-                var reach=fall*.14f+Vector2.ClampMagnitude(light,.86f)*.13f;
-                var axis=Vector3.Lerp(Vector3.up,up,.07f+.09f*(1-age))+
-                    new Vector3(reach.x,0,reach.y);
-                // One high spine with gaps and low swept shoulders. The
-                // leaders are slender, understory on exposed rock much
-                // broader and shorter than a scaled-down forest tree.
-                float mat=Ramp(.25f,.83f,.56f*thicket+.48f*margin+.21f*exposure+.37f*low)*(1-leader);
-                mat=Mathf.Max(mat,layers.Skirt);
-                // The released hemlock can stand above a sheltered wood.
-                // Along an exposed edge keep its fork low and swept.
-                bool spire=leader>.63f && thicket<.21f+.37f*layers.Upper &&
-                    family+.19f*density+.12f*wet-.22f*exposure>.72f;
-                // The larch's lowest branches trail close to the ground.
-                // Across a steep bed use the higher fir whorl and turn
-                // the long axis of the skirt across the fall line.
-                float slant=mat*Ramp(.017f,.13f,1-up.y);
-                float sheltered=.42f*wet+.23f*flush+.24f*patch+.27f*low-.32f*exposure;
-                bool trailing=slant<.26f && sheltered>.40f+.12f*age;
+                // Three generations share one rooted architecture. Exposed
+                // old spires and the narrow columns in closed shade stand
+                // above a lower storey of larches with trailing limbs.
+                float old=Ramp(.33f,.85f,age+.28f*(patch-.5f)+.19f*upper-.47f*cover);
+                float juvenile=Mathf.Max(low,thicket*(1-.68f*age));
+                float wind=exposure*(1-.49f*lee);
+                float fork=RootDraw(seed,12);
+                bool spire=leader>.47f && old+.43f*backing>.62f &&
+                    fork<.23f+.35f*spur+.19f*backing-.17f*wind;
+                float shelter=.44f*wet+.28f*flush+.24f*patch+.32f*low-.29f*exposure;
+                bool trailing=up.y>.91f && shelter>.30f+.14f*age+.22f*fork;
                 string key=spire ? "Fir" : trailing ? "LarchWide" : "FirWide";
-                float height=diameter*Mathf.Lerp(1.26f,2.18f,leader)*(spire ? 1.10f : 1)*
-                    (1-.17f*exposure)*(1-.62f*mat+.29f*slant)*Pick(.82f,1.13f)*
-                    (1-.08f*low);
-                height*=1+.31f*layers.Upper*(1-age);
-                width*=spire ? .68f+.11f*layers.Upper : Mathf.Lerp(.91f-.21f*density,.96f-.14f*slant,mat);
-                // Emergent conifers keep their spire. Below them use
-                // swept hummocks of different widths in the same light.
-                if (!spire)
+                float height=diameter*Mathf.Lerp(1.09f,1.96f,leader)*
+                    (1-.19f*wind)*(1-.39f*juvenile)*Pick(.84f,1.12f);
+                height*=1+.15f*backing*leader-.17f*lane*(1-age);
+                width*=spire ? .76f : Mathf.Lerp(.96f,.83f,old);
+
+                // Keep lower branches across the contour on inclined beds.
+                // Lean inward-facing recruits towards the surviving light
+                // between actual stems, leaving a broken interior skyline.
+                float slant=Ramp(.018f,.15f,1-up.y)*(1-.74f*old);
+                var reach=Vector2.ClampMagnitude(down,.53f)*.13f+
+                    light*(.21f-.11f*old+.06f*juvenile);
+                var axis=Vector3.Lerp(Vector3.up,up,.08f+.16f*juvenile)+
+                    new Vector3(reach.x,0,reach.y);
+                if (light.sqrMagnitude>.035f)
                 {
-                    // Express a windward skirt or the shorter, draped
-                    // habit below the seed trees, within the same area.
-                    float skirt=trailing ? .16f*low+.05f*wet : .19f*shoulder+.13f*exposure;
-                    Sweep(ref width,ref height,ref taper,1+skirt);
-                    height=Mathf.Max(height,width*(.39f+1.22f*(1-up.y)));
-                    if (light.sqrMagnitude>.06f)
-                    {
-                        float reachYaw=Mathf.Atan2(light.x,light.y)*Mathf.Rad2Deg;
-                        if (Mathf.Abs(Mathf.DeltaAngle(yaw,reachYaw))>90) reachYaw+=180;
-                        yaw=Mathf.LerpAngle(yaw,reachYaw,.52f*low+.22f*shoulder);
-                    }
+                    float gapYaw=Mathf.Atan2(light.x,light.y)*Mathf.Rad2Deg;
+                    // Larch's upper branches bend toward local +X,+Z. Aim
+                    // the whole master, keeping its trunk and whorls intact.
+                    if (key=="LarchWide") gapYaw-=Mathf.Atan2(1,.34f*taper)*Mathf.Rad2Deg;
+                    else if (Mathf.Abs(Mathf.DeltaAngle(yaw,gapYaw))>90) gapYaw+=180;
+                    yaw=Mathf.LerpAngle(yaw,gapYaw,Mathf.Min(.84f,light.magnitude*(1-.31f*old)));
                 }
                 if (slant>0)
                 {
                     float contour=Mathf.Atan2(up.x,up.z)*Mathf.Rad2Deg;
                     if (Mathf.Abs(Mathf.DeltaAngle(yaw,contour))>90) contour+=180;
                     yaw=Mathf.LerpAngle(yaw,contour,slant);
-                    taper=Mathf.Lerp(taper,.64f,slant);
-                    axis=Vector3.Lerp(axis,up,slant);
+                    taper=Mathf.Lerp(taper,.65f,slant);
                 }
-                var size=ConiferSize(key,width,height,taper);
-                var turn=Quaternion.FromToRotation(Vector3.up,Vector3.Lerp(Vector3.up,axis,.37f))*
+                var size=ConiferSize(key,ref width,height,taper,pressure,shoulder);
+                var turn=Quaternion.FromToRotation(Vector3.up,axis)*
                     Quaternion.Euler(0,yaw,0);
                 plants.AddStand(key,Matrix4x4.TRS(Root(width),turn,size));
             }
@@ -1211,8 +1205,10 @@ namespace Crossing
                 float crown=spread*(spire ? .85f : 1-.28f*density);
                 float shelter=Ramp(.17f,.79f,shade+.54f*patch+.18f*wet-.32f*age);
                 if (!spire) rise*=1-.44f*shelter;
-                var size=ConiferSize(key,crown*native.SourceWidth*.001f,
-                    rise*native.SourceHeight*.001f,Pick(.74f,1.08f));
+                float width=crown*native.SourceWidth*.001f;
+                float height=rise*native.SourceHeight*.001f;
+                float taper=Pick(.74f,1.08f);
+                var size=ConiferSize(key,ref width,height,taper,shade,clearing);
                 var pose=Matrix4x4.TRS(foot,turn,size);
                 leaves.AddStand(key,pose);
                 canopy.Add((ground,native.WidthM*spread*.5f));
@@ -1382,9 +1378,10 @@ namespace Crossing
                     foreach (var prior in recruits)
                         if ((point-prior).sqrMagnitude<.91f*.91f) return;
                     var tree=ValleyTerrain.PlantEnvelope(key,map.Scale);
-                    float radius=tree.Radius*size.x;
                     float lift=Mathf.Lerp(1.73f,.73f,shade)*Mathf.Lerp(.69f,1,Mathf.Clamp01(hollow));
                     size.y*=lift;
+                    size=ConiferHabit(key,size,shade,Mathf.Clamp01(hollow));
+                    float radius=tree.Radius*size.x;
                     float height=tree.Rise*size.y;
                     if (height<.71f) return;
                     var normal=ValleyTerrain.StandUp(map,x,y,Mathf.Max(1,Mathf.RoundToInt(500*radius)));
