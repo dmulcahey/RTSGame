@@ -2460,12 +2460,12 @@ namespace Crossing
                                 if(bridge) (builders??=new List<Unit>()).Add(unit);
                             }
                             if((normalize&bit)==0) continue;
-                            // Tickets, crew and rooms can change without an
-                            // actor write. Pending orders notify their owner.
+                            // Tickets and rooms can change without an actor
+                            // write. Pending orders and crew notify their owner.
                             bool owner=(owners&bit)!=0;
                             if(owner!=(full || (seats&(1<<unit.Seat))!=0))
                                 throw new InvalidOperationException("Invalid private owner mask.");
-                            if(unit.Training.Count!=0 || owner && (unit.Crew!=null || unit.Room!=null))
+                            if(unit.Training.Count!=0 || owner && unit.Room!=null)
                                 mask.Nested|=bit;
                             if(unit.Kind is Hull.Scout or Hull.Depot) mask.Dependent|=bit;
                             int priorRank=index;

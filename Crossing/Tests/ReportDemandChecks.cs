@@ -74,6 +74,10 @@ internal static partial class NetworkChecks
         using var stream=new MemoryStream();
         using var oracle=new MemoryStream();
         using var direct=new BinaryWriter(oracle);
+        // A committed opening can already include combat. The network
+        // projection carries the cursor, while Request queues the seat's
+        // events. Compare with the independent direct-view history.
+        var opening=game.View(seat).Events.ToArray();
         long revision=0;
         writer.Start(stream);
         DuelView Deliver(Duel.WorldGeneration cut,int visits)
@@ -84,7 +88,8 @@ internal static partial class NetworkChecks
             Require(writer.EncodedRows==(visits<0 ? report.Units.Length : visits),
                 $"actor work {writer.EncodedRows} at {cut.Number}, expected {visits}");
             long start=oracle.Length;
-            DuelTransport.WriteReport(direct,writer.Epoch,revision,report,Array.Empty<BattleEvent>(),0,
+            DuelTransport.WriteReport(direct,writer.Epoch,revision,report,
+                revision==1 ? opening : Array.Empty<BattleEvent>(),0,
                 Array.Empty<(long,RidgeOrderResult)>());
             Require(writer.EncodedBytes+writer.CopiedBytes+writer.SharedBytes==oracle.Length-start &&
                 (visits!=0 || writer.SharedBytes>0 && writer.CopiedBytes==0),"duplicated or missing body bytes");
@@ -95,6 +100,7 @@ internal static partial class NetworkChecks
 
         try
         {
+            Require(writer.Request(game,seat,out bool initial) && initial,"missing initial private demand");
             var start=publish((1<<seat)|(1<<ally));
             var first=Deliver(start,-1);
             var scout=first.ReportedContact(id)!;
@@ -128,7 +134,7 @@ internal static partial class NetworkChecks
             {
                 var events=Array.Empty<BattleEvent>();
                 var none=Array.Empty<(long,RidgeOrderResult)>();
-                body.Build(writer.Epoch,1,first,events,0,none,start.Number);
+                body.Build(writer.Epoch,1,first,opening,0,none,start.Number);
                 bool closedForWrites=false;
                 try { _=((IBufferWriter<byte>)body).GetMemory(1); }
                 catch (InvalidDataException) { closedForWrites=true; }
@@ -201,11 +207,12 @@ internal static partial class NetworkChecks
         long full=0,changes=0,copied=0;
         var lengths=new int[policy.Depth];
 
-        byte[] Full(DuelView view)
+        var opening=game.View(0).Events.ToArray();
+        byte[] Full(DuelView view,BattleEvent[]? events=null)
         {
             using var output=new MemoryStream();
             using var direct=new BinaryWriter(output);
-            DuelTransport.WriteReport(direct,writer.Epoch,revision,view,Array.Empty<BattleEvent>(),0,
+            DuelTransport.WriteReport(direct,writer.Epoch,revision,view,events??view.Events.ToArray(),0,
                 Array.Empty<(long,RidgeOrderResult)>());
             return output.ToArray();
         }
@@ -226,7 +233,7 @@ internal static partial class NetworkChecks
                 DuelTransport.Changes=>rx.Update(input,prior),
                 _=>throw new InvalidDataException("expected a recoverable private frame")
             } ?? throw new InvalidDataException("missing retained page");
-            byte[] raw=Full(view);
+            byte[] raw=revision==1 ? Full(view,opening) : Full(view);
             if(delta) changes+=count; else full+=count;
             copied+=writer.CopiedBytes;
             lengths[(revision-1)%policy.Depth]=raw.Length;
@@ -241,8 +248,11 @@ internal static partial class NetworkChecks
                 writer.EncodedBytes+writer.CopiedBytes+writer.SharedBytes==raw.Length &&
                 (lastSize==0 || raw.Length-lastSize==resize),"incorrect private body or length");
             if(delta && visits==0)
-                Require(writer.CopiedBytes==0 && writer.SkippedBytes>0 && writer.ComparedBytes<raw.Length &&
-                    writer.SharedBytes==writer.SkippedBytes,"unchanged actor body traversed again");
+            {
+                Require(writer.CopiedBytes==0 && writer.SkippedBytes>0 && writer.SharedBytes==writer.SkippedBytes,
+                    $"unchanged actor body copied {writer.CopiedBytes}, shared {writer.SharedBytes}, skipped {writer.SkippedBytes}");
+                if(resize==0) Require(writer.ComparedBytes<raw.Length,"unchanged actor body traversed again");
+            }
             if(acknowledge) Require(rx.Acknowledge==revision && writer.Acknowledge(revision),"acknowledgement lost");
             prior=decoded;
             lastSize=raw.Length;
@@ -252,12 +262,16 @@ internal static partial class NetworkChecks
         try
         {
             var first=Deliver(false,-1);
+            // Drain any opening events exactly once. A resized patch searches
+            // for the split, so measure quiet reuse on the next equal-size cut.
+            if(opening.Length!=0)
+                Deliver(true,0,Full(first,Array.Empty<BattleEvent>()).Length-lastSize);
             Deliver(true,0,acknowledge:false);
             Console.WriteLine($"Quiet network cut encoded {writer.EncodedBytes} of {lastSize} bytes, " +
                 $"shared {writer.SharedBytes}, compared {writer.ComparedBytes}, skipped {writer.SkippedBytes}");
             var actor=first.ReportedContact(id)!;
             game.StageProjection(id,true,actor.Heading==0 ? 1 : 0);
-            Deliver(true,1); // still using the first acknowledged body
+            Deliver(true,1); // still using the prior acknowledged body
             game.StageProjection(id,false,1);
             Deliver(true,1,DirectiveCodec.Size);
             Require(game.Apply(0,new Directive(Maneuver.Stop,id)),"stop failed to clear queued order");
@@ -464,6 +478,7 @@ internal static partial class NetworkChecks
         var writer=new DuelHost.ViewWriter();
         using var gate=new DelayedStream();
         writer.Start(gate,true);
+        var opening=game.View(seat);
         long serial;
         try
         {
@@ -475,7 +490,7 @@ internal static partial class NetworkChecks
             game.StageRosterGun(enemy,game.Config.Reach(Hull.Patrol)/2);
             game.Step();
             serial=game.WatchSerial(seat);
-            Require(serial>0 && Offer(writer,game,seat,publish)==null,"shared volley was not queued");
+            Require(serial>opening.EventSerial && Offer(writer,game,seat,publish)==null,"shared volley was not queued");
             Require(game.Apply(ally,new Directive(Maneuver.Concede)) && game.WatchSerial(seat)==serial &&
                 game.EventsRetired(seat)==serial && Offer(writer,game,seat,publish)==null,
                 "same-serial revocation missed during coalescing");
@@ -517,8 +532,9 @@ internal static partial class NetworkChecks
                 DuelTransport.Changes=>rx.Update(reader,previous),
                 _=>throw new InvalidDataException("invalid grant frame")
             };
-            Require(previous!=null && previous.Events.Length==0 && (i==1 ? previous.Controls(ally) :
-                !previous.InPlay(ally) && !previous.Controls(ally) && (previous.SightMask & (1<<ally))==0 &&
+            Require(previous!=null && (i==1 ?
+                previous.Controls(ally) && previous.Events.SequenceEqual(opening.Events) :
+                previous.Events.Length==0 && !previous.InPlay(ally) && !previous.Controls(ally) && (previous.SightMask & (1<<ally))==0 &&
                 previous.EffectsThrough==serial && previous.EventSerial==serial),
                 "revoked cue, controller or viewer survived a missed state");
         }

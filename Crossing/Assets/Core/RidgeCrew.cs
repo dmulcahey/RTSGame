@@ -63,8 +63,17 @@ namespace Crossing
             return u.Crew?.Info ?? CrewInfo.Initial(u.Id,size,u.Veteran);
         }
 
-        private static CrewRecord Roster(Unit u) =>
-            u.Crew ??= new CrewRecord(CrewStatus(u), u.Service);
+        private sealed partial class Unit
+        {
+            // In-place changes (including credits at top rank) can leave the
+            // record identity and every other owner field unchanged. Mark the
+            // owner before exposing a mutable roster, even after a pose write.
+            internal CrewRecord EditCrew()
+            {
+                ReportChanged();
+                return report.Crew ??= new CrewRecord(CrewStatus(this), Service);
+            }
+        }
 
         private static void CrewRank(Unit u, CrewRecord crew)
         {
@@ -94,7 +103,7 @@ namespace Crossing
             if (!RidgeStats.Mobile(u.Kind) || u.Health <= 0) return;
             int count = Staffed(u);
             if (count >= CrewStatus(u).Members) return;
-            var crew = Roster(u);
+            var crew = u.EditCrew();
             crew.Lose(crew.Info.Members - count);
             CrewRank(u, crew);
         }
@@ -104,10 +113,10 @@ namespace Crossing
         private static void CrewRepair(Unit u)
         {
             if (!RidgeStats.Mobile(u.Kind) || u.Health <= 0 || u.Crew == null) return;
-            var crew = u.Crew;
-            int count = Staffed(u);
-            if (crew.Info.Members == 0 || count <= crew.Info.Members) return;
-            crew.Info.Replacements += count - crew.Info.Members;
+            int members = u.Crew.Info.Members, count = Staffed(u);
+            if (members == 0 || count <= members) return;
+            var crew = u.EditCrew();
+            crew.Info.Replacements += count - members;
             crew.Info.Members = count;
             CrewRank(u, crew);
         }
@@ -120,7 +129,7 @@ namespace Crossing
         private void CrewCredit(Unit u)
         {
             if (!RidgeStats.Mobile(u.Kind) || u.Health <= 0) return;
-            var crew = Roster(u);
+            var crew = u.EditCrew();
             int required = CrewThreshold(u.Kind);
             crew.Info.Credits++;
             for (int i = 0; i < crew.Info.Members; i++)
@@ -135,7 +144,7 @@ namespace Crossing
 
         private void CrewTransfer(Unit donor, Unit child)
         {
-            var crew = Roster(donor);
+            var crew = donor.EditCrew();
             int previous = CrewThreshold(donor.Kind), next = CrewThreshold(child.Kind);
             // Carry the fraction toward the next rank across different roles.
             // A retuned threshold never grants a promotion at the workbench.
@@ -160,8 +169,8 @@ namespace Crossing
                     if (job.Donor != null) CrewLost(job.Donor);
                 return;
             }
-            var crew = Roster(u);
-            if (crew.Info.Members == 0) return;
+            if (CrewStatus(u).Members == 0) return;
+            var crew = u.EditCrew();
             crew.Info.Members = crew.Info.Originals = crew.Info.Rank = 0;
             var history = honourRoll[u.Seat];
             if (history.Count == CrewInfo.RollLimit) history.Dequeue();

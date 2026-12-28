@@ -1267,6 +1267,14 @@ namespace Crossing
             game.StagePublishedService(id);
             var promoted=publish(1<<owner);
             var earned=Direct();
+            // Unchanged service must be free. At top rank, another credit
+            // mutates only the existing crew record, never the veteran field.
+            var quiet=publish(1<<owner);
+            Require(quiet.Workload.WorldVisits==0 && quiet.Workload.OwnerRows==0,
+                "An unchanged crew forced an owner scan");
+            game.StagePublishedService(id);
+            var credited=publish(1<<owner);
+            var creditedPacket=Direct();
             var revoked=publish(1<<observer);
             bool denied=false;
             try { revoked.View(owner); }
@@ -1279,6 +1287,11 @@ namespace Crossing
                 replaced.View(owner).ReportedContact(id) is {HasOwnerFacts:false,Crew:{Lineage:0}} &&
                 current.Crew.Lineage==id && current.Crew.Credits==0 && current.Crew.Rank==0,
                 "A revoked or replaced owner retained private service");
+            var previous=promoted.View(owner).ReportedContact(id)!;
+            var latest=credited.View(owner).ReportedContact(id)!;
+            Require(quiet.View(owner).ReportedContact(id)==previous && latest.Crew.Rank==CrewInfo.TopRank &&
+                latest.Crew.Credits>previous.Crew.Credits && creditedPacket.SequenceEqual(SeatPacket(credited.View(owner))),
+                "An in-place service credit went missing or changed a held report");
             var held=new[]{(World:first,Packet:opening,Rank:0),(World:veteran,Packet:service,Rank:1),
                 (World:promoted,Packet:earned,Rank:CrewInfo.TopRank)};
             Parallel.ForEach(held,entry=>
