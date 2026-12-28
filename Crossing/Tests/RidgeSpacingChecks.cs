@@ -60,12 +60,16 @@ namespace Crossing
                         copy.Blueprint()==map.Blueprint() && copy.GapMetres==metres,
                         "Board spacing, station, format or readiness digest drifted");
 
-                    var duel=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:map, freePlacement:false);
+                    // Use the same occupied layout as a fresh match. A fixed
+                    // pad reserves bodies across the public yard exit.
+                    var duel=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:map);
                     Require(duel.Apply(0,Ready) && duel.Apply(1,Ready),"Spacing fixture readiness");
                     for (int seat=0;seat<2;seat++)
                     {
-                        var peer=ShelterPacket(duel,seat).Layout;
-                        Require(peer.Code==map.Code && peer.GapMetres==metres &&
+                        var report=ShelterPacket(duel,seat);
+                        var peer=report.Layout;
+                        Require(peer.FreePlacement && RidgeHomestead.FoundingHQ(report,seat)!=null &&
+                            peer.Code==map.Code && peer.GapMetres==metres &&
                             peer.BypassY==centres[1] && peer.SpanY(2)==centres[2],
                             "Seat lost bypass or middle alignment on the wire");
                         int mouth=OriginX+(seat==0 ? -13000 : 13000);
@@ -95,7 +99,7 @@ namespace Crossing
                                 "An engineer cannot reach the bank");
                         }
                         // Keep the original destination while changing the only
-                        // available span. Inspect where the path crosses X=0.
+                        // available span. Inspect where the path crosses the river axis.
                         var path=one.Route(west,south,east,south) ??
                             throw new InvalidOperationException($"No route via span {i}, spacing {metres}");
                         int x=west,z=south;
