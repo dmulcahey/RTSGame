@@ -363,7 +363,8 @@ class Fixture(unittest.TestCase):
         self.assertEqual(report['source'], self.proof['source'])
         self.assertEqual(report['target'], ws.sha(self.dest/ws.SEAL))
         self.assertEqual(set(p.name for p in self.target.iterdir()),
-                         {'ArtifactDB', 'SourceAssetDB', 'DataStore', 'ShaderCache', 'ShaderCache.db'})
+                         {'ArtifactDB', 'SourceAssetDB', 'DataStore', 'ShaderCache', 'ShaderCache.db', ws.WARM_MARKER})
+        self.assertEqual((self.target/ws.WARM_MARKER).read_text().strip(), report['target'])
         self.assertEqual({f.name for f in (self.target/'DataStore').iterdir()}, {'UDSData_0.bin', 'uds.db', 'ac'})
         (self.target/'ArtifactDB').write_text('reimported')
         self.assertEqual((self.library/'ArtifactDB').read_text(), 'ArtifactDB')
@@ -371,6 +372,21 @@ class Fixture(unittest.TestCase):
         self.assertTrue(ws.main(['verify', str(self.dest)])['verified'])
         with self.assertRaisesRegex(ValueError, 'fresh target'):
             ws.main(self.cmd)
+
+    def test_warm_stage_guard_accepts_ordinary_library_and_rejects_reuse_through_reset(self):
+        self.prepare_warm()
+        # A clean workspace may already have a local Library. Only imported
+        # diagnostic state must remain outside the production Stage path.
+        with mock.patch.object(ws, 'ROOT', self.donor):
+            self.assertTrue(ws.main(['check-stage-library'])['stage_library'])
+        with mock.patch.object(ws, 'ROOT', self.dest):
+            self.assertTrue(ws.main(['check-stage-library'])['stage_library'])
+        ws.main(self.cmd)
+        with mock.patch.object(ws, 'ROOT', self.dest), self.assertRaisesRegex(ValueError, 'Diagnostic import reuse'):
+            ws.main(['check-stage-library'])
+        ws.reset(self.dest, json.loads((self.dest/ws.SEAL).read_bytes())['owner'])
+        with mock.patch.object(ws, 'ROOT', self.dest), self.assertRaisesRegex(ValueError, 'Diagnostic import reuse'):
+            ws.main(['check-stage-library'])
 
     def test_warm_preserves_rotated_store(self):
         self.prepare_warm()
@@ -417,7 +433,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(ws.main(self.cmd)['files'], 4)
         self.assertFalse((self.target/'ShaderCache').exists())
 
-    def shader_fixture(self, **companions):
+    def shader_fixture(self, edits=('Blade.shader',), **companions):
         # Tiny private cache model. A blade edit used to discard the terrain
         # pass too. Keep a clean Editor build as the separate integration oracle.
         before, after = [], []
@@ -426,20 +442,24 @@ class Fixture(unittest.TestCase):
             source = self.root/Path(key).name
             source.write_text(text)
             before.append((key, None, source))
-            return source
+            if source.name in edits:
+                update = self.root/('candidate-'+source.name)
+                update.write_text(text.replace('1;', '2;'))
+                self.assertNotEqual(ws.sha(source), ws.sha(update))
+                after.append((key, ws.sha(source), update))
+        includes = {'Blade': '#if FOLIAGE\n#include_with_pragmas "Cloud.hlsl"\n#endif',
+                    'Rock': '#include "Sun.hlsl"', 'Mist': '#include "Sky.hlsl"'}
         for name, token in (('Blade', 'a'), ('Rock', 'b'), ('Mist', 'c')):
             key = f'Crossing/Assets/{name}.shader'
-            src = write(key, f'Shader "Crossing/{name}"\n{{\nHLSLPROGRAM\n#include "Sun.hlsl"\n'
-                             'float shade() { return 1; }\nENDHLSL\n}\n')
+            write(key, f'Shader "Crossing/{name}"\n{{\nHLSLPROGRAM\n{includes[name]}\n'
+                       'float shade() { return 1; }\nENDHLSL\n}\n')
             write(key+'.meta', f'fileFormatVersion: 2\nguid: {token*32}\nShaderImporter:\n'
                                '  externalObjects: {}\n  defaultTextures: []\n  nonModifiableTextures: []\n'
                                '  ignoreFastBuildMode: 0\n')
-            if key == self.edit:
-                update = self.root/'candidate'
-                update.write_text(src.read_text().replace('return 1;', 'return 2;'))
-                after.append((key, ws.sha(src), update))
-        write('Crossing/Assets/Sun.hlsl', 'float sky;')
-        write('Crossing/Assets/Sun.hlsl.meta', 'header')
+        for name, header in (('Sun', ''), ('Sky', '#include "Sun.hlsl"\n'), ('Cloud', '#include "Sky.hlsl"\n')):
+            write(f'Crossing/Assets/{name}.hlsl', header+f'float {name}=1;')
+            write(f'Crossing/Assets/{name}.hlsl.meta', 'header')
+        self.assertEqual(len(after), len(edits))
         self.prepare_warm(shaders=(before, after), **companions)
         self.enterContext(mock.patch.object(ws, 'SHADER_LAYOUT_EDITOR', '6 (abc)'))
         (self.library/'ShaderCache/shader').unlink()
@@ -461,6 +481,84 @@ class Fixture(unittest.TestCase):
         copied = [f for f in (self.target/'ShaderCache').rglob('*') if f.is_file()]
         self.assertEqual([f.read_text() for f in copied], ['Rockbbbb'])
         self.assertFalse((self.target/'ShaderCache.db').exists())
+
+    # The dependency boundary is a single source folder. Keep the transfer
+    # test cheap and independent of the Editor. Recheck compiler and visual
+    # parity separately when changing include resolution or Editor versions.
+    def test_shader_header_excludes_direct_and_conditional_transitive_readers(self):
+        self.shader_fixture(('Sky.hlsl',))
+        result = ws.main(self.cmd)
+        self.assertEqual(result['shader_bins'], {'ShaderCache/shader/Rockbbbb': 1})
+        self.assertTrue(result['clean_comparison_required'])
+        self.assertFalse((self.target/'ShaderCache/shader/Bladeaaaa').exists())
+        self.assertFalse((self.target/'ShaderCache.db').exists())
+
+    def test_shader_program_multiple_edits_transfer_only_independent_bins(self):
+        self.shader_fixture(('Blade.shader', 'Mist.shader', 'Sky.hlsl', 'Cloud.hlsl'))
+        self.assertEqual(ws.main(self.cmd)['shader_bins'], {'ShaderCache/shader/Rockbbbb': 1})
+
+    def test_shader_header_all_readers_invalidated_retains_only_import_cache(self):
+        self.shader_fixture(('Sun.hlsl',))
+        result = ws.main(self.cmd)
+        self.assertEqual(result['shader_bins'], {})
+        self.assertEqual(result['caches'], ['ArtifactDB', 'SourceAssetDB', 'DataStore'])
+        self.assertFalse((self.target/'ShaderCache').exists())
+        with self.assertRaisesRegex(ValueError, 'Diagnostic import reuse'):
+            ws.require_stage_library(self.target.parent)
+
+    def test_shader_conditional_package_header_requires_import_and_editor_identity(self):
+        self.shader_fixture()
+        files = json.loads((self.donor/ws.SEAL).read_bytes())['files']
+        packages = self.root/'Editor/Resources/PackageManager/BuiltInPackages'
+        self.enterContext(mock.patch.object(life, '_builtin_packages', return_value=packages))
+        shader = self.donor/'Crossing/Assets/Rock.shader'
+        saved = shader.read_text()
+        for family in ('universal', 'core'):
+            package = 'com.unity.render-pipelines.'+family
+            folder = self.library/'PackageCache'/(package+'@'+'c'*12)
+            header = 'ShaderLibrary/Light.hlsl'
+            imported, original = folder/header, packages/package/header
+            for path in (original, imported):
+                path.parent.mkdir(parents=True)
+                path.write_text('float light = 1;')
+            lock = {package: {'version': '1', 'source': 'builtin'}}
+            entry = dict(lock[package], name=package, resolvedPath=str(folder))
+            (self.donor/'Crossing/Packages/packages-lock.json').write_text(json.dumps({'dependencies': lock}))
+            self.resolution.write_text(json.dumps({'outputs': {package+'@1': entry}}))
+            def selected(name=header, proof=None):
+                shader.write_text(f'#if RAIN\n#include "Packages/{package}/{name}"\n#endif\n'+saved)
+                return ws.shader_caches([self.edit], self.donor, self.dest, files, ws.SHADER_LAYOUT_EDITOR, proof=proof)
+            proof = {}
+            self.assertIn('ShaderCache/shader/Rockbbbb', selected(proof=proof))
+            self.assertEqual(set(proof), {imported, original})
+            self.assertFalse(selected('ShaderLibrary/DefinitelyMissing97.hlsl'))
+            original.write_text('changed')
+            self.assertFalse(selected())
+            with self.assertRaises(ValueError):
+                ws.unchanged(proof)
+            original.write_bytes(imported.read_bytes())
+            imported.unlink()
+            self.assertFalse(selected())
+
+    def test_shader_header_rejects_directive_or_dependency_changes_on_either_side(self):
+        self.shader_fixture(('Cloud.hlsl',))
+        files = json.loads((self.donor/ws.SEAL).read_text())['files']
+        header = 'Crossing/Assets/Cloud.hlsl'
+        def selected(*extra):
+            return ws.shader_caches([header, self.key, *extra], self.donor, self.dest, files, ws.SHADER_LAYOUT_EDITOR)
+        self.assertTrue(selected())
+        for key in ('Crossing/Assets/Other/Extra.hlsl', header+'.meta', 'Crossing/Assets/Plant.compute'):
+            self.assertFalse(selected(key))
+        for root in (self.donor, self.dest):
+            path = root/header
+            saved = path.read_text()
+            for directive in ('#pragma multi_compile _ EXTRA', '#include "Sun.hlsl"', '#include FILE',
+                              '#include "../Other/Extra.hlsl"', '#include "Missing.hlsl"'):
+                with self.subTest(root=root, directive=directive):
+                    path.write_text(directive+'\n'+saved)
+                    self.assertFalse(selected())
+            path.write_text(saved)
+        self.assertTrue(selected())
 
     def test_shader_program_accepts_fixed_editor_literals_and_tool_guidance(self):
         # A probe body and a Tools guide used to discard an unrelated shader.
@@ -778,9 +876,13 @@ namespace Crossing.Editor
         with self.assertRaisesRegex(ValueError,'Stale Watch template|Unsealed Watch input'):
             attach_watch(project,self.root/'old',seal['owner'])
         self.assertFalse((self.dest/ws.STAGED).exists())
+        with self.assertRaisesRegex(ValueError, 'Diagnostic import reuse'):
+            ws.require_stage_library(project)
         marker = attach_watch(project,prepared,seal['owner'])
         self.assertEqual(set(json.loads(marker.read_bytes())),watch_paths())
         self.assertTrue(ws.verify(self.dest,seal,staged=ws.sha(marker))['verified'])
+        with self.assertRaisesRegex(ValueError, 'Diagnostic import reuse'):
+            ws.require_stage_library(project)
 
     def test_watch_preseal_invalidates_compiled_cache_on_real_include_edit(self):
         from Atlas.inspection.stage import attach_watch

@@ -7,6 +7,7 @@ if [[ $# -gt 0 && ( $# != 2 || "${1:-}" != --openings || "${2:-}" != /* ) ]]; th
   exit 2
 fi
 cd "$(dirname "$0")/.."
+./Tools/python.sh -B Tools/workspace.py check-stage-library >/dev/null
 # A Stage build always needs the Editor. Reject missing ownership access
 # before queuing the host build or creating a staging destination.
 ./Tools/python.sh -B ../benchmark/isolation.py preflight editor

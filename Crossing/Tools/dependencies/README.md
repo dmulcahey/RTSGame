@@ -153,7 +153,9 @@ set -eu
 "$py" "$ws" verify "$copy" > "$evidence/post-warm.json"
 ```
 
-Only verified import caches transfer. On the validated Editor revision, an isolated HLSL program edit may transfer independent sibling shader directories. Shared include, metadata or shader variant changes invalidate that partial transfer. In `warm.json`, `caches` lists the selected roots and `shader_bins` counts nonempty variant files copied per shader directory, including zero for an empty directory. Check the next Editor log for actual cache hits.
+Every transfer marks the imported Library for diagnostics only, including before Watch attachment and after a session reset. Use a separate clean workspace for Stage and signed verification.
+
+Only verified import caches transfer. On the validated Editor revision, edits to existing shader programs and HLSL headers in one folder may transfer independent sibling shader directories. Exclude every changed shader and every direct, conditional or transitive reader of a changed header. Check included URP and Core files against the resolved import and pinned Editor, even in conditional code. Unknown includes, changed directives, shader metadata or edits spanning shader folders prevent partial transfer. In `warm.json`, `caches` lists the selected roots and `shader_bins` counts nonempty variant files copied per shader directory, including zero for an empty directory. Check the next Editor log for actual cache hits.
 
 Rebuild the pointer with `Crossing/Tools/pointer.sh` in the destination when required. Run the scheduled Editor build there. Preserve refusals, locks, originals and receipts. Use a new clean copy on refusal. Compare with a clean build at integration and before delivery. Reuse a qualified player for [independent Watch sequences](../Watch.md#batch-independent-functional-sequences).
 

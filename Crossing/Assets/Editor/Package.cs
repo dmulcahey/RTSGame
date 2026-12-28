@@ -76,6 +76,17 @@ namespace Crossing.Editor
 
         private static void BuildPlayer(bool diagnostics)
         {
+            // Direct Stage builds must enforce the same clean-import boundary as build.sh.
+            if (!diagnostics)
+            {
+                using var check = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = Path.GetFullPath("Tools/python.sh"), Arguments = "-B Tools/workspace.py check-stage-library",
+                    UseShellExecute = false
+                });
+                check.WaitForExit();
+                if (check.ExitCode != 0) throw new BuildFailedException("Stage requires a clean import workspace.");
+            }
             // Direct Editor invocations must meet the same native contract as
             // Tools/editor.sh. In particular, the private save writer is required.
             using (var verify = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo

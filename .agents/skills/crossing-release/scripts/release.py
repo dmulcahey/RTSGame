@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "Crossing/Tools"))
 import player_native
 import toolchain
-from workspace import input_path, relative, require, sha, unique
+from workspace import input_path, relative, require, require_stage_library, sha, unique
 
 APP = "The Crossing.app"
 GUIDE = {"settings.html", "review.html", "rules.txt", "catalogue.tsv"}
@@ -223,6 +223,7 @@ def signed(root, peer):
     """Compare final signed scratch against the copied stage, including the current native inputs."""
     root, peer = private(root), private(peer)
     project = root / "Crossing"
+    require_stage_library(project)
     stage = project / "Builds/Stage" / APP
     source = peer / APP
     require(stage.resolve() != source.resolve(), "Need an independent signed copy")

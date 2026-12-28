@@ -59,6 +59,7 @@ PLUGIN = 'Crossing/Assets/Plugins/CrossingWindow.bundle'
 PLAYER_PLUGIN = 'Contents/PlugIns/' + Path(PLUGIN).name
 BUILT_PLUGIN = 'Crossing/Builds/Diagnostics/The Crossing.app/' + PLAYER_PLUGIN
 STAGED = 'AtlasInspection/staged.json'
+WARM_MARKER = '.crossing-diagnostic-import'
 IMPORT_WRITES = {'Crossing/ProjectSettings/ProjectSettings.asset',
                  'Crossing/Assets/Settings/PC_RPAsset.asset',
                  'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
@@ -673,52 +674,108 @@ def shader_compatible(changed, donor, dest):
 SHADER_LAYOUT_EDITOR = '6000.7.1f1 (d6f3d73be958)'
 
 
-def shader_caches(changed, donor, dest, files, editor):
-    """Full cache for the normal path. A single HLSL program edit can
-    instead carry only independent sibling bins, never global state or
-    the edited shader. This layout is empirical for this diagnostic Editor.
+def shader_headers(donor, headers, proof):
+    """A plausible package include is insufficient, even under #if. Bind the
+    resolved import to the pinned Editor's installed header through publication.
+    """
+    if not headers:
+        return True
+    import workspace_lifecycle as life
+    observed = {}
+    try:
+        packages = life._builtin_packages(donor)
+        if packages is None:
+            return False
+        lock = json.loads(input_path(donor, 'Crossing/Packages/packages-lock.json').read_bytes(),
+                          object_pairs_hook=unique)['dependencies']
+        resolution = input_path(donor, 'Crossing/Library/PackageManager/projectResolution.json')
+        outputs = json.loads(resolution.read_bytes(), object_pairs_hook=unique)['outputs']
+        for header in sorted(headers):
+            if header == 'UnityIndirect.cginc':
+                path = input_path(packages.parents[1], 'CGIncludes/'+header)
+                digest = sha(path)
+            else:
+                package, _, name = header.removeprefix('Packages/').partition('/')
+                entry = outputs[package+'@'+lock[package]['version']]
+                key = (Path(entry['resolvedPath'])/name).relative_to(donor).as_posix()
+                match = life._UPM.fullmatch(key)
+                if (entry['source'] != 'builtin' or entry['name'] != package or
+                        not match or match.groups() != (package, name)):
+                    return False
+                path = input_path(donor, key)
+                digest = sha(path)
+                if not life._stock_package(packages, match, digest):
+                    return False
+                observed[packages/package/name] = digest
+            if not path.stat().st_size:
+                return False
+            observed[path] = digest
+    except life.ERRORS:
+        return False
+    if proof is not None:
+        proof.update(observed)
+    return True
+
+
+def shader_caches(changed, donor, dest, files, editor, *, proof=None):
+    """Full cache for the normal path. Local program and header edits can
+    carry only independent sibling bins, never global state or any reader
+    of a changed header. This layout is empirical for this diagnostic Editor.
     Unity still chooses each variant key. Require clean build comparison.
     """
     if shader_compatible(changed, donor, dest):
         return ['ShaderCache', 'ShaderCache.db']
-    roots = [k for k in changed if k.endswith('.shader')]
-    other = [k for k in changed if k not in roots]
-    if (editor != SHADER_LAYOUT_EDITOR or len(roots) != 1 or
-            not roots[0].startswith('Crossing/Assets/') or roots[0] not in files or
+    edits = {k for k in changed if k.endswith(('.shader', '.hlsl'))}
+    other = [k for k in changed if k not in edits]
+    folders = {Path(k).parent for k in edits}
+    if (editor != SHADER_LAYOUT_EDITOR or len(folders) != 1 or
+            not all(k.startswith('Crossing/Assets/') and k in files and input_path(dest, k).is_file()
+                    for k in edits) or
             not all(k.endswith('.cs') or k.startswith('Crossing/Tools/') and k.endswith(('.py', '.md'))
                     for k in other) or
             not shader_compatible(other, donor, dest)):
         return []
-    edit = roots[0]
-    folder = Path(edit).parent
-    if not input_path(dest, edit).exists() or {'editor', 'settings'} & set(folder.as_posix().lower().split('/')):
+    folder, = folders
+    if {'editor', 'settings'} & set(folder.as_posix().lower().split('/')):
         return []
     # Admit only a closed folder of literal local HLSL includes and pinned
     # engine/URP headers. Conditional and transitive includes count too.
     def source(root, key):
         return input_path(root, key).read_text(errors='replace')
-    old, new = source(donor, edit), source(dest, edit)
     program = re.compile(r'(?ms)^ *HLSLPROGRAM *$.*?^ *ENDHLSL *$')
+    directives = re.compile(r'(?m)^[ \t]*#.*$')
     def layout(text):
-        return program.sub(lambda m: '\n'.join(re.findall(r'(?m)^[ \t]*#.*$', m[0])) + '\0', text)
-    if not program.search(old) or layout(old) != layout(new):
-        return []
+        return program.sub(lambda m: '\n'.join(directives.findall(m[0])) + '\0', text)
     keys = [key for key in files if key.endswith(('.hlsl', '.shader')) and Path(key).parent == folder]
-    bins, guids = [], set()
+    bins, guids, readers, headers = {}, set(), {}, set()
     stems = [Path(k).stem.lower() for k in files if k.lower().endswith('.shader')]
     for key in keys:
         stem = Path(key).stem
-        for text in ([old, new] if key == edit else [source(donor, key)]):
+        sources = [source(donor, key)]
+        if key in edits:
+            sources.append(source(dest, key))
+            old, new = sources
+            if old == new or directives.findall(old) != directives.findall(new):
+                return []
+            if key.endswith('.shader') and (not program.search(old) or layout(old) != layout(new)):
+                return []
+        for text in sources:
             code = re.sub(r'//[^\n]*', '', text)
-            if (not code.isascii() or '\\' in text or '/*' in text or '\0' in text or
+            if (re.search(r'[^\t\n -~]', code) or '\\' in text or '/*' in text or '\0' in text or
                     re.search(r'(?i)\b(?:UsePass|Dependency|CustomEditor\w*|CGPROGRAM|CGINCLUDE)\b|\bFallback\s*(?:"|off\b)', code)):
                 return []
             for directive in re.findall(r'#[ \t]*(?:include\w*|import).*', code, re.I):
                 header = re.fullmatch(r'#include(?:_with_pragmas)? "([^"]+)"', directive.strip())
-                if not header or not (re.fullmatch(r'Packages/com\.unity\.render-pipelines\.(?:universal|core)/'
-                                                   r'ShaderLibrary/\w+\.hlsl|UnityIndirect\.cginc', header[1]) or
-                        re.fullmatch(r'\w+\.hlsl', header[1]) and str(folder/header[1]) in keys):
+                if not header:
                     return []
+                if re.fullmatch(r'Packages/com\.unity\.render-pipelines\.(?:universal|core)/'
+                                r'ShaderLibrary/\w+\.hlsl|UnityIndirect\.cginc', header[1]):
+                    headers.add(header[1])
+                    continue
+                target = str(folder/header[1])
+                if not re.fullmatch(r'\w+\.hlsl', header[1]) or target not in keys:
+                    return []
+                readers.setdefault(target, set()).add(key)
         if key.endswith('.shader'):
             meta = key+'.meta'
             if (meta not in files or stems.count(stem.lower()) != 1 or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', stem) or
@@ -731,9 +788,28 @@ def shader_caches(changed, donor, dest, files, editor):
             if not guid or guid[1] in guids:
                 return []
             guids.add(guid[1])
-            if key != edit:
-                bins.append('ShaderCache/shader/'+stem+guid[1][:4])
-    return sorted(k for k in bins if os.path.lexists(donor/'Crossing/Library'/k))
+            bins[key] = 'ShaderCache/shader/'+stem+guid[1][:4]
+    if not shader_headers(donor, headers, proof):
+        return []
+    # Follow every conditional branch, including guarded include cycles.
+    invalid = set(edits)
+    pending = list(edits)
+    while pending:
+        for reader in readers.get(pending.pop(), ()):
+            if reader not in invalid:
+                invalid.add(reader)
+                pending.append(reader)
+    return sorted(path for key, path in bins.items()
+                  if key not in invalid and os.path.lexists(donor/'Crossing/Library'/path))
+
+
+def require_stage_library(project):
+    """Warm imports are diagnostic even before attaching Watch and after reset."""
+    try:
+        (project/'Library'/WARM_MARKER).lstat()
+    except FileNotFoundError:
+        return
+    raise ValueError('Diagnostic import reuse. Build Stage in a separate clean workspace.')
 
 
 def warm(dest, owner, donor, donor_owner, receipt):
@@ -793,7 +869,7 @@ def warm(dest, owner, donor, donor_owner, receipt):
         toolchain.check_import(library, versions['editor'], lock['dependencies'])
         names = ['ArtifactDB', 'SourceAssetDB', 'DataStore']
         if os.path.lexists(library/'ShaderCache'):
-            names.extend(shader_caches(changed, donor, dest, old['files'], editor))
+            names.extend(shader_caches(changed, donor, dest, old['files'], editor, proof=proof))
         prior, directories, latest = cache_inventory(library, names)
         # Selected directories can be empty. Count verified variant files,
         # leaving actual reuse to the next Editor's compilation log.
@@ -836,6 +912,9 @@ def warm(dest, owner, donor, donor_owner, receipt):
             require(pointer_state(donor, receipt, player) == pointer, 'Pointer inputs replaced during transfer')
             unchanged(proof)
             fresh()
+            # Publish the restriction atomically with the imported Library.
+            with (stage/WARM_MARKER).open('x') as marker:
+                marker.write(proof[dest/SEAL]+'\n')
             stage.rename(dest/'Crossing/Library')
         digest = hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
         return dict(pilot=True, source=proof[donor/SEAL], target=proof[dest/SEAL], receipt=proof[receipt],
@@ -850,6 +929,7 @@ def main(argv=None):
     import submissions
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='action', required=True)
+    commands.add_parser('check-stage-library', help='Refuse diagnostic import reuse for Stage')
     for action in ('create', 'plan', 'warm', 'verify', 'reset', 'remove', 'recover', 'budget'):
         c = commands.add_parser(action)
         c.add_argument('path', type=Path)
@@ -872,6 +952,9 @@ def main(argv=None):
             c.add_argument('--from-owner', required=True)
             c.add_argument('--receipt', type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.action == 'check-stage-library':
+        require_stage_library(ROOT/'Crossing')
+        return {'stage_library': True}
     dest = args.path.parent.resolve(strict=True) / args.path.name
     require(dest.name not in ('', '.', '..') and not dest.is_symlink(), 'Invalid workspace')
     if args.action == 'create':
