@@ -567,6 +567,13 @@ def _admit(state, job, lease, receipt):
             return CLASS_LIMIT
         if not _fit(active, prior, job['cost'], hardware(), reduction):
             return 'aggregate CPU, memory or GPU budget'
+        if job.get('landscape'):
+            # The queue shares a one-second reading. Catch a lost opening
+            # before taking the GPU lease, on the original queue deadline.
+            latest = sample(None)
+            if not _landscape_room(latest, hardware(), fresh=True):
+                return 'landscape headroom'
+            receipt['pressure'].update((k, latest[k]) for k in ('used_mib', 'memory_free_pct'))
     # Keep measurement exclusion backed by a real descriptor even if a
     # launcher exits abruptly. The registry orders jobs inside a trial.
     lock = fcntl.LOCK_EX if resource == 'measure' and not trial else fcntl.LOCK_SH
@@ -1040,12 +1047,16 @@ def _retire_process(child, guard):
                     os.waitpid(sentinel, 0)
 
 
-def _landscape_room(data, host):
+def _landscape_room(data, host, *, fresh=False):
     used = data.get('used_mib')
     available = data.get('memory_free_pct')
-    return (not data.get('degraded', True) and data.get('pressure_level') == 1
-            and available is not None and MIN_AVAILABLE_PCT < available <= 100
-            and used is not None and 0 < used <= host['memory_mib'] * .75 - PLAYER_MIB)
+    if not (data.get('degraded') is False and data.get('pressure_level') == 1
+            and type(available) in (int, float) and MIN_AVAILABLE_PCT < available <= 100
+            and type(used) in (int, float) and 0 < used <= host['memory_mib']):
+        if fresh:
+            raise RuntimeError('Unsafe or unavailable landscape memory counters')
+        return False
+    return used <= host['memory_mib'] * .75 - PLAYER_MIB
 
 
 def _exclusive_preview_limit(job, regular):
@@ -1227,8 +1238,14 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
             limit = _landscape_limit(job)
         else:
             raise RuntimeError("Invalid river queue control")
-        if not _landscape_room(sample(None), hardware()):
-            raise RuntimeError('Insufficient landscape memory headroom before launch')
+        if not _landscape_room(sample(None), hardware(), fresh=True):
+            # A healthy usage reading alone can cross the budget during
+            # handoff. Revalidate once without sleeping under the lease.
+            # Exclusive measurements never retry a prelaunch refusal.
+            if job.get('landscape'):
+                limit = _landscape_limit(_authenticate())
+            if not job.get('landscape') or not _landscape_room(sample(None), hardware(), fresh=True):
+                raise RuntimeError('Insufficient landscape memory headroom before launch')
     child = subprocess.Popen(argv, start_new_session=True, **options)
     guard = None
     try:

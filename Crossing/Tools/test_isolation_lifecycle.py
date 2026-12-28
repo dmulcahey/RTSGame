@@ -111,6 +111,56 @@ class PlayerMemory(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     isolation._player_limit([self.bundle])
 
+    def test_landscape_headroom_handoff(self):
+        # A queue reading just 0.125 MiB inside budget once went stale
+        # before launch. Exercise both sides without a lease or real child.
+        host = test_workspace.Isolation.host
+        room = dict(test_workspace.Isolation.quiet, used_mib=21604.875)
+        busy = dict(room, used_mib=21605.125)
+        job = dict(resource='player', pid=os.getpid(), active=False, limit=1,
+                   landscape=True, cost=[1.5, 15259, 1])
+        self.enterContext(patch.object(isolation, 'hardware', return_value=host))
+        self.enterContext(patch.object(isolation.time, 'sleep', side_effect=AssertionError('slept')))
+        with patch.object(isolation, '_observe', return_value=room), \
+                patch.object(isolation, 'sample', side_effect=[busy, room]), \
+                patch.object(isolation.fcntl, 'flock') as lock:
+            state = dict(jobs=[job])
+            self.assertEqual(isolation._admit(state, job, None, {}), 'landscape headroom')
+            lock.assert_not_called()
+            self.assertFalse(job['active'])
+            self.assertIsNone(isolation._admit(state, job, None, {}))
+            self.assertTrue(job['active'])
+
+        class Spawn(Exception):
+            pass
+
+        def check(samples, *, launch=False, desk=False, owner=job):
+            env = {'CROSSING_WATCH_LANDSCAPE':'1'}
+            first = job
+            if desk:
+                first = dict(resource='measure', active=True, pid=os.getpid())
+                env = {'CROSSING_WATCH_LIVE_DESK':'1'}
+            with patch.object(isolation, 'player_memory', return_value=self.healthy), \
+                    patch.object(isolation, '_authenticate', side_effect=[first, owner]), \
+                    patch.object(isolation, 'sample', side_effect=samples) as read, \
+                    patch.object(isolation.subprocess, 'Popen', side_effect=Spawn) as start:
+                with self.assertRaises(Spawn if launch else (RuntimeError, OSError)):
+                    with isolation.process([self.bundle], env=env, memory_trace='unused'):
+                        self.fail('unexpected launch')
+                self.assertEqual(start.called, launch)
+                self.assertEqual(read.call_count, len(samples))
+
+        check([room], launch=True)
+        check([busy, room], launch=True)
+        check([busy, busy])
+        check([busy], desk=True)
+        check([busy], owner=dict(job, active=False))
+        for fault in (dict(busy, degraded=True), dict(busy, pressure_level=2),
+                      dict(busy, memory_free_pct=12), dict(busy, used_mib=float('nan')),
+                      {}, OSError('counter unavailable')):
+            check([fault])
+            check([busy, fault])
+
     def test_actual_game_stop_on_either_ledger(self):
         # Only counters are simulated. Never allocate gigabytes in a safety test.
         cap = 16_000_000_000
