@@ -420,12 +420,20 @@ def _vanished_scratch(root, item, boot):
     """Adjust accounting only. Keep the registration and recheck on every read."""
     dest = Path(item['path'])
     parent = dest.parent
-    if (parent.parent != SYSTEM_TEMP or not parent.name.startswith('crossing-') or dest.name == '..'
+    if (SYSTEM_TEMP not in parent.parents or '..' in dest.parts
             or item['status'] not in ('active', 'completed') or item.get('reserve')
             or item.get('staging') or 'inventory' in item or 'archive' in item
             or ('parent_inode' in item and item['parent_inode'] is None)):
         return False
     try:
+        # A run may group projects below a shared scratch directory or use
+        # its own temporary name. Extend accounting only for verified prior
+        # boots where the whole run vanished from the same online volume.
+        grouped = parent.parent != SYSTEM_TEMP or not parent.name.startswith('crossing-')
+        top = SYSTEM_TEMP / parent.relative_to(SYSTEM_TEMP).parts[0]
+        if grouped and (type(item.get('parent_inode')) is not int or item['parent_inode'] <= 0
+                        or not item.get('volume_uuid') or not _absent(top)):
+            return False
         stage = Path(item['stage'])
         if stage.parent != parent or not stage.name.startswith('.sealing-') or not _absent(dest):
             return False
@@ -437,7 +445,8 @@ def _vanished_scratch(root, item, boot):
             return False
         changed = item['device'] != current.st_dev
         with _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB, create=False) as pin:
-            if not _absent(_journal(root, item)) or not _scratch_owners_gone(item, boot, require_previous=changed):
+            if not _absent(_journal(root, item)) or not _scratch_owners_gone(
+                    item, boot, require_previous=changed or grouped):
                 return False
             missing = _absent(parent)
             volume = item.get('volume_uuid')
@@ -446,6 +455,8 @@ def _vanished_scratch(root, item, boot):
                     return False
             elif changed and not (missing and _replaced_system_temp(item, current, os.fstat(pin.fileno()))):
                 return False
+            if grouped:
+                return missing and os.path.samestat(current, SYSTEM_TEMP.stat()) and _absent(top)
             if missing:
                 return os.path.samestat(current, SYSTEM_TEMP.stat()) and _absent(parent)
             # The scratch parent can outlive a single missing child. Require

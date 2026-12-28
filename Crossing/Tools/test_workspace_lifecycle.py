@@ -289,11 +289,11 @@ class Ownership(unittest.TestCase):
         with self.assertRaises(ValueError):
             life.budget(self.directory)
 
-    def temporary_capture(self, retention='held'):
+    def temporary_capture(self, retention='held', *, folder='crossing-example'):
         # Model a disappearing macOS scratch parent without clearing a real
         # directory or unmounting anything. Revisit with boot and pin semantics.
         scratch = self.directory/'system-temp'
-        dest = scratch/'crossing-example'/'project'
+        dest = scratch/folder/'project'
         dest.parent.mkdir(parents=True, mode=0o700)
         self.enterContext(mock.patch.object(life, 'SYSTEM_TEMP', scratch))
         self.boot = 'a'*32
@@ -326,6 +326,49 @@ class Ownership(unittest.TestCase):
             life.attach(self.dest, 'editor', 1)
         self.assertEqual(self.state(dest), original)
         self.assertEqual((self.directory/'preserved/project'/self.key).read_text(), 'sealed')
+
+    def test_prior_boot_missing_nested_workspace_requires_absent_top_directory(self):
+        # A private run can hold several workspaces. A reused ancestor, even
+        # with no matching child, must never be treated as a reboot cleanup.
+        with mock.patch.object(life, '_volume_uuid', return_value='c'*32):
+            dest, token = self.temporary_capture(folder='crossing-run/paired')
+            life.release(token, 0)
+            item = self.state(dest)
+            item.update(refresh=True, device=item['device'] + 1)
+            life._save(self.root, item)
+            top = dest.parent.parent
+            saved = self.directory/'preserved'
+            top.rename(saved)
+            self.boot = 'b'*32
+            self.assertEqual(life.budget(self.directory)['usage']['scratch_bytes'], 0)
+            self.assertEqual(life.recover(), dict(retired=[], protected=[]))
+            self.assertEqual(self.state(dest), item)
+            top.mkdir(mode=0o700)
+            self.assertEqual(life.budget(self.directory)['usage']['scratch_bytes'], item['allocated'])
+            self.assertEqual((saved/'paired/project'/self.key).read_text(), 'sealed')
+
+    def test_prior_boot_scratch_identity_does_not_depend_on_folder_prefix(self):
+        with mock.patch.object(life, '_volume_uuid', return_value='c'*32) as volume:
+            dest, token = self.temporary_capture(folder='local-run')
+            life.release(token, 0)
+            item = self.state(dest)
+            dest.parent.rename(self.directory/'preserved')
+            def charged():
+                return life.budget(self.directory)['usage']['scratch_bytes']
+            with mock.patch.object(life.os, 'kill', side_effect=ProcessLookupError):
+                for self.boot in ('a'*32, None):
+                    self.assertEqual(charged(), item['allocated'])
+            self.boot = 'b'*32
+            self.assertEqual(charged(), 0)
+            for observed in (None, 'd'*32):
+                volume.return_value = observed
+                self.assertEqual(charged(), item['allocated'])
+            volume.return_value = 'c'*32
+            for key in ('volume_uuid', 'parent_inode'):
+                altered = item.copy()
+                del altered[key]
+                life._save(self.root, altered)
+                self.assertEqual(charged(), item['allocated'])
 
     def test_absent_temp_accounting_needs_online_storage_dead_owner_and_no_reuse(self):
         dest, token = self.temporary_capture()
