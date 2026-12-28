@@ -226,20 +226,30 @@ class Fixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Repeated --take'):
                 ws.main([*plan, '--take', self.key, '--take', self.key])
 
-    def prepare_warm(self, *, change=None, watch=None):
+    def prepare_warm(self, *, change=None, watch=None, fixture=None):
         self.donor = self.dest
         self.setting = 'Crossing/ProjectSettings/ProjectSettings.asset'
         package = self.root/'package'
         package.write_text('{"dependencies":{}}')
-        base = self.overlay('base', [(self.setting, None, self.original),
-                                     ('Crossing/Packages/packages-lock.json', None, package)])
+        sources = [(self.setting, None, self.original), ('Crossing/Packages/packages-lock.json', None, package)]
+        changes = []
+        if fixture:
+            key, before, after = fixture
+            old_source, new_source = self.root/'before', self.root/'after'
+            old_source.write_text(before)
+            new_source.write_text(after)
+            sources.extend([(key, None, old_source), (key+'.meta', None, self.original)])
+            changes.append((key, ws.sha(old_source), new_source))
+        base = self.overlay('base', sources)
         old = self.build(base, *(watch[0] if watch else ()))
         self.dest = self.donor.parent/'next'
         edit = self.root/'new'
         edit.write_text('updated')
-        changes = [(self.key, self.h, edit)]
+        changes.append((self.key, self.h, edit))
         if change:
             changes.append((change, None, edit))
+            if change.startswith('Crossing/Assets/'):
+                changes.append((change+'.meta', None, self.original))
         new = self.build(base, *(watch[1] if watch else ()), self.overlay('update', changes))
         if watch:
             from Atlas.inspection.stage import attach_watch
@@ -280,6 +290,12 @@ class Fixture(unittest.TestCase):
     # The seal alone cannot exclude a queued scheduler client. Keep these
     # cheap fixtures in step with all standalone writers and pin lifetimes.
     def test_reset_requires_a_registered_idle_workspace_through_deletion(self):
+        # Use an independent source checkout beside the synthetic target.
+        # Otherwise running this suite from a sealed player tree tries to
+        # register the real source in the fixture's private registry.
+        source = self.root/'checkout'
+        source.mkdir()
+        self.enterContext(mock.patch.object(ws, 'ROOT', source))
         result = self.build()
         owner = result['owner']
         folder = self.dest/'Crossing/Logs'
@@ -397,6 +413,105 @@ class Fixture(unittest.TestCase):
         self.prepare_warm(change='Crossing/Tools/fixture.hlsl')
         self.assertEqual(ws.main(self.cmd)['files'], 4)
         self.assertFalse((self.target/'ShaderCache').exists())
+
+    # A test edit alone once discarded all Metal variants. Exercise the real
+    # fixture shape and tiny import copies here, leaving rendering parity to
+    # the clean diagnostic comparison. Revisit if the Editor starts invoking
+    # test methods during import or packaging.
+    def mirror_fixture(self):
+        key = 'Crossing/Assets/Editor/RiverMirrorFormatTests.cs'
+        before = """#nullable enable
+using System;
+using UnityEngine;
+namespace Crossing.Editor
+{
+    public static class RiverMirrorFormatTests
+    {
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyDryBank() { }
+    }
+}
+"""
+        after = before.replace('VerifyDryBank() { }', 'VerifyDryBank() { Extra(); }\n'
+                               '        private static void Extra() { if (true) { Debug.Log("ok"); } }')
+        return key, before, after
+
+    def test_warm_editor_test_helper_preserves_compiled_shader_cache(self):
+        self.prepare_warm(fixture=self.mirror_fixture())
+        report = ws.main(self.cmd)
+        self.assertTrue(report['clean_comparison_required'])
+        for key in ('ShaderCache/shader', 'ShaderCache.db'):
+            self.assertEqual(ws.sha(self.library/key), ws.sha(self.target/key))
+
+    def test_shader_cache_accepts_only_method_helpers_on_both_sides(self):
+        # The tidal probe edit was inside a test. Its *unchanged* helpers
+        # returned named tuples and accepted nullable callbacks and charts.
+        key, before, _ = self.mirror_fixture()
+        before = before.replace('public static class', 'public sealed class').replace(
+            'public static void VerifyDryBank() { }', """public void VerifyDryBank() { }
+        internal static (int x,int y) Site(int x,Func<int,bool>? accept=null)
+        {
+            return (x,accept==null || accept(x) ? 1 : 0);
+        }
+        private static (Vector2 Bank,(string Name,Mesh Geometry,bool Shadows)[] Scenery)
+            CheckedBank(Camera? chart=null) { return default; }""")
+        after = before.replace('VerifyDryBank() { }', 'VerifyDryBank() { Site(1); }')
+        self.prepare_warm(fixture=(key, before, after))
+        self.assertIn('ShaderCache', ws.main(self.cmd)['caches'])
+        hook = '[UnityEditor.InitializeOnLoadMethod] static void Hook() { }'
+        changes = [('bool>?', 'bool?'), ('[] Scenery)', '[] Scenery'),
+                   ('{ return default; }', ';'), ('return default;', '\0return default;'),
+                   ('internal static', hook + '\n        internal static'),
+                   ('VerifyDryBank() {', 'VerifyDryBank() { ' + hook),
+                   ('private static', 'private static int counter; private static')]
+        for root, source in ((self.donor, before), (self.dest, after)):
+            for original, replacement in changes:
+                with self.subTest(root=root, change=original):
+                    self.assertIn(original, source)
+                    (root/key).write_text(source.replace(original, replacement))
+                    self.assertFalse(ws.shader_compatible([key], self.donor, self.dest))
+            (root/key).write_text(source)
+
+    def test_warm_editor_test_cannot_hide_an_import_change(self):
+        self.prepare_warm(fixture=self.mirror_fixture(), change='Crossing/Assets/Editor/ValleyImport.cs')
+        self.assertNotIn('ShaderCache', ws.main(self.cmd)['caches'])
+        self.assertFalse((self.target/'ShaderCache.db').exists())
+
+    def test_warm_editor_test_requires_inert_sources_on_both_sides(self):
+        key, before, after = self.mirror_fixture()
+        hook = '[UnityEditor.InitializeOnLoadMethod]\n        private static void Hook() { }\n        '
+        for declaration in (hook, '[UnityEditor.Callbacks.PostProcessBuild]', 'static RiverMirrorFormatTests() { }',
+                            'public static int data = 0;', 'public static void Broken() {',
+                            'class Import : UnityEditor.AssetPostprocessor { }',
+                            '#if UNITY_EDITOR\n' + hook + '\n#endif\n'):
+            unsafe = after.replace('private static void Extra()', declaration + 'private static void Extra()')
+            with self.subTest(declaration=declaration):
+                self.assertNotEqual(unsafe, after)
+                self.assertFalse(ws.editor_fixture(key, unsafe))
+        hooked = after.replace('private static void Extra()', hook + 'private static void Extra()')
+        self.prepare_warm(fixture=(key, hooked, before))
+        self.assertNotIn('ShaderCache', ws.main(self.cmd)['caches'])
+
+    def test_shader_cache_accepts_a_whole_guarded_fixture_only_without_hooks(self):
+        key, before, _ = self.mirror_fixture()
+        source = '#if UNITY_INCLUDE_TESTS\n' + before.replace(
+            '#if UNITY_INCLUDE_TESTS\n        [NUnit.Framework.Test]\n#endif', '        [Test]').replace(
+            'using System;', 'using NUnit.Framework;') + '#endif\n'
+        self.assertTrue(ws.editor_fixture(key, source))
+        self.assertFalse(ws.editor_fixture(key, source.replace('[Test]', '[Test]\n        [InitializeOnLoad]')))
+        self.assertFalse(ws.editor_fixture(key, source.replace('#endif', '#else\nclass Build { }\n#endif')))
+
+    def test_shader_cache_keeps_real_dependency_invalidation(self):
+        key, before, _ = self.mirror_fixture()
+        self.assertFalse(ws.editor_fixture(key, before.replace('NUnit.Framework.Test', 'Test')))
+        self.assertFalse(ws.editor_fixture(key, before.replace('RiverMirrorFormatTests', 'OtherTests')))
+        for suffix in ('Editor/Package.cs', 'Editor/NewTests.cs', 'Editor/RiverMirrorFormatTests.cs.meta',
+                       'Special/Editor/Import.cs', 'Settings/PC_RPAsset.asset', 'Settings.meta',
+                       'Shaders/Core.HLSL.meta', 'Deck/Test.compute', 'Valley/Plant.asmdef'):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(ws.shader_compatible(['Crossing/Assets/'+suffix], self.root, self.root))
 
     def warm_watch(self, edit):
         # A post-seal probe disqualifies the next import. Exercise the real staging

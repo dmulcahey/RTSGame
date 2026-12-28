@@ -503,6 +503,82 @@ def pointer_state(donor, receipt, player):
     return state
 
 
+def editor_fixture(key, source):
+    """Recognize only the project's method-only, standalone NUnit fixtures.
+
+    UNITY_INCLUDE_TESTS often guards just the attributes. The class itself
+    compiles for ordinary imports, so refuse base types, other attributes,
+    constructors, fields, extra declarations and unfamiliar syntax.
+    """
+    name = Path(key).stem
+    if not re.fullmatch(r'Crossing/Assets/Editor/\w+Tests\.cs', key):
+        return False
+    # Restrict the lexical subset before examining braces. Never interpret
+    # arbitrary C# escapes, conditional branches or multiline literals.
+    if not source.isascii() or any(t in source for t in ('\0', '\\', '@', '"""', '/*')):
+        return False
+    text = re.sub(r'//[^\n]*|\$?"[^"\n]*"', lambda m: ' ' if m[0].startswith('/') else '""', source)
+    guarded = re.fullmatch(r'#if UNITY_INCLUDE_TESTS\n(.*)\n#endif\s*', text, re.DOTALL)
+    if guarded:
+        text, tests = re.subn(r'(?m)^\s*\[Test\](?=\s+public )', '', guarded[1])
+    else:
+        text, tests = re.subn(
+            r'(?m)^#if UNITY_INCLUDE_TESTS\s+\[NUnit\.Framework\.Test(?:, NUnit\.Framework\.Explicit\(""\))?\]'
+            r'\s+#endif[ \t]*$(?=\s+public )', '', text)
+    if not tests or re.search(r'[#"\'\r]', text.removeprefix('#nullable enable').replace('""', '')):
+        return False
+    body = re.fullmatch(
+        r'#nullable enable\s+(?:using (?:Object = )?(?:System|UnityEngine|NUnit\.Framework)(?:\.\w+)*;\s+)*'
+        r'namespace Crossing\.Editor\s*\{\s*public (?:static|sealed) class ' + name +
+        r'\s*\{(.*)\}\s*\}\s*', text, re.DOTALL)
+    if not body:
+        return False
+    # Discarding method bodies must not hide an attributed static local function.
+    members = body[1]
+    if re.search(r'\[[^[\]]+\]\s*static\b', members):
+        return False
+    # '#' was excluded above. Only a balanced method body can produce this
+    # marker, so a stray semicolon cannot stand in for one.
+    while '{' in members:
+        members, count = re.subn(r'\{[^{}]*\}', '#', members)
+        if not count:
+            return False
+    # Bound the signature grammar to the fixture helpers we use. A named
+    # tuple can include one nested tuple array. Keep attributes, fields and
+    # other declarations out even when a helper takes a nullable callback.
+    ident = r'[a-zA-Z_]\w*'
+    simple = rf'{ident}(?:\.{ident})*'
+    result = simple
+    for _ in range(2):
+        field = rf'{result}(?:\[\])?\s+{ident}'
+        result = rf'(?:{simple}|\({field}(?:,\s*{field})+\))'
+    arg = rf'{simple}(?:<{simple}(?:,\s*{simple})*>)?(?:\[\])?\??'
+    param = rf'(?:(?:params|ref|in|out) )?{arg}\s+{ident}(?:\s*=\s*(?:{simple}|\d+))?'
+    return bool(re.fullmatch(
+        rf'(?:\s*(?:private|internal|public) (?:static )?{result}(?:\[\])?\s+{ident}'
+        rf'\(\s*(?:{param}(?:,\s*{param})*)?\s*\)\s*#)+\s*', members))
+
+
+def shader_compatible(changed, donor, dest):
+    for key in changed:
+        asset = key.lower().removesuffix('.meta')
+        if asset.endswith(('.shader', '.hlsl', '.hlsli', '.cginc', '.compute', '.shadergraph',
+                           '.shadersubgraph', '.metal', '.asmdef', '.asmref', '.rsp')):
+            return False
+        if not asset.startswith('crossing/assets/'):
+            continue
+        if asset.startswith('crossing/assets/settings/') or asset == 'crossing/assets/settings':
+            return False
+        if '/editor/' in asset or asset.endswith('/editor'):
+            if not key.endswith('Tests.cs'):
+                return False
+            for root in (donor, dest):
+                source = input_path(root, key)
+                if not source.exists() or not editor_fixture(key, source.read_text(errors='replace')):
+                    return False
+    return True
+
+
 def warm(dest, owner, donor, donor_owner, receipt):
     """Populate a new project atomically without changing either source seal."""
     import toolchain
@@ -560,10 +636,7 @@ def warm(dest, owner, donor, donor_owner, receipt):
         lock = json.loads((dest/'Crossing/Packages/packages-lock.json').read_bytes())
         toolchain.check_import(library, versions['editor'], lock['dependencies'])
         names = ['ArtifactDB', 'SourceAssetDB', 'DataStore']
-        if os.path.lexists(library/'ShaderCache') and not any(
-                k.removesuffix('.meta').lower().endswith(('.shader', '.hlsl', '.hlsli', '.cginc', '.compute',
-                                                         '.shadergraph', '.shadersubgraph', '.metal'))
-                or k.startswith(('Crossing/Assets/Editor/', 'Crossing/Assets/Settings/')) for k in changed):
+        if os.path.lexists(library/'ShaderCache') and shader_compatible(changed, donor, dest):
             names.extend(['ShaderCache', 'ShaderCache.db'])
         prior, directories, latest = cache_inventory(library, names)
         # A retained build predates the cache digest. Refuse files touched after
