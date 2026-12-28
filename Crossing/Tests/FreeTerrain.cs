@@ -15,6 +15,14 @@ namespace Crossing
             return d;
         }
 
+        // SpanFixture places actors directly. Verify physical clearance
+        // on the current board before introducing any traffic or observer.
+        private static int TerrainStand(Duel d,RidgeMap board,int seat,Hull role,int x,int y)
+        {
+            Require(d.OpenProjectStand(role,x,y),$"No open {role} stand at {(x,y)} on {board.Code}");
+            return d.SpanFixture(seat,role,0,x-OriginX,y-board.MainY);
+        }
+
         // The unchanged seats, commands and disclosed reports do all the work
         // after staging. Never copy the server's dynamic map into a seat.
         public static void FreeTerrain()

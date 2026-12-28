@@ -16,11 +16,12 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        // A single search point used to send both attacking patrols down
-        // one lane on these ordinary openings. Bring the first wave forward
-        // with a legal preset so this needs just the first Watch decision.
+        // Bring the first wave forward with a legal preset. A distant
+        // bridge starts with a local survey leg. Commissioning the Far
+        // Shore shop used to invalidate a patrol's selected first leg.
         private static void InletApproaches()
         {
+            static long Gap(long x,long y,long tx,long ty)=>(x-tx)*(x-tx)+(y-ty)*(y-ty);
             int field=GridField("attackStrength");
             Require(RidgeConfig.Standard.TrySet(field,RidgeConfig.Setting(field).Min,out var rules),
                 "Opening wave preset unavailable");
@@ -30,17 +31,52 @@ namespace Crossing
                     "Missing fresh inlet opening");
                 var game=Scenario.Watch(Side.FarShore,rules,map,RidgeMap.StartsPerBank).WatchFixture;
                 game.WatchTick(); // readiness
+                var ready=game.Recording!.Capture();
+                var before=new[]{game.View(0),game.View(1)};
                 game.WatchTick(); // simultaneous plans
+                var orders=game.Recording!.Capture().Inputs;
                 for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
                     var v=game.View(seat);
                     Require(v.Config.Fog && v.Layout.OpenMask==RidgeMap.OriginalPassages &&
                         !v.Units.Any(c=>v.Hostile(c.Seat)),"Expected an unopposed opening");
-                    for(int span=0;span<v.Layout.SpanCount;span++)
+                    var guards=before[seat].Units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol).ToArray();
+                    var marches=orders.Where(r=>r.Seat==seat && r.Origin==InputOrigin.Controller &&
+                        r.Order.Action==Maneuver.March && guards.Any(c=>c.Id==r.Order.Unit)).ToArray();
+                    var spans=Enumerable.Range(0,v.Layout.SpanCount).Where(v.Layout.Open).ToArray();
+                    Require(marches.All(r=>r.Accepted) && marches.Select(r=>r.Order.Unit).Distinct().Count()>=spans.Length,
+                        $"Opening {seed} seat {seat} missed or refused a patrol leg");
+                    foreach(var r in marches)
                     {
-                        if(!v.Layout.Open(span)) continue;
-                        var exit=v.Layout.BridgeAnchor(span,1-v.BankOf(seat));
-                        Require(v.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Patrol && c.State==Work.Move &&
+                        var from=guards.Single(c=>c.Id==r.Order.Unit);
+                        var to=Actor(game,seat,from.Id);
+                        long sight=RidgeAdvance.Sight(before[seat],from.Kind);
+                        Require(to.State==Work.Move && (from.X,from.Y)!=(to.X,to.Y) &&
+                            Gap(from.X,from.Y,to.TargetX,to.TargetY)<=sight*sight &&
+                            RidgeConvoy.Fits(v.Layout,to.Kind,to.TargetX,to.TargetY) &&
+                            spans.Any(i=>{
+                                var exit=v.Layout.BridgeAnchor(i,1-v.BankOf(seat));
+                                return Gap(to.TargetX,to.TargetY,exit.X,exit.Y)<Gap(from.X,from.Y,exit.X,exit.Y);
+                            }),$"Opening {seed} seat {seat} patrol {from.Id} failed to advance locally");
+                    }
+
+                    // One staged pair per deck so either ordering of the
+                    // attacking ranks must use both exits within sight.
+                    var near=Scenario.Fork(ready,ready.EndTick);
+                    int bank=v.BankOf(seat);
+                    int step=v.Layout.Scale.Gap(Hull.Patrol,Hull.Patrol);
+                    foreach(int span in spans)
+                    for(int rank=1;rank<=2;rank++)
+                    {
+                        int x=RidgeLayout.OriginX+(bank==0 ? -1 : 1)*rank*step;
+                        TerrainStand(near,map,seat,Hull.Patrol,x,(int)Math.Round(map.SpanYAt(span,x)));
+                    }
+                    near.WatchTick();
+                    var crossing=near.View(seat);
+                    foreach(int span in spans)
+                    {
+                        var exit=crossing.Layout.BridgeAnchor(span,1-bank);
+                        Require(crossing.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Patrol && c.State==Work.Move &&
                             (c.TargetX,c.TargetY)==exit),$"Opening {seed} seat {seat} left crossing {span} unused");
                     }
                 }

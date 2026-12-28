@@ -1323,6 +1323,7 @@ namespace Crossing
                     }
                     return false;
                 }
+                RidgeSite? anchoring=null;
                 void Commission()
                 {
                     if(site.Builder!=0 || site.Busy || site.Phase==SitePhase.None || plan.Works==0 ||
@@ -1359,7 +1360,11 @@ namespace Crossing
                             if(ChooseWorks(true)) return;
                         }
                     }
-                    apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission));
+                    // The accepted order unfolds our shop immediately. Account
+                    // for its new wall in later legs without taking another
+                    // observation or changing the simultaneous controller cut.
+                    if(apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission)) && shop && free)
+                        anchoring=CampusReport.Proposed(seat,view.Own,site.X,site.Y,true,site.Heading,view.Layout.Scale);
                 }
                 Commission();
 
@@ -1886,7 +1891,7 @@ namespace Crossing
                     !producer || (!incoming && !CanPay(Hull.Patrol) && !ours.Any(c => c.Queued > 0))) advancing = true;
                 bool priorSurvey=observedTick>0;
                 Survey(view, seen,plan);
-                ScoutOrders(plan,scouts,apply,writer);
+                ScoutOrders(plan,scouts,apply,writer,anchoring);
                 var wave=new WaveObjective(plan,army.Length,Destination(view,null),
                     threatened?.Pad ?? (holdFront ? reserve : holdYard ? yard : home),
                     threatened ?? logistics?.Front ?? baseWorks ?? depot,expansion,
@@ -1936,7 +1941,7 @@ namespace Crossing
                         var b=wing<0 ? a : view.Layout.BridgeAnchor(wing,1-homeBank);
                         var entry=(patrol++&1)==0 ? a : b;
                         if (unit.State==Work.Move && unit.TargetX==a.X && (unit.TargetY==a.Y || unit.TargetY==b.Y)) continue;
-                        if(!exploring && !distant || SurveyLeg(view,unit,ref entry.X,ref entry.Y))
+                        if(!exploring && !distant || SurveyLeg(view,unit,ref entry.X,ref entry.Y,anchoring))
                         {
                             if(!Reposition(view,unit,entry.X,entry.Y) ||
                                 apply(seat,new Directive(Maneuver.March,unit.Id,entry.X,entry.Y))) continue;
@@ -1947,7 +1952,7 @@ namespace Crossing
                         if(distant)
                         {
                             int x=foe.X,y=foe.Y;
-                            if(SurveyLeg(view,unit,ref x,ref y,approach:true) && Reposition(view,unit,x,y))
+                            if(SurveyLeg(view,unit,ref x,ref y,anchoring,approach:true) && Reposition(view,unit,x,y))
                                 apply(seat,new Directive(Maneuver.March,unit.Id,x,y));
                             continue;
                         }
@@ -1981,7 +1986,7 @@ namespace Crossing
                         : guard ? view.Layout.StartAt(homeBank, home, 0)
                         : Reserve(view,wave.ReservePad,i);
                     if(blocked) Retry(view,wave.Destination);
-                    if(exploring && (blocked || !SurveyLeg(view,unit,ref point.X,ref point.Y))) continue;
+                    if(exploring && (blocked || !SurveyLeg(view,unit,ref point.X,ref point.Y,anchoring))) continue;
                     if (Reposition(view,unit,point.X,point.Y))
                         apply(seat, new Directive(Maneuver.March, unit.Id, point.X, point.Y));
                 }
@@ -1995,7 +2000,8 @@ namespace Crossing
             // and receipts can change the next choice. Submit them normally,
             // rebuild subsequent claims on the first divergence and let the
             // solver validate every proposed trip against live terrain.
-            private void ScoutOrders(Decision plan,Contact[] scouts,Func<int,Directive,bool> apply,PlanWriter writer)
+            private void ScoutOrders(Decision plan,Contact[] scouts,Func<int,Directive,bool> apply,PlanWriter writer,
+                RidgeSite? anchoring)
             {
                 var view=plan.View;
                 bool free=view.Layout.FreePlacement;
@@ -2011,7 +2017,7 @@ namespace Crossing
                     {
                         for(int i=0;i<scouts.Length;i++)
                         {
-                            var step=ScoutChoice(view,scouts[i],claims,sites,out var order);
+                            var step=ScoutChoice(view,scouts[i],claims,sites,out var order,anchoring);
                             if(step.Slot>=0)
                             {
                                 step.Slot=batch.Orders.Count;
@@ -2044,7 +2050,7 @@ namespace Crossing
                         Directive order;
                         if(changed)
                         {
-                            step=ScoutChoice(view,scout,claims,sites,out order);
+                            step=ScoutChoice(view,scout,claims,sites,out order,anchoring);
 #if CROSSING_CHECKS
                             if(batch!=null) batch.Revisions++;
 #endif
@@ -2075,12 +2081,19 @@ namespace Crossing
             // lookouts. A long straight line through intervening mountains
             // is not a reason to order an exhaustive route across the map.
             // Re-evaluate from this seat's reported terrain, never the host.
-            private static bool SurveyLeg(DuelView view,Contact unit,ref int x,ref int y,bool approach=false)
+            private static bool SurveyLeg(DuelView view,Contact unit,ref int x,ref int y,
+                RidgeSite? anchoring=null,bool approach=false)
             {
                 var map=view.Layout;
                 int sx=unit.X,sy=unit.Y;
                 var portals=map.ConvoyWalls(unit.Kind).Portals;
-                bool Valid(int a,int b)=>RidgeConvoy.Fits(map,unit.Kind,a,b) &&
+                bool Blocked(int ax,int ay,int bx,int by)
+                {
+                    if(!anchoring.HasValue) return false;
+                    int wall=map.Scale.Wall(unit.Kind);
+                    return anchoring.Value.IntersectsPath(ax,ay,bx,by,wall,wall,false);
+                }
+                bool Valid(int a,int b)=>!Blocked(a,b,a,b) && RidgeConvoy.Fits(map,unit.Kind,a,b) &&
                     portals?.Disconnected(map,sx,sy,a,b)!=true;
                 int sight=RidgeAdvance.Sight(view,unit.Kind);
                 long remaining=Squared(x-sx)+Squared(y-sy);
@@ -2113,7 +2126,7 @@ namespace Crossing
                     long gap=Squared(x-px)+Squared(y-py);
                     if(gap>=remaining || direct && gap>=best ||
                         Squared(px-sx)+Squared(py-sy)>Squared(sight) || !Valid(px,py)) continue;
-                    bool clear=RidgeConvoy.Clear(map,unit.Kind,sx,sy,px,py);
+                    bool clear=!Blocked(sx,sy,px,py) && RidgeConvoy.Clear(map,unit.Kind,sx,sy,px,py);
                     if(!clear && (direct || gap>=best)) continue;
                     best=gap;bestX=px;bestY=py;direct=clear;
                 }
@@ -2123,7 +2136,7 @@ namespace Crossing
             }
 
             private ScoutBatch.Choice ScoutChoice(DuelView view,Contact scout,HashSet<int>? claimed,
-                Span<ScoutBatch.Lookout> sites,out Directive order)
+                Span<ScoutBatch.Lookout> sites,out Directive order,RidgeSite? anchoring=null)
             {
                 order=default;
                 HashSet<int>? unavailable=null;
@@ -2152,7 +2165,7 @@ namespace Crossing
                         if(!sites.IsEmpty) sites[next]=site;
                     }
                     int x=site.X,y=site.Y;
-                    if(site.Blocked || view.Layout.FreePlacement && !SurveyLeg(view,scout,ref x,ref y))
+                    if(site.Blocked || view.Layout.FreePlacement && !SurveyLeg(view,scout,ref x,ref y,anchoring))
                     {
                         (unavailable??=new HashSet<int>()).Add(next);
                         continue;
